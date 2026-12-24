@@ -1,0 +1,25 @@
+[package]
+name = "semaffore-stream"
+description = "Change streams of semaffore without a transport: the cap on open streams, its shares and the drain"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+crossbeam-skiplist = "0.1"
+semaffore-config = { path = "../semaffore-config" }
+semaffore-core = { path = "../semaffore-core" }
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+
+[dev-dependencies]
+base64.workspace = true
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+semaffore-testhelpers = { path = "../semaffore-testhelpers" }
+tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync"] }
+yaml_serde.workspace = true
+
+[lints]
+workspace = true

@@ -682,7 +682,7 @@ impl LiveStore {
         for set in sets {
             let name = &set.name;
             let keys = if set.keys.is_empty() {
-                String::new()
+                "public: true\n".to_owned()
             } else {
                 format!("apiKeys: [{}]\n", set.keys.join(", "))
             };

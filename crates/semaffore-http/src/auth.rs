@@ -70,8 +70,23 @@ fn bearer_token(value: &[u8]) -> Option<&[u8]> {
 
 /// The flag set of a candidate key. Flag set keys are text, so bytes that are no UTF-8 match none; the lookup is the
 /// same hashed bucket and constant-time compare for every key.
-fn resolve(snapshot: &Snapshot, key: &[u8]) -> Option<Arc<FlagSetState>> {
+pub(crate) fn resolve(snapshot: &Snapshot, key: &[u8]) -> Option<Arc<FlagSetState>> {
     snapshot.resolve(std::str::from_utf8(key).ok()?)
+}
+
+/// The key of the headers, and the refusal when no flag set has it.
+pub(crate) fn header_key(headers: &HeaderMap) -> Option<(&[u8], Refusal)> {
+    let x_api_key = headers
+        .get(X_API_KEY)
+        .map_or(&[][..], HeaderValue::as_bytes);
+    if is_key(x_api_key) {
+        return Some((x_api_key, Refusal::Key));
+    }
+    headers
+        .get_all(header::AUTHORIZATION)
+        .iter()
+        .find_map(|v| bearer_token(v.as_bytes()))
+        .map(|token| (token, Refusal::Bearer))
 }
 
 /// The flag set a request is allowed to read.
@@ -87,18 +102,8 @@ pub fn authenticate(
     snapshot: &Snapshot,
     headers: &HeaderMap,
 ) -> Result<Option<Arc<FlagSetState>>, Refusal> {
-    let x_api_key = headers
-        .get(X_API_KEY)
-        .map_or(&[][..], HeaderValue::as_bytes);
-    if is_key(x_api_key) {
-        return resolve(snapshot, x_api_key).map(Some).ok_or(Refusal::Key);
-    }
-    if let Some(token) = headers
-        .get_all(header::AUTHORIZATION)
-        .iter()
-        .find_map(|v| bearer_token(v.as_bytes()))
-    {
-        return resolve(snapshot, token).map(Some).ok_or(Refusal::Bearer);
+    if let Some((key, refusal)) = header_key(headers) {
+        return resolve(snapshot, key).map(Some).ok_or(refusal);
     }
     if !headers.contains_key(header::AUTHORIZATION) {
         return snapshot.public().map(Some).ok_or(Refusal::Missing);

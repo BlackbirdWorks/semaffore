@@ -1,14 +1,18 @@
 //! Metrics over OTLP: process memory, CPU, threads and the tokio runtime, and the meter provider on which the tracer
 //! records `http.server.request.duration` when traces are on too. No Prometheus (Go `OtelService.InitMetrics`).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::export_state::StateMetricExporter;
+use opentelemetry::KeyValue;
 use opentelemetry::metrics::MeterProvider as _;
 use opentelemetry_otlp::{MetricExporter, WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use semaffore_config::Tracing;
+use semaffore_core::events::EventIntake;
+use semaffore_stream::limiter::{Limiter, Reason, Transport};
 
 use crate::tracer::Settings;
 use crate::{BUILD_FAILED, Variables, resource};
@@ -97,14 +101,8 @@ fn process_instruments(meter: &opentelemetry::metrics::Meter) {
         .with_description("CPU time of the process, by state")
         .with_callback(|observer| {
             if let Some((user, system)) = cpu_seconds() {
-                observer.observe(
-                    user,
-                    &[opentelemetry::KeyValue::new("process.cpu.state", "user")],
-                );
-                observer.observe(
-                    system,
-                    &[opentelemetry::KeyValue::new("process.cpu.state", "system")],
-                );
+                observer.observe(user, &[KeyValue::new("process.cpu.state", "user")]);
+                observer.observe(system, &[KeyValue::new("process.cpu.state", "system")]);
             }
         })
         .build();
@@ -221,6 +219,128 @@ impl RuntimeMetrics {
             provider,
             export_timeout: crate::DEFAULT_EXPORT_TIMEOUT,
         })
+    }
+
+    /// Export the counts of the events of the data collector as `semaffore.collector.events`, one series for each
+    /// `outcome`: `received` holds all of them, the others name what became of a part.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    /// use semaffore_core::events::EventIntake;
+    /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+    ///
+    /// let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// let settings = Settings {
+    ///     endpoint: None,
+    ///     service_name: None,
+    ///     sampler: None,
+    ///     skip_paths: Vec::new(),
+    ///     trusted_caller: false,
+    ///     version: "test".to_owned(),
+    ///     ca_pem: None,
+    ///     variables: Variables::default(),
+    /// };
+    /// let metrics = RuntimeMetrics::with_exporter(
+    ///     &settings,
+    ///     InMemoryMetricExporter::default(),
+    ///     None,
+    ///     rt.handle(),
+    /// )
+    /// .unwrap();
+    /// metrics.observe_events(Arc::new(EventIntake::default()));
+    /// ```
+    pub fn observe_events(&self, events: Arc<EventIntake>) {
+        self.provider
+            .meter("semaffore.collector")
+            .u64_observable_counter("semaffore.collector.events")
+            .with_unit("{event}")
+            .with_description("Events that clients sent to the data collector")
+            .with_callback(move |observer| {
+                let counts = events.counts();
+                for (outcome, count) in [
+                    ("received", counts.received),
+                    ("ingested", counts.ingested),
+                    ("invalid", counts.invalid),
+                    ("not_public", counts.not_public),
+                    ("oversized", counts.oversized),
+                ] {
+                    observer.observe(count, &[KeyValue::new("outcome", outcome)]);
+                }
+            })
+            .build();
+    }
+
+    /// Export the counts of the change streams: the open ones by `transport`, the refused ones by `transport` and
+    /// `reason`, and the cap (0 for none). Semaphore has the same three in its Prometheus metrics.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+    /// use semaffore_stream::limiter::{Caps, Limiter, random_jitter};
+    ///
+    /// let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// let settings = Settings {
+    ///     endpoint: None,
+    ///     service_name: None,
+    ///     sampler: None,
+    ///     skip_paths: Vec::new(),
+    ///     trusted_caller: false,
+    ///     version: "test".to_owned(),
+    ///     ca_pem: None,
+    ///     variables: Variables::default(),
+    /// };
+    /// let exporter = InMemoryMetricExporter::default();
+    /// let metrics = RuntimeMetrics::with_exporter(&settings, exporter, None, rt.handle()).unwrap();
+    /// let clock = Arc::new(Monotonic::start());
+    /// metrics.observe_streams(&Arc::new(Limiter::new(Caps::default(), clock, random_jitter())));
+    /// ```
+    pub fn observe_streams(&self, limiter: &Arc<Limiter>) {
+        let meter = self.provider.meter("semaffore.streams");
+        let streams = Arc::clone(limiter);
+        meter
+            .u64_observable_gauge("semaphore.streams.open")
+            .with_unit("{stream}")
+            .with_description("Change streams open on this replica, by transport")
+            .with_callback(move |observer| {
+                let stats = streams.stats();
+                for transport in Transport::ALL {
+                    let label = KeyValue::new("transport", transport.label());
+                    observer.observe(*stats.open.of(transport), &[label]);
+                }
+            })
+            .build();
+        let streams = Arc::clone(limiter);
+        meter
+            .u64_observable_counter("semaphore.streams.refused")
+            .with_unit("{stream}")
+            .with_description("Change streams refused with 503, by transport and reason")
+            .with_callback(move |observer| {
+                let stats = streams.stats();
+                for transport in Transport::ALL {
+                    for reason in Reason::ALL {
+                        observer.observe(
+                            *stats.refused.of(transport).of(reason),
+                            &[
+                                KeyValue::new("transport", transport.label()),
+                                KeyValue::new("reason", reason.label()),
+                            ],
+                        );
+                    }
+                }
+            })
+            .build();
+        let cap = limiter.caps().max.unwrap_or(0);
+        meter
+            .u64_observable_gauge("semaphore.streams.max")
+            .with_unit("{stream}")
+            .with_description("The cap on open change streams of this replica, 0 for none")
+            .with_callback(move |observer| observer.observe(cap, &[]))
+            .build();
     }
 
     /// The export timeout configured on the metrics OTLP client and exporter.

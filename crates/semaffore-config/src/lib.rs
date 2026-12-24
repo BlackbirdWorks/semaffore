@@ -7,6 +7,7 @@ mod connection;
 mod date;
 mod error;
 mod flags;
+pub mod gojson;
 mod ignored;
 mod overrides;
 pub mod rules;
@@ -14,6 +15,7 @@ mod scalar;
 mod segments;
 mod setfile;
 mod spanattr;
+mod streaming;
 
 /// The newtype a segment member is read as: the tree reader takes only a string for it.
 const MEMBER: &str = "$member";
@@ -37,7 +39,8 @@ pub use bootstrap::{
     VERSION, ValkeyTimeouts, valid_name,
 };
 pub use connection::{
-    Connection, FileConnection, S3Connection, Serves, ValkeyConnection, semaphore_serves,
+    ClientBlock, Connection, FileConnection, S3Connection, Serves, ValkeyConnection,
+    semaphore_serves,
 };
 pub use date::{UtcTime, parse_current_date_time};
 pub use error::{ConfigError, Location, ReadFault, YamlError};
@@ -54,6 +57,7 @@ pub use segments::{
 };
 pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile};
 pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
+pub use streaming::{Collector, EventStream, InProcess, Streams};
 
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.
 ///
@@ -70,4 +74,27 @@ pub fn require_yaml(key: &str) -> Result<(), ConfigError> {
             key: format!("{key} (only YAML is read)"),
         })
     }
+}
+
+/// The most characters of a name from a document that are shown.
+const SHOWN: usize = 64;
+
+/// A name the author of a document wrote, as it may be told: its first 64 characters, control characters left out.
+///
+/// ```
+/// assert_eq!(semaffore_config::shown_name("A\tB"), "AB");
+/// assert_eq!(semaffore_config::shown_name(&"a".repeat(100)).len(), 64);
+/// ```
+#[must_use]
+pub fn shown_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .take(SHOWN)
+        .collect()
+}
+
+/// An unknown or ignored key, as it may be told: up to its first `:`, and as [`shown_name`]. In a flow mapping,
+/// `password:value` written without the blank is one key, which holds the value.
+fn shown_key(key: &str) -> String {
+    shown_name(key.split_once(':').map_or(key, |(before, _)| before))
 }

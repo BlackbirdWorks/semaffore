@@ -507,6 +507,20 @@ async fn health_and_skip_decisions_use_the_cleaned_path() {
     assert_eq!(exporter.get_finished_spans().unwrap().len(), 1);
 }
 
+// Go `url.PathUnescape`: an escape is `%` and two hex digits; `%+5` is none, so the text stays
+#[tokio::test]
+async fn an_escape_of_the_path_is_two_hex_digits() {
+    for (name, uri, skipped) in [
+        ("two hex digits", "/%69nternal/x", "/internal/x"),
+        ("a sign is no hex digit", "/%+5x", "/%+5x"),
+        ("a cut escape", "/x%2", "/x%2"),
+    ] {
+        let (app, exporter, _tracer) = app(false, &[skipped]);
+        call(&app, "GET", uri, &[]).await;
+        assert_eq!(exporter.get_finished_spans().unwrap().len(), 0, "{name}");
+    }
+}
+
 #[tokio::test]
 async fn forwarded_client_entries_and_the_user_agent_as_the_go_relay_exports_them() {
     let long = "1".repeat(300);
@@ -919,7 +933,7 @@ async fn one_set_parts(dir: &std::path::Path) -> semaffore::wire::Parts {
     std::fs::create_dir_all(dir.join("sets")).unwrap();
     std::fs::write(
         dir.join("sets/a.yaml"),
-        "name: a\nflags:\n  - key: f.yaml\n",
+        "name: a\npublic: true\nflags:\n  - key: f.yaml\n",
     )
     .unwrap();
     std::fs::write(

@@ -1,0 +1,6 @@
+version: 2
+connections:
+  gl: {type: gitlab, repositorySlug: acme/flags, maxRequestsPerSecond: 3}
+flags:
+  sources:
+    - {connection: gl, key: flags/a.toml}

@@ -1,0 +1,3 @@
+c34_b1: &b1 {variations: {a: 1}, defaultRule: {variation: a}}
+c34_b2: &b2 {variations: {a: 2}}
+c34_f: {<<: [*b2, *b1]}

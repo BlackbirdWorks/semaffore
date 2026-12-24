@@ -1,0 +1,7 @@
+apiVersion: semaphore/v1
+kind: Segments
+segments:
+  - name: a
+    connection: vk
+    mode: lookup
+    lru: {shards: }

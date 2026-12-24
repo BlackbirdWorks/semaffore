@@ -20,7 +20,7 @@
 #   pgo-train.sh adopt-checked <check outcome> <unchecked dir> <prebuilt dir>
 #                                                      arm64: adopt only when `check` succeeded on an arm64 machine
 # <target> may carry a glibc suffix (x86_64-unknown-linux-gnu.2.36) for PGO_CARGO=zigbuild, which the release uses; the
-# default is `cargo build`. An output is written only when everything before it succeeded. llvm-profdata comes from the
+# default is `cargo build`. With PGO_CARGO set the build goes through `cargo auditable`, as every release build does. An output is written only when everything before it succeeded. llvm-profdata comes from the
 # rustup component llvm-tools-preview.
 # The instrumented and the optimised build of a target must use the same builder (PGO_CARGO) on the same host
 # architecture. Build scripts and procedural macros get other metadata hashes from `cargo zigbuild` than from
@@ -168,7 +168,7 @@ instrument() {
   triple="${target%%.*}"
   # train says where the profiles go (LLVM_PROFILE_FILE), so the directory compiled in is never used
   RUSTFLAGS="$remap -Cprofile-generate=/nonexistent" CARGO_TARGET_DIR="$CARGO_TARGET_DIR/pgo-generate" \
-    cargo "${PGO_CARGO:-build}" --release --locked --target "$target" -p semaffore
+    cargo ${PGO_CARGO:+auditable} "${PGO_CARGO:-build}" --release --locked --target "$target" -p semaffore
   mkdir -p "$(dirname "$out")"
   install -m 0755 "$CARGO_TARGET_DIR/pgo-generate/$triple/release/semaffore" "$out"
   note "$triple: instrumented binary built on $host"
@@ -215,7 +215,7 @@ optimize() {
   # A profile whose names do not match is otherwise ignored without a word. Cargo caps the lints of registry crates, so
   # only the crates of this workspace warn.
   RUSTFLAGS="$remap -Cprofile-use=$data -Cllvm-args=-pgo-warn-missing-function" CARGO_TARGET_DIR="$CARGO_TARGET_DIR/pgo-use" \
-    cargo "${PGO_CARGO:-build}" --release --locked --target "$target" -p semaffore > "$work/build.log" 2>&1 ||
+    cargo ${PGO_CARGO:+auditable} "${PGO_CARGO:-build}" --release --locked --target "$target" -p semaffore > "$work/build.log" 2>&1 ||
     { { grep -m 1 '^error' "$work/build.log" || true; tail -n 100 "$work/build.log"; } >&2; exit 1; }
   missing=$(grep -c 'no profile data available for function .*semaffore' "$work/build.log") || true
   note "$triple: $missing workspace functions without a profile (limit $MISSING_LIMIT)"

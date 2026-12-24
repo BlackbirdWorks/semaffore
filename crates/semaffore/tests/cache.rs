@@ -46,7 +46,11 @@ impl Site {
             apart: false,
         };
         std::fs::create_dir(site.path("flagsets")).unwrap();
-        std::fs::write(site.path("flagsets/s.yaml"), "flags:\n  - key: f.yaml\n").unwrap();
+        std::fs::write(
+            site.path("flagsets/s.yaml"),
+            "public: true\nflags:\n  - key: f.yaml\n",
+        )
+        .unwrap();
         std::fs::write(site.path("f.yaml"), flag(1)).unwrap();
         site
     }
@@ -460,7 +464,7 @@ fn a_change_of_only_an_api_key_is_saved_and_restored() {
 /// A flag set file with the API key list `keys` (empty: a public set).
 fn write_set(site: &Site, path: &str, keys: &str) {
     let line = if keys.is_empty() {
-        String::new()
+        "public: true\n".to_owned()
     } else {
         format!("apiKeys: [{keys}]\n")
     };
@@ -648,7 +652,18 @@ fn the_flag_set_of_the_bootstrap_file_is_kept_over_a_restart() {
         std::fs::create_dir(site.path("d")).unwrap();
         std::fs::write(site.path("d/g.yaml"), flag(5)).unwrap();
         let relay = site.start();
-        assert!(relay.readyz_says("serving"), "{}", site.log());
+        // the public flag set file loses its flag key to the `flags` block: an invalid flag set file, so `degraded`
+        assert!(relay.readyz_says("degraded"), "{}", site.log());
+        // semaphore `notePublic`: the block has no keys, so it is named as public, once. The source may answer before
+        // the block is read, and then its set, public until it loses, was named too
+        let log = site.log();
+        let named: Vec<&str> = log
+            .lines()
+            .filter(|line| line.contains("flag set is served without an API key (public)"))
+            .filter(|line| line.contains("the flags section of the bootstrap file"))
+            .collect();
+        assert_eq!(named.len(), 1, "{}: {log}", case.name);
+        assert!(named[0].contains("default"), "{}: {}", case.name, named[0]);
         relay.stop();
 
         (case.damage)(&site);
@@ -847,7 +862,7 @@ fn unreadable_cases() -> [Refusal; 6] {
             more: "flags:\n  sources:\n    - {connection: control, key: d/g.yaml}\n",
             set: "flags:\n  - key: f.yaml\n",
             unreadable: "d/g.yaml",
-            state: "serving",
+            state: "degraded",
             status: "401",
             asks_with_key: false,
             beside: false,
@@ -857,7 +872,7 @@ fn unreadable_cases() -> [Refusal; 6] {
             more: "flags:\n  sources:\n    - {connection: control, prefix: d/}\n",
             set: "flags:\n  - key: f.yaml\n",
             unreadable: "d",
-            state: "serving",
+            state: "degraded",
             status: "401",
             asks_with_key: false,
             beside: false,
@@ -867,7 +882,7 @@ fn unreadable_cases() -> [Refusal; 6] {
             more: "",
             set: "flags:\n  - prefix: d/\n",
             unreadable: "d",
-            state: "empty",
+            state: "degraded",
             status: "401",
             asks_with_key: true,
             beside: false,
@@ -878,7 +893,7 @@ fn unreadable_cases() -> [Refusal; 6] {
             more: "",
             set: "flags:\n  - key: f.yaml\n",
             unreadable: "f.yaml",
-            state: "empty",
+            state: "degraded",
             status: "401",
             asks_with_key: true,
             beside: false,
@@ -888,7 +903,7 @@ fn unreadable_cases() -> [Refusal; 6] {
             more: "",
             set: "flags:\n  - key: f.yaml\n  - key: d/g.yaml\n",
             unreadable: "f.yaml",
-            state: "serving",
+            state: "degraded",
             status: "200",
             asks_with_key: true,
             beside: false,
@@ -898,7 +913,7 @@ fn unreadable_cases() -> [Refusal; 6] {
             more: "",
             set: "flags:\n  - key: f.yaml\n",
             unreadable: "flagsets/s.yaml",
-            state: "serving",
+            state: "degraded",
             status: "401",
             asks_with_key: true,
             beside: true,
@@ -1023,6 +1038,6 @@ fn a_broken_file_of_a_restored_flag_set_does_not_beat_a_readable_one() {
     )
     .unwrap();
     std::fs::write(site.path("flagsets/a.yaml"), "name: [\n").unwrap();
-    let answer = ask(&site, "serving", &key);
+    let answer = ask(&site, "degraded", &key);
     assert!(answer.contains("\"value\":2"), "{answer}");
 }

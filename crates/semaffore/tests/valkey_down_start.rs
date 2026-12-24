@@ -35,7 +35,7 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
     for (path, text) in [
         (
             "flagsets/s.yaml",
-            "name: s\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n",
+            "name: s\npublic: true\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n",
         ),
         ("flags.yaml", FLAGS),
         (

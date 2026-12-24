@@ -591,13 +591,13 @@ fn is_keyword(word: &str) -> bool {
 }
 
 /// Length of `0 | [1-9][0-9]*` at the start of `text`.
-fn int_len(text: &str) -> usize {
+pub(crate) fn int_len(text: &str) -> usize {
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
     if text.starts_with('0') { 1 } else { digits }
 }
 
 /// Length of an exponent `[Ee][+-]?INT` at the start of `text`, 0 when there is none.
-fn exp_len(text: &str) -> usize {
+pub(crate) fn exp_len(text: &str) -> usize {
     let Some(rest) = text.strip_prefix(['e', 'E']) else {
         return 0;
     };

@@ -475,7 +475,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![vec![Put("a.yaml", named("fa", 2)), broken("b.yaml")]],
             want_a: Some(2),
             want_b: Some(1),
-            want: Readiness::Ready("serving"),
+            want: Readiness::Ready("degraded"),
             recovered: 0,
         },
         Row {
@@ -488,7 +488,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![],
             want_a: Some(1),
             want_b: None,
-            want: Readiness::Ready("serving"),
+            want: Readiness::Ready("degraded"),
             recovered: 0,
         },
         Row {
@@ -501,7 +501,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![],
             want_a: None,
             want_b: None,
-            want: Readiness::Ready("empty"),
+            want: Readiness::Ready("degraded"),
             recovered: 0,
         },
         Row {
@@ -523,7 +523,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![vec![Delete("b.yaml"), Put("a.yaml", named("fa", 2))]],
             want_a: Some(2),
             want_b: Some(1),
-            want: Readiness::Ready("serving"),
+            want: Readiness::Ready("degraded"),
             recovered: 0,
         },
         Row {
@@ -532,7 +532,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![vec![broken("a.yaml"), Delete("b.yaml")]],
             want_a: Some(1),
             want_b: Some(1),
-            want: Readiness::Ready("serving"),
+            want: Readiness::Ready("degraded"),
             recovered: 0,
         },
         Row {
@@ -541,7 +541,7 @@ async fn a_bad_flag_file_holds_only_itself() {
             passes: vec![],
             want_a: None,
             want_b: None,
-            want: Readiness::Ready("empty"),
+            want: Readiness::Ready("degraded"),
             recovered: 0,
         },
     ];
@@ -571,8 +571,8 @@ async fn a_bad_flag_file_holds_only_itself() {
 }
 
 /// A flag set file is read up to 1 MiB (`polling.DefaultMaxSetFileBytes`): at exactly the limit it is served, one byte
-/// over and at 1.5 MiB it is refused like an unusable file. A refused file is ready and `empty` at the first load, and at
-/// a reload the last good set stays and the relay says `serving`. Rows of a run of the Go relay.
+/// over and at 1.5 MiB it is refused like an unusable file. A refused file is ready and `degraded` at the first load,
+/// and at a reload the last good set stays and the relay says `degraded` (semaphore `Readiness.state`).
 #[tokio::test]
 async fn a_flag_set_file_over_one_mib_is_refused_like_an_unusable_one() {
     struct Row {
@@ -602,17 +602,17 @@ async fn a_flag_set_file_over_one_mib_is_refused_like_an_unusable_one() {
             name: "one byte over",
             size: MIB + 1,
             first: None,
-            first_readiness: Readiness::Ready("empty"),
+            first_readiness: Readiness::Ready("degraded"),
             reload: Some(1),
-            reload_readiness: Readiness::Ready("serving"),
+            reload_readiness: Readiness::Ready("degraded"),
         },
         Row {
             name: "1.5 MiB",
             size: MIB + MIB / 2,
             first: None,
-            first_readiness: Readiness::Ready("empty"),
+            first_readiness: Readiness::Ready("degraded"),
             reload: Some(1),
-            reload_readiness: Readiness::Ready("serving"),
+            reload_readiness: Readiness::Ready("degraded"),
         },
     ];
     for row in rows {
@@ -763,7 +763,7 @@ async fn a_refused_file_tells_the_words_of_the_go_relay() {
                 ("f.yaml", flag_file(1)),
             ],
             want: vec![
-                "flag set: flagspec: invalid document: documents[0].flagSets[0].apiKeys[1]: apiKeys holds an empty entry",
+                "apiKeys must not contain an empty key",
             ],
         },
     ];
@@ -848,7 +848,8 @@ async fn readiness_after_a_first_read_that_failed() {
     mem.put("sets/a.yaml", "not: [a set");
     let mut rig = rig_over(&mem);
     rig.loader.pass().await;
-    assert_eq!(rig.status.readiness(), Readiness::Ready("empty"));
+    // semaphore, `Readiness.state`: an invalid flag set file is `degraded`, before `empty`
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
 }
 
 const FLAGS_PER_FILE: i64 = 5;
@@ -1406,13 +1407,13 @@ async fn a_deleted_segments_file_keeps_its_last_good_document() {
     rig.loader.pass().await;
     assert!(defines_beta(&rig), "the segment is still defined");
     assert_eq!(value(&rig, "f").await, Some(2), "the flags update");
-    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
 }
 
-/// A segments file that no longer decodes keeps its last good document, and the readiness stays `serving` on every
-/// pass: a refused file is not a source in trouble (the flag files and the flag set files behave so).
+/// A segments file that no longer decodes keeps its last good document, and the readiness says `degraded` on every
+/// pass: its flag set file is not served as it is (semaphore `Readiness.state`).
 #[tokio::test]
-async fn a_refused_segments_file_leaves_the_readiness_serving_on_every_pass() {
+async fn a_refused_segments_file_leaves_the_readiness_degraded_on_every_pass() {
     let mem = segments_bucket();
     let mut rig = segments_rig(&mem);
     rig.loader.pass().await;
@@ -1425,7 +1426,7 @@ async fn a_refused_segments_file_leaves_the_readiness_serving_on_every_pass() {
         );
         assert_eq!(
             rig.status.readiness(),
-            Readiness::Ready("serving"),
+            Readiness::Ready("degraded"),
             "pass {pass}"
         );
     }
@@ -2134,8 +2135,7 @@ async fn a_key_ending_in_a_slash_of_a_prefix_listing_is_not_read() {
 }
 
 /// `flagspec.UnmarshalSegments`: a segments file names its `apiVersion` and its `kind`; without either the file is
-/// refused and, as nothing was ever read from it, the flag set is not served (Go answers 401 and `empty`, run on each
-/// of these files). A document built in memory may leave them empty; a file may not.
+/// refused and, as nothing was ever read from it, the flag set is not served (Go answers 401 and `degraded`). A document built in memory may leave them empty; a file may not.
 #[tokio::test]
 async fn a_segments_file_without_its_header_is_refused() {
     struct Case {
@@ -2180,7 +2180,7 @@ async fn a_segments_file_without_its_header_is_refused() {
         );
         assert_eq!(
             rig.status.readiness(),
-            Readiness::Ready(if case.served { "serving" } else { "empty" }),
+            Readiness::Ready(if case.served { "serving" } else { "degraded" }),
             "{}",
             case.name
         );
@@ -2295,7 +2295,11 @@ async fn a_flag_set_without_a_readable_flag_file_is_not_served() {
         rig.loader.pass().await;
         rig.loader.pass().await;
         assert!(rig.registry.load().resolve(KEY).is_none(), "{name}");
-        assert_eq!(rig.status.readiness(), Readiness::Ready("empty"), "{name}");
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("degraded"),
+            "{name}"
+        );
         let all = String::from_utf8_lossy(&sink.0.lock().unwrap()).into_owned();
         assert!(
             all.contains("the flag set is not served until the file is fixed"),
@@ -2452,7 +2456,8 @@ async fn a_failed_store_is_named_when_the_watchdog_is_ready_too() {
     assert_eq!(sink.count("store-one"), 1);
 }
 
-const SEGMENT_SET: &str = "name: s\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n";
+const SEGMENT_SET: &str =
+    "name: s\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n";
 const SNAPSHOT: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: snap, connection: mem, mode: snapshot, version: {key: snap-version}}\n";
 const GATED: &str = "gated:\n  variations: {a: A, b: B}\n  targeting:\n    - {name: in, query: 'userId in segment(\"snap\")', variation: a}\n  defaultRule: {name: d, variation: b}\n";
 
@@ -2704,7 +2709,7 @@ async fn what_is_served_across_a_partial_pass_and_then_a_full_one() {
     rig.loader.pass().await;
     assert_eq!(value(&rig, "fa").await, Some(2), "the full pass applies a");
     assert_eq!(value(&rig, "fb").await, Some(1), "and holds the old b");
-    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
 }
 
 /// Low 4: while a flag set file is unusable and held whole, a flag file of it that was failing and reads again is not
