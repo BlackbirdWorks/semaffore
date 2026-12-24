@@ -1044,7 +1044,7 @@ pub fn tell_bounds(bounds: Bounds) {
         .saturating_add(TELEMETRY_BOUND)
         .saturating_add(RUNTIME_SHUTDOWN);
     tracing::info!(
-        version = env!("CARGO_PKG_VERSION"),
+        version = VERSION,
         startTimeout = ?bounds.start_timeout,
         drainDelay = ?bounds.drain_delay,
         shutdownTimeout = ?bounds.shutdown_timeout,

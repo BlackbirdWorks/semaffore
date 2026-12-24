@@ -256,7 +256,12 @@ fn the_start_lines_say_how_long_a_stop_can_take() {
             shutdown_timeout: timeout,
             drain_timeout: drain,
         });
-        for part in [env!("CARGO_PKG_VERSION"), "startTimeout", "60s", case.worst] {
+        for part in [
+            semaffore_http::server::VERSION,
+            "startTimeout",
+            "60s",
+            case.worst,
+        ] {
             assert!(logs.lines_with(part) >= 1, "{}: {part}", case.name);
         }
         let grace = logs.lines_with("the default grace period of Kubernetes");
