@@ -59,6 +59,18 @@ server:
   it. The start is refused when the relay cannot run without the setting: flags or usage counts through a connection of
   a type with no adapter, Sentinel, a unix socket, `tls.serverName`, an S3 `caBundleFile`.
 
+## Shutdown time
+
+From the first stop signal the relay ends, at the latest, after
+
+    server.shutdown.drainDelay + server.shutdown.timeout + the drain window of the usage exporters + 3 s + 5 s
+
+The number of open change streams is in none of these: they end one by one inside `drainDelay`, which lasts as long with
+many of them as with none, and a connection still open at the end of `timeout` is closed, upgraded ones included,
+whatever its handler is doing. The 3 s are the stop of OpenTelemetry. The 5 s are the most the process then waits at
+its exit for a blocking call that still runs, a reload of a flag file for one. A second signal ends the shutdown at
+once; one that comes while OpenTelemetry is stopping cuts that stop, and the wait at exit still applies.
+
 ## Known differences
 
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
@@ -86,6 +98,8 @@ server:
 - A SIGHUP that arrives while flag sets are still being restored from `cacheDir` at the start is applied when the restore
   ends: it waits no longer than the pass timeout (the larger of five minutes and five polling intervals) before the
   restore stops waiting for segment stores and finishes. Until then the keys of the start stay in force.
+- A connection of HTTP/2 that has carried a change stream, open or ended, is closed when its socket takes nothing for
+  the 10 s of one write, the other requests on it with it; semaphore resets the stream.
 
 ## Limits of a targeting rule
 

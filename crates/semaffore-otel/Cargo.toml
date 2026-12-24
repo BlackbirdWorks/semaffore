@@ -28,6 +28,7 @@ reqwest = { workspace = true, features = ["blocking", "rustls"] }
 procfs = { version = "0.18", default-features = false }
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
+semaffore-stream = { path = "../semaffore-stream" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
 tracing.workspace = true
