@@ -378,20 +378,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/zizmor.tgz" -C "$RUNNER_TEMP" zizmor
       - name: Audit the workflows
         run: '"$RUNNER_TEMP/zizmor" --offline --no-progress .github'
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
       - name: Require 64-hex SHA-256 pins on BlackbirdWorks/toolkit actions
-        shell: bash
-        run: |
-          set -euo pipefail
-          repo='BlackbirdWorks/toolkit'
-          refs=$(grep -rniE "${repo}(/[^@[:space:]\"'},]*)?@" .github --include='*.yml' --include='*.yaml' \
-            | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
-          bad=$(printf '%s\n' "$refs" \
-            | grep -viE "^$|${repo}(/[^@[:space:]\"'},]*)?@[0-9a-f]{64}([\"'[:space:]},#]|$)" || true)
-          if [[ -n "$bad" ]]; then
-            echo "::error::${repo} actions must be pinned to a 64-hex SHA-256 commit:"
-            printf '%s\n' "$bad"
-            exit 1
-          fi
+        run: toolkit check action-pins --repo BlackbirdWorks/toolkit --length 64 .github
 
   fuzz:
     name: fuzz
