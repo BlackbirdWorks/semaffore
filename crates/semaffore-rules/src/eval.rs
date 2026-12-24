@@ -11,7 +11,7 @@ use thiserror::Error;
 
 use crate::ast::{CompareOp, Literal, Node, Query};
 use crate::context::EvalContext;
-use crate::num::{float_to_int, int_to_float, is_integral};
+use crate::num::{cmp_float_int, float_to_int, int_to_float, is_integral};
 
 /// What can go wrong while evaluating.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -193,14 +193,6 @@ impl<'a> Operand<'a> {
         }
     }
 
-    fn to_int(self) -> Option<i64> {
-        match self {
-            Self::Int(i) => Some(i),
-            Self::Float(f) => float_to_int(f),
-            Self::Missing | Self::Bool(_) | Self::Str(_) | Self::Other => None,
-        }
-    }
-
     const fn to_float(self) -> Option<f64> {
         match self {
             Self::Int(i) => Some(int_to_float(i)),
@@ -291,7 +283,16 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
                 | CompareOp::Le => from_ordering(op, have.as_ref().cmp(folded.as_str())),
             }
         }
-        Literal::Int(want) => from_ordering(op, left.to_int()?.cmp(want)),
+        // by exact value (semaphore's `IntOperation`): 5.5 is not 5, and 1e30 is above every integer
+        Literal::Int(want) => match left {
+            Operand::Int(have) => from_ordering(op, have.cmp(want)),
+            Operand::Float(have) => cmp_float_int(have, *want).map_or_else(
+                // NaN is unordered, not an error: only `ne` holds
+                || Some(matches!(op, CompareOp::Ne)),
+                |ord| from_ordering(op, ord),
+            ),
+            Operand::Missing | Operand::Bool(_) | Operand::Str(_) | Operand::Other => None,
+        },
         Literal::Float(want) => {
             let have = left.to_float()?;
             match op {
