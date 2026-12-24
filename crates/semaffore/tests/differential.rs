@@ -16,7 +16,9 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use sdkwriter::SdkWriter;
-use semaffore_testhelpers::{GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, free_port, wait_until};
+use semaffore_testhelpers::{
+    Fault, GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, StoreProxy, free_port, wait_until,
+};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
@@ -2078,4 +2080,382 @@ async fn both_relays_are_ready_degraded_with_a_flags_block_that_cannot_be_read()
         assert_eq!(go.2["invalidCount"], 1, "{name}");
         assert_eq!(go.2["startTimedOut"] == true, timed_out, "{name}");
     }
+}
+
+/// The two relays over one store behind a proxy that can hang or refuse one request: each has a bootstrap file and a
+/// cache directory of its own in `dir`, and they are run one after the other.
+struct Behind {
+    rig: Rig,
+    proxy: StoreProxy,
+    admin: aws_sdk_s3::Client,
+    http: reqwest::Client,
+}
+
+/// One of the two relays of a [`Behind`].
+struct Side {
+    /// The container of the Go relay, none for this one.
+    go: Option<String>,
+    dir: std::path::PathBuf,
+    api: u16,
+    ops: u16,
+}
+
+const BLOCK_FLAGS: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
+
+impl Behind {
+    async fn start() -> Self {
+        let mut rig = Rig::default();
+        let id = docker(&[
+            "run",
+            "--label",
+            &semaffore_testhelpers::containers::owned(),
+            "--rm",
+            "-d",
+            "-p",
+            "127.0.0.1::8000",
+            GOPHERSTACK_IMAGE,
+        ]);
+        assert!(!id.is_empty(), "no s3 emulator container");
+        rig.containers.push(id.clone());
+        let port: u16 = docker(&["port", &id, "8000/tcp"])
+            .lines()
+            .next()
+            .and_then(|line| line.rsplit(':').next())
+            .and_then(|port| port.parse().ok())
+            .unwrap();
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let base = format!("http://127.0.0.1:{port}");
+        wait_for("s3 emulator", String::new, async || {
+            http.get(format!("{base}/_gopherstack/health"))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+        })
+        .await;
+        let word = decode(WORD_B64);
+        let admin = aws_sdk_s3::Client::from_conf(
+            aws_sdk_s3::Config::builder()
+                .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
+                .region(aws_sdk_s3::config::Region::new("us-east-1"))
+                .endpoint_url(&base)
+                .force_path_style(true)
+                .credentials_provider(aws_sdk_s3::config::Credentials::new(
+                    &word, &word, None, None, "diff",
+                ))
+                .build(),
+        );
+        admin.create_bucket().bucket("diff").send().await.unwrap();
+        let proxy = StoreProxy::start(port).await.unwrap();
+        Self {
+            rig,
+            proxy,
+            admin,
+            http,
+        }
+    }
+
+    /// The bootstrap file of a relay with a `flags` block alone, and the relay itself, not started.
+    fn side(&mut self, dir: &std::path::Path, go: bool, settings: &str) -> Side {
+        let (api, ops) = (free_port(), free_port());
+        let name = if go { "go" } else { "semaffore" };
+        let cache = if go {
+            format!("/cfg/{name}-cache")
+        } else {
+            dir.join(format!("{name}-cache")).display().to_string()
+        };
+        std::fs::create_dir(dir.join(format!("{name}-cache"))).unwrap();
+        let text = format!(
+            "version: 2\n{settings}cacheDir: {cache}\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\nflags: {{sources: [{{connection: s, key: flags.yaml}}]}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n",
+            self.proxy.port()
+        );
+        std::fs::write(dir.join(format!("{name}.yaml")), text).unwrap();
+        let go = go.then(|| {
+            // the user of this process, so that what the Go relay writes into the cache directory can be removed
+            let user = Command::new("id").arg("-u").output().unwrap().stdout;
+            let id = docker(&[
+                "create",
+                "--label",
+                &semaffore_testhelpers::containers::owned(),
+                "--network",
+                "host",
+                "--user",
+                String::from_utf8_lossy(&user).trim(),
+                "-e",
+                &format!("DIFF_AK={WORD_B64}"),
+                "-e",
+                &format!("DIFF_SK={WORD_B64}"),
+                "-v",
+                &format!("{}:/cfg", dir.display()),
+                GO_RELAY_IMAGE,
+                "--config",
+                "/cfg/go.yaml",
+            ]);
+            assert!(!id.is_empty(), "the Go relay container was not made");
+            self.rig.containers.push(id.clone());
+            id
+        });
+        Side {
+            go,
+            dir: dir.to_owned(),
+            api,
+            ops,
+        }
+    }
+
+    fn run(&mut self, side: &Side) {
+        if let Some(id) = &side.go {
+            docker(&["start", id]);
+            return;
+        }
+        self.rig.child = Some(
+            Command::new(env!("CARGO_BIN_EXE_semaffore"))
+                .env("SEMAPHORE_CONFIG", side.dir.join("semaffore.yaml"))
+                .env("DIFF_AK", WORD_B64)
+                .env("DIFF_SK", WORD_B64)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+    }
+
+    /// A stop that lets the relay end its last save.
+    fn halt(&mut self, side: &Side) {
+        if let Some(id) = &side.go {
+            docker(&["stop", id]);
+        } else if let Some(mut child) = self.rig.child.take() {
+            Command::new("kill")
+                .args(["-TERM", &child.id().to_string()])
+                .status()
+                .unwrap();
+            child.wait().unwrap();
+        }
+    }
+
+    /// `config.flagSources` of `/info`, null while the relay does not answer.
+    async fn sources(&self, side: &Side) -> Value {
+        let url = format!("http://127.0.0.1:{}/info", side.ops);
+        let Ok(reply) = self.http.get(url).send().await else {
+            return Value::Null;
+        };
+        let text = reply.text().await.unwrap_or_default();
+        let info: Value = serde_json::from_str(&text).unwrap_or_default();
+        info["config"]["flagSources"].clone()
+    }
+
+    async fn until(&self, side: &Side, what: &str, met: impl Fn(&Value) -> bool) {
+        wait_for(what, String::new, async || met(&self.sources(side).await)).await;
+    }
+
+    /// `/readyz`, the answer for the flag of the block, and the named `/info` fields.
+    async fn seen(&self, side: &Side, fields: &[&str]) -> Value {
+        let base = format!("http://127.0.0.1:{}", side.api);
+        let ready = self
+            .http
+            .get(format!("{base}/readyz"))
+            .send()
+            .await
+            .unwrap();
+        let status = ready.status().as_u16();
+        let body = ready.text().await.unwrap();
+        let eval = self
+            .http
+            .post(format!("{base}/ofrep/v1/evaluate/flags/f"))
+            .header("content-type", "application/json")
+            .body(r#"{"context":{"targetingKey":"u"}}"#)
+            .send()
+            .await
+            .unwrap();
+        let answered = eval.status().as_u16();
+        let value: Value = serde_json::from_str(&eval.text().await.unwrap()).unwrap_or_default();
+        let sources = self.sources(side).await;
+        let info: serde_json::Map<String, Value> = fields
+            .iter()
+            .map(|&field| (field.to_owned(), sources[field].clone()))
+            .collect();
+        serde_json::json!({
+            "readyz": status, "body": body, "eval": answered, "value": value["value"], "info": info,
+        })
+    }
+}
+
+/// A directory that the Go image can use.
+fn shared_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    dir
+}
+
+/// How the store of a restored or cold `flags` block fails.
+#[derive(Clone)]
+struct StoreCase {
+    name: &'static str,
+    cached: bool,
+    fault: Fault,
+}
+
+/// What the relay of `side` shows at each moment of the case.
+async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<Value> {
+    const SETTLED: &[&str] = &[
+        "passes",
+        "failures",
+        "generation",
+        "lastError",
+        "incompleteSources",
+        "invalid",
+        "invalidCount",
+        "flags",
+        "restoredUnconfirmed",
+    ];
+    // not the pass and failure counts: semaphore cuts the read at the bound, this relay leaves it running (README)
+    const HUNG: &[&str] = &[
+        "generation",
+        "invalid",
+        "invalidCount",
+        "flags",
+        "restoredUnconfirmed",
+        "startTimedOut",
+    ];
+    if case.cached {
+        behind.proxy.set(Fault::None);
+        behind.run(side);
+        behind
+            .until(side, "the first run", |s| s["flagSets"] == 1)
+            .await;
+        behind.halt(side);
+    }
+    behind.proxy.set(case.fault.clone());
+    behind.run(side);
+    let mut seen = Vec::new();
+    if matches!(case.fault, Fault::Hang(_)) {
+        let restored = u64::from(case.cached);
+        behind
+            .until(side, "the hung start", |s| {
+                !s.is_null() && s["restoredUnconfirmed"].as_u64().unwrap_or_default() == restored
+            })
+            .await;
+        seen.push(
+            behind
+                .seen(side, &["restoredUnconfirmed", "invalidCount"])
+                .await,
+        );
+        behind
+            .until(side, "the start bound", |s| s["startTimedOut"] == true)
+            .await;
+        seen.push(behind.seen(side, HUNG).await);
+    } else {
+        behind
+            .until(side, "the first pass", |s| {
+                s["passes"] == 1 || s["failures"] == 1
+            })
+            .await;
+        seen.push(behind.seen(side, SETTLED).await);
+    }
+    behind.halt(side);
+    seen
+}
+
+fn without_go_image() -> bool {
+    let missing = !image_present(GO_RELAY_IMAGE);
+    if missing {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+        );
+        eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
+    }
+    missing
+}
+
+/// Issue #278: a `flags` block, restored from `cacheDir` or cold, whose store hangs on the flag file or refuses every
+/// request.
+#[tokio::test]
+async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    let case = |name, cached, fault| StoreCase {
+        name,
+        cached,
+        fault,
+    };
+    for case in [
+        case(
+            "restored, the read hangs",
+            true,
+            Fault::Hang("/diff/flags.yaml"),
+        ),
+        case("restored, the store refuses", true, Fault::Refuse("/diff")),
+        case(
+            "cold, the read hangs",
+            false,
+            Fault::Hang("/diff/flags.yaml"),
+        ),
+        case("cold, the store refuses", false, Fault::Refuse("/diff")),
+    ] {
+        let mut answers = Vec::new();
+        for go in [true, false] {
+            let dir = shared_dir();
+            let side = behind.side(dir.path(), go, "startTimeout: 10s\n");
+            answers.push(under_fault(&mut behind, &side, &case).await);
+        }
+        assert_eq!(answers[1], answers[0], "{}", case.name);
+    }
+}
+
+/// Issue #250: a read past its bound is counted in `slowReads`, the last good content serves, and the late answer is
+/// applied.
+#[tokio::test]
+async fn both_relays_count_a_read_past_its_bound_and_apply_its_late_answer() {
+    const FIELDS: &[&str] = &[
+        "slowReads",
+        "invalid",
+        "invalidCount",
+        "flags",
+        "generation",
+    ];
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    let mut answers = Vec::new();
+    for go in [true, false] {
+        behind.proxy.set(Fault::None);
+        put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, "flagSets: {pollInterval: 5s, jitter: 0}\n");
+        behind.run(&side);
+        behind
+            .until(&side, "the first run", |s| s["flagSets"] == 1)
+            .await;
+        // the HEAD of the next poll answers, the GET of the changed object is held
+        behind
+            .proxy
+            .set(Fault::Hang("/diff/flags.yaml?x-id=GetObject"));
+        let changed = BLOCK_FLAGS.replace("variation: a", "variation: b");
+        put(&behind.admin, "flags.yaml", &changed).await;
+        behind
+            .until(&side, "the slow read", |s| s["slowReads"] == 1)
+            .await;
+        let slow = behind.seen(&side, FIELDS).await;
+        behind.proxy.set(Fault::None);
+        behind
+            .until(&side, "the late answer", |s| {
+                s["slowReads"].is_null() && s["invalidCount"] == 0 && s["generation"] == 2
+            })
+            .await;
+        let late = behind.seen(&side, FIELDS).await;
+        behind.halt(&side);
+        answers.push([slow, late]);
+    }
+    assert_eq!(answers[1], answers[0]);
 }
