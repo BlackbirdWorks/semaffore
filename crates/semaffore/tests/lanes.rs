@@ -40,6 +40,8 @@ const OTHER_KEY: &str = "bmV3LWtleQ==";
 /// A flag source that the test steers.
 struct Double {
     files: Mutex<BTreeMap<String, String>>,
+    /// The modification time the listing reports for a file, in seconds; none for a file that is not here.
+    dates: Mutex<BTreeMap<&'static str, u64>>,
     lists: watch::Sender<u64>,
     /// Listings of anything else: the requests for flag files.
     file_lists: std::sync::atomic::AtomicU64,
@@ -60,6 +62,10 @@ struct Double {
     dropping: watch::Sender<u64>,
     /// What every read of a flag file answers instead of the file.
     read_fails: Mutex<Option<fn() -> SourceError>>,
+    /// The reads that `read_fails` failed.
+    failed_reads: std::sync::atomic::AtomicU64,
+    /// The same for the reads of the flag set files.
+    set_fails: Mutex<Option<fn() -> SourceError>>,
     /// A file whose next read never ends.
     hang_read: Mutex<Option<&'static str>>,
     /// Files that cannot be read, by name.
@@ -98,10 +104,13 @@ impl Double {
             hold_drop: AtomicBool::new(false),
             dropping: watch::channel(0).0,
             read_fails: Mutex::new(None),
+            set_fails: Mutex::new(None),
+            failed_reads: std::sync::atomic::AtomicU64::new(0),
             unreadable: Mutex::new(Vec::new()),
             hang_read: Mutex::new(None),
             list_fails: Mutex::new(None),
             files: Mutex::new(files),
+            dates: Mutex::new(BTreeMap::new()),
             lists: watch::channel(0).0,
             file_lists: std::sync::atomic::AtomicU64::new(0),
             hang: AtomicBool::new(false),
@@ -119,6 +128,13 @@ impl Double {
 
     fn put(&self, key: &str, text: &str) {
         self.files().insert(key.to_owned(), text.to_owned());
+    }
+
+    fn date(&self, key: &'static str, seconds: u64) {
+        self.dates
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key, seconds);
     }
 
     fn lists(&self) -> u64 {
@@ -220,10 +236,16 @@ impl Source for Double {
                 self.file_lists.fetch_add(1, Ordering::SeqCst);
             }
             let files = self.files();
+            let dates = self.dates.lock().unwrap_or_else(PoisonError::into_inner);
             Ok(files
                 .iter()
                 .filter(|(key, _)| key.starts_with(prefix))
-                .map(|(key, text)| Self::info(key, text))
+                .map(|(key, text)| ObjectInfo {
+                    modified: dates
+                        .get(key.as_str())
+                        .and_then(|at| std::time::UNIX_EPOCH.checked_add(Duration::from_secs(*at))),
+                    ..Self::info(key, text)
+                })
                 .collect())
         })
     }
@@ -244,6 +266,14 @@ impl Source for Double {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if let Some(error) = fails.filter(|_| !key.starts_with("sets/")) {
+                self.failed_reads.fetch_add(1, Ordering::SeqCst);
+                return Err(error());
+            }
+            let fails = *self
+                .set_fails
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(error) = fails.filter(|_| key.starts_with("sets/")) {
                 return Err(error());
             }
             if self
@@ -1624,6 +1654,113 @@ fn keyed(name: &str) -> String {
     )
 }
 
+/// A flag set that loses its API key to a flag set of another place keeps what it served, not what it holds while it
+/// loses.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_set_of_another_place_holds_while_it_loses_a_claim_never_stands_in() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    assert_eq!(rig.serves("z"), Some(1), "served");
+    // a comment makes the file another size, which is the version of this double
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    doubles[1].put("f.yaml", TWO);
+    rig.tick_until("the later place loses", || rig.serves("z").is_none())
+        .await;
+    doubles[1].put("f.yaml", "{");
+    rig.all_read(&doubles).await;
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the key is free", || rig.serves("z").is_some())
+        .await;
+    assert_eq!(rig.serves("z"), Some(1), "the last served content");
+    rig.stopped().await;
+}
+
+/// The build of a flag set that loses a claim is served as soon as the winner is gone, with its own date: `/info` and
+/// the date check of the config sync read it from the snapshot (semaphore `stage.dateOf`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_losing_build_is_served_with_its_own_date() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    doubles[1].date("f.yaml", 1_600_000_000);
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    let date = || {
+        let snapshot = rig.registry.load();
+        snapshot.modified().get("z").map(|at| at.as_second())
+    };
+    assert_eq!(date(), Some(1_600_000_000), "served");
+    doubles[1].date("f.yaml", 1_700_000_000);
+    doubles[1].put("f.yaml", TWO);
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    rig.tick_until("the later place loses", || rig.serves("z").is_none())
+        .await;
+    // the later place is not read again: what is served next is what it published while it lost
+    rig.hold_pass(&doubles[1]).await;
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the key is free", || rig.serves("z").is_some())
+        .await;
+    assert_eq!(rig.serves("z"), Some(2), "the losing build");
+    assert_eq!(date(), Some(1_700_000_000), "and its date");
+    // served now, so it is what a broken flag file leaves in place
+    doubles[1].put("f.yaml", "{");
+    rig.end_pass(&doubles[1]).await;
+    rig.all_read(&doubles).await;
+    assert_eq!(rig.serves("z"), Some(2), "what was served stays");
+    assert_eq!(date(), Some(1_700_000_000), "with its date");
+    rig.stopped().await;
+}
+
+/// A name that two places define is told once by each pass that merges it.
+#[tokio::test]
+async fn a_name_of_two_places_is_told_once_for_each_pass() {
+    const TOLD: &str = "a flag set name is defined twice";
+    let logs = capture_logs();
+    let doubles = [Double::new(SET, ONE), Double::new(SET, TWO)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    for pass in 3..=5 {
+        let before = logs.lines_with(TOLD);
+        rig.schedule.tick();
+        rig.passes(pass).await;
+        assert_eq!(
+            logs.lines_with(TOLD),
+            before.saturating_add(1),
+            "pass {pass}"
+        );
+    }
+    rig.stopped().await;
+}
+
+/// A flag set file that loses its API key in one place does not stop the served flag set of the same name of another
+/// place from being kept as served: its last good content is what stands in (semaphore `choose`, by file).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loser_of_the_same_name_does_not_stop_the_served_set_from_being_kept() {
+    let other = format!(
+        "name: x\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&other, ONE)];
+    doubles[0].put("sets/w.yaml", &keyed("w"));
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    assert_eq!(rig.serves("w"), Some(1), "the key of the first place");
+    doubles[1].put("f.yaml", TWO);
+    rig.tick_until("the later place serves x", || rig.serves("x") == Some(2))
+        .await;
+    doubles[1].put("f.yaml", "{");
+    rig.all_read(&doubles).await;
+    assert_eq!(rig.serves("x"), Some(2), "the last good content");
+    rig.stopped().await;
+}
+
 /// A flag set that was taken over and is kept unread by a bound hands its content on to the next place.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_taken_over_flag_set_kept_unread_hands_its_content_on() {
@@ -1999,4 +2136,998 @@ async fn a_build_that_is_not_served_keeps_the_segments_file_listed() {
         assert_eq!(listed(), before, "{}: the listing fails", case.name);
         rig.stopped().await;
     }
+}
+
+/// The build of a flag set that loses a claim is not handed to the place that replaces its own, as nobody was served it.
+/// What was served before the loss is handed over (semaphore `lastGood` stays with the file).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_losing_build_is_not_taken_over_by_a_new_place() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    doubles[1].put("f.yaml", TWO);
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    rig.tick_until("the later place loses", || rig.serves("z").is_none())
+        .await;
+    doubles[1].put("f.yaml", "{");
+    let before = rig.status.passes();
+    rig.sources.send_replace(vec![
+        SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets/".to_owned()),
+            key: None,
+        },
+        SetSource {
+            connection: "c1".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        },
+    ]);
+    rig.passes(before.saturating_add(2)).await;
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the winner is gone", || rig.serves("x").is_none())
+        .await;
+    rig.all_read(&doubles).await;
+    assert_eq!(
+        rig.serves("z"),
+        Some(1),
+        "what was served before the loss, never the losing build"
+    );
+    rig.stopped().await;
+}
+
+/// A flag set that only ever lost a claim was never served, so a broken flag file leaves nothing for it to serve once
+/// the winner is gone (semaphore `lastGood` takes nothing of a loser).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_set_that_only_ever_lost_is_not_served_from_what_it_loaded() {
+    let other = format!(
+        "name: y\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&other, ONE)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    // z takes the place of y with the key of x: nothing ever served it
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    doubles[1].put("f.yaml", TWO);
+    rig.tick_until("the later place loses", || rig.serves("y").is_none())
+        .await;
+    rig.all_read(&doubles).await;
+    assert_eq!(rig.serves("z"), None, "the earlier place has the key");
+    doubles[1].put("f.yaml", "{");
+    rig.all_read(&doubles).await;
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the winner is gone", || rig.serves("x").is_none())
+        .await;
+    rig.all_read(&doubles).await;
+    assert_eq!(rig.serves("z"), None, "nothing was ever served for z");
+    rig.stopped().await;
+}
+
+/// A claim that is released while the losing lane is in a pass, with a flag file that it cannot use, serves the build
+/// that had lost, and the pass does not take it back: what was served is what stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_released_while_its_lane_is_in_a_pass_stays_served() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    doubles[1].put("f.yaml", TWO);
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    rig.tick_until("the later place loses", || rig.serves("z").is_none())
+        .await;
+    doubles[1].put("f.yaml", "{");
+    doubles[1].block.store(true, Ordering::SeqCst);
+    // tick until it was the later place, which then is inside a pass and has read no flag file
+    loop {
+        let before = rig.status.passes();
+        rig.schedule.tick();
+        tokio::select! {
+            () = doubles[1].parked() => break,
+            () = rig.passes(before.saturating_add(1)) => {}
+        }
+    }
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the key is free", || rig.serves("z").is_some())
+        .await;
+    assert_eq!(rig.serves("z"), Some(2), "the build that had lost");
+    let before = rig.status.passes();
+    doubles[1].let_go();
+    rig.passes(before.saturating_add(1)).await;
+    assert_eq!(rig.serves("z"), Some(2), "the pass does not take it back");
+    rig.all_read(&doubles).await;
+    assert_eq!(rig.serves("z"), Some(2), "and it is what was served");
+    rig.stopped().await;
+}
+
+/// A build released while its lane is in a pass that no longer lists its flag set file is not kept: the file coming back
+/// with nothing usable does not serve the content from before it was removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_released_by_a_pass_without_its_file_is_not_kept() {
+    let z = format!("{}#\n", keyed("z"));
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&keyed("w"), ONE)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    doubles[1].put("f.yaml", TWO);
+    doubles[1].put("sets/x.yaml", &z);
+    // the later place has the key of the earlier one: it loses, and holds what it built
+    rig.tick_until("the later place loses", || rig.serves("z").is_none())
+        .await;
+    rig.all_read(&doubles).await;
+    doubles[1].block.store(true, Ordering::SeqCst);
+    loop {
+        let before = rig.status.passes();
+        rig.schedule.tick();
+        tokio::select! {
+            () = doubles[1].parked() => break,
+            () = rig.passes(before.saturating_add(1)) => {}
+        }
+    }
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the key is free", || rig.serves("z") == Some(2))
+        .await;
+    doubles[1].files().remove("sets/x.yaml");
+    let before = rig.status.passes();
+    doubles[1].let_go();
+    rig.passes(before.saturating_add(1)).await;
+    assert_eq!(rig.serves("z"), None, "its file is gone");
+    doubles[1].put("f.yaml", "{");
+    doubles[1].put("sets/x.yaml", &z);
+    rig.all_read(&doubles).await;
+    assert_eq!(rig.serves("z"), None, "nothing from before the removal");
+    rig.stopped().await;
+}
+
+/// A flag set file renamed while its segments file is not valid serves nothing, and is not told as kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renamed_flag_set_file_with_broken_segments_is_not_told_as_kept() {
+    let set = "name: z\nflags:\n  - key: f.yaml\n";
+    let double = Double::new(set, ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    assert_eq!(rig.serves("z"), Some(1), "served");
+    double.put("s.yaml", "{");
+    double.put("sets/y.yaml", &format!("{set}segments:\n  - key: s.yaml\n"));
+    double.files().remove("sets/x.yaml");
+    rig.all_read(std::slice::from_ref(&double)).await;
+    assert_eq!(rig.serves("z"), None, "nothing is served");
+    let kept: Vec<bool> = rig
+        .status
+        .report()
+        .place
+        .invalid
+        .iter()
+        .filter(|file| file.file == "c0/sets/y.yaml")
+        .map(|file| file.kept_previous)
+        .collect();
+    assert_eq!(kept, [false], "told as not kept");
+    rig.stopped().await;
+}
+
+/// A lost name or public flag key is a lost claim like a lost API key, also between two flag sets of one place: once the
+/// winner is gone and the flag file cannot be used, the loser serves what it served before the loss, whatever its
+/// definition said while it lost (semaphore `choose`, `serveLastGood`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_loser_serves_the_content_from_before_the_loss() {
+    struct Case {
+        name: &'static str,
+        /// The losing flag set and the winner; `$KEY` is the loser's own API key, `$OTHER` another one.
+        loser: &'static str,
+        winner: &'static str,
+        /// The flag files of the loser while it loses, when its definition changes then.
+        losing: Option<&'static str>,
+        same_place: bool,
+        /// The flags of the loser once the winner is gone; none when it serves nothing.
+        want: Option<usize>,
+    }
+    const PRIVATE: &str = "name: z\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
+    const PUBLIC: &str = "name: z\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
+    let cases = [
+        Case {
+            name: "a name, to another place",
+            loser: PRIVATE,
+            winner: "name: z\napiKeys: [$OTHER]\nflags:\n  - key: w.yaml\n",
+            losing: None,
+            same_place: false,
+            want: Some(2),
+        },
+        Case {
+            name: "a name, in one place",
+            loser: PRIVATE,
+            winner: "name: z\napiKeys: [$OTHER]\nflags:\n  - key: w.yaml\n",
+            losing: None,
+            same_place: true,
+            // semaphore serves 2 here; a place keeps one content for a name, which the winner had: nothing is served,
+            // never the winner's flags under the loser's key
+            want: None,
+        },
+        Case {
+            name: "an API key, in one place",
+            loser: PRIVATE,
+            winner: "name: w\napiKeys: [$KEY]\nflags:\n  - key: w.yaml\n",
+            losing: None,
+            same_place: true,
+            want: Some(2),
+        },
+        Case {
+            name: "a public flag key, to another place",
+            loser: PUBLIC,
+            winner: "name: w\nflags:\n  - key: w.yaml\n",
+            losing: None,
+            same_place: false,
+            want: Some(2),
+        },
+        Case {
+            name: "a file that the losing definition leaves out",
+            loser: PRIVATE,
+            winner: "name: w\napiKeys: [$KEY]\nflags:\n  - key: w.yaml\n",
+            losing: Some("name: z\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n"),
+            same_place: false,
+            // the whole content from before the loss, the file that was left out included
+            want: Some(2),
+        },
+    ];
+    for case in cases {
+        let text = |set: &str| {
+            set.replace("$KEY", &decoded(SERVED_KEY))
+                .replace("$OTHER", &decoded(OTHER_KEY))
+        };
+        let other = ONE.replace("one", "other");
+        let loser = Double::new(&text(case.loser), ONE);
+        loser.put("g.yaml", &other);
+        let first = Double::new("name: y\nflags:\n  - key: y.yaml\n", ONE);
+        first.put("y.yaml", &ONE.replace("one", "y"));
+        let doubles = if case.same_place {
+            vec![Arc::clone(&loser)]
+        } else {
+            vec![Arc::clone(&first), Arc::clone(&loser)]
+        };
+        let winner = Arc::clone(&doubles[0]);
+        let rig = Rig::start(&doubles);
+        rig.passes(u64::try_from(doubles.len()).unwrap_or_default())
+            .await;
+        assert_eq!(rig.serves("z"), Some(2), "{}: served", case.name);
+        // the winner is the smaller object key, for a winner in the same place
+        // its flag key is one of the loser's, which two public flag sets claim
+        winner.put("w.yaml", ONE);
+        winner.put("sets/a.yaml", &text(case.winner));
+        // the claim is taken before the loser changes: what it holds from here on is never served
+        rig.all_read(&doubles).await;
+        loser.put("g.yaml", &other.replace("other", "changed"));
+        loser.put("f.yaml", TWO);
+        if let Some(losing) = case.losing {
+            loser.put("sets/x.yaml", &text(losing));
+        }
+        rig.all_read(&doubles).await;
+        loser.put("f.yaml", "{");
+        loser.put("g.yaml", "{");
+        rig.all_read(&doubles).await;
+        winner.files().remove("sets/a.yaml");
+        rig.all_read(&doubles).await;
+        assert_eq!(rig.serves("z"), case.want, "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// A lane that finishes before an earlier place has published its claim is served until it does, so what it served then
+/// is what it keeps.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_served_before_an_earlier_place_claims_is_kept() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    // the earlier place is inside a pass that will find the claim
+    doubles[0].block.store(true, Ordering::SeqCst);
+    loop {
+        let before = rig.status.passes();
+        rig.schedule.tick();
+        tokio::select! {
+            () = doubles[0].parked() => break,
+            () = rig.passes(before.saturating_add(1)) => {}
+        }
+    }
+    doubles[1].put("f.yaml", TWO);
+    rig.tick_until("the later place serves", || rig.serves("z") == Some(2))
+        .await;
+    doubles[0].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    doubles[0].let_go();
+    rig.tick_until("the earlier place has the name", || {
+        rig.serves("z") == Some(1)
+    })
+    .await;
+    doubles[1].put("f.yaml", "{");
+    rig.all_read(&doubles).await;
+    doubles[0].files().remove("sets/x.yaml");
+    rig.all_read(&doubles).await;
+    assert_eq!(rig.serves("z"), Some(2), "what was served before the loss");
+    rig.stopped().await;
+}
+
+/// One thing that a pass holds from before a loss.
+struct Overlap {
+    name: &'static str,
+    /// The entries of the losing flag set.
+    entries: &'static str,
+    /// The files of the losing place at the start, and the ones that change while it loses.
+    first: Vec<(&'static str, String)>,
+    newer: Vec<(&'static str, String)>,
+    /// What the running pass cannot use: a flag file that is not valid, or a prefix that cannot be listed.
+    broken: Option<&'static str>,
+    denied: Option<&'static str>,
+    /// Whether the losing flag set serves the newer content.
+    is_newer: fn(&Rig) -> bool,
+}
+
+fn overlaps() -> Vec<Overlap> {
+    let other = |flags: &str| flags.replace("one:", "other:").replace("two:", "more:");
+    vec![
+        Overlap {
+            name: "a flag file",
+            entries: "flags:\n  - key: f.yaml\n  - key: g.yaml\n",
+            first: vec![("g.yaml", other(ONE))],
+            newer: vec![("f.yaml", TWO.to_owned()), ("g.yaml", other(TWO))],
+            broken: Some("f.yaml"),
+            denied: None,
+            is_newer: |rig| rig.serves("z") == Some(4),
+        },
+        Overlap {
+            name: "a flag file listing",
+            entries: "flags:\n  - prefix: fl/\n",
+            first: vec![("fl/f.yaml", ONE.to_owned())],
+            newer: vec![("fl/g.yaml", other(ONE))],
+            broken: None,
+            denied: Some("fl/"),
+            is_newer: |rig| rig.serves("z") == Some(2),
+        },
+        Overlap {
+            name: "a segment provider",
+            entries: "flags:\n  - key: f.yaml\nsegments:\n  - prefix: seg/\n",
+            first: vec![("seg/s.yaml", SEGMENTS.replace("name: s", "name: before"))],
+            newer: vec![("seg/s.yaml", SEGMENTS.to_owned())],
+            broken: None,
+            denied: Some("seg/"),
+            is_newer: |rig| rig.segmented("z"),
+        },
+    ]
+}
+
+/// A pass that was running when the claim was released does not know what the release served: none of what it holds
+/// from before the loss replaces that, whether it is a flag file, a flag file listing or a segment provider.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_that_overlaps_a_release_puts_no_older_content_back() {
+    for case in overlaps() {
+        let z = format!(
+            "name: z\napiKeys: [{}]\n{}",
+            decoded(OTHER_KEY),
+            case.entries
+        );
+        let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+        for (key, text) in &case.first {
+            doubles[1].put(key, text);
+        }
+        let rig = Rig::start(&doubles);
+        rig.passes(2).await;
+        let three = format!("{TWO}{}", ONE.replace("one:", "three:"));
+        doubles[0].put("w.yaml", &three);
+        doubles[0].put(
+            "sets/x.yaml",
+            &format!("{}#\n", keyed("z").replace("f.yaml", "w.yaml")),
+        );
+        rig.tick_until("the later place loses", || rig.serves("z") == Some(3))
+            .await;
+        rig.all_read(&doubles).await;
+        for (key, text) in &case.newer {
+            doubles[1].put(key, text);
+        }
+        rig.all_read(&doubles).await;
+        if let Some(file) = case.broken {
+            doubles[1].put(file, "{");
+        }
+        *doubles[1]
+            .denied
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = case.denied;
+        doubles[1].block.store(true, Ordering::SeqCst);
+        loop {
+            let before = rig.status.passes();
+            rig.schedule.tick();
+            tokio::select! {
+                () = doubles[1].parked() => break,
+                () = rig.passes(before.saturating_add(1)) => {}
+            }
+        }
+        doubles[0].files().remove("sets/x.yaml");
+        rig.tick_until("the winner is gone", || (case.is_newer)(&rig))
+            .await;
+        let before = rig.status.passes();
+        doubles[1].let_go();
+        rig.passes(before.saturating_add(1)).await;
+        assert!(
+            (case.is_newer)(&rig),
+            "{}: the pass that overlapped",
+            case.name
+        );
+        rig.all_read(&doubles).await;
+        assert!((case.is_newer)(&rig), "{}: the passes after it", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// A pass that the request limit cuts keeps the last full read of a losing flag set: once the winner goes, that read
+/// is served, as semaphore serves the last version it read in full.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_pass_keeps_the_last_full_read_of_a_losing_set() {
+    struct Case {
+        name: &'static str,
+        /// Whether the losing flag set was served before it lost.
+        served: bool,
+        /// How the read of the changed flag set file fails in the cut pass, when it does.
+        set_file: Option<fn() -> SourceError>,
+        want: Option<usize>,
+    }
+    let throttled: fn() -> SourceError = || SourceError::Throttled;
+    let hard: fn() -> SourceError = || SourceError::failed("down");
+    let cases = [
+        Case {
+            name: "a set that was served",
+            served: true,
+            set_file: None,
+            want: Some(2),
+        },
+        Case {
+            name: "a set that was never served",
+            served: false,
+            set_file: None,
+            want: Some(2),
+        },
+        Case {
+            name: "served, the set file read throttled",
+            served: true,
+            set_file: Some(throttled),
+            want: Some(2),
+        },
+        Case {
+            name: "never served, the set file read throttled",
+            served: false,
+            set_file: Some(throttled),
+            want: Some(2),
+        },
+        Case {
+            name: "served, the set file read failed",
+            served: true,
+            set_file: Some(hard),
+            want: Some(1),
+        },
+        Case {
+            name: "never served, the set file read failed",
+            served: false,
+            set_file: Some(hard),
+            want: None,
+        },
+    ];
+    for case in cases {
+        let z = format!(
+            "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+            decoded(OTHER_KEY)
+        );
+        let three = format!("{TWO}{}", ONE.replace("one:", "three:"));
+        let winner = format!("{}#\n", keyed("z").replace("f.yaml", "w.yaml"));
+        let first = if case.served {
+            keyed("x")
+        } else {
+            winner.clone()
+        };
+        let doubles = [Double::new(&first, ONE), Double::new(&z, ONE)];
+        doubles[0].put("w.yaml", &three);
+        // the set that was never served comes only once the winner has the name
+        if !case.served {
+            doubles[1].files().remove("sets/x.yaml");
+        }
+        let rig = Rig::start(&doubles);
+        rig.all_read(&doubles).await;
+        doubles[0].put("sets/x.yaml", &winner);
+        rig.tick_until("the later place loses", || rig.serves("z") == Some(3))
+            .await;
+        doubles[1].put("sets/x.yaml", &z);
+        rig.all_read(&doubles).await;
+        doubles[1].put("f.yaml", TWO);
+        rig.all_read(&doubles).await;
+        // the next version is not read: the request limit cuts the pass
+        *doubles[1]
+            .read_fails
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
+        doubles[1].put("f.yaml", &three);
+        if case.set_file.is_some() {
+            *doubles[1]
+                .set_fails
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = case.set_file;
+            doubles[1].put("sets/x.yaml", &format!("{z}#\n"));
+        }
+        // the request limit then holds the listing of that place back too: only the winner's place is waited for
+        rig.read_failed(&doubles[1]).await;
+        rig.all_read(&doubles[..1]).await;
+        doubles[0].files().remove("sets/x.yaml");
+        rig.all_read(&doubles[..1]).await;
+        assert_eq!(rig.serves("z"), case.want, "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// A flag set file that is refused while its set loses a claim publishes nothing that was read while losing: once the
+/// winner goes, the set serves what it served before the loss, and a set that was never served serves nothing
+/// (semaphore `assignClaims`: a refused file has no current version, so only its last good one stands).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_file_of_a_losing_set_serves_nothing_read_while_losing() {
+    struct Case {
+        name: &'static str,
+        /// Whether the losing flag set was served before it lost.
+        served: bool,
+        want: Option<usize>,
+    }
+    let cases = [
+        Case {
+            name: "a set that was served",
+            served: true,
+            want: Some(1),
+        },
+        Case {
+            name: "a set that was never served",
+            served: false,
+            want: None,
+        },
+    ];
+    for case in cases {
+        let z = format!(
+            "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+            decoded(OTHER_KEY)
+        );
+        let three = format!("{TWO}{}", ONE.replace("one:", "three:"));
+        let winner = format!("{}#\n", keyed("z").replace("f.yaml", "w.yaml"));
+        let first = if case.served {
+            keyed("x")
+        } else {
+            winner.clone()
+        };
+        let doubles = [Double::new(&first, ONE), Double::new(&z, ONE)];
+        doubles[0].put("w.yaml", &three);
+        // the set that was never served comes only once the winner has the name
+        if !case.served {
+            doubles[1].files().remove("sets/x.yaml");
+        }
+        let rig = Rig::start(&doubles);
+        rig.all_read(&doubles).await;
+        doubles[0].put("sets/x.yaml", &winner);
+        rig.tick_until("the later place loses", || rig.serves("z") == Some(3))
+            .await;
+        doubles[1].put("sets/x.yaml", &z);
+        rig.all_read(&doubles).await;
+        doubles[1].put("f.yaml", TWO);
+        rig.all_read(&doubles).await;
+        // a leading slash is refused
+        doubles[1].put("sets/x.yaml", &z.replace("key: f.yaml", "key: /f.yaml"));
+        rig.all_read(&doubles).await;
+        doubles[0].files().remove("sets/x.yaml");
+        rig.all_read(&doubles).await;
+        assert_eq!(rig.serves("z"), case.want, "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// A failed pass says again what its lane delivered last. A build that was served and committed since is not told as
+/// one that no merge has served: a new place takes over that build, not what was served before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_pass_after_a_commit_hands_on_what_was_served() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let three = format!("{TWO}{}", ONE.replace("one:", "three:"));
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    doubles[0].put("w.yaml", &three);
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    doubles[1].put("f.yaml", TWO);
+    rig.tick_until("the newer content is served", || rig.serves("z") == Some(2))
+        .await;
+    // the later place hangs inside its next pass, and a winner claims the name meanwhile
+    doubles[1].hang.store(true, Ordering::SeqCst);
+    loop {
+        let before = rig.status.passes();
+        rig.schedule.tick();
+        tokio::select! {
+            () = doubles[1].parked() => break,
+            () = rig.passes(before.saturating_add(1)) => {}
+        }
+    }
+    doubles[0].put(
+        "sets/x.yaml",
+        &format!("{}#\n", keyed("z").replace("f.yaml", "w.yaml")),
+    );
+    rig.tick_until("the later place loses", || rig.serves("z") == Some(3))
+        .await;
+    let before = rig.status.passes();
+    rig.bound.tick();
+    rig.passes(before.saturating_add(1)).await;
+    // a new place for the second source, which never reads it
+    rig.sources.send_replace(vec![
+        SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets/".to_owned()),
+            key: None,
+        },
+        SetSource {
+            connection: "c1".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        },
+    ]);
+    let mut parked = doubles[1].parked.subscribe();
+    let taken_over = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= 2))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(taken_over, "the new place reads");
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the winner is gone", || rig.serves("z") != Some(3))
+        .await;
+    assert_eq!(rig.serves("z"), Some(2), "what was served last");
+    rig.stopped().await;
+}
+
+/// A third API key, in base64.
+const THIRD_KEY: &str = "dGhpcmQta2V5";
+
+impl Rig {
+    /// Tick until two flag file reads of `double` failed: a lane delivers a pass before it starts the next one, so the
+    /// first pass that a failure cut has then been told.
+    async fn read_failed(&self, double: &Double) {
+        self.tick_until("a read failed", || {
+            double.failed_reads.load(Ordering::SeqCst) > 1
+        })
+        .await;
+    }
+
+    /// Tick until the pass of the place of `double` is inside its listing, and hold it there.
+    async fn hold_pass(&self, double: &Double) {
+        double.block.store(true, Ordering::SeqCst);
+        loop {
+            let before = self.status.passes();
+            self.schedule.tick();
+            tokio::select! {
+                () = double.parked() => break,
+                () = self.passes(before.saturating_add(1)) => {}
+            }
+        }
+    }
+
+    /// Let the held pass of `double` end.
+    async fn end_pass(&self, double: &Double) {
+        let before = self.status.passes();
+        double.let_go();
+        self.passes(before.saturating_add(1)).await;
+    }
+
+    /// Tick until the place of each double has ended a pass that started after this call: it listed twice more, and a
+    /// lane starts a pass only once the one before is delivered. A count of passes alone may all be of one place.
+    async fn all_read(&self, doubles: &[Arc<Double>]) {
+        let want: Vec<u64> = doubles
+            .iter()
+            .map(|d| d.lists().saturating_add(2))
+            .collect();
+        self.tick_until("every place read", || {
+            doubles
+                .iter()
+                .zip(&want)
+                .all(|(d, want)| d.lists() >= *want)
+        })
+        .await;
+    }
+}
+
+/// A flag set `name` with the key `key` (in base64) and the one flag file `file`.
+fn with_key(name: &str, key: &str, file: &str) -> String {
+    format!(
+        "name: {name}\napiKeys: [{}]\nflags:\n  - key: {file}\n",
+        decoded(key)
+    )
+}
+
+/// A place whose winner `z` has the name, three flags and the key `SERVED_KEY`.
+fn winner_of_z() -> Arc<Double> {
+    let winner = Double::new(&with_key("z", SERVED_KEY, "w.yaml"), ONE);
+    let three = format!("{TWO}{}", ONE.replace("one:", "three:"));
+    winner.put("w.yaml", &three);
+    winner
+}
+
+/// Two flag set files of one place may name one flag set and one child file. What one of them was served with never
+/// stands in for a child file that the other cannot use: its API keys would get the flags or segments of the first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_child_file_never_stands_in_for_another_flag_set_file() {
+    struct Case {
+        name: &'static str,
+        /// The entries of the first and of the second flag set file.
+        first: &'static str,
+        second: &'static str,
+        /// The shared child file that is broken.
+        child: &'static str,
+        /// The flags the second file serves once the first one is gone.
+        want: Option<usize>,
+    }
+    let cases = [
+        Case {
+            name: "a flag file",
+            first: "flags:\n  - key: f.yaml\n",
+            second: "flags:\n  - key: f.yaml\n  - key: g.yaml\n",
+            child: "f.yaml",
+            want: Some(1),
+        },
+        Case {
+            name: "a segments file",
+            first: "flags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n",
+            second: "flags:\n  - key: g.yaml\nsegments:\n  - key: seg/s.yaml\n",
+            child: "seg/s.yaml",
+            want: None,
+        },
+    ];
+    for case in cases {
+        let set =
+            |key: &str, entries: &str| format!("name: z\napiKeys: [{}]\n{entries}", decoded(key));
+        let double = Double::new(&set(SERVED_KEY, case.second), ONE);
+        double.put("sets/a.yaml", &set(OTHER_KEY, case.first));
+        double.put("g.yaml", &ONE.replace("one:", "other:"));
+        double.put("seg/s.yaml", SEGMENTS);
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        assert!(rig.serves("z").is_some(), "{}: the first file", case.name);
+        double.put(case.child, "{");
+        rig.all_read(&[Arc::clone(&double)]).await;
+        double.files().remove("sets/a.yaml");
+        rig.all_read(&[Arc::clone(&double)]).await;
+        assert_eq!(rig.serves("z"), case.want, "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// A build that loses a claim keeps its own segment provider: once it is served, a later listing that fails keeps that
+/// one, not one that an overlapping pass made and never served.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_released_build_keeps_its_own_segment_provider() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\nsegments:\n  - prefix: seg/\n",
+        decoded(OTHER_KEY)
+    );
+    let doubles = [winner_of_z(), Double::new(&z, ONE)];
+    doubles[1].files().remove("sets/x.yaml");
+    doubles[1].put("seg/s.yaml", SEGMENTS);
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    doubles[1].put("sets/x.yaml", &z);
+    rig.all_read(&doubles).await;
+    rig.hold_pass(&doubles[1]).await;
+    doubles[1].put("f.yaml", "{");
+    doubles[1].put("seg/s.yaml", &SEGMENTS.replace("name: s", "name: before"));
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the winner is gone", || rig.segmented("z"))
+        .await;
+    rig.end_pass(&doubles[1]).await;
+    *doubles[1]
+        .denied
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("seg/");
+    doubles[1].put("f.yaml", TWO);
+    rig.tick_until("the new flags are served", || rig.serves("z") == Some(2))
+        .await;
+    assert!(
+        rig.segmented("z"),
+        "the segments of the build that was served"
+    );
+    rig.stopped().await;
+}
+
+/// A release during a pass gives the losing set its content back, not its turn: a flag set file that the pass found
+/// invalid still yields its API key to a readable one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_during_a_pass_leaves_an_invalid_file_yielding() {
+    let doubles = [
+        Double::new(&keyed("x"), ONE),
+        Double::new(&with_key("z", OTHER_KEY, "f.yaml"), ONE),
+        Double::new(&keyed("v"), ONE),
+    ];
+    let rig = Rig::start(&doubles);
+    rig.passes(3).await;
+    doubles[1].put("f.yaml", TWO);
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    rig.tick_until("the second place loses", || rig.serves("z").is_none())
+        .await;
+    rig.all_read(&doubles).await;
+    rig.hold_pass(&doubles[1]).await;
+    doubles[1].put("sets/x.yaml", "{");
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the key is free", || rig.serves("z") == Some(2))
+        .await;
+    rig.end_pass(&doubles[1]).await;
+    assert_eq!(rig.serves("z"), None, "the invalid file yields");
+    assert_eq!(rig.serves("v"), Some(1), "to the readable one");
+    rig.stopped().await;
+}
+
+/// A release during a pass that ends with only a fallback, or with nothing to serve, keeps the released build served.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_release_during_a_pass_with_only_a_fallback_keeps_the_released_build() {
+    struct Case {
+        name: &'static str,
+        /// Whether the losing flag set was served before it lost.
+        served: bool,
+        /// What changes while the pass is held.
+        changes: Vec<(&'static str, String)>,
+        want: usize,
+    }
+    let cases = [
+        Case {
+            name: "new API keys and a flag file that is not valid",
+            served: true,
+            changes: vec![
+                (
+                    "sets/x.yaml",
+                    format!("{}##\n", with_key("z", THIRD_KEY, "f.yaml")),
+                ),
+                ("f.yaml", "{".to_owned()),
+            ],
+            want: 2,
+        },
+        Case {
+            name: "never served, its flag set file is not valid now",
+            served: false,
+            changes: vec![("sets/x.yaml", "{".to_owned())],
+            want: 1,
+        },
+    ];
+    for case in cases {
+        let z = with_key("z", OTHER_KEY, "f.yaml");
+        let doubles = [winner_of_z(), Double::new(&z, ONE)];
+        let winner = with_key("z", SERVED_KEY, "w.yaml");
+        if case.served {
+            doubles[0].files().remove("sets/x.yaml");
+        } else {
+            doubles[1].files().remove("sets/x.yaml");
+        }
+        let rig = Rig::start(&doubles);
+        rig.passes(2).await;
+        if case.served {
+            doubles[0].put("sets/x.yaml", &winner);
+            rig.tick_until("the later place loses", || rig.serves("z") == Some(3))
+                .await;
+            doubles[1].put("f.yaml", TWO);
+        } else {
+            doubles[1].put("sets/x.yaml", &z);
+        }
+        rig.all_read(&doubles).await;
+        rig.hold_pass(&doubles[1]).await;
+        for (key, text) in &case.changes {
+            doubles[1].put(key, text);
+        }
+        doubles[0].files().remove("sets/x.yaml");
+        rig.tick_until("the winner is gone", || rig.serves("z") == Some(case.want))
+            .await;
+        rig.end_pass(&doubles[1]).await;
+        assert_eq!(rig.serves("z"), Some(case.want), "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// A new build under other API keys that overlaps a release hands on the released build, not what was served before it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_build_hands_on_what_the_release_served() {
+    let doubles = [
+        Double::new(&keyed("x"), ONE),
+        Double::new(&with_key("z", OTHER_KEY, "f.yaml"), ONE),
+    ];
+    doubles[0].put("sets/y.yaml", &with_key("y", THIRD_KEY, "f.yaml"));
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    doubles[1].put("f.yaml", TWO);
+    doubles[1].put("sets/x.yaml", &format!("{}#\n", keyed("z")));
+    rig.tick_until("the later place loses", || rig.serves("z").is_none())
+        .await;
+    rig.all_read(&doubles).await;
+    rig.hold_pass(&doubles[1]).await;
+    let third = format!("{}##\n", with_key("z", THIRD_KEY, "f.yaml"));
+    doubles[1].put("sets/x.yaml", &third);
+    doubles[1].put("f.yaml", &format!("{TWO}{}", ONE.replace("one:", "three:")));
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the key is free", || rig.serves("z") == Some(2))
+        .await;
+    rig.end_pass(&doubles[1]).await;
+    assert_eq!(rig.serves("z"), None, "the new key is of another set");
+    doubles[1].hang.store(true, Ordering::SeqCst);
+    rig.sources.send_replace(vec![
+        SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets/".to_owned()),
+            key: None,
+        },
+        SetSource {
+            connection: "c1".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        },
+    ]);
+    let mut parked = doubles[1].parked.subscribe();
+    let taken_over = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= 2))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(taken_over, "the new place reads");
+    doubles[0].files().remove("sets/y.yaml");
+    rig.tick_until("the other set is gone", || rig.serves("z").is_some())
+        .await;
+    assert_eq!(rig.serves("z"), Some(2), "what was served last");
+    rig.stopped().await;
+}
+
+/// A build that a cut pass says again has the API keys of the definition on what a new place takes over too: a key that
+/// was rotated out serves nothing there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_last_read_hands_on_the_current_api_keys() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let rotated = z.replace(&decoded(OTHER_KEY), &decoded(THIRD_KEY));
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    doubles[0].put("w.yaml", ONE);
+    let rig = Rig::start(&doubles);
+    rig.all_read(&doubles).await;
+    doubles[0].put(
+        "sets/x.yaml",
+        &format!("{}#\n", keyed("z").replace("f.yaml", "w.yaml")),
+    );
+    let held = |key: &str| rig.registry.load().resolve(&decoded(key)).is_some();
+    rig.tick_until("the later place loses", || !held(OTHER_KEY))
+        .await;
+    doubles[1].put("f.yaml", TWO);
+    rig.all_read(&doubles).await;
+    // the key is rotated in a pass that the request limit cuts
+    *doubles[1]
+        .read_fails
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
+    doubles[1].put("sets/x.yaml", &format!("{rotated}#\n"));
+    doubles[1].put("f.yaml", &format!("{TWO}#\n"));
+    rig.read_failed(&doubles[1]).await;
+    rig.all_read(&doubles[..1]).await;
+    // a new place for the second source, which never reads it
+    doubles[1].fail.store(true, Ordering::SeqCst);
+    let before = rig.status.passes();
+    rig.sources.send_replace(vec![
+        SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets/".to_owned()),
+            key: None,
+        },
+        SetSource {
+            connection: "c1".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        },
+    ]);
+    rig.passes(before.saturating_add(2)).await;
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the winner is gone", || !held(SERVED_KEY))
+        .await;
+    assert!(!held(OTHER_KEY), "the rotated-out key serves nothing");
+    assert!(held(THIRD_KEY), "the set is served under its current key");
+    rig.stopped().await;
 }

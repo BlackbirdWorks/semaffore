@@ -43,11 +43,12 @@ struct Env {
 struct Sent {
     key: LaneKey,
     out: LaneOut,
-    merged: oneshot::Sender<()>,
+    merged: oneshot::Sender<Option<LaneOut>>,
 }
 
 /// What one lane task owns.
 struct Tools {
+    gather: Arc<Gather>,
     env: Arc<Env>,
     out: mpsc::Sender<Sent>,
     stop: watch::Receiver<bool>,
@@ -112,7 +113,14 @@ async fn deliver(lane: &mut Loader, tools: &mut Tools) -> bool {
     };
     tools.last = Some(out.clone());
     tools.failed_sent = false;
-    send_out(key, out, tools).await
+    let Some(answer) = send_out(key, out, tools).await else {
+        return false;
+    };
+    if let Some(merged) = answer {
+        lane.answered(&merged);
+        tools.last = Some(merged);
+    }
+    true
 }
 
 /// A pass that panicked or ran past its bound is a failed pass of its place (Go `merged.failed`): the flag sets the
@@ -126,7 +134,7 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
         return true;
     }
     tools.failed_sent = true;
-    let out = tools.last.clone().map_or_else(
+    let mut out = tools.last.clone().map_or_else(
         || LaneOut {
             entries: Vec::new(),
             modified: BTreeMap::new(),
@@ -144,19 +152,31 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             ..last
         },
     );
-    send_out(key, out, tools).await
+    // what was kept since it was delivered is what the place served, not a build that waits for a merge
+    lane.forget_committed(&mut out);
+    send_out(key, out, tools).await.is_some()
 }
 
-async fn send_out(key: LaneKey, out: LaneOut, tools: &mut Tools) -> bool {
+/// Send `out` and wait for the merge; none when the lane stops meanwhile.
+async fn send_out(key: LaneKey, out: LaneOut, tools: &mut Tools) -> Option<Option<LaneOut>> {
     let (merged, wait) = oneshot::channel();
     let sent = Sent { key, out, merged };
     tokio::select! {
-        sent = tools.out.send(sent) => { if sent.is_err() { return false; } }
-        () = halted(&mut tools.stop) => return false,
+        sent = tools.out.send(sent) => { if sent.is_err() { return None; } }
+        () = halted(&mut tools.stop) => return None,
     }
     tokio::select! {
-        _ = wait => true,
-        () = halted(&mut tools.stop) => false,
+        answer = wait => Some(answer.ok().flatten()),
+        () = halted(&mut tools.stop) => None,
+    }
+}
+
+/// Keep what the merge serves of what the lane built. The answer held for a failed pass drops the content from
+/// before those builds with it.
+fn keep(lane: &mut Loader, gather: &Gather, last: &mut Option<LaneOut>) {
+    lane.keep(gather);
+    if let Some(last) = last {
+        lane.forget_committed(last);
     }
 }
 
@@ -166,6 +186,7 @@ async fn gated_pass(
     tools: &mut Tools,
     gate: Option<&Refresher>,
 ) -> Option<bool> {
+    keep(lane, &tools.gather, &mut tools.last);
     if let Some(gate) = gate {
         let (asked, causes) = gate.begin();
         if asked {
@@ -181,6 +202,7 @@ async fn gated_pass(
                 }
                 return None;
             }
+            keep(lane, &tools.gather, &mut tools.last);
             report.failures > 0
         }
         Ended::Failed => {
@@ -209,6 +231,9 @@ async fn gated_pass(
 async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
     let gate = gate_of(&lane, &tools.env);
     let mut failures: u32 = 0;
+    // another place may release what a build of this lane lost to: it is served at once, so it is kept at once
+    let notice = lane.lane_place().map(|place| tools.gather.notice(place));
+    let waiter = Arc::clone(&tools.env.waiter);
     loop {
         let Some(failed) = gated_pass(&mut lane, &mut tools, gate.as_ref()).await else {
             return;
@@ -224,10 +249,16 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
         let due = tokio::time::Instant::now()
             .checked_add(delay)
             .unwrap_or_else(tokio::time::Instant::now);
-        let mut wait = delay;
+        let mut sleep = waiter.wait(delay);
         loop {
             tokio::select! {
-                () = tools.env.waiter.wait(wait) => break,
+                () = &mut sleep => break,
+                () = async {
+                    match &notice {
+                        Some(notice) => notice.notified().await,
+                        None => std::future::pending().await,
+                    }
+                } => keep(&mut lane, &tools.gather, &mut tools.last),
                 () = async {
                     match &gate {
                         Some(gate) => gate.asked().await,
@@ -239,7 +270,7 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
                     {
                         return;
                     }
-                    wait = due.saturating_duration_since(tokio::time::Instant::now());
+                    sleep = waiter.wait(due.saturating_duration_since(tokio::time::Instant::now()));
                 }
                 () = tools.wake.notified() => break,
                 () = halted(&mut tools.stop) => return,
@@ -301,6 +332,7 @@ impl Supervisor {
             out: self.out.clone(),
             stop: stopped,
             wake: Arc::clone(&wake),
+            gather: Arc::clone(&self.gather),
             last: None,
             failed_sent: false,
         };
@@ -621,8 +653,7 @@ async fn supervise(
             },
             sent = merged.recv() => {
                 if let Some(Sent { key, out, merged }) = sent {
-                    supervisor.gather.publish(&key, out);
-                    let _ = merged.send(());
+                    let _ = merged.send(supervisor.gather.publish(&key, out));
                 }
             }
             ended = supervisor.set.join_next_with_id(), if !supervisor.set.is_empty() => {
