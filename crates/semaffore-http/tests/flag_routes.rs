@@ -814,6 +814,102 @@ async fn a_flag_with_an_integer_outside_32_bits_is_refused() {
     }
 }
 
+/// `TestE2E_FlagConfigurationInProcessWideNumberReload`: a flag set that goes from narrow to wide and back.
+#[tokio::test]
+async fn a_reload_to_a_wide_number_and_back_changes_the_tag() {
+    let loaded = |big: &str| {
+        let flags = format!(
+            "gate:\n  variations: {{big: {big}, small: 1}}\n  defaultRule: {{variation: big}}\n"
+        );
+        let mut set = set_of(&flags, None, true);
+        big.clone_into(&mut set.version);
+        set
+    };
+    let relay = Relay::new(loaded("2147483647"), Some(ShownEnrichment::default()));
+    let reload = |big: &str| {
+        let next = Snapshot::after(&relay.state.registry.load(), vec![loaded(big)]);
+        relay.state.registry.store(next);
+    };
+
+    let first = relay.configuration("{}", None).await;
+    assert_eq!(first.status, StatusCode::OK, "{first:?}");
+    assert!(
+        !first.body.contains("semaphore_in_process_refused"),
+        "{first:?}"
+    );
+    let tag = first.header(header::ETAG);
+
+    reload("2147483648");
+    let second = relay.configuration("{}", Some(tag)).await;
+    assert_eq!(second.status, StatusCode::OK, "{second:?}");
+    assert_ne!(second.header(header::ETAG), tag);
+    assert_eq!(
+        second.flag("gate")["metadata"]["semaphore_in_process_refused"],
+        format!("{WIDE}variation \"big\"")
+    );
+
+    reload("2147483647");
+    let third = relay.configuration("{}", None).await;
+    assert_eq!(third.header(header::ETAG), tag);
+    assert_eq!(third.body, first.body);
+}
+
+/// The rows of `TestE2E_FlagConfigurationInProcessNumbersAndExperimentation` for what is served: the numbers keep their
+/// digits, and an experimentation window is sent as written, whether it runs, has ended or has not begun.
+#[tokio::test]
+async fn numbers_and_experimentation_windows_are_served_as_written() {
+    let window = |start: &str, end: &str| {
+        (
+            format!(
+                "f:\n  variations: {{on: true, off: false}}\n  defaultRule: {{variation: on}}\n  experimentation: {{start: {start}, end: {end}}}\n"
+            ),
+            "\"experimentation\":",
+            format!("{{\"start\":\"{start}\",\"end\":\"{end}\"}}"),
+        )
+    };
+    let number = |value: &str| {
+        (
+            format!(
+                "f: {{variations: {{big: {value}, small: 1.5}}, defaultRule: {{variation: big}}}}\n"
+            ),
+            "\"big\":",
+            format!("{value},"),
+        )
+    };
+    let query = (
+        "f:\n  variations: {hit: true, miss: false}\n  targeting:\n    - {query: 'n gt 2147483647', variation: hit}\n  defaultRule: {variation: miss}\n".to_owned(),
+        "\"query\":",
+        "\"n gt 2147483647\"".to_owned(),
+    );
+    for (name, (flags, member, want)) in [
+        ("int max", number("2147483647")),
+        ("int min", number("-2147483648")),
+        ("a fraction over 2^31", number("2147483648.5")),
+        ("a fraction near 2^51", number("2251799813685248.5")),
+        ("a literal at the max", query),
+        (
+            "running",
+            window("2000-01-01T00:00:00Z", "2100-01-01T00:00:00Z"),
+        ),
+        (
+            "ended",
+            window("2000-01-01T00:00:00Z", "2001-01-01T00:00:00Z"),
+        ),
+        (
+            "pending",
+            window("2900-01-01T00:00:00Z", "2999-01-01T00:00:00Z"),
+        ),
+    ] {
+        let answer = Relay::on(&flags).configuration("{}", None).await;
+        assert!(
+            answer.body.contains(&format!("{member}{want}")),
+            "{name}: {}",
+            answer.body
+        );
+        assert_eq!(answer.flag("f").get("disable"), None, "{name}");
+    }
+}
+
 const SEGMENT_FLAG: &str = "f:\n  variations: {on: true, off: false}\n  targeting:\n    - {query: 'targetingKey in segment(\"two\") or targetingKey in segment(\"one\")', variation: on}\n  defaultRule: {variation: off}\n";
 
 #[tokio::test]
