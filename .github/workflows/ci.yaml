@@ -174,8 +174,9 @@ jobs:
           cargo test --locked -p semaffore --features emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
 
   # The Go relay (semaphore, pinned image) and this build run over the same S3 emulator bucket and Valkey, get the same
-  # requests, and their answers are compared (crates/semaffore/tests/differential.rs). The image is pulled here, so a
-  # missing image fails the job instead of skipping the test.
+  # requests, and their answers are compared (crates/semaffore/tests/differential.rs); both follow the segments that the
+  # Go SDK writes, and the SDK reads their usage counts (sdk_data.rs). The image is pulled here, so a missing image fails
+  # the job instead of skipping the tests.
   differential:
     name: differential
     runs-on: ubuntu-24.04
@@ -194,6 +195,12 @@ jobs:
         with:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # the tests build tools/sdkwriter, the Go SDK that writes their segments
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/sdkwriter/go.mod
+          cache-dependency-path: tools/sdkwriter/go.sum
       - name: Pull the images
         run: |
           # semaphore v1.13.0, gopherstack 1.10.4 and valkey 9.1, by digest
@@ -201,7 +208,7 @@ jobs:
           docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Compare the two relays
-        run: cargo test --locked -p semaffore --features emulator --test differential -- --nocapture
+        run: cargo test --locked -p semaffore --features emulator --test differential --test sdk_data -- --nocapture
 
   deny:
     name: deny
@@ -465,6 +472,12 @@ jobs:
             "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${CARGO_LLVM_COV_VERSION}/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz"
           echo "${CARGO_LLVM_COV_SHA256}  $RUNNER_TEMP/llvm-cov.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/llvm-cov.tgz" -C "$RUNNER_TEMP" cargo-llvm-cov
+      # the tests build tools/sdkwriter, the Go SDK that writes their segments
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/sdkwriter/go.mod
+          cache-dependency-path: tools/sdkwriter/go.sum
       - name: Pull the images
         run: |
           # semaphore v1.13.0, gopherstack 1.10.4 and valkey 9.1, by digest (as the emulator and differential jobs)

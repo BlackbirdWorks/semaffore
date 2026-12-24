@@ -182,6 +182,11 @@ reason.
 - A new entry needs a reason that names the Go behaviour.
 - Never loosen the comparison to make a row pass.
 
+`sdk_data.rs` runs the same two relays over segments that the Go SDK writes (`tools/sdkwriter`, a released semaphore
+version). The keys, commands and metadata that the SDK and the relays share are recorded from semaphore's code by
+`tools/golden/data_contract` and replayed by `semaffore-valkey/tests/data_contract.rs`: record the rows again, never edit
+them. The nightly job `drift` compares them with semaphore `main` (`tools/golden/drift.sh`).
+
 ## Benchmarks
 
 Never run two benchmarks at once. Never change a benchmark to meet a target. No `target-cpu=native` and no `RUSTFLAGS`.
@@ -265,7 +270,7 @@ cargo test --locked --workspace
 cargo test --locked -p semaffore --features emulator --test emulator          # Docker: S3 emulator, Valkey
 cargo test --locked -p semaffore-valkey --features emulator --test valkey
 cargo test --locked -p semaffore --features emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
-cargo test --locked -p semaffore --features emulator --test differential      # Docker: pinned Go relay image
+cargo test --locked -p semaffore --features emulator --test differential --test sdk_data  # Docker: pinned Go relay image; Go toolchain
 cargo deny --locked check
 bash .github/ci-scripts/test-release-scripts.sh
 ```
