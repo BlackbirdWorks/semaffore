@@ -4,7 +4,7 @@
 
 use proptest::prelude::*;
 use semaffore_rules::jsonlogic::{
-    BYTES_PER_STEP, MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS, Usage,
+    BYTES_PER_STEP, MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_STEPS, Usage,
 };
 use semaffore_rules::limits::{Limit, MAX_SEGMENT_TERMS};
 use semaffore_rules::{
