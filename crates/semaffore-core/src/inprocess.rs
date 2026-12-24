@@ -43,7 +43,7 @@ const FNV32_PRIME: u32 = 0x0100_0193;
 
 const CONFIG_SCHEME: &str = "config-v2";
 const REFUSED_FORM: &str = "in-process-refused-v3";
-const INLINED_FORM: &str = "in-process-inlined-v1";
+const INLINED_FORM: &str = "in-process-inlined-v2";
 /// The metadata key that holds why a flag is not served to an in-process provider.
 const REFUSED_KEY: &str = "semaphore_in_process_refused";
 
