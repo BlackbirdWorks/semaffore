@@ -23,7 +23,9 @@ fn refusals(server: &str) -> Vec<String> {
             ConfigError::Many(all) => all.iter().for_each(|e| lines(e, out)),
             ConfigError::Invalid { path, reason } => out.push(format!("{path}: {reason}")),
             ConfigError::Yaml(_) => out.push("yaml".to_owned()),
-            ConfigError::NotSupported { .. } | ConfigError::Read(_) => out.push(err.to_string()),
+            ConfigError::NotSupported { .. }
+            | ConfigError::Read(_)
+            | ConfigError::SetFileKeys { .. } => out.push(err.to_string()),
         }
     }
     let mut out = Vec::new();
