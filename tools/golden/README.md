@@ -107,6 +107,21 @@ A larger count or another seed, recorded the same way, searches for new differen
 The rows in the tree, and the answers in `jsonlogic_corpus.json`, were recorded at semaphore `2ec9cb502` with
 `github.com/diegoholiveira/jsonlogic/v3` v3.12.2.
 
+## Flag JSON
+
+`flag_json/main.go` reads `crates/semaffore-config/tests/golden/flag_json.yaml` as the relay of semaphore does
+(`dto.ConvertToFlagStruct`, then the engine flag) and prints, for each flag, the JSON that semaphore hashes and serves
+(`jsonkit.Wire`). Run it from a scratch copy whose `go.mod` replaces the semaphore module with the semaphore tree, which
+is only read:
+
+    cd <scratch copy> && go mod edit -require=github.com/blackbirdworks/semaphore@v0.0.0 \
+        -replace=github.com/blackbirdworks/semaphore=<semaphore>
+    GOWORK=off GOFLAGS=-mod=mod go run . <semaffore>/crates/semaffore-config/tests/golden/flag_json.yaml \
+        > <semaffore>/crates/semaffore-config/tests/golden/flag_json.jsonl
+
+Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`. `cargo test -p semaffore-config --test
+flag_json` compares the bytes.
+
 ## Segment ids
 
 `segment_ids/` (its own module, pinned to a semaphore version) calls `resolver.KeyWithin` and records `ids.jsonl` (raw
