@@ -1,0 +1,1 @@
+{"context":{"a":3,"b":100,"c":100,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":100}},"rule":{"none":[["b","user"],{"<=":[{"cat":[{"%":[{"var":"obj"},{"var":"obj"}]},{"map":[[{"var":"obj"}],{"var":"current"}]}]},{"===":[{"<=":[10,{"var":"anonymous"}]},{"var":"missing"}]}]}]}}

@@ -1,0 +1,1 @@
+{"context":{"a":true,"b":"b","c":"user","empty":{},"items":[3],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"0"}},"rule":{"abs":[{"filter":[{"var":"named"},{"filter":[{"var":"items"},3,[1e+21,false]]},{"var":[".x",{"var":"obj.x"}]}]},"a"]}}

@@ -1,0 +1,1 @@
+{"context":{},"rule":{"and":[{"filter":[{"var":"b"},{"cat":[{"var":""},"!"]}]},null]}}

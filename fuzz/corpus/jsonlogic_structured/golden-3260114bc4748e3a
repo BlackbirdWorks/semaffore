@@ -1,0 +1,1 @@
+{"context":{"v":{"a":1}},"rule":{"===":[{"substr":[{"var":"v"},0]},"[object Object]"]}}

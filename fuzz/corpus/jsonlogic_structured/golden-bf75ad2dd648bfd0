@@ -1,0 +1,1 @@
+{"context":{"a":null,"b":2,"c":10,"empty":{},"items":["true",3],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":3}},"rule":{"contains_any":[{"/":[{"var":""},{"var":["c",true,{"var":[]}]}]},{"var":"key"},{"var":["x",{"none":[["abc"],{"map":[{"var":"named"},{"var":"b"},{"var":"obj.x"}]}]}]}]}}

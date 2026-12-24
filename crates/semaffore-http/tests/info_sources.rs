@@ -19,7 +19,7 @@ use semaffore_core::lanes::{
 use semaffore_core::loader::SetSource;
 use semaffore_core::report::{IncompleteSource, LoadReport, PlaceReport};
 use semaffore_core::state::{Registry, Status};
-use semaffore_eval::Queries;
+use semaffore_eval::{Queries, RuleCost, RuleFailure, RuleKind};
 use semaffore_http::server::{AppState, Settings, ops_router};
 use semaffore_testhelpers::FixedClock;
 use serde_json::{Value, json};
@@ -265,4 +265,37 @@ async fn info_has_the_keys_of_the_model_of_semaphore() {
         .into_iter()
         .collect::<Vec<_>>()
     );
+}
+
+/// `rules` of `/info`: left out while every rule is cheap and evaluates, then the counts and the numbers of the costly one.
+#[tokio::test]
+async fn info_shows_the_rules_that_failed_or_were_costly() {
+    let state = state();
+    assert_eq!(get(&state, "/info").await.1.get("rules"), None);
+
+    let log = state.registry.rule_failure_log();
+    log.note(
+        "main",
+        "f",
+        &[RuleFailure {
+            rule_index: 0,
+            limit: true,
+        }],
+    );
+    for (steps, nodes) in [(40_000, 7), (20_000, 2_000)] {
+        log.note_cost(
+            "main",
+            "f",
+            Some(RuleCost {
+                rule_index: 0,
+                kind: RuleKind::JsonLogic,
+                steps,
+                nodes,
+                most_nodes: nodes,
+            }),
+        );
+    }
+
+    let want = json!({"failures": 1, "overBudget": 1, "mostSteps": 40_000, "mostNodes": 2_000});
+    assert_eq!(get(&state, "/info").await.1.get("rules"), Some(&want));
 }

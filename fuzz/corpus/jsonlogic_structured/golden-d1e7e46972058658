@@ -1,0 +1,1 @@
+{"context":{"a":"abc","b":true,"c":0,"empty":{},"items":[0.5,2,null],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"b"}},"rule":{"max":[{"map":[[{"var":"accumulator"}],{"or":[]}]},{"substr":[{"in":[]},{"var":"items"}]},{"var":[]}]}}

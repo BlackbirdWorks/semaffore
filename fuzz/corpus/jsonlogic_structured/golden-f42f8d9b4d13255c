@@ -1,0 +1,1 @@
+{"context":{"a":true,"b":false,"c":1e+21,"empty":{},"items":[3,"abc",true],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}},"rule":{"reduce":[{"?:":[{"filter":[[{"var":"anonymous"}],{"filter":[{"var":"items"},1e+21,0]}]},{"filter":[{"var":"items"},{"var":"targetingKey"},{">=":{"var":"targetingKey"}}]}]},null]}}

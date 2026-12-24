@@ -1,0 +1,1 @@
+{"context":{"a":"é€","b":"user","c":2,"empty":{},"items":["abc",null],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"a"}},"rule":{"!!":[{"var":[{"var":[{"var":["x","true",{"var":"b"}]},{"max":{"var":".x"}}]},{"max":[{"reduce":[{"var":"key"},2,""]},{"<":[]}]}]},"abc",[0.5,"1.5",false]]}}

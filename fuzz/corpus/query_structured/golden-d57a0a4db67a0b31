@@ -1,0 +1,1 @@
+{"context":{"a":1,"b":1,"m":"c d","n":"a b"},"rule":"a eq 1 \n  and b eq 1"}

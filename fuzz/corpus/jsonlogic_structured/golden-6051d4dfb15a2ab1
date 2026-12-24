@@ -1,0 +1,1 @@
+{"context":{"a":-2.5,"b":100,"c":"abc","empty":{},"items":[false,-2.5,null],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":10}},"rule":{"var":[{"var":""},{"cat":[{"filter":[{"var":"obj"},{"/":[1e+21,-1]}]},{"var":"anonymous"},{"some":[{"var":"items"},{"var":"targetingKey"},{"max":{"var":"accumulator"}}]}]},{"var":"targetingKey"}]}}

@@ -1,0 +1,1 @@
+{"context":{"nvar":{"var":"a"}},"rule":{"all":[[1],{"!!":[{"none":[{"var":"nvar"},{"var":""}]}]}]}}

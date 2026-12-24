@@ -1,0 +1,1 @@
+{"context":{"a":"0","b":-2.5,"c":-2.5,"empty":{},"items":[2,false],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":" 2 "}},"rule":{"min":[{"<":{"merge":[{"var":["accumulator",2,{"var":"obj.x"}]},{"var":[null]}]}}]}}

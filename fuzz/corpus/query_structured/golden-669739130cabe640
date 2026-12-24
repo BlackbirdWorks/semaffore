@@ -1,0 +1,1 @@
+{"context":{},"rule":"a in segment(\"x\") or plan eq \"pro\""}

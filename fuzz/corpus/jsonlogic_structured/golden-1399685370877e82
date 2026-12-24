@@ -1,0 +1,1 @@
+{"context":{"a":false,"b":false,"c":false,"empty":{},"items":[" 2 ",10],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":-2.5}},"rule":{"==":[{"all":[{"var":"many"},{">=":[{"var":["accumulator",-2.5]},{"abs":[{"var":"accumulator"}," 2 "]}]}]}]}}

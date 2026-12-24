@@ -1,0 +1,1 @@
+{"context":{"a":" 2 ","b":0,"c":10,"empty":{},"items":[false,"1"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"é€"}},"rule":{"merge":[[[3,10,true],{"contains_all":{"some":[{"var":"named"},"1",{"var":"accumulator"}]}}]]}}

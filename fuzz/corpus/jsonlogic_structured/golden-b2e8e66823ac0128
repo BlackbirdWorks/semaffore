@@ -1,0 +1,1 @@
+{"context":{"a":true,"arr":[[1,2],[3],"q",0,""],"b":false,"e":null,"obj":{"x":[1,2]},"s":"a,b"},"rule":{"and":[[{"===":[{">":[" ",-1,{"var":"nested.list.1.k"}]}]},{">":[{"var":"targetingKey"},".5",["1","1e3"]]}]]}}

@@ -1,0 +1,1 @@
+{"context":{"a":"null","b":true,"c":"abc","empty":{},"items":[null],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"a"}},"rule":{"max":[{"*":[{"in":[{"none":[[{"var":"items"}],"true"]},{"var":["missing","a",1]},{"var":["accumulator",{"var":"items"}]}]}]}]}}

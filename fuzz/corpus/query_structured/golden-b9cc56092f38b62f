@@ -1,0 +1,1 @@
+{"context":{},"rule":"u.deep.x eq 1 and u.deep.s eq \"ABC\""}

@@ -1,0 +1,1 @@
+{"context":{"a":10,"b":3,"c":null,"empty":{},"items":["abc"," 2 ","é€"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}},"rule":{">=":[{"map":[{"var":"many"},{"and":[{"missing_some":[{"var":"accumulator"},3]},-2.5,{"filter":[{"var":"named"},true,true]}]},{"var":"current"}]}]}}

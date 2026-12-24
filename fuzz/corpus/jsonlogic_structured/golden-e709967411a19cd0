@@ -1,0 +1,1 @@
+{"context":{"a":0.5,"b":null,"c":0,"empty":{},"items":[true,"é€",false],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"1.5"}},"rule":{"+":[{"reduce":[[{"var":"accumulator"}],false,{"===":[{"var":["missing"," 2 "]},null]}]},{"filter":[["true","b"],{"%":[{"reduce":[{"var":"items"},"true"]},{"var":true}]}]},[]]}}

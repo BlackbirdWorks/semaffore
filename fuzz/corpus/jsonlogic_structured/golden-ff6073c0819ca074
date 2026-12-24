@@ -1,0 +1,1 @@
+{"context":{"named":{"merge":[1]}},"rule":{"all":[[1],{"!!":[{"reduce":[{"var":"named"},{"var":"current"},7]}]}]}}
