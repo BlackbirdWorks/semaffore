@@ -89,6 +89,16 @@ fn meant<'a>(written: &str, expected: impl IntoIterator<Item = &'a str>) -> Opti
         .map(|(_, name)| name)
 }
 
+/// The keys of a `client` block, with what its connection kind makes of them.
+struct ClientKeys<'a> {
+    /// The block as written.
+    written: &'a std::collections::BTreeMap<String, yaml_serde::Value>,
+    /// The keys that are applied here.
+    applied: &'static [&'static str],
+    /// The keys semaphore takes, the only ones that may be told.
+    known: &'static [&'static str],
+}
+
 /// A key of a `client` block as it may be told: only when it is, or is a typo of, one of the `known` settings of its
 /// connection kind. Any other may be a secret.
 fn client_key<'a>(key: &str, known: impl IntoIterator<Item = &'a str>) -> String {

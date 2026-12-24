@@ -8,14 +8,15 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::task::JoinSet;
 
 use crate::describe;
 
-use crate::reload;
+use crate::reload::{ReloadFile, ReloadTarget, Reloader};
+use crate::signals::{Drain, Signals, spawn_signals};
 use crate::wire::{Parts, WireError, check_roots, from_bootstrap, offline_rules, with_cache};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides, Tracing};
 use semaffore_core::flush::Flusher;
+use semaffore_core::guard::{guarded, pause};
 use semaffore_core::inprocess::Builds;
 use semaffore_core::loader::{Loader, LoaderConfig, ReloadedPlaces};
 use semaffore_core::poll::{
@@ -645,16 +646,6 @@ pub async fn cut_by_hard_stop<T>(
     }
 }
 
-/// What the signal task tells: the first signal, the end of the drain delay, and the second signal.
-struct Signals {
-    task: JoinHandle<()>,
-    signalled: watch::Receiver<bool>,
-    drained: watch::Receiver<bool>,
-    hard: watch::Receiver<bool>,
-    /// When the drain delay ended: the clock of the shutdown timeout starts there.
-    drained_at: Arc<OnceLock<tokio::time::Instant>>,
-}
-
 /// The drain delay: the relay keeps serving while the load balancers notice `/readyz`.
 ///
 /// New change streams are refused from the start of it, and the open ones end one by one inside it (semaphore
@@ -679,60 +670,20 @@ pub async fn drain_delay(streams: Option<&Limiter>, delay: Duration, waiter: &dy
     }
 }
 
-/// The signal task: on SIGTERM or SIGINT the probes turn to shutting down and the listeners keep serving for
-/// `drain_delay`. A second signal ends the drain and the shutdown at once (semaphore `hardStop`).
+/// The signal task over the two stop signals of the process.
 fn spawn_signal(state: &AppState, delay: Duration) -> Signals {
-    let (status, limiter) = (Arc::clone(&state.status), state.settings.streams.clone());
-    let (signalled, signal_rx) = watch::channel(false);
-    let (drained, drain_rx) = watch::channel(false);
-    let (hard, hard_rx) = watch::channel(false);
-    let drained_at = Arc::new(OnceLock::new());
-    let stamp = Arc::clone(&drained_at);
     // both streams are registered here, before the task runs: a signal that comes at once is not lost
     let streams = signal(SignalKind::terminate())
         .and_then(|term| signal(SignalKind::interrupt()).map(|interrupt| (term, interrupt)));
-    let task = tokio::spawn(async move {
-        let Ok((mut term, mut interrupt)) = streams else {
-            std::future::pending::<()>().await;
-            return;
-        };
-        let mut next = async || {
-            tokio::select! {
-                _ = term.recv() => {}
-                _ = interrupt.recv() => {}
-            }
-        };
-        next().await;
-        status.shutting_down();
-        tracing::info!("shutdown: readiness off, /readyz answers 503");
-        let _ = signalled.send(true);
-        if !delay.is_zero() {
-            tracing::info!("shutdown: draining, still serving");
-        }
-        // keep serving while the load balancer notices `/readyz`
-        tokio::select! {
-            () = drain_delay(limiter.as_deref(), delay, &TimerWaiter) => {}
-            () = next() => {
-                tracing::warn!("shutdown: the drain delay was cut short by a second signal");
-                let _ = hard.send(true);
-            }
-        }
-        // the streams that are left end together, so that the listeners can (semaphore `closeStreams`)
-        if let Some(limiter) = &limiter {
-            limiter.end_all();
-        }
-        let _ = stamp.set(tokio::time::Instant::now());
-        let _ = drained.send(true);
-        next().await;
-        let _ = hard.send(true);
-    });
-    Signals {
-        task,
-        signalled: signal_rx,
-        drained: drain_rx,
-        hard: hard_rx,
-        drained_at,
-    }
+    spawn_signals(
+        streams,
+        Drain {
+            status: Arc::clone(&state.status),
+            limiter: state.settings.streams.clone(),
+            delay,
+            waiter: Arc::new(TimerWaiter),
+        },
+    )
 }
 
 /// The reload task: every SIGHUP reads the bootstrap file again (semaphore `relay.reload`). Once a stop signal came,
@@ -748,102 +699,36 @@ fn spawn_reload(
     ),
 ) -> JoinHandle<()> {
     let (mut stop, mut signalled) = (stop.subscribe(), signals.signalled.clone());
-    let config: Arc<Path> = Arc::from(config);
-    let overrides = Arc::new(overrides.clone());
-    let running = Arc::new(running);
-    let registry = Arc::clone(&state.registry);
-    let status = Arc::clone(&state.status);
-    let clock = Arc::clone(&state.clock);
+    let mut reloader = Reloader::new(
+        ReloadFile {
+            config: Arc::from(config),
+            overrides: Arc::new(overrides.clone()),
+            running: Arc::new(running),
+            var,
+        },
+        ReloadTarget {
+            sources,
+            registry: Arc::clone(&state.registry),
+            status: Arc::clone(&state.status),
+            clock: Arc::clone(&state.clock),
+        },
+    );
     tokio::spawn(async move {
         let Ok(mut hangup) = hangup else {
             tracing::warn!("the reload on SIGHUP is off: the signal could not be registered");
             return;
         };
-        let mut told: Vec<&'static str> = Vec::new();
-        // the start has logged these already
-        let mut told_ignored = running.ignored.clone();
         loop {
             tokio::select! {
                 got = hangup.recv() => if got.is_none() { return },
                 _ = stop.wait_for(|stopped| *stopped) => return,
                 _ = signalled.wait_for(|signalled| *signalled) => return,
             }
-            // the read runs as a task of its own, so a panic in it is caught here and the next SIGHUP still reloads;
-            // the set owns it: a stop below or an abort of this task drops the set, which aborts the read
-            let mut job = JoinSet::new();
-            job.spawn({
-                let (config, overrides, running, var) = (
-                    Arc::clone(&config),
-                    Arc::clone(&overrides),
-                    Arc::clone(&running),
-                    Arc::clone(&var),
-                );
-                async move { reload::read_again(&config, &overrides, &running, var.as_ref()).await }
-            });
-            let ended = tokio::select! {
-                ended = job.join_next() => ended,
+            // a stop drops the reload, which aborts its read
+            tokio::select! {
+                () = reloader.reload() => {}
                 _ = stop.wait_for(|stopped| *stopped) => return,
                 _ = signalled.wait_for(|signalled| *signalled) => return,
-            };
-            let read = match ended {
-                Some(Ok(read)) => read,
-                Some(Err(ended)) if ended.is_panic() => {
-                    tracing::error!(
-                        "the reload of the bootstrap file panicked, the relay keeps its settings"
-                    );
-                    continue;
-                }
-                Some(Err(_)) | None => return,
-            };
-            let read = read.map(|read| {
-                if read.ignored != told_ignored {
-                    crate::unapplied::warn(&read.ignored);
-                    told_ignored = read.ignored;
-                }
-                registry.set_admin_keys(read.admin_keys);
-                // the lanes follow the places; a file that leaves them as they are wakes nobody
-                let applied = sources.send_if_modified(|running| {
-                    let changed = *running != read.places;
-                    *running = read.places;
-                    changed
-                });
-                if applied {
-                    tracing::info!("reload: the flag sources changed and are applied");
-                } else {
-                    // semaphore: a round of the same input is stored as ignored
-                    status.count_ignored_reload(clock.now());
-                }
-                read.outcome
-            });
-            match read {
-                Ok(reload::Outcome::Unchanged) => {
-                    status.set_pending_restart(Vec::new());
-                    told.clear();
-                    tracing::info!(
-                        "reload: the bootstrap file was read again, nothing that needs a restart changed"
-                    );
-                }
-                Ok(reload::Outcome::NeedsRestart(settings)) => {
-                    status.set_pending_restart(settings.clone());
-                    // once for each change of the list, as semaphore does
-                    if settings != told {
-                        tracing::warn!(
-                            settings = %settings.join(","),
-                            "bootstrap settings changed that need a restart; the relay keeps running with the ones it started with"
-                        );
-                        told = settings;
-                    }
-                }
-                Err(error) => {
-                    // semaphore rejects the round of a file whose admin keys cannot be read, and counts it
-                    if matches!(error, RunError::Wire(WireError::AdminKey(_))) {
-                        status.count_rejected_reload(clock.now());
-                    }
-                    tracing::error!(
-                        error = %error.report(),
-                        "the reload of the bootstrap file was refused, the relay keeps its settings"
-                    );
-                }
             }
         }
     })
@@ -1467,19 +1352,66 @@ pub async fn join_listeners(
 
 /// Run the usage flusher as a watched task.
 ///
-/// A panic inside it is logged once, when it happens, and ends only usage writing; the relay keeps serving. The handle ends when the flusher has ended.
+/// A panic inside it is logged and the flusher runs again after one flush interval; only the counts it had in hand are
+/// given up. The handle ends when the flusher has ended.
 pub fn spawn_flusher(
     flusher: Arc<Flusher>,
     waiter: Arc<dyn Waiter>,
-    stop: watch::Receiver<bool>,
+    mut stop: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
+    // made before the task, so that an abort before its first poll marks the flusher stopped too
+    let task = FlusherTask(flusher);
     // one task, no inner one: an abort of this handle drops the flusher with it
     tokio::spawn(async move {
-        let run = std::panic::AssertUnwindSafe(flusher.run(&*waiter, stop));
-        if futures_util::FutureExt::catch_unwind(run).await.is_err() {
-            tracing::error!("the usage flusher panicked: usage counts are no longer written");
+        let flusher = &task.0;
+        loop {
+            // a run that starts after the stop is the last flush alone: one that panics is not tried again
+            let last = *stop.borrow();
+            if guarded("usage flusher", flusher.run(&*waiter, stop.clone()))
+                .await
+                .is_some()
+            {
+                return;
+            }
+            flusher.recover();
+            if last {
+                return;
+            }
+            let interval = flusher.settings().interval;
+            // a stop ends the pause at once, and the next run drains
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|stopped| *stopped) => {}
+                () = pause("usage flusher", waiter.as_ref(), interval) => {}
+            }
         }
     })
+}
+
+/// Marks the flusher stopped however its task ends.
+struct FlusherTask(Arc<Flusher>);
+
+impl Drop for FlusherTask {
+    fn drop(&mut self) {
+        self.0.stopped();
+    }
+}
+
+/// Makes a panic one log line with its location and without its text, which may hold request or file content.
+///
+/// Until a logger is set, the hook that was there before tells the panic.
+pub fn log_panics() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        if !tracing::dispatcher::has_been_set() {
+            before(panic);
+            return;
+        }
+        let location = panic
+            .location()
+            .map_or_else(String::new, ToString::to_string);
+        tracing::error!(location = %location, "panic");
+    }));
 }
 
 /// The first end of the start: when the watchdog and the failure of a store are both ready in one poll, the failure

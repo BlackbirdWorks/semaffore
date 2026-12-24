@@ -148,6 +148,8 @@ pub struct ExporterState {
     pub usage_lost: i64,
     /// The store refuses writes.
     pub read_only: bool,
+    /// `running` while the task of the flusher lives, else `stopped` (semaphore `StateRunning`, `StateStopped`).
+    pub state: &'static str,
 }
 
 /// The counts owed, one record for each flag and each drain: each keeps the time of its own drain, so that an outage of
@@ -234,6 +236,8 @@ pub struct Flusher {
     /// The records of the flush that runs that are neither settled nor kept yet, for `/info`.
     in_flight_records: AtomicU64,
     last_failed: AtomicBool,
+    panicked: AtomicBool,
+    stopped: AtomicBool,
     tracer: OnceLock<SharedTracer>,
 }
 
@@ -274,6 +278,8 @@ impl Flusher {
             in_flight: AtomicI64::new(0),
             in_flight_records: AtomicU64::new(0),
             last_failed: AtomicBool::new(false),
+            panicked: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
             tracer: OnceLock::new(),
         }
     }
@@ -281,6 +287,23 @@ impl Flusher {
     /// Start a background root span for each flush (`exporter flush`); the first tracer set stays.
     pub fn set_tracer(&self, tracer: SharedTracer) {
         let _ = self.tracer.set(tracer);
+    }
+
+    /// The task that runs [`Flusher::run`] caught a panic of it and will run it again.
+    ///
+    /// The counts that were in hand are given up, never sent again, so that no use is counted twice; what is owed,
+    /// parked or still in the ledger stays.
+    pub fn recover(&self) {
+        let total = self.in_flight.swap(0, Ordering::Relaxed);
+        self.in_flight_records.store(0, Ordering::Relaxed);
+        self.stats.dropped.fetch_add(total, Ordering::Relaxed);
+        self.stats.lost.fetch_add(total, Ordering::Relaxed);
+        self.panicked.store(true, Ordering::Relaxed);
+    }
+
+    /// The task of the flusher ended: [`ExporterState::state`] says `stopped` from now on.
+    pub fn stopped(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
     }
 
     /// The counters.
@@ -359,10 +382,20 @@ impl Flusher {
         ExporterState {
             name: self.name.clone(),
             kind: self.sink.kind(),
-            last_error: match (self.last_failed.load(Ordering::Relaxed), read_only) {
-                (false, _) => "none",
-                (true, true) => "readOnly",
-                (true, false) => "other",
+            last_error: match (
+                self.panicked.load(Ordering::Relaxed),
+                self.last_failed.load(Ordering::Relaxed),
+                read_only,
+            ) {
+                (true, ..) => "panic",
+                (false, false, _) => "none",
+                (false, true, true) => "readOnly",
+                (false, true, false) => "other",
+            },
+            state: if self.stopped.load(Ordering::Relaxed) {
+                "stopped"
+            } else {
+                "running"
             },
             queued,
             usage_lost: self.stats.lost.load(Ordering::Relaxed),
@@ -379,13 +412,11 @@ impl Flusher {
     /// Flush on every tick of `waiter` until `stop` turns true, then once more inside `drainTimeout`.
     pub async fn run(&self, waiter: &dyn Waiter, mut stop: watch::Receiver<bool>) {
         let _ledger = KeepLedger(self);
-        loop {
+        // a stop is a state: one asked before this run, seen or not, goes straight to the last flush
+        while !*stop.borrow() {
             tokio::select! {
                 () = waiter.wait(self.settings.interval) => { self.flush(waiter).await; }
                 _ = stop.changed() => break,
-            }
-            if *stop.borrow() {
-                break;
             }
         }
         let _ = tokio::time::timeout(self.settings.drain_timeout, self.flush(waiter)).await;
@@ -399,26 +430,34 @@ impl Flusher {
             .unwrap_or_else(|| default.max(MIN_QUEUED))
     }
 
-    /// The owed counts and the drain of the ledger, the oldest dropped over the bound (Go drops the oldest events of
-    /// the queue).
+    /// Drop the oldest of `owed` over the bound and count them (Go drops the oldest events of the queue). Every path
+    /// into `owed` ends here: a flush that panics every time never reaches the next [`Flusher::take_owed`].
+    fn trim(&self, owed: &mut Owed) {
+        let bound = self.bound();
+        if owed.len() <= bound {
+            return;
+        }
+        owed.sort_by_key(|r| r.last_used);
+        let excess = owed.len().saturating_sub(bound);
+        let dropped = owed
+            .drain(..excess)
+            .map(|r| r.count)
+            .fold(0_i64, i64::saturating_add);
+        self.stats.dropped.fetch_add(dropped, Ordering::Relaxed);
+        if !self.over_bound.swap(true, Ordering::Relaxed) {
+            tracing::warn!(exporter = %self.name, bound, "usage counts dropped: more records are owed than the queue holds; the oldest go first");
+        }
+    }
+
+    /// The owed counts and the drain of the ledger, within the bound, in hand from here on: a panic before they are
+    /// sent finds them in the in-flight totals.
     fn take_owed(&self) -> Vec<UsageRecord> {
         let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
         owed.extend(self.ledger.drain());
-        let bound = self.bound();
-        if owed.len() > bound {
-            owed.sort_by_key(|r| r.last_used);
-            let excess = owed.len().saturating_sub(bound);
-            let dropped = owed
-                .drain(..excess)
-                .map(|r| r.count)
-                .fold(0_i64, i64::saturating_add);
-            self.stats.dropped.fetch_add(dropped, Ordering::Relaxed);
-            if !self.over_bound.swap(true, Ordering::Relaxed) {
-                tracing::warn!(exporter = %self.name, bound, "usage counts dropped: more records are owed than the queue holds; the oldest go first");
-            }
-        } else if owed.len() < bound {
-            // re-armed only when the owed records are strictly under the bound: an episode that ends at exactly the
-            // bound and goes over again is the same episode
+        self.trim(&mut owed);
+        // re-armed only when the owed records are strictly under the bound: an episode that ends at exactly the bound
+        // and goes over again is the same episode
+        if owed.len() < self.bound() {
             self.over_bound.store(false, Ordering::Relaxed);
         }
         // under the lock: `state` sees each record either owed or in flight
@@ -426,14 +465,18 @@ impl Flusher {
             u64::try_from(owed.len()).unwrap_or(u64::MAX),
             Ordering::Relaxed,
         );
+        self.in_flight.store(
+            owed.iter().map(|r| r.count).fold(0, i64::saturating_add),
+            Ordering::Relaxed,
+        );
         std::mem::take(&mut *owed)
     }
 
     fn keep(&self, records: &[UsageRecord]) {
-        self.owed
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .extend_from_slice(records);
+        let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
+        owed.extend_from_slice(records);
+        self.trim(&mut owed);
+        drop(owed);
     }
 
     /// Keep records of the flush that runs: they leave the in-flight count under the lock that makes them owed, so a
@@ -442,6 +485,7 @@ impl Flusher {
         let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
         owed.extend_from_slice(records);
         self.release(records);
+        self.trim(&mut owed);
         drop(owed);
     }
 
@@ -500,7 +544,9 @@ impl Flusher {
         let mut owed = self.owed.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(chunk) = self.unpark(attempt) {
             owed.extend(chunk.records);
+            self.trim(&mut owed);
         }
+        drop(owed);
     }
 
     fn accepted(&self, records: &[UsageRecord]) {
@@ -541,6 +587,7 @@ impl Flusher {
         }
         let failed = self.flush_once(waiter, &mut span).await;
         self.last_failed.store(failed, Ordering::Relaxed);
+        self.panicked.store(false, Ordering::Relaxed);
         span.finish(failed);
     }
 
@@ -561,14 +608,6 @@ impl Flusher {
         });
         let chunks = cut(owed);
         let mut stopped_at = chunks.len();
-        self.in_flight.store(
-            chunks
-                .iter()
-                .flat_map(|chunk| chunk.records.iter())
-                .map(|r| r.count)
-                .fold(0, i64::saturating_add),
-            Ordering::Relaxed,
-        );
         for (position, chunk) in chunks.iter().enumerate() {
             let flag_set = chunk.records.first().map(|r| r.flag_set.clone());
             if flag_set.as_ref().is_some_and(|set| blocked.contains(set)) {

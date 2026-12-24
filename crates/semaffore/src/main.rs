@@ -51,6 +51,8 @@ fn main() -> ExitCode {
     if check {
         return semaffore::check::command(args, &resolved.overrides, &resolved.telemetry);
     }
+    // the relay's hook logs a panic; a check has no log, so it keeps the hook that prints it
+    app::log_panics();
     let Some(config) = resolved.config else {
         let _ = writeln!(
             std::io::stderr(),

@@ -1,11 +1,9 @@
 //! The `s3` connection: its settings and every rule of the bootstrap file about them.
 
-use std::collections::BTreeMap;
-
 use serde::Deserialize;
-use yaml_serde::Value;
 
-use super::{ClientBlock, ClientKeys, Serves};
+use super::{ClientBlock, Serves};
+use crate::ClientKeys;
 use crate::bootstrap::{ChecksumMode, Credentials, Retry, Startup, Timeouts};
 use crate::error::ConfigError;
 use crate::rules::{

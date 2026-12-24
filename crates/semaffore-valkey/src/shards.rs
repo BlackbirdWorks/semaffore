@@ -164,6 +164,7 @@ impl<N: Node> Shard<N> {
             if !takes_no_connection(node.as_ref()).await {
                 return;
             }
+            let _marked = Down(Arc::clone(&down));
             down.send_replace(true);
             loop {
                 waiter.wait(PROBE_EVERY).await;
@@ -171,8 +172,17 @@ impl<N: Node> Shard<N> {
                     break;
                 }
             }
-            down.send_replace(false);
         }));
+    }
+}
+
+/// Takes the down mark back however the dial task ends, a panic included: a mark that stays would refuse the node for
+/// ever.
+struct Down(Arc<watch::Sender<bool>>);
+
+impl Drop for Down {
+    fn drop(&mut self) {
+        self.0.send_replace(false);
     }
 }
 

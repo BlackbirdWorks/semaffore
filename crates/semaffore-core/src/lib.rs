@@ -12,6 +12,7 @@ pub mod cache;
 pub mod evaluation;
 pub mod events;
 pub mod flush;
+pub mod guard;
 pub mod inprocess;
 pub mod lanes;
 pub mod loader;

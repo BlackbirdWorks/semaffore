@@ -325,7 +325,7 @@ const PANIC_BODY: &str = "{\"message\":\"Internal Server Error\"}\n";
 
 /// The answer of a handler that panicked: 500 and the error body of the Go relay (`message` is the status text). The
 /// panic is logged once, at error level, with no request data: the payload is not read, because it may quote what the
-/// handler held. The panic hook of the process still prints its message and place on stderr.
+/// handler held. The panic hook of the relay (`app::log_panics`) logs the place alone, without the message.
 fn panic_response() -> Response {
     tracing::error!("a request handler panicked; the request is answered with 500");
     let mut response = (StatusCode::INTERNAL_SERVER_ERROR, PANIC_BODY).into_response();

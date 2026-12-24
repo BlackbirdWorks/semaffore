@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 use serde::Deserialize;
 use yaml_serde::Value;
 
-use crate::client_key;
 use crate::error::ConfigError;
 use crate::rules::SourceEntry;
+use crate::{ClientKeys, client_key};
 
 mod file;
 mod s3;
@@ -40,16 +40,6 @@ pub use valkey::ValkeyConnection;
 pub struct Serves {
     /// Flag files, flag set files and segments files are read from it.
     pub flags: bool,
-}
-
-/// The keys of a `client` block, with what its connection kind makes of them.
-pub(crate) struct ClientKeys<'a> {
-    /// The block as written.
-    pub(crate) written: &'a BTreeMap<String, Value>,
-    /// The keys that are applied here.
-    pub(crate) applied: &'static [&'static str],
-    /// The keys semaphore takes, the only ones that may be told.
-    pub(crate) known: &'static [&'static str],
 }
 
 /// The `client` block of a connection: free-form settings of the client library.

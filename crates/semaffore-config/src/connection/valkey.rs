@@ -1,12 +1,11 @@
 //! The `valkey` connection: its settings and every rule of the bootstrap file about them.
 
-use std::collections::BTreeMap;
 use std::time;
 
 use serde::Deserialize;
-use yaml_serde::Value;
 
-use super::{ClientBlock, ClientKeys, Serves};
+use super::{ClientBlock, Serves};
+use crate::ClientKeys;
 use crate::bootstrap::{
     Pipelining, RedisFlagFile, Secret, Startup, StoreRetry, StoreSentinel, StoreTls, ValkeyTimeouts,
 };
