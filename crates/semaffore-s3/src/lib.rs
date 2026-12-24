@@ -775,15 +775,17 @@ impl Source for S3Source {
                     };
                 }
             };
-            if output
+            let reported = output
                 .content_length()
-                .and_then(|len| u64::try_from(len).ok())
-                .is_some_and(|len| len > MAX_OBJECT_BYTES)
-            {
+                .and_then(|len| u64::try_from(len).ok());
+            if reported.is_some_and(|len| len > MAX_OBJECT_BYTES) {
                 return Err(SourceError::TooLarge);
             }
             let etag = output.e_tag().map(str::to_owned);
-            let mut body: Vec<u8> = Vec::new();
+            // the reported length, which is within the limit, is reserved at once: a body that grows chunk by chunk
+            // is copied and can hold twice its size
+            let reserve = reported.and_then(|len| usize::try_from(len).ok());
+            let mut body: Vec<u8> = Vec::with_capacity(reserve.unwrap_or(0));
             while let Some(chunk) = output
                 .body
                 .try_next()
