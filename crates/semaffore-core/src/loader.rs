@@ -977,8 +977,9 @@ fn refused_entries(def: &SetDef) -> Option<String> {
 enum Standing {
     /// Read and usable.
     Current,
-    /// The store could not give it: the definition is its last good one and keeps its claims.
-    Unread,
+    /// The store could not give it: the definition is its last good one and keeps its claims. `throttled` when the
+    /// request limit held the read back, else the read failed.
+    Unread { throttled: bool },
     /// Its content is not a flag set file now: the definition is its last good one, and it gives its claims to any
     /// readable file that makes them (semaphore `assignClaims`, phase two).
     Unreadable,
@@ -991,8 +992,11 @@ impl From<SetRead> for Standing {
         match read {
             SetRead::Held => Self::Unreadable,
             SetRead::BadKeys => Self::BadKeys,
-            SetRead::StoreFailed { held: true } => Self::Unread,
-            SetRead::Fine | SetRead::StoreFailed { held: false } => Self::Current,
+            SetRead::StoreFailed {
+                held: true,
+                throttled,
+            } => Self::Unread { throttled },
+            SetRead::Fine | SetRead::StoreFailed { held: false, .. } => Self::Current,
         }
     }
 }
@@ -1023,8 +1027,9 @@ enum SetRead {
     Held,
     /// The content is refused for its API keys only: it claims them and serves nothing.
     BadKeys,
-    /// The store could not give the object; `held` tells whether a last good content stands in.
-    StoreFailed { held: bool },
+    /// The store could not give the object; `held` tells whether a last good content stands in, `throttled` whether
+    /// the request limit held the read back.
+    StoreFailed { held: bool, throttled: bool },
 }
 
 /// Counters of the loader, for tests and operators.
@@ -2724,7 +2729,10 @@ impl Loader {
                     return Some(claimed);
                 }
                 self.note_set(&id, kind, reason, kept);
-                self.set_read = SetRead::StoreFailed { held: kept };
+                self.set_read = SetRead::StoreFailed {
+                    held: kept,
+                    throttled: err == SourceError::Throttled,
+                };
                 return previous;
             }
         };
@@ -4401,7 +4409,7 @@ impl Loader {
                 self.hold_build(def, state, (clean, touched), entries);
                 return;
             }
-            Standing::Current | Standing::Unread | Standing::Unreadable => {}
+            Standing::Current | Standing::Unread { .. } | Standing::Unreadable => {}
         }
         // the segments files of what stays served stay known: this build may not have named them
         self.touch_held(&def.name);
@@ -4453,10 +4461,13 @@ impl Loader {
 
     /// The build of `def` that was published last and that no merge serves: the last full read of a set that loses a
     /// claim, which is what is served should the claim be released (semaphore: the source keeps the last version it
-    /// read in full). Only a cut pass asks for it: a flag set file that is refused or cannot be read has no current
-    /// content, so only what was served stands for it.
+    /// read in full). Only a cut pass asks for it: a flag set file that is refused or whose read failed has no current
+    /// content, so only what was served stands for it. A read that the request limit held back is no failure.
     fn last_read(&mut self, def: &SetDef) -> Option<LaneEntry> {
-        if matches!(def.standing, Standing::BadKeys | Standing::Unreadable) {
+        if matches!(
+            def.standing,
+            Standing::BadKeys | Standing::Unreadable | Standing::Unread { throttled: false }
+        ) {
             return None;
         }
         let published = self.published.as_ref()?.entries.iter();
@@ -4470,7 +4481,10 @@ impl Loader {
         }
         entry.state = Some(rekeyed(&pending.state, &def.api_keys));
         // what a new place would take over is served under the current keys too
-        let kept = entry.unkept.as_mut().and_then(|unkept| unkept.kept.as_mut());
+        let kept = entry
+            .unkept
+            .as_mut()
+            .and_then(|unkept| unkept.kept.as_mut());
         if let Some(state) = kept.and_then(|kept| kept.0.state.as_mut()) {
             *state = rekeyed(state, &def.api_keys);
         }

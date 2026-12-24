@@ -62,6 +62,8 @@ struct Double {
     dropping: watch::Sender<u64>,
     /// What every read of a flag file answers instead of the file.
     read_fails: Mutex<Option<fn() -> SourceError>>,
+    /// The same for the reads of the flag set files.
+    set_fails: Mutex<Option<fn() -> SourceError>>,
     /// A file whose next read never ends.
     hang_read: Mutex<Option<&'static str>>,
     /// Files that cannot be read, by name.
@@ -100,6 +102,7 @@ impl Double {
             hold_drop: AtomicBool::new(false),
             dropping: watch::channel(0).0,
             read_fails: Mutex::new(None),
+            set_fails: Mutex::new(None),
             unreadable: Mutex::new(Vec::new()),
             hang_read: Mutex::new(None),
             list_fails: Mutex::new(None),
@@ -260,6 +263,13 @@ impl Source for Double {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if let Some(error) = fails.filter(|_| !key.starts_with("sets/")) {
+                return Err(error());
+            }
+            let fails = *self
+                .set_fails
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(error) = fails.filter(|_| key.starts_with("sets/")) {
                 return Err(error());
             }
             if self
@@ -2567,15 +2577,48 @@ async fn a_cut_pass_keeps_the_last_full_read_of_a_losing_set() {
         name: &'static str,
         /// Whether the losing flag set was served before it lost.
         served: bool,
+        /// How the read of the changed flag set file fails in the cut pass, when it does.
+        set_file: Option<fn() -> SourceError>,
+        want: Option<usize>,
     }
+    let throttled: fn() -> SourceError = || SourceError::Throttled;
+    let hard: fn() -> SourceError = || SourceError::failed("down");
     let cases = [
         Case {
             name: "a set that was served",
             served: true,
+            set_file: None,
+            want: Some(2),
         },
         Case {
             name: "a set that was never served",
             served: false,
+            set_file: None,
+            want: Some(2),
+        },
+        Case {
+            name: "served, the set file read throttled",
+            served: true,
+            set_file: Some(throttled),
+            want: Some(2),
+        },
+        Case {
+            name: "never served, the set file read throttled",
+            served: false,
+            set_file: Some(throttled),
+            want: Some(2),
+        },
+        Case {
+            name: "served, the set file read failed",
+            served: true,
+            set_file: Some(hard),
+            want: Some(1),
+        },
+        Case {
+            name: "never served, the set file read failed",
+            served: false,
+            set_file: Some(hard),
+            want: None,
         },
     ];
     for case in cases {
@@ -2611,16 +2654,18 @@ async fn a_cut_pass_keeps_the_last_full_read_of_a_losing_set() {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
         doubles[1].put("f.yaml", &three);
+        if case.set_file.is_some() {
+            *doubles[1]
+                .set_fails
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = case.set_file;
+            doubles[1].put("sets/x.yaml", &format!("{z}#\n"));
+        }
         // the request limit then holds the listing of that place back too: only the winner's place is waited for
         rig.all_read(&doubles[..1]).await;
         doubles[0].files().remove("sets/x.yaml");
         rig.all_read(&doubles[..1]).await;
-        assert_eq!(
-            rig.serves("z"),
-            Some(2),
-            "{}: the last full read",
-            case.name
-        );
+        assert_eq!(rig.serves("z"), case.want, "{}", case.name);
         rig.stopped().await;
     }
 }
