@@ -2,13 +2,11 @@
 //! `validate_rules.go`, `server_settings.go`). Each rule names the key path semaphore reports.
 
 use std::collections::HashMap;
-use std::net::Ipv6Addr;
 use std::time;
 
-use iri_string::types::UriStr;
-use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use serde::Deserialize;
 use serde::de::{Deserializer, Error, Visitor};
+use url::Url;
 
 use crate::bootstrap::{
     Bootstrap, Credentials, CredentialsKind, DefaultFlagSet, Exporter, FlagEntry, Role, Secret,
@@ -253,107 +251,37 @@ impl Secret {
     }
 }
 
-/// What Go takes in a path and a fragment and RFC 3986 does not; `%` stays, so that its escapes are still checked.
-const GO_ONLY: &AsciiSet = &CONTROLS
-    .add(b' ')
-    .add(b'"')
-    .add(b'#')
-    .add(b'<')
-    .add(b'>')
-    .add(b'[')
-    .add(b'\\')
-    .add(b']')
-    .add(b'^')
-    .add(b'`')
-    .add(b'{')
-    .add(b'|')
-    .add(b'}');
-
-/// `httpURL` (`validate.go`): an absolute http or https URL with a host and without credentials.
-pub(crate) fn http_url(path: &str, value: &str, errs: &mut Vec<ConfigError>) {
+/// `httpURL` (`validate.go`): an absolute http or https URL with a host and without credentials. Whether it is a URL
+/// is the verdict of the `url` library, which also has no http URL without a host. Gives the URL it read, `None` for
+/// an empty or a refused value.
+pub(crate) fn http_url(path: &str, value: &str, errs: &mut Vec<ConfigError>) -> Option<Url> {
     if value.is_empty() {
-        return;
+        return None;
     }
-    if let Some(reason) = url_problem(value) {
-        errs.push(invalid(path, reason));
-    }
-}
-
-/// What `url.Parse` of Go and the checks after it say of `value`.
-fn url_problem(value: &str) -> Option<&'static str> {
-    const FORM: &str = "expected an http or https URL";
-    let (before, fragment) = value.split_once('#').unwrap_or((value, ""));
-    if before.bytes().any(|b| b.is_ascii_control()) {
-        return Some(FORM);
-    }
-    let Some((_, rest)) = before.split_once("://").filter(|(scheme, _)| {
-        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-    }) else {
-        return Some(FORM);
+    let Some(url) = web_url(value) else {
+        errs.push(invalid(path, "expected an http or https URL"));
+        return None;
     };
-    // Go does not read the query
-    let rest = rest.split_once('?').map_or(rest, |(rest, _)| rest);
-    let (authority, rooted) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    let (user, host) = authority
-        .rsplit_once('@')
-        .map_or((None, authority), |(user, host)| (Some(user), host));
-    // the host of Go is not the one of RFC 3986, so the library reads the rest around a stand-in
-    let user_part = user.map_or_else(String::new, |user| format!("{}@", user.replace('@', "%40")));
-    let reference = format!(
-        "http://{user_part}host{}#{}",
-        utf8_percent_encode(rooted, GO_ONLY),
-        utf8_percent_encode(fragment, GO_ONLY),
-    );
-    if !go_host(host) || UriStr::new(&reference).is_err() {
-        return Some(FORM);
+    if has_user(&url) {
+        errs.push(invalid(
+            path,
+            "credentials in the URL are not allowed, use a secret reference",
+        ));
+        return None;
     }
-    user.map(|_| "credentials in the URL are not allowed, use a secret reference")
+    Some(url)
 }
 
-/// The `Host` of a Go URL, `host[:port]`, that is not empty. The library has no such form: Go takes a port without a
-/// host, any byte above ASCII and a zone.
-pub(crate) fn go_host(authority: &str) -> bool {
-    let valid_port = |port: &str| port.bytes().all(|b| b.is_ascii_digit());
-    if let Some(bracketed) = authority.strip_prefix('[') {
-        let Some((host, after)) = bracketed.rsplit_once(']') else {
-            return false;
-        };
-        let (address, zone) = host
-            .split_once("%25")
-            .map_or((host, None), |(address, zone)| (address, Some(zone)));
-        return !bracketed.contains('[')
-            && address.parse::<Ipv6Addr>().is_ok()
-            && zone.is_none_or(|zone| !zone.is_empty() && escaped(zone, "", in_zone))
-            && (after.is_empty() || after.strip_prefix(':').is_some_and(valid_port));
-    }
-    let (host, port) = authority.split_once(':').unwrap_or((authority, ""));
-    // an escape stands only for a byte above ASCII, or for `%` itself
-    !authority.is_empty()
-        && valid_port(port)
-        && escaped(host, ":[", |byte| !byte.is_ascii() || byte == b'%')
+/// `value` as an http or https URL.
+pub(crate) fn web_url(value: &str) -> Option<Url> {
+    Url::parse(value)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
 }
 
-/// Whether an escape of a zone may stand for `byte`.
-fn in_zone(byte: u8) -> bool {
-    matches!(byte, b' ' | b'%') || (byte.is_ascii_graphic() && !b"#/?@\\^`{|}".contains(&byte))
-}
-
-/// The ASCII that Go refuses in a host or zone, and `also`, are left out; each escape is one that `allowed` takes.
-fn escaped(text: &str, also: &str, allowed: fn(u8) -> bool) -> bool {
-    let plain = |part: &str| {
-        !part
-            .chars()
-            .any(|c| c.is_ascii_control() || " #/?@\\^`{|}".contains(c) || also.contains(c))
-    };
-    let mut escapes = text.split('%');
-    escapes.next().is_some_and(plain)
-        && escapes.all(|part| {
-            part.split_at_checked(2).is_some_and(|(code, rest)| {
-                code.bytes().all(|b| b.is_ascii_hexdigit())
-                    && u8::from_str_radix(code, 16).is_ok_and(allowed)
-                    && plain(rest)
-            })
-        })
+/// Whether the URL carries a user name or a password.
+pub(crate) fn has_user(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
 }
 
 pub(crate) fn require(path: String, present: bool, errs: &mut Vec<ConfigError>) {

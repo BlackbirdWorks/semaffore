@@ -1738,6 +1738,21 @@ async fn put(admin: &aws_sdk_s3::Client, key: &str, body: &str) {
         .unwrap();
 }
 
+/// `server.ofrepEventStream.baseUrl` values that the two relays judge differently: (the URL, whether the Go relay is the
+/// one that refuses it, note). A listed URL that starts to match fails the row, as in [`KNOWN_DIFFERENCES`].
+const KNOWN_URL_DIFFERENCES: &[(&str, bool, &str)] = &[
+    (
+        "http://h/%zz",
+        true,
+        "URL validity follows the `url` library (owner's decision): it takes a `%` in a path that starts no escape",
+    ),
+    (
+        "https://:80",
+        false,
+        "URL validity follows the `url` library (owner's decision): it has no http URL without a host",
+    ),
+];
+
 /// Bad settings of streams, in-process evaluation and the collector: the Go relay refuses each file, and semaffore
 /// refuses it at the same paths with the same texts.
 #[tokio::test]
@@ -1756,11 +1771,10 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
         "  streams: {sse: 1, ? [a] : 1}\n",
         "  collector: {banana: 1, maxBodySize: abc}\n  streams:\n    sse: 1\n    maxConnections: a\n    reconnectMin: 5\n    allowedOrigins: [1, ~]\n  inProcessEvaluation: {maxInlinedSegmentSize: {count: 1}}\n",
         "  inProcessEvaluation: []\n",
-        // URLs that `url.Parse` of Go refuses
+        // URLs that both `url.Parse` of Go and the `url` library refuse
         "  ofrepEventStream: {baseUrl: \"http://[::1\"}\n",
         "  ofrepEventStream: {baseUrl: \"http://[x]\"}\n",
         "  ofrepEventStream: {baseUrl: \"http://%zz\"}\n",
-        "  ofrepEventStream: {baseUrl: \"http://h/%zz\"}\n",
     ];
     if !image_present(GO_RELAY_IMAGE) {
         assert!(
@@ -1770,7 +1784,14 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
         eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
         return;
     }
-    for server in files {
+    // the delay makes both relays refuse the file of a URL that only one of them refuses, so both list their faults
+    let differing = KNOWN_URL_DIFFERENCES.iter().map(|&(url, go_refuses, _)| {
+        let server =
+            format!("  ofrepEventStream: {{inactivityDelaySec: -1, baseUrl: \"{url}\"}}\n");
+        (server, Some(go_refuses))
+    });
+    let files = files.iter().map(|&server| (server.to_owned(), None));
+    for (server, only_go) in files.chain(differing) {
         let text = format!("{HEAD}{server}");
         let dir = tempfile::tempdir().unwrap();
         // the Go image runs as a non-root user: it must be able to read the file
@@ -1795,7 +1816,7 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
         assert!(!id.is_empty(), "the Go relay container did not start");
         rig.containers.push(id.clone());
         let stopped = || async { docker(&["inspect", "-f", "{{.State.Running}}", &id]) == "false" };
-        wait_for("the refusal of the Go relay", || server.to_owned(), stopped).await;
+        wait_for("the refusal of the Go relay", || server.clone(), stopped).await;
         let out = Command::new("docker").args(["logs", &id]).output().unwrap();
         let log = [out.stdout, out.stderr].concat();
         let go = String::from_utf8_lossy(&log)
@@ -1813,7 +1834,7 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
                 format!("{path}: {reason}")
             })
             .collect();
-        let refused = semaffore_testhelpers::bootstrap(&text).expect_err(server);
+        let refused = semaffore_testhelpers::bootstrap(&text).expect_err(&server);
         // the log of the Go relay hides what looks like a URL, also in this fixed text
         let mut ours: Vec<String> = refused
             .to_string()
@@ -1825,6 +1846,16 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
                 line.replace("scheme://host[:port", "[REDACTED]")
             })
             .collect();
+        if let Some(go_refuses) = only_go {
+            let side = if go_refuses { &mut go } else { &mut ours };
+            let at = side
+                .iter()
+                .position(|line| {
+                    line == "server.ofrepEventStream.baseUrl: expected an http or https URL"
+                })
+                .unwrap_or_else(|| panic!("no refusal of the URL where one is listed: {server}"));
+            side.remove(at);
+        }
         go.sort_unstable();
         ours.sort_unstable();
         assert_eq!(ours, go, "{server}");

@@ -17,8 +17,8 @@ semaffore-rules = { path = "../semaffore-rules" }
 constant_time_eq = "0.6"
 serde.workspace = true
 yaml_serde.workspace = true
-iri-string = "0.7"
-percent-encoding = "2"
+# whether a URL setting is a URL; already in the tree through the S3 client
+url = "2"
 thiserror.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 

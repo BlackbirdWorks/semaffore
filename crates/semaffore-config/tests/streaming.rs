@@ -573,23 +573,28 @@ fn a_size_below_one_byte_is_refused() {
     }
 }
 
-/// The URL is one that `url.Parse` of Go takes, which is not the one of RFC 3986 or of a browser.
+/// A URL is one that the `url` library takes; the rules after it (scheme, no user part) are of the settings.
 #[test]
-fn a_base_url_is_judged_as_go_parses_it() {
+fn a_base_url_is_judged_by_the_url_library() {
     const BAD: &str = "server.ofrepEventStream.baseUrl: expected an http or https URL";
+    const QUERY: &str = "server.ofrepEventStream.baseUrl: a query or a fragment is not allowed";
     for (url, want) in [
         ("http://[::1", Some(BAD)),
         ("http://[x]", Some(BAD)),
         ("http://%zz", Some(BAD)),
-        ("http://h/%zz", Some(BAD)),
+        ("http://h/%zz", None),
+        ("https://:80", Some(BAD)),
+        ("https://", Some(BAD)),
+        ("ftp://h", Some(BAD)),
+        ("localhost:9000", Some(BAD)),
         ("http://h a", Some(BAD)),
-        ("http://[::1%25]", Some(BAD)),
-        ("http://[v1.a]", Some(BAD)),
-        ("https://:80", None),
-        ("http://:", None),
-        ("http://h/a b", None),
-        ("http://h%25/é", None),
-        ("http://[fe80::1%25en0]:80", None),
+        ("http://::1:9000", Some(BAD)),
+        ("http://[fe80::1%25en0]:80", Some(BAD)),
+        ("http://{host}:9000", None),
+        ("HTTPS://Flags.Example.com:443/base/", None),
+        ("http://[fd00::1]:9000/path", None),
+        ("http://h?a=b", Some(QUERY)),
+        ("http://h#", Some(QUERY)),
     ] {
         let server = format!("  ofrepEventStream: {{baseUrl: \"{url}\"}}");
         let want: Vec<String> = want.map(str::to_owned).into_iter().collect();

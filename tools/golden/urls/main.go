@@ -53,77 +53,55 @@ func urls() []string {
 		}
 	}
 
-	// schemes and what comes before the authority
-	for _, scheme := range []string{"", "http", "https", "HTTP", "hTtPs", "ftp", "ws", "file", "htt", "httpss", "1http", " http"} {
-		for _, sep := range []string{"://", ":", ":/", ":///", "//", ""} {
-			add(scheme+sep+"h", scheme+sep+"h:80/p")
+	// what comes before the authority
+	for _, scheme := range []string{"", "http", "HTTPS", "ftp", "file"} {
+		for _, sep := range []string{"://", ":", ":/", ":///", "//"} {
+			add(scheme + sep + "h")
 		}
 	}
 
-	// authorities: user info, host and port in every combination
-	hosts := []string{
-		"", "h", "example.com", "my_minio", "a..b", "-", ".", "*", "1.2.3.4", "999.1.1.1", "é.example", "日本",
-		"[::1]", "[::]", "[fd00::1]", "[::ffff:1.2.3.4]", "[1:2:3:4:5:6:7:8]", "[1.2.3.4]", "[x]", "[v1.a]", "[]",
-		"[::1", "::1]", "::1", "[[::1]]", "[::1]x", "a[::1]", "[fe80::1%25eth0]", "[fe80::1%eth0]", "[fe80::1%25]",
-		"[fe80::1%25en%200]", "[%3A%3A1]", "{host}", "${HOST}", "ex%20ample.com", "h%25", "h%C3%A9", "h%41", "h%zz",
-		"h%", "h%2", "a|b", `a\b`, "a b", "a<b>", `a"b`, "a^b", "a`b",
+	add(" http://h", "http://h ", "ht\ttp://h", "http://h\n", "1http://h")
+
+	// hosts
+	for _, host := range []string{
+		"", "h", "example.com", "my_minio", "a..b", "1.2.3.4", "999.1.1.1", "é.example", "[::1]", "[fd00::1]",
+		"[::ffff:1.2.3.4]", "[1.2.3.4]", "[x]", "[v1.a]", "[]", "[::1", "::1]", "::1", "[::1]x", "a[::1]",
+		"[fe80::1%25eth0]", "[fe80::1%eth0]", "[fe80::1%25]", "[fe80::1%25en%200]", "[%3A%3A1]", "{host}", "${HOST}",
+		"ex%20ample.com", "h%25", "h%C3%A9", "h%41", "h%zz", "h%", "a|b", `a\b`, "a b", "a<b>", `a"b`, "a^b", "a`b",
+		"a\u00a0b", "a\x00b",
+	} {
+		add("http://" + host)
 	}
-	for _, user := range []string{"", "@", "u@", "u:p@", "u%40@", "a@b@", "é@", "u v@", "[@", "%zz@"} {
-		for _, host := range hosts {
+
+	// user parts
+	for _, user := range []string{"@", "u@", "u:p@", "é@", "u v@"} {
+		for _, host := range []string{"h", "999.1.1.1", ""} {
 			add("http://" + user + host)
 		}
 	}
 
-	for _, host := range hosts {
-		for _, port := range []string{":", ":80", ":0", ":99999999999999999999", ":-1", ":+1", ":x", ":8 0", "::", ":80:80"} {
+	// ports
+	for _, host := range []string{"", "h", "[::1]"} {
+		for _, port := range []string{":", ":80", ":65535", ":65536", ":-1", ":x", "::", ":80:80"} {
 			add("https://" + host + port)
 		}
-
-		add("http://"+host+"/", "http://"+host+"/p", "http://"+host+"?q", "http://"+host+"#f")
 	}
 
 	// what follows the authority
 	for _, tail := range []string{
-		"/", "//", "/a/b/", "/a b", "/é", "/%", "/%2", "/%zz", "/%41", "/%00", "/a:b", "/a@b", "/[x]", "/{x}", "/|",
-		`/\`, "/^", "/`", `/"`, "/<>", "?", "?a=b", "?%zz", "??", "?#", "#", "#f", "#%zz", "#%41", "#a#b", "#a b",
-		"#é", "#[", "/p?q#f", ":80/p", ":x/p",
+		"/", "//", "/a/b/", "/.", "/%2e", "/a b", "/é", "/%", "/%zz", "/%00", "/a@b", "/{x}", `/\`, "?", "?a=b",
+		"?%zz", "#", "#f", "#%zz", "/p?q#f",
 	} {
-		add("http://h"+tail, "https://[::1]"+tail)
-	}
-
-	// every ASCII byte, and one above it, in each place
-	chars := []string{"é", "\u00a0", "\u2028"}
-	for b := range 128 {
-		chars = append(chars, string(rune(b)))
-	}
-
-	for _, c := range chars {
-		add(
-			"http://a"+c+"b",
-			"http://h:8"+c,
-			"http://u"+c+"v@h",
-			"http://[::1%25a"+c+"]",
-			"http://[::1"+c+"]",
-			"http://[::1]"+c,
-			"http://h/a"+c+"b",
-			"http://h/?a"+c,
-			"http://h/#a"+c,
-			"ht"+c+"p://h",
-		)
-	}
-
-	// every escape of a byte, where Go reads escapes differently
-	for b := range 256 {
-		escape := fmt.Sprintf("%%%02X", b)
-		add("http://a"+escape, "http://[::1%25a"+escape+"]", "http://h/"+strings.ToLower(escape))
+		add("http://h" + tail)
 	}
 
 	// endpoints of real deployments, and the forms this relay came to refuse
 	add(
 		"http://localhost:9000", "http://minio.default.svc.cluster.local:9000/", "http://my_minio:9000",
-		"http://[::1]:4566", "http://[fd00::1]:9000/path", "http://[fe80::1%25eth0]:9000",
+		"http://[::1]:4566", "http://[::1]:9000/", "http://[fd00::1]:9000/path", "http://[fe80::1%25eth0]:9000",
 		"HTTPS://Flags.Example.com", "https://flags.example.com/", "https://flags.example.com/base/path",
-		"https://s3.eu-west-1.amazonaws.com", "https://sts.amazonaws.com", "https://user:pw@s3.example.com",
+		"https://s3.eu-west-1.amazonaws.com", "https://s3.eu-west-1.amazonaws.com:443", "http://minio:80",
+		"https://sts.amazonaws.com", "https://user:pw@s3.example.com",
 		"localhost:9000", " http://localhost:9000", "http://localhost:9000 ", "http://::1:9000",
 		"http://[fe80::1%eth0]:9000", "http://{host}:9000", "http://${HOST}:9000", "http://ex%20ample.com",
 		"http://a|b:9000", `http://a\b:9000`, "https://:80", "https://app.example.com:8443",

@@ -13,7 +13,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::bootstrap::Server;
 use crate::error::ConfigError;
-use crate::rules::{go_host, http_url, invalid};
+use crate::rules::{has_user, http_url, invalid, web_url};
 use crate::scalar::{ByteSize, DelayOrZero};
 
 const DEFAULT_MAX_STREAMS: i64 = 10_000;
@@ -303,27 +303,17 @@ fn origin_problem(origin: &str) -> Option<String> {
     if origin == "*" {
         return None;
     }
-    let Some((_, rest)) = origin.split_once("://").filter(|(scheme, _)| {
-        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-    }) else {
+    let Some(url) = web_url(origin) else {
         return Some(FORM.to_owned());
     };
-    let trimmed = rest.strip_suffix('/');
-    if trimmed.is_some_and(|host| !host.contains('/')) {
-        return Some(format!("no trailing slash: {FORM}"));
-    }
-    if rest.contains(['/', '?', '#']) {
+    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
         return Some(format!("no path, query or fragment: {FORM}"));
     }
-    if rest.contains(['@', ' ', '\t', '\r', '\n']) || !named_host(rest) {
-        return Some(FORM.to_owned());
+    // the parsed path of an http URL is `/` with or without it, and a browser sends an origin without it
+    if origin.ends_with('/') {
+        return Some(format!("no trailing slash: {FORM}"));
     }
-    None
-}
-
-/// Whether `host[:port]` is one Go takes, with a host that is not empty.
-fn named_host(authority: &str) -> bool {
-    !authority.starts_with(':') && go_host(authority)
+    has_user(&url).then(|| FORM.to_owned())
 }
 
 /// The `server.ofrepEventStream` block.
@@ -393,9 +383,9 @@ impl EventStream {
         let Some(url) = self.base_url() else {
             return;
         };
-        let before = errs.len();
-        http_url(URL, url, errs);
-        if errs.len() == before && url.contains(['?', '#']) {
+        if http_url(URL, url, errs)
+            .is_some_and(|url| url.query().is_some() || url.fragment().is_some())
+        {
             errs.push(invalid(URL, "a query or a fragment is not allowed"));
         }
     }
