@@ -284,7 +284,7 @@ The claude-review workflow posts one review comment on the owner's pull requests
   each moved only forwards: a patch release of an older line moves only its own `vX.Y` (and `vX` while it is the
   highest of that major), never `latest`. A tag appears only after the image was signed, attested and verified.
 - Archives (`tar.gz`, both architectures) with `LICENSE`, `NOTICE` and `THIRD_PARTY_LICENSES.txt`, `checksums.txt`, SBOMs
-  and a keyless cosign signature of the checksums are attached to the GitHub Release. The image and the archives carry
+  (they list the crates of the binary) and a keyless cosign signature of the checksums are attached to the GitHub Release. The image and the archives carry
   build provenance attestations.
 - One version, the tag. A release is cut by running the `Release` workflow by hand on `main` and choosing a `bump`
   (`major`, `minor` or `patch`) from the highest stable tag (the first release is `v0.1.0`). The binary gets the version
