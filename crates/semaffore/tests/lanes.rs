@@ -13,16 +13,19 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use semaffore_core::cache::{SetRecord, SnapshotCache};
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+use semaffore_core::lanes::{Gather, LaneOut};
+use semaffore_core::loader::{Loader, LoaderConfig, LoaderStats, SetSource};
 use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
 use semaffore_core::ratelimit::{Elapsed, Monotonic};
 use semaffore_core::refresh::Places;
 use semaffore_core::report::IncompleteSource;
-use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup};
+use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{FlagSetState, Readiness, Registry, Snapshot, Status};
 use semaffore_core::supervisor::LaneCount;
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, capture_logs, scaled, wait_until};
+use semaffore_testhelpers::{
+    ManualTicker, ManualWaiter, MemoryStore, capture_logs, scaled, wait_until,
+};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
 
@@ -451,16 +454,18 @@ impl Rig {
     }
 
     /// Tick the schedule until `done` holds: a tick releases one lane, whichever waits first.
-    async fn tick_until(&self, what: &str, done: impl Fn() -> bool) {
-        for _ in 0..60 {
-            if done() {
-                return;
+    async fn tick_until(&self, what: &str, done: impl Fn() -> bool + Send + Sync) {
+        // bounded by the guard against a hang and not by a count of ticks: the passes of one lane can take any number of
+        // them while the thread of the other does not run
+        let reached = tokio::time::timeout(scaled(GUARD), async {
+            while !done() {
+                let before = self.status.passes();
+                self.schedule.tick();
+                self.passes(before.saturating_add(1)).await;
             }
-            let before = self.status.passes();
-            self.schedule.tick();
-            self.passes(before.saturating_add(1)).await;
-        }
-        assert!(done(), "{what}");
+        })
+        .await;
+        assert!(reached.is_ok(), "{what}");
     }
 
     /// Another spelling of the prefix: a new place that covers the flag set files of the first one.
@@ -3141,4 +3146,396 @@ async fn a_last_read_hands_on_the_current_api_keys() {
     assert!(!held(OTHER_KEY), "the rotated-out key serves nothing");
     assert!(held(THIRD_KEY), "the set is served under its current key");
     rig.stopped().await;
+}
+
+/// The lanes of a relay driven by hand, so that the test says when a pass is merged and when a lane keeps what the merge
+/// serves. Place 0 is the earlier one. The segment connection `mem` is a store that records what it is told.
+struct Hand {
+    gather: Arc<Gather>,
+    lanes: Vec<Loader>,
+    store: Arc<MemoryStore>,
+    registry: Arc<Registry>,
+    status: Arc<Status>,
+}
+
+impl Hand {
+    fn new(doubles: &[Arc<Double>]) -> Self {
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let store = Arc::new(MemoryStore::new());
+        let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
+        let which: Vec<usize> = (0..doubles.len()).collect();
+        let loader = Rig::loader(doubles, &which, &registry, &status).with_segments(SegmentSetup {
+            states: ConnStates::default(),
+            call: CallBound::default(),
+            stores: BTreeMap::from([("mem".to_owned(), shared)]),
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
+        });
+        let (gather, lanes) = loader.into_lanes();
+        Self {
+            gather,
+            lanes,
+            store,
+            registry,
+            status,
+        }
+    }
+
+    /// A pass of the lane of `place` that is not merged yet.
+    async fn pass(&mut self, place: usize) -> Option<LaneOut> {
+        let lane = self.lanes.get_mut(place)?;
+        lane.pass().await;
+        lane.take_out()
+    }
+
+    fn merge(&self, place: usize, out: Option<LaneOut>) {
+        let key = self.lanes.get(place).and_then(Loader::lane_key);
+        if let (Some(key), Some(out)) = (key, out) {
+            self.gather.publish(key, out);
+        }
+    }
+
+    fn keep(&mut self, place: usize) {
+        if let Some(lane) = self.lanes.get_mut(place) {
+            lane.keep(&self.gather);
+        }
+    }
+
+    fn stats(&self, place: usize) -> LoaderStats {
+        self.lanes.get(place).map_or_default(Loader::stats)
+    }
+
+    /// A whole pass of the lane of `place`: made, merged and kept.
+    async fn read(&mut self, place: usize) {
+        let out = self.pass(place).await;
+        self.merge(place, out);
+        self.keep(place);
+    }
+
+    fn serves(&self, name: &str) -> Option<usize> {
+        self.registry
+            .load()
+            .sets()
+            .find(|set| set.name == name)
+            .map(|set| set.flags.len())
+    }
+
+    /// The keys of the commands the store was told, in order.
+    fn told(&self) -> Vec<String> {
+        let plans = self.store.declared_plans();
+        let sets = plans.iter().flat_map(|plan| &plan.sets);
+        sets.map(|(key, _)| key.clone()).collect()
+    }
+
+    /// The flag and segments files that `/info` lists, once `x` and its place's files are gone.
+    fn listed(&self) -> Vec<String> {
+        let report = self.status.report();
+        let mut listed: Vec<String> = report
+            .place
+            .objects
+            .iter()
+            .map(|object| format!("{} {}", object.kind.word(), object.key))
+            // the flag set files are listed under a hash: the files they name are what tells the builds apart
+            .filter(|line| line.starts_with("flags ") || line.starts_with("segments "))
+            .collect();
+        listed.sort();
+        listed
+    }
+
+    fn date(&self) -> Option<i64> {
+        let snapshot = self.registry.load();
+        snapshot.modified().get("z").map(|at| at.as_second())
+    }
+}
+
+/// The flag set `z` with the key `key` (in base64), the flag file `flags` and the segments file `segments`.
+fn segmented_z(key: &str, flags: &str, segments: &str) -> String {
+    format!(
+        "{}segments:\n  - key: {segments}\n",
+        with_key("z", key, flags)
+    )
+}
+
+/// A segments file whose one segment is looked up in the store, in the set `key`.
+fn looked_up(key: &str) -> String {
+    format!(
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: s, connection: mem, key: {key}}}\n"
+    )
+}
+
+/// The winner `x` in the earlier place and the loser `z` in the later one. `z` holds its own key and is served when
+/// `served`, else it claims the key of `x` from the start.
+fn winner_and_loser(served: bool, segments: &str) -> [Arc<Double>; 2] {
+    let key = if served { OTHER_KEY } else { SERVED_KEY };
+    let loser = Double::new(&segmented_z(key, "f.yaml", "seg/s.yaml"), ONE);
+    loser.put("seg/s.yaml", segments);
+    [Double::new(&keyed("x"), ONE), loser]
+}
+
+/// `z` now claims the key of `x`; the comment makes its file another size, which is the version of this double.
+fn claim_the_key_of_x(loser: &Double, flags: &str, segments: &str) {
+    loser.put(
+        "sets/x.yaml",
+        &format!("{}#\n", segmented_z(SERVED_KEY, flags, segments)),
+    );
+}
+
+/// The stores are told nothing of a flag set that loses a claim, and are told once when it starts to stand.
+#[tokio::test]
+async fn the_stores_are_told_of_a_set_only_while_it_stands() {
+    struct Case {
+        name: &'static str,
+        /// Whether the losing flag set was served before it lost.
+        served: bool,
+        /// What the store was told while the set loses, and once it stands.
+        want: (&'static [&'static str], &'static [&'static str]),
+    }
+    let cases = [
+        Case {
+            name: "a set that was never served",
+            served: false,
+            want: (&[], &["losing-set"]),
+        },
+        Case {
+            name: "a served set whose segments file changes while it loses",
+            served: true,
+            want: (&["first"], &["first", "losing-set"]),
+        },
+    ];
+    for case in cases {
+        let first = if case.served { "first" } else { "losing-set" };
+        let doubles = winner_and_loser(case.served, &looked_up(first));
+        let mut hand = Hand::new(&doubles);
+        hand.read(0).await;
+        hand.read(1).await;
+        if case.served {
+            claim_the_key_of_x(&doubles[1], "f.yaml", "seg/s.yaml");
+            doubles[1].put("seg/s.yaml", &looked_up("losing-set"));
+        }
+        for _ in 0..3 {
+            hand.read(1).await;
+        }
+        assert_eq!(hand.serves("z"), None, "{}: it loses", case.name);
+        assert_eq!(hand.told(), case.want.0, "{}: while it loses", case.name);
+        doubles[0].files().remove("sets/x.yaml");
+        hand.read(0).await;
+        hand.keep(1);
+        assert_eq!(hand.serves("z"), Some(1), "{}: it stands", case.name);
+        assert_eq!(hand.told(), case.want.1, "{}: once it stands", case.name);
+        for _ in 0..3 {
+            hand.read(1).await;
+        }
+        assert_eq!(hand.told(), case.want.1, "{}: and only once", case.name);
+    }
+}
+
+/// A lane that finishes before an earlier place has published its claim is served until it does, also at the start of
+/// the relay, and what it served then is what it keeps (semaphore `choose`: `lastGood` is taken of every generation),
+/// whether the lane keeps it before or after the earlier place is merged.
+#[tokio::test]
+async fn a_set_served_before_an_earlier_place_was_first_read_is_kept() {
+    struct Case {
+        name: &'static str,
+        /// Whether the later lane keeps its build only after the earlier place was merged.
+        keeps_late: bool,
+    }
+    let cases = [
+        Case {
+            name: "kept before the earlier place is merged",
+            keeps_late: false,
+        },
+        Case {
+            name: "kept after the earlier place is merged",
+            keeps_late: true,
+        },
+    ];
+    for case in cases {
+        let doubles = winner_and_loser(false, &looked_up("early"));
+        let mut hand = Hand::new(&doubles);
+        let out = hand.pass(1).await;
+        hand.merge(1, out);
+        assert_eq!(hand.serves("z"), Some(1), "{}: served first", case.name);
+        if !case.keeps_late {
+            hand.keep(1);
+        }
+        hand.read(0).await;
+        assert_eq!(hand.serves("z"), None, "{}: it loses", case.name);
+        hand.keep(1);
+        doubles[1].put("f.yaml", "{");
+        hand.read(1).await;
+        doubles[0].files().remove("sets/x.yaml");
+        hand.read(0).await;
+        hand.keep(1);
+        hand.read(1).await;
+        assert_eq!(hand.serves("z"), Some(1), "{}: kept", case.name);
+        assert_eq!(hand.told(), ["early"], "{}: told", case.name);
+    }
+}
+
+/// A claim released while the losing place does not run: what the merge then serves is kept, with its commands told,
+/// its files on `/info` and its date. The same when the release is published and not yet merged while the losing lane
+/// makes a pass.
+#[tokio::test]
+async fn what_a_release_serves_is_kept_with_its_commands_files_and_date() {
+    struct Case {
+        name: &'static str,
+        /// Whether the losing lane makes a pass after the release was published and before it is merged.
+        before_the_merge: bool,
+    }
+    let cases = [
+        Case {
+            name: "the losing place does not run",
+            before_the_merge: false,
+        },
+        Case {
+            name: "the release is published and not merged yet",
+            before_the_merge: true,
+        },
+    ];
+    let files = ["flags g.yaml", "segments seg/t.yaml"];
+    for case in cases {
+        let doubles = winner_and_loser(true, &looked_up("first"));
+        doubles[1].date("f.yaml", 1_600_000_000);
+        let mut hand = Hand::new(&doubles);
+        hand.read(0).await;
+        hand.read(1).await;
+        claim_the_key_of_x(&doubles[1], "g.yaml", "seg/t.yaml");
+        doubles[1].put("g.yaml", TWO);
+        doubles[1].put("seg/t.yaml", &looked_up("losing-set"));
+        doubles[1].date("g.yaml", 1_700_000_000);
+        hand.read(1).await;
+        assert_eq!(hand.serves("z"), None, "{}: it loses", case.name);
+        doubles[0].files().remove("sets/x.yaml");
+        let release = hand.pass(0).await;
+        if case.before_the_merge {
+            hand.read(1).await;
+            assert_eq!(hand.serves("z"), None, "{}: not merged yet", case.name);
+        }
+        hand.merge(0, release);
+        hand.keep(0);
+        hand.keep(1);
+        assert_eq!(hand.serves("z"), Some(2), "{}: served", case.name);
+        assert_eq!(hand.told(), ["first", "losing-set"], "{}: told", case.name);
+        assert_eq!(hand.listed(), files, "{}: /info", case.name);
+        assert_eq!(hand.date(), Some(1_700_000_000), "{}: date", case.name);
+        // kept, not only served: a pass that cannot use the new files leaves all of it
+        doubles[1].put("g.yaml", "{");
+        doubles[1].put("seg/t.yaml", "{");
+        hand.read(1).await;
+        assert_eq!(hand.serves("z"), Some(2), "{}: stays", case.name);
+        assert_eq!(hand.told(), ["first", "losing-set"], "{}: once", case.name);
+        assert_eq!(hand.listed(), files, "{}: /info stays", case.name);
+        assert_eq!(
+            hand.date(),
+            Some(1_700_000_000),
+            "{}: date stays",
+            case.name
+        );
+    }
+}
+
+/// A served flag set that loses, with changed segments files, makes its segment provider once and not on every pass:
+/// each provider that is made reads the metadata of its snapshot segment once.
+#[tokio::test]
+async fn a_served_loser_makes_its_segment_provider_once() {
+    let snapshot = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, connection: mem, mode: snapshot}\n";
+    let doubles = winner_and_loser(true, snapshot);
+    let mut hand = Hand::new(&doubles);
+    hand.read(0).await;
+    hand.read(1).await;
+    assert_eq!(hand.store.meta_calls(), 1, "the served provider");
+    claim_the_key_of_x(&doubles[1], "f.yaml", "seg/s.yaml");
+    doubles[1].put(
+        "seg/s.yaml",
+        &format!("{snapshot}  - {{name: o, members: [u]}}\n"),
+    );
+    for pass in 1..=3 {
+        hand.read(1).await;
+        assert_eq!(hand.serves("z"), None, "pass {pass}: it loses");
+        assert_eq!(hand.store.meta_calls(), 2, "pass {pass}: one provider");
+    }
+}
+
+/// A losing flag set whose files are unchanged merges its flags and terms once.
+#[tokio::test]
+async fn a_losing_set_with_unchanged_files_merges_once() {
+    struct Case {
+        name: &'static str,
+        served: bool,
+    }
+    let cases = [
+        Case {
+            name: "a set that was never served",
+            served: false,
+        },
+        Case {
+            name: "a served set whose flag file changes while it loses",
+            served: true,
+        },
+    ];
+    for case in cases {
+        let doubles = winner_and_loser(case.served, &looked_up("first"));
+        let mut hand = Hand::new(&doubles);
+        hand.read(0).await;
+        if case.served {
+            hand.read(1).await;
+            claim_the_key_of_x(&doubles[1], "f.yaml", "seg/s.yaml");
+            doubles[1].put("f.yaml", TWO);
+        }
+        let before = hand.stats(1).flag_merges;
+        for pass in 1..=3 {
+            hand.read(1).await;
+            assert_eq!(hand.serves("z"), None, "{}: pass {pass}", case.name);
+            assert_eq!(
+                hand.stats(1).flag_merges,
+                before.saturating_add(1),
+                "{}: pass {pass}",
+                case.name
+            );
+        }
+    }
+}
+
+/// `segment_providers_held` counts the provider held for a losing build beside the served one.
+#[tokio::test]
+async fn the_provider_of_a_losing_build_is_counted_as_held() {
+    struct Case {
+        name: &'static str,
+        served: bool,
+        /// The providers held while the set loses.
+        want: usize,
+    }
+    let cases = [
+        Case {
+            name: "a set that was never served",
+            served: false,
+            want: 1,
+        },
+        Case {
+            name: "a served set whose segments file changes while it loses",
+            served: true,
+            want: 2,
+        },
+    ];
+    for case in cases {
+        let doubles = winner_and_loser(case.served, &looked_up("first"));
+        let mut hand = Hand::new(&doubles);
+        hand.read(0).await;
+        hand.read(1).await;
+        if case.served {
+            claim_the_key_of_x(&doubles[1], "f.yaml", "seg/s.yaml");
+            doubles[1].put("seg/s.yaml", &looked_up("losing-set"));
+        }
+        hand.read(1).await;
+        let held = |hand: &Hand| hand.stats(1).segment_providers_held;
+        assert_eq!(hand.serves("z"), None, "{}: it loses", case.name);
+        assert_eq!(held(&hand), case.want, "{}: while it loses", case.name);
+        doubles[0].files().remove("sets/x.yaml");
+        hand.read(0).await;
+        hand.keep(1);
+        assert_eq!(held(&hand), 1, "{}: once it stands", case.name);
+    }
 }
