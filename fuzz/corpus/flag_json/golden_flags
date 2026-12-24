@@ -1,0 +1,160 @@
+bool-flag:
+  variations: {on: true, off: false}
+  defaultRule: {variation: off}
+string-flag:
+  variations:
+    b: "second"
+    a: "first"
+    C: "upper"
+    é: "accent"
+    "！": "fullwidth"
+    "😀": "astral"
+  defaultRule: {variation: a}
+integer-flag:
+  variations:
+    zero: 0
+    neg: -7
+    big: 9223372036854775807
+    min: -9223372036854775808
+    hex: 0x1F
+    under: 1_000
+  defaultRule: {variation: zero}
+float-flag:
+  variations:
+    whole: 1.0
+    hundred: 100.0
+    frac: 0.1
+    negzero: -0.0
+    exp: 1e3
+    small: 1e-7
+    edge: 0.000001
+    large: 1e21
+    below: 1e20
+    long: 3.141592653589793
+    pi: -2.5E-10
+  defaultRule: {variation: whole}
+object-flag:
+  variations:
+    a: {z: 1, a: [1, 2.0, "3", null, true], m: {y: null, x: {}}, "10": ten, "9": nine, empty: []}
+    b: {}
+  defaultRule: {variation: a}
+list-flag:
+  variations: {a: [], b: [[1], [{k: v}]], c: null}
+  defaultRule: {variation: a}
+escapes-flag:
+  variations:
+    html: "<a href='x'>&</a>"
+    control: "a\b\f\n\r\t\x01\x1f\x7f"
+    separators: "\u2028\u2029"
+    quote: "\"\\/"
+    "<k&>": v
+  defaultRule: {variation: html}
+  metadata: {"<m&>": "<v>&"}
+targeting-flag:
+  variations: {a: 1, b: 2}
+  targeting:
+    - name: first
+      query: key eq "x" and age gt 3 && a < 2
+      variation: a
+    - query: key eq "y"
+      percentage: {b: 70, a: 30}
+      disable: false
+      onError: match
+    - name: ""
+      query: ""
+      variation: ""
+      disable: true
+      onError: skip
+    - percentage: {a: 33.333, b: 66.667}
+    - {}
+  defaultRule: {name: fallback, percentage: {a: 100, b: 0}}
+progressive-flag:
+  variations: {a: 1, b: 2}
+  defaultRule:
+    progressiveRollout:
+      initial: {variation: a, percentage: 0, date: 2024-01-01T10:00:00+02:00}
+      end: {variation: b, percentage: 99.5, date: 2024-02-01T10:00:00.123456789Z}
+progressive-empty:
+  variations: {a: 1}
+  targeting: []
+  defaultRule:
+    progressiveRollout: {initial: {}, end: {date: 2024-03-01}}
+experimentation-flag:
+  variations: {a: 1}
+  defaultRule: {variation: a}
+  experimentation: {start: "2024-01-01 12:30:00", end: 2024-06-01T00:00:00.5Z}
+experimentation-empty:
+  variations: {a: 1}
+  defaultRule: {variation: a}
+  experimentation: {}
+scheduled-flag:
+  variations: {a: 1, b: 2}
+  defaultRule: {variation: a}
+  scheduledRollout:
+    - date: 2024-01-01T00:00:00Z
+      targeting:
+        - {name: r, query: key eq "x", variation: b}
+    - disable: true
+      trackEvents: false
+      version: "2"
+      bucketingKey: company
+      metadata: {why: step}
+      variations: {c: 3}
+      defaultRule: {variation: c}
+      experimentation: {start: 2024-01-01}
+      date: 1999-12-31T23:59:59-01:00
+    - {}
+scheduled-nested:
+  variations: {a: 1}
+  defaultRule: {variation: a}
+  scheduledRollout:
+    - date: 2024-01-01
+      scheduledRollout:
+        - {date: 2025-01-01, disable: true}
+scheduled-empty:
+  variations: {a: 1}
+  defaultRule: {variation: a}
+  scheduledRollout: []
+every-scalar:
+  variations: {a: 1}
+  defaultRule: {variation: a}
+  trackEvents: true
+  disable: false
+  version: 1.5
+  bucketingKey: ""
+  converter: ignored
+metadata-flag:
+  variations: {a: 1}
+  defaultRule: {variation: a}
+  metadata:
+    z: 1
+    a: {list: [1.0, 2.5, {b: 2, a: 1}]}
+    A: upper
+    when: 2024-01-01T10:00:00+02:00
+    day: 2024-01-01
+    none: null
+    yes: yes
+    "1": one
+    "😀": astral
+    "！": fullwidth
+metadata-empty:
+  variations: {}
+  defaultRule: {}
+  metadata: {}
+nothing:
+  trackEvents: false
+nulls:
+  variations: null
+  targeting: null
+  bucketingKey: null
+  defaultRule: null
+  experimentation: null
+  scheduledRollout: null
+  trackEvents: null
+  disable: null
+  version: null
+  metadata: null
+relay-only:
+  variations: {a: 1}
+  defaultRule: {variation: a}
+  spanAttributes: {requestHeaders: [x-tenant], flagMetadata: [team]}

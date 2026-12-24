@@ -81,3 +81,18 @@ base64. Usage:
     python3 <semaffore>/tools/golden/set_file/set_file.py <go-relay-binary> <work-dir> <semaffore>/crates/semaffore-config/tests/golden/set_file_rows.jsonl
 
 `cargo test -p semaffore-config --test set_file_golden` asserts that the same keys open each file here.
+
+## Flag JSON
+
+`flag_json/main.go` reads `crates/semaffore-config/tests/golden/flag_json.yaml` as the relay of semaphore does
+(`dto.ConvertToFlagStruct`, then the engine flag) and prints, for each flag, the JSON that semaphore hashes and serves
+(`jsonkit.Wire`). Run it from a scratch copy whose `go.mod` replaces the semaphore module with the semaphore tree, which
+is only read:
+
+    cd <scratch copy> && go mod edit -require=github.com/blackbirdworks/semaphore@v0.0.0 \
+        -replace=github.com/blackbirdworks/semaphore=<semaphore>
+    GOWORK=off GOFLAGS=-mod=mod go run . <semaffore>/crates/semaffore-config/tests/golden/flag_json.yaml \
+        > <semaffore>/crates/semaffore-config/tests/golden/flag_json.jsonl
+
+Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`. `cargo test -p semaffore-config --test
+flag_json` compares the bytes.

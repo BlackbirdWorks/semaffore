@@ -1395,3 +1395,80 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         panic!("{unexpected}\nsemaffore log tail: {tail:?}");
     }
 }
+
+/// Bad settings of streams, in-process evaluation and the collector: the Go relay refuses each file, and semaffore
+/// refuses it at the same paths with the same texts.
+#[tokio::test]
+async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
+    const HEAD: &str = "version: 2\nconnections:\n  c: {type: file, path: /cfg}\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n";
+    let files = [
+        "  streams: {maxConnections: -1, reconnectMin: 20s, allowedOrigins: [\"https://a.example.com/\", \"nope\"]}\n  ofrepEventStream: {inactivityDelaySec: -1}\n  collector: {maxEvents: -1}\n  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 0, bytes: 2MiB}, maxInlinedFlagBytes: 5MiB, maxInlinedFlagSetBytes: 65MiB}\n",
+        "  streams: {sse: false, maxConnectionsPerKey: -1, maxAnonymousConnections: -1, reconnectMax: 11m}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
+        "  ofrepEventStream: {baseUrl: \"ftp://flags.example.com\"}\n",
+        "  ofrepEventStream: {baseUrl: \"https://flags.example.com/?a=b\"}\n",
+        "  inProcessEvaluation: yes please\n",
+    ];
+    if !image_present(GO_RELAY_IMAGE) {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+        );
+        eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
+        return;
+    }
+    for server in files {
+        let text = format!("{HEAD}{server}");
+        let dir = tempfile::tempdir().unwrap();
+        // the Go image runs as a non-root user: it must be able to read the file
+        std::fs::set_permissions(
+            dir.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("bootstrap.yaml"), &text).unwrap();
+        let mut rig = Rig::default();
+        let id = docker(&[
+            "run",
+            "--label",
+            &semaffore_testhelpers::containers::owned(),
+            "-d",
+            "-v",
+            &format!("{}:/cfg:ro", dir.path().display()),
+            GO_RELAY_IMAGE,
+            "--config",
+            "/cfg/bootstrap.yaml",
+        ]);
+        assert!(!id.is_empty(), "the Go relay container did not start");
+        rig.containers.push(id.clone());
+        let stopped = || async { docker(&["inspect", "-f", "{{.State.Running}}", &id]) == "false" };
+        wait_for("the refusal of the Go relay", || server.to_owned(), stopped).await;
+        let out = Command::new("docker").args(["logs", &id]).output().unwrap();
+        let log = [out.stdout, out.stderr].concat();
+        let go = String::from_utf8_lossy(&log)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find_map(|line| line["error"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| panic!("the Go relay gave no error for {server}"));
+        // semaphore adds the line and the class of the error, which are not part of the text
+        let mut go: Vec<String> = go
+            .lines()
+            .map(|line| {
+                let (path, rest) = line.split_once(" (line ").unwrap_or((line, ""));
+                let reason = rest
+                    .split_once("): invalid value: ")
+                    .map_or("", |(_, reason)| reason);
+                format!("{path}: {reason}")
+            })
+            .collect();
+        let refused = semaffore_testhelpers::bootstrap(&text).expect_err(server);
+        // the log of the Go relay hides what looks like a URL, also in this fixed text
+        let mut ours: Vec<String> = refused
+            .to_string()
+            .lines()
+            .map(|line| line.replace("scheme://host[:port", "[REDACTED]"))
+            .collect();
+        go.sort_unstable();
+        ours.sort_unstable();
+        assert_eq!(ours, go, "{server}");
+    }
+}
