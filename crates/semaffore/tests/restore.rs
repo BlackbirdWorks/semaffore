@@ -2731,7 +2731,7 @@ async fn a_segments_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read
     let mut steps = semaffore_testhelpers::Steps::new(relay);
     steps.pass().await;
     lock(&files.markers).insert("s.yaml", "same");
-    let many: String = (0..20_000).map(|i| format!("m{i}, ")).collect();
+    let many = "m, ".repeat(100_000 / 5);
     put(
         &files,
         "s.yaml",

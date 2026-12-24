@@ -132,6 +132,11 @@ type ObjectId = (String, String);
 /// can leave it), and a parse that outlived an abandoned pass must never answer for a later read of other bytes, which
 /// may be that of a public definition after a keyed one.
 type ParseOf = (ObjectId, Version, ContentDigest);
+/// The [`ParseOf`] of a fetched object.
+fn parse_of(id: &ObjectId, object: &Object) -> ParseOf {
+    let digest = ContentDigest::of(&object.body);
+    (id.clone(), object.version.clone(), digest)
+}
 /// The parse of one kind of document: the object it read, given back with the result.
 type Parsing<T> = Offload<ParseOf, (Object, Result<T, Refusal>)>;
 /// The file and the reason that `/info` lists a problem under: semaphore names the flag set file, and for one of its
@@ -2650,11 +2655,7 @@ impl Loader {
                 return previous;
             }
         };
-        let parse_of = (
-            id.clone(),
-            object.version.clone(),
-            ContentDigest::of(&object.body),
-        );
+        let parse_of = parse_of(&id, &object);
         let key = info.key.clone();
         let (object, parsed) = self
             .segments_parsing
@@ -3126,11 +3127,7 @@ impl Loader {
                 return previous;
             }
         };
-        let parse_of = (
-            id.clone(),
-            object.version.clone(),
-            ContentDigest::of(&object.body),
-        );
+        let parse_of = parse_of(&id, &object);
         let key = info.key.clone();
         let (object, (parsed, claims_only)) = self
             .set_parsing
