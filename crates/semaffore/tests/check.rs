@@ -165,7 +165,7 @@ fn file_cases() -> Vec<Case> {
             name: "unknown key of a flag is a warning",
             files: one(&format!("{FLAG}  colour: red\n")),
             code: 0,
-            err: &["warning: flags/a.yaml: unknown key f.colour is ignored"],
+            err: &["warning: flags/a.yaml: unknown key f.(name not shown) is ignored"],
         },
         Case {
             name: "every finding of every flag, with line and path",
@@ -719,11 +719,7 @@ async fn check_refuses_the_bootstrap_file_with_the_message_of_the_start() {
             ran.err
         );
         if name.starts_with("a mistyped key") {
-            assert!(
-                ran.err.contains("unknown field `colour`, expected"),
-                "{}",
-                ran.err
-            );
+            assert!(ran.err.contains("unknown field, expected"), "{}", ran.err);
         }
     }
 }
@@ -871,4 +867,67 @@ async fn check_and_the_relay_refuse_a_definition_of_a_connection_with_no_adapter
     for line in invalid {
         assert!(ran.err.contains(&line), "{line}: {}", ran.err);
     }
+}
+
+/// Two buckets with one prefix are two places: one folder cannot stand for both, so it is not read and no name of it
+/// claims itself; a folder for each is read as the relay reads the buckets.
+#[test]
+fn two_connections_with_one_prefix_are_not_read_from_one_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let boot = "version: 2\nconnections:\n  a: {type: s3, region: r, bucket: a}\n  b: {type: s3, region: r, bucket: b}\nflagSets:\n  sources:\n    - {connection: a, prefix: flagsets/}\n    - {connection: b, prefix: flagsets/}\n";
+    write(dir.path(), "boot.yaml", boot);
+    for folder in ["a", "b"] {
+        for (name, text) in one(FLAG) {
+            let flag = text.replace("key: f", &format!("key: {folder}"));
+            write(&dir.path().join(folder), name, &flag);
+        }
+    }
+    let boot = dir.path().join("boot.yaml").display().to_string();
+    let a = dir.path().join("a").display().to_string();
+    let ran = run(&[&boot, &a]);
+    assert_eq!(ran.code, Some(0), "{}", ran.err);
+    assert!(
+        ran.err.contains(
+            "not checked: the files of the folder: flags are read from several connections (a, b)"
+        ),
+        "{}",
+        ran.err
+    );
+    let both = [
+        format!("a={a}"),
+        format!("b={}", dir.path().join("b").display()),
+    ];
+    let ran = run(&[&boot, "--connection-folder", &both[0]]);
+    assert_eq!(ran.code, Some(0), "{}", ran.err);
+    assert!(
+        ran.err.contains("no --connection-folder for b"),
+        "{}",
+        ran.err
+    );
+    // the two sets have one name, and the relay would see that too
+    let ran = run(&[
+        &boot,
+        "--connection-folder",
+        &both[0],
+        "--connection-folder",
+        &both[1],
+    ]);
+    assert_eq!(ran.code, Some(1), "{}", ran.err);
+    assert!(ran.err.contains("claimed by"), "{}", ran.err);
+}
+
+#[test]
+fn a_token_file_of_web_identity_is_named_as_not_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let boot = "version: 2\nconnections:\n  a: {type: s3, region: r, bucket: a, credentials: {type: webIdentity, roleArn: 'arn:aws:iam::1:role/r', tokenFile: /none}}\nflagSets:\n  sources:\n    - {connection: a, prefix: flagsets/}\n";
+    write(dir.path(), "boot.yaml", boot);
+    let ran = run(&[&dir.path().join("boot.yaml").display().to_string()]);
+    assert_eq!(ran.code, Some(0), "{}", ran.err);
+    assert!(
+        ran.err.contains(
+            "not checked: connections.a.credentials.tokenFile: the file is read on the relay's host"
+        ),
+        "{}",
+        ran.err
+    );
 }

@@ -346,7 +346,7 @@ impl Flags {
     /// let (flags, unknown) = Flags::from_yaml_noting(text)?;
     /// assert!(flags.0.contains_key("f"));
     /// assert_eq!(unknown.count(), 1);
-    /// assert_eq!(unknown.paths(), ["f.extra"]);
+    /// assert_eq!(unknown.paths(), ["f.(name not shown)"]);
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
     pub fn from_yaml_noting(text: &str) -> Result<(Self, UnknownKeys), ConfigError> {

@@ -12,7 +12,9 @@ use yaml_serde::Value;
 use crate::apikey::ApiKey;
 use crate::connection::Connection;
 use crate::error::ConfigError;
+use crate::error::YamlError;
 use crate::ignored::{IgnoredKey, Unread};
+use crate::meant;
 use crate::overrides::Overrides;
 use crate::rules::SourceEntry;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
@@ -1164,13 +1166,18 @@ impl Bootstrap {
             );
         for connection in entries {
             if !known(connection) {
-                errs.push(ConfigError::invalid(
-                    "connection",
-                    format!(
-                        "{:?} is not a connection of the file",
-                        shown_key(connection)
-                    ),
-                ));
+                // shown only as a typo of a declared name: the value may be a secret on the wrong line
+                let declared = self.connections.keys().map(String::as_str);
+                let reason = meant(connection, declared).map_or_else(
+                    || format!("not a connection of the file {NAME_NOT_SHOWN}"),
+                    |meant| {
+                        let shown = shown_key(connection);
+                        format!(
+                            "{shown:?} is not a connection of the file (did you mean {meant:?}?)"
+                        )
+                    },
+                );
+                errs.push(ConfigError::invalid("connection", reason));
             }
         }
         self.validate_sections(&mut errs);
@@ -1581,17 +1588,28 @@ fn used_connections(root: &Value) -> Vec<&str> {
         .collect()
 }
 
+const NAME_NOT_SHOWN: &str = "(name not shown)";
+
 /// `validator.name` (`validate.go`): the one rule for the name of a connection and of an exporter, of any type or kind.
 /// A secret written where a name belongs (`password:value`) breaks it, and is told up to its `:`.
 fn refuse_bad_names(root: &Value) -> Result<(), ConfigError> {
     let mut errs = Vec::new();
     for block in ["connections", "exporters"] {
-        let mut names: Vec<&str> = IgnoredKey::get(root, block)
-            .and_then(Value::as_mapping)
-            .into_iter()
-            .flatten()
-            .filter_map(|(name, _)| name.as_str())
-            .collect();
+        let entries = IgnoredKey::get(root, block).and_then(Value::as_mapping);
+        let mut names = Vec::new();
+        for (name, entry) in entries.into_iter().flatten() {
+            let Some(name) = name.as_str() else {
+                continue;
+            };
+            // a name with no block under it may be a value on a line of its own, at the wrong depth: it is not told
+            if entry.as_mapping().is_none_or(yaml_serde::Mapping::is_empty) {
+                return Err(ConfigError::Yaml(YamlError::new(
+                    &format!("{block}: an entry has no block of settings {NAME_NOT_SHOWN}"),
+                    None,
+                )));
+            }
+            names.push(name);
+        }
         names.sort_unstable();
         for name in names {
             let why = if name == "default" {

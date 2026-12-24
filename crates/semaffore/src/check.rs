@@ -1,7 +1,7 @@
 //! `semaffore check`: the bootstrap file and a folder of flag files, read by the code the relay reads them with. No
 //! connection is dialled and no secret reference is resolved.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
@@ -30,8 +30,19 @@ use crate::wire;
 struct Arguments {
     /// The bootstrap file.
     bootstrap: PathBuf,
-    /// A folder laid out as the bucket or directory of the flag connections: each of them is read from it.
+    /// A folder laid out as the bucket or directory of the flag connection. One folder stands for one connection.
     folder: Option<PathBuf>,
+    /// The folder of one flag connection, as NAME=FOLDER: give one for each when flags are read from several.
+    #[arg(long = "connection-folder", value_name = "NAME=FOLDER", value_parser = named_folder, conflicts_with = "folder")]
+    connection_folders: Vec<(String, PathBuf)>,
+}
+
+fn named_folder(argument: &str) -> Result<(String, PathBuf), &'static str> {
+    argument
+        .split_once('=')
+        .filter(|(name, folder)| !name.is_empty() && !folder.is_empty())
+        .map(|(name, folder)| (name.to_owned(), PathBuf::from(folder)))
+        .ok_or("expected NAME=FOLDER")
 }
 
 /// A segment store that is never asked anything: a check reads files only.
@@ -172,10 +183,77 @@ async fn findings(
             .into_iter()
             .map(|text| finding(Severity::Warning, &file, text)),
     );
-    if let Some(folder) = &arguments.folder {
-        found.extend(folder_findings(&bootstrap, folder).await);
+    match folders(&bootstrap, arguments) {
+        Ok(folders) if folders.is_empty() => {}
+        Ok(folders) => found.extend(folder_findings(&bootstrap, &folders).await),
+        Err((severity, text)) => found.push(finding(severity, &file, text)),
     }
     found
+}
+
+/// The folder of each flag connection, none when no folder was given. A folder is one bucket or directory: read as
+/// several, its files would be seen twice and claim each other's names, so then nothing is read.
+fn folders(
+    bootstrap: &Bootstrap,
+    arguments: &Arguments,
+) -> Result<BTreeMap<String, PathBuf>, (Severity, String)> {
+    let flag_connections: Vec<&String> = bootstrap
+        .connections
+        .iter()
+        .filter(|(_, connection)| connection.serves().is_some_and(|serves| serves.flags))
+        .map(|(name, _)| name)
+        .collect();
+    if let Some(folder) = &arguments.folder {
+        let flags = bootstrap.flags.iter();
+        let default_set = flags
+            .flat_map(|flags| flags.sources.iter().chain(&flags.segments))
+            .map(|entry| entry.connection.as_str());
+        let sets = bootstrap
+            .flag_sets
+            .iter()
+            .flat_map(|sets| &sets.sources)
+            .map(|source| source.connection.as_str());
+        let read: BTreeSet<&str> = default_set.chain(sets).collect();
+        if read.len() > 1 {
+            let names = read.into_iter().collect::<Vec<_>>().join(", ");
+            return Err((
+                Severity::Warning,
+                format!(
+                    "not checked: the files of the folder: flags are read from several connections ({names}); \
+                     give each its folder with --connection-folder NAME=FOLDER"
+                ),
+            ));
+        }
+        return Ok(flag_connections
+            .into_iter()
+            .map(|name| (name.clone(), folder.clone()))
+            .collect());
+    }
+    let given: BTreeMap<String, PathBuf> = arguments.connection_folders.iter().cloned().collect();
+    if given.is_empty() {
+        return Ok(given);
+    }
+    if given.keys().any(|name| !flag_connections.contains(&name)) {
+        return Err((
+            Severity::Problem,
+            "--connection-folder names no flag connection of the file".to_owned(),
+        ));
+    }
+    let missing: Vec<&str> = flag_connections
+        .iter()
+        .filter(|name| !given.contains_key(**name))
+        .map(|name| name.as_str())
+        .collect();
+    if !missing.is_empty() {
+        return Err((
+            Severity::Warning,
+            format!(
+                "not checked: the files of the folders: no --connection-folder for {}",
+                missing.join(", ")
+            ),
+        ));
+    }
+    Ok(given)
 }
 
 /// What the start does that a check does not: it needs a secret, a socket, a store or a file of the relay's host.
@@ -196,6 +274,13 @@ async fn not_checked(bootstrap: &Bootstrap) -> Vec<String> {
                         || block.external_id.is_some()
                 }) {
                     tell(place("credentials"), SECRET);
+                }
+                if s3
+                    .credentials
+                    .as_ref()
+                    .is_some_and(|block| block.token_file.is_some())
+                {
+                    tell(place("credentials.tokenFile"), FILE);
                 }
             }
             Connection::Valkey(valkey) => {
@@ -265,24 +350,24 @@ fn telemetry_warnings(bootstrap: &Bootstrap, variables: &Variables) -> Vec<Strin
         .collect()
 }
 
-async fn folder_findings(bootstrap: &Bootstrap, folder: &std::path::Path) -> Vec<Finding> {
-    let shown = folder.display().to_string();
-    let source = FileSource::new(folder);
-    if let Err(error) = source.check_root().await {
-        return vec![finding(Severity::Problem, &shown, error.to_string())];
-    }
-    let source: Arc<dyn Source> = Arc::new(source);
+async fn folder_findings(
+    bootstrap: &Bootstrap,
+    folders: &BTreeMap<String, PathBuf>,
+) -> Vec<Finding> {
     let mut sources = BTreeMap::new();
+    for (name, folder) in folders {
+        let source = FileSource::new(folder);
+        if let Err(error) = source.check_root().await {
+            let shown = folder.display().to_string();
+            return vec![finding(Severity::Problem, &shown, error.to_string())];
+        }
+        let source: Arc<dyn Source> = Arc::new(source);
+        sources.insert(name.clone(), source);
+    }
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     for (name, connection) in &bootstrap.connections {
-        match connection.serves() {
-            Some(serves) if serves.flags => {
-                sources.insert(name.clone(), Arc::clone(&source));
-            }
-            Some(_) => {
-                stores.insert(name.clone(), Arc::new(Unasked));
-            }
-            None => {}
+        if connection.serves().is_some_and(|serves| !serves.flags) {
+            stores.insert(name.clone(), Arc::new(Unasked));
         }
     }
     let status = Arc::new(Status::new());

@@ -23,6 +23,7 @@ mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
 use crate::error::{ConfigError, ReadFault, YamlError};
+use crate::meant;
 use crate::{ANY_KEYS, ENRICHMENT, MEMBER, shown_key};
 pub(super) use json::is_json;
 
@@ -279,9 +280,21 @@ enum Step {
 struct Notes {
     stack: Vec<Step>,
     /// The first paths in the order of the walker, [`MAX_UNKNOWN_PATHS`] at most.
-    first: Vec<Vec<Step>>,
+    first: Vec<Unknown>,
+    /// The fields of the structs being read, the innermost last.
+    fields: Vec<&'static [&'static str]>,
     count: usize,
 }
+
+/// One unknown key: its path, and the field it is a typo of when it is one.
+#[derive(Debug)]
+struct Unknown {
+    path: Vec<Step>,
+    meant: Option<&'static str>,
+}
+
+/// What stands in a path for a key that is not told.
+const NOT_SHOWN: &str = "(name not shown)";
 
 /// A step of an unknown key's path by name. The name is borrowed: a long name above many unknown keys must not be
 /// copied once per key.
@@ -296,7 +309,10 @@ enum Named<'a> {
 const MAX_UNKNOWN_PATHS: usize = 10;
 const MAX_UNKNOWN_PATH_BYTES: usize = 128;
 
-/// The keys of a document that no field knows: how many, and the first paths of them. Never a value.
+/// The keys of a document that no field knows: how many, and the first paths of them.
+///
+/// Never a value, and the key itself only when it is a typo of a field of its place (with that field's name): any other
+/// may be a secret.
 ///
 /// Returned by [`Flags::from_yaml_noting`](super::Flags::from_yaml_noting), which has an example.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -312,7 +328,7 @@ impl UnknownKeys {
         self.count
     }
 
-    /// The first ten paths as `flag.rule[0].key`, in the order of semaphore's reader (the keys of each mapping sorted,
+    /// The first ten paths, as `flag.rule[0].kye (did you mean `key`?)` or `flag.rule[0].(name not shown)`, in the order of semaphore's reader (the keys of each mapping sorted,
     /// a list in order). A path is at most 128 bytes, and its control characters are spaces.
     #[must_use]
     pub fn paths(&self) -> &[String] {
@@ -512,13 +528,25 @@ impl Tree {
         let Notes {
             stack,
             first,
+            fields,
             count,
         } = &mut *notes;
         *count = count.saturating_add(1);
-        let at = first.partition_point(|kept| self.path_order(kept, stack).is_le());
+        let at = first.partition_point(|kept| self.path_order(&kept.path, stack).is_le());
         if at < MAX_UNKNOWN_PATHS {
+            let written = stack.last().map(|step| self.named(*step));
+            let meant = match (written, fields.last()) {
+                (Some(Named::Key(written)), Some(fields)) => meant(written, fields.iter().copied()),
+                _ => None,
+            };
             first.truncate(MAX_UNKNOWN_PATHS - 1);
-            first.insert(at, stack.clone());
+            first.insert(
+                at,
+                Unknown {
+                    path: stack.clone(),
+                    meant,
+                },
+            );
         }
     }
 
@@ -546,9 +574,10 @@ impl Tree {
         }
     }
 
-    fn path_text(&self, path: &[Step]) -> String {
+    fn path_text(&self, unknown: &Unknown) -> String {
         let mut text = String::new();
-        for step in path {
+        let parents = unknown.path.len().saturating_sub(1);
+        for step in unknown.path.iter().take(parents) {
             let whole = match self.named(*step) {
                 Named::Index(index) => push_capped(&mut text, &format!("[{index}]")),
                 Named::Key(key) => {
@@ -556,8 +585,18 @@ impl Tree {
                 }
             };
             if !whole {
-                break;
+                return text;
             }
+        }
+        let last = match (unknown.path.last(), unknown.meant) {
+            (Some(step), Some(meant)) => match self.named(*step) {
+                Named::Key(key) => format!("{key} (did you mean `{meant}`?)"),
+                Named::Index(_) => NOT_SHOWN.to_owned(),
+            },
+            _ => NOT_SHOWN.to_owned(),
+        };
+        if text.is_empty() || push_capped(&mut text, ".") {
+            push_capped(&mut text, &last);
         }
         text
     }
@@ -570,7 +609,7 @@ impl Tree {
             paths: notes
                 .first
                 .iter()
-                .map(|path| self.path_text(path))
+                .map(|unknown| self.path_text(unknown))
                 .collect(),
         }
     }
@@ -977,7 +1016,7 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
     fn deserialize_struct<V: Visitor<'de>>(
         self,
         name: &'static str,
-        _fields: &'static [&'static str],
+        fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, ReadError> {
         // `yaml.v3` decodes a list or a definition tagged `!!null`, but not the block of a pointer field
@@ -998,7 +1037,11 @@ impl<'de> de::Deserializer<'de> for Reader<'de> {
             Values::Variation | Values::Metadata => Keys::Scalars,
             Values::Enrichment => Keys::ScalarsOrNull,
         };
-        self.map_or_null(keys, values, visitor)
+        let tree = self.tree;
+        tree.notes.borrow_mut().fields.push(fields);
+        let read = self.map_or_null(keys, values, visitor);
+        tree.notes.borrow_mut().fields.pop();
+        read
     }
 
     fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, ReadError> {

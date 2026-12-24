@@ -2320,10 +2320,10 @@ async fn unknown_keys_of_a_segments_file_are_told_once() {
         format!(
             "fields={:?}",
             [
-                "extra",
-                "segments[0].onEror",
-                "segments[1].aa",
-                "segments[1].zed"
+                "(name not shown)",
+                "segments[0].onEror (did you mean `onError`?)",
+                "segments[1].(name not shown)",
+                "segments[1].(name not shown)"
             ]
             .map(|path| format!("f-81015e1935ba-a2de205e/{path}"))
         ),

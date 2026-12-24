@@ -168,8 +168,8 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             name: "more than twenty, the fixed settings among them",
             keys: 25,
             parts: [
-                "keys=connections.v.client.k100,",
-                "connections.v.client.k124",
+                "keys=connections.v.client.(name not shown),",
+                "connections.v.client.(name not shown) ",
                 "total=25",
                 "more=0",
             ],
@@ -178,8 +178,8 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             name: "more than the bound",
             keys: 205,
             parts: [
-                "connections.v.client.k100,",
-                "connections.v.client.k299 ",
+                "keys=connections.v.client.(name not shown),",
+                "connections.v.client.(name not shown) ",
                 "total=205",
                 "more=5",
             ],
@@ -251,7 +251,11 @@ fn a_setting_the_relay_cannot_run_without_is_refused_and_a_bad_key_stays_an_erro
             "  v: {type: valkey, sentinel: {addresses: [\"h:1\"], masterName: m}}\n",
             "connections.v.sentinel",
         ),
-        refusal("unknown key", "zzUnknown: 1\n", "unknown field `zzUnknown`"),
+        refusal(
+            "unknown key",
+            "startTimout: 1s\n",
+            "unknown field `startTimout` (did you mean `startTimeout`?)",
+        ),
         refusal(
             "unknown type",
             "  z: {type: zz}\n",
@@ -259,8 +263,8 @@ fn a_setting_the_relay_cannot_run_without_is_refused_and_a_bad_key_stays_an_erro
         ),
         refusal(
             "unknown key of a served exporter",
-            "exporters: {u: {kind: valkey, zzUnknown: 1}}\n",
-            "exporters.u: unknown field `zzUnknown`",
+            "exporters: {u: {kind: valkey, eventTyp: 1}}\n",
+            "exporters.u: unknown field `eventTyp`",
         ),
         refusal("wrong type", "flagSets: {maxObjects: many}\n", "yaml"),
         refusal(

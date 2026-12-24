@@ -1065,8 +1065,6 @@ fn listener_of(bootstrap: &Bootstrap, role: Role) -> Option<(usize, &Listener)> 
         .find(|(_, l)| l.role.unwrap_or(Role::Api) == role)
 }
 
-/// The certificate of the listener of `role` when it serves TLS: it has a `tls` block or the protocol `h2`
-/// (`corehttp.usesTLS`). Without files or secrets the certificate is generated.
 /// The TLS settings of a listener, none for one that serves no TLS: `h2` alone asks for TLS with a generated
 /// certificate.
 fn tls_block(listener: &Listener) -> Option<Tls> {
@@ -1083,6 +1081,8 @@ fn tls_block(listener: &Listener) -> Option<Tls> {
     }))
 }
 
+/// The certificate of the listener of `role` when it serves TLS: it has a `tls` block or the protocol `h2`
+/// (`corehttp.usesTLS`). Without files or secrets the certificate is generated.
 async fn listener_identity(
     bootstrap: &Bootstrap,
     role: Role,

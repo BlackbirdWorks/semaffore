@@ -191,7 +191,7 @@ impl SegmentsDocument {
     /// let (document, unknown) = SegmentsDocument::from_yaml_noting(text)?;
     /// assert_eq!(document.segments[0].name, "beta");
     /// assert_eq!(unknown.count(), 1);
-    /// assert_eq!(unknown.paths(), ["segments[0].extra"]);
+    /// assert_eq!(unknown.paths(), ["segments[0].(name not shown)"]);
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
     pub fn from_yaml_noting(text: &str) -> Result<(Self, UnknownKeys), ConfigError> {

@@ -73,7 +73,7 @@ fn bootstrap_table() {
         Row {
             name: "unknown key",
             text: "version: 2\nbogus: 1\n",
-            want: "unknown field `bogus`",
+            want: "unknown field, expected one of",
         },
         Row {
             name: "http connection",
@@ -83,7 +83,7 @@ fn bootstrap_table() {
         Row {
             name: "unknown connection ref",
             text: "version: 2\nflags:\n  sources:\n    - {connection: nope, key: a.yaml}\n",
-            want: "connection: \"nope\" is not a connection of the file",
+            want: "connection: not a connection of the file (name not shown)",
         },
         Row {
             name: "zero duration",

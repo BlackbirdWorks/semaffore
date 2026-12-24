@@ -50,6 +50,6 @@ fn a_reading_error_holds_no_value_of_the_document() {
 
 #[test]
 fn an_unknown_key_is_named() {
-    let err = semaffore_testhelpers::bootstrap("version: 2\nzzUnknown: 1\n").unwrap_err();
-    assert!(err.to_string().contains("zzUnknown"), "{err}");
+    let err = semaffore_testhelpers::bootstrap("version: 2\nstartTimout: 1\n").unwrap_err();
+    assert!(err.to_string().contains("startTimout"), "{err}");
 }

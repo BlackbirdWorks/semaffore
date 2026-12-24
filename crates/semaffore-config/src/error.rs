@@ -1,5 +1,7 @@
 //! Errors of the document model.
 
+use crate::meant;
+
 /// What can be wrong with a document.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -98,18 +100,6 @@ impl Location {
 
 const UNKNOWN_FIELD: &str = "unknown field";
 
-/// Fields that hold credentials, or name where one is. A key pasted or mis-indented beside one of them reads as an
-/// unknown field, so where one of these is expected the name is not told: an API key is often a plain identifier.
-const CREDENTIAL_FIELDS: [&str; 3] = ["`apiKeys`", "`adminKeys`", "`fromEnv`"];
-
-/// An unknown field name, when it looks like a mistyped field and no longer than one; anything else may be a secret.
-fn plain_name(name: &str) -> bool {
-    name.len() <= 64
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
 /// A YAML reading error whose text never holds a value of the document: only the position and the key names are shown,
 /// in `Display` and in `Debug`.
 pub struct YamlError {
@@ -136,7 +126,7 @@ impl YamlError {
         self.location
     }
 
-    /// The part of a decode message that holds no value: a plain field name or what was expected. The reader's own texts quote
+    /// The part of a decode message that holds no value: a mistyped field name or what was expected. The reader's own texts quote
     /// the offending value (`invalid type: string "..."`), which can be a secret.
     pub(crate) fn without_value(message: &str) -> String {
         let quoted = [
@@ -157,29 +147,22 @@ impl YamlError {
         // the last one: the value stands before what was expected and may hold the same words
         let parts = tail.rsplit_once(", expected ");
         if tail.starts_with(UNKNOWN_FIELD) {
-            // a key is a name the author wrote and is told, but not where a secret may stand as that name
-            let (field, rest) = match parts {
-                Some((_, expected))
-                    if CREDENTIAL_FIELDS
-                        .iter()
-                        .any(|field| expected.contains(field)) =>
-                {
-                    return format!("{path}{UNKNOWN_FIELD}, expected {expected}");
-                }
-                Some((field, expected)) => (field, format!(", expected {expected}")),
-                None => match tail.rsplit_once(", there are no fields") {
-                    Some((field, _)) => (field, ", there are no fields".to_owned()),
-                    None => return format!("{path}{UNKNOWN_FIELD}"),
-                },
+            // first: with no fields there is nothing the name could be a typo of
+            if tail.contains(", there are no fields") {
+                return format!("{path}{UNKNOWN_FIELD}, there are no fields");
+            }
+            let Some((field, expected)) = parts else {
+                return format!("{path}{UNKNOWN_FIELD}");
             };
             let name = field
                 .split_once('`')
                 .map_or("", |(_, name)| name.strip_suffix('`').unwrap_or(name));
-            return if plain_name(name) {
-                format!("{path}{UNKNOWN_FIELD} `{name}`{rest}")
-            } else {
-                format!("{path}{UNKNOWN_FIELD} (name not shown){rest}")
-            };
+            // the expected names stand between backticks
+            let told = meant(name, expected.split('`').skip(1).step_by(2))
+                .map_or_else(String::new, |meant| {
+                    format!(" `{name}` (did you mean `{meant}`?)")
+                });
+            return format!("{path}{UNKNOWN_FIELD}{told}, expected {expected}");
         }
         match parts {
             Some((_, expected)) => format!("{path}invalid value, expected {expected}"),
