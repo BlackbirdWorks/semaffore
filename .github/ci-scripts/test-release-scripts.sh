@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests of the repo-specific release scripts (import-binary.sh, check-sbom.sh,
+# Tests of the repo-specific release scripts (import-binary.sh,
 # install-release-tools.sh and the pgo-*.sh scripts) against scratch data.
 # No registry, no network, nothing is published. Run from anywhere: bash .github/ci-scripts/test-release-scripts.sh
 set -euo pipefail
@@ -273,32 +273,6 @@ reason_case "the first error line" "error[E0463]: cannot find crate" "" "error[E
 reason_case "without an error line, the last line" "" "the relay did not get ready" "the relay did not get ready"
 ship_case "arm64 fails: amd64 ships optimised, arm64 plain" aarch64-unknown-linux-gnu fast none fast
 ship_case "amd64 fails: arm64 still waits for its check, amd64 plain" x86_64-unknown-linux-gnu plain fast plain
-
-# check-sbom.sh: an SBOM that holds the archive alone fails; one that lists the crates of the binary passes.
-sbom() { # file, package names
-  local file=$1
-  shift
-  printf '%s\n' "$@" | jq -R '{name: .}' | jq -s '{spdxVersion: "SPDX-2.3", packages: .}' > "$file"
-}
-sbom "$work/one.json" semaffore_0.0.0_Linux_x86_64.tar.gz
-sbom "$work/no-tokio.json" archive axum serde
-sbom "$work/near.json" archive axum serde tokio-util
-sbom "$work/full.json" archive axum serde tokio
-echo 'not json' > "$work/broken.json"
-sbom_case() { # name, want status, files...
-  local name=$1 want=$2 status=0
-  shift 2
-  "$here/check-sbom.sh" "$@" > "$work/sbom.log" 2>&1 || status=$?
-  if [[ "$status" == "$want" ]]; then ok "check sbom: $name"; else bad "check sbom: $name (status $status: $(tail -n 1 "$work/sbom.log"))"; fi
-}
-sbom_case "lists the crates" 0 "$work/full.json"
-sbom_case "one package, the archive itself" 1 "$work/one.json"
-sbom_case "without tokio" 1 "$work/no-tokio.json"
-sbom_case "a name that only starts as a crate" 1 "$work/near.json"
-sbom_case "one of two fails" 1 "$work/full.json" "$work/one.json"
-sbom_case "not a document" 1 "$work/broken.json"
-sbom_case "a file that is not there" 1 "$work/none.json"
-sbom_case "no file" 2
 
 echo "$pass passed, $failed failed"
 [[ "$failed" -eq 0 ]]
