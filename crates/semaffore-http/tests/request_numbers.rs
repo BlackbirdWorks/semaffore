@@ -47,7 +47,7 @@ async fn request_integers_are_rounded_as_in_semaphore() {
     let path = ".a".repeat(DEEP);
     let flags = semaffore_testhelpers::flags(&format!(
         "deep:\n  variations: {{on: true, off: false}}\n  targeting:\n    - query: 'x{path} eq 9007199254740992'\n      variation: on\n  defaultRule: {{variation: off}}\n{}",
-        "below:\n  variations: {on: true, off: false}\n  targeting:\n    - query: 'x eq 9007199254740992'\n      variation: on\n  defaultRule: {variation: off}\nabove:\n  variations: {on: true, off: false}\n  targeting:\n    - query: 'x eq 9007199254740993'\n      variation: on\n  defaultRule: {variation: off}\n"
+        "below:\n  variations: {on: true, off: false}\n  targeting:\n    - query: 'x eq 9007199254740992'\n      variation: on\n  defaultRule: {variation: off}\nabove:\n  variations: {on: true, off: false}\n  targeting:\n    - query: 'x eq 9007199254740993'\n      variation: on\n  defaultRule: {variation: off}\nover:\n  variations: {on: true, off: false}\n  targeting:\n    - query: 'x gt 9007199254740992'\n      variation: on\n  defaultRule: {variation: off}\n"
     ))
     .expect("flags")
     .0;
@@ -74,7 +74,7 @@ async fn request_integers_are_rounded_as_in_semaphore() {
         case("2^53 + 1 rounds down", "below", "9007199254740993", true),
         case("2^53 + 1 is not itself", "above", "9007199254740993", false),
         case("a float text of 2^53", "below", "9007199254740992.0", true),
-        case("u64 beyond i64", "below", "18446744073709551615", false),
+        case("u64 beyond i64", "over", "18446744073709551615", true),
         Case {
             depth: DEEP,
             ..case("2^53 + 1 nested deep", "deep", "9007199254740993", true)
