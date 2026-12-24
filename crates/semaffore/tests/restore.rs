@@ -46,6 +46,8 @@ struct Bucket {
     apart: AtomicBool,
     /// The API keys that the bootstrap file gives the flag set `default`.
     default_keys: Mutex<Vec<String>>,
+    /// The connection of the entries of the `flags` block that name none; `c` when empty.
+    fallback: Mutex<String>,
     /// Connections of a type that the loader cannot use, by name, with the type.
     unusable: Mutex<BTreeMap<String, String>>,
     /// The segments store of connection `v`; it counts its round trips.
@@ -170,8 +172,13 @@ fn loader(
         } else {
             (Some(default_key.to_owned()), None)
         };
+        let fallback = lock(&files.fallback).clone();
         DefaultSet {
-            connection: "c".to_owned(),
+            connection: if fallback.is_empty() {
+                "c".to_owned()
+            } else {
+                fallback
+            },
             api_keys: lock(&files.default_keys)
                 .iter()
                 .cloned()
@@ -447,18 +454,26 @@ async fn the_restored_files_of_the_default_flag_set_serve_while_the_source_canno
 async fn the_copy_of_the_flags_block_is_not_restored_under_other_sources() {
     let [old, new] = ["a2V5LWFhYQ==", "a2V5LWJiYg=="]
         .map(|key| String::from_utf8(BASE64.decode(key).unwrap()).unwrap());
-    let (files, cache) = source(false);
-    lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
-    lock(&files.default_keys).clone_from(&vec![old.clone()]);
-    run(&files, &cache, "d/g.yaml").await;
+    // the key of the block after the change, and the connection its entry that names none resolves to
+    let cases = [
+        ("other files", "e/g.yaml", ""),
+        ("the same entry under another connection", "d/g.yaml", "d"),
+    ];
+    for (name, path, fallback) in cases {
+        let (files, cache) = source(false);
+        lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+        lock(&files.default_keys).clone_from(&vec![old.clone()]);
+        run(&files, &cache, "d/g.yaml").await;
 
-    // the block now names files that cannot be read, and has a key that never read the old ones
-    lock(&files.down).push("e/");
-    lock(&files.default_keys).clone_from(&vec![old, new]);
-    for restart in ["first", "second"] {
-        let (served, saved) = run(&files, &cache, "e/g.yaml").await;
-        assert_eq!(served, ["a:1"], "{restart}: served");
-        assert_eq!(saved, ["a"], "{restart}: saved");
+        // the block now names files that cannot be read, and has a key that never read the old ones
+        lock(&files.down).push("e/");
+        fallback.clone_into(&mut lock(&files.fallback));
+        lock(&files.default_keys).clone_from(&vec![old.clone(), new.clone()]);
+        for restart in ["first", "second"] {
+            let (served, saved) = run(&files, &cache, path).await;
+            assert_eq!(served, ["a:1"], "{name}: {restart}: served");
+            assert_eq!(saved, ["a"], "{name}: {restart}: saved");
+        }
     }
 }
 

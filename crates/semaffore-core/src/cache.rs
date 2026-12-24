@@ -56,13 +56,18 @@ pub struct SetRecord {
 
 /// The identity of the `sources` and `segments` of a `flags` block: a copy saved under other ones is not restored.
 #[must_use]
-pub(crate) fn definition_id(sources: &[Entry], segments: &[Entry]) -> String {
+pub(crate) fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
     let mut hash = Sha256::new();
     for list in [sources, segments] {
         hash.update(list.len().to_le_bytes());
         for entry in list {
-            for part in [&entry.connection, &entry.key, &entry.prefix] {
-                let part = part.as_deref().unwrap_or_default();
+            let connection = entry.connection.as_deref().unwrap_or(fallback);
+            let [key, prefix] = [&entry.key, &entry.prefix].map(|part| part.as_deref());
+            for part in [
+                connection,
+                key.unwrap_or_default(),
+                prefix.unwrap_or_default(),
+            ] {
                 hash.update(part.len().to_le_bytes());
                 hash.update(part);
             }

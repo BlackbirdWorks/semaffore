@@ -88,7 +88,8 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
 - On SIGHUP, API keys changed in the `flags` block apply at once; semaphore applies them when the next pass has ended. A
   removed key is refused also while a store hangs. When only the keys changed, an added key gets the content held, at
-  once.
+  once, unless an earlier SIGHUP that changed `flags.sources` or `flags.segments` still waits for its pass (next point):
+  then the added key is refused until that pass.
 - When the same SIGHUP also changed `flags.sources` or `flags.segments`, what was read from the old files is served only
   to keys that were there before and after, until one pass under the new block has read all of its files. A key that is
   new is refused until then. A pass that could not list or read one of the files, or that the request limit held back,
@@ -107,8 +108,9 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   starts as without a copy until a pass reads it. The settings of the connections are not compared. semaphore restores
   the copy without this check.
 - A SIGHUP that arrives while flag sets are still being restored from `cacheDir` at the start is applied when the restore
-  ends: it waits no longer than the pass timeout (the larger of five minutes and five polling intervals) before the
-  restore stops waiting for segment stores and finishes. Until then the keys of the start stay in force.
+  ends. Once the restore has run for the pass timeout (the larger of five minutes and five polling intervals), it stops
+  waiting for segment stores; reading the copy and parsing its files are not bounded by that time. Until the restore ends
+  the keys of the start stay in force.
 - A connection of HTTP/2 that has carried a change stream, open or ended, is closed when its socket takes nothing for
   the 10 s of one write, the other requests on it with it; semaphore resets the stream.
 - An event of the data collector nested deeper than about 125 levels refuses the request with 400: the limit of the

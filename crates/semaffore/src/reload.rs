@@ -71,11 +71,11 @@ pub async fn read_again(
         },
     };
     for name in connections_named(&next) {
-        // no source was built at the start for a kind that serves no flags
+        // no source was built at the start for a kind that serves no flags, nor for a type with no adapter
         let reason = match running.connections.get(name) {
             None => "unknown connection: a reload cannot add a connection",
             Some(running)
-                if running.serves().is_some_and(|serves| !serves.flags)
+                if running.serves().is_none_or(|serves| !serves.flags)
                     && bootstrap_reads_flags_from(&next, name) =>
             {
                 "a connection that runs without a flag source"

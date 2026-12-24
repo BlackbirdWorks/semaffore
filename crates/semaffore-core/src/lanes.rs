@@ -744,7 +744,7 @@ impl Gather {
         let readers = match (&*key, default) {
             // a block without keys is public: nothing waits
             (LaneKey::Default(before), Some(after)) if !after.api_keys.is_empty() => {
-                let moved = before.sources != after.sources || before.segments != after.segments;
+                let moved = before.definition_id() != after.definition_id();
                 let readers = slots.readers.take();
                 let readers = readers.or_else(|| moved.then(|| before.api_keys.clone()));
                 readers.map(|mut readers| {

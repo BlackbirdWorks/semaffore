@@ -79,6 +79,13 @@ pub struct DefaultSet {
     pub connection: String,
 }
 
+impl DefaultSet {
+    /// What tells which files the block reads: every entry with the connection it resolves to.
+    pub(crate) fn definition_id(&self) -> String {
+        definition_id(&self.sources, &self.segments, &self.connection)
+    }
+}
+
 /// The places of a bootstrap file that was read again: what the running lanes follow.
 ///
 /// ```
@@ -3561,7 +3568,7 @@ impl Loader {
             modified: def.modified,
             definition: file
                 .is_none()
-                .then(|| definition_id(&def.entries, &def.segment_entries)),
+                .then(|| definition_id(&def.entries, &def.segment_entries, &def.connection)),
         }));
     }
 
@@ -5092,8 +5099,7 @@ fn undefined_in(
 fn under_keys(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> {
     let mut record = Arc::clone(record);
     if let LaneKey::Default(default) = key
-        && record.definition.as_deref()
-            != Some(definition_id(&default.sources, &default.segments).as_str())
+        && record.definition.as_deref() != Some(default.definition_id().as_str())
     {
         tracing::info!(
             "cache directory: the saved flag set default was read under other sources or segments, not restored"

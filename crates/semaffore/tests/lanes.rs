@@ -4117,12 +4117,14 @@ async fn a_key_added_with_new_files_waits_until_all_of_them_are_read() {
             case.flags,
             &[case.segments],
         ));
-        // a pass of the new block ran into the fault, and one more was merged after it
+        // a pass of the new block ran into the fault, and one more was merged after it. A pass of the old block that
+        // was still running can run into a fault of a file that both name, so the key that stays is waited for too
         rig.tick_until(case.name, || {
             let report = rig.status.report();
-            !report.place.invalid.is_empty()
+            let faulted = !report.place.invalid.is_empty()
                 || !report.place.incomplete.is_empty()
-                || double.failed_reads.load(Ordering::SeqCst) > 0
+                || double.failed_reads.load(Ordering::SeqCst) > 0;
+            faulted && reach()[0] == case.pending
         })
         .await;
         let before = rig.status.passes();
@@ -4353,6 +4355,51 @@ async fn a_reloaded_default_set_reads_the_file_of_its_new_connection() {
     }
     rig.sources.0.send_replace(places);
     rig.tick_until("the second connection", || serves("two"))
+        .await;
+    rig.stopped().await;
+}
+
+/// An entry that names no connection reads the one of the block: a reload that changes that one changes where the
+/// flags are read, and a key added with it waits.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_added_with_a_new_fallback_connection_waits_for_it() {
+    let doubles = [
+        Double::new(ONE, ONE),
+        Double::new(&ONE.replace("one:", "two:"), ONE),
+    ];
+    let rig = Rig::start_with(&doubles, &[]);
+    let block = |keys: &[&str], connection: &str| {
+        let mut places = default_places(Some(keys));
+        if let Some(default) = &mut places.default_set {
+            connection.clone_into(&mut default.connection);
+            for entry in &mut default.sources {
+                entry.connection = None;
+            }
+        }
+        places
+    };
+    let reaches = |key: &str, flag: &str| {
+        let snapshot = rig.registry.load();
+        snapshot
+            .resolve(&decoded(key))
+            .is_some_and(|set| set.flags.contains_key(flag))
+    };
+    rig.sources
+        .0
+        .send_replace(block(&[SERVED_KEY, THIRD_KEY], "c0"));
+    rig.tick_until("the first connection", || reaches(THIRD_KEY, "one"))
+        .await;
+    doubles[1].hang.store(true, Ordering::SeqCst);
+    rig.sources
+        .0
+        .send_replace(block(&[SERVED_KEY, OTHER_KEY], "c1"));
+    rig.tick_until("the reload is applied", || !reaches(THIRD_KEY, "one"))
+        .await;
+    assert!(reaches(SERVED_KEY, "one"), "the key that stays");
+    assert!(!reaches(OTHER_KEY, "one"), "the new key, the old content");
+    doubles[1].hang.store(false, Ordering::SeqCst);
+    rig.bound.tick();
+    rig.tick_until("the second connection", || reaches(OTHER_KEY, "two"))
         .await;
     rig.stopped().await;
 }

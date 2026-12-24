@@ -7,7 +7,7 @@ use from_bootstrap::from_bootstrap;
 use semaffore::reload::{Outcome, read_again};
 use semaffore_config::{ConfigError, Overrides};
 
-const RUNNING: &str = "version: 2\nconnections:\n  fs: {type: file, path: data}\n  store: {type: valkey, addresses: [\"127.0.0.1:1\"]}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n";
+const RUNNING: &str = "version: 2\nconnections:\n  fs: {type: file, path: data}\n  store: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n  db: {type: redis}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n";
 
 #[tokio::test]
 async fn a_reload_that_names_a_new_connection_is_refused() {
@@ -42,6 +42,16 @@ async fn a_reload_that_names_a_new_connection_is_refused() {
             name: "segments on a connection that runs as a segment store",
             next: "version: 2\nconnections:\n  fs: {type: file, path: data}\n  store: {type: file, path: other}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: store, key: s.yaml}]\n",
             want_refused: Some("flags.segments"),
+        },
+        Case {
+            name: "flags on a connection that started with a type with no adapter",
+            next: "version: 2\nconnections:\n  fs: {type: file, path: data}\n  db: {type: file, path: other}\nflags:\n  sources: [{connection: db, key: a.yaml}]\n",
+            want_refused: Some("flags.sources"),
+        },
+        Case {
+            name: "flag sets on a connection that started with a type with no adapter",
+            next: "version: 2\nconnections:\n  fs: {type: file, path: data}\n  db: {type: file, path: other}\nflagSets:\n  sources: [{connection: db, prefix: sets/}]\n",
+            want_refused: Some("flagSets.sources"),
         },
         Case {
             name: "segments on a connection that runs",
