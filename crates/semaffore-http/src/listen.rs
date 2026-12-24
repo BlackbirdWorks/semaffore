@@ -98,8 +98,8 @@ pub struct Limits {
     pub h2c: bool,
     /// How long one write of an answer marked [`Streamed`] may take, counted from the moment the stream has something to
     /// send, with or without a send window; `write` does not hold for such an answer. Over HTTP/1.1 the next frame is
-    /// taken from the body once the one before has left the relay. Over HTTP/2 a connection with an open stream whose
-    /// socket takes nothing for this long is closed. Set, the
+    /// taken from the body once the one before has left the relay. Over HTTP/2 a connection that has carried a stream, open
+    /// or ended, is closed when its socket takes nothing for this long. Set, the
     /// listener serves streams: it also hands a connection over to the handler that answers 101 over HTTP/1.1. None: a
     /// mark is not looked at and no connection is handed over.
     pub stream_write: Option<Duration>,
