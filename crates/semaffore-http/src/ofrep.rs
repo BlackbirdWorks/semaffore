@@ -14,6 +14,7 @@ use axum::response::{IntoResponse, Response};
 use http_body_util::LengthLimitError;
 use percent_encoding::percent_decode_str;
 use semaffore_eval::{Context, ErrorCode, Outcome, Reason};
+use semaffore_rules::num::{float_to_int, is_integral};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Number, Value};
@@ -277,28 +278,31 @@ async fn read_context(
     crate::request::decode_context(&bytes).map_err(|_| ReadError::Bad)
 }
 
+/// Go reads every request number as a float64, at any depth, so an integer beyond 2^53 is rounded; a whole number
+/// becomes an integer down to [`MAX_CONVERT_DEPTH`] levels (`convertWholeNumbers`). The recursion is bounded by the
+/// JSON reader, which refuses a body of 128 or more levels.
 fn whole_numbers(value: &mut Value, depth: u8) {
     match value {
-        Value::Number(n) if n.is_f64() => {
-            let whole = n
-                .as_f64()
-                .filter(|f| f.fract() == 0.0 && f.abs() < 9.0e15)
-                .and_then(|f| format!("{f:.0}").parse::<i64>().ok());
-            if let Some(i) = whole {
-                *value = Value::Number(Number::from(i));
+        Value::Number(n) => {
+            if let Some(float) = n.as_f64() {
+                let whole = float_to_int(float)
+                    .filter(|_| depth <= MAX_CONVERT_DEPTH && is_integral(float));
+                if let Some(read) = whole.map(Number::from).or_else(|| Number::from_f64(float)) {
+                    *n = read;
+                }
             }
         }
-        Value::Object(map) if depth < MAX_CONVERT_DEPTH => {
+        Value::Object(map) => {
             for inner in map.values_mut() {
                 whole_numbers(inner, depth.saturating_add(1));
             }
         }
-        Value::Array(list) if depth < MAX_CONVERT_DEPTH => {
+        Value::Array(list) => {
             for inner in list {
                 whole_numbers(inner, depth.saturating_add(1));
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::String(_) => {}
     }
 }
 

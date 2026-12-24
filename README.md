@@ -79,6 +79,7 @@ Every change is a pull request; the CI check `ci-ok` must be green. Each CI job 
 | `task ci` | all the required ones |
 
 The nightly workflow runs Miri on the pure crates and AddressSanitizer on the workspace.
+The fuzz targets, their seeds and dictionaries, and what to do with a crashing input are in [fuzz/README.md](fuzz/README.md).
 The claude-review workflow posts one review comment on the owner's pull requests; it is a report, never a gate.
 
 ## Releases
