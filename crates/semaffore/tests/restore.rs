@@ -46,6 +46,8 @@ struct Bucket {
     apart: AtomicBool,
     /// The API keys that the bootstrap file gives the flag set `default`.
     default_keys: Mutex<Vec<String>>,
+    /// The connection of the entries of the `flags` block that name none; `c` when empty.
+    fallback: Mutex<String>,
     /// Connections of a type that the loader cannot use, by name, with the type.
     unusable: Mutex<BTreeMap<String, String>>,
     /// The segments store of connection `v`; it counts its round trips.
@@ -170,8 +172,13 @@ fn loader(
         } else {
             (Some(default_key.to_owned()), None)
         };
+        let fallback = lock(&files.fallback).clone();
         DefaultSet {
-            connection: "c".to_owned(),
+            connection: if fallback.is_empty() {
+                "c".to_owned()
+            } else {
+                fallback
+            },
             api_keys: lock(&files.default_keys)
                 .iter()
                 .cloned()
@@ -439,6 +446,33 @@ async fn the_restored_files_of_the_default_flag_set_serve_while_the_source_canno
             let (served, saved) = run(&files, &cache, case.entry).await;
             assert_eq!(served, ["a:1", "default:1"], "{}: {restart}", case.name);
             assert_eq!(saved, ["a", "default"], "{}: {restart}", case.name);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_copy_of_the_flags_block_is_not_restored_under_other_sources() {
+    let [old, new] = ["a2V5LWFhYQ==", "a2V5LWJiYg=="]
+        .map(|key| String::from_utf8(BASE64.decode(key).unwrap()).unwrap());
+    // the key of the block after the change, and the connection its entry that names none resolves to
+    let cases = [
+        ("other files", "e/g.yaml", ""),
+        ("the same entry under another connection", "d/g.yaml", "d"),
+    ];
+    for (name, path, fallback) in cases {
+        let (files, cache) = source(false);
+        lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+        lock(&files.default_keys).clone_from(&vec![old.clone()]);
+        run(&files, &cache, "d/g.yaml").await;
+
+        // the block now names files that cannot be read, and has a key that never read the old ones
+        lock(&files.down).push("e/");
+        fallback.clone_into(&mut lock(&files.fallback));
+        lock(&files.default_keys).clone_from(&vec![old.clone(), new.clone()]);
+        for restart in ["first", "second"] {
+            let (served, saved) = run(&files, &cache, path).await;
+            assert_eq!(served, ["a:1"], "{name}: {restart}: served");
+            assert_eq!(saved, ["a"], "{name}: {restart}: saved");
         }
     }
 }
@@ -907,6 +941,41 @@ async fn the_segments_of_a_restored_flag_set_stay_while_their_file_cannot_be_giv
             let looked = look(&files, &cache, "").await;
             assert_eq!(seen(&looked).0, ["a"], "{}: {restart}", case.name);
         }
+    }
+}
+
+/// Across a restart the saved copy of a flag set file says who reaches it until the file is read again: one saved under
+/// keys is not served without a key, one saved as public is.
+#[tokio::test]
+async fn a_flag_set_file_turned_public_or_keyed_is_restored_as_it_was_saved() {
+    const KEYED: &str = "apiKeys: [set-a]\nflags:\n  - key: f.yaml\n";
+    const OPEN: &str = "public: true\nflags:\n  - key: f.yaml\n";
+    for (name, before, after) in [
+        ("keyed to public", KEYED, OPEN),
+        ("public to keyed", OPEN, KEYED),
+    ] {
+        let (files, cache) = source(false);
+        let write = |text: &str| {
+            lock(&files.files).insert("one/a.yaml".to_owned(), text.to_owned());
+        };
+        // whether the key and no key reach the flag set
+        let reached = async || {
+            let snapshot = look(&files, &cache, "").await.registry.load();
+            (
+                snapshot.resolve("set-a").is_some(),
+                snapshot.public().is_some(),
+            )
+        };
+        let of = |text: &str| (text == KEYED, text == OPEN);
+        write(before);
+        assert_eq!(reached().await, of(before), "{name}: saved");
+        write(after);
+        lock(&files.down).push("one/");
+        assert_eq!(reached().await, of(before), "{name}: restored");
+        lock(&files.down).clear();
+        assert_eq!(reached().await, of(after), "{name}: read");
+        lock(&files.down).push("one/");
+        assert_eq!(reached().await, of(after), "{name}: restored again");
     }
 }
 

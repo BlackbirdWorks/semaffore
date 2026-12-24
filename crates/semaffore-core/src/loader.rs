@@ -35,9 +35,12 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use tokio::sync::watch;
 
-use crate::cache::{BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache, set_id};
+use crate::cache::{
+    BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache, definition_id, set_id,
+};
 use crate::lanes::{
-    self, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listing, RestoredLane, Unkept,
+    self, Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listing, RestoredLane,
+    Unkept,
 };
 use crate::refresh::PlaceMap;
 use crate::report::{
@@ -74,6 +77,29 @@ pub struct DefaultSet {
     pub api_keys: Vec<ApiKey>,
     /// Connection of the entries that name none (entries of the block always name one).
     pub connection: String,
+}
+
+impl DefaultSet {
+    /// What tells which files the block reads: every entry with the connection it resolves to.
+    pub(crate) fn definition_id(&self) -> String {
+        definition_id(&self.sources, &self.segments, &self.connection)
+    }
+}
+
+/// The places of a bootstrap file that was read again: what the running lanes follow.
+///
+/// ```
+/// use semaffore_core::loader::ReloadedPlaces;
+///
+/// let places = ReloadedPlaces::default();
+/// assert!(places.set_sources.is_empty() && places.default_set.is_none());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReloadedPlaces {
+    /// Places that hold flag set files.
+    pub set_sources: Vec<SetSource>,
+    /// The flag set `default`, when the file defines it.
+    pub default_set: Option<DefaultSet>,
 }
 
 /// What the loader reads.
@@ -1296,7 +1322,7 @@ pub struct Loader {
     lane: Option<LaneLink>,
     // what the last pass of a lane ended with, until the lane takes it to deliver it
     outbox: Option<LaneOut>,
-    reload: Option<watch::Receiver<Vec<SetSource>>>,
+    reload: Option<watch::Receiver<ReloadedPlaces>>,
     /// The flag sets that were told to have lost a claim (only a loader with no lane decides claims itself).
     told_lost: BTreeSet<String>,
 }
@@ -1571,15 +1597,9 @@ impl Loader {
             if !mine {
                 continue;
             }
-            // the bootstrap file is read before the copy: its keys replace the saved ones before anything is served
-            let mut record = Arc::clone(record);
-            if let LaneKey::Default(default) = &key
-                && record.api_keys != default.api_keys
-            {
-                Arc::make_mut(&mut record)
-                    .api_keys
-                    .clone_from(&default.api_keys);
-            }
+            let Some(record) = under_keys(&key, record) else {
+                continue;
+            };
             let record = &record;
             // the lanes of a connection share one build: its segments are built, and read from the store, once
             if !built.built.contains_key(&record.id) {
@@ -1651,6 +1671,7 @@ impl Loader {
                 unread: true,
                 degraded: false,
                 incomplete: true,
+                coverage: Coverage::Part,
                 listing: Listing::Failed,
                 set_files: None,
                 skipped: BTreeSet::new(),
@@ -1964,16 +1985,27 @@ impl Loader {
         rebuilt.state.clone()
     }
 
-    /// Follow a changed list of set sources while the lanes run (semaphore `Source.SetSources`).
+    /// Follow changed places while the lanes run (semaphore `Source.SetSources`, `Source.SetDefault`).
     #[must_use]
-    pub fn with_reload(mut self, sources: watch::Receiver<Vec<SetSource>>) -> Self {
-        self.reload = Some(sources);
+    pub fn with_reload(mut self, places: watch::Receiver<ReloadedPlaces>) -> Self {
+        self.reload = Some(places);
         self
     }
 
-    /// The changed source lists, once: the supervisor of the lanes takes them.
-    pub const fn take_reload(&mut self) -> Option<watch::Receiver<Vec<SetSource>>> {
+    /// The changed places, once: the supervisor of the lanes takes them.
+    pub const fn take_reload(&mut self) -> Option<watch::Receiver<ReloadedPlaces>> {
         self.reload.take()
+    }
+
+    /// Look at the flag set `default` as a reload defines it now. What the lane holds stays: the content that did not
+    /// change is not read again, and the last good content stands in for a file that cannot be read.
+    pub(crate) fn redefine(&mut self, default: DefaultSet) {
+        if let Some(place) = self.lane_place() {
+            self.lane = Some(LaneLink::new(LaneKey::Default(default.clone()), place));
+        }
+        self.cfg.default_set = Some(default);
+        // made for the definition before: a cut pass must not take it for the last full read
+        self.published = None;
     }
 
     /// The identity of the place a lane loader looks at, none for a loader that is not a lane.
@@ -2508,6 +2540,17 @@ impl Loader {
             made.is_some_and(|(files, _)| kept.is_none_or(|(kept, _)| kept != files))
         });
         self.built_segments.len().saturating_add(own.count())
+    }
+
+    /// What one flag file adds to the version of its flag set. The `flags` block of the bootstrap file can be pointed at
+    /// another connection by a reload, where the same name and stamp stand for other content: its files are named with it.
+    fn version_line(def: &SetDef, connection: &str, key: &str, cached: &CachedFlags) -> String {
+        let content = cached.content.as_str();
+        if def.file.is_none() {
+            format!("{connection}/{key}:{content}")
+        } else {
+            format!("{key}:{content}")
+        }
     }
 
     /// The last build of the flag set at this version, served or not, that no scheduled date has overtaken.
@@ -3470,7 +3513,7 @@ impl Loader {
                 // a flag file that the flag set names by its key and the store does not give: it keeps its last good
                 // content (semaphore: `Consumer.serve` falls back for any problem of a file)
                 if let Some(cached) = self.missing_flag_file(&owner, &connection, key, missed) {
-                    versions.push(format!("{key}:{}", cached.content.as_str()));
+                    versions.push(Self::version_line(def, &connection, key, &cached));
                     parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
                     self.record_flags((connection.clone(), key.to_owned()), cached);
                 }
@@ -3483,7 +3526,7 @@ impl Loader {
                     if fresh {
                         self.build_fresh = self.build_fresh.saturating_add(1);
                     }
-                    versions.push(format!("{}:{}", info.key, cached.content.as_str()));
+                    versions.push(Self::version_line(def, &connection, &info.key, &cached));
                     parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
                     self.record_flags((connection.clone(), info.key.clone()), cached);
                 }
@@ -3601,6 +3644,9 @@ impl Loader {
             api_keys: def.api_keys.clone(),
             objects: std::mem::take(&mut self.build_records),
             modified: def.modified,
+            definition: file
+                .is_none()
+                .then(|| definition_id(&def.entries, &def.segment_entries, &def.connection)),
         }));
     }
 
@@ -4837,7 +4883,11 @@ impl Loader {
                 None => modified.remove(&entry.name),
             };
         }
+        // a problem that is noted is a file that was not read, whatever stands in for it
+        let whole = !self.incomplete && self.round.refused() == 0 && self.pass_problems.is_empty();
+        let coverage = if whole { Coverage::All } else { Coverage::Part };
         let out = LaneOut {
+            coverage,
             report,
             set_files: self.found_set_files.take(),
             skipped,
@@ -4871,6 +4921,7 @@ impl Loader {
         out.unread = unread;
         out.degraded = degraded;
         out.incomplete = true;
+        out.coverage = Coverage::Part;
         out.listing = Listing::Failed;
         out.set_files = None;
         out.skipped.clear();
@@ -4948,7 +4999,7 @@ impl Loader {
         let failed_before = *failures;
         let cut_before = self.round.refused();
         let seen_before = std::mem::take(&mut self.touched);
-        let state = Box::pin(self.build(def, failures)).await;
+        let mut state = Box::pin(self.build(def, failures)).await;
         let files = self.touched.clone();
         let unknown = self.note_touched(seen_before);
         if let Some(slot) = self.place_failures.get_mut(def.place) {
@@ -4960,6 +5011,9 @@ impl Loader {
             self.drop_left_copies(def, &files);
         }
         let clean = !had_problem && *failures == failed_before;
+        if !clean || cut || self.build_partial {
+            self.unstamp_record(def, &mut state);
+        }
         let built = Built {
             state,
             cut,
@@ -4975,6 +5029,21 @@ impl Loader {
                 Some(good) if entry.state.is_some() => good.unknown(),
                 _ => unknown,
             };
+        }
+    }
+
+    /// The definition of a saved record is one that every part of it was read under. A build that was not read whole may
+    /// have content of what is held in it: when that was read under another definition, or under none that is known, the
+    /// record names none and is not restored.
+    fn unstamp_record(&self, def: &SetDef, state: &mut FlagSetState) {
+        let Some(held) = self.held_of(def) else {
+            return;
+        };
+        let read_under = held.record.as_ref().and_then(|r| r.definition.as_ref());
+        if let Some(record) = &mut state.record
+            && record.definition.as_ref() != read_under
+        {
+            Arc::make_mut(record).definition = None;
         }
     }
 
@@ -5173,6 +5242,33 @@ fn undefined_in(
     all.filter(|(_, name)| !segments.is_some_and(|handle| handle.0.defines(name)))
         .map(|(flag, name)| (flag.clone(), name.clone()))
         .collect()
+}
+
+/// A saved record as the lane of `key` restores it, none when it is not to be served. The bootstrap file is read
+/// before the copy: the keys of its `flags` block replace the saved ones before anything is served, and what was saved
+/// for key holders is not served without a key, only a pass may make the set public. A copy read under other `sources`
+/// or `segments` is not restored: a key added with that change must not read the old files.
+fn under_keys(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> {
+    let mut record = Arc::clone(record);
+    if let LaneKey::Default(default) = key
+        && record.definition.as_deref() != Some(default.definition_id().as_str())
+    {
+        tracing::info!(
+            "cache directory: the saved flag set default was read under other sources or segments, not restored"
+        );
+        return None;
+    }
+    if let LaneKey::Default(default) = key
+        && record.api_keys != default.api_keys
+    {
+        if default.api_keys.is_empty() {
+            return None;
+        }
+        Arc::make_mut(&mut record)
+            .api_keys
+            .clone_from(&default.api_keys);
+    }
+    Some(record)
 }
 
 /// The held state under the API keys of the definition now, also in what the cache directory is to keep: a rotated key

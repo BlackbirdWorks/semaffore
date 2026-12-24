@@ -95,6 +95,18 @@ impl LaneEntry {
         self
     }
 
+    /// The entry under the API keys of a definition that changed, what it hands on included.
+    pub(crate) fn rekey(&mut self, keys: &[ApiKey]) {
+        match &mut self.state {
+            Some(state) => *state = rekeyed(state, keys),
+            None => self.claim = keys.to_vec(),
+        }
+        let kept = self.unkept.as_mut().and_then(|unkept| unkept.kept.as_mut());
+        if let Some(state) = kept.and_then(|kept| kept.0.state.as_mut()) {
+            *state = rekeyed(state, keys);
+        }
+    }
+
     /// A flag set that serves nothing and claims nothing.
     #[must_use]
     pub fn unserved(name: &str) -> Self {
@@ -123,6 +135,9 @@ pub struct LaneOut {
     pub degraded: bool,
     /// The pass could not read everything.
     pub incomplete: bool,
+    /// How much of what it looked for the pass read. Only a pass of a new `flags` block that read all of it ends the
+    /// wait for that block.
+    pub coverage: Coverage,
     /// Whether the place listed its flag set files.
     pub listing: Listing,
     /// The flag set files the pass found, as connection and key; none when it did not list them.
@@ -133,6 +148,42 @@ pub struct LaneOut {
     pub twice: BTreeSet<String>,
     /// What the pass found, for `/info`.
     pub report: PlaceReport,
+}
+
+impl LaneOut {
+    /// What is served goes under `keys`, before the files are read again. An entry that only claims keys serves nothing
+    /// and is left to the caller.
+    fn rekey_served(&mut self, keys: &[ApiKey]) {
+        for entry in self
+            .entries
+            .iter_mut()
+            .filter(|entry| entry.state.is_some())
+        {
+            entry.rekey(keys);
+        }
+    }
+
+    /// Whether the pass read and built a flag set, not only repeated what was held.
+    fn built(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.state.is_some() && entry.unkept.is_some())
+    }
+}
+
+/// How much of what a pass looked for it read.
+///
+/// ```
+/// use semaffore_core::lanes::Coverage;
+///
+/// assert_ne!(Coverage::All, Coverage::Part);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coverage {
+    /// Every file was listed and read.
+    All,
+    /// A listing or a read failed or was held back, or content that was held stands in.
+    Part,
 }
 
 /// Whether a place could list its flag set files.
@@ -370,6 +421,9 @@ struct Slots {
     /// Flag sets that a removed place served and a new place covers: served until that place has read them
     /// (semaphore `Source.takenOver`).
     held: Vec<Vec<(LaneEntry, Option<jiff::Timestamp>)>>,
+    /// The keys that reach what the flag set `default` serves from files that its block does not name any more; none
+    /// when nothing waits for a build of the block.
+    readers: Option<Vec<ApiKey>>,
     /// Restored flag sets that are not confirmed, by id.
     ghosts: Vec<Ghost>,
     counter: Counter,
@@ -479,6 +533,7 @@ impl Gather {
                 order,
                 outs,
                 held,
+                readers: None,
                 ghosts: Vec::new(),
                 counter: Counter::default(),
                 told_unknown: ToldUnknown::new(),
@@ -587,6 +642,8 @@ impl Gather {
     pub fn publish(&self, key: &LaneKey, mut out: LaneOut) -> Option<LaneOut> {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let index = slots.order.iter().position(|(known, _)| known == key)?;
+        let built =
+            matches!(key, LaneKey::Default(_)) && out.coverage == Coverage::All && out.built();
         let put_back = Self::keep_served(&slots, index, &mut out);
         let answer = put_back.then(|| out.clone());
         // a pass that panicked or ran past its bound before the place ever answered says nothing: what was restored
@@ -635,6 +692,15 @@ impl Gather {
         let complete = !out.incomplete && !out.unread;
         let now = self.now();
         slots.counter.pass(complete, now);
+        if matches!(key, LaneKey::Default(_)) {
+            // the first build from a full read of the block ends the wait; until then what stands in, and what a pass
+            // built from a part of the block, keeps its readers
+            if built {
+                slots.readers = None;
+            } else if let Some(readers) = &slots.readers {
+                out.rekey_served(readers);
+            }
+        }
         if let Some(slot) = slots.outs.get_mut(index) {
             *slot = Some(out);
         }
@@ -719,6 +785,74 @@ impl Gather {
         held
     }
 
+    /// The answer the merge holds for the place `key`: what was taken from its lane, under the API keys in force now.
+    /// An answer that was dropped is not in it.
+    pub(crate) fn answer_of(&self, key: &LaneKey) -> Option<LaneOut> {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = slots.order.iter().position(|(known, _)| known == key);
+        let answer = index.and_then(|index| slots.outs.get(index).cloned().flatten());
+        drop(slots);
+        answer
+    }
+
+    /// The flag set `default` as a reload defines it, none when its answer is to go: the file has no `flags` block any
+    /// more, or one that removes every key.
+    ///
+    /// Its keys apply at once, not after the next pass: a removed key is refused also while a store hangs. When the
+    /// reload changes `flags.sources` or `flags.segments` too, what is held was read from the old files: only the keys
+    /// that reached it before keep reaching it, until a pass of the new block that read all of it
+    /// ([`LaneOut::coverage`]) builds. False when no key is left for it: the answer is dropped, and the caller starts a lane that holds nothing, as for a block that loses every key.
+    ///
+    /// An answer that a pass made for the definition before this one is dropped by [`Gather::publish`], so it cannot
+    /// bring the key back. Without a place of the flag set `default` nothing changes: [`Gather::reshape`] adds one.
+    pub(crate) fn redefine(&self, default: Option<&DefaultSet>) -> bool {
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let slots = &mut *guard;
+        let Some((index, (key, _))) = slots
+            .order
+            .iter_mut()
+            .enumerate()
+            .find(|(_, (key, _))| matches!(key, LaneKey::Default(_)))
+        else {
+            return true;
+        };
+        let readers = match (&*key, default) {
+            // a block without keys is public: nothing waits
+            (LaneKey::Default(before), Some(after)) if !after.api_keys.is_empty() => {
+                let moved = before.definition_id() != after.definition_id();
+                let readers = slots.readers.take();
+                let readers = readers.or_else(|| moved.then(|| before.api_keys.clone()));
+                readers.map(|mut readers| {
+                    readers.retain(|key| after.api_keys.contains(key));
+                    readers
+                })
+            }
+            _ => None,
+        };
+        let kept = default.filter(|_| readers.as_ref().is_none_or(|readers| !readers.is_empty()));
+        slots.readers = kept.and(readers);
+        if let Some(default) = kept {
+            *key = LaneKey::Default(default.clone());
+        }
+        if let Some(slot) = slots.outs.get_mut(index) {
+            match (kept, slot.as_mut()) {
+                (Some(default), Some(out)) => {
+                    let keys = slots.readers.as_ref().unwrap_or(&default.api_keys);
+                    for entry in &mut out.entries {
+                        let served = entry.state.is_some();
+                        entry.rekey(if served { keys } else { &default.api_keys });
+                    }
+                }
+                (Some(_), None) => {}
+                // the place itself goes with the reshape that follows
+                (None, _) => *slot = None,
+            }
+        }
+        self.store(slots);
+        drop(guard);
+        kept.is_some()
+    }
+
     /// Take the places of a changed source list (semaphore `laneSet.follow`): a place that stays keeps its answer, what
     /// a removed place served goes at once unless a new place covers its flag set file.
     pub fn reshape(&self, order: Vec<(LaneKey, usize)>) {
@@ -769,6 +903,7 @@ impl Gather {
                 }
             }
         }
+        let readers = slots.readers.take();
         let ghosts = std::mem::take(&mut slots.ghosts);
         let counter = std::mem::take(&mut slots.counter);
         let told_unknown = std::mem::take(&mut slots.told_unknown);
@@ -783,6 +918,7 @@ impl Gather {
             order,
             outs,
             held,
+            readers,
             ghosts,
             counter,
             told_unknown,
