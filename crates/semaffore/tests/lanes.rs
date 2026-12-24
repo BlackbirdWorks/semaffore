@@ -1073,8 +1073,7 @@ async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file() {
 }
 
 /// Semaphore `Readiness.state`: a source that cannot be listed after it was read is `degraded` also when no flag set
-/// is served. A flag set whose own flag prefix is denied is not a source that could not be listed: with nothing else
-/// served that is `empty` there too.
+/// is served. So is a flag set file whose own flag prefix cannot be listed (semaphore `failPrefix`).
 #[tokio::test]
 async fn a_source_denied_after_it_listed_nothing_is_degraded_not_empty() {
     struct Case {
@@ -1098,8 +1097,7 @@ async fn a_source_denied_after_it_listed_nothing_is_degraded_not_empty() {
             name: "the listing of a flag set's own prefix is denied",
             set: Some("name: x\nflags:\n  - prefix: bad/\n"),
             denied: "bad/",
-            // an invalid flag set file from the first pass on (semaphore v1.15.0 answers `degraded`)
-            before: Readiness::Ready("degraded"),
+            before: Readiness::Ready("serving"),
             want: Readiness::Ready("degraded"),
         },
     ];
@@ -1108,7 +1106,7 @@ async fn a_source_denied_after_it_listed_nothing_is_degraded_not_empty() {
         double.files().clear();
         if let Some(set) = case.set {
             double.put("sets/x.yaml", set);
-            *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
+            double.put("bad/f.yaml", ONE);
         }
         let rig = Rig::start(&[Arc::clone(&double)]);
         rig.passes(1).await;
@@ -1117,6 +1115,264 @@ async fn a_source_denied_after_it_listed_nothing_is_degraded_not_empty() {
         rig.schedule.tick();
         rig.passes(2).await;
         assert_eq!(rig.status.readiness(), case.want, "{}: /readyz", case.name);
+        rig.stopped().await;
+    }
+}
+
+struct Clash {
+    name: &'static str,
+    /// The second flag set file; `$KEY` is the API key of the first, `$OTHER` another one. None: there is none.
+    second: Option<&'static str>,
+    /// The first flag set file.
+    first: &'static str,
+    /// The second file is in a place of its own.
+    apart: bool,
+    /// Two places hold the same files.
+    overlap: bool,
+    want: &'static str,
+}
+
+const FIRST: &str = "name: x\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n";
+const PUBLIC: &str = "name: x\nflags:\n  - key: f.yaml\n";
+const SAME_NAME: &str = "name: x\napiKeys: [$OTHER]\nflags:\n  - key: f.yaml\n";
+const SAME_KEY: &str = "name: w\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n";
+const SAME_FLAG: &str = "name: w\nflags:\n  - key: f.yaml\n";
+
+fn clashes() -> Vec<Clash> {
+    let case = |name, first, second, apart, want| Clash {
+        name,
+        first,
+        second,
+        apart,
+        overlap: false,
+        want,
+    };
+    vec![
+        case(
+            "a name, in one place",
+            FIRST,
+            Some(SAME_NAME),
+            false,
+            "degraded",
+        ),
+        case(
+            "a name, to another place",
+            FIRST,
+            Some(SAME_NAME),
+            true,
+            "degraded",
+        ),
+        case(
+            "an API key, in one place",
+            FIRST,
+            Some(SAME_KEY),
+            false,
+            "degraded",
+        ),
+        case(
+            "an API key, to another place",
+            FIRST,
+            Some(SAME_KEY),
+            true,
+            "degraded",
+        ),
+        case(
+            "a public flag key, in one place",
+            PUBLIC,
+            Some(SAME_FLAG),
+            false,
+            "degraded",
+        ),
+        case(
+            "a public flag key, to another place",
+            PUBLIC,
+            Some(SAME_FLAG),
+            true,
+            "degraded",
+        ),
+        Clash {
+            name: "one file in two places",
+            first: FIRST,
+            second: None,
+            apart: false,
+            overlap: true,
+            want: "serving",
+        },
+    ]
+}
+
+/// Semaphore v1.15.0 `Readiness.state` with `claims.go` `lose`: a flag set file that lost its name, an API key or a
+/// public flag key to another file is an invalid one, so `degraded`. One file that two places hold loses nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flag_set_file_that_lost_a_claim_is_degraded() {
+    for case in clashes() {
+        let text = |set: &str| {
+            set.replace("$KEY", &decoded(SERVED_KEY))
+                .replace("$OTHER", &decoded(OTHER_KEY))
+        };
+        let first = Double::new(&text(case.first), ONE);
+        let mut doubles = vec![Arc::clone(&first)];
+        if let Some(second) = case.second {
+            if case.apart {
+                doubles.push(Double::new(&text(second), ONE));
+            } else {
+                first.put("sets/y.yaml", &text(second));
+            }
+        }
+        let rig = Rig::start(&doubles);
+        if case.overlap {
+            let place = |prefix: Option<&str>, key: Option<&str>| SetSource {
+                connection: "c0".to_owned(),
+                prefix: prefix.map(str::to_owned),
+                key: key.map(str::to_owned),
+            };
+            rig.passes(1).await;
+            rig.sources.send_replace(vec![
+                place(Some("sets/"), None),
+                place(None, Some("sets/x.yaml")),
+            ]);
+            // the report of the change itself, then each of the two places
+            rig.passes(4).await;
+        }
+        // ready once every place has answered
+        rig.tick_until("ready", || {
+            matches!(rig.status.readiness(), Readiness::Ready(_))
+        })
+        .await;
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready(case.want),
+            "{}",
+            case.name
+        );
+        rig.stopped().await;
+    }
+}
+
+struct UnlistedEntry {
+    name: &'static str,
+    set: &'static str,
+    denied: &'static str,
+    /// The reads of the files of the flag set are denied too.
+    unread: bool,
+    /// The flag set file is written once the entry is denied already: nothing stands in.
+    late: bool,
+    want: &'static str,
+}
+
+const BY_PREFIX: &str = "name: x\nflags:\n  - prefix: p/\n";
+const BY_KEY: &str = "name: x\nflags:\n  - key: p/f.yaml\n";
+const BY_SEGMENTS: &str = "name: x\nflags:\n  - key: f.yaml\nsegments:\n  - prefix: p/\n";
+const BY_SEGMENTS_KEY: &str = "name: x\nflags:\n  - key: f.yaml\nsegments:\n  - key: p/f.yaml\n";
+
+fn unlisted_entries() -> Vec<UnlistedEntry> {
+    let case = |name, set, denied, unread, late, want| UnlistedEntry {
+        name,
+        set,
+        denied,
+        unread,
+        late,
+        want,
+    };
+    vec![
+        case(
+            "a flag prefix, content stands in",
+            BY_PREFIX,
+            "p/",
+            false,
+            false,
+            "degraded",
+        ),
+        case(
+            "a flag prefix, nothing stands in",
+            BY_PREFIX,
+            "p/",
+            false,
+            true,
+            "degraded",
+        ),
+        case(
+            "a flag key that is read",
+            BY_KEY,
+            "p/f.yaml",
+            false,
+            false,
+            "serving",
+        ),
+        case(
+            "a flag key, read denied too",
+            BY_KEY,
+            "p/f.yaml",
+            true,
+            false,
+            "degraded",
+        ),
+        case(
+            "a segments prefix, content stands in",
+            BY_SEGMENTS,
+            "p/",
+            false,
+            false,
+            "degraded",
+        ),
+        case(
+            "a segments key that is read",
+            BY_SEGMENTS_KEY,
+            "p/f.yaml",
+            false,
+            false,
+            "serving",
+        ),
+        case(
+            "a segments key, read denied too",
+            BY_SEGMENTS_KEY,
+            "p/f.yaml",
+            true,
+            false,
+            "degraded",
+        ),
+    ]
+}
+
+/// Semaphore v1.15.0: a prefix of a flag set file that cannot be listed is a problem of that file (`resolvePrefix`,
+/// `failPrefix`), so `degraded`, whatever last content stands in. A key that cannot be listed is read instead
+/// (`locate`): only a read that fails too is a problem.
+#[tokio::test]
+async fn an_entry_that_cannot_be_listed_is_degraded() {
+    for case in unlisted_entries() {
+        let double = Double::new(SET, ONE);
+        let segments = "apiVersion: semaphore/v1\nkind: Segments\nsegments: []\n";
+        let named = case.set.contains("segments:");
+        double.put("p/f.yaml", if named { segments } else { ONE });
+        if !case.late {
+            double.put("sets/x.yaml", case.set);
+        }
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("serving"),
+            "{}: before",
+            case.name
+        );
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
+        if case.unread {
+            *double
+                .read_fails
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Denied);
+        }
+        if case.late {
+            double.put("sets/x.yaml", case.set);
+        }
+        rig.schedule.tick();
+        rig.passes(2).await;
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready(case.want),
+            "{}",
+            case.name
+        );
         rig.stopped().await;
     }
 }

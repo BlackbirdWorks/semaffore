@@ -533,9 +533,10 @@ async fn readiness_until_served(rig: &mut Rig, sets: usize, seen: &mut Vec<Readi
     }
 }
 
-/// semaphore `Readiness.state`: a pass that only the request limit cut never says `degraded`.
+/// semaphore v1.15.0 `Readiness.state`: a read that the request limit holds back is a problem of its flag set file
+/// (`polling/load.go` `unreadable`) until a later pass makes it, so `degraded` meanwhile.
 #[tokio::test]
-async fn a_round_under_the_request_limit_is_never_degraded() {
+async fn a_round_under_the_request_limit_is_degraded_until_it_is_read() {
     struct Case {
         name: &'static str,
         limit: u32,
@@ -543,23 +544,23 @@ async fn a_round_under_the_request_limit_is_never_degraded() {
         want: (Vec<Readiness>, Vec<Readiness>),
     }
     let unread = Readiness::NotReady("flag-source-unread");
-    let empty = Readiness::Ready("empty");
+    let degraded = Readiness::Ready("degraded");
     let serving = Readiness::Ready("serving");
     let cases = [
         Case {
             name: "the limit is spent by the listing: no flag set file is read yet",
             limit: 1,
-            want: (vec![unread, empty, serving], vec![serving]),
+            want: (vec![unread, degraded, serving], vec![degraded, serving]),
         },
         Case {
             name: "one flag set file is read by the first pass",
             limit: 2,
-            want: (vec![empty, serving], vec![serving]),
+            want: (vec![degraded, serving], vec![degraded, serving]),
         },
         Case {
             name: "four flag set files are read by the first pass, not yet their flag file",
             limit: 5,
-            want: (vec![empty, serving], vec![serving]),
+            want: (vec![degraded, serving], vec![degraded, serving]),
         },
         Case {
             name: "one pass reads everything",
@@ -585,8 +586,30 @@ async fn a_round_under_the_request_limit_is_never_degraded() {
                 later.push(now);
             }
         }
+        // a limit below what one pass asks holds a read back again in a later one: the first recovery is what counts
+        later.truncate(case.want.1.len());
         assert_eq!((first, later), case.want, "{}", case.name);
     }
+}
+
+/// A refused flag set file stays `degraded` while the request limit holds back the read of its next version.
+#[tokio::test]
+async fn a_refused_file_stays_degraded_while_its_read_is_held_back() {
+    let mut rig = rig_of(1, 1);
+    rig.files.put("flagsets/s00.yaml", "name: [");
+    // the listing, then the read
+    rig.pass().await;
+    rig.pass().await;
+    let mut seen = vec![rig.status.readiness()];
+    rig.files.put("flagsets/s00.yaml", "name: [[");
+    for _ in 0..4 {
+        rig.pass().await;
+        let now = rig.status.readiness();
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+    }
+    assert_eq!(seen, [Readiness::Ready("degraded")]);
 }
 
 #[tokio::test]

@@ -129,6 +129,8 @@ pub struct LaneOut {
     pub set_files: Option<BTreeSet<(String, String)>>,
     /// The flag set files the pass read that have no entry: another file took the name they define.
     pub skipped: BTreeSet<(String, String)>,
+    /// The names that two flag set files of the place define: the later file lost its claim and has no entry.
+    pub twice: BTreeSet<String>,
     /// What the pass found, for `/info`.
     pub report: PlaceReport,
 }
@@ -229,7 +231,8 @@ pub(crate) fn resolve<'a, T>(
         .map(|(entry, with)| (u8::from(entry.yields), entry, with))
         .collect();
     entries.extend(unconfirmed.map(|(entry, with)| (2, entry, with)));
-    let mut names: BTreeSet<&str> = BTreeSet::new();
+    // each name with the flag set file that has it
+    let mut names: BTreeMap<&str, &Option<(String, String)>> = BTreeMap::new();
     let mut claims = Claims::default();
     let mut stands = vec![false; entries.len()];
     let mut lost = BTreeSet::new();
@@ -238,15 +241,19 @@ pub(crate) fn resolve<'a, T>(
             if *of != turn {
                 continue;
             }
-            if names.contains(entry.name.as_str()) {
+            if let Some(first) = names.get(entry.name.as_str()) {
                 tracing::warn!("a flag set name is defined twice, the first definition wins");
+                // semaphore `claims.go` `lose`; the same file again, or a restored copy, loses nothing
+                if turn != 2 && **first != entry.file {
+                    lost.insert(entry.name.clone());
+                }
                 continue;
             }
             if !claims.take(entry) {
                 lost.insert(entry.name.clone());
                 continue;
             }
-            names.insert(entry.name.as_str());
+            names.insert(entry.name.as_str(), &entry.file);
             *stands = true;
         }
     }
@@ -722,8 +729,12 @@ impl Gather {
     /// Publish the merge of what the places answered and tell the readiness. A place that has not answered yet makes
     /// the relay unready only before the first pull is complete (semaphore: once ready, always ready).
     fn store(&self, slots: &mut Slots) {
-        let (snapshot, where_is, (lost, served), stood) = Self::merge(slots, &self.registry.load());
+        let (snapshot, where_is, (mut lost, served), stood) =
+            Self::merge(slots, &self.registry.load());
         slots.serve(stood);
+        for out in slots.outs.iter().flatten() {
+            lost.extend(out.twice.iter().cloned());
+        }
         // semaphore, `Readiness.state`: an invalid flag set file, one that lost a claim included, is `degraded`,
         // before `empty`
         let invalid = !lost.is_empty()
