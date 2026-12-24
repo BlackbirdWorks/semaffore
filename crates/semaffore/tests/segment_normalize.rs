@@ -27,7 +27,7 @@ async fn segments(resolver: &str, store: &Arc<MemoryStore>) -> Segments {
         .segment_setup;
     let store: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
     setup.stores.insert("v".to_owned(), store);
-    let definitions = "segments:\n  - {name: looked, connection: v, mode: lookup, lru: {enabled: false}}\n  - {name: held, connection: v, mode: snapshot}\n";
+    let definitions = "segments:\n  - {name: looked, connection: v, mode: lookup, lru: {enabled: false}}\n  - {name: held, connection: v, mode: snapshot}\n  - {name: listed, members: [ada, \" Bob \", adas]}\n";
     setup.build(
         &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
             definitions,
@@ -122,13 +122,36 @@ async fn a_snapshot_is_asked_for_the_normalised_and_the_raw_id() {
     }
 }
 
+/// Go takes a static segment as written: `memberSets` (`internal/relay/flagruntime/segcatalog.go:188`) makes the set
+/// from `members`, and `Catalog` asks it for the id as it is (`modules/core/segment/segment.go:302`, `memory.go:97`).
+/// Only the live holders are wrapped with the setting (`internal/relay/segmentruntime/segview.go:261-262`).
+#[tokio::test]
+async fn a_static_segment_takes_neither_the_setting_nor_the_longest_id() {
+    let resolver =
+        "segments:\n  resolver:\n    maxIdBytes: 3\n    default: {normalize: trimLower}\n";
+    let store = Arc::new(MemoryStore::new());
+    let segments = segments(resolver, &store).await;
+    let (member, not) = (SegmentState::Member, SegmentState::NotMember);
+    let cases = [
+        ("ada", member),
+        (" Ada ", not),
+        (" Bob ", member),
+        ("bob", not),
+        ("adas", member),
+    ];
+    for (id, want) in cases {
+        assert_eq!(state(&segments, "listed", id).await, want, "{id:?}");
+    }
+    assert!(store.commands().is_empty(), "no store is asked");
+}
+
 /// Go `KeyWithin`: the length that counts is that of the normalised id.
 #[tokio::test]
 async fn the_longest_id_is_counted_after_normalising() {
     let resolver =
         "segments:\n  resolver:\n    maxIdBytes: 3\n    default: {normalize: trimLower}\n";
     let store = Arc::new(MemoryStore::new());
-    store.put_set("semaphore:segment:{held}", &["ada", "  ADA  "]);
+    store.put_set("semaphore:segment:{held}", &["ada", "  ADA  ", "adas"]);
     let segments = segments(resolver, &store).await;
     assert_eq!(segments.refresh().await, 0);
     assert_eq!(

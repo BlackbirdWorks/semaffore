@@ -120,7 +120,8 @@ pub struct SegmentSetup {
     pub lru: Option<LruSettings>,
     /// Longest id (`segments.resolver.maxIdBytes`), 0 for the default.
     pub max_id: usize,
-    /// How every segment normalises ids (`segments.resolver.default.normalize`); a definition has no setting of its own.
+    /// How every dynamic segment normalises ids (`segments.resolver.default.normalize`); a definition has no setting of
+    /// its own. A static segment (`members`) is matched as written.
     pub normalize: Normalize,
     /// The state of each connection, one for all flag sets (the denial of the metadata read, its wait).
     pub states: super::ConnStates,
