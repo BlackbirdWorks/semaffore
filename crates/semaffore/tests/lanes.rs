@@ -62,6 +62,8 @@ struct Double {
     dropping: watch::Sender<u64>,
     /// What every read of a flag file answers instead of the file.
     read_fails: Mutex<Option<fn() -> SourceError>>,
+    /// The reads that `read_fails` failed.
+    failed_reads: std::sync::atomic::AtomicU64,
     /// The same for the reads of the flag set files.
     set_fails: Mutex<Option<fn() -> SourceError>>,
     /// A file whose next read never ends.
@@ -103,6 +105,7 @@ impl Double {
             dropping: watch::channel(0).0,
             read_fails: Mutex::new(None),
             set_fails: Mutex::new(None),
+            failed_reads: std::sync::atomic::AtomicU64::new(0),
             unreadable: Mutex::new(Vec::new()),
             hang_read: Mutex::new(None),
             list_fails: Mutex::new(None),
@@ -263,6 +266,7 @@ impl Source for Double {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if let Some(error) = fails.filter(|_| !key.starts_with("sets/")) {
+                self.failed_reads.fetch_add(1, Ordering::SeqCst);
                 return Err(error());
             }
             let fails = *self
@@ -1698,16 +1702,7 @@ async fn a_losing_build_is_served_with_its_own_date() {
     rig.tick_until("the later place loses", || rig.serves("z").is_none())
         .await;
     // the later place is not read again: what is served next is what it published while it lost
-    doubles[1].hang.store(true, Ordering::SeqCst);
-    // a tick lets one place pass: tick until it was the later one, which then holds no wait any more
-    loop {
-        let before = rig.status.passes();
-        rig.schedule.tick();
-        tokio::select! {
-            () = doubles[1].parked() => break,
-            () = rig.passes(before.saturating_add(1)) => {}
-        }
-    }
+    rig.hold_pass(&doubles[1]).await;
     doubles[0].files().remove("sets/x.yaml");
     rig.tick_until("the key is free", || rig.serves("z").is_some())
         .await;
@@ -1715,8 +1710,7 @@ async fn a_losing_build_is_served_with_its_own_date() {
     assert_eq!(date(), Some(1_700_000_000), "and its date");
     // served now, so it is what a broken flag file leaves in place
     doubles[1].put("f.yaml", "{");
-    doubles[1].hang.store(false, Ordering::SeqCst);
-    rig.bound.tick();
+    rig.end_pass(&doubles[1]).await;
     rig.all_read(&doubles).await;
     assert_eq!(rig.serves("z"), Some(2), "what was served stays");
     assert_eq!(date(), Some(1_700_000_000), "with its date");
@@ -2662,6 +2656,7 @@ async fn a_cut_pass_keeps_the_last_full_read_of_a_losing_set() {
             doubles[1].put("sets/x.yaml", &format!("{z}#\n"));
         }
         // the request limit then holds the listing of that place back too: only the winner's place is waited for
+        rig.read_failed(&doubles[1]).await;
         rig.all_read(&doubles[..1]).await;
         doubles[0].files().remove("sets/x.yaml");
         rig.all_read(&doubles[..1]).await;
@@ -2794,6 +2789,15 @@ async fn a_failed_pass_after_a_commit_hands_on_what_was_served() {
 const THIRD_KEY: &str = "dGhpcmQta2V5";
 
 impl Rig {
+    /// Tick until two flag file reads of `double` failed: a lane delivers a pass before it starts the next one, so the
+    /// first pass that a failure cut has then been told.
+    async fn read_failed(&self, double: &Double) {
+        self.tick_until("a read failed", || {
+            double.failed_reads.load(Ordering::SeqCst) > 1
+        })
+        .await;
+    }
+
     /// Tick until the pass of the place of `double` is inside its listing, and hold it there.
     async fn hold_pass(&self, double: &Double) {
         double.block.store(true, Ordering::SeqCst);
@@ -3101,6 +3105,7 @@ async fn a_last_read_hands_on_the_current_api_keys() {
         .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
     doubles[1].put("sets/x.yaml", &format!("{rotated}#\n"));
     doubles[1].put("f.yaml", &format!("{TWO}#\n"));
+    rig.read_failed(&doubles[1]).await;
     rig.all_read(&doubles[..1]).await;
     // a new place for the second source, which never reads it
     doubles[1].fail.store(true, Ordering::SeqCst);
