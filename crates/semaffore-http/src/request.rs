@@ -71,7 +71,7 @@ fn unicode_escape(text: &[u8]) -> Option<u32> {
 }
 
 /// A surrogate escape that has no partner becomes `�`, as Go reads it; a pair stays. Only strings are looked at.
-fn mend_surrogates(text: &str) -> Cow<'_, str> {
+pub(crate) fn mend_surrogates(text: &str) -> Cow<'_, str> {
     if !text.contains("\\u") {
         return Cow::Borrowed(text);
     }
@@ -160,7 +160,7 @@ fn is_context(name: &str) -> bool {
 }
 
 /// Reads a JSON value into a slot that may hold one already, as v2 reads into the `any` of a map that has the member.
-struct Merge<'a>(&'a mut Value);
+pub(crate) struct Merge<'a>(pub(crate) &'a mut Value);
 
 impl Merge<'_> {
     /// `null` takes any kind, otherwise the new value must be of the kind that is there.

@@ -364,6 +364,9 @@ pub async fn run_with(
     );
     let mut settings = parts.settings;
     settings.open_telemetry = Some(Arc::new(describe::of_bootstrap(&bootstrap, variables)));
+    if let Some(metrics) = &telemetry.metrics {
+        metrics.observe_events(Arc::clone(&settings.events));
+    }
     let check = (&places, clock, parts.config_sync_interval);
     let checks_end = own_config_checks(&mut settings, check, &telemetry, stop.subscribe());
     let poller = spawn_poller(

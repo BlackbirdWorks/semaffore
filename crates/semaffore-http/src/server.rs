@@ -23,6 +23,7 @@ use serde::Serialize;
 use tower_service::Service;
 
 use crate::auth::{Admitted, Refusal};
+use crate::collect::{self, COLLECT};
 use crate::config_info::{ConfigInfo, config_info};
 use crate::cors;
 use crate::ofrep;
@@ -30,6 +31,7 @@ use crate::otel_info::OpenTelemetryInfo;
 use crate::pretag::TagMemo;
 use crate::spanattr::SpanEntries;
 use crate::tls::{CertRegistry, ListenerInfo};
+use semaffore_core::events::EventIntake;
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::Snapshot;
@@ -131,6 +133,10 @@ pub struct Settings {
     pub store_wait: Arc<StoreWait>,
     /// The tags of the bulk answers that need no evaluation to be answered 304.
     pub tag_memo: Arc<TagMemo>,
+    /// The limits of a request of the data collector (`server.collector`).
+    pub collector: collect::Limits,
+    /// Where the events of the data collector go; the default has no exporter of events.
+    pub events: Arc<EventIntake>,
 }
 
 /// The version this binary reports (`--version`, the version header). A release build sets `SEMAFFORE_VERSION` from the
@@ -156,6 +162,8 @@ impl Default for Settings {
             span_entries: Arc::new(SpanEntries::default()),
             store_wait: Arc::new(StoreWait::off()),
             tag_memo: Arc::new(TagMemo::default()),
+            collector: collect::Limits::default(),
+            events: Arc::new(EventIntake::default()),
         }
     }
 }
@@ -222,14 +230,14 @@ fn panic_response() -> Response {
 }
 
 impl Shared {
-    /// The key check of a request of an evaluation route, made here, ahead of the router, because a caller without a
-    /// key may send any number of these: routing one builds path parameters and clones the route and the state for a
-    /// handler that only says no. What an accepted request's check found goes with that request to its handler.
+    /// The key check of a request of an evaluation route or of the data collector, made here, ahead of the router,
+    /// because a caller without a key may send any number of these: routing one builds path parameters and clones the
+    /// route and the state for a handler that only says no. What an accepted request's check found goes with that request to its handler.
     fn admit(&self, request: &mut Request) -> Result<(), Refusal> {
         let Some(registry) = self.registry.as_ref() else {
             return Ok(());
         };
-        if request.method() != Method::POST || !is_evaluation_path(request.uri().path()) {
+        if request.method() != Method::POST || !is_keyed_path(request.uri().path()) {
             return Ok(());
         }
         let admitted = Admitted::check(registry.load(), request.headers())?;
@@ -515,15 +523,16 @@ pub const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
 /// The route template of the bulk evaluation.
 pub const EVALUATE_BULK: &str = "/ofrep/v1/evaluate/flags";
 
-/// Whether `path` is one of [`EVALUATE_BULK`] and [`EVALUATE_ONE`], as the router matches them. Every evaluation pays
-/// this check, so it does not walk the templates as [`route_template`] does.
-fn is_evaluation_path(path: &str) -> bool {
-    path.strip_prefix(EVALUATE_BULK).is_some_and(|rest| {
-        rest.is_empty()
-            || rest
-                .strip_prefix('/')
-                .is_some_and(|key| !key.is_empty() && !key.contains('/'))
-    })
+/// Whether `path` is one of [`EVALUATE_BULK`], [`EVALUATE_ONE`] and [`COLLECT`], as the router matches them. Every
+/// evaluation pays this check, so it does not walk the templates as [`route_template`] does.
+fn is_keyed_path(path: &str) -> bool {
+    path == COLLECT
+        || path.strip_prefix(EVALUATE_BULK).is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix('/')
+                    .is_some_and(|key| !key.is_empty() && !key.contains('/'))
+        })
 }
 
 /// A route of the main port. [`router`] serves the routes of [`MainRoute::ALL`] and no other.
@@ -540,6 +549,8 @@ pub enum MainRoute {
     EvaluateOne,
     /// The evaluation of the flags of a flag set.
     EvaluateBulk,
+    /// The data collector.
+    Collect,
     /// The health answer.
     Health,
     /// The liveness probe.
@@ -552,9 +563,10 @@ pub enum MainRoute {
 
 impl MainRoute {
     /// Every route of the main port.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::EvaluateOne,
         Self::EvaluateBulk,
+        Self::Collect,
         Self::Health,
         Self::Livez,
         Self::Readyz,
@@ -567,6 +579,7 @@ impl MainRoute {
         match self {
             Self::EvaluateOne => EVALUATE_ONE,
             Self::EvaluateBulk => EVALUATE_BULK,
+            Self::Collect => COLLECT,
             Self::Health => "/health",
             Self::Livez => "/livez",
             Self::Readyz => "/readyz",
@@ -578,6 +591,7 @@ impl MainRoute {
         match self {
             Self::EvaluateOne => post(ofrep::evaluate_one),
             Self::EvaluateBulk => post(ofrep::evaluate_bulk),
+            Self::Collect => post(collect::collect),
             Self::Health => get(health),
             Self::Livez => get(livez),
             Self::Readyz => get(readyz),
@@ -605,7 +619,7 @@ pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
             }
         }
     };
-    [EVALUATE_ONE, EVALUATE_BULK]
+    [EVALUATE_ONE, EVALUATE_BULK, COLLECT]
         .into_iter()
         .find(|template| method == Method::POST && matches(template))
 }

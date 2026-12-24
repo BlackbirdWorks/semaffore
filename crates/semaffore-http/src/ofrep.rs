@@ -173,7 +173,7 @@ struct Message {
     message: &'static str,
 }
 
-fn json_body(status: StatusCode, value: &impl Serialize) -> Response {
+pub(crate) fn json_body(status: StatusCode, value: &impl Serialize) -> Response {
     let mut bytes = gojson::to_vec(value).unwrap_or_default();
     bytes.push(b'\n');
     let mut response = (status, bytes).into_response();
@@ -233,7 +233,7 @@ impl ReadError {
 
 /// Go `helper.IsJSON`: the text before the first `;`, trimmed, equals `application/json` exactly: no case folding and
 /// no `+json` suffix.
-fn is_json(headers: &HeaderMap) -> bool {
+pub(crate) fn is_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())

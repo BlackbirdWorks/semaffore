@@ -736,6 +736,12 @@ enum WatchedError {
     Body(#[source] hyper::Error),
 }
 
+/// Whether the read of a request body failed because its time was over.
+pub(crate) fn is_late(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |inner| inner.source())
+        .any(|inner| matches!(inner.downcast_ref(), Some(WatchedError::Late)))
+}
+
 impl Body for Watched {
     type Data = Bytes;
     type Error = WatchedError;

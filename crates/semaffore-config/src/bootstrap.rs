@@ -561,7 +561,7 @@ pub struct Server {
     /// Ignored: no such endpoint here.
     #[serde(default)]
     pub validate_flags: Unread,
-    /// Data collector: read and checked, not served yet.
+    /// Limits of a request of the data collector.
     #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub collector: Collector,
     /// Unix socket of the api.

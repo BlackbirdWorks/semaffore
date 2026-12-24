@@ -14,7 +14,12 @@ ported and tested against semaphore's own documents. There is no server yet.
 
 - YAML configuration only; the same files that semaphore loads load unchanged.
 - Flag sources: S3. Segments: static, YAML, Valkey (lookup and snapshot).
-- Client API: OFREP only (single and bulk evaluation, API keys, flag sets, ETag, probes).
+- Client API: OFREP (single and bulk evaluation, API keys, flag sets, ETag, probes) and the data collector.
+- `POST /v1/data/collector` takes the evaluations and tracking events that GO Feature Flag providers send, with the
+  limits of `server.collector` (`maxBodySize`, 16MiB; `maxEvents`, 20000). This relay has no exporter of such events, so
+  they are checked and dropped, and the answer is `{"ingestedContentCount":0}`, as from semaphore with a usage exporter
+  only. Evaluations that a provider makes in its own process are not part of the usage counts: those hold what the relay
+  evaluated. With OpenTelemetry metrics on, `semaffore.collector.events` counts the events by `outcome`.
 - GO Feature Flag providers: the Go one needs remote mode, because its default, in-process mode reads routes this relay
   does not have; it is tested in that mode. The .NET one asks over OFREP only and is tested too. The Java and JavaScript
   server ones were run in remote mode only: their cases, written for in-process mode, fail alike here and on semaphore,
@@ -38,6 +43,8 @@ ported and tested against semaphore's own documents. There is no server yet.
   lowercased here and left as they are by semaphore, so an id with one of them is looked up under another key. The
   case-insensitive string operators of targeting queries use the same mapping, so a value with one of these letters can
   match here and not in semaphore.
+- An event of the data collector nested deeper than about 125 levels refuses the request with 400: the limit of the
+  JSON library, which protects the stack. semaphore reads 10000 levels.
 
 ## Build, test, lint
 
