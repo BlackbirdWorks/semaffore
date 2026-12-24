@@ -107,7 +107,7 @@ fn answer(entries: Vec<LaneEntry>) -> LaneOut {
         listing: Listing::Read,
         set_files: None,
         skipped: BTreeSet::new(),
-        twice: BTreeSet::new(),
+        twice: Vec::new(),
         report: PlaceReport::default(),
     }
 }

@@ -54,3 +54,11 @@ fn a_host_port_endpoint_builds_with_the_default_endpoint() {
         "metrics"
     );
 }
+
+/// The endpoint can carry user information, so `Debug` of the settings does not print it.
+#[test]
+fn debug_of_the_settings_does_not_print_the_endpoint() {
+    let shown = format!("{:?}", settings("http://collector.invalid:4318/marker"));
+    assert!(!shown.contains("marker"), "{shown}");
+    assert!(shown.contains("endpoint: Some(\"<redacted>\")"), "{shown}");
+}
