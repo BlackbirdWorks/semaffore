@@ -98,7 +98,7 @@ impl Default for Limits {
 /// The buffer of a body being read grows as its bytes arrive, and its capacity is taken from the share of its flag set
 /// (`maxBodySize`) and from the total of all sets (four times that) before it grows, so a slow caller can use up the
 /// share of its own flag set only. A buffer at least doubles while the shares have room, never past the declared length
-/// or the limit. Not counted: the old buffer while one is moved to a larger one, and a chunk as it arrives. Bodies are
+/// or the limit; a body longer than its declared length is charged for all that arrives. Not counted: the old buffer while one is moved to a larger one, and a chunk as it arrives. Bodies are
 /// decoded, which takes a multiple of their size, at most `maxBodySize` bytes of body at a time; the others wait, and
 /// what they wait for is work of this process, never a client.
 ///
@@ -377,10 +377,8 @@ async fn read_body(
         return Err(CollectError::TooLarge);
     }
     let room = usize::try_from(limit).unwrap_or(usize::MAX);
-    // the buffer never grows past this
-    let most = declared.map_or(room, |bytes| usize::try_from(bytes).unwrap_or(room));
-    let mut held = None;
-    let mut bytes = Vec::new();
+    let declared = declared.map(|bytes| usize::try_from(bytes).unwrap_or(room));
+    let mut buffer = Buffer::default();
     let mut chunks = body.into_data_stream();
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk.map_err(|error| {
@@ -390,25 +388,60 @@ async fn read_body(
                 CollectError::Unread
             }
         })?;
-        if chunk.len() > room.saturating_sub(bytes.len()) {
+        if chunk.len() > room.saturating_sub(buffer.bytes.len()) {
             return Err(CollectError::TooLarge);
         }
-        let (len, capacity) = (bytes.len(), bytes.capacity());
+        // a body longer than its declared length does not stop at it
+        let needed = buffer.bytes.len().saturating_add(chunk.len());
+        let most = declared.filter(|&most| most >= needed).unwrap_or(room);
+        buffer.extend(&chunk, most, share, budget)?;
+    }
+    if buffer.bytes.is_empty() {
+        return Err(CollectError::Empty);
+    }
+    Ok((Bytes::from(buffer.bytes), buffer.held))
+}
+
+/// The bytes of a body being read. [`Buffer::extend`] is all that grows them, so their capacity is always taken from
+/// the budget.
+#[derive(Default)]
+struct Buffer {
+    bytes: Vec<u8>,
+    held: Option<Held>,
+}
+
+impl Buffer {
+    /// Add `chunk`. Where the buffer has to grow, what it grows by is taken first, past `most` only for the chunk
+    /// itself.
+    fn extend(
+        &mut self,
+        chunk: &[u8],
+        most: usize,
+        share: (&str, u64),
+        budget: &Budget,
+    ) -> Result<(), CollectError> {
+        let (len, capacity) = (self.bytes.len(), self.bytes.capacity());
         let needed = len.saturating_add(chunk.len());
         if needed > capacity {
             let ahead = capacity.saturating_mul(2).min(most).max(needed);
             // where the double does not fit, a step rather than each small chunk
-            let step = needed.next_multiple_of(BUFFER_STEP).min(most);
-            let more = [ahead, step.min(ahead), needed].map(|to| to.saturating_sub(capacity));
-            let taken = budget.take(share, more, &mut held)?;
-            bytes.reserve_exact(capacity.saturating_add(taken).saturating_sub(len));
+            let step = needed.next_multiple_of(BUFFER_STEP).min(ahead).max(needed);
+            // none is below `needed`, so none takes nothing
+            let more = [ahead, step, needed].map(|to| to.saturating_sub(capacity));
+            let taken = budget.take(share, more, &mut self.held)?;
+            self.bytes
+                .reserve_exact(capacity.saturating_add(taken).saturating_sub(len));
         }
-        bytes.extend_from_slice(&chunk);
+        self.bytes.extend_from_slice(chunk);
+        debug_assert!(
+            self.held
+                .as_ref()
+                .map_or(0, |held| held.set.num_permits().min(held.all.num_permits()))
+                >= self.bytes.capacity(),
+            "a buffer that is not charged"
+        );
+        Ok(())
     }
-    if bytes.is_empty() {
-        return Err(CollectError::Empty);
-    }
-    Ok((Bytes::from(bytes), held))
 }
 
 /// What an accepted request held.

@@ -1424,3 +1424,129 @@ async fn a_buffer_near_a_full_share_grows_by_a_step() {
     }
     assert_eq!(relay.budget.free(ROOM), 4 * ROOM);
 }
+
+/// A declared length below the body does not let the buffer grow without being charged: with the share of the flag
+/// set full the body is refused. A server reads no more than the declared length, so this takes a request that was
+/// handed to the router.
+#[tokio::test]
+async fn a_body_over_its_declared_length_is_charged() {
+    const ROOM: u64 = 2500;
+    let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
+    let limits = Limits {
+        body_bytes: ROOM,
+        ..Limits::default()
+    };
+    let relay = relay(None, limits, vec![ApiKey::from(key.clone())]);
+
+    // the first byte is charged, then another caller takes the rest of the share
+    let (arrived, taken) = oneshot::channel::<()>();
+    let (release, released) = oneshot::channel::<()>();
+    let first = futures_util::stream::once(async { Ok(Bytes::from_static(b" ")) });
+    let rest = futures_util::stream::once(async move {
+        arrived.send(()).unwrap();
+        released.await.unwrap();
+        Ok::<_, std::io::Error>(Bytes::from(" ".repeat(1000)))
+    });
+    let mut request = keyed(&key, Body::from_stream(first.chain(rest)));
+    request
+        .headers_mut()
+        .insert(header::CONTENT_LENGTH, "1".parse().unwrap());
+    let app = relay.app.clone();
+    let short = tokio::spawn(async move { app.oneshot(request).await.unwrap().status() });
+    taken.await.unwrap();
+
+    let (filler, filled, release_filler) = stalled(&key, " ".repeat(2499));
+    let app = relay.app.clone();
+    let filler = tokio::spawn(async move { app.oneshot(filler).await.unwrap().status() });
+    filled.await.unwrap();
+
+    release.send(()).unwrap();
+    assert_eq!(short.await.unwrap(), StatusCode::SERVICE_UNAVAILABLE);
+    release_filler.send(()).unwrap();
+    assert_eq!(filler.await.unwrap(), StatusCode::BAD_REQUEST);
+    assert_eq!(relay.budget.free(ROOM), 4 * ROOM);
+}
+
+/// Send `chunks` with the declared length `declared` while another caller holds `held` bytes of the share. A request
+/// that is still being read after its last chunk must be charged for all it has sent; the buffer asserts, in every test
+/// build, that its capacity is charged.
+async fn charged(held: usize, chunks: Vec<usize>, declared: Option<usize>) {
+    const ROOM: u64 = 2500;
+    let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
+    let limits = Limits {
+        body_bytes: ROOM,
+        ..Limits::default()
+    };
+    let relay = relay(None, limits, vec![ApiKey::from(key.clone())]);
+    let (filler, filled, release_filler) = stalled(&key, " ".repeat(held));
+    let app = relay.app.clone();
+    let filler = tokio::spawn(async move { app.oneshot(filler).await.unwrap().status() });
+    filled.await.unwrap();
+    let before = relay.budget.free(ROOM);
+
+    let sent = u64::try_from(chunks.iter().sum::<usize>()).unwrap();
+    let (arrived, taken) = oneshot::channel::<()>();
+    let (release, released) = oneshot::channel::<()>();
+    let chunks = chunks
+        .into_iter()
+        .map(|len| Ok(Bytes::from(" ".repeat(len))));
+    let open = futures_util::stream::iter(chunks).chain(futures_util::stream::once(async move {
+        arrived.send(()).unwrap();
+        released.await.unwrap();
+        Ok::<_, std::io::Error>(Bytes::new())
+    }));
+    let mut request = keyed(&key, Body::from_stream(open));
+    if let Some(declared) = declared {
+        let headers = request.headers_mut();
+        headers.insert(header::CONTENT_LENGTH, declared.into());
+    }
+    let app = relay.app.clone();
+    let caller = tokio::spawn(async move { app.oneshot(request).await.unwrap().status() });
+    // an error: the request was answered before its body ended
+    if taken.await.is_ok() {
+        let charged = before - relay.budget.free(ROOM);
+        assert!(charged >= sent, "{charged} < {sent}");
+        release.send(()).unwrap();
+    }
+    let status = caller.await.unwrap();
+    let refused = [
+        StatusCode::BAD_REQUEST,
+        StatusCode::PAYLOAD_TOO_LARGE,
+        StatusCode::SERVICE_UNAVAILABLE,
+    ];
+    assert!(refused.contains(&status), "{status}");
+    release_filler.send(()).unwrap();
+    assert_eq!(filler.await.unwrap(), StatusCode::BAD_REQUEST);
+    assert_eq!(relay.budget.free(ROOM), 4 * ROOM);
+}
+
+proptest! {
+    /// Whatever the chunks and the declared length, what a body holds of the budget covers it.
+    #[test]
+    fn the_buffer_of_a_body_is_always_charged(
+        held in 1_usize..=2500,
+        chunks in prop::collection::vec(1_usize..700, 1..8),
+        declared in prop::option::of(prop_oneof![0_usize..3, 0_usize..=2500]),
+        exact in proptest::bool::ANY,
+    ) {
+        let declared = declared.map(|to| if exact { chunks.iter().sum() } else { to });
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(charged(held, chunks, declared));
+    }
+}
+
+/// A body that breaks off is answered 500, as semaphore answers one that it cannot read.
+#[tokio::test]
+async fn a_body_that_cannot_be_read_is_answered_500() {
+    let relay = relay(None, Limits::default(), Vec::new());
+    let broken = futures_util::stream::iter([
+        Ok(Bytes::from_static(b"{")),
+        Err(std::io::Error::other("broken")),
+    ]);
+    let got = answer(&relay, post(Body::from_stream(broken))).await;
+    let want = "{\"message\":\"Internal Server Error\"}\n".to_owned();
+    assert_eq!(got, (StatusCode::INTERNAL_SERVER_ERROR, want));
+}
