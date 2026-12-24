@@ -29,6 +29,10 @@ const PUBLIC: &str = "public: true\n";
 const FLAG: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
 /// `marker-key-zq81`
 const MARKER_B64: &str = "bWFya2VyLWtleS16cTgx";
+/// `key-of-a`
+const KEY_A_B64: &str = "a2V5LW9mLWE=";
+/// `key-of-b`
+const KEY_B_B64: &str = "a2V5LW9mLWI=";
 /// The words the start logs, which a check must say too.
 const UNDEFINED_SEGMENT: &str = "the rule uses a segment that is not defined: it matches nobody";
 const REJECTED_DEFINITIONS: &str = "dynamic segment definitions rejected: the connections cannot serve them, the others are applied";
@@ -36,11 +40,15 @@ const REJECTED_DEFINITIONS: &str = "dynamic segment definitions rejected: the co
 const RULED: &str = "f:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {query: 'targetingKey in segment(\"beta\")', variation: b}\n  defaultRule: {variation: a}\n";
 const GUARD: Duration = Duration::from_secs(20);
 
-fn marker() -> String {
+fn decoded(key: &str) -> String {
     let bytes = base64::engine::general_purpose::STANDARD
-        .decode(MARKER_B64)
+        .decode(key)
         .unwrap();
     String::from_utf8(bytes).unwrap()
+}
+
+fn marker() -> String {
+    decoded(MARKER_B64)
 }
 
 fn write(dir: &Path, name: &str, text: &str) {
@@ -987,9 +995,9 @@ fn a_finding_of_a_file_names_its_connection() {
         )
     };
     // the same files in both: a refused flag file in the one, a readable one with ignored keys in the other
-    write(&folder("a"), "flagsets/a.yaml", &set("key-of-a"));
+    write(&folder("a"), "flagsets/a.yaml", &set(&decoded(KEY_A_B64)));
     write(&folder("a"), "flags/x.yaml", "f:\n  variations: {a: 1}\n");
-    write(&folder("b"), "flagsets/b.yaml", &set("key-of-b"));
+    write(&folder("b"), "flagsets/b.yaml", &set(&decoded(KEY_B_B64)));
     write(&folder("b"), "flags/x.yaml", &format!("{FLAG}  zzz: 1\n"));
     for name in ["a", "b"] {
         write(
@@ -1116,6 +1124,53 @@ fn a_flag_set_key_that_is_also_an_admin_key_is_a_problem() {
         );
         assert_eq!(ran.code, Some(row.code), "{}: {}", row.name, ran.err);
         assert!(ran.err.contains(row.err), "{}: {}", row.name, ran.err);
+        assert!(!ran.err.contains(&marker), "{}: the marker", row.name);
+        assert!(!ran.out.contains(&marker), "{}: the marker", row.name);
+    }
+}
+
+/// A key of the `flags` block that is also a plain admin key is in the bootstrap file, so it is told with no folder, and
+/// told once with one.
+#[test]
+fn a_key_of_the_flags_block_that_is_also_an_admin_key_is_told_once() {
+    struct Row {
+        name: &'static str,
+        folder: bool,
+    }
+    let rows = [
+        Row {
+            name: "no folder",
+            folder: false,
+        },
+        Row {
+            name: "a folder",
+            folder: true,
+        },
+    ];
+    let marker = marker();
+    for row in rows {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "boot.yaml",
+            &format!(
+                "version: 2\nconnections:\n  control: {{type: file, path: .}}\nflags:\n  sources:\n    - {{connection: control, key: flags/a.yaml}}\n  apiKeys: [{marker}]\nauth:\n  adminKeys: [{marker}]\n"
+            ),
+        );
+        write(dir.path(), "flags/a.yaml", FLAG);
+        let boot = dir.path().join("boot.yaml").display().to_string();
+        let folder = dir.path().display().to_string();
+        let mut args = vec![boot.as_str()];
+        if row.folder {
+            args.push(&folder);
+        }
+        let ran = run(&args);
+        assert_eq!(ran.code, Some(1), "{}: {}", row.name, ran.err);
+        let told = ran
+            .err
+            .matches("boot.yaml: flag set default: an API key of it is also in auth.adminKeys")
+            .count();
+        assert_eq!(told, 1, "{}: {}", row.name, ran.err);
         assert!(!ran.err.contains(&marker), "{}: the marker", row.name);
         assert!(!ran.out.contains(&marker), "{}: the marker", row.name);
     }

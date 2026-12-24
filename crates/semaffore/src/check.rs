@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use semaffore_config::{AdminKey, Bootstrap, Connection, Overrides, Startup};
+use semaffore_config::{AdminKey, ApiKey, Bootstrap, Connection, Overrides, Startup};
 use semaffore_core::loader::Loader;
 use semaffore_core::loader::check::{Finding, Severity};
 use semaffore_core::segments::{Command, Reply, Store, StoreError};
@@ -214,10 +214,23 @@ async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Vari
             .into_iter()
             .map(|text| finding(Severity::Warning, &file, text)),
     );
+    // both keys are in this file, so no folder is needed to tell it
+    if bootstrap.flags.as_ref().is_some_and(|flags| {
+        let admin = plain_admin_keys(&bootstrap);
+        flags.api_keys.iter().any(|key| admin.contains(key))
+    }) {
+        found.push(admin_key_of(&file, "default"));
+    }
     let mut wrong_arguments = false;
     match folders(&bootstrap, arguments) {
         Ok(folders) if folders.is_empty() => {}
-        Ok(folders) => found.extend(folder_findings(&file, &bootstrap, &folders).await),
+        Ok(folders) => {
+            for told in folder_findings(&file, &bootstrap, &folders).await {
+                if !found.contains(&told) {
+                    found.push(told);
+                }
+            }
+        }
         // the one problem of the folders is a name the file does not declare
         Err((severity, text)) => {
             wrong_arguments = severity == Severity::Problem;
@@ -417,16 +430,7 @@ async fn folder_findings(
         }
     }
     let status = Arc::new(Status::new());
-    // the plain admin keys win over the keys of the flag sets, as in the start; a secret reference is not read
-    let admin = bootstrap
-        .auth
-        .admin_keys
-        .iter()
-        .filter_map(|key| match key {
-            AdminKey::Plain(plain) => Some(plain.clone()),
-            AdminKey::Secret(_) => None,
-        })
-        .collect();
+    let admin = plain_admin_keys(bootstrap);
     let registry = Arc::new(Registry::guarded(admin, Arc::clone(&status)));
     let config = wire::loader_config(bootstrap);
     let loader = Loader::new(config, sources, registry, Arc::clone(&status))
@@ -438,11 +442,33 @@ async fn folder_findings(
         &wire::span_entries(bootstrap).refused_headers,
     );
     let mut found = loader.check().await;
-    found.extend(status.collisions().lost_keys.keys().map(|set| {
-        let text = format!(
-            "flag set {set}: an API key of it is also in auth.adminKeys; the relay does not route that key"
-        );
-        finding(Severity::Problem, file, text)
-    }));
+    found.extend(
+        status
+            .collisions()
+            .lost_keys
+            .keys()
+            .map(|set| admin_key_of(file, set)),
+    );
     found
+}
+
+/// The plain admin keys, which win over the keys of the flag sets as in the start; a secret reference is not read.
+fn plain_admin_keys(bootstrap: &Bootstrap) -> Vec<ApiKey> {
+    bootstrap
+        .auth
+        .admin_keys
+        .iter()
+        .filter_map(|key| match key {
+            AdminKey::Plain(plain) => Some(plain.clone()),
+            AdminKey::Secret(_) => None,
+        })
+        .collect()
+}
+
+/// A flag set has a key that is an admin key too. It is told by the name of the set, never by the key.
+fn admin_key_of(file: &str, set: &str) -> Finding {
+    let text = format!(
+        "flag set {set}: an API key of it is also in auth.adminKeys; the relay does not route that key"
+    );
+    finding(Severity::Problem, file, text)
 }

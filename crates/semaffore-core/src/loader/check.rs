@@ -242,7 +242,17 @@ impl Loader {
         if *of == FileKind::Set {
             let detail = match self.text_of(id).await.map(|text| SetFile::from_yaml(&text)) {
                 Some(Err(error @ ConfigError::Yaml(_))) => Some(error.to_string()),
-                _ => None,
+                Some(
+                    Ok(_)
+                    | Err(
+                        ConfigError::Read(_)
+                        | ConfigError::SetFileKeys { .. }
+                        | ConfigError::NotSupported { .. }
+                        | ConfigError::Invalid { .. }
+                        | ConfigError::Many(_),
+                    ),
+                )
+                | None => None,
             };
             return std::iter::once(problem.reason.clone())
                 .chain(detail)

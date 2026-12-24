@@ -330,8 +330,8 @@ pub async fn run_with(
     logging(&bootstrap);
     // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
     let hangup = signal(SignalKind::hangup());
-    // semaphore builds every file store at the start and refuses a root that is not a directory
     offline_rules(&bootstrap).await?;
+    // semaphore builds every file store at the start and refuses a root that is not a directory
     check_roots(&bootstrap).await?;
     let (telemetry, parts) = wired(&bootstrap, variables, var.as_ref()).await?;
     report_to(&telemetry, &parts);
