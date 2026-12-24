@@ -49,6 +49,10 @@ for file in ids.jsonl code_points.jsonl; do
   compare "$root/crates/semaffore/tests/fixtures/segment_ids/$file" "$work/new/$file"
 done
 
+prepare urls
+go run . "$work/new"
+compare "$root/crates/semaffore-config/tests/golden/urls.jsonl" "$work/new/urls.jsonl"
+
 prepare data_contract
 go run . "$work/new"
 for file in segments.jsonl metadata.jsonl usage.jsonl; do
