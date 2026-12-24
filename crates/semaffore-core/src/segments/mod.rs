@@ -17,6 +17,7 @@ mod store;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::RandomState;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -471,6 +472,8 @@ pub struct Segments {
     stores: HashMap<String, Arc<dyn Store>>,
     clock: Arc<dyn Ticker>,
     stats: Stats,
+    /// The key of the hashes by which the in-process providers' answers tell the same members again.
+    pub(crate) identity: RandomState,
     max_id: usize,
     meta: Mutex<MetaTable>,
     /// What the binding of these segments on each connection keeps between two ticks of the watcher.
@@ -909,6 +912,7 @@ impl Segments {
             stores: HashMap::new(),
             clock,
             stats: Stats::default(),
+            identity: RandomState::new(),
             meta: Mutex::new(MetaTable::default()),
             watch: Mutex::new(HashMap::new()),
             states: ConnStates::default(),

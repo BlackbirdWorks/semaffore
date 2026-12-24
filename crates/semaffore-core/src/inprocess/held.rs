@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher as _, RandomState};
-use std::sync::{Arc, LazyLock, Weak};
+use std::sync::{Arc, Weak};
 
 use super::inline::InlineLimits;
 use super::{FNV_OFFSET, count, mix_text};
@@ -34,7 +34,7 @@ struct HeldSet<M> {
     members: M,
     /// What the answers tell of the members.
     hash: u64,
-    /// A second hash of them under the key of this process, which tells the same members without keeping the old set.
+    /// A second hash of them under the key of their table, which tells the same members without keeping the old set.
     identity: u64,
 }
 
@@ -66,7 +66,7 @@ impl Held {
                     continue;
                 };
                 let hash = members_hash(&members, limits.segment_ids);
-                let identity = identity(&members, limits.segment_ids);
+                let identity = identity(&segments.identity, &members, limits.segment_ids);
                 let set = HeldSet {
                     members,
                     hash,
@@ -149,14 +149,13 @@ fn members_hash(members: &HeldMembers, bound: usize) -> u64 {
 }
 
 /// The [`HeldSet::identity`] of a set, in no order; 0 for a set over the bound, of which only the size is told.
-fn identity(members: &HeldMembers, bound: usize) -> u64 {
-    static KEYED: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+fn identity(keyed: &RandomState, members: &HeldMembers, bound: usize) -> u64 {
     let Some(members) = members.as_ref().filter(|members| members.len() <= bound) else {
         return 0;
     };
     members
         .iter()
-        .fold(0, |sum, id| sum.wrapping_add(KEYED.hash_one(id)))
+        .fold(0, |sum, id| sum.wrapping_add(keyed.hash_one(id)))
 }
 
 impl Seen {

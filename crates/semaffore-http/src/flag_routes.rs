@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
 use jiff::fmt::rfc2822;
-use semaffore_core::inprocess::{Configuration, EncodeError};
+use semaffore_core::inprocess::Configuration;
 use semaffore_core::trace::{Attr, SpanKind, Trace};
 use serde::Serialize;
 
@@ -68,15 +68,6 @@ fn internal_error() -> Response {
     )
 }
 
-/// An answer made on a blocking thread: after a change of the members it takes time that grows with them.
-async fn blocking<T: Send + 'static>(
-    make: impl FnOnce() -> Result<T, EncodeError> + Send + 'static,
-) -> Result<T, EncodeError> {
-    tokio::task::spawn_blocking(make)
-        .await
-        .unwrap_or(Err(EncodeError))
-}
-
 /// `GET /v1/flag/change`: a hash of every flag of the flag set, and one of them all.
 pub async fn flag_change(State(state): State<AppState>, request: Request) -> Response {
     let (mut parts, _) = request.into_parts();
@@ -90,7 +81,7 @@ pub async fn flag_change(State(state): State<AppState>, request: Request) -> Res
     let in_process = &state.settings.in_process;
     let make = || {
         let (set, in_process) = (Arc::clone(set), in_process.clone());
-        blocking(move || set.flag_change(in_process.as_deref()))
+        move || set.flag_change(in_process.as_deref())
     };
     let Ok(change) = set.flag_change_once(in_process.as_deref(), make).await else {
         return internal_error();
@@ -179,7 +170,7 @@ pub async fn flag_configuration(
     };
     let make = || {
         let (set, shown) = (Arc::clone(set), Arc::clone(shown));
-        blocking(move || set.flag_configuration(&shown))
+        move || set.flag_configuration(&shown)
     };
     let Ok(configuration) = set.flag_configuration_once(shown, make).await else {
         return json_body(

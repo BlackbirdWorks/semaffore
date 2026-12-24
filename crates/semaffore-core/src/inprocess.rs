@@ -17,14 +17,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
-use arc_swap::{ArcSwap, ArcSwapOption};
+use arc_swap::ArcSwapOption;
 use semaffore_config::{Flag, Mode, Rule, ScheduledStep, Variations, gojson};
 use semaffore_rules::{is_printed, number_literals};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha1::{Digest as _, Sha1};
 use thiserror::Error;
-use tokio::sync::OnceCell;
+use tokio::sync::watch;
 
 use held::{Held, Seen};
 use inline::Inliner;
@@ -617,23 +617,57 @@ impl PartialEq for Awaited {
     }
 }
 
-/// The work under way on one of the two answers: the requests that find no current answer share one cell, and the one
-/// after them gets a new cell.
-type Flight<T> = ArcSwap<OnceCell<Result<Arc<T>, EncodeError>>>;
+/// What the requests that wait for a build hear of it: nothing until it is done.
+type Heard<T> = watch::Receiver<Option<Result<Arc<T>, EncodeError>>>;
 
-async fn shared<T, F>(
-    flight: &Flight<T>,
-    make: impl FnOnce() -> F + Send,
+/// The build under way of one of the two answers, none between two builds. It is swapped without a lock.
+type Flight<T> = ArcSwapOption<Heard<T>>;
+
+/// Frees the slot of a build when it ends, by a panic too: the next request starts another.
+struct Landing<T>(Arc<Kept>, fn(&Kept) -> &Flight<T>);
+
+impl<T> Drop for Landing<T> {
+    fn drop(&mut self) {
+        (self.1)(&self.0).store(None);
+        if std::thread::panicking() {
+            tracing::error!("a build of an in-process answer panicked");
+        }
+    }
+}
+
+/// The answer of the build under way in the slot that `flight` picks, started with the job of `make` when there is
+/// none. The job has a task of its own: a request that is dropped ends its own wait and nothing else.
+async fn shared<T, J>(
+    kept: &Arc<Kept>,
+    flight: fn(&Kept) -> &Flight<T>,
+    make: impl FnOnce() -> J + Send,
 ) -> Result<Arc<T>, EncodeError>
 where
-    T: Send + Sync,
-    F: Future<Output = Result<Arc<T>, EncodeError>> + Send,
+    T: Send + Sync + 'static,
+    J: FnOnce() -> Result<Arc<T>, EncodeError> + Send + 'static,
 {
-    let cell = flight.load_full();
-    let answer = cell.get_or_init(make).await.clone();
-    // the cell must not keep the answer: the next change needs another one
-    flight.compare_and_swap(&cell, Arc::default());
-    answer
+    let (publish, heard) = watch::channel(None);
+    let before =
+        flight(kept).compare_and_swap(&None::<Arc<Heard<T>>>, Some(Arc::new(heard.clone())));
+    let running = before.as_ref().map(|running| Heard::clone(running));
+    let mut heard = running.unwrap_or_else(|| {
+        let landing = Landing(Arc::clone(kept), flight);
+        let job = make();
+        tokio::task::spawn_blocking(move || {
+            // a local, so that a panic frees the slot before the waiters hear that nothing comes
+            let landing = landing;
+            let answer = job();
+            drop(landing);
+            publish.send_replace(Some(answer));
+        });
+        heard
+    });
+    heard
+        .wait_for(Option::is_some)
+        .await
+        .ok()
+        .and_then(|made| made.clone())
+        .unwrap_or(Err(EncodeError))
 }
 
 #[derive(Debug, Default)]
@@ -837,12 +871,13 @@ impl FlagSetState {
         make(&Held::now(self, limits))
     }
 
-    /// [`Self::flag_change`] for a caller that must not do the work itself: the answer that is there, or the one of
-    /// `make`, which calls [`Self::flag_change`] on a thread that may block. At most one `make` runs at a time for this
-    /// flag set, whatever the number of callers.
+    /// [`Self::flag_change`] for a caller that must not do the work itself: the answer that is there, or the one of the
+    /// job that `make` gives, which calls [`Self::flag_change`] on a blocking thread of the tokio runtime. At most one
+    /// such job runs at a time for this flag set, whatever the number of callers and whether or not they wait for it to
+    /// end.
     ///
     /// # Errors
-    /// [`EncodeError`] as `make` answers it.
+    /// [`EncodeError`] as the job answers it, and when it panics.
     ///
     /// # Examples
     ///
@@ -854,36 +889,37 @@ impl FlagSetState {
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
-    /// let set = FlagSetState::shared(
+    /// let set = Arc::new(FlagSetState::shared(
     ///     "a".to_owned(),
     ///     Vec::new(),
     ///     Default::default(),
     ///     "1".to_owned(),
     ///     Arc::new(RuleFailureLog::new(Default::default())),
-    /// );
-    /// let change = set.flag_change_once(None, || async { set.flag_change(None) }).await;
+    /// ));
+    /// let own = Arc::clone(&set);
+    /// let change = set.flag_change_once(None, || move || own.flag_change(None)).await;
     /// assert_eq!(change.map(|change| change.tag.clone()), set.flag_change(None).map(|change| change.tag.clone()));
     /// # }
     /// ```
-    pub async fn flag_change_once<F>(
+    pub async fn flag_change_once<J>(
         &self,
         in_process: Option<&InProcess>,
-        make: impl FnOnce() -> F + Send,
+        make: impl FnOnce() -> J + Send,
     ) -> Result<Arc<FlagChange>, EncodeError>
     where
-        F: Future<Output = Result<Arc<FlagChange>, EncodeError>> + Send,
+        J: FnOnce() -> Result<Arc<FlagChange>, EncodeError> + Send + 'static,
     {
         let limits = in_process.map(|on| &on.limits);
         match self.forms.ready(limits, |made| &made.change) {
             Some(ready) => ready,
-            None => shared(&self.forms.0.change, make).await,
+            None => shared(&self.forms.0, |kept| &kept.change, make).await,
         }
     }
 
     /// [`Self::flag_configuration`] as [`Self::flag_change_once`] does it for the change.
     ///
     /// # Errors
-    /// [`EncodeError`] as `make` answers it.
+    /// [`EncodeError`] as the job answers it, and when it panics.
     ///
     /// # Examples
     ///
@@ -896,32 +932,36 @@ impl FlagSetState {
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
-    /// let set = FlagSetState::shared(
+    /// let set = Arc::new(FlagSetState::shared(
     ///     "a".to_owned(),
     ///     Vec::new(),
     ///     Default::default(),
     ///     "1".to_owned(),
     ///     Arc::new(RuleFailureLog::new(Default::default())),
-    /// );
-    /// let shown = InProcess::default();
-    /// let made = set.flag_configuration_once(&shown, || async { set.flag_configuration(&shown) }).await;
+    /// ));
+    /// let (own, shown) = (Arc::clone(&set), InProcess::default());
+    /// let job = || {
+    ///     let shown = shown.clone();
+    ///     move || own.flag_configuration(&shown)
+    /// };
+    /// let made = set.flag_configuration_once(&shown, job).await;
     /// assert!(made.is_ok());
     /// # }
     /// ```
-    pub async fn flag_configuration_once<F>(
+    pub async fn flag_configuration_once<J>(
         &self,
         in_process: &InProcess,
-        make: impl FnOnce() -> F + Send,
+        make: impl FnOnce() -> J + Send,
     ) -> Result<Arc<Configuration>, EncodeError>
     where
-        F: Future<Output = Result<Arc<Configuration>, EncodeError>> + Send,
+        J: FnOnce() -> Result<Arc<Configuration>, EncodeError> + Send + 'static,
     {
         match self
             .forms
             .ready(Some(&in_process.limits), |made| &made.configuration)
         {
             Some(Ok(ready)) if ready.enrichment == in_process.enrichment => Ok(ready),
-            _ => shared(&self.forms.0.configuration, make).await,
+            _ => shared(&self.forms.0, |kept| &kept.configuration, make).await,
         }
     }
 
@@ -939,7 +979,13 @@ impl FlagSetState {
             else {
                 continue;
             };
-            if used.fixed.is_some() || wide_refusal(prepared.flag()).is_some() {
+            // semaphore also waits for a flag that no load can serve (a JSON Logic or nested query, a rejected segment
+            // beside this one); a lookup segment and an undefined name alone end the wait
+            let undefined = used
+                .names
+                .iter()
+                .any(|name| handle.0.definition(name).is_none());
+            if used.kind == Kind::Lookup || undefined || wide_refusal(prepared.flag()).is_some() {
                 continue;
             }
             names.extend(
