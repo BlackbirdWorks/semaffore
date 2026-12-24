@@ -1455,14 +1455,14 @@ async fn a_body_over_its_declared_length_is_charged() {
     let short = tokio::spawn(async move { app.oneshot(request).await.unwrap().status() });
     taken.await.unwrap();
 
-    let (filler, filled, release_filler) = stalled(&key, " ".repeat(2499));
+    let (rest_of_share, holds, let_go) = stalled(&key, " ".repeat(2499));
     let app = relay.app.clone();
-    let filler = tokio::spawn(async move { app.oneshot(filler).await.unwrap().status() });
-    filled.await.unwrap();
+    let filler = tokio::spawn(async move { app.oneshot(rest_of_share).await.unwrap().status() });
+    holds.await.unwrap();
 
     release.send(()).unwrap();
     assert_eq!(short.await.unwrap(), StatusCode::SERVICE_UNAVAILABLE);
-    release_filler.send(()).unwrap();
+    let_go.send(()).unwrap();
     assert_eq!(filler.await.unwrap(), StatusCode::BAD_REQUEST);
     assert_eq!(relay.budget.free(ROOM), 4 * ROOM);
 }
@@ -1478,10 +1478,10 @@ async fn charged(held: usize, chunks: Vec<usize>, declared: Option<usize>) {
         ..Limits::default()
     };
     let relay = relay(None, limits, vec![ApiKey::from(key.clone())]);
-    let (filler, filled, release_filler) = stalled(&key, " ".repeat(held));
+    let (rest_of_share, holds, let_go) = stalled(&key, " ".repeat(held));
     let app = relay.app.clone();
-    let filler = tokio::spawn(async move { app.oneshot(filler).await.unwrap().status() });
-    filled.await.unwrap();
+    let other = tokio::spawn(async move { app.oneshot(rest_of_share).await.unwrap().status() });
+    holds.await.unwrap();
     let before = relay.budget.free(ROOM);
 
     let sent = u64::try_from(chunks.iter().sum::<usize>()).unwrap();
@@ -1504,7 +1504,7 @@ async fn charged(held: usize, chunks: Vec<usize>, declared: Option<usize>) {
     let caller = tokio::spawn(async move { app.oneshot(request).await.unwrap().status() });
     // an error: the request was answered before its body ended
     if taken.await.is_ok() {
-        let charged = before - relay.budget.free(ROOM);
+        let charged = before.saturating_sub(relay.budget.free(ROOM));
         assert!(charged >= sent, "{charged} < {sent}");
         release.send(()).unwrap();
     }
@@ -1515,8 +1515,8 @@ async fn charged(held: usize, chunks: Vec<usize>, declared: Option<usize>) {
         StatusCode::SERVICE_UNAVAILABLE,
     ];
     assert!(refused.contains(&status), "{status}");
-    release_filler.send(()).unwrap();
-    assert_eq!(filler.await.unwrap(), StatusCode::BAD_REQUEST);
+    let_go.send(()).unwrap();
+    assert_eq!(other.await.unwrap(), StatusCode::BAD_REQUEST);
     assert_eq!(relay.budget.free(ROOM), 4 * ROOM);
 }
 
