@@ -1,0 +1,1 @@
+{"rule": "score le 0 or score ge 0 or not (score eq 0)", "context": {}}
