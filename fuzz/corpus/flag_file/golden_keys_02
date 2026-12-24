@@ -1,0 +1,3 @@
+c32_b1: &b1 {variations: {a: 1}}
+c32_b2: &b2 {defaultRule: {variation: a}}
+c32_f: {<<: [*b1, *b2]}

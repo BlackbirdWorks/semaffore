@@ -1,0 +1,2 @@
+yes: {variations: {a: 1}, defaultRule: {variation: a}}
+c127_f: {variations: {a: 1}, defaultRule: {variation: a}}
