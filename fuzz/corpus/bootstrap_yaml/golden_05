@@ -1,0 +1,6 @@
+version: 2
+connections:
+  bb: {type: bitbucket, repositorySlug: acme/flags, maxRequestsPerSecond: 3}
+flags:
+  sources:
+    - {connection: bb, key: flags/a.toml}
