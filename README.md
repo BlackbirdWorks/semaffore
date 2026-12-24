@@ -59,6 +59,9 @@ relay still sends OTLP over `http/protobuf`), the per-signal certificates, the c
 compression and insecure settings, `OTEL_METRICS_PRODUCERS`, an unknown sampler or propagator. Telemetry never stops
 the relay: when an exporter cannot be built (for example a CA file that cannot be read), one error line says so and the
 relay serves without it.
+The start line, `/info` and the warnings never write a setting that can be anything: of a protocol, an exporter kind or a
+sampler only a known word is written, of a sampler argument only a number, and `not a known value` in place of the rest.
+The service name is written as it is, and of an endpoint the host and port only.
 
 ## Connection limit
 

@@ -159,6 +159,13 @@ async fn a_setting_that_is_not_supported_is_named_once() {
         told: Some(value),
     };
     let secret = token();
+    // a token alone, with nothing that marks it as one
+    let bare = |variable: &'static str| Case {
+        name: variable,
+        variable,
+        value: token(),
+        told: Some("not a known value"),
+    };
     let cases = [
         kind("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
         kind("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/json"),
@@ -169,8 +176,13 @@ async fn a_setting_that_is_not_supported_is_named_once() {
             name: "a secret pasted into the protocol",
             variable: "OTEL_EXPORTER_OTLP_PROTOCOL",
             value: format!("https://user:{secret}@collector"),
-            told: Some("not shown"),
+            told: Some("not a known value"),
         },
+        bare("OTEL_EXPORTER_OTLP_PROTOCOL"),
+        bare("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"),
+        bare("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL"),
+        bare("OTEL_TRACES_EXPORTER"),
+        bare("OTEL_METRICS_EXPORTER"),
         plain("OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE", &secret),
         plain("OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE", &secret),
         plain("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", &secret),
@@ -236,4 +248,42 @@ async fn supported_settings_are_not_named() {
     )
     .await;
     assert!(!logs.contains("unsupported "), "{logs}");
+}
+
+/// The sampler variables are told in the start line, so only known words and numbers are written there.
+#[tokio::test]
+async fn a_sampler_setting_is_never_told_as_it_is_written() {
+    struct Case {
+        name: &'static str,
+        env: Vec<(&'static str, String)>,
+        told: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "a token as the sampler",
+            env: vec![("OTEL_TRACES_SAMPLER", token())],
+            told: "traces.sampler_configured=\"not a known value\"",
+        },
+        Case {
+            name: "a token as the ratio",
+            env: vec![
+                ("OTEL_TRACES_SAMPLER", "traceidratio".to_owned()),
+                ("OTEL_TRACES_SAMPLER_ARG", token()),
+            ],
+            told: "traces.sampler_configured=\"traceidratio(not a known value)\"",
+        },
+    ];
+    let dir = workspace();
+
+    for case in cases {
+        let logs = started(
+            case.name,
+            dir.path(),
+            "{otlpEndpoint: \"http://127.0.0.1:1\"}",
+            &case.env,
+        )
+        .await;
+        assert!(logs.contains(case.told), "{}: {logs}", case.name);
+        assert!(!logs.contains(&token()), "{}: {logs}", case.name);
+    }
 }
