@@ -72,7 +72,6 @@ pub async fn read_again(
     };
     for name in connections_named(&next) {
         // no source was built at the start for a kind that serves no flags
-        // no source was built at the start for a kind that serves no flags
         let reason = match running.connections.get(name) {
             None => "unknown connection: a reload cannot add a connection",
             Some(running)
@@ -84,7 +83,7 @@ pub async fn read_again(
             Some(_) => continue,
         };
         return Err(RunError::Config(ConfigError::Invalid {
-            path: "flagSets.sources".to_owned(),
+            path: naming_setting(&next, name).to_owned(),
             reason: reason.to_owned(),
         }));
     }
@@ -100,6 +99,19 @@ pub async fn read_again(
         outcome,
         ignored: next.ignored,
     })
+}
+
+/// The setting of `next` that names the connection `name`, one of [`connections_named`].
+fn naming_setting(next: &Bootstrap, name: &str) -> &'static str {
+    let mut flag_sets = next.flag_sets.iter().flat_map(|f| &f.sources);
+    let mut sources = next.flags.iter().flat_map(|f| &f.sources);
+    if flag_sets.any(|source| source.connection == name) {
+        "flagSets.sources"
+    } else if sources.any(|entry| entry.connection == name) {
+        "flags.sources"
+    } else {
+        "flags.segments"
+    }
 }
 
 /// The settings of `next` that differ from the ones the process started with (semaphore `pendingRestart`), sorted.
