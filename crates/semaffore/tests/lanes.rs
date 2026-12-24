@@ -2627,8 +2627,7 @@ async fn a_loser_serves_the_content_from_before_the_loss() {
         want: Option<usize>,
     }
     const PRIVATE: &str = "name: z\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
-    const PUBLIC: &str =
-        "name: z\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
+    const PUBLIC: &str = "name: z\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
     let cases = [
         Case {
             name: "a name, to another place",
@@ -3439,15 +3438,24 @@ async fn a_public_flag_set_is_named_at_the_start_and_when_it_becomes_public() {
     struct Case {
         name: &'static str,
         public_at_first: bool,
+        /// The reload changes the flag file too; without it only the flag set file changes.
+        flags_change: bool,
     }
     let cases = [
         Case {
             name: "public at the start",
             public_at_first: true,
+            flags_change: true,
         },
         Case {
             name: "made public by a reload",
             public_at_first: false,
+            flags_change: true,
+        },
+        Case {
+            name: "made public by a change of its keys alone",
+            public_at_first: false,
+            flags_change: false,
         },
     ];
     for case in cases {
@@ -3466,7 +3474,9 @@ async fn a_public_flag_set_is_named_at_the_start_and_when_it_becomes_public() {
         rig.passes(2).await;
         assert_eq!(logs.lines_with(TOLD), at_start, "{}: unchanged", case.name);
         double.put("sets/x.yaml", SET);
-        double.put("f.yaml", TWO);
+        if case.flags_change {
+            double.put("f.yaml", TWO);
+        }
         rig.schedule.tick();
         rig.passes(3).await;
         assert_eq!(
@@ -3476,7 +3486,11 @@ async fn a_public_flag_set_is_named_at_the_start_and_when_it_becomes_public() {
             case.name
         );
         let told = logs.text();
-        assert!(told.contains("c0/sets/x.yaml"), "{}: {told}", case.name);
+        let named = told.lines().filter(|line| line.contains(TOLD));
+        for line in named {
+            assert!(line.contains("c0/sets/x.yaml"), "{}: {line}", case.name);
+            assert!(line.contains("flagSet=x"), "{}: {line}", case.name);
+        }
         assert!(!told.contains(&decoded(SERVED_KEY)), "{}: a key", case.name);
         rig.stopped().await;
     }
