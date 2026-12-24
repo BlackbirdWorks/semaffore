@@ -29,6 +29,11 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
 
 ## Flag set files
 
+**Upgrading (breaking change).** A flag set file with no API keys and no `public: true` used to be served without a
+key; now it is refused and nothing of it is served. Before you upgrade, add `public: true` to each flag set file that
+is meant to be public, or give it `apiKeys`. Entries of `apiKeys` that are not written as text, or are blank, refuse the
+file too: quote a key that reads as a number, a boolean or a date, and remove empty entries.
+
 A flag set file says who may read its flag set:
 
 ```yaml
@@ -47,9 +52,9 @@ flags:
 
 A file sets `apiKeys` or `public: true`, never both and never neither. Every entry of `apiKeys` is a non-empty
 string (quote a key that reads as a number or a date), and `public` is a YAML boolean. A file that breaks one of these
-rules is not served, not even from the version served before, and an `error` line names it. One exception, as in
-semaphore: a file that is not YAML, names a field twice or has a flag set name that is not valid is refused for that
-first, and the version served before stays. While a flag set file is not usable `/readyz` says `degraded` and `/info`
+rules is not served, not even from the version served before, and an `error` line names it. Some faults are judged
+first, as in semaphore, and then the version served before stays: a file that is not YAML or names a field twice, and a
+flag set name that is not valid in a file whose only other fault is a blank key, `public` beside keys, or neither. While a flag set file is not usable `/readyz` says `degraded` and `/info`
 counts it in `invalidCount`. A `warn` line names each public flag set at the start and when what is served changes.
 The `flags` section of the bootstrap file is not a flag set file: without `apiKeys` it stays public.
 

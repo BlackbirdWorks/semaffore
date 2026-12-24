@@ -2437,6 +2437,45 @@ async fn a_build_that_is_not_served_keeps_the_segments_file_listed() {
     }
 }
 
+/// The segments kept through a revocation are those of the revoked file's flag set: once another file has had the name,
+/// the fixed file is not given what that one built.
+#[tokio::test]
+async fn a_fixed_file_is_not_given_the_segments_of_another_file_of_its_name() {
+    let set = |segments: &str| {
+        format!("name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: {segments}\n")
+    };
+    let double = Double::new(&set("seg/s.yaml"), ONE);
+    double.put("seg/s.yaml", SEGMENTS);
+    double.put("seg/t.yaml", SEGMENTS);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    double.put(
+        "sets/x.yaml",
+        "name: x\napiKeys: ['']\nflags:\n  - key: f.yaml\n",
+    );
+    double.put("sets/y.yaml", &set("seg/t.yaml"));
+    rig.schedule.tick();
+    rig.passes(2).await;
+    assert_eq!(rig.serves("x"), Some(1), "the other file");
+    double.put("sets/x.yaml", &set("seg/s.yaml"));
+    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
+    rig.schedule.tick();
+    rig.passes(3).await;
+    let report = rig.status.report();
+    let other: Vec<&str> = report
+        .place
+        .objects
+        .iter()
+        .filter(|object| object.key == "seg/t.yaml")
+        .map(|object| object.key.as_str())
+        .collect();
+    assert!(
+        other.is_empty(),
+        "the segments of the other file: {other:?}"
+    );
+    rig.stopped().await;
+}
+
 /// The build of a flag set that loses a claim is not handed to the place that replaces its own, as nobody was served it.
 /// What was served before the loss is handed over (semaphore `lastGood` stays with the file).
 #[tokio::test(flavor = "multi_thread")]
@@ -3505,6 +3544,8 @@ async fn a_refused_flag_set_file_is_degraded_and_counted() {
         set: &'static str,
         want: Readiness,
         invalid: usize,
+        /// Two places hold the file.
+        overlap: bool,
     }
     let cases = [
         Case {
@@ -3512,17 +3553,39 @@ async fn a_refused_flag_set_file_is_degraded_and_counted() {
             set: SET,
             want: Readiness::Ready("serving"),
             invalid: 0,
+            overlap: false,
         },
         Case {
             name: "neither keys nor public",
             set: KEYED_SET,
             want: Readiness::Ready("degraded"),
             invalid: 1,
+            overlap: false,
+        },
+        Case {
+            name: "one refused file in two places",
+            set: KEYED_SET,
+            want: Readiness::Ready("degraded"),
+            invalid: 1,
+            overlap: true,
         },
     ];
     for case in cases {
         let rig = Rig::start(&[Double::new(case.set, ONE)]);
         rig.passes(1).await;
+        if case.overlap {
+            let place = |prefix: Option<&str>, key: Option<&str>| SetSource {
+                connection: "c0".to_owned(),
+                prefix: prefix.map(str::to_owned),
+                key: key.map(str::to_owned),
+            };
+            rig.sources.send_replace(vec![
+                place(Some("sets/"), None),
+                place(None, Some("sets/x.yaml")),
+            ]);
+            // the report of the change itself, then each of the two places
+            rig.passes(4).await;
+        }
         assert_eq!(rig.status.readiness(), case.want, "{}", case.name);
         let report = rig.status.report();
         assert_eq!(report.place.invalid_count, case.invalid, "{}", case.name);

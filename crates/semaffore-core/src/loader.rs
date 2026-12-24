@@ -114,10 +114,6 @@ type EntryIdentity = (String, Option<String>, Option<String>);
 /// Longest list of problems that the log names at one time (semaphore: `maxProblems`).
 pub(crate) const MAX_PROBLEMS: usize = 20;
 
-// semaphore `validateSetKeys`
-const EMPTY_KEY: &str = "apiKeys must not contain an empty key";
-const PUBLIC_AND_KEYS: &str = "public: true cannot be combined with apiKeys";
-const NO_KEYS: &str = "flag set has no API keys (add apiKeys or set public: true)";
 const MSG_NOT_USABLE: &str = "flag data: a flag set file is not usable";
 const MSG_MORE_NOT_USABLE: &str =
     "flag data: more flag set files are not usable than this log names; /info lists the first ones";
@@ -537,14 +533,7 @@ fn check_set_file(file: &SetFile, key: &str) -> Result<(), SetFault> {
         ));
     }
     // semaphore `validateSetKeys`: a flag set file is public only when it says so
-    let settings = if file.api_keys.iter().any(|k| k.expose().trim().is_empty()) {
-        Some(EMPTY_KEY)
-    } else if file.public && !file.api_keys.is_empty() {
-        Some(PUBLIC_AND_KEYS)
-    } else {
-        (!file.public && file.api_keys.is_empty()).then_some(NO_KEYS)
-    };
-    if let Some(reason) = settings {
+    if let Some(reason) = file.key_settings_fault() {
         return Err(SetFault::Settings(reason));
     }
     let mut first_at: BTreeMap<&str, usize> = BTreeMap::new();
@@ -3740,7 +3729,12 @@ impl Loader {
         // a set that holds nothing has only the providers of builds that were not served; one whose file was revoked
         // and is fixed now has the last good content of its files still (semaphore `unit.good`)
         let revoked = def.file.as_ref().and_then(|id| self.revoked_names.get(id));
-        if !revoked.is_some_and(|names| names.contains(&def.name)) {
+        // only while no other file has had the name since: the segments kept under a name are those of its last file
+        let same_file = self
+            .served_place
+            .get(&def.name)
+            .is_none_or(|(_, from)| from.is_none() || *from == def.file);
+        if !(same_file && revoked.is_some_and(|names| names.contains(&def.name))) {
             self.held_of(def)?;
         }
         let (_, handle) = self.built_segments.get(&def.name)?;

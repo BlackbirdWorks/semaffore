@@ -30,8 +30,8 @@ fn decoded(text: &str) -> Option<String> {
     String::from_utf8(STANDARD.decode(text).ok()?).ok()
 }
 
-/// The keys of a file the loader serves: it takes a valid name, a source, keys or `public: true` but not both, no
-/// blank key and no key twice (`check_set_file`).
+/// The keys of a file the loader serves: it takes a valid name, a source, key settings that say who may read the set
+/// (`SetFile::key_settings_fault`, as the loader asks) and no key twice.
 fn served(text: &str) -> Option<Vec<String>> {
     let file = SetFile::from_yaml(text).ok()?;
     let named = file.name.as_deref().is_none_or(valid_name);
@@ -44,11 +44,8 @@ fn served(text: &str) -> Option<Vec<String>> {
         .map(|k| k.expose().to_owned())
         .collect();
     let mut unique = std::collections::BTreeSet::new();
-    (file.public == keys.is_empty()
-        && keys
-            .iter()
-            .all(|k| !k.trim().is_empty() && unique.insert(k.as_str())))
-    .then(|| keys.clone())
+    (file.key_settings_fault().is_none() && keys.iter().all(|k| unique.insert(k.as_str())))
+        .then(|| keys.clone())
 }
 
 #[test]

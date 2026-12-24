@@ -810,8 +810,10 @@ impl Gather {
                 .extend(out.report.incomplete.iter().cloned());
         }
         // semaphore `Consumer.apply`: the files are in the order of their names, and the first ones are listed
-        place.invalid_count = place.invalid.len();
+        // semaphore: a file is one flag set file, whatever number of places hold it
         place.invalid.sort_by(|a, b| a.file.cmp(&b.file));
+        place.invalid.dedup_by(|a, b| a.file == b.file);
+        place.invalid_count = place.invalid.len();
         place.invalid.truncate(MAX_PROBLEMS);
         let now = self.now();
         let mut report = slots.counter.serve(snapshot, place, now);

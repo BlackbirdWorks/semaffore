@@ -51,6 +51,8 @@ const WRONG_TYPE: &str = "wrong type";
 const NOT_A_STRING: &str = "apiKeys entries must be strings";
 const NULL_KEY: &str = "apiKeys must not contain a null entry";
 const EMPTY_KEY: &str = "apiKeys must not contain an empty key";
+const PUBLIC_AND_KEYS: &str = "public: true cannot be combined with apiKeys";
+const NO_KEYS: &str = "flag set has no API keys (add apiKeys or set public: true)";
 // marks a reason of the two fields, so that it is told from any other reason of the reader
 const KEYS_MARK: &str = "set-file-keys:";
 
@@ -158,6 +160,19 @@ struct Keyless<'a> {
 }
 
 impl SetFile {
+    /// Why `apiKeys` and `public` do not say who may read the flag set, or `None` when they do (semaphore
+    /// `validateSetKeys`): a blank key, both of them, or neither.
+    #[must_use]
+    pub fn key_settings_fault(&self) -> Option<&'static str> {
+        if self.api_keys.iter().any(|k| k.expose().trim().is_empty()) {
+            Some(EMPTY_KEY)
+        } else if self.public && !self.api_keys.is_empty() {
+            Some(PUBLIC_AND_KEYS)
+        } else {
+            (!self.public && self.api_keys.is_empty()).then_some(NO_KEYS)
+        }
+    }
+
     /// The definition as JSON, without the API keys: what a served checksum or size may be computed over. A hash of
     /// the file itself would let a reader test guessed keys.
     ///
