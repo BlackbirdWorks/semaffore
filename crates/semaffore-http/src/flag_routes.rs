@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
 use jiff::fmt::rfc2822;
+use semaffore_core::inprocess::Configuration;
 use semaffore_core::trace::{Attr, SpanKind, Trace};
 use serde::Serialize;
 
@@ -23,6 +24,10 @@ use crate::server::AppState;
 
 /// The largest body of a flag configuration request (semaphore `helper.MaxBodyBytes`).
 const MAX_BODY_BYTES: u64 = 1 << 20;
+
+/// A request that lists more names than this is answered on a blocking thread. The tag hashes every name of the list,
+/// repeats included, as semaphore does, and a body within the limit holds a few hundred thousand of them.
+const INLINE_NAMES: usize = 256;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -119,6 +124,20 @@ fn http_date(at: Timestamp) -> Option<HeaderValue> {
     HeaderValue::from_str(&text).ok()
 }
 
+/// The answer for the flags of `wanted`, and how many are in its body when it has one.
+fn listed_answer(
+    configuration: &Configuration,
+    headers: &HeaderMap,
+    wanted: &[String],
+) -> (Response, Option<usize>) {
+    let tag = configuration.tag(wanted);
+    if matches_tag(headers, tag.as_bytes()) {
+        return (not_modified(&tag), None);
+    }
+    let (body, listed) = configuration.body(wanted);
+    (stored(body, &tag), Some(listed))
+}
+
 /// `POST /v1/flag/configuration`: the flags that the request lists, in full.
 pub async fn flag_configuration(
     State(state): State<AppState>,
@@ -155,17 +174,23 @@ pub async fn flag_configuration(
             },
         );
     };
-    let tag = configuration.tag(&wanted);
-    let mut response = if matches_tag(&parts.headers, tag.as_bytes()) {
-        not_modified(&tag)
+    let long = wanted.len() > INLINE_NAMES;
+    let headers = parts.headers;
+    let answer = move || listed_answer(&configuration, &headers, &wanted);
+    let answered = if long {
+        tokio::task::spawn_blocking(answer).await
     } else {
-        let (body, listed) = configuration.body(&wanted);
+        Ok(answer())
+    };
+    let Ok((mut response, listed)) = answered else {
+        return internal_error();
+    };
+    if let Some(listed) = listed {
         span.set(
             "flagConfiguration.configurationSize",
             Attr::Int(i64::try_from(listed).unwrap_or(i64::MAX)),
         );
-        stored(body, &tag)
-    };
+    }
     if let Some(date) = modified_of(&admitted.snapshot, set).and_then(http_date) {
         response.headers_mut().insert(header::LAST_MODIFIED, date);
     }
