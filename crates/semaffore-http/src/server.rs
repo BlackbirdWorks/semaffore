@@ -25,11 +25,13 @@ use tower_service::Service;
 use crate::auth::{Admitted, Refusal};
 use crate::config_info::{ConfigInfo, config_info};
 use crate::cors;
+use crate::flag_routes;
 use crate::ofrep;
 use crate::otel_info::OpenTelemetryInfo;
 use crate::pretag::TagMemo;
 use crate::spanattr::SpanEntries;
 use crate::tls::{CertRegistry, ListenerInfo};
+use semaffore_core::inprocess::ShownEnrichment;
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::Snapshot;
@@ -131,6 +133,9 @@ pub struct Settings {
     pub store_wait: Arc<StoreWait>,
     /// The tags of the bulk answers that need no evaluation to be answered 304.
     pub tag_memo: Arc<TagMemo>,
+    /// What the flag configuration shows of `evaluation.contextEnrichment` (without the environment); none: the route of
+    /// the in-process providers is not there (`server.inProcessEvaluation`, default off).
+    pub in_process: Option<Arc<ShownEnrichment>>,
 }
 
 /// The version this binary reports (`--version`, the version header). A release build sets `SEMAFFORE_VERSION` from the
@@ -156,6 +161,7 @@ impl Default for Settings {
             span_entries: Arc::new(SpanEntries::default()),
             store_wait: Arc::new(StoreWait::off()),
             tag_memo: Arc::new(TagMemo::default()),
+            in_process: None,
         }
     }
 }
@@ -514,6 +520,10 @@ async fn fallback(method: Method) -> Response {
 pub const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
 /// The route template of the bulk evaluation.
 pub const EVALUATE_BULK: &str = "/ofrep/v1/evaluate/flags";
+/// The route of the hashes that tell a client that a flag changed.
+pub const FLAG_CHANGE: &str = "/v1/flag/change";
+/// The route of the flag configuration, which the in-process providers read.
+pub const FLAG_CONFIGURATION: &str = "/v1/flag/configuration";
 
 /// Whether `path` is one of [`EVALUATE_BULK`] and [`EVALUATE_ONE`], as the router matches them. Every evaluation pays
 /// this check, so it does not walk the templates as [`route_template`] does.
@@ -526,7 +536,8 @@ fn is_evaluation_path(path: &str) -> bool {
     })
 }
 
-/// A route of the main port. [`router`] serves the routes of [`MainRoute::ALL`] and no other.
+/// A route of the main port. [`router`] serves the routes of [`MainRoute::ALL`] and no other;
+/// [`MainRoute::FlagConfiguration`] only when [`Settings::in_process`] is set.
 ///
 /// ```
 /// use semaffore_http::server::{EVALUATE_BULK, MainRoute};
@@ -540,6 +551,10 @@ pub enum MainRoute {
     EvaluateOne,
     /// The evaluation of the flags of a flag set.
     EvaluateBulk,
+    /// The hashes of the flags.
+    FlagChange,
+    /// The flags in full, for the in-process providers.
+    FlagConfiguration,
     /// The health answer.
     Health,
     /// The liveness probe.
@@ -552,9 +567,11 @@ pub enum MainRoute {
 
 impl MainRoute {
     /// Every route of the main port.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 8] = [
         Self::EvaluateOne,
         Self::EvaluateBulk,
+        Self::FlagChange,
+        Self::FlagConfiguration,
         Self::Health,
         Self::Livez,
         Self::Readyz,
@@ -567,6 +584,8 @@ impl MainRoute {
         match self {
             Self::EvaluateOne => EVALUATE_ONE,
             Self::EvaluateBulk => EVALUATE_BULK,
+            Self::FlagChange => FLAG_CHANGE,
+            Self::FlagConfiguration => FLAG_CONFIGURATION,
             Self::Health => "/health",
             Self::Livez => "/livez",
             Self::Readyz => "/readyz",
@@ -578,6 +597,8 @@ impl MainRoute {
         match self {
             Self::EvaluateOne => post(ofrep::evaluate_one),
             Self::EvaluateBulk => post(ofrep::evaluate_bulk),
+            Self::FlagChange => get(flag_routes::flag_change),
+            Self::FlagConfiguration => post(flag_routes::flag_configuration),
             Self::Health => get(health),
             Self::Livez => get(livez),
             Self::Readyz => get(readyz),
@@ -608,6 +629,11 @@ pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
     [EVALUATE_ONE, EVALUATE_BULK]
         .into_iter()
         .find(|template| method == Method::POST && matches(template))
+        .or(match (method, path) {
+            (&Method::GET | &Method::HEAD, FLAG_CHANGE) => Some(FLAG_CHANGE),
+            (&Method::POST, FLAG_CONFIGURATION) => Some(FLAG_CONFIGURATION),
+            _ => None,
+        })
 }
 
 /// The service of the main port.
@@ -619,8 +645,10 @@ pub fn router(state: AppState) -> MainService<Router> {
         registry: Some(Arc::clone(&state.registry)),
         ..Shared::of(&state)
     });
+    let in_process = state.settings.in_process.is_some();
     let routes = MainRoute::ALL
         .into_iter()
+        .filter(|route| in_process || *route != MainRoute::FlagConfiguration)
         .fold(Router::new(), |routes, route| {
             routes.route(route.path(), route.handler().fallback(fallback))
         })

@@ -43,6 +43,16 @@ const IGNORED_HEADERS: &[(&str, &str)] = &[
 /// (JSON equal but the bytes differ: key order, number text). Every listed case must differ in exactly these categories.
 const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
+        &["inprocess/snapshot-segment"],
+        &["headers", "body"],
+        "Go writes the members of a static or loaded snapshot segment into the rules of the flag (`inlineOutcomeOf`) and tags that form; semaffore refuses every flag with a segment until #224",
+    ),
+    (
+        &["inprocess/change-of-snapshot-segment"],
+        &["headers", "body"],
+        "with in-process evaluation on, Go mixes the loaded members of a snapshot segment into the hash of the flag (`captureSnapshots`); semaffore hashes the definition alone until #224",
+    ),
+    (
         &["scope/goff-allflags"],
         &["status", "body"],
         "intended: GO Feature Flag native routes (/v1/allflags and the like) are out of scope, semaffore answers 404",
@@ -222,7 +232,7 @@ fn single_file_key(index: usize) -> String {
 // them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
     format!(
-        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
+        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  inProcessEvaluation: true\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
     )
 }
 
@@ -798,6 +808,7 @@ fn corpus() -> Vec<Case> {
         );
     }
     v.extend(wire_cases(&k, one, bulk));
+    v.extend(in_process_cases(&k));
     // a flag key that is not UTF-8: authentication first, then one U+FFFD per bad byte
     let bad = format!("{one}a%ff%e2%82");
     let context = r#"{"context":{"targetingKey":"u1"}}"#;
@@ -928,6 +939,61 @@ fn wire_cases(k: &str, one: &str, bulk: &str) -> Vec<Case> {
             .json(CTX)
             .inm(Inm::Fresh),
     );
+    v
+}
+
+/// The routes that the in-process providers poll.
+fn in_process_cases(k: &str) -> Vec<Case> {
+    const CHANGE: &str = "/v1/flag/change";
+    const CONFIG: &str = "/v1/flag/configuration";
+    // the flag set of the last single file: it is served, and none of its flags uses a segment
+    let plain = single_file_key(SINGLE_FILE_SETS.len() - 1);
+    let config = |name: &str, body: &str| case(name, "POST", CONFIG).key(k).json(body);
+    let over = format!("{{}}{}", " ".repeat(1 << 20));
+    let mut v = vec![
+        case("inprocess/change", "GET", CHANGE).key(&plain),
+        case("inprocess/change-head", "HEAD", CHANGE).key(&plain),
+        case("inprocess/change-of-snapshot-segment", "GET", CHANGE).key(k),
+        case("inprocess/change-post", "POST", CHANGE).key(k),
+        case("inprocess/change-no-key", "GET", CHANGE),
+        case("inprocess/every-flag", "POST", CONFIG)
+            .key(&plain)
+            .json("{}"),
+        config("inprocess/snapshot-segment", r#"{"flags":["snap-flag"]}"#),
+        config("inprocess/lookup-segment", r#"{"flags":["look-flag"]}"#),
+        config(
+            "inprocess/list",
+            r#"{"flags":["json-flag","bool-flag","nope","bool-flag","escape-flag","float-list-flag"]}"#,
+        ),
+        config("inprocess/unknown-only", r#"{"flags":["nope"]}"#),
+        config("inprocess/list-of-another-type", r#"{"flags":3}"#),
+        config("inprocess/bad-body", "{"),
+        config("inprocess/over-the-limit", &over),
+        case("inprocess/content-type", "POST", CONFIG)
+            .key(k)
+            .raw(Some("text/plain"), "{}"),
+        case("inprocess/no-key", "POST", CONFIG).json("{}"),
+        case("inprocess/get", "GET", CONFIG).key(k),
+    ];
+    for (name, inm) in [
+        ("fresh", Inm::Fresh),
+        ("weak", Inm::Around("W/", "")),
+        ("star", Inm::Star),
+        ("wrong", Inm::Wrong),
+    ] {
+        v.push(
+            case(&format!("inprocess/change-tag-{name}"), "GET", CHANGE)
+                .key(&plain)
+                .inm(inm),
+        );
+        v.push(
+            config(
+                &format!("inprocess/tag-{name}"),
+                r#"{"flags":["bool-flag"]}"#,
+            )
+            .inm(inm),
+        );
+    }
     v
 }
 
