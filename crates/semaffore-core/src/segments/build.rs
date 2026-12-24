@@ -16,7 +16,7 @@ use super::lru::DEFAULT_SHARDS;
 use super::{
     BreakerTuning, DEFAULT_VERSION_INTERVAL, Definition, FileId, LookupSpec, Normalize,
     SegmentConflict, Segments, SnapshotSpec, SnapshotVersion, Store, StoreCheck, Ticker,
-    default_key, meta_key,
+    default_key, effective, meta_key,
 };
 
 /// Default time a member answer is cached.
@@ -211,17 +211,6 @@ impl Segments {
         }
         self
     }
-}
-
-/// The definition that stands for each name: the first one, whatever the two are. `definitions` are in the order of
-/// the `segments` list, key order within a prefix and document order within a file.
-pub(crate) fn effective(definitions: &[SegmentDefinition]) -> BTreeMap<&str, &SegmentDefinition> {
-    // a later entry of a map replaces an earlier one, so the first is put last
-    definitions
-        .iter()
-        .rev()
-        .map(|d| (d.name.as_str(), d))
-        .collect()
 }
 
 /// The definitions of `files` that [`effective`] leaves out: each name with the file that stands and the one skipped.

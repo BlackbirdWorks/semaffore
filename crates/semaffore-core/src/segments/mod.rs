@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use futures_util::future::join_all;
-use semaffore_config::{Layout, MissingKey, SegmentOnError};
+use semaffore_config::{Layout, MissingKey, SegmentDefinition, SegmentOnError};
 use semaffore_rules::fold;
 use semaffore_rules::{
     EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm, subject_of,
@@ -35,7 +35,6 @@ use flight::{Flights, Lead, Part, Told};
 use lru::ShardedLru;
 
 pub use breaker::{Breaker, BreakerState, BreakerTuning, Outcome};
-pub(crate) use build::effective;
 pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
 pub use info::{Bindings, HeldSets, SegmentStates, SnapshotState, Stores, VersionSource};
 pub use lru::Lru;
@@ -477,7 +476,7 @@ pub struct Segments {
     /// The bindings of the segments files these segments are made of, shared with every flag set that lists the same
     /// file (semaphore keeps one state for each segments object): the background work is theirs, and the maps above
     /// hold their segments. Empty for segments that no file made, and in a binding itself.
-    units: Vec<Arc<Segments>>,
+    units: Vec<Arc<Self>>,
     /// The definitions of its files that are not loaded ([`Segments::conflicts`]).
     conflicts: Vec<SegmentConflict>,
     /// The first read of the metadata of this binding was made.
@@ -606,6 +605,17 @@ impl PassLine {
             }
         }
     }
+}
+
+/// The definition that stands for each name: the first one, whatever the two are. `definitions` are in the order of
+/// the `segments` list, key order within a prefix and document order within a file.
+pub(crate) fn effective(definitions: &[SegmentDefinition]) -> BTreeMap<&str, &SegmentDefinition> {
+    // a later entry of a map replaces an earlier one, so the first is put last
+    definitions
+        .iter()
+        .rev()
+        .map(|d| (d.name.as_str(), d))
+        .collect()
 }
 
 /// A later definition of a segment name of a flag set, which is not loaded. It names files and the segment, nothing of
