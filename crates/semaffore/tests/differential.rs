@@ -248,8 +248,16 @@ fn public_objects() -> Vec<(String, String)> {
             format!("name: {name}\n{more}flags:\n  - key: who/{name}.yaml\n"),
         )
     };
-    let mut objects = vec![
-        set("open", "public: true\n".to_owned()),
+    let flags = ["open", "unsaid", "both", "unknown", "same"]
+        .map(|name| (format!("who/{name}.yaml"), flag(name)));
+    // a second file of the name `open`: it comes after `who-open.yaml` by its object key, so it loses
+    let (_, body) = set("same", format!("apiKeys: [{}]\n", who_key("same")));
+    let same = (
+        "sets/who-zsame.yaml".to_owned(),
+        body.replace("name: same", "name: open"),
+    );
+    // the public flag set is written last: once it is served, every file above has been listed
+    let sets = [
         set("unsaid", String::new()),
         set(
             "both",
@@ -259,11 +267,10 @@ fn public_objects() -> Vec<(String, String)> {
             "unknown",
             format!("apiKeys: [{}]\nnope: 1\n", who_key("unknown")),
         ),
+        same,
+        set("open", "public: true\n".to_owned()),
     ];
-    for name in ["open", "unsaid", "both", "unknown"] {
-        objects.push((format!("who/{name}.yaml"), flag(name)));
-    }
-    objects
+    flags.into_iter().chain(sets).collect()
 }
 
 fn who_key(name: &str) -> String {
@@ -289,6 +296,8 @@ fn public_corpus() -> Vec<Case> {
         ev("public/unknown-field-with-the-key", "unknown").key(&who_key("unknown")),
         bulk("public/bulk-without-a-key"),
         bulk("public/bulk-with-the-key-of-a-refused-file").key(&who_key("both")),
+        bulk("public/bulk-with-the-key-of-a-file-that-lost-its-name").key(&who_key("same")),
+        case("public/readyz-with-unusable-files", "GET", "/readyz"),
     ]
 }
 

@@ -1254,6 +1254,34 @@ async fn a_flag_set_file_that_lost_a_claim_is_degraded() {
             "{}",
             case.name
         );
+        // semaphore `/info`: the loser is counted and listed, as `invalid`
+        let want: Vec<(String, String, bool)> = case
+            .second
+            .map(|second| {
+                let claimed = match second {
+                    SAME_KEY => "the API key [REDACTED]",
+                    SAME_FLAG => "a flag key of the public flag sets",
+                    _ => "the flag set name \"x\"",
+                };
+                let (file, why) = if case.apart {
+                    ("c1/sets/x.yaml", " in an earlier source")
+                } else {
+                    ("c0/sets/y.yaml", ", which comes first by its object key")
+                };
+                let reason = format!("{claimed} is claimed by c0/sets/x.yaml{why}");
+                (file.to_owned(), reason, false)
+            })
+            .into_iter()
+            .collect();
+        let report = rig.status.report();
+        assert_eq!(report.place.invalid_count, want.len(), "{}", case.name);
+        let listed: Vec<(String, String, bool)> = report
+            .place
+            .invalid
+            .iter()
+            .map(|file| (file.file.clone(), file.reason.clone(), file.kept_previous))
+            .collect();
+        assert_eq!(listed, want, "{}", case.name);
         rig.stopped().await;
     }
 }
@@ -1391,17 +1419,23 @@ async fn an_entry_that_cannot_be_listed_is_degraded() {
 /// A cache directory in memory: the names of the last save.
 struct Saved {
     names: watch::Sender<Vec<String>>,
+    /// The last save whole.
+    records: watch::Sender<Vec<Arc<SetRecord>>>,
+    /// What the restore gives.
+    restores: Vec<Arc<SetRecord>>,
 }
 
 impl SnapshotCache for Saved {
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
-        Box::pin(async { Vec::new() })
+        let restores = self.restores.clone();
+        Box::pin(async { restores })
     }
 
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
         let mut names: Vec<String> = sets.iter().map(|set| set.name.clone()).collect();
         names.sort();
         self.names.send_replace(names);
+        self.records.send_replace(sets.to_vec());
         Box::pin(async { true })
     }
 }
@@ -1447,6 +1481,8 @@ async fn a_source_list_followed_around_the_stop() {
         let names = watch::Sender::new(Vec::new());
         let cache = Saved {
             names: names.clone(),
+            records: watch::Sender::default(),
+            restores: Vec::new(),
         };
         let doubles = [Arc::clone(&a), Arc::clone(&b), Arc::clone(&c)];
         let rig = Rig::start_cached(&doubles, &[0, 1, 2], Some(cache));
@@ -2478,6 +2514,62 @@ async fn a_fixed_file_is_not_given_the_segments_of_another_file_of_its_name() {
         other.is_empty(),
         "the segments of the other file: {other:?}"
     );
+    rig.stopped().await;
+}
+
+/// semaphore `unit.good`: a file that is fixed after its keys revoked it keeps its segments while their entry cannot
+/// be listed, and so does the saved copy of it: a relay restored from the copy with the store down serves them.
+#[tokio::test]
+async fn the_saved_copy_of_a_fixed_file_keeps_its_segments() {
+    const SEGMENTED: &str =
+        "name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n";
+    let cache = |restores| Saved {
+        names: watch::Sender::default(),
+        records: watch::Sender::default(),
+        restores,
+    };
+    let segments = |records: &[Arc<SetRecord>]| {
+        records
+            .iter()
+            .flat_map(|record| &record.objects)
+            .filter(|object| object.segments)
+            .map(|object| object.key.clone())
+            .collect::<Vec<_>>()
+    };
+    let double = Double::new(SEGMENTED, ONE);
+    double.put("seg/s.yaml", SEGMENTS);
+    let saving = cache(Vec::new());
+    let records = saving.records.clone();
+    let rig = Rig::start_cached(&[Arc::clone(&double)], &[0], Some(saving));
+    rig.passes(1).await;
+    double.put(
+        "sets/x.yaml",
+        "name: x\napiKeys: [~]\nflags:\n  - key: f.yaml\n",
+    );
+    rig.schedule.tick();
+    rig.passes(2).await;
+    assert_eq!(rig.serves("x"), None, "revoked");
+    double.put("sets/x.yaml", SEGMENTED);
+    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
+    rig.schedule.tick();
+    rig.passes(3).await;
+    assert_eq!(rig.serves("x"), Some(1), "fixed");
+    // the stop writes the copy of what is served last
+    rig.stopped().await;
+    let saved = records.borrow().clone();
+    assert_eq!(segments(&saved), ["seg/s.yaml"], "the copy");
+
+    let down = Double::new(SEGMENTED, ONE);
+    down.fail.store(true, Ordering::SeqCst);
+    let rig = Rig::start_cached(&[down], &[0], Some(cache(saved)));
+    rig.tick_until("the copy is served", || rig.serves("x") == Some(1))
+        .await;
+    let provided = rig
+        .registry
+        .load()
+        .sets()
+        .any(|set| set.name == "x" && set.segments.is_some());
+    assert!(provided, "served with its segments");
     rig.stopped().await;
 }
 

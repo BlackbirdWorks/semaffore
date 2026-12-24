@@ -654,16 +654,16 @@ fn the_flag_set_of_the_bootstrap_file_is_kept_over_a_restart() {
         let relay = site.start();
         // the public flag set file loses its flag key to the `flags` block: an invalid flag set file, so `degraded`
         assert!(relay.readyz_says("degraded"), "{}", site.log());
-        // semaphore `notePublic`: the block has no keys, so it is named as public, once
+        // semaphore `notePublic`: the block has no keys, so it is named as public, once. The source may answer before
+        // the block is read, and then its set, public until it loses, was named too
         let log = site.log();
         let named: Vec<&str> = log
             .lines()
             .filter(|line| line.contains("flag set is served without an API key (public)"))
+            .filter(|line| line.contains("the flags section of the bootstrap file"))
             .collect();
         assert_eq!(named.len(), 1, "{}: {log}", case.name);
-        for told in ["the flags section of the bootstrap file", "default"] {
-            assert!(named[0].contains(told), "{}: {}", case.name, named[0]);
-        }
+        assert!(named[0].contains("default"), "{}: {}", case.name, named[0]);
         relay.stop();
 
         (case.damage)(&site);

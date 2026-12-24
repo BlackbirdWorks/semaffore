@@ -39,6 +39,7 @@
 //!             reason: "the object is empty".to_owned(),
 //!             kept_previous: false,
 //!         }],
+//!         invalid_count: 1,
 //!         incomplete: vec![IncompleteSource {
 //!             source: "other/flagsets/".to_owned(),
 //!             code: "unavailable",

@@ -1204,6 +1204,8 @@ pub struct Loader {
     segment_bodies: HashMap<ObjectId, (Arc<[u8]>, Option<jiff::Timestamp>)>,
     // the flag sets whose last good files stay for a flag set file that is revoked now
     revoked_names: BTreeMap<ObjectId, BTreeSet<String>>,
+    /// The flag set files of the pass that another file of the place took the name from.
+    twice_files: Vec<InvalidFile>,
     // the flag sets restored from the cache directory, by the identity of their flag set file
     restored: HashMap<String, SetDef>,
     // the unknown fields of the content each object was last read valid with
@@ -1402,6 +1404,7 @@ impl Loader {
             build_rejected: 0,
             segment_bodies: HashMap::new(),
             revoked_names: BTreeMap::new(),
+            twice_files: Vec::new(),
             restored: HashMap::new(),
             restored_records: HashMap::new(),
             unclaimed: HashMap::new(),
@@ -3766,6 +3769,35 @@ impl Loader {
             self.build_records.retain(|o| !o.segments);
             self.build_records
                 .extend(record.objects.iter().filter(|o| o.segments).cloned());
+        } else {
+            // nothing is served yet (the file is fixed after a revocation): the records come from the last good
+            // content, in the order of the entries, so that the saved copy has these segments too
+            self.build_records.retain(|o| !o.segments);
+            let good = self.good.get(&def.name);
+            for entry in &def.segment_entries {
+                let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+                let named = |key: &str| {
+                    entry.key.as_deref().map_or_else(
+                        || entry.prefix.as_deref().is_some_and(|p| key.starts_with(p)),
+                        |one| one == key,
+                    )
+                };
+                let files = good.into_iter().flat_map(|good| &good.segments);
+                for ((of, key), copy) in files {
+                    if of == connection
+                        && named(key)
+                        && let Some((body, modified)) = &copy.body
+                    {
+                        self.build_records.push(ObjectRecord {
+                            segments: true,
+                            connection: of.clone(),
+                            key: key.clone(),
+                            body: Arc::clone(body),
+                            modified: *modified,
+                        });
+                    }
+                }
+            }
         }
         // their content stays what was served, also that of the entries listed above
         let good = self.good.get(&def.name);
@@ -4863,11 +4895,25 @@ impl Loader {
                 kept_previous: problem.kept,
             });
         }
+        // a file that has a problem of its own keeps that reason (semaphore `lose`)
+        for lost in &self.twice_files {
+            invalid.entry(&lost.file).or_insert_with(|| lost.clone());
+        }
         PlaceReport {
             objects: Vec::new(),
             invalid_count: invalid.len(),
             invalid: invalid.into_values().collect(),
             incomplete: self.unlisted.clone(),
+        }
+    }
+
+    /// The file of `def` lost its name to `first`, another file of the place.
+    fn note_twice(&mut self, def: &SetDef, first: Option<&ObjectId>, twice: &mut BTreeSet<String>) {
+        twice.insert(def.name.clone());
+        if let Some(loser) = &def.file {
+            let claimed = lanes::Claimed::Name(&def.name);
+            let file = lanes::lost_file(claimed, loser, first, false);
+            self.twice_files.push(file);
         }
     }
 
@@ -4964,6 +5010,7 @@ impl Loader {
         self.found_set_files = None;
         self.incomplete = false;
         self.round.begin(only);
+        self.twice_files.clear();
         let defs = Box::pin(self.discover(&mut failures, only)).await;
         let unlisted = self.nothing_listed();
         if let Some(report) = self.keep_published(failures).await {
@@ -4983,7 +5030,7 @@ impl Loader {
                 // semaphore `claims.go` `lose`: another file that names the set is an invalid one; the same file
                 // again, or a restored copy, loses nothing
                 if *first != def.file && !def.cached {
-                    twice.insert(def.name.clone());
+                    self.note_twice(def, first.as_ref(), &mut twice);
                 }
                 // the file was read, or it stands in with what it said before
                 if def.standing == Standing::Current || def.standing == Standing::BadKeys {
@@ -5021,7 +5068,7 @@ impl Loader {
             entries.iter().filter_map(|e| e.state.clone()).collect()
         } else {
             let claimants = entries.iter().map(|entry| (entry, ()));
-            let (kept, mut lost) = lanes::resolve(claimants, std::iter::empty());
+            let (kept, mut lost, _) = lanes::resolve(claimants, std::iter::empty(), |()| 0);
             lost.append(&mut twice);
             lost_a_claim = !lost.is_empty();
             lanes::tell_lost(lost, &mut self.told_lost);

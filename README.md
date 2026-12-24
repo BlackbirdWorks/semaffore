@@ -56,8 +56,9 @@ A file sets `apiKeys` or `public: true`, never both and never neither. Every ent
 string (quote a key that reads as a number or a date), and `public` is a YAML boolean. A file that breaks one of these
 rules is not served, not even from the version served before, and an `error` line names it. Some faults are judged
 first, as in semaphore, and then the version served before stays: a file that is not YAML or names a field twice, and a
-flag set name that is not valid in a file whose only other fault is a blank key, `public` beside keys, or neither. While a flag set file is not usable `/readyz` says `degraded` and `/info`
-counts it in `invalidCount`. A `warn` line names each public flag set at the start and when what is served changes.
+flag set name that is not valid in a file whose only other fault is a blank key, `public` beside keys, or neither. While a flag set file is not usable, or has lost its name, an API
+key or a public flag key to another file, `/readyz` says `degraded` and `/info` lists it and counts it in
+`invalidCount`. For a lost API key semaphore also gives the start of the hash of the key; this relay does not. A `warn` line names each public flag set at the start and when what is served changes.
 The `flags` section of the bootstrap file is not a flag set file: without `apiKeys` it stays public.
 
 ## Non-goals
