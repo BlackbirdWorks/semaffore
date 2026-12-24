@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# the Unicode categories by which Go prints a character
+icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
 serde_json.workspace = true
 thiserror.workspace = true
 

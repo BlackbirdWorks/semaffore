@@ -122,7 +122,6 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
                 "server.ofrepEventStream",
                 "server.validateFlags",
                 "server.collector",
-                "server.inProcessEvaluation",
                 "server.ops.pprof.enabled",
             ],
         ),

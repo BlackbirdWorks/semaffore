@@ -1057,6 +1057,9 @@ pub struct LoaderStats {
     pub segment_providers_held: usize,
     /// Listings of flag file entries held now, to stand in while a listing fails.
     pub entry_lists_held: usize,
+    /// Merges of the flag files of a flag set, with their segment terms, made by passes so far: a build whose files are
+    /// unchanged makes none.
+    pub flag_merges: usize,
 }
 
 type FlagFile = (Arc<FlagMap>, Arc<Queries>);
@@ -3432,8 +3435,8 @@ impl Loader {
         // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
         // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
         // that name it), unless a flag has the next scheduled dates to take over from the advanced files
-        let now = self.prepare_from();
-        let unchanged = self.unchanged_build(&def.name, &version, now);
+        let unchanged = self.unchanged_build(&def.name, &version, self.prepare_from());
+        let merges = usize::from(unchanged.is_none());
         let (shared, terms) = unchanged.map_or_else(
             || {
                 let (flags, queries) = Self::merge_parts(parts);
@@ -3447,6 +3450,7 @@ impl Loader {
                 )
             },
         );
+        self.stats.flag_merges = self.stats.flag_merges.saturating_add(merges);
         self.refuse_entries(def, &owner);
         let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
         self.made.undefined = undefined_in(segments.as_ref(), &terms);
