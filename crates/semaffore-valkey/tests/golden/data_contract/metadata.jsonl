@@ -1,0 +1,34 @@
+{"semaphore":"v1.15.1-0.20261223202542-2ec9cb5020fe"}
+{"name":"no hash","fields":{},"read":"absent"}
+{"name":"valid","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
+{"name":"valid, a lookup keys segment","fields":{"layout":"keys","members":"2","mode":"lookup","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
+{"name":"valid, a change is begun","fields":{"layout":"set","members":"2","mode":"snapshot","pending":"change-one","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":true}}
+{"name":"only pending","fields":{"pending":"change-one"},"read":"found","meta":{"pending":true}}
+{"name":"only an unknown field","fields":{"later":"x"},"read":"absent"}
+{"name":"no version","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z"},"read":"bad"}
+{"name":"no time","fields":{"layout":"set","members":"2","mode":"snapshot","version":"3"},"read":"bad"}
+{"name":"no layout","fields":{"members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"bad"}
+{"name":"no mode","fields":{"layout":"set","members":"2","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"bad"}
+{"name":"no count of members","fields":{"layout":"set","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","pending":false}}
+{"name":"an epoch","fields":{"epoch":"one","layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
+{"name":"an unknown extra field","fields":{"later":"x","layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
+{"name":"an unknown layout","fields":{"layout":"tree","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
+{"name":"an unknown mode","fields":{"layout":"set","members":"2","mode":"stream","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
+{"name":"a version that is no number","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"three"},"read":"bad"}
+{"name":"a version with a fraction","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3.5"},"read":"bad"}
+{"name":"a version with a space","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":" 3"},"read":"bad"}
+{"name":"a version with a plus sign","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"+3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
+{"name":"a version below zero","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"-3"},"read":"found","meta":{"version":-3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
+{"name":"the largest version","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"9223372036854775807"},"read":"found","meta":{"version":9223372036854775807,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
+{"name":"a version over the largest","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"9223372036854775808"},"read":"bad"}
+{"name":"a count that is no number","fields":{"layout":"set","members":"two","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"bad"}
+{"name":"a time that is no time","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"yesterday","version":"3"},"read":"bad"}
+{"name":"a time in Unix seconds","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"1797760800","version":"3"},"read":"bad"}
+{"name":"a time with no zone","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00","version":"3"},"read":"bad"}
+{"name":"a time with a space","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20 10:00:00Z","version":"3"},"read":"bad"}
+{"name":"a time with an offset","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T12:00:00+02:00","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
+{"name":"a time with nanoseconds","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00.123456789Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00.123456789Z","members":2,"pending":false}}
+{"name":"a time with milliseconds","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00.120Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00.12Z","members":2,"pending":false}}
+{"name":"format 1","fields":{"format":"1","layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
+{"name":"format 2, ignored today","fields":{"format":"2","layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
+{"name":"the settings of the writer, ignored today","fields":{"format":"1","layout":"set","maxIdBytes":"512","members":"2","mode":"snapshot","normalize":"trimLower","updatedAt":"2026-12-20T10:00:00Z","version":"3","writer":"v1.15.0"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}

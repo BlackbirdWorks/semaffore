@@ -94,7 +94,7 @@ fn valid_env_name(name: &str) -> bool {
 #[serde(untagged)]
 pub enum AdminKey {
     /// A plain key.
-    Plain(String),
+    Plain(ApiKey),
     /// A reference.
     Secret(Secret),
 }
@@ -1172,7 +1172,7 @@ impl Bootstrap {
         self.validate_served_keys(&mut errs);
         for (index, key) in self.auth.admin_keys.iter().enumerate() {
             match key {
-                AdminKey::Plain(text) if text.is_empty() => {
+                AdminKey::Plain(key) if key.expose().is_empty() => {
                     errs.push(ConfigError::invalid(
                         format!("auth.adminKeys[{index}]"),
                         "an admin key is not empty",

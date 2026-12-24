@@ -4,6 +4,7 @@
 //! support) is false, as in semaphore. A path that goes through a value that is not an object fails the whole
 //! evaluation with [`EvalError::NotAnObject`], where semaphore recovers a panic and the rule is false.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use serde_json::Value;
@@ -410,12 +411,12 @@ impl<'a> Resolved<'a> {
         }
     }
 
-    fn json(self) -> Option<Value> {
+    fn json(self) -> Option<Cow<'a, Value>> {
         match self {
             Self::Missing => None,
-            Self::Bool(b) => Some(Value::Bool(b)),
-            Self::Str(s) => Some(Value::String(s.to_owned())),
-            Self::Json(v) => Some(v.clone()),
+            Self::Bool(b) => Some(Cow::Owned(Value::Bool(b))),
+            Self::Str(s) => Some(Cow::Owned(Value::String(s.to_owned()))),
+            Self::Json(v) => Some(Cow::Borrowed(v)),
         }
     }
 }
@@ -434,7 +435,10 @@ impl<'a> Resolved<'a> {
 /// ```
 #[must_use]
 pub fn subject_of(ctx: &EvalContext<'_>, path: &[String]) -> Option<Value> {
-    resolve(ctx, path).ok().and_then(Resolved::json)
+    resolve(ctx, path)
+        .ok()
+        .and_then(Resolved::json)
+        .map(Cow::into_owned)
 }
 
 /// What one evaluation notes on its way through the tree.
@@ -600,7 +604,7 @@ impl Query {
                     return Ok(Match::Unknown);
                 };
                 let subject = resolve(ctx, &term.path)?.json();
-                Ok(match segments.state(&term.name, subject.as_ref()) {
+                Ok(match segments.state(&term.name, subject.as_deref()) {
                     SegmentState::Member => Match::Yes,
                     SegmentState::NotMember => Match::No,
                     SegmentState::Unknown => Match::Unknown,

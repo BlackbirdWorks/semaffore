@@ -1,3 +1,4 @@
+{"semaphore":"v1.15.1-0.20261223202542-2ec9cb5020fe"}
 {"rule":{"abs":[-1]},"context":{"a":" 2 ","b":true,"c":1e+21,"empty":{},"items":["abc"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"a"}},"want":true,"pin":{"===":[{"abs":[-1]},1]},"pinned":true}
 {"rule":{"missing":[{"var":[true]},{"?:":[{"reduce":[{"var":"many"},"user","1.5"]},0.5]},{"reduce":[[true,true,10],["true","abc"],{"var":"key"}]}]},"context":{"a":"0","b":"","c":true,"empty":{},"items":[null],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":" 2 "}},"want":"error"}
 {"rule":{">":[{"==":["",{"contains_none":[null,"1.5"]}]},{"reduce":[{"var":"items"},{"var":"obj"}]}]},"context":{"a":"true","b":false,"c":true,"empty":{},"items":[" 2 ",0],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":-2.5}},"want":false,"pin":{"===":[{"\u003e":[{"==":["",{"contains_none":[null,"1.5"]}]},{"reduce":[{"var":"items"},{"var":"obj"}]}]},false]},"pinned":true}

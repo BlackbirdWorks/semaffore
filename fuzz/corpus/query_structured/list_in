@@ -1,0 +1,1 @@
+{"rule": "a in [1, 2, 3] and b in [\"x\",\"y\"] and c in [1.5]", "context": {"a": 2, "b": "y", "c": 1.5}}

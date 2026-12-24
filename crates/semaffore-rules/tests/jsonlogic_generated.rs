@@ -2,8 +2,8 @@
 //!
 //! A `proptest` strategy with a fixed seed builds the rules and contexts, bounded in depth and size.
 //! `jsonlogic_generated_rows.jsonl` holds, for the same cases in the same order, what
-//! `jsonlogic.ApplyInterface` v3.12.2 answered (`tools/golden/jsonlogic/main.go`, which also says how
-//! to record them again after a change of the generator). `want` is the truthiness of the result,
+//! `jsonlogic.ApplyInterface` answered (`tools/golden/jsonlogic/main.go`, which also says how to record them again
+//! after a change of the generator); its first line names the semaphore version they came from. `want` is the truthiness of the result,
 //! `"error"` or `"invalid"`; `pin` is the rule wrapped in `===` against the value the library returned,
 //! so the value is compared too and not only its truthiness.
 //!
@@ -216,8 +216,13 @@ fn generated_expressions_answer_as_the_library() {
     let written = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("jsonlogic_inputs.jsonl");
     std::fs::write(&written, inputs.join("\n")).unwrap();
 
-    let rows: Vec<Value> = include_str!("jsonlogic_generated_rows.jsonl")
-        .lines()
+    let mut lines = include_str!("jsonlogic_generated_rows.jsonl").lines();
+    let source: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert!(
+        source["semaphore"].is_string(),
+        "the first line names semaphore"
+    );
+    let rows: Vec<Value> = lines
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     let stale = "the generator and the recorded rows differ: record them again";
