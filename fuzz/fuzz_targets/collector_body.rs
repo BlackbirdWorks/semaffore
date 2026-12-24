@@ -22,12 +22,16 @@ fuzz_target!(|data: &[u8]| {
         (Ok(batch), Ok(none)) => {
             let events = u64::try_from(batch.events.len()).unwrap();
             assert!(batch.received <= LIMIT);
-            assert_eq!(events + batch.invalid + batch.not_public, batch.received);
-            assert!(batch.millis <= events);
+            let dropped = batch.invalid + batch.not_public + batch.oversized;
+            assert_eq!(events + dropped, batch.received);
+            assert!(batch.millis <= events + batch.oversized);
             for event in &batch.events {
                 let _ = event.within_bounds();
             }
             assert!(none.events.is_empty());
+            let bytes = u64::try_from(data.len()).unwrap();
+            assert!(none.held <= 80 * bytes);
+            assert!(batch.held <= 130 * bytes + (65 << 10));
             assert_eq!(
                 (none.received, none.invalid, none.not_public, none.millis),
                 (

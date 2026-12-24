@@ -311,6 +311,11 @@ impl EventIntake {
         self.not_public.fetch_add(not_public, Ordering::Relaxed);
     }
 
+    /// Count events of one accepted request that were over a bound before they could be handed over.
+    pub fn count_oversized(&self, events: u64) {
+        self.oversized.fetch_add(events, Ordering::Relaxed);
+    }
+
     /// The counts since the start.
     #[must_use]
     pub fn counts(&self) -> EventCounts {

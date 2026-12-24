@@ -227,7 +227,7 @@ fn single_file_key(index: usize) -> String {
 // them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
     format!(
-        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  collector: {{maxBodySize: 4096, maxEvents: 3}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
+        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  collector: {{maxBodySize: 4KiB, maxEvents: 3}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
     )
 }
 

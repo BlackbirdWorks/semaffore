@@ -3,8 +3,10 @@
 //! `collector_answer_bytes_test.go`. The golden rows are the bodies and answers that semaphore recorded for its reader.
 #![cfg(test)]
 
+use semaffore_testhelpers::wait_until;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -43,6 +45,9 @@ struct Recorder {
     got: Mutex<Vec<ClientEvent>>,
     room: AtomicU64,
     only: Option<EventKind>,
+    entered: AtomicU64,
+    closed: Mutex<bool>,
+    opened: Condvar,
 }
 
 impl Recorder {
@@ -51,7 +56,26 @@ impl Recorder {
             got: Mutex::default(),
             room: AtomicU64::new(room),
             only,
+            entered: AtomicU64::new(0),
+            closed: Mutex::default(),
+            opened: Condvar::new(),
         })
+    }
+
+    /// One that holds every event it is handed until [`Recorder::open`].
+    fn gated() -> Arc<Self> {
+        let gated = Self::new(u64::MAX, None);
+        *gated.closed.lock().unwrap() = true;
+        gated
+    }
+
+    fn entered(&self) -> u64 {
+        self.entered.load(Ordering::SeqCst)
+    }
+
+    fn open(&self) {
+        *self.closed.lock().unwrap() = false;
+        self.opened.notify_all();
     }
 
     fn keys(&self) -> Vec<String> {
@@ -73,6 +97,9 @@ impl EventSink for Recorder {
     }
 
     fn accept(&self, event: ClientEvent) -> bool {
+        self.entered.fetch_add(1, Ordering::SeqCst);
+        let closed = self.closed.lock().unwrap();
+        drop(self.opened.wait_while(closed, |closed| *closed).unwrap());
         let room = self
             .room
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |room| {
@@ -82,6 +109,14 @@ impl EventSink for Recorder {
             self.got.lock().unwrap().push(event);
         }
         room.is_ok()
+    }
+}
+
+struct OpenOnDrop(Arc<Recorder>);
+
+impl Drop for OpenOnDrop {
+    fn drop(&mut self) {
+        self.0.open();
     }
 }
 
@@ -95,6 +130,10 @@ struct Relay {
 
 /// A flag set of the flag `pub`, public when it has no key.
 fn flag_set(keys: Vec<ApiKey>) -> FlagSetState {
+    named_flag_set("s", keys)
+}
+
+fn named_flag_set(name: &str, keys: Vec<ApiKey>) -> FlagSetState {
     let flags = semaffore_testhelpers::flags(
         "pub:\n  variations: {on: true, off: false}\n  defaultRule: {variation: off}\n",
     )
@@ -102,7 +141,7 @@ fn flag_set(keys: Vec<ApiKey>) -> FlagSetState {
     .0;
     let queries = Queries::for_flags(flags.values());
     semaffore_testhelpers::flag_set(
-        "s".to_owned(),
+        name.to_owned(),
         keys,
         (flags, queries),
         "v".to_owned(),
@@ -808,7 +847,7 @@ async fn other_methods_and_paths_are_not_found() {
     }
 }
 
-/// The bytes of all collector bodies are bounded together: a body that does not fit is refused, and the bytes come
+/// The bytes of the collector bodies of a flag set are bounded together: a body that does not fit is refused, and the bytes come
 /// back when the request that held them is answered. A wrong key is told so without a look at them.
 #[tokio::test]
 async fn bodies_in_flight_share_one_bound() {
@@ -819,13 +858,7 @@ async fn bodies_in_flight_share_one_bound() {
         ..Limits::default()
     };
     let relay = relay(None, limits, vec![ApiKey::from(key.clone())]);
-    let keyed = |body: Body| {
-        let mut request = post(body);
-        request
-            .headers_mut()
-            .insert("x-api-key", key.parse().unwrap());
-        request
-    };
+    let keyed = |body: Body| keyed(&key, body);
 
     // a body that stays open after its first 2000 bytes, which have been taken once more is asked for
     let (arrived, taken) = oneshot::channel::<()>();
@@ -842,13 +875,13 @@ async fn bodies_in_flight_share_one_bound() {
     let app = relay.app.clone();
     let held = tokio::spawn(async move { app.oneshot(request).await.unwrap().status() });
     taken.await.unwrap();
-    assert_eq!(relay.budget.free(ROOM), 500);
+    assert_eq!(relay.budget.free(ROOM), 4 * ROOM - 2000);
 
     let busy = "{\"message\":\"Service Unavailable\"}\n".to_owned();
     let got = answer(&relay, keyed(Body::from(" ".repeat(501)))).await;
     assert_eq!(got, (StatusCode::SERVICE_UNAVAILABLE, busy));
     assert_eq!(relay.budget.refused(), 1);
-    assert_eq!(relay.budget.free(ROOM), 500);
+    assert_eq!(relay.budget.free(ROOM), 4 * ROOM - 2000);
 
     let got = answer(&relay, post(" ".repeat(501))).await;
     assert_eq!(got.0, StatusCode::UNAUTHORIZED);
@@ -859,7 +892,210 @@ async fn bodies_in_flight_share_one_bound() {
 
     release.send(()).unwrap();
     assert_eq!(held.await.unwrap(), StatusCode::OK);
-    assert_eq!(relay.budget.free(ROOM), ROOM);
+    assert_eq!(relay.budget.free(ROOM), 4 * ROOM);
+}
+
+/// A request whose key opens `flag_set_of(name)`, with a body that stays open after `first` until `release` is sent.
+/// `taken` is sent once the relay asks for more, so `first` has been read.
+fn stalled(key: &str, first: String) -> (Request, oneshot::Receiver<()>, oneshot::Sender<()>) {
+    let (arrived, taken) = oneshot::channel::<()>();
+    let (release, released) = oneshot::channel::<()>();
+    let open = futures_util::stream::once(async move { Ok(Bytes::from(first)) }).chain(
+        futures_util::stream::once(async move {
+            arrived.send(()).unwrap();
+            released.await.unwrap();
+            Ok::<_, std::io::Error>(Bytes::from_static(b" "))
+        }),
+    );
+    (keyed(key, Body::from_stream(open)), taken, release)
+}
+
+fn keyed(key: &str, body: Body) -> Request {
+    let mut request = post(body);
+    request
+        .headers_mut()
+        .insert("x-api-key", key.parse().unwrap());
+    request
+}
+
+/// A caller that holds all the bytes its flag set may hold leaves the other flag sets theirs.
+#[tokio::test]
+async fn a_slow_caller_blocks_no_other_flag_set() {
+    const ROOM: u64 = 2500;
+    let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
+    // one more set for each stalled caller, and one for the caller that comes last
+    let keys: Vec<String> = (0..5).map(|n| format!("{key}{n}")).collect();
+    let limits = Limits {
+        body_bytes: ROOM,
+        ..Limits::default()
+    };
+    let relay = relay(None, limits, Vec::new());
+    relay.registry.store(Snapshot::new(
+        keys.iter()
+            .enumerate()
+            .map(|(n, key)| named_flag_set(&n.to_string(), vec![ApiKey::from(key.clone())]))
+            .collect(),
+    ));
+    let full = || " ".repeat(2499);
+    let mut open = Vec::new();
+    for (n, key) in keys.iter().take(4).enumerate() {
+        let (request, taken, release) = stalled(key, full());
+        let app = relay.app.clone();
+        let held = tokio::spawn(async move { app.oneshot(request).await.unwrap().status() });
+        taken.await.unwrap();
+        open.push((held, release));
+        // the next set is served while this one and the ones before it stall
+        if n < 3 {
+            let other = keys.get(4).unwrap();
+            let got = answer(&relay, keyed(other, Body::from(list(&[FEATURE])))).await;
+            assert_eq!(got, (StatusCode::OK, ingested(0)), "{n} sets stall");
+        }
+        let got = answer(&relay, keyed(key, Body::from("  "))).await;
+        assert_eq!(got.0, StatusCode::SERVICE_UNAVAILABLE, "set {n} is full");
+    }
+    // the bytes of all sets together are bounded too
+    let got = answer(
+        &relay,
+        keyed(keys.get(4).unwrap(), Body::from(list(&[FEATURE]))),
+    )
+    .await;
+    assert_eq!(got.0, StatusCode::SERVICE_UNAVAILABLE);
+    for (held, release) in open {
+        release.send(()).unwrap();
+        assert_eq!(held.await.unwrap(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(relay.budget.free(ROOM), 4 * ROOM);
+}
+
+/// What a request makes the relay hold is a small multiple of its body, whatever its shape: without an exporter the
+/// names, with one the copies too, and what did not fit is counted, not handed over cut.
+#[test]
+fn a_body_of_many_objects_holds_a_bounded_multiple_of_itself() {
+    let nested = format!("{}0{}", r#"{"":"#.repeat(100), "}".repeat(100));
+    let siblings = |value: &str| {
+        let members: Vec<String> = (0..1000).map(|i| format!(r#""{i}":{value}"#)).collect();
+        format!("{{{}}}", members.join(","))
+    };
+    let deep = siblings(&nested);
+    let small = siblings(r#"{"":0}"#);
+    let listed = format!("[{}]", vec![r#"{"":0}"#; 10_000].join(","));
+    let repeated = format!("{{{}}}", vec![r#""a":0"#; 10_000].join(","));
+    let event = |member: &str| format!(r#"{{"events":[{{"key":"pub",{member}}}]}}"#);
+    let cases = [
+        (
+            "deep metadata of the request",
+            format!(r#"{{"events":[],"meta":{deep}}}"#),
+        ),
+        ("deep value", event(&format!(r#""value":{deep}"#))),
+        (
+            "many small maps",
+            format!(r#"{{"events":[],"meta":{small}}}"#),
+        ),
+        (
+            "a list of small maps",
+            event(&format!(r#""value":{listed}"#)),
+        ),
+        ("deep maps", event(&format!(r#""metadata":{deep}"#))),
+        (
+            "a repeated name",
+            format!(r#"{{"events":[],"meta":{repeated}}}"#),
+        ),
+    ];
+    for (name, body) in &cases {
+        for (takes, factor, floor) in [(false, 32, 0), (true, 48, 64 << 10)] {
+            let admission = Admission {
+                limit: 1,
+                has_flag: &|_| true,
+                takes: &|_| takes,
+            };
+            let batch = decode_events(body.as_bytes(), &admission).unwrap();
+            let most = factor * u64::try_from(body.len()).unwrap() + floor;
+            assert!(
+                batch.held <= most,
+                "{name} {takes}: {} > {most}",
+                batch.held
+            );
+        }
+    }
+}
+
+/// An event whose copies have used up the room of its request is counted and left out, never handed over in part.
+#[test]
+fn an_event_whose_copy_does_not_fit_is_oversized() {
+    // each map is within the bounds of an event, and costs many times its bytes to copy
+    let entries: Vec<String> = (0..60).map(|i| format!(r#""{i}":{{"":{{}}}}"#)).collect();
+    let map = format!("{{{}}}", entries.join(","));
+    let event = format!(r#"{{"kind":"tracking","key":"k","evaluationContext":{map}}}"#);
+    let admission = Admission {
+        limit: 100,
+        has_flag: &|_| true,
+        takes: &|_| true,
+    };
+    let batch = decode_events(list(&[event.as_str(); 100]).as_bytes(), &admission).unwrap();
+    let kept = u64::try_from(batch.events.len()).unwrap();
+    assert!(
+        batch.oversized > 0 && kept > 0,
+        "{kept} {}",
+        batch.oversized
+    );
+    assert_eq!(kept + batch.oversized, 100);
+    assert!(batch.events.iter().all(ClientEvent::within_bounds));
+
+    // metadata of the request that does not fit drops every feature event, wherever in the body it stands
+    let inner: Vec<String> = (0..60).map(|i| format!(r#""{i}":{{"":{{}}}}"#)).collect();
+    let entries: Vec<String> = (0..60)
+        .map(|i| format!(r#""{i}":{{{}}}"#, inner.join(",")))
+        .collect();
+    let body = format!(
+        r#"{{"events":[{FEATURE},{TRACKED}],"meta":{{{}}}}}"#,
+        entries.join(",")
+    );
+    let batch = decode_events(body.as_bytes(), &admission).unwrap();
+    let kinds: Vec<_> = batch.events.iter().map(ClientEvent::kind).collect();
+    assert_eq!(
+        (kinds, batch.oversized),
+        (vec![EventKind::Tracking], 1),
+        "metadata of the request"
+    );
+}
+
+/// Large bodies are decoded one budget at a time: the next one waits for the work ahead of it, then is answered.
+#[tokio::test]
+async fn a_body_waits_for_the_one_being_decoded() {
+    const ROOM: u64 = 100 << 10;
+    let sink = Recorder::gated();
+    let limits = Limits {
+        body_bytes: ROOM,
+        ..Limits::default()
+    };
+    let relay = relay(Some(Arc::clone(&sink)), limits, Vec::new());
+    let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
+    // two flag sets: one set cannot have two such bodies at once
+    let keys = [format!("{key}0"), format!("{key}1")];
+    relay.registry.store(Snapshot::new(
+        keys.iter()
+            .enumerate()
+            .map(|(n, key)| named_flag_set(&n.to_string(), vec![ApiKey::from(key.clone())]))
+            .collect(),
+    ));
+    let body = list(&[TRACKED]) + &" ".repeat(70_000);
+    let send = |key: &String| {
+        let (app, request) = (relay.app.clone(), keyed(key, Body::from(body.clone())));
+        tokio::spawn(async move { app.oneshot(request).await.unwrap().status() })
+    };
+    let first = send(&keys[0]);
+    // also on a failed assertion, so that the runtime can end
+    let _open = OpenOnDrop(Arc::clone(&sink));
+    let (every, bound) = (Duration::from_millis(1), Duration::from_secs(20));
+    assert!(wait_until(every, bound, async || sink.entered() == 1).await);
+    let second = send(&keys[1]);
+    assert!(wait_until(every, bound, async || relay.budget.waited() == 1).await);
+    assert_eq!(sink.entered(), 1);
+    sink.open();
+    assert_eq!(
+        (first.await.unwrap(), second.await.unwrap()),
+        (StatusCode::OK, StatusCode::OK)
+    );
 }
 
 /// What an exporter takes is copied no further than its bounds, and is still found to be over them.

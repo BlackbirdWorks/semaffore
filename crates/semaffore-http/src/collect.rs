@@ -7,10 +7,11 @@
 //! left out; an element that is no object, or a number out of range, refuses the request. An event of a kind that no
 //! exporter takes is checked and dropped at once, so a request keeps no list of events that go nowhere.
 //!
-//! What a request can make the relay hold is bounded. A value or a map that no exporter takes is checked while it is
-//! read and never built: only the names of the members of its open objects are kept, for the rule on repeated names.
-//! One that an exporter takes is copied no further than its bounds. All collector bodies in the process together hold
-//! at most `maxBodySize` bytes ([`Budget`]); a body that does not fit is answered 503.
+//! What a request can make the relay hold is bounded by its size. A value or a map that no exporter takes is checked
+//! while it is read and never built: for the rule on repeated names the member names of its objects are kept, all in
+//! one table, so that an object costs what its names cost. One that an exporter takes is copied no further than its
+//! bounds, and the copies of a request no further than a multiple of its body. [`Budget`] bounds the bodies of all
+//! requests together.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -19,6 +20,7 @@ use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
+use arc_swap::ArcSwap;
 use axum::Extension;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
@@ -58,6 +60,17 @@ const INT64_END: f64 = 9_223_372_036_854_775_808.0;
 const EXACT: u64 = 1 << 53;
 /// A body above this size is decoded off the threads that serve the connections.
 const INLINE_BYTES: usize = 64 * 1024;
+/// The bodies being read hold at most this many times `maxBodySize` together, those of one flag set `maxBodySize`.
+const READ_SHARES: u64 = 4;
+/// The most one name of the table of [`Members`] costs: a slot of 40 bytes in nodes at least 5 of 11 full.
+const NAME_BYTES: usize = 128;
+/// What the copies for an exporter are counted as: a map's first node, a later entry, an item of a list.
+const OBJECT_BYTES: usize = 640;
+const ENTRY_COPY_BYTES: usize = 128;
+const ITEM_BYTES: usize = 64;
+/// The copies of a request hold at most this and [`COPY_FACTOR`] times its body.
+const COPY_FLOOR: usize = 64 << 10;
+const COPY_FACTOR: usize = 16;
 
 /// The limits of a request (`server.collector`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,21 +90,51 @@ impl Default for Limits {
     }
 }
 
-/// The bytes that the bodies of the collector may hold at once, across all requests: as many as the largest body.
+/// The bytes that the bodies of the collector may hold at once.
 ///
-/// A body takes its bytes as they arrive and gives them back when its events have been read, so a client that only
-/// announces a large body holds nothing.
+/// A body being read takes its bytes as they arrive, from the share of its flag set (`maxBodySize`) and from the total
+/// of all sets (four times that), so a slow caller can use up the share of its own flag set only. Bodies are decoded,
+/// which takes a multiple of their size, at most `maxBodySize` bytes at a time; the others wait, and what they wait for
+/// is work of this process, never a client.
 ///
 /// ```
 /// use semaffore_http::collect::Budget;
 ///
 /// let budget = Budget::default();
-/// assert_eq!((budget.free(1024), budget.refused()), (1024, 0));
+/// assert_eq!((budget.free(1024), budget.refused(), budget.waited()), (4096, 0, 0));
 /// ```
 #[derive(Debug, Default)]
 pub struct Budget {
-    bytes: OnceLock<Arc<Semaphore>>,
+    reading: OnceLock<Arc<Semaphore>>,
+    /// The share of each flag set that has sent a body, by its name; swapped whole when one is added.
+    sets: ArcSwap<BTreeMap<String, Arc<Semaphore>>>,
+    decoding: OnceLock<Arc<Semaphore>>,
     refused: AtomicU64,
+    waited: AtomicU64,
+}
+
+/// The bytes a body holds while it is read and decoded.
+#[derive(Debug)]
+struct Held {
+    all: OwnedSemaphorePermit,
+    set: OwnedSemaphorePermit,
+}
+
+impl Held {
+    fn add(held: &mut Option<Self>, more: Self) {
+        match held {
+            Some(held) => {
+                held.all.merge(more.all);
+                held.set.merge(more.set);
+            }
+            None => *held = Some(more),
+        }
+    }
+}
+
+fn semaphore(bytes: u64) -> Arc<Semaphore> {
+    let bytes = usize::try_from(bytes).unwrap_or(usize::MAX);
+    Arc::new(Semaphore::new(bytes.min(Semaphore::MAX_PERMITS)))
 }
 
 impl Budget {
@@ -101,40 +144,76 @@ impl Budget {
         self.refused.load(Ordering::Relaxed)
     }
 
-    /// The bytes not held by a request, of a budget of `total`.
+    /// Requests that had to wait to be decoded, since the start.
     #[must_use]
-    pub fn free(&self, total: u64) -> u64 {
-        u64::try_from(self.semaphore(total).available_permits()).unwrap_or(u64::MAX)
+    pub fn waited(&self) -> u64 {
+        self.waited.load(Ordering::Relaxed)
     }
 
-    fn semaphore(&self, total: u64) -> &Arc<Semaphore> {
-        self.bytes.get_or_init(|| {
-            let total = usize::try_from(total).unwrap_or(usize::MAX);
-            Arc::new(Semaphore::new(total.min(Semaphore::MAX_PERMITS)))
-        })
+    /// The bytes not held by a body of any flag set, where `limit` is the largest body.
+    #[must_use]
+    pub fn free(&self, limit: u64) -> u64 {
+        u64::try_from(self.reading(limit).available_permits()).unwrap_or(u64::MAX)
     }
 
-    /// Take `bytes` more for the request that holds `held`.
+    fn reading(&self, limit: u64) -> &Arc<Semaphore> {
+        self.reading
+            .get_or_init(|| semaphore(limit.saturating_mul(READ_SHARES)))
+    }
+
+    fn share(&self, set: &str, limit: u64) -> Arc<Semaphore> {
+        if let Some(share) = self.sets.load().get(set) {
+            return Arc::clone(share);
+        }
+        let new = semaphore(limit);
+        self.sets.rcu(|sets| {
+            let mut sets = BTreeMap::clone(sets);
+            sets.entry(set.to_owned())
+                .or_insert_with(|| Arc::clone(&new));
+            sets
+        });
+        self.sets.load().get(set).map_or(new, Arc::clone)
+    }
+
+    /// Take `bytes` more for the request of the flag set `set` that holds `held`.
     fn take(
         &self,
-        total: u64,
+        (set, limit): (&str, u64),
         bytes: usize,
-        held: &mut Option<OwnedSemaphorePermit>,
+        held: &mut Option<Held>,
     ) -> Result<(), CollectError> {
-        let semaphore = Arc::clone(self.semaphore(total));
-        let Some(taken) = u32::try_from(bytes)
-            .ok()
-            .and_then(|bytes| semaphore.try_acquire_many_owned(bytes).ok())
-        else {
-            self.refused.fetch_add(1, Ordering::Relaxed);
-            return Err(CollectError::Busy);
+        let take = |from: Arc<Semaphore>| {
+            u32::try_from(bytes)
+                .ok()
+                .and_then(|bytes| from.try_acquire_many_owned(bytes).ok())
         };
-        if let Some(held) = held {
-            held.merge(taken);
+        // both or neither: what one of the two gave is given back at once
+        let both = (
+            take(self.share(set, limit)),
+            take(Arc::clone(self.reading(limit))),
+        );
+        if let (Some(set), Some(all)) = both {
+            Held::add(held, Held { all, set });
+            Ok(())
         } else {
-            *held = Some(taken);
+            self.refused.fetch_add(1, Ordering::Relaxed);
+            Err(CollectError::Busy)
         }
-        Ok(())
+    }
+
+    /// Wait until a body of `bytes` may be decoded.
+    async fn decode(&self, bytes: usize, limit: u64) -> Result<OwnedSemaphorePermit, CollectError> {
+        let decoding = Arc::clone(self.decoding.get_or_init(|| semaphore(limit)));
+        // a body is never over `limit`, so it fits when the others are done
+        let bytes = u32::try_from(bytes).unwrap_or(u32::MAX);
+        if let Ok(permit) = Arc::clone(&decoding).try_acquire_many_owned(bytes) {
+            return Ok(permit);
+        }
+        self.waited.fetch_add(1, Ordering::Relaxed);
+        decoding
+            .acquire_many_owned(bytes)
+            .await
+            .map_err(|_| CollectError::Unread)
     }
 }
 
@@ -218,16 +297,20 @@ pub async fn collect(
         },
         body,
     ) = request.into_parts();
-    Admitted::of(&mut extensions, &headers, &state.registry).map_err(CollectError::Refused)?;
+    let admitted =
+        Admitted::of(&mut extensions, &headers, &state.registry).map_err(CollectError::Refused)?;
+    let name = admitted.set.as_ref().map_or("", |set| set.name.as_str());
     let limits = state.settings.collector;
     let budget = &state.settings.collector_budget;
-    let (body, held) = read_body(&headers, body, limits.body_bytes, budget).await?;
+    let share = (name, limits.body_bytes);
+    let (body, held) = read_body(&headers, body, share, budget).await?;
     let mut span = trace
         .map_or_else(Trace::off, |Extension(trace)| trace)
         .child("collectEventData", SpanKind::Internal);
     if !is_json(&headers) {
         return Err(CollectError::Invalid);
     }
+    let decoding = budget.decode(body.len(), limits.body_bytes).await?;
     // looked up again after the body, which can take long to arrive: a reload may have taken the key away
     let set = authenticate(&state.registry.load(), &headers);
     let intake = Arc::clone(&state.settings.events);
@@ -237,7 +320,7 @@ pub async fn collect(
         // the bytes are held by the task, which runs to its end also when the client has left
         let decode = move || {
             let taken = take(&body, set, &intake, limits.events);
-            drop((body, held));
+            drop((body, held, decoding));
             taken
         };
         match tokio::task::spawn_blocking(decode).await {
@@ -268,9 +351,10 @@ pub async fn collect(
 async fn read_body(
     headers: &HeaderMap,
     body: Body,
-    limit: u64,
+    share: (&str, u64),
     budget: &Budget,
-) -> Result<(Bytes, Option<OwnedSemaphorePermit>), CollectError> {
+) -> Result<(Bytes, Option<Held>), CollectError> {
+    let (_, limit) = share;
     let declared = headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok())
@@ -293,7 +377,7 @@ async fn read_body(
         if chunk.len() > room.saturating_sub(bytes.len()) {
             return Err(CollectError::TooLarge);
         }
-        budget.take(limit, chunk.len(), &mut held)?;
+        budget.take(share, chunk.len(), &mut held)?;
         bytes.extend_from_slice(&chunk);
     }
     if bytes.is_empty() {
@@ -325,6 +409,7 @@ fn take(
     let batch = decode_events(body, &admission)?;
     set.map_err(CollectError::Refused)?;
     intake.count(batch.received, batch.invalid, batch.not_public);
+    intake.count_oversized(batch.oversized);
     if batch.invalid > 0 || batch.millis > 0 {
         tracing::debug!(
             events = batch.received,
@@ -382,6 +467,46 @@ pub struct Batch {
     pub not_public: u64,
     /// Events whose creation date was not in seconds.
     pub millis: u64,
+    /// Events left out because the copies of the request used up their room.
+    pub oversized: u64,
+    /// An upper bound of the bytes that decoding took besides the body and its text: the names kept for the rule on
+    /// repeated names and the copies for the exporters.
+    pub held: u64,
+}
+
+/// What a decode holds, and what is left for its copies.
+struct Tally {
+    held: usize,
+    copies: usize,
+    /// A copy did not fit since this was last looked at.
+    cut: bool,
+}
+
+impl Tally {
+    const fn new(body: usize) -> Self {
+        Self {
+            held: 0,
+            copies: COPY_FLOOR.saturating_add(body.saturating_mul(COPY_FACTOR)),
+            cut: false,
+        }
+    }
+
+    const fn name(&mut self) {
+        self.held = self.held.saturating_add(NAME_BYTES);
+    }
+
+    /// Take room for a part of a copy; none is left after the first part that does not fit.
+    const fn copy(&mut self, bytes: usize) -> bool {
+        if let Some(left) = self.copies.checked_sub(bytes) {
+            self.copies = left;
+            self.held = self.held.saturating_add(bytes);
+            true
+        } else {
+            self.copies = 0;
+            self.cut = true;
+            false
+        }
+    }
 }
 
 /// The events of a body `{"meta": {...}, "events": [...]}`, read as semaphore reads them.
@@ -406,16 +531,21 @@ pub fn decode_events(body: &[u8], admission: &Admission<'_>) -> Result<Batch, Co
     let text = utf8_lossy_per_byte(body);
     let text = mend_surrogates(&text);
     let over = Cell::new(false);
+    let mut tally = Tally::new(text.len());
     let mut deserializer = serde_json::Deserializer::from_str(&text);
     let batch = (&mut deserializer)
         .deserialize_any(Top {
             admission,
             over: &over,
+            tally: &mut tally,
         })
         .and_then(|batch| deserializer.end().map(|()| batch));
     match batch {
         _ if over.get() => Err(CollectError::TooMany(admission.limit)),
-        Ok(Some(batch)) => Ok(batch),
+        Ok(Some(mut batch)) => {
+            batch.held = u64::try_from(tally.held).unwrap_or(u64::MAX);
+            Ok(batch)
+        }
         Ok(None) | Err(_) => Err(CollectError::Invalid),
     }
 }
@@ -437,6 +567,7 @@ fn spells(name: &str, member: &str) -> bool {
 struct Top<'a> {
     admission: &'a Admission<'a>,
     over: &'a Cell<bool>,
+    tally: &'a mut Tally,
 }
 
 impl<'de> Visitor<'de> for Top<'_> {
@@ -448,27 +579,44 @@ impl<'de> Visitor<'de> for Top<'_> {
 
     fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
         let mut meta = Value::Null;
-        let mut shape = Shape::Null;
+        let mut kind = Kind::Null;
+        let mut members = Members::default();
+        let mut meta_cut = false;
         let mut room = usize::MAX;
         let keep = (self.admission.takes)(EventKind::Feature);
         let mut batch = None;
         while let Some(name) = access.next_key::<String>()? {
             if spells(&name, "meta") {
                 access.next_value_seed(Check {
-                    shape: &mut shape,
+                    kind: &mut kind,
+                    members: &mut members,
+                    tally: self.tally,
                     keep: keep.then(|| Keep::map(&mut meta, &mut room)),
                 })?;
-                if !matches!(shape, Shape::Null | Shape::Object(_)) {
+                meta_cut |= std::mem::take(&mut self.tally.cut);
+                if !matches!(kind, Kind::Null | Kind::Object(_)) {
                     return Err(de::Error::custom("the metadata is not an object"));
                 }
             } else if spells(&name, "events") {
                 batch = access.next_value_seed(Events {
                     admission: self.admission,
                     over: self.over,
+                    tally: self.tally,
                 })?;
             } else {
                 access.next_value::<IgnoredAny>()?;
             }
+        }
+        if meta_cut && let Some(batch) = batch.as_mut() {
+            // every feature event would carry the metadata that did not fit
+            let before = batch.events.len();
+            batch
+                .events
+                .retain(|event| event.kind() != EventKind::Feature);
+            let cut = before.saturating_sub(batch.events.len());
+            batch.oversized = batch
+                .oversized
+                .saturating_add(u64::try_from(cut).unwrap_or(u64::MAX));
         }
         if let (Value::Object(meta), Some(batch)) = (meta, batch.as_mut()) {
             // one map for all events: a copy for each would multiply the size of the body by their number
@@ -487,6 +635,7 @@ impl<'de> Visitor<'de> for Top<'_> {
 struct Events<'a> {
     admission: &'a Admission<'a>,
     over: &'a Cell<bool>,
+    tally: &'a mut Tally,
 }
 
 impl<'de> DeserializeSeed<'de> for Events<'_> {
@@ -511,11 +660,11 @@ impl<'de> Visitor<'de> for Events<'_> {
         Ok(None)
     }
 
-    fn visit_seq<A: SeqAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+    fn visit_seq<A: SeqAccess<'de>>(mut self, mut access: A) -> Result<Self::Value, A::Error> {
         let mut batch = Batch::default();
         while access
             .next_element_seed(Element {
-                events: &self,
+                events: &mut self,
                 batch: &mut batch,
             })?
             .is_some()
@@ -525,12 +674,12 @@ impl<'de> Visitor<'de> for Events<'_> {
 }
 
 /// One element of the list, put into the batch.
-struct Element<'a> {
-    events: &'a Events<'a>,
+struct Element<'a, 'e> {
+    events: &'a mut Events<'e>,
     batch: &'a mut Batch,
 }
 
-impl<'de> DeserializeSeed<'de> for Element<'_> {
+impl<'de> DeserializeSeed<'de> for Element<'_, '_> {
     type Value = ();
 
     fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
@@ -543,7 +692,7 @@ impl<'de> DeserializeSeed<'de> for Element<'_> {
     }
 }
 
-impl<'de> Visitor<'de> for Element<'_> {
+impl<'de> Visitor<'de> for Element<'_, '_> {
     type Value = ();
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -551,22 +700,25 @@ impl<'de> Visitor<'de> for Element<'_> {
     }
 
     fn visit_unit<E: de::Error>(self) -> Result<(), E> {
-        self.batch.add(Fields::default(), self.events.admission);
+        self.batch
+            .add(Fields::default(), self.events.admission, self.events.tally);
         Ok(())
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<(), A::Error> {
         let mut fields = Fields::default();
         while let Some(name) = access.next_key::<String>()? {
-            fields.read(&name, &mut access, self.events.admission)?;
+            fields.read(&name, &mut access, self.events.admission, self.events.tally)?;
         }
-        self.batch.add(fields, self.events.admission);
+        self.batch
+            .add(fields, self.events.admission, self.events.tally);
         Ok(())
     }
 }
 
 impl Batch {
-    fn add(&mut self, fields: Fields, admission: &Admission<'_>) {
+    fn add(&mut self, fields: Fields, admission: &Admission<'_>, tally: &mut Tally) {
+        let cut = std::mem::take(&mut tally.cut);
         self.received = self.received.saturating_add(1);
         let tracking = fields.kind.value == TRACKING;
         if !tracking && !(admission.has_flag)(&fields.key.value) {
@@ -586,7 +738,11 @@ impl Batch {
             self.millis = self.millis.saturating_add(1);
         }
         if (admission.takes)(event.kind()) {
-            self.events.push(event);
+            if cut {
+                self.oversized = self.oversized.saturating_add(1);
+            } else {
+                self.events.push(event);
+            }
         }
     }
 }
@@ -640,6 +796,7 @@ impl Fields {
         name: &str,
         access: &mut A,
         admission: &Admission<'_>,
+        tally: &mut Tally,
     ) -> Result<(), A::Error> {
         let text = [
             ("kind", &mut self.kind),
@@ -673,7 +830,10 @@ impl Fields {
         .find(|(member, ..)| spells(name, member));
         if let Some((_, member, kind)) = map {
             let keep = (admission.takes)(kind);
-            member.put(access.next_value_seed(Reader::Map { keep })?, Read::map);
+            member.put(
+                access.next_value_seed(Reader::Map { keep, tally })?,
+                Read::map,
+            );
             return Ok(());
         }
         if spells(name, "creationDate") {
@@ -687,7 +847,9 @@ impl Fields {
             // one byte more than a value may have, so a used up room says that it is over
             let mut room = MAX_VALUE_BYTES + 1;
             access.next_value_seed(Check {
-                shape: &mut Shape::Null,
+                kind: &mut Kind::Null,
+                members: &mut Members::default(),
+                tally,
                 keep: (admission.takes)(EventKind::Feature)
                     .then(|| Keep::value(&mut self.value, &mut room)),
             })?;
@@ -858,17 +1020,16 @@ impl Read {
 }
 
 /// How a value is read; what is not kept is still checked.
-#[derive(Clone, Copy)]
-enum Reader {
+enum Reader<'t> {
     /// A string, a number, a bool or `null` is kept.
     Scalar,
     /// An object is checked, and copied within its bounds when an exporter takes it.
-    Map { keep: bool },
+    Map { keep: bool, tally: &'t mut Tally },
     /// Nothing is kept.
     Skip,
 }
 
-impl<'de> DeserializeSeed<'de> for Reader {
+impl<'de> DeserializeSeed<'de> for Reader<'_> {
     type Value = Read;
 
     fn deserialize<D: de::Deserializer<'de>>(self, deserializer: D) -> Result<Read, D::Error> {
@@ -876,7 +1037,7 @@ impl<'de> DeserializeSeed<'de> for Reader {
     }
 }
 
-impl<'de> Visitor<'de> for Reader {
+impl<'de> Visitor<'de> for Reader<'_> {
     type Value = Read;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -918,11 +1079,13 @@ impl<'de> Visitor<'de> for Reader {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Read, A::Error> {
-        if let Self::Map { keep } = self {
+        if let Self::Map { keep, tally } = self {
             let mut object = Value::Null;
             let mut room = usize::MAX;
             Check {
-                shape: &mut Shape::Null,
+                kind: &mut Kind::Null,
+                members: &mut Members::default(),
+                tally,
                 keep: keep.then(|| Keep::map(&mut object, &mut room)),
             }
             .visit_map(access)?;
@@ -938,15 +1101,24 @@ impl<'de> Visitor<'de> for Reader {
     }
 }
 
-/// What is left of a value: its kind, and of an object the kinds of its members, which is what the rule on a repeated
-/// name needs. A list keeps nothing.
-enum Shape<'de> {
+/// What is left of a value: its kind, and of an object its number in [`Members`]. A list keeps nothing.
+#[derive(Clone, Copy, Default)]
+enum Kind {
+    #[default]
     Null,
     Bool,
     Number,
     Text,
     List,
-    Object(BTreeMap<Cow<'de, str>, Self>),
+    Object(u32),
+}
+
+/// The kinds of the members of the objects of one value, which is what the rule on a repeated name needs. One table for
+/// all objects: a table for each would cost a node of its own, many times the bytes that the object takes in the body.
+#[derive(Default)]
+struct Members<'de> {
+    kinds: BTreeMap<(u32, Cow<'de, str>), Kind>,
+    objects: u32,
 }
 
 /// A member name, borrowed from the body where it has no escape.
@@ -1013,30 +1185,32 @@ impl<'k> Keep<'k> {
 /// Reads a JSON value over what was read before into the same place, with the answers of `Merge` of an evaluation
 /// context: `null` takes any kind, otherwise the new value must be of the kind that is there.
 struct Check<'s, 'k, 'de> {
-    shape: &'s mut Shape<'de>,
+    kind: &'s mut Kind,
+    members: &'s mut Members<'de>,
+    tally: &'s mut Tally,
     keep: Option<Keep<'k>>,
 }
 
-impl<'de> Check<'_, '_, 'de> {
+impl Check<'_, '_, '_> {
     fn put<E: de::Error>(
         self,
-        shape: Shape<'de>,
+        kind: Kind,
         value: impl FnOnce(&mut Keep<'_>) -> Value,
     ) -> Result<(), E> {
-        if !matches!(self.shape, Shape::Null)
-            && std::mem::discriminant(self.shape) != std::mem::discriminant(&shape)
+        if !matches!(self.kind, Kind::Null)
+            && std::mem::discriminant(self.kind) != std::mem::discriminant(&kind)
         {
             return Err(E::custom("a repeated member has another kind of value"));
         }
-        *self.shape = shape;
+        *self.kind = kind;
         if let Some(mut keep) = self.keep {
             *keep.slot = value(&mut keep);
         }
         Ok(())
     }
 
-    fn scalar<E: de::Error>(self, shape: Shape<'de>, value: Value) -> Result<(), E> {
-        self.put(shape, |keep| {
+    fn scalar<E: de::Error>(self, kind: Kind, value: Value) -> Result<(), E> {
+        self.put(kind, |keep| {
             keep.charge(ENTRY_BYTES);
             value
         })
@@ -1059,7 +1233,7 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
     }
 
     fn visit_unit<E: de::Error>(self) -> Result<(), E> {
-        *self.shape = Shape::Null;
+        *self.kind = Kind::Null;
         if let Some(mut keep) = self.keep {
             keep.charge(ENTRY_BYTES);
             *keep.slot = Value::Null;
@@ -1068,24 +1242,24 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
     }
 
     fn visit_bool<E: de::Error>(self, v: bool) -> Result<(), E> {
-        self.scalar(Shape::Bool, Value::Bool(v))
+        self.scalar(Kind::Bool, Value::Bool(v))
     }
 
     fn visit_i64<E: de::Error>(self, v: i64) -> Result<(), E> {
-        self.scalar(Shape::Number, Value::Number(Number::from(v)))
+        self.scalar(Kind::Number, Value::Number(Number::from(v)))
     }
 
     fn visit_u64<E: de::Error>(self, v: u64) -> Result<(), E> {
-        self.scalar(Shape::Number, Value::Number(Number::from(v)))
+        self.scalar(Kind::Number, Value::Number(Number::from(v)))
     }
 
     fn visit_f64<E: de::Error>(self, v: f64) -> Result<(), E> {
         let number = Number::from_f64(v).ok_or_else(|| E::custom("number out of range"))?;
-        self.scalar(Shape::Number, Value::Number(number))
+        self.scalar(Kind::Number, Value::Number(number))
     }
 
     fn visit_str<E: de::Error>(self, v: &str) -> Result<(), E> {
-        self.put(Shape::Text, |keep| {
+        self.put(Kind::Text, |keep| {
             keep.charge(v.len());
             // past the bound by at least one byte, on a character boundary
             let cut = v.floor_char_boundary(keep.text.saturating_add(4));
@@ -1098,12 +1272,17 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
         let mut items = Vec::new();
         loop {
             let mut item = Value::Null;
-            let copy = keep.as_mut().filter(|keep| keep.has_room(items.len()));
+            let tally = &mut *self.tally;
+            let copy = keep
+                .as_mut()
+                .filter(|keep| !tally.cut && keep.has_room(items.len()));
             // the room before the entry, given back when there is no further entry
             let before = copy.as_ref().map(|keep| *keep.room);
             let copied = copy.is_some();
             let seed = Check {
-                shape: &mut Shape::Null,
+                kind: &mut Kind::Null,
+                members: &mut Members::default(),
+                tally: &mut *self.tally,
                 keep: copy.map(|keep| {
                     keep.charge(ENTRY_BYTES);
                     keep.entry(&mut item)
@@ -1115,25 +1294,32 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
                 }
                 break;
             }
-            if copied {
+            if copied && self.tally.copy(ITEM_BYTES) {
                 items.push(item);
             }
         }
         let seed = Check {
-            shape: self.shape,
+            kind: self.kind,
+            members: self.members,
+            tally: self.tally,
             keep,
         };
-        seed.put(Shape::List, |_| Value::Array(items))
+        seed.put(Kind::List, |_| Value::Array(items))
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<(), A::Error> {
-        if matches!(self.shape, Shape::Null) {
-            *self.shape = Shape::Object(BTreeMap::new());
-        }
-        let Shape::Object(members) = self.shape else {
-            return Err(de::Error::custom(
-                "a repeated member has another kind of value",
-            ));
+        let object = match *self.kind {
+            Kind::Object(object) => object,
+            Kind::Null => {
+                self.members.objects = self.members.objects.saturating_add(1);
+                *self.kind = Kind::Object(self.members.objects);
+                self.members.objects
+            }
+            Kind::Bool | Kind::Number | Kind::Text | Kind::List => {
+                return Err(de::Error::custom(
+                    "a repeated member has another kind of value",
+                ));
+            }
         };
         let mut keep = self.keep;
         if let Some(keep) = keep.as_mut()
@@ -1146,7 +1332,15 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
                 let Value::Object(entries) = &*keep.slot else {
                     return None;
                 };
-                (entries.contains_key(name.as_ref()) || keep.has_room(entries.len())).then(|| {
+                let node = if entries.is_empty() {
+                    OBJECT_BYTES
+                } else {
+                    ENTRY_COPY_BYTES
+                };
+                let fits = !self.tally.cut
+                    && (entries.contains_key(name.as_ref()) || keep.has_room(entries.len()))
+                    && self.tally.copy(node.saturating_add(name.len()));
+                fits.then(|| {
                     keep.charge(ENTRY_BYTES.saturating_add(name.len()));
                     name.as_ref().to_owned()
                 })
@@ -1170,10 +1364,19 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
                 }
                 _ => None,
             };
+            let member = (object, name);
+            let known = self.members.kinds.get(&member).copied();
+            if known.is_none() {
+                self.tally.name();
+            }
+            let mut kind = known.unwrap_or_default();
             access.next_value_seed(Check {
-                shape: members.entry(name).or_insert(Shape::Null),
+                kind: &mut kind,
+                members: &mut *self.members,
+                tally: &mut *self.tally,
                 keep: entry,
             })?;
+            self.members.kinds.insert(member, kind);
         }
         Ok(())
     }
