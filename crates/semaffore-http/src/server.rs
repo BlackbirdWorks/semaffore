@@ -350,6 +350,42 @@ impl<S> MainService<S> {
     }
 
     /// Check the stream routes of `gate` ahead of the inner service: the key first, then the cap on open streams.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use axum::Router;
+    /// use axum::body::Body;
+    /// use axum::extract::Request;
+    /// use axum::http::StatusCode;
+    /// use axum::routing::get;
+    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_testhelpers::FixedClock;
+    /// use semaffore_http::server::{AppState, MainService, Settings};
+    /// use semaffore_http::streams::StreamGate;
+    /// use semaffore_stream::limiter::{Caps, Limiter, Transport, random_jitter};
+    /// use tower::ServiceExt as _;
+    ///
+    /// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// # runtime.block_on(async {
+    /// // no flag set is loaded, so no request has an accepted key
+    /// let state = AppState {
+    ///     registry: Arc::new(Registry::new()),
+    ///     status: Arc::new(Status::new()),
+    ///     clock: Arc::new(FixedClock::epoch()),
+    ///     settings: Arc::new(Settings::default()),
+    /// };
+    /// let clock = Arc::new(Monotonic::start());
+    /// let limiter = Arc::new(Limiter::new(Caps::default(), clock, random_jitter()));
+    /// let gate = StreamGate::new(vec![("/events", Transport::Sse)], limiter);
+    /// let routes = Router::new().route("/events", get(|| async { "events" }));
+    /// let service = MainService::new(routes, &state).with_streams(&state, gate);
+    /// let request = Request::get("/events").body(Body::empty()).unwrap();
+    /// let response = service.oneshot(request).await.unwrap();
+    /// assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    /// # });
+    /// ```
     #[must_use]
     pub fn with_streams(self, state: &AppState, gate: StreamGate) -> Self {
         Self {

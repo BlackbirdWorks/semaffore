@@ -563,6 +563,35 @@ impl Limiter {
     /// and a moment that has passed is not waited for. Semaphore adds the waits up instead (`stream.Limiter.Drain`).
     ///
     /// A dropped call stops the schedule; new streams stay refused.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    ///
+    /// use semaffore_core::poll::Waiter;
+    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_core::source::BoxFuture;
+    /// use semaffore_stream::limiter::{Caller, Caps, Limiter, Reason, Transport, random_jitter};
+    ///
+    /// // a waiter that does not wait; the relay gives `TimerWaiter`
+    /// struct AtOnce;
+    /// impl Waiter for AtOnce {
+    ///     fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+    ///         Box::pin(std::future::ready(()))
+    ///     }
+    /// }
+    ///
+    /// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// # runtime.block_on(async {
+    /// let clock = Arc::new(Monotonic::start());
+    /// let limiter = Arc::new(Limiter::new(Caps::default(), clock, random_jitter()));
+    /// let slot = limiter.acquire(Transport::Sse, Caller::Anonymous).unwrap();
+    /// limiter.drain(Duration::from_secs(10), &AtOnce).await;
+    /// assert!(slot.is_ending());
+    /// let refused = limiter.acquire(Transport::Sse, Caller::Anonymous);
+    /// assert_eq!(refused.err(), Some(Reason::Draining));
+    /// # });
+    /// ```
     pub async fn drain(&self, window: Duration, waiter: &dyn Waiter) {
         self.refuse_new();
         if window.is_zero() {
@@ -590,6 +619,22 @@ impl Limiter {
     }
 
     /// Refuse new streams and end every open one now. The slots stay taken until their streams have ended.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_stream::limiter::{Caller, Caps, Limiter, Transport, random_jitter};
+    ///
+    /// let clock = Arc::new(Monotonic::start());
+    /// let limiter = Arc::new(Limiter::new(Caps::default(), clock, random_jitter()));
+    /// let slot = limiter.acquire(Transport::WebSocket, Caller::Unscoped).unwrap();
+    /// limiter.end_all();
+    /// assert!(slot.is_ending());
+    /// assert_eq!(limiter.open(), 1);
+    /// drop(slot);
+    /// assert_eq!(limiter.open(), 0);
+    /// ```
     pub fn end_all(&self) {
         self.refuse_new();
         for slot in &self.slots {
@@ -611,6 +656,25 @@ fn nanos(duration: Duration) -> u64 {
 /// The place of one open stream, given back when it is dropped.
 ///
 /// A stream keeps its slot for as long as it writes and ends when [`Slot::ended`] resolves.
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use semaffore_core::ratelimit::Monotonic;
+/// use semaffore_stream::limiter::{Caller, Caps, Limiter, Transport, random_jitter};
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+/// # runtime.block_on(async {
+/// let clock = Arc::new(Monotonic::start());
+/// let limiter = Arc::new(Limiter::new(Caps::default(), clock, random_jitter()));
+/// let slot = limiter.acquire(Transport::Sse, Caller::Anonymous).unwrap();
+/// assert!(!slot.is_ending());
+/// slot.release();
+/// // resolves at once: the stream has been told to end
+/// slot.ended().await;
+/// assert_eq!(limiter.open(), 0);
+/// # });
+/// ```
 pub struct Slot {
     limiter: Arc<Limiter>,
     id: u64,

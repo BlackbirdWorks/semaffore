@@ -633,6 +633,56 @@ mod rows {
         server.end().await;
     }
 
+    /// The stream ends while its last data is still queued for a socket that takes nothing: the limit stays.
+    #[tokio::test(start_paused = true)]
+    async fn an_ended_http2_stream_keeps_the_limit_of_the_socket_for_what_is_still_queued() {
+        let (events, received) = mpsc::channel(1);
+        let (dropped, ended) = oneshot::channel();
+        let ends = Ends::default();
+        *ends.events.lock().unwrap() = Some(received);
+        *ends.dropped.lock().unwrap() = Some(dropped);
+        let server = start_narrow(&ends, Limits::api(true, DEFAULT_DRAIN).with_streams());
+        let (send, mut connection) = h2::client::Builder::new()
+            .initial_window_size(1 << 30)
+            .initial_connection_window_size(1 << 30)
+            .handshake::<_, Bytes>(narrow(server.address).await)
+            .await
+            .expect("handshake");
+        let request = axum::http::Request::get("http://x/events")
+            .body(())
+            .expect("request");
+        let mut body = {
+            let asked = async {
+                let mut send = send.ready().await.expect("ready");
+                let (response, _) = send.send_request(request, true).expect("send");
+                response.await.expect("head").into_body()
+            };
+            tokio::select! {
+                answered = asked => answered,
+                over = &mut connection => panic!("closed: {over:?}"),
+            }
+        };
+        let length = 300 * 1024;
+        events
+            .send(Bytes::from(vec![b'x'; length]))
+            .await
+            .expect("open");
+        drop(events);
+        ended.await.expect("the body is dropped");
+        // nothing is read for longer than one write may take
+        tokio::time::sleep(SHORT_WRITE).await;
+        tokio::spawn(connection);
+        let mut seen = 0_usize;
+        while let Some(Ok(data)) = body.data().await {
+            body.flow_control()
+                .release_capacity(data.len())
+                .expect("window");
+            seen = seen.saturating_add(data.len());
+        }
+        assert!(seen < length, "the connection was not closed: {seen}");
+        server.end().await;
+    }
+
     /// The descriptors of this process that are the server's side of `client`.
     fn descriptors_of(client: &TcpStream) -> usize {
         let port = |address: std::io::Result<SocketAddr>| {

@@ -1025,8 +1025,8 @@ struct Requests {
     unflushed: AtomicBool,
     /// The body that waits for that.
     flushed: AtomicWaker,
-    /// HTTP/2: the open [`Streamed`] answers.
-    streams: AtomicUsize,
+    /// HTTP/2: the connection has carried a [`Streamed`] answer, so its socket is under the limit of one write.
+    streamed: AtomicBool,
     /// The writer of a connection that was handed over: woken when the listener closes it.
     writer: AtomicWaker,
     /// The listener closed a connection that was handed over.
@@ -1051,7 +1051,7 @@ impl Requests {
             changed: Notify::new(),
             unflushed: AtomicBool::new(false),
             flushed: AtomicWaker::new(),
-            streams: AtomicUsize::new(0),
+            streamed: AtomicBool::new(false),
             writer: AtomicWaker::new(),
             cut: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -1219,22 +1219,6 @@ enum BodyLimit {
     EachOverH1,
 }
 
-/// Counts a [`Streamed`] answer of an HTTP/2 connection for as long as its body lives.
-struct OpenStream(Arc<Requests>);
-
-impl OpenStream {
-    fn new(connection: &Arc<Requests>) -> Self {
-        connection.streams.fetch_add(1, Ordering::AcqRel);
-        Self(Arc::clone(connection))
-    }
-}
-
-impl Drop for OpenStream {
-    fn drop(&mut self) {
-        self.0.streams.fetch_sub(1, Ordering::AcqRel);
-    }
-}
-
 /// The response body of a request: it holds the request in flight until the last frame has been handed to the
 /// connection, and it fails at the write limit, as `WriteTimeout` of `net/http` covers the whole response.
 struct Sent {
@@ -1248,7 +1232,6 @@ struct Sent {
     until: Option<Deadline>,
     /// HTTP/2 only: the limit of each write of a [`Streamed`] answer.
     each: Option<Duration>,
-    _open: Option<OpenStream>,
     /// HTTP/1.1 only: the connection of a [`Streamed`] answer, which says when the last frame has left.
     one_at_a_time: Option<Arc<Requests>>,
 }
@@ -1263,11 +1246,11 @@ enum SentError {
 
 impl Sent {
     fn new(inner: axum::body::Body, enter: Enter, limit: BodyLimit, h2: bool) -> Self {
-        let (mut open, mut one_at_a_time) = (None, None);
+        let mut one_at_a_time = None;
         let (until, each) = match limit {
             BodyLimit::Whole(until) => (until, None),
             BodyLimit::EachOverH2(each) => {
-                open = Some(OpenStream::new(&enter.connection));
+                enter.connection.streamed.store(true, Ordering::Release);
                 (None, Some(each))
             }
             BodyLimit::EachOverH1 => {
@@ -1287,7 +1270,6 @@ impl Sent {
             enter: held,
             until: until.map(Deadline::new),
             each,
-            _open: open,
             one_at_a_time,
         }
     }
@@ -1534,7 +1516,9 @@ impl<S> Guarded<S> {
     }
 
     /// HTTP/2: what a stream has sent waits in the connection, past the limit of its task, once the windows let it. So
-    /// while a stream is open the socket has to take something within the limit of one write.
+    /// from its first stream on the socket has to take something within the limit of one write. This holds after the last
+    /// stream has ended too: what it sent may still be queued, and a flush that completes does not say otherwise (`h2`
+    /// flushes between frames).
     fn within_stream_socket<T>(
         &mut self,
         cx: &mut Context<'_>,
@@ -1543,7 +1527,7 @@ impl<S> Guarded<S> {
         let Some(each) = self.limits.stream_write else {
             return polled;
         };
-        if polled.is_ready() || self.requests.streams.load(Ordering::Acquire) == 0 {
+        if polled.is_ready() || !self.requests.streamed.load(Ordering::Acquire) {
             self.write = None;
             return polled;
         }

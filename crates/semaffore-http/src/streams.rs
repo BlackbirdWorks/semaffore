@@ -53,7 +53,7 @@ pub fn query_value<'a>(raw: &'a str, name: &str) -> Option<Cow<'a, [u8]>> {
         .filter(|pair| !pair.is_empty() && !pair.contains(';'))
         .find_map(|pair| {
             let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
-            if key != name && *unescaped(key)? != *name.as_bytes() {
+            if *unescaped(key)? != *name.as_bytes() {
                 return None;
             }
             unescaped(value)
@@ -129,6 +129,27 @@ impl StreamRefusal {
 ///
 /// The slot is given back when the last clone of it is dropped, so the handler moves it into what writes the stream
 /// (the body of the answer, or the task of an upgraded connection), which ends when [`Slot::ended`] resolves.
+///
+/// Only [`StreamGate`] makes one; the handler of a stream route reads it from the request:
+///
+/// ```
+/// use axum::extract::Request;
+/// use axum::http::StatusCode;
+/// use semaffore_http::streams::OpenStream;
+///
+/// async fn events(request: Request) -> StatusCode {
+///     let Some(stream) = request.extensions().get::<OpenStream>() else {
+///         return StatusCode::NOT_FOUND;
+///     };
+///     let (_slot, _set) = (stream.slot(), stream.flag_set());
+///     StatusCode::OK
+/// }
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+/// // a request that did not pass a gate has none
+/// let request = Request::new(axum::body::Body::empty());
+/// assert_eq!(runtime.block_on(events(request)), StatusCode::NOT_FOUND);
+/// ```
 #[derive(Clone)]
 pub struct OpenStream {
     slot: Arc<Slot>,
@@ -166,7 +187,23 @@ pub struct StreamGate {
 }
 
 impl StreamGate {
-    /// The gate of `routes`, each a whole path with the transport it serves.
+    /// The gate of `routes`, each a whole path with the transport it serves. [`MainService::with_streams`] puts it ahead
+    /// of the router.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_http::streams::StreamGate;
+    /// use semaffore_stream::limiter::{Caps, Limiter, Transport, random_jitter};
+    ///
+    /// let clock = Arc::new(Monotonic::start());
+    /// let limiter = Arc::new(Limiter::new(Caps::default(), clock, random_jitter()));
+    /// let gate = StreamGate::new(vec![("/events", Transport::Sse)], limiter).with_debug(true);
+    /// assert!(format!("{gate:?}").contains("/events"));
+    /// ```
+    ///
+    /// [`MainService::with_streams`]: crate::server::MainService::with_streams
     #[must_use]
     pub const fn new(routes: Vec<(&'static str, Transport)>, limiter: Arc<Limiter>) -> Self {
         Self {

@@ -355,6 +355,15 @@ mod rows {
         for (name, query, want) in cases {
             assert_eq!(query_value(&query, "apiKey").as_deref(), want, "{name}");
         }
+        // the name in the query is decoded before it is compared, as `url.ParseQuery` does
+        let asked = [
+            ("a plus is a space", "a+b=1", "a+b", None),
+            ("the decoded name", "a+b=1", "a b", Some(&b"1"[..])),
+            ("a name that does not parse", "%zz=1", "%zz", None),
+        ];
+        for (case, query, name, want) in asked {
+            assert_eq!(query_value(query, name).as_deref(), want, "{case}");
+        }
     }
 
     #[tokio::test]
