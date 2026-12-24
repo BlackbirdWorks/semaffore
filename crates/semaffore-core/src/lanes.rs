@@ -1238,8 +1238,9 @@ impl Gather {
             lost.extend(out.twice.iter().cloned());
         }
         // semaphore, `Readiness.state`: an invalid flag set file, one that lost a claim included, is `degraded`,
-        // before `empty`
+        // before `empty`. The cut read of the `flags` block is such a file until the block is read
         let invalid = !lost.is_empty()
+            || slots.cut.is_some()
             || slots
                 .outs
                 .iter()
