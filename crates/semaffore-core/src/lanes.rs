@@ -550,12 +550,11 @@ fn holds_start(key: &LaneKey, out: Option<&LaneOut>) -> bool {
 /// What the start bound asks: the flag set sources that were never read and the `flags` block that has not answered.
 fn start_places(slots: &Slots) -> StartPlaces {
     let never_read = waiting_for(slots.order.iter().zip(&slots.outs).map(|((key, _), out)| {
-        let read = out.as_ref().map_or_else(
-            // semaphore: a place whose restored copy is served is not waited for at the bound
-            || matches!(key, LaneKey::Source(source) if slots.cached.contains(&source.connection)),
-            |out| !out.unread,
-        );
-        (key, read)
+        // semaphore `Consumer.decide`: a source of a connection that the cache directory brought back is not one that
+        // was never read, whatever its passes did
+        let cached =
+            matches!(key, LaneKey::Source(source) if slots.cached.contains(&source.connection));
+        (key, cached || out.as_ref().is_some_and(|out| !out.unread))
     }));
     // the block while its first look runs: nothing answered, or only what was restored for it is served
     let block = slots
@@ -942,6 +941,14 @@ impl Gather {
     /// as cut, and what was restored for it is served no more until the block is read.
     pub(crate) fn cut_at_bound(&self) {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        // a pass that was merging when the bound fell has told the readiness without it: said again under the merge lock
+        if slots
+            .outs
+            .iter()
+            .any(|slot| slot.as_ref().is_none_or(|out| out.unread))
+        {
+            self.status.degraded_at_bound();
+        }
         let Some(read) = start_places(&slots).block_waiting else {
             return;
         };
@@ -1003,7 +1010,13 @@ impl Gather {
         let Some(index) = slots.order.iter().position(|(known, _)| known == key) else {
             return;
         };
-        if let (Some(slot), Some(out)) = (slots.outs.get_mut(index), restored.out) {
+        // the bound fell while the copy was being made ready: nothing restored for the block is served
+        let cut = matches!(key, LaneKey::Default(_)) && slots.cut.is_some();
+        if let (Some(slot), Some(mut out)) = (slots.outs.get_mut(index), restored.out) {
+            if cut {
+                out.entries.clear();
+                out.modified.clear();
+            }
             *slot = Some(out);
         }
         for ghost in restored.ghosts {

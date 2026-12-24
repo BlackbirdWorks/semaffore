@@ -5134,6 +5134,8 @@ impl Loader {
         self.listing_failures.clear();
         self.unlisted.clear();
         self.listing = Listing::Read;
+        // a pass that was abandoned or panicked never handed this on
+        self.listed_entry = Listed::Nothing;
         self.found_set_files = None;
         self.incomplete = false;
         self.round.begin();

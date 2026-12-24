@@ -1237,6 +1237,11 @@ impl Status {
         self.start_places.store(Some(Arc::new(places)));
     }
 
+    /// The start bound left a place unread: `/readyz` says `degraded`.
+    pub(crate) fn degraded_at_bound(&self) {
+        self.degraded.store(true, Ordering::Release);
+    }
+
     /// Call `hook` when the start bound ends the first pull: one merge of places runs over a status.
     pub(crate) fn on_bound(&self, hook: impl Fn() + Send + Sync + 'static) {
         let _ = self.bound_hook.set(BoundHook(Box::new(hook)));

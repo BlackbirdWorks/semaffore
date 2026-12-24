@@ -156,8 +156,10 @@ pub(crate) async fn run_writer(
         // The invariant: the copy accepts no API key that the running relay refuses. So it is made of the served flag
         // sets and nothing else, and it does not wait until every source was read: a set that is removed, renamed, not
         // valid or without its claim leaves the copy although another source is unread. A source that is down takes
-        // nothing away, because its restored flag sets are served. Only a save that fails leaves an older copy, and it
-        // is tried again after each pass and at the stop. (semaphore does not wait for an unread source either, #838.)
+        // nothing away while its restored flag sets are served. The `flags` block is the exception: cut at the start
+        // bound, it is served no more and leaves the copy too, as in semaphore. Only a save that fails leaves an older
+        // copy, and it is tried again after each pass and at the stop. (semaphore does not wait for an unread source
+        // either, #838.)
         let now: Vec<Arc<SetRecord>> = registry
             .load()
             .sets()

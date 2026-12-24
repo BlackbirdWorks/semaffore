@@ -5745,8 +5745,16 @@ async fn the_start_bound_fails_the_start_only_for_a_flag_set_source_never_read()
     }
 }
 
+/// How the first pass of a restored flag set source stands when the start bound falls.
+#[derive(Clone, Copy)]
+enum FirstPass {
+    Hangs,
+    Panics,
+    RunsPastItsBound,
+}
+
 /// semaphore `Consumer.decide`: a flag set source whose restored copy is served is no place that was never read, so the
-/// start bound ends the wait for its listing and does not fail the start.
+/// start bound ends the wait for its listing and does not fail the start, whatever its first pass did.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_restored_source_that_never_answers_is_ready_at_the_start_bound() {
     let saved = |restores| Saved {
@@ -5754,27 +5762,53 @@ async fn a_restored_source_that_never_answers_is_ready_at_the_start_bound() {
         records: watch::channel(Vec::new()).0,
         restores,
     };
-    let first_cache = saved(Vec::new());
-    let records = first_cache.records.clone();
-    let mut writes = records.subscribe();
-    let a = Double::new(SET, ONE);
-    let first = Rig::start_cached(&[Arc::clone(&a)], &[0], Some(first_cache));
-    let saved_one = tokio::time::timeout(scaled(GUARD), writes.wait_for(|sets| !sets.is_empty()))
-        .await
-        .is_ok_and(|waited| waited.is_ok());
-    assert!(saved_one, "no save");
-    first.stopped().await;
-    let cache = saved(records.borrow().clone());
+    for (name, first_pass) in [
+        ("the first pass hangs", FirstPass::Hangs),
+        ("the first pass panics", FirstPass::Panics),
+        (
+            "the first pass is abandoned at its bound",
+            FirstPass::RunsPastItsBound,
+        ),
+    ] {
+        let first_cache = saved(Vec::new());
+        let records = first_cache.records.clone();
+        let mut writes = records.subscribe();
+        let a = Double::new(SET, ONE);
+        let first = Rig::start_cached(&[Arc::clone(&a)], &[0], Some(first_cache));
+        let saved_one =
+            tokio::time::timeout(scaled(GUARD), writes.wait_for(|sets| !sets.is_empty()))
+                .await
+                .is_ok_and(|waited| waited.is_ok());
+        assert!(saved_one, "{name}: no save");
+        first.stopped().await;
+        let cache = saved(records.borrow().clone());
 
-    a.hang.store(true, Ordering::SeqCst);
-    let rig = Rig::start_cached(&[Arc::clone(&a)], &[0], Some(cache));
-    rig.status.bootstrapped();
-    a.parked().await;
-    assert!(!rig.status.flag_sources_read());
+        match first_pass {
+            FirstPass::Panics => a.panics.store(true, Ordering::SeqCst),
+            FirstPass::Hangs | FirstPass::RunsPastItsBound => a.hang.store(true, Ordering::SeqCst),
+        }
+        let rig = Rig::start_cached(&[Arc::clone(&a)], &[0], Some(cache));
+        rig.status.bootstrapped();
+        a.parked().await;
+        match first_pass {
+            FirstPass::Hangs => {}
+            FirstPass::Panics => rig.passes(1).await,
+            FirstPass::RunsPastItsBound => {
+                rig.bound.tick();
+                rig.passes(1).await;
+            }
+        }
+        assert!(!rig.status.flag_sources_read(), "{name}");
 
-    assert!(!start_bound_falls(&rig.status));
-    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
-    rig.stopped().await;
+        assert!(!start_bound_falls(&rig.status), "{name}");
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("degraded"),
+            "{name}"
+        );
+        assert_eq!(rig.serves("x"), Some(1), "{name}: the restored copy");
+        rig.stopped().await;
+    }
 }
 
 /// How the first of two flag set sources stands when the start bound falls, beside one that was never read.
@@ -5836,6 +5870,11 @@ async fn the_line_of_the_start_bound_names_the_places_that_were_never_read() {
 /// A double that holds one flag file of the `flags` block, and a cache with the copy that an earlier run of the block
 /// saved.
 async fn restored_block() -> (Arc<Double>, Saved) {
+    restored_block_of(block_of_one_file).await
+}
+
+/// [`restored_block`] for the block that `block` defines; every place of it that the double does not hold is empty.
+async fn restored_block_of(block: fn() -> DefaultSet) -> (Arc<Double>, Saved) {
     let saved = |restores| Saved {
         names: watch::channel(Vec::new()).0,
         records: watch::channel(Vec::new()).0,
@@ -5846,11 +5885,12 @@ async fn restored_block() -> (Arc<Double>, Saved) {
     let mut writes = records.subscribe();
     let a = Double::new(SET, ONE);
     a.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
+    a.put(SEGMENTS_FILE, SEGMENTS);
     let first = Rig::start_from(
         &[Arc::clone(&a)],
         &[],
         Some(Box::new(first_cache)),
-        Some(block_of_one_file()),
+        Some(block()),
     );
     let saved_one = tokio::time::timeout(scaled(GUARD), writes.wait_for(|sets| !sets.is_empty()))
         .await
@@ -5912,6 +5952,7 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
         ("the read runs past its bound", AfterCut::RunsPastItsBound),
     ] {
         let (a, cache) = restored_block().await;
+        let mut saves = cache.names.subscribe();
         a.gated.store(true, Ordering::SeqCst);
         let looks = a.lists().saturating_add(1);
         let rig = Rig::start_from(
@@ -5929,6 +5970,13 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
         assert_eq!(rig.serves("default"), None, "{name}: after the bound");
         assert_eq!(info_of_the_sources(&rig), gone, "{name}: after");
         assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+        // semaphore persists the generation that it serves: the copy of the cut block leaves the cache directory
+        let dropped = tokio::time::timeout(scaled(GUARD), async {
+            // the restored copy is what was saved already, so a change is a save after the cut
+            saves.changed().await.is_ok() && saves.wait_for(Vec::is_empty).await.is_ok()
+        })
+        .await;
+        assert_eq!(dropped, Ok(true), "{name}: the copy");
 
         match then {
             AfterCut::Answers => a.gate.add_permits(100),
@@ -5947,6 +5995,122 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
         assert_eq!(&info_of_the_sources(&rig), want, "{name}: the read ended");
         rig.stopped().await;
     }
+}
+
+/// Where [`block_with_segments`] keeps its segments file.
+const SEGMENTS_FILE: &str = "segs/s.yaml";
+
+/// [`block_of_one_file`] that names a segments file too.
+fn block_with_segments() -> DefaultSet {
+    let mut block = block_of_one_file();
+    block.segments.push(semaffore_config::Entry {
+        connection: Some("c0".to_owned()),
+        key: Some(SEGMENTS_FILE.to_owned()),
+        prefix: None,
+    });
+    block
+}
+
+/// A read that listed a place and was abandoned says nothing of the next one: after the start bound cut the `flags`
+/// block, a next read that lists nothing leaves the block cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_of_an_abandoned_read_does_not_end_the_cut_of_the_next_one() {
+    let (a, cache) = restored_block_of(block_with_segments).await;
+    a.gated.store(true, Ordering::SeqCst);
+    // the place answers that it holds nothing, which no later pass is given again without asking
+    *a.list_fails.lock().unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::NotFound);
+    *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some(SEGMENTS_FILE);
+    let looks = a.lists().saturating_add(1);
+    let rig = Rig::start_from(
+        &[Arc::clone(&a)],
+        &[],
+        Some(Box::new(cache)),
+        Some(block_with_segments()),
+    );
+    rig.status.bootstrapped();
+    a.listed(looks).await;
+    assert!(!start_bound_falls(&rig.status));
+
+    a.gate.add_permits(100);
+    a.parked().await;
+    rig.bound.tick();
+    rig.passes(1).await;
+    assert_eq!(rig.serves("default"), None, "abandoned");
+
+    a.fail.store(true, Ordering::SeqCst);
+    rig.schedule.tick();
+    rig.passes(2).await;
+    assert_eq!(rig.serves("default"), None, "a read that listed nothing");
+    assert_eq!(
+        info_of_the_sources(&rig).get("flagSets"),
+        Some(&0.into()),
+        "/info"
+    );
+    rig.stopped().await;
+}
+
+/// A restore that ends when the test says so.
+struct Late {
+    cache: Saved,
+    asked: Arc<Semaphore>,
+    ready: Arc<Semaphore>,
+}
+
+impl SnapshotCache for Late {
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+        Box::pin(async {
+            self.asked.add_permits(1);
+            let _ready = self.ready.acquire().await;
+            self.cache.restore().await
+        })
+    }
+
+    fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+        self.cache.save(sets)
+    }
+}
+
+/// The start bound can fall while the copy of the cache directory is still being made ready: a `flags` block that was
+/// cut then serves nothing of the copy that arrives afterwards.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_restored_after_the_start_bound_cut_the_block_is_not_served() {
+    let (a, cache) = restored_block().await;
+    a.gated.store(true, Ordering::SeqCst);
+    let looks = a.lists().saturating_add(1);
+    let (asked, ready) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
+    let cache = Late {
+        cache,
+        asked: Arc::clone(&asked),
+        ready: Arc::clone(&ready),
+    };
+    let rig = Rig::start_from(
+        &[Arc::clone(&a)],
+        &[],
+        Some(Box::new(cache)),
+        Some(block_of_one_file()),
+    );
+    rig.status.bootstrapped();
+    // the restore is asked for once the places are known
+    let restoring = tokio::time::timeout(scaled(GUARD), asked.acquire())
+        .await
+        .is_ok_and(|asked| asked.is_ok());
+    assert!(restoring, "no restore");
+    assert!(!start_bound_falls(&rig.status));
+
+    ready.add_permits(1);
+    a.listed(looks).await;
+    assert_eq!(rig.serves("default"), None, "the restored copy");
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(
+        info_of_the_sources(&rig),
+        serde_json::json!({
+            "restoredUnconfirmed": null,
+            "invalid": ["flags c0/setblock/: the read took longer than the start deadline allowed"],
+            "invalidCount": 1,
+            "flagSets": 0,
+        })
+    );
+    rig.stopped().await;
 }
 
 /// The cut of the start bound belongs to the read it cut: a `flags` block that a later reload adds again is not listed
@@ -5972,11 +6136,16 @@ async fn a_flags_block_added_after_the_start_bound_was_not_cut() {
             default_set,
         });
     };
+    // no lane is left once the block is gone, so no tick brings a further pass: the reload's own merge is waited for
+    let mut passes = rig.status.subscribe();
     reload(None);
-    rig.tick_until("the block is gone", || {
-        info_of_the_sources(&rig).get("invalidCount") == Some(&0.into())
-    })
-    .await;
+    let gone = tokio::time::timeout(
+        scaled(GUARD),
+        passes.wait_for(|_| info_of_the_sources(&rig).get("invalidCount") == Some(&0.into())),
+    )
+    .await
+    .is_ok_and(|waited| waited.is_ok());
+    assert!(gone, "the block is gone");
     let looks = a.lists().saturating_add(1);
     reload(Some(block_of_one_file()));
     a.listed(looks).await;
