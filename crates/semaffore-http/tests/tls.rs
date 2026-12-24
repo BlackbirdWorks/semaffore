@@ -18,7 +18,7 @@ mod rows {
     use rustls::pki_types::{CertificateDer, ServerName};
     use semaffore_eval::Clock;
     use semaffore_http::listen::{
-        DEFAULT_DRAIN, Limits, NoDelay, TlsListener, serve_any, serve_tls,
+        Connections, Counted, DEFAULT_DRAIN, Limits, NoDelay, TlsListener, serve_any, serve_tls,
     };
     use semaffore_http::tls::{
         CertRegistry, CertSource, Identity, PairFault, Redacted, SelfSignedSpec, TlsError,
@@ -178,6 +178,18 @@ mod rows {
         clock: Arc<FixedAt>,
         gate: Option<Arc<Gate>>,
     ) -> Running {
+        let connections = Arc::default();
+        start_counted(settings, (handshake, pending), clock, gate, connections).await
+    }
+
+    /// [`start_bounded`] with the connections of the listener, and their limit.
+    async fn start_counted(
+        settings: TlsSettings,
+        (handshake, pending): (Duration, usize),
+        clock: Arc<FixedAt>,
+        gate: Option<Arc<Gate>>,
+        connections: Arc<Connections>,
+    ) -> Running {
         let registry = Arc::new(CertRegistry::default());
         let identity = Identity::load(settings, Arc::clone(&registry), clock)
             .await
@@ -192,7 +204,7 @@ mod rows {
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             let _ = serve_tls(
-                listener,
+                Counted::new(listener, connections),
                 routes(gate),
                 tls,
                 Limits::api(false, DEFAULT_DRAIN),
@@ -591,6 +603,50 @@ mod rows {
             assert!(answer.ends_with("pong"), "{answer}");
         }
         assert_eq!(running.failures.load(Ordering::Relaxed), 0);
+        drop(held);
+        running.stop().await;
+    }
+
+    // the connection limit is reached before the bound on handshakes: the client is never accepted to ask for a place
+    #[tokio::test]
+    async fn a_listener_at_its_connection_limit_closes_its_oldest_silent_handshake() {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        let connections = Arc::new(Connections::new(NonZeroUsize::new(2)));
+        let running = start_counted(
+            settings(files.source(), true, false),
+            (Duration::from_hours(24), 1024),
+            clock(),
+            None,
+            Arc::clone(&connections),
+        )
+        .await;
+        let held = hold_clock();
+        let mut oldest = TcpStream::connect(running.address).await.expect("connect");
+        let mut newer = TcpStream::connect(running.address).await.expect("connect");
+        until("both are accepted", || connections.open() == 2).await;
+        let client = client(&authority.pem, running.address, false);
+        let url = format!("https://localhost:{}/ping", running.address.port());
+        let request = tokio::spawn(client.get(url).send());
+        // far less than the handshake timeout: only the limit ends the silent ones
+        for _ in 0..60 {
+            if running.failures.load(Ordering::Relaxed) > 0 {
+                break;
+            }
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        // the client takes the place of the oldest; the listener is full again, so the other silent one goes too
+        for silent in [&mut oldest, &mut newer] {
+            let mut rest = Vec::new();
+            let read = tokio::time::timeout(BOUND, silent.read_to_end(&mut rest))
+                .await
+                .expect("the server closes it");
+            assert!(matches!(read, Ok(0)), "{read:?}");
+        }
+        let answer = request.await.expect("task").expect("answer");
+        assert_eq!(answer.status(), 200);
+        assert_eq!(running.failures.load(Ordering::Relaxed), 2);
         drop(held);
         running.stop().await;
     }

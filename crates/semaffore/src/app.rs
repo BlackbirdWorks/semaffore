@@ -1298,6 +1298,11 @@ async fn serve_listeners(
     };
     let (main_listener, main_address, main_tls, main_limits) = listeners.main;
     let connections = state.settings.connections.clone();
+    if listeners.ops.is_none() && connections.api.max().is_some() {
+        tracing::warn!(
+            "maxConnections is set on the only listener: at the limit the health probes wait too; add a listener with the role ops"
+        );
+    }
     let main_listener = Counted::new(main_listener, connections.api);
     let server = Box::pin(async {
         // no tracer: the bare service is served, with no wrapper and no span

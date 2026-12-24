@@ -36,9 +36,12 @@ server:
 ```
 
 - At the limit a new connection waits in the queue of the kernel and is served once another closes. It is not refused.
+- At the limit of a TLS listener, a handshake that is 3 seconds old is closed (the oldest first, one at a time), so
+  silent clients do not hold the places for the whole handshake timeout.
 - An idle kept-alive connection and a TLS handshake in progress count too. A proxy in front holds many connections by
   design: set the limit well above what it keeps, or its requests wait.
-- The probes on the same listener wait too. Put them on an ops listener without a limit.
+- The probes on the same listener wait too. Put them on an ops listener without a limit; the relay warns at the start
+  when the only listener has a limit.
 - `GET /info` of the ops listener shows `connections` (`name`, `open`, `max`) for each listener that has a limit.
 - semaphore has no such key, and neither has an older version of this relay: both refuse a file that uses it. Remove the
   key before you go back.

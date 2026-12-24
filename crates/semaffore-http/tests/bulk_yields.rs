@@ -3,7 +3,9 @@
 #![cfg(test)]
 
 use std::fmt::Write as _;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::Poll;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -13,6 +15,7 @@ use base64::engine::general_purpose::STANDARD;
 use jiff::Timestamp;
 use semaffore_config::ApiKey;
 use semaffore_core::state::{Registry, Snapshot, Status};
+use semaffore_core::usage::UsageLedger;
 use semaffore_eval::{Clock, Queries};
 use semaffore_http::server::{AppState, MainService, Settings, router};
 use serde_json::{Value, json};
@@ -70,6 +73,10 @@ quick:
 }
 
 fn relay(events: &Events) -> MainService<Router> {
+    counted_relay(events, None)
+}
+
+fn counted_relay(events: &Events, usage: Option<Arc<UsageLedger>>) -> MainService<Router> {
     let flags = semaffore_testhelpers::flags(&flags()).unwrap().0;
     let queries = Queries::for_flags(flags.values());
     let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
@@ -81,29 +88,38 @@ fn relay(events: &Events) -> MainService<Router> {
         Arc::default(),
     );
     let registry = Arc::new(Registry::new());
+    if let Some(usage) = &usage {
+        registry.count_into(Arc::clone(usage));
+    }
     registry.store(Snapshot::new(vec![set]));
     router(AppState {
         registry,
         status: Arc::new(Status::new()),
         clock: Arc::new(Told(Arc::clone(events))),
-        settings: Arc::new(Settings::default()),
+        settings: Arc::new(Settings {
+            usage,
+            ..Settings::default()
+        }),
     })
 }
 
-async fn ask(relay: MainService<Router>, path: &str, list: &[&str]) -> Value {
+fn request(path: &str, list: &[&str]) -> Request<Body> {
     let mut context = json!({"targetingKey": "user-1", "limit": 5});
     if !list.is_empty() {
         context["semaphore"] = json!({"flagList": list});
     }
-    let request = Request::post(format!("/ofrep/v1/evaluate/flags{path}"))
+    Request::post(format!("/ofrep/v1/evaluate/flags{path}"))
         .header(header::CONTENT_TYPE, "application/json")
         .header(
             "x-api-key",
             String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap(),
         )
         .body(Body::from(json!({"context": context}).to_string()))
-        .unwrap();
-    let response = relay.oneshot(request).await.unwrap();
+        .unwrap()
+}
+
+async fn ask(relay: MainService<Router>, path: &str, list: &[&str]) -> Value {
+    let response = relay.oneshot(request(path, list)).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK, "{path} {list:?}");
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
     serde_json::from_slice(&body).unwrap()
@@ -156,4 +172,34 @@ async fn a_bulk_that_yields_answers_each_flag_as_it_is_answered_alone() {
         .map(|flag| (&flag["value"], &flag["errorCode"]))
         .collect();
     assert_eq!(got, vec![(&Value::Bool(false), &Value::Null); HEAVY]);
+}
+
+/// semaphore counts no usage for a request that ended: no client received its answer.
+#[tokio::test]
+async fn a_bulk_that_is_given_up_in_progress_counts_no_usage() {
+    let cases = [("given up", true, 0), ("answered", false, HEAVY + 2)];
+    for (name, give_up, want) in cases {
+        let events = Events::default();
+        let usage = Arc::new(UsageLedger::new());
+        let relay = counted_relay(&events, Some(Arc::clone(&usage)));
+        let mut bulk = Box::pin(relay.oneshot(request("", &[])));
+        if give_up {
+            // the first poll ends at the first yield
+            assert!(poll_once(bulk.as_mut()).await.is_pending(), "{name}");
+            let seen = events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            assert!(seen.contains(&"bulk evaluates"), "{name}: {seen:?}");
+            drop(bulk);
+        } else {
+            assert_eq!(bulk.await.unwrap().status(), StatusCode::OK, "{name}");
+        }
+        assert_eq!(usage.drain().len(), want, "{name}");
+    }
+}
+
+/// What one poll of `future` gives.
+async fn poll_once<F: Future + Unpin>(mut future: F) -> Poll<F::Output> {
+    std::future::poll_fn(|context| Poll::Ready(Pin::new(&mut future).poll(context))).await
 }

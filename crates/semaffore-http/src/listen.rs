@@ -119,7 +119,8 @@ impl Limits {
 /// The open connections of one listener and the most it takes. The accept loop writes the count, `/info` reads it.
 ///
 /// A connection counts from the moment it is accepted, its TLS handshake included, until it is closed. At the limit the
-/// listener accepts none: a new one waits in the kernel queue until another closes.
+/// listener accepts none: a new one waits in the kernel queue until another closes. A TLS listener at its limit closes
+/// its oldest handshake once that is 3 seconds old, one at a time.
 ///
 /// # Examples
 ///
@@ -316,13 +317,55 @@ impl Handshakes {
             }
         }
     }
+
+    /// Closes the oldest handshake once it is older than [`HANDSHAKE_GRACE`]; it does not end while there is none. Safe
+    /// to drop and call again.
+    async fn evict_oldest(&mut self) {
+        loop {
+            while self
+                .oldest_first
+                .front()
+                .is_some_and(|oldest| oldest.evict.is_closed())
+            {
+                self.oldest_first.pop_front();
+            }
+            let Some(due) = self
+                .oldest_first
+                .front()
+                .and_then(|oldest| oldest.since.checked_add(HANDSHAKE_GRACE))
+            else {
+                return std::future::pending().await;
+            };
+            tokio::time::sleep_until(due).await;
+            if let Some(oldest) = self.oldest_first.pop_front()
+                && oldest.evict.send(()).is_ok()
+            {
+                return;
+            }
+        }
+    }
 }
 
-/// A place for the handshake of a TLS connection; none for a cleartext listener.
-async fn admit(handshakes: Option<&mut Handshakes>) -> Option<Slot> {
+/// What the accept loop waited for in the handshakes.
+enum Room {
+    /// The place of the connection that waited; none for a cleartext listener.
+    Admitted(Option<Slot>),
+    /// The oldest handshake was told to end, for a listener at its connection limit.
+    Evicted,
+}
+
+/// A place for the handshake of the connection that waits. With none waiting (the listener is at its connection limit)
+/// the oldest handshake that is past its grace age is closed instead: without that, silent clients would hold the
+/// places of the listener for the whole handshake timeout.
+async fn room(handshakes: Option<&mut Handshakes>, waiting: bool) -> Room {
     match handshakes {
-        Some(handshakes) => handshakes.admit().await,
-        None => None,
+        Some(handshakes) if waiting => Room::Admitted(handshakes.admit().await),
+        Some(handshakes) => {
+            handshakes.evict_oldest().await;
+            Room::Evicted
+        }
+        None if waiting => Room::Admitted(None),
+        None => std::future::pending().await,
     }
 }
 
@@ -580,6 +623,8 @@ where
         .map(|entry| Handshakes::new(entry.max_pending));
     // an accepted connection that waits for the place of its handshake; the ones after it wait in the kernel
     let mut waiting = None;
+    // one handshake at a time is closed at the connection limit: until a connection ends, its place is not yet free
+    let mut evicting = false;
     let mut shutdown = pin!(shutdown);
     loop {
         let open = connections
@@ -613,7 +658,13 @@ where
                     }
                 }
             },
-            slot = admit(handshakes.as_mut()), if waiting.is_some() => {
+            made = room(handshakes.as_mut(), waiting.is_some()),
+                if waiting.is_some() || (count.full() && !evicting) =>
+            {
+                let Room::Admitted(slot) = made else {
+                    evicting = true;
+                    continue;
+                };
                 if let Some((stream, peer, no_delay)) = waiting.take() {
                     connections.spawn(connection(
                         stream,
@@ -629,7 +680,7 @@ where
                     ));
                 }
             }
-            Some(_) = connections.join_next() => {}
+            Some(_) = connections.join_next() => evicting = false,
         }
     }
     drop(listener);

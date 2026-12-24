@@ -2390,3 +2390,43 @@ fn info_shows_the_open_connections_of_a_listener_with_a_limit() {
         );
     }
 }
+
+/// At the limit of the only listener the probes wait as well, so the start says it.
+#[test]
+fn the_start_warns_when_the_only_listener_has_a_connection_limit() {
+    let cases = [
+        ("the only listener", ", maxConnections: 2", false, true),
+        (
+            "an ops listener beside it",
+            ", maxConnections: 2",
+            true,
+            false,
+        ),
+        ("no limit", "", false, false),
+    ];
+    for (name, key, with_ops, want) in cases {
+        let (port, ops) = (free_port(), free_port());
+        let site = Site::new(port, "");
+        let ops_line = if with_ops {
+            format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n")
+        } else {
+            String::new()
+        };
+        let text = site.bootstrap(port, "").replace(
+            &format!("address: \"127.0.0.1:{port}\"}}\n"),
+            &format!("address: \"127.0.0.1:{port}\"{key}}}\n{ops_line}"),
+        );
+        site.write(&text);
+        let config = site.config();
+        let mut relay = Relay::start(
+            site.dir.path(),
+            &[],
+            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+        );
+        assert!(ready(&mut relay, port), "{name}: {}", relay.output());
+        let warned = relay
+            .output()
+            .contains("maxConnections is set on the only listener");
+        assert_eq!(warned, want, "{name}: {}", relay.output());
+    }
+}
