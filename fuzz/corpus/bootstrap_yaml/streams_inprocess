@@ -1,0 +1,23 @@
+version: 2
+connections:
+  c: {type: file, path: flags}
+flagSets:
+  sources:
+    - {connection: c, prefix: flagsets/}
+server:
+  streams:
+    sse: true
+    websocket: true
+    maxConnections: 100
+    maxConnectionsPerKey: 10
+    maxAnonymousConnections: 5
+    reconnectMin: 1s
+    reconnectMax: 15s
+    allowedOrigins: ["*", "https://a.example.com:8443", "http://[::1]:80", "https://a%c3%a9"]
+  ofrepEventStream: {baseUrl: "https://flags.example.com", inactivityDelaySec: 120}
+  inProcessEvaluation:
+    enabled: true
+    maxInlinedSegmentSize: {ids: 1000, bytes: 64KiB}
+    maxInlinedFlagBytes: 256KiB
+    maxInlinedFlagSetBytes: 8MiB
+  collector: {maxBodySize: 16MiB, maxEvents: 20000}

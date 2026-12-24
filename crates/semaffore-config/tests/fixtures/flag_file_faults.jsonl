@@ -49,3 +49,4 @@
 {"name": "block-in-flow-key", "input": "g:\n  variations:\n    a: 1\n  defaultRule:\n    variation: a\nf:\n  variations:\n    a: 1\n  defaultRule:\n    variation: a\n  metadata: {| 1 : x}\n", "go": "decode error at line 11"}
 {"name": "binary-meta", "input": "g:\n  variations:\n    a: 1\n  defaultRule:\n    variation: a\nf:\n  variations:\n    a: 1\n  defaultRule:\n    variation: a\n  metadata:\n    k: !!binary aGk=\n", "go": "decode error at line 12"}
 {"name": "binary-var", "input": "g:\n  variations:\n    a: 1\n  defaultRule:\n    variation: a\nf:\n  variations:\n    a: !!binary aGk=\n  defaultRule:\n    variation: a\n", "go": "decode error at line 8"}
+{"name": "nested-step-type", "input": "f:\n  variations:\n    a: 1\n    b: 2\n  defaultRule:\n    variation: a\n  scheduledRollout:\n    - scheduledRollout:\n        - disable: notabool\n", "go": "decode error at line 9"}

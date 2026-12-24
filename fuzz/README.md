@@ -25,6 +25,7 @@ task fuzz-smoke              # every target, 10 seconds each, as a pull request 
 | `bootstrap_yaml`, `set_file`, `segments_document` | the other documents | a marker word put in the place of a value is in no reading error; in the place of an API key it is in no error and no `Debug` text |
 | `yaml_events` | raw bytes | events are balanced; UTF-16 gives the events of UTF-8; the text of a document is what the standard library decodes |
 | `dates_durations` | dates and durations | the value it was written from; the instant `jiff` reads |
+| `flag_json` | a flag file | each flag written as JSON is JSON, and writing what reads back gives the same bytes |
 | `progressive_rollout` | a rollout, a user and two times | one of the two variations; a user keeps the end one |
 | `eval_context_json` | a request body | what `serde_json` reads, where Go has no rule of its own |
 | `evaluation_request` | path, header lines and body of a request | status, reason and error code from the closed lists; JSON; the flag set of the key; no usage for a refused request; no API key in the answer |
