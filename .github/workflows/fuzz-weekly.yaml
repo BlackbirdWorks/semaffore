@@ -20,6 +20,12 @@ defaults:
   run:
     shell: bash
 
+env:
+  # The toolkit release every toolkit action downloads, and the SHA-256 of its checksums.txt.
+  # To update both: docs/releasing.md, "The toolkit pin".
+  TOOLKIT_VERSION: v0.2.2
+  TOOLKIT_CHECKSUMS_SHA256: d38d29f3102ccc0224c344e53ee249a33a898c94954d3330439145902239f08e
+
 jobs:
   plan:
     name: fuzz (plan)
@@ -37,8 +43,11 @@ jobs:
           persist-credentials: false
       - name: List fuzz targets
         id: plan
-        uses: BlackbirdWorks/toolkit/actions/fuzz-plan@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/fuzz-plan@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
         with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
           lang: rust
       - name: Require at least one fuzz target
         if: steps.plan.outputs.count == '0'
@@ -75,8 +84,11 @@ jobs:
           shared-key: fuzz-weekly
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-fuzz
-        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
         with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
           manifest: .github/tools.yaml
           tools: cargo-fuzz
       # the corpus of the earlier runs; none on the first run, or when the cache was evicted
@@ -89,7 +101,11 @@ jobs:
       # fuzz/ is an excluded workspace whose path dependencies track crates/*; omitting --locked avoids breaking
       # after workspace dependency changes, while fuzz/Cargo.lock stays checked in and updated by Dependabot.
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       # an empty time takes the target's own one from fuzz/targets.yaml; another one must be from 10s to 30m
       - name: Run fuzz target
         run: >-
@@ -142,7 +158,11 @@ jobs:
           path: fuzz/kept-new
           merge-multiple: true
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Replace the corpora that ran
         run: |
           toolkit fuzz corpus merge --from fuzz/kept-new --into fuzz/kept
@@ -168,7 +188,11 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Open or update the issue
         run: >-
           toolkit github issue-sync

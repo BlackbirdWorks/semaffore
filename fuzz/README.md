@@ -1,7 +1,7 @@
 # Fuzz targets
 
 `cargo-fuzz` targets for everything that reads outside input. They need a nightly toolchain, `cargo-fuzz` and
-[`toolkit`](https://github.com/BlackbirdWorks/toolkit) v0.2.0.
+[`toolkit`](https://github.com/BlackbirdWorks/toolkit) v0.2.2.
 
 ```shell
 run='toolkit fuzz run --lang rust --config fuzz/targets.yaml --keep-dir fuzz/kept'

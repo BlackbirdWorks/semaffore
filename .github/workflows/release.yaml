@@ -98,6 +98,10 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # The toolkit release every toolkit action downloads, and the SHA-256 of its checksums.txt.
+  # To update both: docs/releasing.md, "The toolkit pin".
+  TOOLKIT_VERSION: v0.2.2
+  TOOLKIT_CHECKSUMS_SHA256: d38d29f3102ccc0224c344e53ee249a33a898c94954d3330439145902239f08e
   # cosign: the version that signs and verifies (v3 writes the bundle format). GoReleaser is pinned in
   # .github/tools.yaml, with zig, cargo-zigbuild and cargo-about.
   COSIGN_VERSION: "v3.1.5"
@@ -137,8 +141,11 @@ jobs:
           persist-credentials: false
       - name: Compute the version and decide what the run does
         id: plan
-        uses: BlackbirdWorks/toolkit/actions/release-plan@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/release-plan@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
         with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
           bump: ${{ inputs.bump }}
           dry-run: ${{ inputs.dry_run }}
           allowed-bumps: "patch,minor,major"
@@ -147,7 +154,11 @@ jobs:
           require-on-main: "true"
       - name: Install toolkit
         if: steps.plan.outputs.dry-run == 'false'
-        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       # A published release is never replaced (only a 404 of the tag endpoint means "not published"; a draft is not
       # found there), and a release is never cut from a commit where `ci-ok`, the one check main requires, did not pass.
       - name: Refuse a published version and require a green CI on the commit
@@ -182,7 +193,11 @@ jobs:
           fetch-depth: 1
           persist-credentials: false # the API calls below take the token from the environment
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Create the annotated tag through the API
         env:
           TAG: ${{ needs.plan.outputs.tag }}
@@ -225,7 +240,11 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Install toolkit
         continue-on-error: true
-        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Cross-build the instrumented binary
         id: instrument
         continue-on-error: true
@@ -344,8 +363,11 @@ jobs:
         run: |
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Install the release tools
-        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
         with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
           manifest: .github/tools.yaml
           tools: goreleaser zig cargo-zigbuild cargo-about
           dest: /home/runner/.cargo/bin
@@ -372,7 +394,11 @@ jobs:
           export SOURCE_DATE_EPOCH
           goreleaser release --snapshot --clean --skip=publish,sign
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Check that the archive SBOMs list the crates of the binary
         run: toolkit check sbom --require axum,serde,tokio dist/*_Linux_x86_64.tar.gz.sbom.json dist/*_Linux_arm64.tar.gz.sbom.json
       # A snapshot image is only loaded into the daemon, without its attestation: it is scanned here with the same
@@ -501,8 +527,11 @@ jobs:
         run: |
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Install the release tools
-        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
         with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
           manifest: .github/tools.yaml
           tools: goreleaser zig cargo-zigbuild cargo-about
           dest: /home/runner/.cargo/bin
@@ -514,7 +543,11 @@ jobs:
           rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
           cargo install --locked cargo-auditable --version "$AUDITABLE_VERSION"
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Build the binaries (nothing is archived, signed or published here)
         env:
           # The version the binaries report: the planned tag without the `v`.
@@ -732,8 +765,11 @@ jobs:
           PREBUILT: ${{ runner.temp }}/prebuilt
         run: cp "$PREBUILT/release/THIRD_PARTY_LICENSES.txt" release/THIRD_PARTY_LICENSES.txt
       - name: Install GoReleaser (no compiler, no cargo)
-        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
         with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
           manifest: .github/tools.yaml
           tools: goreleaser
           dest: /home/runner/.cargo/bin
@@ -754,7 +790,11 @@ jobs:
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       # by this name toolkit stands in for `cargo zigbuild` (.goreleaser.yaml)
       - name: Name toolkit as the build tool of GoReleaser
         run: ln -s "$(command -v toolkit)" "$(dirname "$(command -v toolkit)")/toolkit-import-binary"
@@ -864,7 +904,11 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -899,27 +943,10 @@ jobs:
           COMMIT: ${{ needs.plan.outputs.commit }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [[ "$(jq 'length' <<< "$IMAGES")" -lt 1 ]]; then
-            echo "::error::no published image to verify"; exit 1
-          fi
-          failed=0
-          while IFS= read -r ref; do
-            echo "== $ref"
-            cosign verify "$ref" \
-              --certificate-oidc-issuer "$ISSUER" \
-              --certificate-identity "$IDENTITY" < /dev/null > /dev/null || { echo "::error::no valid cosign signature for $ref"; failed=1; }
-            gh attestation verify "oci://$ref" --repo "$REPO" \
-              --cert-identity "$IDENTITY" --cert-oidc-issuer "$ISSUER" \
-              --source-ref refs/heads/main \
-              --source-digest "$COMMIT" < /dev/null > /dev/null || { echo "::error::no valid provenance attestation for $ref"; failed=1; }
-            # The index lists both architectures.
-            docker buildx imagetools inspect "$ref" --raw < /dev/null \
-              | jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | (index("amd64") != null) and (index("arm64") != null)' > /dev/null \
-              || { echo "::error::$ref does not list linux/amd64 and linux/arm64"; failed=1; }
-          done < <(jq -r '.[] | "\(.name)@\(.digest)"' <<< "$IMAGES")
-          exit "$failed"
+        run: >-
+          toolkit release verify-images --repo "$REPO" --identity "$IDENTITY" --issuer "$ISSUER"
+          --source-ref refs/heads/main --source-digest "$COMMIT"
+          --platform linux/amd64,linux/arm64 <<< "$IMAGES"
       - name: Check that the image SBOM of every platform lists the crates of the binary
         env:
           IMAGES: ${{ needs.release.outputs.images }}
@@ -983,7 +1010,11 @@ jobs:
       packages: write # tag the verified digest, move the image tags
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -1029,7 +1060,11 @@ jobs:
       packages: write # list and delete the staging package version
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Delete the staging image of this run
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -1050,7 +1085,11 @@ jobs:
     permissions: {}
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Fail a run that did not publish and did not fail
         env:
           DRY_RUN: ${{ needs.plan.outputs.dry-run }}

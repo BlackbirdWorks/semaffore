@@ -12,6 +12,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # The toolkit release every toolkit action downloads, and the SHA-256 of its checksums.txt.
+  # To update both: docs/releasing.md, "The toolkit pin".
+  TOOLKIT_VERSION: v0.2.2
+  TOOLKIT_CHECKSUMS_SHA256: d38d29f3102ccc0224c344e53ee249a33a898c94954d3330439145902239f08e
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -183,7 +187,11 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Open or update the issue
         run: >-
           toolkit github issue-sync
