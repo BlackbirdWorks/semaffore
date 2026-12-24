@@ -888,7 +888,7 @@ fn two_connections_with_one_prefix_are_not_read_from_one_folder() {
     assert_eq!(ran.code, Some(0), "{}", ran.err);
     assert!(
         ran.err.contains(
-            "not checked: the files of the folder: flags are read from several connections (a, b)"
+            "not checked: the files of the folder: the file declares several flag connections (a, b)"
         ),
         "{}",
         ran.err
@@ -914,6 +914,76 @@ fn two_connections_with_one_prefix_are_not_read_from_one_folder() {
     ]);
     assert_eq!(ran.code, Some(1), "{}", ran.err);
     assert!(ran.err.contains("claimed by"), "{}", ran.err);
+}
+
+/// A file of a folder may name any declared connection, whether the bootstrap file reads it or not: the folder of one
+/// is never read as another.
+#[test]
+fn a_folder_is_not_read_as_a_second_declared_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let boot = "version: 2\nconnections:\n  a: {type: s3, region: r, bucket: a}\n  b: {type: s3, region: r, bucket: b}\nflagSets:\n  sources:\n    - {connection: a, prefix: flagsets/}\n";
+    write(dir.path(), "boot.yaml", boot);
+    let set = format!("{PUBLIC}flags:\n  - {{connection: b, key: flags/x.yaml}}\n");
+    write(&dir.path().join("a"), "flagsets/a.yaml", &set);
+    let boot = dir.path().join("boot.yaml").display().to_string();
+    let a = dir.path().join("a").display().to_string();
+    for present in [false, true] {
+        if present {
+            write(&dir.path().join("a"), "flags/x.yaml", FLAG);
+        }
+        let ran = run(&[&boot, &a]);
+        assert_eq!(ran.code, Some(0), "{}", ran.err);
+        assert!(
+            ran.err.contains(
+                "not checked: the files of the folder: the file declares several flag connections (a, b)"
+            ),
+            "{}",
+            ran.err
+        );
+        assert!(!ran.err.contains("flags/x.yaml"), "{}", ran.err);
+    }
+}
+
+/// With several folders, each finding of a flag or segments file says which connection the file is of.
+#[test]
+fn a_finding_of_a_file_names_its_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let boot = "version: 2\nconnections:\n  a: {type: s3, region: r, bucket: a}\n  b: {type: s3, region: r, bucket: b}\nflagSets:\n  sources:\n    - {connection: a, prefix: flagsets/}\n    - {connection: b, prefix: flagsets/}\n";
+    write(dir.path(), "boot.yaml", boot);
+    let folder = |name: &str| dir.path().join(name);
+    let set = |key: &str| {
+        format!(
+            "apiKeys: [{key}]\nflags:\n  - key: flags/x.yaml\nsegments:\n  - key: segments/s.yaml\n"
+        )
+    };
+    // the same files in both: a refused flag file in the one, a readable one with ignored keys in the other
+    write(&folder("a"), "flagsets/a.yaml", &set("key-of-a"));
+    write(&folder("a"), "flags/x.yaml", "f:\n  variations: {a: 1}\n");
+    write(&folder("b"), "flagsets/b.yaml", &set("key-of-b"));
+    write(&folder("b"), "flags/x.yaml", &format!("{FLAG}  zzz: 1\n"));
+    for name in ["a", "b"] {
+        write(
+            &folder(name),
+            "segments/s.yaml",
+            "apiVersion: semaphore/v1\nkind: Segments\nzzz: 1\nsegments:\n  - {name: beta, members: [u]}\n",
+        );
+    }
+    let ran = run(&[
+        &dir.path().join("boot.yaml").display().to_string(),
+        "--connection-folder",
+        &format!("a={}", folder("a").display()),
+        "--connection-folder",
+        &format!("b={}", folder("b").display()),
+    ]);
+    assert_eq!(ran.code, Some(1), "{}", ran.err);
+    for want in [
+        "error: a/flags/x.yaml: ",
+        "warning: b/flags/x.yaml: unknown key",
+        "warning: a/segments/s.yaml: unknown key",
+        "warning: b/segments/s.yaml: unknown key",
+    ] {
+        assert!(ran.err.contains(want), "{want}: {}", ran.err);
+    }
 }
 
 #[test]

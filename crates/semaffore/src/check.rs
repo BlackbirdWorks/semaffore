@@ -1,7 +1,7 @@
 //! `semaffore check`: the bootstrap file and a folder of flag files, read by the code the relay reads them with. No
 //! connection is dialled and no secret reference is resolved.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
@@ -191,8 +191,9 @@ async fn findings(
     found
 }
 
-/// The folder of each flag connection, none when no folder was given. A folder is one bucket or directory: read as
-/// several, its files would be seen twice and claim each other's names, so then nothing is read.
+/// The folder of each flag connection, none when no folder was given. This alone says which connection a folder stands
+/// for, and every reader takes its folders from here. A folder is one bucket or directory: the positional one is that
+/// of the only flag connection the file declares, never of several, since a file may name any declared connection.
 fn folders(
     bootstrap: &Bootstrap,
     arguments: &Arguments,
@@ -204,30 +205,24 @@ fn folders(
         .map(|(name, _)| name)
         .collect();
     if let Some(folder) = &arguments.folder {
-        let flags = bootstrap.flags.iter();
-        let default_set = flags
-            .flat_map(|flags| flags.sources.iter().chain(&flags.segments))
-            .map(|entry| entry.connection.as_str());
-        let sets = bootstrap
-            .flag_sets
-            .iter()
-            .flat_map(|sets| &sets.sources)
-            .map(|source| source.connection.as_str());
-        let read: BTreeSet<&str> = default_set.chain(sets).collect();
-        if read.len() > 1 {
-            let names = read.into_iter().collect::<Vec<_>>().join(", ");
-            return Err((
-                Severity::Warning,
-                format!(
-                    "not checked: the files of the folder: flags are read from several connections ({names}); \
-                     give each its folder with --connection-folder NAME=FOLDER"
-                ),
-            ));
-        }
-        return Ok(flag_connections
-            .into_iter()
-            .map(|name| (name.clone(), folder.clone()))
-            .collect());
+        return match flag_connections.as_slice() {
+            [] => Ok(BTreeMap::new()),
+            [only] => Ok(BTreeMap::from([((*only).clone(), folder.clone())])),
+            several => {
+                let names = several
+                    .iter()
+                    .map(|name| name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Err((
+                    Severity::Warning,
+                    format!(
+                        "not checked: the files of the folder: the file declares several flag connections \
+                         ({names}); give each its folder with --connection-folder NAME=FOLDER"
+                    ),
+                ))
+            }
+        };
     }
     let given: BTreeMap<String, PathBuf> = arguments.connection_folders.iter().cloned().collect();
     if given.is_empty() {

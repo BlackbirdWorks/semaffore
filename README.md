@@ -252,8 +252,8 @@ steps and bytes of one evaluation, `JsonLogic::nodes` and `JsonLogic::weight` th
 ## Checking files before upload
 
 `semaffore check <bootstrap.yaml> [folder]` reads the files with the code the relay reads them with. The folder is laid
-out as the bucket or directory of the flag connection. When flags or segments are read from several connections, one
-folder cannot stand for all: give `--connection-folder NAME=FOLDER` for each flag connection instead, or the folder is
+out as the bucket or directory of the flag connection. When the file declares several connections that flags can be
+read from, one folder cannot stand for all: give `--connection-folder NAME=FOLDER` for each flag connection instead, or the folder is
 not read and a `not checked:` line says so. Without a folder only the bootstrap file is checked. No connection is dialled, no secret reference is resolved and nothing is written.
 
 ```shell

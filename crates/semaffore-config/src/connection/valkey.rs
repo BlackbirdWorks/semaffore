@@ -6,7 +6,7 @@ use std::time;
 use serde::Deserialize;
 use yaml_serde::Value;
 
-use super::{ClientBlock, Serves};
+use super::{ClientBlock, ClientKeys, Serves};
 use crate::bootstrap::{
     Pipelining, RedisFlagFile, Secret, Startup, StoreRetry, StoreSentinel, StoreTls, ValkeyTimeouts,
 };
@@ -25,6 +25,58 @@ const MAX_STORE_BACKOFF: time::Duration = time::Duration::from_secs(10);
 
 /// The longest Valkey key or prefix that the store reads (`maxRedisKeyBytes`).
 const MAX_VALKEY_KEY_BYTES: usize = 1024;
+
+/// The keys semaphore takes in the `client` block of a Valkey connection: the exported fields of `valkey.ClientOption`
+/// (valkey-go v1.0.81, `valkey.go`) in the lowerCamel form of `optyaml`. Sorted.
+pub(super) const CLIENT_SETTINGS: &[&str] = &[
+    "alwaysPipelining",
+    "alwaysRESP2",
+    "authCredentialsFn",
+    "azFromInfo",
+    "blockingPipeline",
+    "blockingPoolCleanup",
+    "blockingPoolMinSize",
+    "blockingPoolSize",
+    "cacheSizeEachConn",
+    "clientName",
+    "clientNoEvict",
+    "clientNoTouch",
+    "clientSetInfo",
+    "clientTrackingOptions",
+    "clusterOption",
+    "connLifetime",
+    "connWriteTimeout",
+    "dialCtxFn",
+    "dialFn",
+    "dialer",
+    "disableAutoPipelining",
+    "disableCache",
+    "disableRetry",
+    "disableTCPNoDelay",
+    "enableReplicaAZInfo",
+    "forceSingleClient",
+    "initAddress",
+    "maxFlushDelay",
+    "newCacheStoreFn",
+    "onInvalidations",
+    "password",
+    "pipelineMultiplex",
+    "readBufferEachConn",
+    "readNodeSelector",
+    "replicaOnly",
+    "replicaSelector",
+    "retryDelay",
+    "ringScaleEachConn",
+    "selectDB",
+    "sendToReplicas",
+    "sentinel",
+    "shuffleInit",
+    "standalone",
+    "tlsConfig",
+    "username",
+    "writeBufferEachConn",
+    "yieldBeforeFlush",
+];
 
 /// A `valkey` connection.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -308,7 +360,11 @@ impl ValkeyConnection {
         .collect()
     }
 
-    pub(super) fn client_block(&self) -> (&BTreeMap<String, Value>, &'static [&'static str]) {
-        (&self.client, &[])
+    pub(super) fn client_block(&self) -> ClientKeys<'_> {
+        ClientKeys {
+            written: &self.client,
+            applied: &[],
+            known: CLIENT_SETTINGS,
+        }
     }
 }

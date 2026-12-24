@@ -654,3 +654,63 @@ fn a_mistyped_setting_is_named_with_the_one_that_was_meant() {
         ["f.defaultRul (did you mean `defaultRule`?)"]
     );
 }
+
+/// `q7Kd0zPr4mVx`: the shape of a password, held as base64.
+const SECRET_SHAPED_B64: &str = "cTdLZDB6UHI0bVZ4";
+
+/// The names semaphore knows under `client` are told, of each kind of connection that reads the block; a name that is
+/// none of them is not.
+#[test]
+fn the_client_settings_of_semaphore_are_named_among_the_ignored_keys() {
+    use base64::Engine as _;
+    struct Row {
+        name: &'static str,
+        connection: &'static str,
+        told: &'static [&'static str],
+    }
+    let rows = [
+        Row {
+            name: "valkey",
+            connection: "type: valkey, addresses: ['h:1'], client: {maxFlushDelay: 20us, blockingPoolSize: 32, PipelineMultiplex: 2, {S}: x}",
+            told: &["maxFlushDelay", "blockingPoolSize", "PipelineMultiplex"],
+        },
+        Row {
+            name: "s3",
+            connection: "type: s3, region: r, bucket: b, client: {useFIPSEndpoint: true, requestMinCompressSizeBytes: 1, http: {maxIdleConns: 2}, {S}: x}",
+            told: &["useFIPSEndpoint", "requestMinCompressSizeBytes", "http"],
+        },
+    ];
+    let secret = String::from_utf8(
+        base64::engine::general_purpose::STANDARD
+            .decode(SECRET_SHAPED_B64)
+            .expect("base64"),
+    )
+    .expect("text");
+    for row in rows {
+        let yaml = format!("{HEAD}connections:\n  {FS}\n  v: {{{}}}\n", row.connection)
+            .replace("{S}", &secret);
+        let bootstrap = semaffore_testhelpers::bootstrap(&yaml).expect(row.name);
+        let told = format!(
+            "{:?} {:?}",
+            bootstrap
+                .ignored
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>(),
+            bootstrap.connections
+        );
+        for key in row.told {
+            assert!(
+                told.contains(&format!("connections.v.client.{key}\"")),
+                "{}: {key}: {told}",
+                row.name
+            );
+        }
+        assert!(
+            told.contains("connections.v.client.(name not shown)\""),
+            "{}: {told}",
+            row.name
+        );
+        assert!(!told.contains(&secret), "{}: {told}", row.name);
+    }
+}

@@ -162,6 +162,15 @@ impl Loader {
         found
     }
 
+    /// The name of a flag or segments file in a finding: with several connections, one key is a file of each.
+    fn file_of(&self, (connection, key): &ObjectId) -> String {
+        if self.sources.len() > 1 {
+            format!("{connection}/{key}")
+        } else {
+            key.clone()
+        }
+    }
+
     async fn text_of(&self, id: &ObjectId) -> Option<String> {
         let object = self.sources.get(&id.0)?.read(&id.1).await.ok()?;
         crate::text::document(&object.body).map(std::borrow::Cow::into_owned)
@@ -193,8 +202,11 @@ impl Loader {
         let owner = problem
             .owner
             .as_deref()
-            .and_then(|owner| owner.split_once('/'))
-            .map_or_else(String::new, |(_, key)| format!(" (named by {key})"));
+            .and_then(|owner| owner.split_once('/').map(|(_, key)| (owner, key)))
+            .map_or_else(String::new, |(owner, key)| {
+                let named = if self.sources.len() > 1 { owner } else { key };
+                format!(" (named by {named})")
+            });
         let mut faults = Vec::new();
         // a file that is not named as YAML is refused for that, whatever it holds
         if problem.kind == ProblemKind::Invalid
@@ -221,7 +233,7 @@ impl Loader {
         }
         faults
             .into_iter()
-            .map(|fault| Finding::problem(&id.1, format!("{fault}{owner}")))
+            .map(|fault| Finding::problem(&self.file_of(id), format!("{fault}{owner}")))
             .collect()
     }
 
@@ -252,9 +264,10 @@ impl Loader {
         let Some(text) = self.text_of(id).await else {
             return Vec::new();
         };
+        let file = self.file_of(id);
         if of == FileKind::Segments {
             return SegmentsDocument::from_yaml_noting(&text)
-                .map_or_else(|_| Vec::new(), |(_, keys)| unknown(&id.1, &keys).collect());
+                .map_or_else(|_| Vec::new(), |(_, keys)| unknown(&file, &keys).collect());
         }
         let Ok((flags, keys)) = Flags::from_yaml_noting(&text) else {
             return Vec::new();
@@ -267,10 +280,10 @@ impl Loader {
                     .any(|header| check_span_header(header, &self.refused_span_headers).is_err())
             })
         });
-        unknown(&id.1, &keys)
+        unknown(&file, &keys)
             .chain(left_out.map(|(key, _)| {
                 Finding::warning(
-                    &id.1,
+                    &file,
                     format!("the flag {key} is left out: it asks for a refused span header"),
                 )
             }))

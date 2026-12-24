@@ -258,7 +258,10 @@ impl S3Source {
                 CredentialsKind::AssumeRole if block.role_arn.is_none() => {
                     return Err(S3BuildError::Credentials(name.to_owned()));
                 }
-                _ => {}
+                CredentialsKind::Chain
+                | CredentialsKind::Static
+                | CredentialsKind::WebIdentity
+                | CredentialsKind::AssumeRole => {}
             }
         }
         Ok((bucket, attempts))

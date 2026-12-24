@@ -42,6 +42,16 @@ pub struct Serves {
     pub flags: bool,
 }
 
+/// The keys of a `client` block, with what its connection kind makes of them.
+pub(crate) struct ClientKeys<'a> {
+    /// The block as written.
+    pub(crate) written: &'a BTreeMap<String, Value>,
+    /// The keys that are applied here.
+    pub(crate) applied: &'static [&'static str],
+    /// The keys semaphore takes, the only ones that may be told.
+    pub(crate) known: &'static [&'static str],
+}
+
 /// The `client` block of a connection: free-form settings of the client library.
 ///
 /// `Debug` prints no value, as an operator may write a password there, and only the names of client settings; a name is
@@ -74,7 +84,11 @@ impl std::ops::DerefMut for ClientBlock {
 impl std::fmt::Debug for ClientBlock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_set()
-            .entries(self.0.keys().map(|key| client_key(key)))
+            // the block does not know the kind of its connection
+            .entries(self.0.keys().map(|key| {
+                let known = s3::CLIENT_SETTINGS.iter().chain(valkey::CLIENT_SETTINGS);
+                client_key(key, known.copied())
+            }))
             .finish()
     }
 }
@@ -170,10 +184,8 @@ impl Connection {
         }
     }
 
-    /// The `client` block, and the keys of it that are applied.
-    pub(crate) fn client_block(
-        &self,
-    ) -> Option<(&BTreeMap<String, Value>, &'static [&'static str])> {
+    /// The `client` block.
+    pub(crate) fn client_block(&self) -> Option<ClientKeys<'_>> {
         match self {
             Self::S3(s3) => Some(s3.client_block()),
             Self::Valkey(valkey) => Some(valkey.client_block()),

@@ -89,7 +89,7 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
     check(vec![
         valkey(
             "valkey client options",
-            "pipelining: always, blockingPipeline: 2, maxRequestsPerSecond: 5, forceSingleClient: true, flagFiles: [{key: f.json}], client: {pipelining: 1, clientName: n}",
+            "pipelining: always, blockingPipeline: 2, maxRequestsPerSecond: 5, forceSingleClient: true, flagFiles: [{key: f.json}], client: {maxFlushDelay: 1us, clientName: n}",
             "",
             &[
                 "connections.v.pipelining",
@@ -97,7 +97,7 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
                 "connections.v.flagFiles",
                 "connections.v.maxRequestsPerSecond",
                 "connections.v.client.clientName",
-                "connections.v.client.pipelining",
+                "connections.v.client.maxFlushDelay",
             ],
         ),
         case(

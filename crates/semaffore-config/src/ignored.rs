@@ -134,16 +134,17 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
                     key,
                 }),
         );
-        let Some((client, applied)) = connection.client_block() else {
+        let Some(client) = connection.client_block() else {
             continue;
         };
         out.extend(
             client
+                .written
                 .keys()
-                .filter(|key| !applied.contains(&key.as_str()))
+                .filter(|key| !client.applied.contains(&key.as_str()))
                 .map(|key| IgnoredKey::Client {
                     name: shown_key(name),
-                    key: client_key(key),
+                    key: client_key(key, client.known.iter().copied()),
                 }),
         );
     }

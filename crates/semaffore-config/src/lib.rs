@@ -89,52 +89,11 @@ fn meant<'a>(written: &str, expected: impl IntoIterator<Item = &'a str>) -> Opti
         .map(|(_, name)| name)
 }
 
-/// The settings of the client libraries of semaphore (go-redis, the AWS SDK) as `client` may name them.
-const CLIENT_SETTINGS: &[&str] = &[
-    "addr",
-    "addresses",
-    "appId",
-    "auth",
-    "blockingPipeline",
-    "clientName",
-    "connMaxIdleTime",
-    "connMaxLifetime",
-    "connWriteTimeout",
-    "contextTimeoutEnabled",
-    "db",
-    "dialTimeout",
-    "disableCache",
-    "disableIdentity",
-    "disableRetry",
-    "maxActiveConns",
-    "maxIdleConns",
-    "maxRetries",
-    "maxRetryBackoff",
-    "minIdleConns",
-    "minRetryBackoff",
-    "password",
-    "pipelining",
-    "poolFifo",
-    "poolSize",
-    "poolTimeout",
-    "protocol",
-    "readTimeout",
-    "retryMaxAttempts",
-    "retryMode",
-    "secretAccessKey",
-    "tlsConfig",
-    "useDualStackEndpoint",
-    "useFipsEndpoint",
-    "usePathStyle",
-    "username",
-    "writeTimeout",
-];
-
-/// A key of a `client` block as it may be told: only when it is, or is a typo of, a setting a client library has. Any
-/// other may be a secret.
-fn client_key(key: &str) -> String {
+/// A key of a `client` block as it may be told: only when it is, or is a typo of, one of the `known` settings of its
+/// connection kind. Any other may be a secret.
+fn client_key<'a>(key: &str, known: impl IntoIterator<Item = &'a str>) -> String {
     let key = shown_key(key);
-    if meant(&key, CLIENT_SETTINGS.iter().copied()).is_some() {
+    if meant(&key, known).is_some() {
         key
     } else {
         "(name not shown)".to_owned()
