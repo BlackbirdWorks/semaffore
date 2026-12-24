@@ -1289,6 +1289,8 @@ pub struct Loader {
     listing: Listing,
     // what was restored for the flag sets, until their place says they are gone
     restored_records: HashMap<String, Arc<SetRecord>>,
+    // the flag sets whose definition had API keys when last read: what they hold was read under keys
+    keyed: BTreeSet<String>,
     // a connection has several places, and two of them may use one name: what was saved is a lane's own only once its
     // listing shows the flag set file
     unclaimed: Unlisted,
@@ -1437,6 +1439,7 @@ impl Loader {
             restored: HashMap::new(),
             restored_records: HashMap::new(),
             unclaimed: HashMap::new(),
+            keyed: BTreeSet::new(),
             listing: Listing::Read,
             found_set_files: None,
             unknown_fields: HashMap::new(),
@@ -3432,6 +3435,73 @@ impl Loader {
         }
     }
 
+    /// Content read under API keys is never served without one. A flag set that had keys (or holds what was restored
+    /// or taken over under keys) and whose definition now has none forgets all it holds: the flags, the segments, and
+    /// what was parsed of its files, so that only what is read under the definition of now is served. Until then it is
+    /// a public flag set that never served.
+    fn forget_keyed(&mut self, defs: &[SetDef]) {
+        let mut seen = BTreeSet::new();
+        for def in defs {
+            // the first definition of a name wins; keys that are not valid serve nothing
+            if !seen.insert(&def.name) || def.standing == Standing::BadKeys {
+                continue;
+            }
+            if !def.api_keys.is_empty() {
+                self.keyed.insert(def.name.clone());
+                continue;
+            }
+            let served = self.served.get(&def.name);
+            let served_keyed = served.is_some_and(|state| !state.api_keys.is_empty());
+            if self.keyed.remove(&def.name) || served_keyed {
+                self.forget_content(def);
+                tracing::warn!(flag_set = %def.name, "a flag set is public now: what was read under its API keys is not served, its files are read again");
+            }
+        }
+    }
+
+    fn forget_content(&mut self, def: &SetDef) {
+        let name = &def.name;
+        let mut ids = self.served_files.remove(name).unwrap_or_default();
+        ids.extend(self.segment_ids.remove(name).into_iter().flatten());
+        if let Some(good) = self.good.remove(name) {
+            ids.extend(good.flags.into_keys().chain(good.segments.into_keys()));
+        }
+        if let Some((_, copies)) = self.taken.remove(name) {
+            ids.extend(copies.into_iter().map(|copy| copy.id));
+        }
+        // a build that waits for the gather was made from the same content
+        self.pending.retain(|_, pending| {
+            let made = &pending.made.content;
+            if pending.name != *name {
+                return true;
+            }
+            ids.extend(made.flags.keys().chain(made.segments.keys()).cloned());
+            false
+        });
+        for id in &ids {
+            self.flag_files.remove(id);
+            self.segment_files.remove(id);
+            self.segment_bodies.remove(id);
+            self.segment_digests.remove(id);
+            self.segment_refused.remove(id);
+            self.refusals.remove(id);
+        }
+        self.served.remove(name);
+        self.served_place.remove(name);
+        self.served_objects.remove(name);
+        self.built_segments.remove(name);
+        self.entry_objects.remove(name);
+        self.restored_records.remove(name);
+        if let Some((connection, key)) = &def.file {
+            self.restored.remove(&set_id(Some((connection, key))));
+        }
+        for sets in self.revoked_names.values_mut() {
+            if let Some(kept) = sets.get_mut(name) {
+                *kept = None;
+            }
+        }
+    }
+
     /// Start the build of `def`. The definition of the flag set file that a taken-over flag set came from starts with
     /// the last good content that the removed place had of its flag files; no other definition gets it.
     fn begin_build(&mut self, def: &SetDef) {
@@ -4301,6 +4371,7 @@ impl Loader {
         self.served_objects.retain(|name, _| stays(name));
         self.served_files.retain(|name, _| stays(name));
         self.good.retain(|name, _| stays(name));
+        self.keyed.retain(|name| stays(name));
         self.declared.retain(|name, _| stays(name));
         self.segment_ids
             .retain(|name, _| names.contains_key(name) || revoked.contains(name));
@@ -4683,8 +4754,11 @@ impl Loader {
         entries: &mut Vec<LaneEntry>,
     ) {
         let mut before = Vec::new();
-        if let Some(held) = self.held_of(def) {
-            serve_state(def, rekeyed(held, &def.api_keys), &mut before);
+        if let Some(held) = self
+            .held_of(def)
+            .and_then(|held| rekeyed(held, &def.api_keys))
+        {
+            serve_state(def, held, &mut before);
             self.attach_objects(&mut before);
             if let (Some(entry), Some(good)) = (before.last_mut(), self.good.get(&def.name)) {
                 entry.unknown = good.unknown();
@@ -4767,8 +4841,10 @@ impl Loader {
         self.touch_held(&def.name);
         // semaphore, `Consumer.variantOf`: the flag set fails as a whole when none of its files is readable and valid
         // now (or a segments file never loaded): it serves its last good version, else nothing
-        if let Some(held) = self.held_of(def) {
-            let held = rekeyed(held, &def.api_keys);
+        if let Some(held) = self
+            .held_of(def)
+            .and_then(|held| rekeyed(held, &def.api_keys))
+        {
             self.served.insert(def.name.clone(), held.clone());
             serve_state(def, held, entries);
         } else if def.standing == Standing::Unreadable {
@@ -4802,8 +4878,10 @@ impl Loader {
 
     /// The flag set keeps what it served; one that never served claims its keys.
     fn keep_held(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) {
-        if let Some(held) = self.held_of(def) {
-            let held = rekeyed(held, &def.api_keys);
+        if let Some(held) = self
+            .held_of(def)
+            .and_then(|held| rekeyed(held, &def.api_keys))
+        {
             self.served.insert(def.name.clone(), held.clone());
             serve_state(def, held, entries);
         } else {
@@ -4831,14 +4909,14 @@ impl Loader {
         if pending.place != def.place {
             return None;
         }
-        entry.state = Some(rekeyed(&pending.state, &def.api_keys));
+        entry.state = Some(rekeyed(&pending.state, &def.api_keys)?);
         // what a new place would take over is served under the current keys too
         let kept = entry
             .unkept
             .as_mut()
             .and_then(|unkept| unkept.kept.as_mut());
-        if let Some(state) = kept.and_then(|kept| kept.0.state.as_mut()) {
-            *state = rekeyed(state, &def.api_keys);
+        if let Some(kept) = kept {
+            kept.0.rekey(&def.api_keys);
         }
         entry.yields = false;
         self.touched.extend(pending.touched.iter().cloned());
@@ -5131,6 +5209,7 @@ impl Loader {
         if let Some(report) = self.keep_published(failures).await {
             return report;
         }
+        self.forget_keyed(&defs);
         self.forget_places(self.places_of(&defs));
         Box::pin(self.prefetch(&defs)).await;
         let live_sets = self.note_live(&defs);
@@ -5250,8 +5329,12 @@ fn under_keys(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> 
 }
 
 /// The held state under the API keys of the definition now, also in what the cache directory is to keep: a rotated key
-/// must not come back with a restart.
-pub(crate) fn rekeyed(held: &FlagSetState, keys: &[ApiKey]) -> FlagSetState {
+/// must not come back with a restart. None when the content was held under keys and there is none now: it is never
+/// served without a key, nor saved as public.
+pub(crate) fn rekeyed(held: &FlagSetState, keys: &[ApiKey]) -> Option<FlagSetState> {
+    if keys.is_empty() && !held.api_keys.is_empty() {
+        return None;
+    }
     let mut state = held.clone();
     state.api_keys = keys.to_vec();
     if let Some(record) = &mut state.record
@@ -5259,7 +5342,7 @@ pub(crate) fn rekeyed(held: &FlagSetState, keys: &[ApiKey]) -> FlagSetState {
     {
         Arc::make_mut(record).api_keys = keys.to_vec();
     }
-    state
+    Some(state)
 }
 
 /// The entry of a flag set that serves `state`.

@@ -2092,3 +2092,160 @@ async fn a_build_that_is_not_served_keeps_the_saved_copy_of_a_restored_flag_set(
     let joined = tokio::time::timeout(scaled(GUARD), task).await;
     assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
 }
+
+/// The key of the flag set file, base64.
+const SET_KEY: &str = "c2V0LWtleQ==";
+
+/// One way the flag files fail when the flag set file turns public.
+type Fail = fn(&Bucket);
+
+const SECRET: &str = "secret-flag:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+const OTHER: &str = "other:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+const SECRET_SEGMENT: &str =
+    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u]}\n";
+
+/// A keyed flag set file with `secret-flag` in one of its two flag files, the text that makes it public, and the key.
+fn keyed_files() -> (Arc<Bucket>, Cache, String, String) {
+    let key = String::from_utf8(BASE64.decode(SET_KEY).unwrap()).unwrap();
+    let body = "flags:\n  - prefix: p/\nsegments:\n  - key: s.yaml\n";
+    let files = Arc::new(Bucket::default());
+    for (name, text) in [
+        ("p/a.yaml", SECRET.to_owned()),
+        ("p/b.yaml", OTHER.to_owned()),
+        ("s.yaml", SECRET_SEGMENT.to_owned()),
+        ("one/a.yaml", format!("apiKeys: [{key}]\n{body}")),
+    ] {
+        lock(&files.files).insert(name.to_owned(), text);
+    }
+    (
+        files,
+        Cache::default(),
+        format!("public: true\n{body}"),
+        key,
+    )
+}
+
+fn put(files: &Bucket, name: &str, text: &str) {
+    lock(&files.files).insert(name.to_owned(), text.to_owned());
+}
+
+/// The ways, by name, and whether the file that was not broken may be served without a key.
+fn failures() -> [(&'static str, Fail); 5] {
+    [
+        ("every flag file unreadable", |files| {
+            for name in ["p/a.yaml", "p/b.yaml"] {
+                lock(&files.fails).insert(name, || SourceError::failed("down"));
+            }
+        }),
+        ("the listing is refused", |files| {
+            lock(&files.down).push("p/");
+            for name in ["p/a.yaml", "p/b.yaml"] {
+                lock(&files.fails).insert(name, || SourceError::failed("down"));
+            }
+        }),
+        ("the prefix matches nothing", |files| {
+            lock(&files.files).retain(|name, _| !name.starts_with("p/"));
+        }),
+        ("one of the flag files is broken", |files| {
+            put(files, "p/a.yaml", "secret-flag: [");
+        }),
+        ("the segments file is broken", |files| {
+            put(files, "s.yaml", "segments: [");
+            lock(&files.fails).insert("p/a.yaml", || SourceError::failed("down"));
+        }),
+    ]
+}
+
+/// What a request without a key and one with the old key got that they must not.
+fn behind_the_keys(registry: &Registry, key: &str, at: &str) -> Vec<String> {
+    let snapshot = registry.load();
+    let mut leaks = Vec::new();
+    if snapshot.resolve(key).is_some() {
+        leaks.push(format!("{at}: the old key"));
+    }
+    if let Some(public) = snapshot.public() {
+        if public.flags.contains_key("secret-flag") {
+            leaks.push(format!("{at}: the flag"));
+        }
+        // the segments file that was read now, under the public definition, is served
+        let segment = public.segments.as_ref().is_some_and(|h| h.0.defines("s"));
+        if segment && at.starts_with("the segments") {
+            leaks.push(format!("{at}: the segment"));
+        }
+    }
+    leaks
+}
+
+#[tokio::test]
+async fn a_flag_set_file_turned_public_never_serves_what_was_read_under_its_keys() {
+    const TOLD: &str = "a flag set is public now";
+    let logs = capture_logs();
+    let mut leaks = Vec::new();
+    // also with keys that are refused in between
+    for (refused, (name, fail)) in failures()
+        .into_iter()
+        .flat_map(|case| [(false, case), (true, case)])
+    {
+        let name = format!("{name}, keys refused in between: {refused}");
+        let (files, cache, open, key) = keyed_files();
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (relay, _) = loader(&files, &cache, "", &registry, &status);
+        let mut steps = semaffore_testhelpers::Steps::new(relay);
+        steps.pass().await;
+        let keyed = lock(&files.files).clone();
+        assert!(registry.load().resolve(&key).is_some(), "{name}: keyed");
+        if refused {
+            put(&files, "one/a.yaml", &format!("apiKeys: ['']\n{open}"));
+            steps.pass().await;
+        }
+        put(&files, "one/a.yaml", &open);
+        fail(&files);
+        let told = logs.lines_with(TOLD);
+        for pass in ["first", "second"] {
+            steps.pass().await;
+            leaks.extend(behind_the_keys(&registry, &key, &format!("{name}, {pass}")));
+        }
+        assert_eq!(logs.lines_with(TOLD), told.saturating_add(1), "{name}");
+
+        // what is read under the public definition is served without a key
+        lock(&files.down).clear();
+        lock(&files.fails).clear();
+        for (file, text) in keyed.iter().filter(|(file, _)| *file != "one/a.yaml") {
+            put(&files, file, text);
+        }
+        steps.pass().await;
+        let snapshot = registry.load();
+        let served = snapshot.public().map(|set| set.flags.len());
+        assert_eq!(served, Some(2), "{name}: read again");
+    }
+    assert_eq!(leaks, Vec::<String>::new());
+    assert!(!logs.text().contains(SET_KEY), "no key in the log");
+    let key = String::from_utf8(BASE64.decode(SET_KEY).unwrap()).unwrap();
+    assert!(!logs.text().contains(&key), "no key in the log");
+}
+
+#[tokio::test]
+async fn a_saved_keyed_flag_set_is_not_served_without_a_key_after_a_restart() {
+    let mut leaks = Vec::new();
+    for (name, fail) in failures() {
+        let (files, cache, open, key) = keyed_files();
+        let saved = look(&files, &cache, "").await;
+        assert!(
+            saved.registry.load().resolve(&key).is_some(),
+            "{name}: keyed"
+        );
+        put(&files, "one/a.yaml", &open);
+        fail(&files);
+        for restart in ["first", "second"] {
+            let looked = look(&files, &cache, "").await;
+            let at = format!("{name}, {restart} restart");
+            leaks.extend(behind_the_keys(&looked.registry, &key, &at));
+        }
+        // the copy that is left, with the flag set file out of reach too
+        lock(&files.down).push("one/");
+        let looked = look(&files, &cache, "").await;
+        let at = format!("{name}, restart without the store");
+        leaks.extend(behind_the_keys(&looked.registry, &key, &at));
+    }
+    assert_eq!(leaks, Vec::<String>::new());
+}

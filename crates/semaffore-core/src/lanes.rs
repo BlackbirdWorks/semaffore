@@ -97,13 +97,13 @@ impl LaneEntry {
 
     /// The entry under the API keys of a definition that changed, what it hands on included.
     pub(crate) fn rekey(&mut self, keys: &[ApiKey]) {
-        match &mut self.state {
-            Some(state) => *state = rekeyed(state, keys),
-            None => self.claim = keys.to_vec(),
+        self.state = self.state.take().and_then(|state| rekeyed(&state, keys));
+        if self.state.is_none() {
+            self.claim = keys.to_vec();
         }
         let kept = self.unkept.as_mut().and_then(|unkept| unkept.kept.as_mut());
-        if let Some(state) = kept.and_then(|kept| kept.0.state.as_mut()) {
-            *state = rekeyed(state, keys);
+        if let Some(kept) = kept {
+            kept.0.state = kept.0.state.take().and_then(|state| rekeyed(&state, keys));
         }
     }
 
@@ -723,6 +723,10 @@ impl Gather {
                 keys_of(entry)
             }
             .to_vec();
+            // what was served under keys is not put back for a flag set that has none now
+            if keys.is_empty() && !keys_of(served).is_empty() {
+                continue;
+            }
             // a new build of this pass under the same keys goes back too: it was made without what is served now,
             // which a file that it could not read stands in with; the next pass builds from that
             if keys != keys_of(served)
@@ -730,9 +734,7 @@ impl Gather {
             {
                 // the new build stays, and hands on what was served since it was made
                 let mut kept = served.clone();
-                if let Some(state) = &mut kept.state {
-                    *state = rekeyed(state, &keys);
-                }
+                kept.rekey(&keys);
                 unkept.kept = Some(Box::new((kept, before.modified.get(name).copied())));
                 put_back = true;
                 continue;
@@ -743,9 +745,7 @@ impl Gather {
             // the content goes back, under the keys and in the turn that the pass found
             entry.yields = yields;
             entry.unreadable = unreadable;
-            if let Some(state) = &mut entry.state {
-                *state = rekeyed(state, &keys);
-            }
+            entry.state = entry.state.take().and_then(|state| rekeyed(&state, &keys));
             match before.modified.get(name) {
                 Some(date) => out.modified.insert(name.clone(), *date),
                 None => out.modified.remove(name),
