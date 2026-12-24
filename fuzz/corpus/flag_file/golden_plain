@@ -1,0 +1,6 @@
+c1_f:
+  variations: {a: 1}
+  defaultRule: {variation: a}
+c1_g:
+  variations: {a: 2}
+  defaultRule: {variation: a}
