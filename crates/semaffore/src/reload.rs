@@ -74,6 +74,37 @@ pub struct Reloader {
 
 impl Reloader {
     /// A reloader of `file` that changes `target`.
+    ///
+    /// ```no_run
+    /// use std::path::Path;
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore::app::WallClock;
+    /// use semaffore::reload::{ReloadFile, ReloadTarget, Reloader};
+    /// use semaffore_config::{Bootstrap, Overrides};
+    /// use semaffore_core::loader::ReloadedPlaces;
+    /// use semaffore_core::state::{Registry, Status};
+    /// use tokio::sync::watch;
+    ///
+    /// # async fn run(running: Bootstrap, started: ReloadedPlaces) {
+    /// let (sources, _places) = watch::channel(started);
+    /// let mut reloader = Reloader::new(
+    ///     ReloadFile {
+    ///         config: Arc::from(Path::new("bootstrap.yaml")),
+    ///         overrides: Arc::new(Overrides::default()),
+    ///         running: Arc::new(running),
+    ///         var: Arc::new(|_: &str| None),
+    ///     },
+    ///     ReloadTarget {
+    ///         sources,
+    ///         registry: Arc::new(Registry::new()),
+    ///         status: Arc::new(Status::new()),
+    ///         clock: Arc::new(WallClock),
+    ///     },
+    /// );
+    /// reloader.reload().await;
+    /// # }
+    /// ```
     #[must_use]
     pub fn new(file: ReloadFile, target: ReloadTarget) -> Self {
         // the start has logged these already
