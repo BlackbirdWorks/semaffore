@@ -6345,3 +6345,111 @@ async fn info_lists_the_first_files_by_name_with_a_cut_block_among_them() {
     );
     rig.stopped().await;
 }
+
+/// [`block_of_one_file`] behind the key [`SERVED_KEY`].
+fn keyed_block() -> DefaultSet {
+    let mut block = block_of_one_file();
+    block.api_keys.push(ApiKey::from(decoded(SERVED_KEY)));
+    block
+}
+
+/// A restored copy of a `flags` block with keys that the start bound cuts comes back under the keys only: no key that
+/// the block loses on the way makes it public.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keyed_block_cut_at_the_start_bound_never_comes_back_public() {
+    struct Case {
+        name: &'static str,
+        /// The block of the run that is cut.
+        block: fn() -> DefaultSet,
+        then: AfterCut,
+    }
+    let cases = [
+        Case {
+            name: "the keys stay and the read answers",
+            block: keyed_block,
+            then: AfterCut::Answers,
+        },
+        Case {
+            name: "the keys stay and the read fails",
+            block: keyed_block,
+            then: AfterCut::Fails,
+        },
+        Case {
+            name: "the keys went and the read fails",
+            block: block_of_one_file,
+            then: AfterCut::Fails,
+        },
+        Case {
+            name: "the keys went and the read runs past its bound",
+            block: block_of_one_file,
+            then: AfterCut::RunsPastItsBound,
+        },
+    ];
+    for case in cases {
+        let name = case.name;
+        let (a, cache) = restored_block_of(keyed_block).await;
+        a.gated.store(true, Ordering::SeqCst);
+        let looks = a.lists().saturating_add(1);
+        let rig = Rig::start_from(
+            &[Arc::clone(&a)],
+            &[],
+            Some(Box::new(cache)),
+            Some((case.block)()),
+        );
+        rig.status.bootstrapped();
+        a.listed(looks).await;
+        assert!(rig.registry.load().public().is_none(), "{name}: before");
+        assert!(!start_bound_falls(&rig.status), "{name}");
+        assert_eq!(rig.serves("default"), None, "{name}: cut");
+
+        match case.then {
+            AfterCut::Answers => a.gate.add_permits(100),
+            AfterCut::Fails => {
+                a.fail.store(true, Ordering::SeqCst);
+                a.gate.add_permits(100);
+            }
+            AfterCut::RunsPastItsBound => rig.bound.tick(),
+        }
+        rig.passes(1).await;
+        let snapshot = rig.registry.load();
+        assert!(snapshot.public().is_none(), "{name}: public");
+        assert_eq!(
+            snapshot.resolve(&decoded(SERVED_KEY)).map(|set| set.flags.len()),
+            matches!(case.then, AfterCut::Answers).then_some(1),
+            "{name}: under the key"
+        );
+        rig.stopped().await;
+    }
+}
+
+/// Versions say nothing of keys: a public file that takes a name from a keyed one with the same version strings takes
+/// nothing of the keyed build, and serves its own files.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_file_with_the_same_versions_never_takes_the_keyed_build() {
+    const ENTRY: &str = "flags:\n  - key: f.yaml\n    connection: c";
+    let keyed = format!("name: x\napiKeys: [{}]\n{ENTRY}0\n", decoded(SERVED_KEY));
+    // the double's version of a file is its length: both set files and both flag files are as long as each other
+    let head = format!("name: x\npublic: true\n{ENTRY}1\n#");
+    let public = format!("{head}{}\n", "-".repeat(keyed.len() - head.len() - 1));
+    assert_eq!(public.len(), keyed.len());
+    let other = ONE.replace("one:", "two:");
+    let (a, b) = (Double::new(&keyed, ONE), Double::new(SET, &other));
+    let rig = Rig::start_with(&[Arc::clone(&a), b], &[0]);
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+    a.put("sets/y.yaml", &public);
+    rig.schedule.tick();
+    rig.passes(2).await;
+    assert!(rig.registry.load().public().is_none(), "y lost the name");
+
+    a.put("sets/x.yaml", "name: [");
+    rig.tick_until("y takes the name", || rig.registry.load().public().is_some())
+        .await;
+    let public = rig.registry.load().public();
+    let flags: Vec<String> = public
+        .iter()
+        .flat_map(|set| set.flags.keys().map(ToString::to_string))
+        .collect();
+    assert_eq!(flags, ["two"]);
+    rig.stopped().await;
+}
