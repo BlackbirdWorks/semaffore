@@ -374,3 +374,21 @@ fn the_keys_are_still_named_as_not_applied() {
         (Some("https://f.example.com"), Some(3))
     );
 }
+
+/// semaphore `bytesize.go`: a size written as non-zero that is no whole byte is refused, not taken as the default.
+#[test]
+fn a_size_below_one_byte_is_refused() {
+    let cases = [
+        "  collector: {maxBodySize: 0.0001KiB}",
+        "  collector: {maxBodySize: 0.0000001MiB}",
+        "  inProcessEvaluation: {maxInlinedFlagBytes: 0.0001KiB}",
+    ];
+    for server in cases {
+        let got = read(server).err().map(|err| err.to_string());
+        assert!(
+            got.as_deref()
+                .is_some_and(|text| text.contains("invalid size: the size is below one byte")),
+            "{server}: {got:?}"
+        );
+    }
+}
