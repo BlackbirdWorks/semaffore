@@ -697,7 +697,7 @@ async fn a_restored_flag_set_that_the_source_cannot_give_yields_to_a_live_one() 
     ];
     for case in cases {
         let keys = match case.claim {
-            Claim::PublicFlagKey => "",
+            Claim::PublicFlagKey => "public: true\n",
             Claim::ApiKey | Claim::Alone => "apiKeys: [shared]\n",
         };
         let set = format!("{keys}flags:\n  - key: f.yaml\n");
@@ -1130,7 +1130,11 @@ async fn a_flag_set_refused_for_an_empty_api_key_entry_leaves_the_relay_and_the_
             "apiKeys: [set-a]\n",
             "apiKeys: [set-a, null]\n",
         ),
-        case("a public set gets a null entry", "", "apiKeys: [null]\n"),
+        case(
+            "a public set gets a null entry",
+            "public: true\n",
+            "apiKeys: [null]\n",
+        ),
     ];
     for case in cases {
         let (files, cache) = source(false);

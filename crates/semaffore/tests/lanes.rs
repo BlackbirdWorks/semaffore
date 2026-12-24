@@ -2133,6 +2133,11 @@ async fn a_build_that_is_not_served_keeps_the_segments_file_listed() {
             name: "the API keys are not valid",
             edit: "name: x\napiKeys: [set-d, set-d]\nflags:\n  - key: f.yaml\n",
         },
+        // revoked (semaphore keeps the files' last good content for the file that is fixed, `unit.good`)
+        Case {
+            name: "an API key is empty",
+            edit: "name: x\napiKeys: ['']\nflags:\n  - key: f.yaml\n",
+        },
     ];
     for case in cases {
         let double = Double::new(SEGMENTED, ONE);
@@ -2159,6 +2164,7 @@ async fn a_build_that_is_not_served_keeps_the_segments_file_listed() {
         rig.schedule.tick();
         rig.passes(3).await;
         assert_eq!(listed(), before, "{}: the listing fails", case.name);
+        assert_eq!(rig.serves("x"), Some(1), "{}: served", case.name);
         rig.stopped().await;
     }
 }

@@ -46,7 +46,7 @@ async fn a_flag_set_file_with_a_bad_name_is_not_served() {
         Case {
             name: "a good file name",
             file: "alpha.yaml",
-            text: "flags:\n  - key: f.yaml\n",
+            text: "public: true\nflags:\n  - key: f.yaml\n",
             want_served: true,
         },
     ];

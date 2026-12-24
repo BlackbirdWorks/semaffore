@@ -3697,8 +3697,12 @@ impl Loader {
     /// The provider of what the flag set holds, for a pass that cannot list its segments files; its files, records and
     /// content stay. None when it holds nothing or holds no provider.
     fn keep_provider(&mut self, def: &SetDef) -> Option<SegmentsHandle> {
-        // a set that holds nothing has only the providers of builds that were not served
-        self.held_of(def)?;
+        // a set that holds nothing has only the providers of builds that were not served; one whose file was revoked
+        // and is fixed now has the last good content of its files still (semaphore `unit.good`)
+        let revoked = def.file.as_ref().and_then(|id| self.revoked_names.get(id));
+        if !revoked.is_some_and(|names| names.contains(&def.name)) {
+            self.held_of(def)?;
+        }
         let (_, handle) = self.built_segments.get(&def.name)?;
         let handle = handle.clone();
         // a listing that failed shows nothing about its files: their documents stay known
@@ -4869,9 +4873,11 @@ impl Loader {
             }
             mark_standing(def, &mut entries);
         }
-        for name in self.revoked_names.clone().values().flatten() {
+        let revoked_names = std::mem::take(&mut self.revoked_names);
+        for name in revoked_names.values().flatten() {
             self.touch_held(name);
         }
+        self.revoked_names = revoked_names;
         self.end_round();
         // a revoked file was read and has no flag set: what another owner holds for it goes too
         let revoked = self.set_files.iter().filter(|(_, c)| c.revoked);

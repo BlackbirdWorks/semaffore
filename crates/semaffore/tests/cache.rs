@@ -464,7 +464,7 @@ fn a_change_of_only_an_api_key_is_saved_and_restored() {
 /// A flag set file with the API key list `keys` (empty: a public set).
 fn write_set(site: &Site, path: &str, keys: &str) {
     let line = if keys.is_empty() {
-        String::new()
+        "public: true\n".to_owned()
     } else {
         format!("apiKeys: [{keys}]\n")
     };
@@ -849,7 +849,7 @@ fn unreadable_cases() -> [Refusal; 6] {
         Refusal {
             name: "the file of the flags block",
             more: "flags:\n  sources:\n    - {connection: control, key: d/g.yaml}\n",
-            set: "public: true\nflags:\n  - key: f.yaml\n",
+            set: "flags:\n  - key: f.yaml\n",
             unreadable: "d/g.yaml",
             state: "serving",
             status: "401",
@@ -859,7 +859,7 @@ fn unreadable_cases() -> [Refusal; 6] {
         Refusal {
             name: "the prefix of the flags block",
             more: "flags:\n  sources:\n    - {connection: control, prefix: d/}\n",
-            set: "public: true\nflags:\n  - key: f.yaml\n",
+            set: "flags:\n  - key: f.yaml\n",
             unreadable: "d",
             state: "serving",
             status: "401",
@@ -869,7 +869,7 @@ fn unreadable_cases() -> [Refusal; 6] {
         Refusal {
             name: "the prefix of a flag set",
             more: "",
-            set: "public: true\nflags:\n  - prefix: d/\n",
+            set: "flags:\n  - prefix: d/\n",
             unreadable: "d",
             state: "empty",
             status: "401",
@@ -880,7 +880,7 @@ fn unreadable_cases() -> [Refusal; 6] {
         Refusal {
             name: "the only flag file of a flag set",
             more: "",
-            set: "public: true\nflags:\n  - key: f.yaml\n",
+            set: "flags:\n  - key: f.yaml\n",
             unreadable: "f.yaml",
             state: "empty",
             status: "401",
@@ -890,7 +890,7 @@ fn unreadable_cases() -> [Refusal; 6] {
         Refusal {
             name: "one of the flag files of a flag set",
             more: "",
-            set: "public: true\nflags:\n  - key: f.yaml\n  - key: d/g.yaml\n",
+            set: "flags:\n  - key: f.yaml\n  - key: d/g.yaml\n",
             unreadable: "f.yaml",
             state: "serving",
             status: "200",
@@ -900,7 +900,7 @@ fn unreadable_cases() -> [Refusal; 6] {
         Refusal {
             name: "a flag set file beside another",
             more: "",
-            set: "public: true\nflags:\n  - key: f.yaml\n",
+            set: "flags:\n  - key: f.yaml\n",
             unreadable: "flagsets/s.yaml",
             state: "serving",
             status: "401",
