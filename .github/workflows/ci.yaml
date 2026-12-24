@@ -72,8 +72,9 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci
-          save-if: false
+          # Its own cache: RUSTDOCFLAGS is part of the key, so no other job saves one this job could restore.
+          shared-key: doc
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the docs
         run: cargo doc --locked --no-deps --workspace
 
@@ -90,7 +91,7 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
-      # The one job that saves the `ci` cache; `doc` and `provider-tests` restore it. The only features of the workspace
+      # The one job that saves the `ci` cache; `provider-tests` restores it. The only features of the workspace
       # (`emulator`) enable no dependency, so this build has the dependencies of an all-features build.
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
