@@ -1382,6 +1382,79 @@ async fn an_entry_that_cannot_be_listed_is_degraded() {
     }
 }
 
+/// A segments key that another flag set read, or that a failed build parsed, was not read for a flag set that holds
+/// nothing of it: when it cannot be listed, that set is told as one that cannot be used.
+#[tokio::test]
+async fn a_segments_key_that_the_set_holds_nothing_of_is_told() {
+    const SHARED: &str = "segments:\n  - key: p/f.yaml\n";
+    struct Case {
+        name: &'static str,
+        /// The first set, and its flag file, before the listing is denied.
+        first: String,
+        flags: &'static str,
+        /// What is written once it is denied, and the flag set file that is told.
+        then: (&'static str, String),
+        told: &'static str,
+    }
+    let set = |name: &str, more: &str| {
+        format!("name: {name}\napiKeys: [set-{name}]\nflags:\n  - key: f.yaml\n{more}")
+    };
+    let cases = [
+        Case {
+            name: "a second flag set",
+            first: set("x", SHARED),
+            flags: ONE,
+            then: ("sets/y.yaml", set("y", SHARED)),
+            told: "c0/sets/y.yaml",
+        },
+        Case {
+            name: "a first build that failed on its flag file",
+            first: set("x", SHARED),
+            flags: "[",
+            then: ("f.yaml", ONE.to_owned()),
+            told: "c0/sets/x.yaml",
+        },
+        Case {
+            name: "a served flag set that names the key anew",
+            first: set("x", ""),
+            flags: ONE,
+            then: ("sets/x.yaml", set("x", SHARED)),
+            told: "c0/sets/x.yaml",
+        },
+    ];
+    for case in cases {
+        let double = Double::new(&case.first, case.flags);
+        let segments = "apiVersion: semaphore/v1\nkind: Segments\nsegments: []\n";
+        double.put("p/f.yaml", segments);
+        // the key is read and cached by a set of its own where the first set does not name it
+        double.put("sets/w.yaml", &set("w", SHARED));
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("p/f.yaml");
+        double.put(case.then.0, &case.then.1);
+        // a problem of a flag set that never loaded is told at its second pass
+        for pass in 2..=3 {
+            rig.schedule.tick();
+            rig.passes(pass).await;
+        }
+        let told = rig
+            .status
+            .report()
+            .place
+            .invalid
+            .iter()
+            .any(|file| file.file == case.told);
+        assert!(told, "{}", case.name);
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("degraded"),
+            "{}",
+            case.name
+        );
+        rig.stopped().await;
+    }
+}
+
 /// A cache directory in memory: the names of the last save.
 struct Saved {
     names: watch::Sender<Vec<String>>,

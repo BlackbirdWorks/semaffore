@@ -2785,7 +2785,7 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
-                // semaphore: a refused file leaves `/readyz` at `serving`, also one that was never read
+                // semaphore: a refused file is not counted as store trouble; `/readyz` says `degraded` for its problem
                 if err == SourceError::Denied {
                     self.refusal_failures = self.refusal_failures.saturating_add(1);
                 }
@@ -3689,6 +3689,20 @@ impl Loader {
         Some(handle)
     }
 
+    /// The segments file of a key as it was read for this flag set. The cache is by object, so only a set that holds
+    /// content made with the key had it read.
+    fn read_for(&self, def: &SetDef, id: &ObjectId) -> Option<ObjectInfo> {
+        self.held_of(def)?;
+        self.segment_ids.get(&def.name)?.get(id)?;
+        let (version, _) = self.segment_files.get(id)?;
+        Some(ObjectInfo {
+            key: id.1.clone(),
+            version: version.clone(),
+            size: None,
+            modified: None,
+        })
+    }
+
     /// Read the segments files of a flag set and make its segments; the segments of the last load are kept while the
     /// files are the same, so their caches and snapshots live on.
     async fn build_segments(
@@ -3723,15 +3737,7 @@ impl Loader {
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
                     let id = (connection.clone(), part.unwrap_or_default().to_owned());
-                    let read = entry.key.as_ref().and_then(|_| {
-                        let (version, _) = self.segment_files.get(&id)?;
-                        Some(ObjectInfo {
-                            key: id.1.clone(),
-                            version: version.clone(),
-                            size: None,
-                            modified: None,
-                        })
-                    });
+                    let read = entry.key.as_ref().and_then(|_| self.read_for(def, &id));
                     if self.key_reads(&connection, read.as_ref()).await {
                         self.refusal_failures = self.refusal_failures.saturating_add(1);
                     } else {
