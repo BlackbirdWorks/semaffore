@@ -1,0 +1,1 @@
+{"rule": {"if": [{"*": ["x", 1]}, false, true]}, "context": {}}
