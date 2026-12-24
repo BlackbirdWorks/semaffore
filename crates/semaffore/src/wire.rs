@@ -11,6 +11,7 @@ use semaffore_config::{
 use thiserror::Error;
 
 use semaffore_core::flush::{FlushSettings, Flusher, RetrySettings};
+use semaffore_core::inprocess::ShownEnrichment;
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings, TimerWaiter};
 use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
@@ -523,6 +524,7 @@ fn settings_of(
         version_header: server.version_header.unwrap_or(true),
         disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
         context_enrichment: enrichment_of(&bootstrap.evaluation)?,
+        in_process: in_process(bootstrap)?,
         usage,
         span_entries: Arc::new(span_entries(bootstrap)),
         store_wait: Arc::new(store_wait(bootstrap)),
@@ -564,16 +566,37 @@ fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
     }
 }
 
-/// `evaluation.contextEnrichment` as JSON attributes, with the environment under `env` when it is not empty (Go
+/// What the flag configuration shows, when `server.inProcessEvaluation` turns its route on.
+fn in_process(bootstrap: &Bootstrap) -> Result<Option<Arc<ShownEnrichment>>, WireError> {
+    if !bootstrap.server.in_process_evaluation.enabled() {
+        return Ok(None);
+    }
+    let shown = configured_enrichment(&bootstrap.evaluation)?;
+    ShownEnrichment::new(&shown)
+        .map(|shown| Some(Arc::new(shown)))
+        .map_err(|_| WireError::Enrichment)
+}
+
+/// `evaluation.contextEnrichment` as JSON attributes.
+fn configured_enrichment(
+    evaluation: &semaffore_config::Evaluation,
+) -> Result<serde_json::Map<String, serde_json::Value>, WireError> {
+    evaluation
+        .context_enrichment
+        .iter()
+        .map(|(key, value)| {
+            let json = serde_json::to_value(value).map_err(|_| WireError::Enrichment)?;
+            Ok((key.clone(), json))
+        })
+        .collect()
+}
+
+/// [`configured_enrichment`], with the environment under `env` when it is not empty (Go
 /// `flagruntime.newEnrichment`).
 fn enrichment_of(
     evaluation: &semaffore_config::Evaluation,
 ) -> Result<serde_json::Map<String, serde_json::Value>, WireError> {
-    let mut values = serde_json::Map::new();
-    for (key, value) in &evaluation.context_enrichment {
-        let json = serde_json::to_value(value).map_err(|_| WireError::Enrichment)?;
-        values.insert(key.clone(), json);
-    }
+    let mut values = configured_enrichment(evaluation)?;
     if let Some(environment) = evaluation.environment.as_deref().filter(|e| !e.is_empty()) {
         values.insert(
             "env".to_owned(),

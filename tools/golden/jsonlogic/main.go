@@ -1,10 +1,13 @@
-// Command jsonlogic answers the generated cases of crates/semaffore-rules/tests/jsonlogic_generated.rs with the JSON
-// Logic library that semaphore uses, as semaphore calls it. It reads one {"rule","context"} object per line on stdin
-// and writes one row per line on stdout. The test writes the input file (jsonlogic_inputs.jsonl, in the target's tmp
-// directory) on every run and names it when the rows are stale. Usage:
+// Command jsonlogic answers JSON Logic cases with the library that semaphore uses, as semaphore calls it: the rows of
+// crates/semaffore-rules/tests/jsonlogic_generated.rs and jsonlogic_corpus.rs. This module names no version of the
+// library: it takes the one of the semaphore version it is pinned to. It reads one {"rule","context"} object per line
+// on stdin and writes one row per line on stdout, after a first line that names the semaphore version. A recorded file
+// is an input too: its first line is left out, its answers are made again. Run it from this directory:
 //
-//	cd <semaphore> && GOWORK=off go run <semaffore>/tools/golden/jsonlogic/main.go < inputs.jsonl \
-//	    > <semaffore>/crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl
+//	go run . < <inputs or recorded rows> > <rows>
+//
+// A case with a note is a row of the corpus, which has its own rules that compare the value; every other case gets one
+// here (pin).
 package main
 
 import (
@@ -13,17 +16,28 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"runtime/debug"
 	"strings"
 
 	"github.com/diegoholiveira/jsonlogic/v3"
+
+	_ "github.com/blackbirdworks/semaphore/rules/parser" // the build names the semaphore version by it
 )
 
 // repeats is how often each case is applied: a library answer that changes from run to run is no golden answer.
 const repeats = 20
 
+const semaphorePath = "github.com/blackbirdworks/semaphore"
+
+type source struct {
+	Semaphore string `json:"semaphore"`
+}
+
 type input struct {
-	Rule    json.RawMessage `json:"rule"`
-	Context json.RawMessage `json:"context"`
+	Rule      json.RawMessage `json:"rule"`
+	Context   json.RawMessage `json:"context"`
+	Note      string          `json:"note"`
+	Semaphore string          `json:"semaphore"`
 }
 
 type row struct {
@@ -32,6 +46,7 @@ type row struct {
 	Want    any             `json:"want"`
 	Pin     json.RawMessage `json:"pin,omitempty"`
 	Pinned  any             `json:"pinned,omitempty"`
+	Note    string          `json:"note,omitempty"`
 }
 
 func apply(rule, context []byte) (result any, err error) {
@@ -123,18 +138,36 @@ func stable(rule, context []byte) any {
 	return first
 }
 
+func version() string {
+	info, ok := debug.ReadBuildInfo()
+	if ok {
+		for _, dep := range info.Deps {
+			if dep.Path == semaphorePath && dep.Replace == nil {
+				return dep.Version
+			}
+		}
+	}
+	panic("the build does not name the version of " + semaphorePath)
+}
+
 func main() {
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 1<<20), 1<<20)
 	out := json.NewEncoder(os.Stdout)
 	out.SetEscapeHTML(false)
+	if err := out.Encode(source{Semaphore: version()}); err != nil {
+		panic(err)
+	}
 	for in.Scan() {
 		var c input
 		if err := json.Unmarshal(in.Bytes(), &c); err != nil {
 			panic(err)
 		}
-		r := row{Rule: c.Rule, Context: c.Context, Want: stable(c.Rule, c.Context)}
-		if r.Want == true || r.Want == false {
+		if c.Semaphore != "" {
+			continue
+		}
+		r := row{Rule: c.Rule, Context: c.Context, Want: stable(c.Rule, c.Context), Note: c.Note}
+		if c.Note == "" && (r.Want == true || r.Want == false) {
 			if wrapped := pin(c.Rule, c.Context); wrapped != nil {
 				r.Pin, r.Pinned = wrapped, stable(wrapped, c.Context)
 			}

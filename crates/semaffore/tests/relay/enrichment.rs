@@ -98,3 +98,39 @@ async fn the_enrichment_and_the_environment_reach_the_rules() {
         rig.stop().await;
     }
 }
+
+/// `server.inProcessEvaluation` turns the flag configuration route on; the environment is not in what it shows.
+#[tokio::test]
+async fn the_flag_configuration_shows_the_enrichment_without_the_environment() {
+    const EVALUATION: &str =
+        "evaluation: {environment: prod, contextEnrichment: {plan: pro, env: dev}}\n";
+    const SHOWN: &str =
+        "{\"flags\":{},\"evaluationContextEnrichment\":{\"env\":\"dev\",\"plan\":\"pro\"}}\n";
+    const NOT_FOUND: &str = "{\"message\":\"Not Found\"}\n";
+    for (server, status, want) in [
+        ("", 404, NOT_FOUND),
+        ("  inProcessEvaluation: false\n", 404, NOT_FOUND),
+        ("  inProcessEvaluation: true\n", 200, SHOWN),
+        ("  inProcessEvaluation: {enabled: true}\n", 200, SHOWN),
+    ] {
+        let files = vec![
+            ("flagsets/tenant.yaml", super::tenant_set()),
+            ("flags-a.yaml", FLAGS.to_owned()),
+        ];
+        // the bootstrap file of the rig ends inside its `server` block
+        let extra = format!("{server}{EVALUATION}");
+        let rig = Box::pin(Rig::start(&files, &extra)).await;
+        let response = rig
+            .client
+            .post(rig.url("/v1/flag/configuration"))
+            .header("X-API-Key", decode(TENANT))
+            .header("Content-Type", "application/json")
+            .body(r#"{"flags":["no-such-flag"]}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status, "{server}");
+        assert_eq!(response.text().await.unwrap(), want, "{server}");
+        rig.stop().await;
+    }
+}
