@@ -47,6 +47,20 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   `semaffore.segment.refused_while_dialing`.
 - `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
 
+## Segments
+
+- One segment is held once. Every flag set that lists the same segments file (same connection, key and content) shares
+  its held set, its cache of answers, its snapshot, its refresh reads and its store check, as in semaphore; a file with
+  other content is another one. Flags, rules and definitions stay with their flag set. A public flag set that lists the
+  same file as a flag set with API keys reuses the members already in memory. The state goes when no flag set lists the
+  file any more.
+- A segment name belongs to a flag set. When the listed files define it twice, the first definition stands, in the order
+  of the `segments` list, of the keys under a prefix and of each file; the later one is not loaded. One `warn` line names
+  the flag set, the segment, the file kept and the file skipped, once per change, and the flag set keeps its state.
+- `/info`: `config.flagSets[].segments.conflicts` (`name`, `kept`, `skipped`, at most 20) and `conflictCount`, both left
+  out without a conflict; `config.segmentBindings.heldMembers`, the members held in memory with a shared set counted
+  once (left out at zero).
+
 ## Flag set files
 
 **Upgrading (breaking change).** A flag set file with no API keys and no `public: true` used to be served without a
@@ -187,6 +201,9 @@ its exit for a blocking call that still runs, a reload of a flag file for one. A
 once; one that comes while OpenTelemetry is stopping cuts that stop, and the wait at exit still applies.
 
 ## Known differences
+
+- A segment name defined twice: semaphore takes the later of two files and refuses a file that defines a name twice;
+  here the first definition stands and the flag set is served (see Segments; semaphore issue 854).
 
 - The binary takes no command line flags but `--version`: every setting is in the bootstrap file.
 - There is no manifest route, no pprof and no API that reads the usage counts.
