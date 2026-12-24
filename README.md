@@ -20,6 +20,8 @@ ported and tested against semaphore's own documents. There is no server yet.
   they are checked and dropped, and the answer is `{"ingestedContentCount":0}`, as from semaphore with a usage exporter
   only. Evaluations that a provider makes in its own process are not part of the usage counts: those hold what the relay
   evaluated. With OpenTelemetry metrics on, `semaffore.collector.events` counts the events by `outcome`.
+  All collector bodies being read or decoded hold at most `maxBodySize` bytes together; a body that does not fit
+  is answered 503 `Service Unavailable`, which semaphore does not do (it has no such bound).
 - GO Feature Flag providers: the Go one needs remote mode, because its default, in-process mode reads routes this relay
   does not have; it is tested in that mode. The .NET one asks over OFREP only and is tested too. The Java and JavaScript
   server ones were run in remote mode only: their cases, written for in-process mode, fail alike here and on semaphore,

@@ -12,16 +12,19 @@ use axum::extract::Request;
 use axum::http::{StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use futures_util::StreamExt as _;
 use http_body_util::BodyExt;
+use proptest::prelude::{Strategy, prop, prop_assert_eq, prop_oneof, proptest};
 use semaffore_config::ApiKey;
 use semaffore_core::events::{ClientEvent, EventCounts, EventIntake, EventKind, EventSink};
 use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
 use semaffore_core::usage::UsageLedger;
 use semaffore_eval::Queries;
-use semaffore_http::collect::{Admission, COLLECT, CollectError, Limits, decode_events};
+use semaffore_http::collect::{Admission, Budget, COLLECT, CollectError, Limits, decode_events};
 use semaffore_http::server::{AppState, MainService, Settings, router};
 use semaffore_testhelpers::{FixedClock, capture_all_logs};
 use serde_json::{Map, Value, json};
+use tokio::sync::oneshot;
 use tower::ServiceExt;
 
 const GOLDEN: &str = include_str!("golden/collector_rows.jsonl");
@@ -84,6 +87,7 @@ impl EventSink for Recorder {
 
 struct Relay {
     app: MainService<Router>,
+    budget: Arc<Budget>,
     registry: Arc<Registry>,
     events: Arc<EventIntake>,
     ledger: Arc<UsageLedger>,
@@ -109,10 +113,8 @@ fn flag_set(keys: Vec<ApiKey>) -> FlagSetState {
 fn relay(sink: Option<Arc<Recorder>>, limits: Limits, keys: Vec<ApiKey>) -> Relay {
     let registry = Arc::new(Registry::new());
     let ledger = Arc::new(UsageLedger::new());
-    let events = Arc::new(match sink {
-        Some(sink) => EventIntake::new(sink),
-        None => EventIntake::default(),
-    });
+    let events = Arc::new(sink.map_or_else(EventIntake::default, |sink| EventIntake::new(sink)));
+    let budget = Arc::<Budget>::default();
     let app = router(AppState {
         registry: Arc::clone(&registry),
         status: Arc::new(Status::new()),
@@ -121,12 +123,14 @@ fn relay(sink: Option<Arc<Recorder>>, limits: Limits, keys: Vec<ApiKey>) -> Rela
             usage: Some(Arc::clone(&ledger)),
             collector: limits,
             events: Arc::clone(&events),
+            collector_budget: Arc::clone(&budget),
             ..Settings::default()
         }),
     });
     registry.store(Snapshot::new(vec![flag_set(keys)]));
     Relay {
         app,
+        budget,
         registry,
         events,
         ledger,
@@ -271,6 +275,7 @@ fn every_recorded_body_is_read_as_semaphore_reads_it() {
 
 /// The rows of `TestCollectEvalData_Handle`: up to the limit a request is ingested whole, over it nothing is taken.
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one table of cases")]
 async fn the_limit_of_events_holds_before_anything_is_taken() {
     struct Case {
         name: &'static str,
@@ -398,6 +403,7 @@ async fn the_limit_of_events_holds_before_anything_is_taken() {
 
 /// `TestSettings_CollectorMaxBodyBytes`, and the answers of a relay of semaphore to a body it does not read.
 #[tokio::test]
+#[expect(clippy::too_many_lines, reason = "one table of cases")]
 async fn the_limit_of_the_body_and_its_type() {
     let sized = |size: usize| {
         let (head, tail) = (
@@ -408,12 +414,10 @@ async fn the_limit_of_the_body_and_its_type() {
         format!("{head}{}{tail}", "x".repeat(fill))
     };
     let chunked = |text: String| {
-        Body::from_stream(futures_util::stream::iter(
-            text.into_bytes()
-                .chunks(1000)
-                .map(|chunk| Ok::<_, std::io::Error>(Bytes::copy_from_slice(chunk)))
-                .collect::<Vec<_>>(),
-        ))
+        let mut rest = Bytes::from(text);
+        Body::from_stream(futures_util::stream::iter(std::iter::from_fn(move || {
+            (!rest.is_empty()).then(|| Ok::<_, std::io::Error>(rest.split_to(rest.len().min(1000))))
+        })))
     };
     let small = Limits {
         body_bytes: 4096,
@@ -801,5 +805,200 @@ async fn other_methods_and_paths_are_not_found() {
             (StatusCode::NOT_FOUND, not_found.clone()),
             "{method} {path}"
         );
+    }
+}
+
+/// The bytes of all collector bodies are bounded together: a body that does not fit is refused, and the bytes come
+/// back when the request that held them is answered. A wrong key is told so without a look at them.
+#[tokio::test]
+async fn bodies_in_flight_share_one_bound() {
+    const ROOM: u64 = 2500;
+    let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
+    let limits = Limits {
+        body_bytes: ROOM,
+        ..Limits::default()
+    };
+    let relay = relay(None, limits, vec![ApiKey::from(key.clone())]);
+    let keyed = |body: Body| {
+        let mut request = post(body);
+        request
+            .headers_mut()
+            .insert("x-api-key", key.parse().unwrap());
+        request
+    };
+
+    // a body that stays open after its first 2000 bytes, which have been taken once more is asked for
+    let (arrived, taken) = oneshot::channel::<()>();
+    let (release, released) = oneshot::channel::<()>();
+    let first = format!("{:<2000}", list(&[FEATURE]));
+    let open = futures_util::stream::once(async move { Ok(Bytes::from(first)) }).chain(
+        futures_util::stream::once(async move {
+            arrived.send(()).unwrap();
+            released.await.unwrap();
+            Ok::<_, std::io::Error>(Bytes::from_static(b" "))
+        }),
+    );
+    let request = keyed(Body::from_stream(open));
+    let app = relay.app.clone();
+    let held = tokio::spawn(async move { app.oneshot(request).await.unwrap().status() });
+    taken.await.unwrap();
+    assert_eq!(relay.budget.free(ROOM), 500);
+
+    let busy = "{\"message\":\"Service Unavailable\"}\n".to_owned();
+    let got = answer(&relay, keyed(Body::from(" ".repeat(501)))).await;
+    assert_eq!(got, (StatusCode::SERVICE_UNAVAILABLE, busy));
+    assert_eq!(relay.budget.refused(), 1);
+    assert_eq!(relay.budget.free(ROOM), 500);
+
+    let got = answer(&relay, post(" ".repeat(501))).await;
+    assert_eq!(got.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(relay.budget.refused(), 1);
+
+    let got = answer(&relay, keyed(Body::from(list(&[FEATURE])))).await;
+    assert_eq!(got, (StatusCode::OK, ingested(0)), "a small body fits");
+
+    release.send(()).unwrap();
+    assert_eq!(held.await.unwrap(), StatusCode::OK);
+    assert_eq!(relay.budget.free(ROOM), ROOM);
+}
+
+/// What an exporter takes is copied no further than its bounds, and is still found to be over them.
+#[test]
+fn a_member_over_its_bounds_is_cut_while_it_is_read() {
+    struct Case {
+        name: &'static str,
+        member: String,
+        most: usize,
+    }
+    let many = |item: &str, n: usize| vec![item; n].join(",");
+    let entries: Vec<String> = (0..10_000).map(|i| format!(r#""{i}":0"#)).collect();
+    let entries = entries.join(",");
+    let cases = [
+        Case {
+            name: "a list of many values",
+            member: format!(r#""value":[{}]"#, many("[0]", 100_000)),
+            most: 256 << 10,
+        },
+        Case {
+            name: "a long string",
+            member: format!(r#""value":"{}""#, "v".repeat(1 << 20)),
+            most: 128 << 10,
+        },
+        Case {
+            name: "metadata of many entries",
+            member: format!(r#""metadata":{{{entries}}}"#),
+            most: 2048,
+        },
+        Case {
+            name: "metadata with a long list",
+            member: format!(r#""metadata":{{"a":[{}]}}"#, many("0", 100_000)),
+            most: 2048,
+        },
+        Case {
+            name: "metadata with a long string",
+            member: format!(r#""metadata":{{"a":"{}"}}"#, "v".repeat(1 << 20)),
+            most: 2048,
+        },
+    ];
+    let admission = Admission {
+        limit: 1,
+        has_flag: &|_| true,
+        takes: &|_| true,
+    };
+    for Case { name, member, most } in cases {
+        let body = format!(r#"{{"events":[{{"key":"pub",{member}}}]}}"#);
+        let batch = decode_events(body.as_bytes(), &admission).unwrap();
+        let [event @ ClientEvent::Feature(kept)] = batch.events.as_slice() else {
+            panic!("{name}: no feature event");
+        };
+        assert!(!event.within_bounds(), "{name}");
+        let held = json!([kept.value, kept.metadata.as_deref()])
+            .to_string()
+            .len();
+        assert!(held <= most, "{name}: {held}");
+    }
+}
+
+/// A member that is not kept is checked as one that is: a repeated name may not change its kind.
+#[test]
+fn a_member_that_goes_nowhere_is_still_checked() {
+    let cases = [
+        ("a value", r#""value":{"a":1,"a":"x"}"#),
+        (
+            "inside a value",
+            r#""value":[{"a":{"b":1},"a":{"b":true}}]"#,
+        ),
+        ("metadata", r#""metadata":{"a":[],"a":{}}"#),
+        ("an escaped name", r#""value":{"a":1,"\u0061":""}"#),
+        ("a number out of range", r#""value":[1e999]"#),
+    ];
+    for (name, member) in cases {
+        let body = format!(r#"{{"events":[{{"key":"pub",{member}}}]}}"#);
+        for takes in [false, true] {
+            let admission = Admission {
+                limit: 1,
+                has_flag: &|_| true,
+                takes: &|_| takes,
+            };
+            let got = decode_events(body.as_bytes(), &admission);
+            assert_eq!(got, Err(CollectError::Invalid), "{name} {takes}");
+        }
+    }
+}
+
+/// JSON text whose objects repeat their few names.
+fn json_text() -> impl Strategy<Value = String> {
+    let name = prop::sample::select(vec![
+        "a", "b", "key", "kind", "value", "metadata", "meta", "events",
+    ]);
+    let leaf = prop::sample::select(vec![
+        "null",
+        "true",
+        "1",
+        "-1.5",
+        "1e999",
+        "\"\"",
+        "\"pub\"",
+        "\"tracking\"",
+        "\"\\u0061\"",
+    ])
+    .prop_map(str::to_owned);
+    leaf.prop_recursive(5, 48, 5, move |inner| {
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 0..4)
+                .prop_map(|items| format!("[{}]", items.join(","))),
+            prop::collection::vec((name.clone(), inner), 0..5).prop_map(|members| {
+                let members: Vec<_> = members
+                    .iter()
+                    .map(|(name, value)| format!("\"{name}\":{value}"))
+                    .collect();
+                format!("{{{}}}", members.join(","))
+            }),
+        ]
+    })
+}
+
+proptest! {
+    /// With an exporter or without one the answer is the same: what is refused, and what is counted.
+    #[test]
+    fn an_exporter_changes_no_answer(
+        events in prop::collection::vec(json_text(), 0..4),
+        member in json_text(),
+        meta in json_text(),
+    ) {
+        let body = format!(
+            r#"{{"meta":{meta},"events":[{{"key":"pub","value":{member},"metadata":{member}}},{}]}}"#,
+            events.join(","),
+        );
+        let counts = |takes: bool| {
+            let admission = Admission {
+                limit: 3,
+                has_flag: &|key| key == "pub",
+                takes: &|_| takes,
+            };
+            decode_events(body.as_bytes(), &admission)
+                .map(|batch| (batch.received, batch.invalid, batch.not_public, batch.millis))
+        };
+        prop_assert_eq!(counts(true), counts(false));
     }
 }

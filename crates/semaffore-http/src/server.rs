@@ -135,6 +135,8 @@ pub struct Settings {
     pub tag_memo: Arc<TagMemo>,
     /// The limits of a request of the data collector (`server.collector`).
     pub collector: collect::Limits,
+    /// The bytes that the bodies of the data collector hold, all requests together.
+    pub collector_budget: Arc<collect::Budget>,
     /// Where the events of the data collector go; the default has no exporter of events.
     pub events: Arc<EventIntake>,
 }
@@ -163,6 +165,7 @@ impl Default for Settings {
             store_wait: Arc::new(StoreWait::off()),
             tag_memo: Arc::new(TagMemo::default()),
             collector: collect::Limits::default(),
+            collector_budget: Arc::default(),
             events: Arc::new(EventIntake::default()),
         }
     }

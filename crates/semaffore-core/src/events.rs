@@ -14,17 +14,17 @@ use serde_json::{Map, Value};
 /// The largest user key of an event, in bytes (Go `MaxUserKeyBytes`).
 const MAX_USER_KEY_BYTES: usize = 1024;
 /// The largest other string of an event, in bytes (Go `MaxEventStringBytes`).
-const MAX_STRING_BYTES: usize = 1024;
+pub const MAX_STRING_BYTES: usize = 1024;
 /// The most entries of a map or a list of an event (Go `MaxEventMapKeys`).
-const MAX_ENTRIES: usize = 64;
+pub const MAX_ENTRIES: usize = 64;
 /// The deepest nesting of the maps of an event (Go `MaxEventNesting`).
 const MAX_NESTING: usize = 2;
 /// The largest value of a feature event (Go `MaxClientValueBytes`).
-const MAX_VALUE_BYTES: usize = 64 << 10;
+pub const MAX_VALUE_BYTES: usize = 64 << 10;
 /// The deepest nesting of that value (Go `MaxClientValueDepth`).
-const MAX_VALUE_DEPTH: usize = 64;
+pub const MAX_VALUE_DEPTH: usize = 64;
 /// What an entry of a map or a list counts for besides its strings (Go `entryOverhead`).
-const ENTRY_BYTES: usize = 16;
+pub const ENTRY_BYTES: usize = 16;
 
 /// The two kinds of event a client sends; an exporter takes one of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
