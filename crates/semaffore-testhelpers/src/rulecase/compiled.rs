@@ -15,7 +15,7 @@ use serde_json::{Map, json};
 /// First byte of an input that asks for a text padded to a size limit; it is no UTF-8, so no seed starts with it.
 const PAD: u8 = 0xFF;
 
-/// The text of an input: as it is, or, after [`PAD`] and a choice, padded with spaces to a byte limit of a rule or one
+/// The text of an input: as it is, or, after the byte `0xFF` and a choice, padded with spaces to a byte limit of a rule or one
 /// past it, which the fuzzer cannot reach by growing its input.
 #[must_use]
 pub fn text(data: &[u8]) -> Cow<'_, str> {
