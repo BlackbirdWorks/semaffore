@@ -39,8 +39,8 @@ use crate::cache::{
     BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache, definition_id, set_id,
 };
 use crate::lanes::{
-    self, Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listing, RestoredLane,
-    Unkept,
+    self, Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listed, Listing,
+    RestoredLane, Unkept,
 };
 use crate::refresh::PlaceMap;
 use crate::report::{
@@ -1207,6 +1207,8 @@ pub struct Loader {
     // what each set source listed last time it could be listed
     listed: HashMap<usize, Vec<SetDef>>,
     spec_read: Vec<bool>,
+    /// An entry of a flag set was listed since the last answer of the lane ([`LaneOut::listed`]).
+    listed_entry: Listed,
     // what each entry of a flag set listed last time, with the entry (connection, key, prefix) it was listed for: a
     // listing of another entry is not a stand-in when the listing of this one fails
     entry_objects: HashMap<String, EntryLists>,
@@ -1412,6 +1414,7 @@ impl Loader {
             flag_files: HashMap::new(),
             listed: HashMap::new(),
             spec_read: vec![false; count],
+            listed_entry: Listed::Nothing,
             entry_objects: HashMap::new(),
             announced: HashMap::new(),
             modified: BTreeMap::new(),
@@ -1514,6 +1517,12 @@ impl Loader {
             )
             .with_clock(self.clock.clone()),
         );
+        let merge = Arc::downgrade(&gather);
+        self.status.on_bound(move || {
+            if let Some(gather) = merge.upgrade() {
+                gather.cut_at_bound();
+            }
+        });
         let lanes = configs
             .into_iter()
             .map(|(place, key)| self.lane_of(key, place))
@@ -1672,6 +1681,7 @@ impl Loader {
                 unread: true,
                 degraded: false,
                 incomplete: true,
+                listed: Listed::Nothing,
                 coverage: Coverage::Part,
                 listing: Listing::Failed,
                 set_files: None,
@@ -3503,10 +3513,11 @@ impl Loader {
             }
             let identity: EntryIdentity =
                 (connection.clone(), entry.key.clone(), entry.prefix.clone());
-            let (objects, missed) = match self
+            let found = self
                 .list_entry(&connection, entry.key.as_deref(), entry.prefix.as_deref())
-                .await
-            {
+                .await;
+            self.listed_entry.note(&found);
+            let (objects, missed) = match found {
                 Ok(objects) => {
                     let listing = (identity, objects.clone());
                     self.made.entry_lists.insert(index, listing);
@@ -4920,6 +4931,7 @@ impl Loader {
         let whole = !self.incomplete && self.round.refused() == 0 && self.pass_problems.is_empty();
         let coverage = if whole { Coverage::All } else { Coverage::Part };
         let out = LaneOut {
+            listed: std::mem::take(&mut self.listed_entry),
             coverage,
             report,
             set_files: self.found_set_files.take(),

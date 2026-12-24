@@ -917,6 +917,17 @@ pub struct StartPlaces {
     pub block_waiting: Option<String>,
     /// The restored flag sets of the block that are served while it waits (semaphore: `restoredUnconfirmed`).
     pub block_restored: usize,
+    /// The read of the block that the start bound cut, until the block answers or goes.
+    pub block_cut: Option<String>,
+}
+
+/// What the start bound tells the merge of the places.
+struct BoundHook(Box<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for BoundHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BoundHook")
+    }
 }
 
 /// Readiness facts, written by the loader and the shutdown, read by the probes.
@@ -928,6 +939,7 @@ pub struct Status {
     start_timed_out: AtomicBool,
     ended_at_bound: AtomicBool,
     start_places: ArcSwapOption<StartPlaces>,
+    bound_hook: OnceLock<BoundHook>,
     first_pass: AtomicBool,
     unread: AtomicBool,
     degraded: AtomicBool,
@@ -1003,6 +1015,7 @@ impl Default for Status {
             start_timed_out: AtomicBool::new(false),
             ended_at_bound: AtomicBool::new(false),
             start_places: ArcSwapOption::default(),
+            bound_hook: OnceLock::new(),
             first_pass: AtomicBool::new(false),
             unread: AtomicBool::new(false),
             degraded: AtomicBool::new(false),
@@ -1224,6 +1237,11 @@ impl Status {
         self.start_places.store(Some(Arc::new(places)));
     }
 
+    /// Call `hook` when the start bound ends the first pull: one merge of places runs over a status.
+    pub(crate) fn on_bound(&self, hook: impl Fn() + Send + Sync + 'static) {
+        let _ = self.bound_hook.set(BoundHook(Box::new(hook)));
+    }
+
     /// End the first pull at `startTimeout`, when every flag set source was read and only the `flags` block is left
     /// (semaphore `Consumer.readyAtBound`): the relay is ready, `degraded`.
     ///
@@ -1242,6 +1260,9 @@ impl Status {
         }
         self.degraded.store(true, Ordering::Release);
         self.ended_at_bound.store(true, Ordering::Release);
+        if let Some(hook) = self.bound_hook.get() {
+            (hook.0)();
+        }
         self.passes_tx.send_modify(|_| {});
     }
 

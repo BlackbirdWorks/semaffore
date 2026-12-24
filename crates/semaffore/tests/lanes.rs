@@ -5861,35 +5861,130 @@ async fn restored_block() -> (Arc<Double>, Saved) {
     (a, cache)
 }
 
-/// semaphore `/info` while the restored copy of the `flags` block waits for its first look: the flag set counts as
-/// `restoredUnconfirmed`; at the start bound the look is given up and the block is listed as not usable. Run against
-/// semaphore `main`.
+/// What the read of a restored `flags` block does after the start bound cut it.
+#[derive(Clone, Copy)]
+enum AfterCut {
+    Answers,
+    Fails,
+    RunsPastItsBound,
+}
+
+/// What `/info` says of the flag sources: `restoredUnconfirmed`, the reasons of the `invalid` entries, `invalidCount`
+/// and `flagSets`.
+fn info_of_the_sources(rig: &Rig) -> serde_json::Value {
+    let served = rig.registry.load();
+    let info =
+        semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+    let info = serde_json::to_value(&info).unwrap_or_default();
+    let field = |name: &str| info.pointer(&format!("/flagSources/{name}")).cloned();
+    let reasons: Vec<serde_json::Value> = field("invalid")
+        .iter()
+        .filter_map(serde_json::Value::as_array)
+        .flatten()
+        .filter_map(|file| file.get("reason").cloned())
+        .collect();
+    serde_json::json!({
+        "restoredUnconfirmed": field("restoredUnconfirmed"),
+        "invalid": reasons,
+        "invalidCount": field("invalidCount"),
+        "flagSets": field("flagSets"),
+    })
+}
+
+/// semaphore with a restored copy of the `flags` block whose read hangs: the copy is served until the start bound and
+/// counts as `restoredUnconfirmed`; at the bound it is served no more and the block is listed as not usable, until a
+/// read of the block answers. Run against semaphore `main`.
 #[tokio::test(flavor = "multi_thread")]
 async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_bound() {
-    let (a, cache) = restored_block().await;
-
-    a.hang.store(true, Ordering::SeqCst);
-    let rig = Rig::start_from(
-        &[Arc::clone(&a)],
-        &[],
-        Some(Box::new(cache)),
-        Some(block_of_one_file()),
+    let cut = "flags c0/setblock/: the read took longer than the start deadline allowed";
+    let waiting = serde_json::json!(
+        {"restoredUnconfirmed": 1, "invalid": [], "invalidCount": 0, "flagSets": 1}
     );
+    let gone = serde_json::json!(
+        {"restoredUnconfirmed": null, "invalid": [cut], "invalidCount": 1, "flagSets": 0}
+    );
+    let back = serde_json::json!(
+        {"restoredUnconfirmed": null, "invalid": [], "invalidCount": 0, "flagSets": 1}
+    );
+    for (name, then) in [
+        ("the read answers", AfterCut::Answers),
+        ("the read fails", AfterCut::Fails),
+        ("the read runs past its bound", AfterCut::RunsPastItsBound),
+    ] {
+        let (a, cache) = restored_block().await;
+        a.gated.store(true, Ordering::SeqCst);
+        let looks = a.lists().saturating_add(1);
+        let rig = Rig::start_from(
+            &[Arc::clone(&a)],
+            &[],
+            Some(Box::new(cache)),
+            Some(block_of_one_file()),
+        );
+        rig.status.bootstrapped();
+        a.listed(looks).await;
+        assert_eq!(rig.serves("default"), Some(1), "{name}: before the bound");
+        assert_eq!(info_of_the_sources(&rig), waiting, "{name}: before");
+
+        assert!(!start_bound_falls(&rig.status), "{name}");
+        assert_eq!(rig.serves("default"), None, "{name}: after the bound");
+        assert_eq!(info_of_the_sources(&rig), gone, "{name}: after");
+        assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+
+        match then {
+            AfterCut::Answers => a.gate.add_permits(100),
+            AfterCut::Fails => {
+                a.fail.store(true, Ordering::SeqCst);
+                a.gate.add_permits(100);
+            }
+            AfterCut::RunsPastItsBound => rig.bound.tick(),
+        }
+        rig.passes(1).await;
+        let (serves, want) = match then {
+            AfterCut::Answers => (Some(1), &back),
+            AfterCut::Fails | AfterCut::RunsPastItsBound => (None, &gone),
+        };
+        assert_eq!(rig.serves("default"), serves, "{name}: the read ended");
+        assert_eq!(&info_of_the_sources(&rig), want, "{name}: the read ended");
+        rig.stopped().await;
+    }
+}
+
+/// The cut of the start bound belongs to the read it cut: a `flags` block that a later reload adds again is not listed
+/// as cut.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flags_block_added_after_the_start_bound_was_not_cut() {
+    let a = Double::new(SET, ONE);
+    a.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
+    a.hang.store(true, Ordering::SeqCst);
+    let rig = Rig::start_from(&[Arc::clone(&a)], &[], None, Some(block_of_one_file()));
     rig.status.bootstrapped();
     a.parked().await;
-    let info = || {
-        let served = rig.registry.load();
-        let info =
-            semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
-        let text = serde_json::to_string(&info).unwrap();
-        let unconfirmed = text.contains(r#""restoredUnconfirmed":1"#);
-        let unusable = text.contains(r#""invalidCount":1"#);
-        (unconfirmed, unusable)
-    };
-    assert_eq!(info(), (true, false), "before the bound");
     assert!(!start_bound_falls(&rig.status));
-    assert_eq!(info(), (false, true), "after the bound");
-    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(
+        info_of_the_sources(&rig).get("invalidCount"),
+        Some(&1.into()),
+        "the cut read"
+    );
+
+    let reload = |default_set| {
+        rig.sources.0.send_replace(ReloadedPlaces {
+            set_sources: Vec::new(),
+            default_set,
+        });
+    };
+    reload(None);
+    rig.tick_until("the block is gone", || {
+        info_of_the_sources(&rig).get("invalidCount") == Some(&0.into())
+    })
+    .await;
+    let looks = a.lists().saturating_add(1);
+    reload(Some(block_of_one_file()));
+    a.listed(looks).await;
+    assert_eq!(
+        info_of_the_sources(&rig).get("invalidCount"),
+        Some(&0.into()),
+        "a new read"
+    );
     rig.stopped().await;
 }
 

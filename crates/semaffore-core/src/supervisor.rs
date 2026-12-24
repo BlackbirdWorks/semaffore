@@ -150,6 +150,7 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
     let held = tools.answered.then(|| tools.gather.answer_of(&key));
     let mut out = held.flatten().map_or_else(
         || LaneOut {
+            listed: crate::lanes::Listed::Nothing,
             entries: Vec::new(),
             modified: BTreeMap::new(),
             unread: true,

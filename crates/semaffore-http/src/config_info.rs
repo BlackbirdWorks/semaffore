@@ -409,8 +409,7 @@ const fn round(report: &LoadReport) -> Round {
 /// block answers.
 fn cut_block(status: &Status) -> Option<Invalid> {
     let places = status.start_places()?;
-    let read = places.block_waiting.as_ref()?;
-    status.ended_at_bound().then(|| Invalid {
+    places.block_cut.as_ref().map(|read| Invalid {
         file: "the flags section of the bootstrap file".to_owned(),
         reason: format!("{read}: {START_CUT}"),
         kept_previous: false,
@@ -418,11 +417,10 @@ fn cut_block(status: &Status) -> Option<Invalid> {
 }
 
 /// The restored flag sets that no place has confirmed, those of a `flags` block that still waits included: at the
-/// start bound its look is given up.
+/// start bound they are dropped.
 fn restored_unconfirmed(report: &LoadReport, status: &Status) -> usize {
     let block = status
         .start_places()
-        .filter(|_| !status.ended_at_bound())
         .map_or(0, |places| places.block_restored);
     report.place.restored_unconfirmed.saturating_add(block)
 }

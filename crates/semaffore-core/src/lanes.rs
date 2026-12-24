@@ -20,6 +20,7 @@ use crate::loader::{
 };
 use crate::refresh::PlaceMap;
 use crate::report::{Counter, InvalidFile, LoadReport, PlaceReport, ServedObject};
+use crate::source::SourceError;
 use crate::state::{FlagSetState, Followed, Registry, Snapshot, StartPlaces, Status};
 
 /// One flag set definition of a lane, in the order the lane found it.
@@ -135,6 +136,8 @@ pub struct LaneOut {
     pub degraded: bool,
     /// The pass could not read everything.
     pub incomplete: bool,
+    /// Whether the pass listed a place that a flag set of this lane names.
+    pub listed: Listed,
     /// How much of what it looked for the pass read. Only a pass of a new `flags` block that read all of it ends the
     /// wait for that block.
     pub coverage: Coverage,
@@ -184,6 +187,31 @@ pub enum Coverage {
     All,
     /// A listing or a read failed or was held back, or content that was held stands in.
     Part,
+}
+
+/// Whether a pass listed a place that a flag set names.
+///
+/// ```
+/// use semaffore_core::lanes::Listed;
+///
+/// assert_eq!(Listed::default(), Listed::Nothing);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Listed {
+    /// No place answered.
+    #[default]
+    Nothing,
+    /// A place answered, with its files or that it holds none.
+    Place,
+}
+
+impl Listed {
+    /// Note the answer of one listing.
+    pub(crate) const fn note<T>(&mut self, found: &Result<T, SourceError>) {
+        if matches!(found, Ok(_) | Err(SourceError::NotFound)) {
+            *self = Self::Place;
+        }
+    }
 }
 
 /// Whether a place could list its flag set files.
@@ -425,6 +453,9 @@ struct Slots {
     ghosts: Vec<Ghost>,
     /// The connections whose flag set sources a restored copy covered (semaphore `Consumer.cached`).
     cached: BTreeSet<String>,
+    /// The read of the `flags` block that the start bound cut, as `/info` names it; none once the block answers or
+    /// goes. While it is set, nothing restored for the block is served.
+    cut: Option<String>,
     counter: Counter,
     /// The unknown fields are told here, once for all places (semaphore: one report for the merged runtime).
     told_unknown: ToldUnknown,
@@ -555,6 +586,7 @@ fn start_places(slots: &Slots) -> StartPlaces {
         never_read,
         block_waiting,
         block_restored,
+        block_cut: slots.cut.clone(),
     }
 }
 
@@ -710,6 +742,7 @@ impl Gather {
                 readers: None,
                 ghosts: Vec::new(),
                 cached: BTreeSet::new(),
+                cut: None,
                 counter: Counter::default(),
                 told_unknown: ToldUnknown::new(),
                 told_lost: BTreeSet::new(),
@@ -871,6 +904,19 @@ impl Gather {
                 kept
             });
         }
+        if matches!(key, LaneKey::Default(_)) {
+            // the block's lane has no source of its own, so it never calls itself unread: it was read when its places
+            // were all listed, or when the pass listed one of them
+            if out.listing != Listing::Failed && (!out.incomplete || out.listed == Listed::Place) {
+                slots.cut = None;
+            } else if slots.cut.is_some() {
+                // still not read: its cut entry says so, and nothing of it is served
+                out.entries.clear();
+                out.modified.clear();
+                out.report.invalid.clear();
+                (out.unread, out.degraded) = (true, true);
+            }
+        }
         let complete = !out.incomplete && !out.unread;
         let now = self.now();
         slots.counter.pass(complete, now);
@@ -890,6 +936,27 @@ impl Gather {
         self.store(&mut slots);
         drop(slots);
         answer
+    }
+
+    /// The start bound is over and the `flags` block has not answered (semaphore `Consumer.expire`): its read counts
+    /// as cut, and what was restored for it is served no more until the block is read.
+    pub(crate) fn cut_at_bound(&self) {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(read) = start_places(&slots).block_waiting else {
+            return;
+        };
+        slots.cut = Some(read);
+        let Slots { order, outs, .. } = &mut *slots;
+        for ((key, _), out) in order.iter().zip(outs) {
+            if let (LaneKey::Default(_), Some(out)) = (key, out) {
+                out.entries.clear();
+                out.modified.clear();
+            }
+        }
+        self.status.publish_start_places(start_places(&slots));
+        // no pass ended and nothing is announced: the snapshot and `/info` alone change
+        self.serve(&mut slots, None, |_, _, _| {});
+        drop(slots);
     }
 
     /// Drop the restored flag sets that a place has found again, and the ones that no place of their connection can
@@ -1009,6 +1076,11 @@ impl Gather {
             }
             _ => None,
         };
+        if let (LaneKey::Default(before), Some(after)) = (&*key, default)
+            && before.definition_id() != after.definition_id()
+        {
+            slots.cut = None;
+        }
         let kept = default.filter(|_| readers.as_ref().is_none_or(|readers| !readers.is_empty()));
         slots.readers = kept.and(readers);
         if let Some(default) = kept {
@@ -1086,6 +1158,12 @@ impl Gather {
         let readers = slots.readers.take();
         let ghosts = std::mem::take(&mut slots.ghosts);
         let cached = std::mem::take(&mut slots.cached);
+        // a `flags` block that is gone takes its cut read with it
+        let cut = slots.cut.take().filter(|_| {
+            order
+                .iter()
+                .any(|(key, _)| matches!(key, LaneKey::Default(_)))
+        });
         let counter = std::mem::take(&mut slots.counter);
         let told_unknown = std::mem::take(&mut slots.told_unknown);
         let told_lost = std::mem::take(&mut slots.told_lost);
@@ -1105,6 +1183,7 @@ impl Gather {
             readers,
             ghosts,
             cached,
+            cut,
             counter,
             told_unknown,
             told_lost,
