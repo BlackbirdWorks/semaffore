@@ -1,4 +1,4 @@
-//! The characters that Go prints as they are (`unicode.IsPrint` and `unicode.IsGraphic`), by their Unicode category.
+//! The characters that Go prints as they are (`unicode.IsPrint`), by their Unicode category.
 
 use icu_properties::CodePointMapData;
 use icu_properties::props::{GeneralCategory, GeneralCategoryGroup};
@@ -27,18 +27,4 @@ fn category(c: char) -> GeneralCategory {
 #[must_use]
 pub fn is_printed(c: char) -> bool {
     c == ' ' || PRINTED.contains(category(c))
-}
-
-/// Go `unicode.IsGraphic`: as [`is_printed`], and every other space.
-///
-/// # Examples
-///
-/// ```
-/// use semaffore_rules::is_graphic;
-///
-/// assert!(is_graphic('\u{a0}') && !is_graphic('\u{2028}'));
-/// ```
-#[must_use]
-pub fn is_graphic(c: char) -> bool {
-    is_printed(c) || category(c) == GeneralCategory::SpaceSeparator
 }

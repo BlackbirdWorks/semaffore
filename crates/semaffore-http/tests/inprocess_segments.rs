@@ -1,0 +1,604 @@
+//! The segments of the flags that the in-process providers read: every row of `inprocess_segments.jsonl`, recorded from
+//! semaphore (`tools/golden/inprocess_segments`), and what follows a snapshot segment while the relay runs (semaphore
+//! `snapshot_inline_test.go`, `segments_await_test.go`, `inprocess_compat_test.go`).
+
+#![cfg(test)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use http_body_util::BodyExt as _;
+use semaffore_config::ApiKey;
+use semaffore_core::inprocess::{Builds, InProcess, InlineLimits};
+use semaffore_core::segments::{
+    CallBound, ConnStates, Due, Normalize, SegmentSetup, Segments, Store, SystemTicker,
+};
+use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
+use semaffore_eval::Queries;
+use semaffore_http::server::{
+    AppState, FLAG_CHANGE, FLAG_CONFIGURATION, Settings, StoreWait, router,
+};
+use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file, watch_pass};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
+
+const VECTORS: &str = include_str!("flag_routes_vectors/inprocess_segments.jsonl");
+/// The key of the flag set.
+const KEY: &str = "aW5wcm9jZXNzLXNlZ21lbnRzLWtleQ==";
+const START: Duration = Duration::from_secs(30);
+const FLAG: &str = "f:\n  variations: {on: true, off: false}\n  targeting:\n    - {query: 'targetingKey in segment(\"s\")', variation: on}\n  defaultRule: {variation: off}\n";
+const SNAPSHOT: &str = "  - {name: s, connection: audiences, mode: snapshot}\n";
+/// A snapshot that is read again when the value of a key changes.
+const VERSIONED: &str =
+    "  - {name: s, connection: audiences, mode: snapshot, version: {key: ver}}\n";
+const STATIC: &str = "  - {name: s, members: [alice]}\n";
+const WAITING: &str = "waiting-for-snapshot-segments";
+
+fn key() -> String {
+    String::from_utf8(STANDARD.decode(KEY).expect("base64")).expect("text")
+}
+
+/// One recorded flag set. A bound of zero is the default.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default, deny_unknown_fields)]
+struct Case {
+    name: String,
+    flags: String,
+    segments: String,
+    store: HashMap<String, Vec<String>>,
+    unloaded: bool,
+    public: bool,
+    trim_lower: bool,
+    max_id: usize,
+    ids: usize,
+    bytes: usize,
+    flag_bytes: usize,
+    set_bytes: usize,
+    awaited: usize,
+    configuration: String,
+    tag: String,
+    change: String,
+}
+
+impl Case {
+    fn of(segments: &str) -> Self {
+        Self {
+            flags: FLAG.to_owned(),
+            segments: segments.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    fn in_process(&self) -> InProcess {
+        let default = InlineLimits::default();
+        let or = |value: usize, default: usize| if value == 0 { default } else { value };
+        InProcess {
+            limits: InlineLimits {
+                segment_ids: or(self.ids, default.segment_ids),
+                segment_bytes: or(self.bytes, default.segment_bytes),
+                flag_bytes: or(self.flag_bytes, default.flag_bytes),
+                flag_set_bytes: or(self.set_bytes, default.flag_set_bytes),
+            },
+            ..InProcess::default()
+        }
+    }
+}
+
+struct Relay {
+    state: AppState,
+    store: Arc<MemoryStore>,
+    segments: Arc<Segments>,
+    ticker: Arc<ManualTicker>,
+}
+
+impl Relay {
+    fn new(case: &Case, in_process: Option<InProcess>) -> Self {
+        let store = Arc::new(MemoryStore::new());
+        let document = semaffore_testhelpers::segments_document(&segments_file(&format!(
+            "segments:\n{}",
+            case.segments
+        )))
+        .expect("segments");
+        let connection: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
+        let setup = SegmentSetup {
+            states: ConnStates::default(),
+            call: CallBound::default(),
+            stores: [("audiences".to_owned(), connection)].into(),
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(SystemTicker::start()),
+            lru: None,
+            max_id: case.max_id,
+            normalize: if case.trim_lower {
+                Normalize::TrimLower
+            } else {
+                Normalize::None
+            },
+        };
+        let segments = Arc::new(setup.build(&document.segments));
+        let registry = Arc::new(Registry::new());
+        registry.store(Snapshot::new(vec![flag_set(case, &segments)]));
+        let ticker = Arc::new(ManualTicker::default());
+        let status = Arc::new(Status::new());
+        status.pass_done(false, false, false);
+        Self {
+            state: AppState {
+                registry,
+                status,
+                clock: Arc::new(FixedClock::epoch()),
+                settings: Arc::new(Settings {
+                    snapshot_wait: Arc::new(StoreWait::new(
+                        START,
+                        Arc::<ManualTicker>::clone(&ticker),
+                    )),
+                    in_process: in_process.map(Arc::new),
+                    ..Settings::default()
+                }),
+            },
+            store,
+            segments,
+            ticker,
+        }
+    }
+
+    fn put(&self, name: &str, members: &[&str]) {
+        self.store
+            .put_set(&format!("semaphore:segment:{{{name}}}"), members);
+    }
+
+    async fn load(&self) {
+        assert_eq!(self.segments.refresh().await, 0, "each segment is read");
+    }
+
+    /// Look at the versions and read what changed; the number of segments that could not be read.
+    async fn poll(&self) -> usize {
+        watch_pass(&self.segments, "audiences", Due::ALL, None).await
+    }
+
+    async fn send(&self, request: axum::http::request::Builder) -> (StatusCode, String, String) {
+        let request = request.body(Body::empty()).expect("request");
+        let response = match router(self.state.clone()).oneshot(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        };
+        let tag = response
+            .headers()
+            .get(header::ETAG)
+            .map_or("", |tag| tag.to_str().expect("text"))
+            .to_owned();
+        let status = response.status();
+        let body = response.into_body().collect().await.expect("body");
+        let body = String::from_utf8(body.to_bytes().to_vec()).expect("text");
+        (status, tag, body)
+    }
+
+    /// The configuration and the change answer: the tag and the body of each.
+    async fn answers(&self, public: bool) -> [(String, String); 2] {
+        let keyed = |request: axum::http::request::Builder| {
+            if public {
+                request
+            } else {
+                request.header("x-api-key", key())
+            }
+        };
+        let (_, tag, body) = self.send(keyed(Request::post(FLAG_CONFIGURATION))).await;
+        let (_, change_tag, change) = self.send(keyed(Request::get(FLAG_CHANGE))).await;
+        [(tag, body), (change_tag, change)]
+    }
+
+    async fn query(&self) -> Value {
+        let [(_, body), _] = self.answers(false).await;
+        let body: Value = serde_json::from_str(&body).expect("JSON");
+        body["flags"]["f"]["targeting"][0]["query"].clone()
+    }
+
+    /// The reason of `/readyz` while it is not ready.
+    async fn unready(&self) -> Option<String> {
+        let (status, _, body) = self.send(Request::get("/readyz")).await;
+        let body: Value = serde_json::from_str(&body).expect("JSON");
+        (status != StatusCode::OK).then(|| body["reason"].as_str().expect("a reason").to_owned())
+    }
+}
+
+fn flag_set(case: &Case, segments: &Arc<Segments>) -> FlagSetState {
+    let flags = semaffore_testhelpers::flags(&case.flags).expect("flags").0;
+    let queries = Queries::for_flags(flags.values());
+    let terms: BTreeMap<_, _> = flags
+        .iter()
+        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .filter(|(_, terms)| !terms.is_empty())
+        .collect();
+    let keys = (!case.public).then(|| ApiKey::from(key()));
+    semaffore_testhelpers::flag_set(
+        "a".to_owned(),
+        keys.into_iter().collect(),
+        (flags, queries),
+        "v".to_owned(),
+        Arc::default(),
+    )
+    .with_segments(terms, Some(SegmentsHandle(Arc::clone(segments))))
+}
+
+#[tokio::test]
+async fn the_answers_are_the_ones_of_semaphore() {
+    let mut rows = 0;
+    for line in VECTORS.lines() {
+        let case: Case = serde_json::from_str(line).expect("a row");
+        let name = &case.name;
+        let relay = Relay::new(&case, Some(case.in_process()));
+        for (segment, members) in &case.store {
+            let members: Vec<&str> = members.iter().map(String::as_str).collect();
+            relay.put(segment, &members);
+        }
+        if !case.unloaded {
+            relay.load().await;
+        }
+        let [(tag, body), (_, change)] = relay.answers(case.public).await;
+        assert_eq!(body, case.configuration, "{name}: configuration");
+        assert_eq!(tag, case.tag, "{name}: tag");
+        assert_eq!(change, case.change, "{name}: change");
+        let waits = relay.unready().await;
+        // a probe makes no configuration, so it does not see that the flags before have used up the bytes of the flag set
+        // exactly: the relay waits here where semaphore does not
+        let waits_alone = name == "no room for a flag that waits";
+        let want = (case.awaited > 0 || waits_alone).then(|| WAITING.to_owned());
+        assert_eq!(waits, want, "{name}: readiness");
+        rows += 1;
+    }
+    assert!(rows > 70, "{rows} rows");
+}
+
+#[tokio::test]
+async fn both_answers_follow_the_members_of_a_snapshot() {
+    let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
+    let unloaded = relay.answers(false).await;
+    relay.put("s", &["alice"]);
+    relay.store.put_version("ver", "1");
+    relay.load().await;
+    let first = relay.answers(false).await;
+    assert_eq!(relay.query().await, json!(r#"(targetingKey in ["alice"])"#));
+    relay.store.put_version("ver", "2");
+    assert_eq!(relay.poll().await, 0);
+    assert_eq!(relay.segments.stats().snapshot_loads, 2);
+    assert_eq!(
+        relay.answers(false).await,
+        first,
+        "the same members, read again"
+    );
+    assert_eq!(
+        relay.segments.member_lists(),
+        1,
+        "written once for the same members"
+    );
+    relay.put("s", &["alice", "bob"]);
+    relay.store.put_version("ver", "3");
+    assert_eq!(relay.poll().await, 0);
+    let second = relay.answers(false).await;
+    for (at, route) in ["configuration", "change"].into_iter().enumerate() {
+        let [unloaded, first, second] = [&unloaded[at], &first[at], &second[at]];
+        assert_ne!(first.0, unloaded.0, "{route}: tag of the first load");
+        assert_ne!(second.0, first.0, "{route}: tag of other members");
+        assert_ne!(second.1, first.1, "{route}: body of other members");
+    }
+    relay.store.set_down(true);
+    relay.store.put_version("ver", "4");
+    assert_eq!(relay.poll().await, 1);
+    assert_eq!(relay.answers(false).await, second, "a store that is down");
+}
+
+#[tokio::test]
+async fn requests_at_once_share_one_build_of_the_newest_members() {
+    let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
+    relay.put("s", &["alice"]);
+    relay.store.put_version("ver", "1");
+    relay.load().await;
+    for (name, changes, lists) in [("the first load", 0, 1), ("three changes unasked", 3, 2)] {
+        for at in 0..changes {
+            relay.put("s", &["alice", &format!("member-{at}")]);
+            relay.store.put_version("ver", &format!("{name}-{at}"));
+            assert_eq!(relay.poll().await, 0, "{name}");
+        }
+        let (a, b, c) = tokio::join!(
+            relay.answers(false),
+            relay.answers(false),
+            relay.answers(false)
+        );
+        assert!(a == b && b == c, "{name}: one answer for all");
+        assert_eq!(relay.segments.member_lists(), lists, "{name}: lists");
+    }
+    assert_eq!(
+        relay.query().await,
+        json!(r#"(targetingKey in ["alice","member-2"])"#),
+    );
+}
+
+/// Ask the flag set for one answer through its flight; a build this call starts says so and waits to be released.
+async fn held_build(
+    builds: Builds,
+    set: Arc<FlagSetState>,
+    change: bool,
+    started: tokio::sync::mpsc::UnboundedSender<()>,
+    release: mpsc::Receiver<()>,
+) -> (String, Vec<u8>) {
+    let own = Arc::clone(&set);
+    let shown = InProcess::default();
+    let hold = move || {
+        let _ = started.send(());
+        let _ = release.recv();
+    };
+    if change {
+        let job = || {
+            move || {
+                let made = own.flag_change(Some(&InProcess::default()));
+                hold();
+                made
+            }
+        };
+        let made = set.flag_change_once(&builds, Some(&shown), job).await;
+        let made = made.expect("a change");
+        (made.tag.clone(), made.body.to_vec())
+    } else {
+        let job = || {
+            move || {
+                let made = own.flag_configuration(&InProcess::default());
+                hold();
+                made
+            }
+        };
+        let made = set.flag_configuration_once(&builds, &shown, job).await;
+        let made = made.expect("a configuration");
+        (made.tag(&[]), made.body(&[]).0.to_vec())
+    }
+}
+
+/// Poll a request once: it has to wait.
+async fn waits<F: Future + Unpin>(request: &mut F, name: &str) {
+    tokio::select! {
+        biased;
+        _ = request => panic!("{name}: the request has to wait"),
+        () = std::future::ready(()) => {}
+    }
+}
+
+/// Wait until the build of `request` is made and held.
+async fn held<F: Future + Unpin>(
+    request: &mut F,
+    started: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+    name: &str,
+) {
+    tokio::select! {
+        biased;
+        _ = request => panic!("{name}: the build is held"),
+        _ = started.recv() => {}
+    }
+}
+
+/// A request that finds a build of older members under way is not answered with it: the client may hold the change hash
+/// of the newer ones, and would never ask again. It waits for one more build at most, whatever changes meanwhile.
+#[tokio::test]
+async fn a_request_that_joins_a_build_of_older_members_gets_the_newer_ones() {
+    for (name, change, again) in [
+        ("configuration", false, false),
+        ("configuration, changed again", false, true),
+        ("change", true, false),
+        ("change, changed again", true, true),
+    ] {
+        let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
+        relay.put("s", &["alice"]);
+        relay.store.put_version("ver", "1");
+        relay.load().await;
+        let set = relay.state.registry.load().sets().next().cloned();
+        let set = set.expect("a flag set");
+        let (started, mut has_started) = tokio::sync::mpsc::unbounded_channel();
+        let (release, gate) = mpsc::channel();
+        let mut first = Box::pin(held_build(
+            relay.state.settings.builds.clone(),
+            Arc::clone(&set),
+            change,
+            started.clone(),
+            gate,
+        ));
+        held(&mut first, &mut has_started, &format!("{name}, first")).await;
+
+        relay.put("s", &["bob"]);
+        relay.store.put_version("ver", "2");
+        assert_eq!(relay.poll().await, 0, "{name}");
+        let (release_next, gate) = mpsc::channel();
+        let mut second = Box::pin(held_build(
+            relay.state.settings.builds.clone(),
+            Arc::clone(&set),
+            change,
+            started.clone(),
+            gate,
+        ));
+        waits(&mut second, name).await;
+        release.send(()).expect("the first build listens");
+        let old = first.await;
+
+        // the second request starts the build of the newer members
+        held(&mut second, &mut has_started, &format!("{name}, second")).await;
+        let shown = InProcess::default();
+        let current = if change {
+            let made = set.flag_change(Some(&shown)).expect("a change");
+            (made.tag.clone(), made.body.to_vec())
+        } else {
+            let made = set.flag_configuration(&shown).expect("a configuration");
+            (made.tag(&[]), made.body(&[]).0.to_vec())
+        };
+        if again {
+            relay.put("s", &["carol"]);
+            relay.store.put_version("ver", "3");
+            assert_eq!(relay.poll().await, 0, "{name}");
+        }
+        release_next.send(()).expect("the second build listens");
+        let answer = second.await;
+        assert_ne!(answer, old, "{name}: not the answer of the older members");
+        assert_eq!(answer, current, "{name}: the members of its time");
+
+        let [configuration, change_now] = relay.answers(false).await;
+        let (tag, body) = if change { change_now } else { configuration };
+        assert_eq!(answer == (tag, body.into_bytes()), !again, "{name}: now");
+    }
+}
+
+/// A rule over several lines that the parser does not take once it names a segment is served switched off, as semaphore
+/// serves it (its rewrite reads the text as written, the evaluation joins the lines first). The refusal texts differ, so
+/// these shapes are no recorded rows.
+#[tokio::test]
+async fn a_rule_that_semaphore_cannot_rewrite_is_switched_off() {
+    const TERM: &str = r#"targetingKey in segment("s")"#;
+    for (name, query) in [
+        ("or ends a line", format!("{TERM} or\nplan eq \"p\"\n")),
+        ("or starts a line", format!("{TERM}\nor plan eq \"p\"\n")),
+        (
+            "the term is split",
+            "targetingKey in\n  segment(\n    \"s\"\n  )\n".to_owned(),
+        ),
+        (
+            "carriage returns",
+            format!("{TERM} or\r\nplan eq \"p\"\r\n"),
+        ),
+        (
+            "a tab starts a line",
+            format!("plan eq \"p\" and\n\t{TERM}\n"),
+        ),
+        ("a group over lines", format!("(\n  {TERM}\n)\n")),
+    ] {
+        let case = Case {
+            flags: FLAG.replace(
+                r#"'targetingKey in segment("s")'"#,
+                &serde_json::to_string(&query).expect("a string"),
+            ),
+            ..Case::of(STATIC)
+        };
+        let relay = Relay::new(&case, Some(InProcess::default()));
+        let [(_, body), _] = relay.answers(false).await;
+        let body: Value = serde_json::from_str(&body).expect("JSON");
+        assert_eq!(body["flags"]["f"]["disable"], json!(true), "{name}");
+    }
+}
+
+/// The readiness answers from what the publish computed: it writes no member list, which only a client asks for.
+#[tokio::test]
+async fn the_readiness_probe_builds_nothing() {
+    for (name, segments) in [("static", STATIC), ("snapshot", SNAPSHOT)] {
+        let relay = Relay::new(&Case::of(segments), Some(InProcess::default()));
+        relay.put("s", &["alice"]);
+        relay.load().await;
+        let both = tokio::join!(relay.unready(), relay.unready());
+        assert_eq!(both, (None, None), "{name}: two probes at once");
+        assert_eq!(relay.segments.member_lists(), 0, "{name}: after the probes");
+        let _ = relay.answers(false).await;
+        assert_eq!(relay.segments.member_lists(), 1, "{name}: after a client");
+    }
+}
+
+/// What was made for an earlier answer does not keep the set that a newer one replaced.
+#[tokio::test]
+async fn a_replaced_set_of_members_is_not_kept() {
+    for (name, asked) in [("probed only", false), ("asked by a client", true)] {
+        let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
+        relay.put("s", &["alice"]);
+        relay.store.put_version("ver", "1");
+        relay.load().await;
+        assert_eq!(relay.unready().await, None, "{name}");
+        if asked {
+            let _ = relay.answers(false).await;
+        }
+        relay.put("s", &["alice", "bob"]);
+        relay.store.put_version("ver", "2");
+        assert_eq!(relay.poll().await, 0, "{name}");
+        assert_eq!(relay.segments.member_generations(), 1, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_written_while_in_process_evaluation_is_off() {
+    for (name, segments, on, lists) in [
+        ("static, off", STATIC, false, 0),
+        ("snapshot, off", SNAPSHOT, false, 0),
+        ("static, on", STATIC, true, 1),
+        ("snapshot, on", SNAPSHOT, true, 1),
+    ] {
+        let relay = Relay::new(&Case::of(segments), on.then(InProcess::default));
+        relay.put("s", &["alice"]);
+        assert_eq!(
+            relay.unready().await.is_some(),
+            on && segments == SNAPSHOT,
+            "{name}"
+        );
+        relay.load().await;
+        let _ = relay.answers(false).await;
+        let request = Request::post("/ofrep/v1/evaluate/flags/f")
+            .header("x-api-key", key())
+            .header(header::CONTENT_TYPE, "application/json");
+        let (status, _, _) = relay.send(request).await;
+        assert_ne!(
+            status,
+            StatusCode::NOT_FOUND,
+            "{name}: the evaluation route"
+        );
+        assert_eq!(relay.segments.member_lists(), lists, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn the_change_follows_the_definition_alone_while_it_is_off() {
+    let relay = Relay::new(&Case::of(SNAPSHOT), None);
+    let [_, before] = relay.answers(false).await;
+    relay.put("s", &["alice"]);
+    relay.load().await;
+    let [_, after] = relay.answers(false).await;
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn the_readiness_waits_for_the_snapshots_and_never_goes_back() {
+    let relay = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
+    relay.put("s", &["alice"]);
+    assert_eq!(relay.unready().await.as_deref(), Some(WAITING));
+    relay.load().await;
+    assert_eq!(relay.unready().await, None);
+    // a flag set that comes later with a segment that is not loaded
+    let later = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
+    let set = flag_set(&Case::of(SNAPSHOT), &later.segments);
+    relay.state.registry.store(Snapshot::new(vec![set]));
+    assert_eq!(relay.unready().await, None, "ready once is ready");
+}
+
+#[tokio::test]
+async fn the_readiness_waits_no_longer_than_the_start_bound() {
+    let relay = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
+    relay
+        .ticker
+        .advance(START.saturating_sub(Duration::from_millis(1)));
+    assert_eq!(relay.unready().await.as_deref(), Some(WAITING));
+    relay.ticker.advance(Duration::from_millis(1));
+    assert_eq!(relay.unready().await, None);
+}
+
+/// The members are user data: they are in the answer for the key alone.
+#[tokio::test]
+async fn no_debug_output_shows_a_member() {
+    let relay = Relay::new(&Case::of(STATIC), Some(InProcess::default()));
+    let set = relay
+        .state
+        .registry
+        .load()
+        .sets()
+        .next()
+        .cloned()
+        .expect("a flag set");
+    let configuration = set
+        .flag_configuration(&InProcess::default())
+        .expect("a configuration");
+    assert_eq!(relay.query().await, json!(r#"(targetingKey in ["alice"])"#));
+    let shown = format!("{set:?} {configuration:?}");
+    // the text itself is not printed: it is what may hold a member or a credential
+    assert!(!shown.contains("alice"), "a Debug text shows a member");
+}

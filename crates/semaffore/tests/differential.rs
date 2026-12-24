@@ -47,16 +47,6 @@ const IGNORED_HEADERS: &[(&str, &str)] = &[
 /// (JSON equal but the bytes differ: key order, number text). Every listed case must differ in exactly these categories.
 const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
-        &["inprocess/snapshot-segment"],
-        &["headers", "body"],
-        "Go writes the members of a static or loaded snapshot segment into the rules of the flag (`inlineOutcomeOf`) and tags that form; semaffore refuses every flag with a segment until #224",
-    ),
-    (
-        &["inprocess/change-of-snapshot-segment"],
-        &["headers", "body"],
-        "with in-process evaluation on, Go mixes the loaded members of a snapshot segment into the hash of the flag (`captureSnapshots`); semaffore hashes the definition alone until #224",
-    ),
-    (
         &["scope/goff-allflags"],
         &["status", "body"],
         "intended: GO Feature Flag native routes (/v1/allflags and the like) are out of scope, semaffore answers 404",
@@ -207,6 +197,11 @@ look-flag:
 
 const SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: audiences, key: \"semaphore:segment:{beta}\", version: {value: \"1\"}}\n  - {name: staff, connection: audiences, mode: lookup, layout: set, key: \"semaphore:segment:{staff}\"}\n";
 
+/// The segments of the flag set that holds only a flag of a lookup segment: every key that the hash of the definition
+/// takes, with durations that are printed in another form than they are written.
+const LOOKUP_SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: vip, connection: audiences, mode: lookup, version: {value: \"7\"}, lru: {maxEntries: 100, shards: 4, ttl: 90s, negativeTtl: 1500ms, enabled: true, hold: false}}\n";
+const LOOKUP_FLAGS: &str = "vip-flag:\n  variations: {in: true, out: false}\n  targeting:\n    - {name: vip, query: 'targetingKey in segment(\"vip\")', variation: in}\n  defaultRule: {name: default, variation: out}\n";
+
 /// Flag files with one invalid flag each: semaphore refuses the whole file, so the flag set that names only it is
 /// absent and its key answers 401 (`flagcheck.Error`). The last row is not a finding (`onError` is no key of a flag)
 /// and is served.
@@ -303,6 +298,10 @@ fn public_corpus() -> Vec<Case> {
 
 fn single_file_key(index: usize) -> String {
     format!("{}-single-{index}", decode(TENANT_B64))
+}
+
+fn lookup_set_key() -> String {
+    format!("{}-lookup", decode(TENANT_B64))
 }
 
 // The version headers name the build, which differs by design: both relays are told not to send them, so one that sends
@@ -1121,6 +1120,7 @@ fn in_process_cases(k: &str) -> Vec<Case> {
             .key(&plain)
             .json("{}"),
         config("inprocess/snapshot-segment", r#"{"flags":["snap-flag"]}"#),
+        config("inprocess/every-flag-with-segments", "{}"),
         config("inprocess/lookup-segment", r#"{"flags":["look-flag"]}"#),
         config(
             "inprocess/list",
@@ -1135,6 +1135,14 @@ fn in_process_cases(k: &str) -> Vec<Case> {
             .raw(Some("text/plain"), "{}"),
         case("inprocess/no-key", "POST", CONFIG).json("{}"),
         case("inprocess/get", "GET", CONFIG).key(k),
+        case("inprocess/change-of-lookup-segment", "GET", CHANGE).key(&lookup_set_key()),
+        case("inprocess/configuration-of-lookup-segment", "POST", CONFIG)
+            .key(&lookup_set_key())
+            .json("{}"),
+        config(
+            "inprocess/long-list",
+            &serde_json::json!({ "flags": vec!["bool-flag"; 20_000] }).to_string(),
+        ),
     ];
     for (name, inm) in [
         ("fresh", Inm::Fresh),
@@ -1492,6 +1500,17 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         ("flags/main.yaml".to_owned(), FLAGS.to_owned()),
         ("segs/segments.yaml".to_owned(), SEGMENTS.to_owned()),
     ];
+    objects.extend([
+        (
+            "sets/lookup.yaml".to_owned(),
+            format!(
+                "name: lookup\napiKeys: [{}]\nflags:\n  - key: lookup/flags.yaml\nsegments:\n  - key: lookup/segments.yaml\n",
+                lookup_set_key()
+            ),
+        ),
+        ("lookup/flags.yaml".to_owned(), LOOKUP_FLAGS.to_owned()),
+        ("lookup/segments.yaml".to_owned(), LOOKUP_SEGMENTS.to_owned()),
+    ]);
     for (index, (name, body)) in SINGLE_FILE_SETS.iter().enumerate() {
         objects.push((
             format!("sets/single-{index}.yaml"),

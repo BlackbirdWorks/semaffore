@@ -119,7 +119,7 @@ is only read:
     GOWORK=off GOFLAGS=-mod=mod go run . <semaffore>/crates/semaffore-config/tests/golden/flag_json.yaml \
         > <semaffore>/crates/semaffore-config/tests/golden/flag_json.jsonl
 
-Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`. `cargo test -p semaffore-config --test
+Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`; `v1.15.0` records the same rows. `cargo test -p semaffore-config --test
 flag_json` compares the bytes.
 
 ## Segment ids
@@ -134,6 +134,20 @@ file names the semaphore version the rows came from. Usage, from `tools/golden/s
 To move to another semaphore commit: `go get github.com/blackbirdworks/semaphore@<commit>`, then run it again.
 `cargo test -p semaffore --test segment_normalize` asserts every row: the named rows from a bootstrap file, by the id the
 store is asked for.
+
+## Segments of the in-process providers
+
+`inprocess_segments/record_test.go` builds the flag set of each row of `inprocess_segments/cases.jsonl` as the relay of
+semaphore does and records its flag configuration, the tag, the flag change answer and how many segment connections the
+readiness waits for. It uses the test helpers of semaphore, so it runs from a scratch copy of the semaphore tree, as
+`internal/relay/flagruntime/zz_record_test.go`:
+
+    CASES=<semaffore>/tools/golden/inprocess_segments/cases.jsonl \
+        ROWS=<semaffore>/crates/semaffore-http/tests/flag_routes_vectors/inprocess_segments.jsonl \
+        GOWORK=off go test ./internal/relay/flagruntime -run TestRecordInProcessSegments -count=1
+
+Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`; `v1.15.0` records the same rows. `cargo test -p semaffore-http --test
+inprocess_segments` compares the bytes.
 
 ## Data contract with the Go SDK
 

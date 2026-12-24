@@ -36,7 +36,7 @@ use crate::spanattr::SpanEntries;
 use crate::streams::{self, StreamGate, StreamRefusal};
 use crate::tls::{CertRegistry, ListenerInfo};
 use semaffore_core::events::EventIntake;
-use semaffore_core::inprocess::ShownEnrichment;
+use semaffore_core::inprocess::{Builds, InProcess};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::Snapshot;
@@ -47,14 +47,17 @@ use semaffore_stream::limiter::Limiter;
 /// Default largest request body of an evaluation (semaphore `helper.DefaultEvaluationMaxBodyBytes`).
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 64 * 1024;
 
-/// The wait of `/readyz` for the first dial of the segment stores (semaphore `segments.waitForStores`).
+/// A wait of `/readyz` for the segments: for the first dial of their stores (semaphore `segments.waitForStores`), or
+/// for the snapshot segments that the in-process providers are given.
 ///
-/// Only the stores that the served flag sets need are waited for. The wait ends for good once no store is waited for,
-/// or the bound of the start has passed.
+/// Only what the served flag sets need is waited for. The wait ends for good once nothing is waited for, or the bound
+/// of the start has passed.
 pub struct StoreWait {
     /// The clock and the time of it at which the wait ends; none when there is no wait.
     until: Option<(Arc<dyn Elapsed>, Duration)>,
     over: AtomicBool,
+    /// Whether the log says that the relay waits.
+    told: AtomicBool,
 }
 
 impl std::fmt::Debug for StoreWait {
@@ -73,6 +76,7 @@ impl StoreWait {
         Self {
             until: Some((clock, until)),
             over: AtomicBool::new(false),
+            told: AtomicBool::new(false),
         }
     }
 
@@ -82,30 +86,59 @@ impl StoreWait {
         Self {
             until: None,
             over: AtomicBool::new(true),
+            told: AtomicBool::new(false),
         }
     }
 
-    fn holds(&self, snapshot: &Snapshot) -> bool {
+    /// Does the wait go on? It does while `waited` says so, in time; once it does not, it is over for good.
+    fn holds(&self, waited: impl FnOnce() -> bool) -> bool {
         if self.over.load(Ordering::Acquire) {
             return false;
         }
-        let public = snapshot.public();
         let in_time = self
             .until
             .as_ref()
             .is_some_and(|(clock, until)| clock.elapsed() < *until);
-        let waited = in_time
-            && snapshot.sets().chain(public.iter()).any(|set| {
-                set.segments
-                    .iter()
-                    .chain(set.flag_segments.values())
-                    .any(|handle| handle.0.awaiting_first_dial())
-            });
+        let waited = in_time && waited();
         if !waited {
             self.over.store(true, Ordering::Release);
         }
         waited
     }
+}
+
+/// Has a segment store that the served flag sets need no outcome of its first dial yet?
+fn awaits_stores(snapshot: &Snapshot) -> bool {
+    let public = snapshot.public();
+    snapshot.sets().chain(public.iter()).any(|set| {
+        set.segments
+            .iter()
+            .chain(set.flag_segments.values())
+            .any(|handle| handle.0.awaiting_first_dial())
+    })
+}
+
+/// Does a flag that the in-process providers read wait for the first load of its snapshot segments? It only counts:
+/// a probe makes no configuration, which is made by the first client that asks for it.
+fn awaits_snapshots(state: &AppState, snapshot: &Snapshot) -> bool {
+    state.settings.in_process.is_some()
+        && {
+            let awaited: usize = snapshot.sets().map(|set| set.awaited_snapshots()).sum();
+            if awaited > 0
+                && !state
+                    .settings
+                    .snapshot_wait
+                    .told
+                    .swap(true, Ordering::AcqRel)
+            {
+                // the count alone, as semaphore writes it
+                tracing::info!(
+                    snapshotSegments = awaited,
+                    "the relay is not ready until the snapshot segments that in-process clients are served are loaded"
+                );
+            }
+            awaited > 0
+        }
 }
 
 /// The settings of the server.
@@ -137,6 +170,9 @@ pub struct Settings {
     pub span_entries: Arc<SpanEntries>,
     /// Whether `/readyz` still waits for the segment stores.
     pub store_wait: Arc<StoreWait>,
+    /// Whether `/readyz` still waits for the snapshot segments that the flag configuration needs; it is asked only with
+    /// [`Self::in_process`].
+    pub snapshot_wait: Arc<StoreWait>,
     /// The tags of the bulk answers that need no evaluation to be answered 304.
     pub tag_memo: Arc<TagMemo>,
     /// The limits of a request of the data collector (`server.collector`).
@@ -150,9 +186,13 @@ pub struct Settings {
     /// The connections of each listener; `/info` says those of a listener with a limit
     /// (`server.listeners[].maxConnections`).
     pub connections: ListenerConnections,
-    /// What the flag configuration shows of `evaluation.contextEnrichment` (without the environment); none: the route of
-    /// the in-process providers is not there (`server.inProcessEvaluation`, default off).
-    pub in_process: Option<Arc<ShownEnrichment>>,
+    /// What the flag configuration shows of `evaluation.contextEnrichment` (without the environment), and the bounds of
+    /// the segments it holds; none: the route of the in-process providers is not there (`server.inProcessEvaluation`,
+    /// default off).
+    pub in_process: Option<Arc<InProcess>>,
+    /// The owner of the builds of the flag change and flag configuration answers, which run beside the requests: the
+    /// stop of the relay waits for them.
+    pub builds: Builds,
 }
 
 /// The connections of the listeners, by role.
@@ -210,6 +250,7 @@ impl Default for Settings {
             open_telemetry: None,
             span_entries: Arc::new(SpanEntries::default()),
             store_wait: Arc::new(StoreWait::off()),
+            snapshot_wait: Arc::new(StoreWait::off()),
             tag_memo: Arc::new(TagMemo::default()),
             collector: collect::Limits::default(),
             collector_budget: Arc::default(),
@@ -217,6 +258,7 @@ impl Default for Settings {
             streams: None,
             connections: ListenerConnections::default(),
             in_process: None,
+            builds: Builds::default(),
         }
     }
 }
@@ -611,9 +653,14 @@ async fn livez(State(state): State<AppState>) -> Response {
 }
 
 async fn readyz(State(state): State<AppState>) -> Response {
+    let snapshot = state.registry.load();
+    let (stores, snapshots) = (&state.settings.store_wait, &state.settings.snapshot_wait);
     let readiness = match state.status.readiness() {
-        Readiness::Ready(_) if state.settings.store_wait.holds(&state.registry.load()) => {
+        Readiness::Ready(_) if stores.holds(|| awaits_stores(&snapshot)) => {
             Readiness::NotReady("waiting-for-segment-stores")
+        }
+        Readiness::Ready(_) if snapshots.holds(|| awaits_snapshots(&state, &snapshot)) => {
+            Readiness::NotReady("waiting-for-snapshot-segments")
         }
         other @ (Readiness::Ready(_) | Readiness::NotReady(_)) => other,
     };
