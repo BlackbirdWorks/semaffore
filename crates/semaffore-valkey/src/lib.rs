@@ -15,6 +15,7 @@
 //! Errors and logs carry no key, member or credential.
 
 pub mod dial;
+pub mod reply;
 pub mod usage;
 
 use std::collections::{BTreeMap, HashSet};
@@ -25,17 +26,19 @@ use std::time::Duration;
 
 use arc_swap::ArcSwap;
 use futures::{FutureExt, StreamExt};
+pub use glide::ValkeyValue;
 pub use glide::{BackoffStrategy, GlideError, ReadFrom};
 use glide::{
     GlideClient, GlideClientConfiguration, GlideClusterClient, GlideClusterClientConfiguration,
-    PipelineExt, PipelineOptions, ServerCredentials, TlsConfig, ValkeyValue, pipe,
+    PipelineExt, PipelineOptions, ServerCredentials, TlsConfig, pipe,
 };
+use reply::{META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version};
 use semaffore_config::ValkeyConnection;
 use semaffore_core::poll::{Check, Class, TimerWaiter, Waiter};
 use semaffore_core::secret::Lookup;
 use semaffore_core::segments::{
-    Command, DialState, InitError, MetaRead, Reply, SdkMeta, SpanNames, Store, StoreError,
-    WatchRead, client_span, sent_span,
+    Command, DialState, InitError, MetaRead, Reply, SpanNames, Store, StoreError, WatchRead,
+    client_span, sent_span,
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::{Attr, Child, Component, PassTrace, SharedTracer, SpanKind, Trace};
@@ -49,10 +52,6 @@ mod topology;
 
 /// `COUNT` hint of each `SSCAN` page.
 const SCAN_COUNT: usize = 1000;
-/// Most pages of one scan: a store that keeps answering pages fails the scan.
-const MAX_SCAN_PAGES: usize = 1 << 20;
-/// What the version key value is prefixed with, so it never equals the token of an absent key.
-const VERSION_PREFIX: &str = "v:";
 /// Default timeout of one lookup call (semaphore `DefaultLookupTimeout`).
 const DEFAULT_LOOKUP_TIMEOUT: Duration = Duration::from_millis(100);
 /// Default connect timeout.
@@ -65,15 +64,6 @@ const TX_RECHECK_FIRST: Duration = Duration::from_mins(1);
 /// Longest wait between tries of a refused transaction.
 const TX_RECHECK_MAX: Duration = Duration::from_mins(15);
 /// The key the one-command transaction of a try reads; it need not exist.
-/// The fields a reader asks of the metadata hash (semaphore `redisproto.MetaReadFields`).
-const META_FIELDS: [&str; 6] = [
-    "version",
-    "updatedAt",
-    "members",
-    "layout",
-    "mode",
-    "pending",
-];
 /// How the client waits between reconnects after the store was lost.
 ///
 /// Go (valkey-go) opens a lost connection when the
@@ -2083,11 +2073,10 @@ impl ValkeyStore {
     }
 
     async fn scan_all(&self, key: &str) -> Result<Option<HashSet<String>>, StoreError> {
-        let mut members = HashSet::new();
-        // a member that is not kept still shows that the set is there
-        let mut seen = false;
-        let mut cursor = String::from("0");
-        for _ in 0..MAX_SCAN_PAGES {
+        let mut scan = Scan::default();
+        loop {
+            let cursor = scan.cursor().to_string();
+            let count = SCAN_COUNT.to_string();
             let mut pipeline = pipe();
             pipeline
                 .cmd("SSCAN")
@@ -2095,7 +2084,6 @@ impl ValkeyStore {
                 .arg(&cursor)
                 .arg("COUNT")
                 .arg(SCAN_COUNT);
-            let count = SCAN_COUNT.to_string();
             let words = [vec!["SSCAN", key, &cursor, "COUNT", &count]];
             let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
             let page = self.reported(&words, false, send).await;
@@ -2114,45 +2102,12 @@ impl ValkeyStore {
                 }
             };
             self.note(true);
-            let Some(ValkeyValue::Array(parts)) = values.into_iter().next() else {
-                return Err(StoreError::Protocol);
-            };
-            let mut parts = parts.into_iter();
-            let (Some(ValkeyValue::BulkString(next)), Some(items)) = (parts.next(), parts.next())
-            else {
-                return Err(StoreError::Protocol);
-            };
-            let next = String::from_utf8_lossy(&next).into_owned();
-            let (ValkeyValue::Array(items) | ValkeyValue::Set(items)) = items else {
-                return Err(StoreError::Protocol);
-            };
-            for item in items {
-                seen = true;
-                // Go `scanPage`: an item that is not a string fails the read. A member is its bytes there, and an id
-                // here is always UTF-8, so a member that is not can match none; rewriting it would let it match.
-                match item {
-                    ValkeyValue::BulkString(bytes) => {
-                        members.extend(String::from_utf8(bytes.to_vec()).ok());
-                    }
-                    ValkeyValue::SimpleString(text) | ValkeyValue::VerbatimString { text, .. } => {
-                        members.insert(text);
-                    }
-                    ValkeyValue::Okay => {
-                        members.insert("OK".to_owned());
-                    }
-                    _ => return Err(StoreError::Protocol),
-                }
+            let reply = values.into_iter().next().ok_or(StoreError::Protocol)?;
+            match scan.page(reply)? {
+                Step::More(next) => scan = next,
+                Step::Done(members) => return Ok(members),
             }
-            if next == "0" {
-                // a set that exists is never empty in the store: nothing read means no such key
-                return Ok(seen.then_some(members));
-            }
-            if next == cursor {
-                return Err(StoreError::Protocol);
-            }
-            cursor = next;
         }
-        Err(StoreError::Protocol)
     }
 }
 
@@ -2383,14 +2338,7 @@ impl Store for ValkeyStore {
             match self.reported(&words, false, send).await {
                 Ok(Ok(values)) => {
                     self.note(true);
-                    match values.into_iter().next() {
-                        Some(ValkeyValue::BulkString(bytes)) => Ok(Some(format!(
-                            "{VERSION_PREFIX}{}",
-                            String::from_utf8_lossy(&bytes)
-                        ))),
-                        Some(ValkeyValue::Nil) | None => Ok(None),
-                        Some(_) => Err(StoreError::Protocol),
-                    }
+                    values.first().map_or(Ok(None), decode_version)
                 }
                 Ok(Err(err)) => {
                     let err = classify(&err);
@@ -2501,160 +2449,6 @@ fn merge_groups(
         }
     }
     Ok(out)
-}
-
-/// The replies of the commands of a call (semaphore `decodeAll`): an error reply or a failed group fails its own
-/// commands only; a reply of a shape its command does not return (not an integer, not a list of the commands' length,
-/// a count that is not 0 or 1) means the stream cannot be trusted, so the whole call fails.
-///
-/// # Errors
-/// [`StoreError::Protocol`] for the whole call.
-fn decode_replies(
-    commands: &[Command],
-    values: Vec<Result<ValkeyValue, StoreError>>,
-) -> Result<Vec<Result<Reply, StoreError>>, StoreError> {
-    if values.len() != commands.len() {
-        return Err(StoreError::Protocol);
-    }
-    commands
-        .iter()
-        .zip(values)
-        .map(|(command, value)| match value {
-            Err(err) => Ok(Err(err)),
-            Ok(ValkeyValue::ServerError(err)) => Ok(Err(reply_error(err.err_code()))),
-            Ok(value) => reply_of(command, value).map(Ok).ok_or(StoreError::Protocol),
-        })
-        .collect()
-}
-
-/// One reply by the shape of its command, `None` for a shape it never has.
-fn reply_of(command: &Command, value: ValkeyValue) -> Option<Reply> {
-    let flag = |item: &ValkeyValue| match item {
-        // GLIDE hands the 0 and 1 of `SMISMEMBER` over as booleans, and any other integer as an integer
-        ValkeyValue::Int(0) | ValkeyValue::Boolean(false) => Some(false),
-        ValkeyValue::Int(1) | ValkeyValue::Boolean(true) => Some(true),
-        _ => None,
-    };
-    match (command, value) {
-        (Command::Exists { .. }, value) => flag(&value).map(Reply::Exists),
-        (Command::Members { ids, .. }, ValkeyValue::Array(items) | ValkeyValue::Set(items))
-            if items.len() == ids.len() =>
-        {
-            items
-                .iter()
-                .map(flag)
-                .collect::<Option<Vec<_>>>()
-                .map(Reply::Flags)
-        }
-        (Command::Members { .. }, _) => None,
-    }
-}
-
-/// One `GET` reply of a version key: the value with the `v:` prefix, `None` for a key that does not exist.
-fn decode_version(value: &ValkeyValue) -> Result<Option<String>, StoreError> {
-    match value {
-        ValkeyValue::BulkString(bytes) => Ok(Some(format!(
-            "{VERSION_PREFIX}{}",
-            String::from_utf8_lossy(bytes)
-        ))),
-        ValkeyValue::Nil => Ok(None),
-        ValkeyValue::ServerError(_) => Err(StoreError::Unavailable),
-        _ => Err(StoreError::Protocol),
-    }
-}
-
-/// The shape that Go's `time.Parse(time.RFC3339Nano, ...)` accepts: `T` between date and time, and `Z` or `+hh:mm`.
-fn is_rfc3339(text: &str) -> bool {
-    if text.as_bytes().get(10) != Some(&b'T') {
-        return false;
-    }
-    if text.ends_with('Z') {
-        return true;
-    }
-    text.len()
-        .checked_sub(6)
-        .and_then(|at| text.get(at..))
-        .is_some_and(|tail| tail.starts_with(['+', '-']) && tail.as_bytes().get(3) == Some(&b':'))
-}
-
-/// One `HMGET` reply of [`META_FIELDS`] as the metadata it holds (semaphore `redisproto.DecodeMetaReply`): none of the
-/// fields is absent; only the pending mark is a segment written for the first time; the version, the time, the layout
-/// and the mode must all be there and well formed (the count of members is optional), or the hash is bad.
-fn decode_meta(value: &ValkeyValue) -> MetaRead {
-    let items = match value {
-        ValkeyValue::ServerError(err) => {
-            let detail = err.details().unwrap_or_default();
-            return match err.err_code() {
-                "WRONGTYPE" => MetaRead::Bad,
-                "NOPERM" => MetaRead::Denied,
-                _ if detail.contains("unknown command")
-                    || detail.contains("unknown subcommand") =>
-                {
-                    MetaRead::Denied
-                }
-                _ => MetaRead::Failed,
-            };
-        }
-        ValkeyValue::Array(items) if items.len() == META_FIELDS.len() => items,
-        _ => return MetaRead::Bad,
-    };
-    let mut fields: Vec<Option<String>> = Vec::with_capacity(items.len());
-    for item in items {
-        match item {
-            ValkeyValue::Nil => fields.push(None),
-            ValkeyValue::BulkString(bytes) => {
-                fields.push(Some(String::from_utf8_lossy(bytes).into_owned()));
-            }
-            _ => return MetaRead::Bad,
-        }
-    }
-    let [version, updated, members, layout, mode, pending] = fields.as_slice() else {
-        return MetaRead::Bad;
-    };
-    let pending = pending.is_some();
-    if version.is_none()
-        && updated.is_none()
-        && members.is_none()
-        && layout.is_none()
-        && mode.is_none()
-    {
-        return if pending {
-            MetaRead::Found(SdkMeta {
-                version: None,
-                updated_at: None,
-                members: None,
-                pending,
-            })
-        } else {
-            MetaRead::Absent
-        };
-    }
-    let (Some(version), Some(updated), Some(_), Some(_)) = (version, updated, layout, mode) else {
-        return MetaRead::Bad;
-    };
-    let Ok(version) = version.parse::<i64>() else {
-        return MetaRead::Bad;
-    };
-    // Go reads `time.RFC3339Nano`: a `T`, then `Z` or an offset with a colon; jiff takes more forms than that
-    let Some(updated) = is_rfc3339(updated)
-        .then(|| updated.parse::<jiff::Timestamp>().ok())
-        .flatten()
-    else {
-        return MetaRead::Bad;
-    };
-    let members = match members {
-        Some(text) => match text.parse::<i64>() {
-            Ok(count) => Some(count),
-            Err(_) => return MetaRead::Bad,
-        },
-        None => None,
-    };
-    MetaRead::Found(SdkMeta {
-        version: Some(version),
-        updated_at: Some(updated.to_string()),
-        members,
-        pending,
-    })
 }
 
 /// The commands of the check for a plan, as words, each with the name an error gives it (`probeCommands`). In a

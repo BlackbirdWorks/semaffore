@@ -41,10 +41,6 @@ ported and tested against semaphore's own documents. There is no server yet.
 
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
-- A `trim-lower` segment id is lowercased with the Unicode tables of the Rust toolchain: 20 recently added letters are
-  lowercased here and left as they are by semaphore, so an id with one of them is looked up under another key. The
-  case-insensitive string operators of targeting queries use the same mapping, so a value with one of these letters can
-  match here and not in semaphore.
 - An event of the data collector nested deeper than about 125 levels refuses the request with 400: the limit of the
   JSON library, which protects the stack. semaphore reads 10000 levels.
 - The data collector bounds the bodies in flight: a body over the share of its flag set, or over the total, is answered

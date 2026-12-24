@@ -46,7 +46,8 @@ tasks:
     cmds:
       # the differential test skips itself without the image of the Go relay (semaphore v1.13.0, as CI pulls it)
       - docker pull ghcr.io/blackbirdworks/semaphore@sha256:fed623ef20b7f6035ac4ed5622d87407623bbc1bb510fb45d03605a9acbdc69d
-      - cargo llvm-cov --locked --workspace --all-features --lcov --output-path lcov.info
+      - .github/ci-scripts/coverage.sh target/plain.info
+      - python3 .github/ci-scripts/coverage-report.py lcov.info target/plain.info
   test-emulator:
     desc: Tests against the gopherstack and valkey containers (CI job emulator; needs Docker)
     cmds:
