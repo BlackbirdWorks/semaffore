@@ -312,7 +312,7 @@ pub struct Tally {
     pub last_failure: Option<Timestamp>,
     /// The last change of what is served.
     pub last_applied: Option<Timestamp>,
-    /// The flag sets that left, each with the generation that removed it.
+    /// The flag sets that left, each with the generation that removed it: the 256 that left last.
     pub withdrawn: BTreeMap<String, u64>,
 }
 
@@ -357,6 +357,25 @@ pub struct RequestLimit {
     pub limit: Arc<Limit>,
 }
 
+/// The names of [`Tally::withdrawn`] that are kept (semaphore `DefaultWithdrawnCap`).
+const MAX_WITHDRAWN: usize = 256;
+
+/// Drop the names that left first (semaphore `pass.go`): those of one generation in the order of their names.
+fn cap_withdrawn(withdrawn: &mut BTreeMap<String, u64>) {
+    let over = withdrawn.len().saturating_sub(MAX_WITHDRAWN);
+    if over == 0 {
+        return;
+    }
+    let mut oldest: Vec<(u64, String)> = withdrawn
+        .iter()
+        .map(|(name, generation)| (*generation, name.clone()))
+        .collect();
+    oldest.sort_unstable();
+    for (_, name) in oldest.iter().take(over) {
+        withdrawn.remove(name);
+    }
+}
+
 /// What the merge of the places counted, between passes.
 #[derive(Debug, Default)]
 pub(crate) struct Counter {
@@ -378,15 +397,21 @@ impl Counter {
         }
     }
 
-    /// Take what is served now; a change of it starts a new generation.
+    /// Take what is served now; a change of it starts a new generation. `kept` says that `snapshot` is the one of the
+    /// last call: with the same files too, only what the places say of themselves is new.
     pub(crate) fn serve(
         &mut self,
-        snapshot: &Snapshot,
+        (snapshot, kept): (&Snapshot, bool),
         mut place: PlaceReport,
         now: Option<Timestamp>,
     ) -> LoadReport {
         place.objects.sort_by(|a, b| a.name.cmp(&b.name));
         place.objects.dedup_by(|a, b| a.name == b.name);
+        let report = &mut self.report;
+        if kept && !report.content_checksum.is_empty() && place.objects == report.place.objects {
+            report.place = place;
+            return report.clone();
+        }
         let sets: Vec<SetReport> = snapshot
             .sets()
             .map(|set| SetReport {
@@ -407,7 +432,6 @@ impl Counter {
         }
         let checksum = sha256_hex(content.as_bytes());
         let keys: Vec<Vec<ApiKey>> = snapshot.sets().map(|set| set.api_keys.clone()).collect();
-        let report = &mut self.report;
         if checksum != report.content_checksum || sets != report.sets || keys != self.keys {
             self.keys = keys;
             let tally = &mut report.tally;
@@ -422,6 +446,7 @@ impl Counter {
             tally
                 .withdrawn
                 .retain(|name, _| !names.contains(name.as_str()));
+            cap_withdrawn(&mut tally.withdrawn);
             report.content_checksum = checksum;
         }
         report.public_sets = snapshot

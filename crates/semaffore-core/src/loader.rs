@@ -20,7 +20,7 @@ mod prefetch;
 
 use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer, SpanLink};
 use offload::Offload;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -3891,15 +3891,16 @@ impl Loader {
     }
 
     /// A flag set that left is forgotten.
-    fn forget_sets(&mut self, names: &[String]) {
-        self.announced.retain(|name, _| names.contains(name));
+    fn forget_sets(&mut self, names: &HashSet<&str>) {
+        self.announced
+            .retain(|name, _| names.contains(name.as_str()));
         let taken = &self.taken;
         self.modified
-            .retain(|name, _| names.contains(name) || taken.contains_key(name));
+            .retain(|name, _| names.contains(name.as_str()) || taken.contains_key(name));
         // a restored flag set that no listing has denied keeps its state, to stand in for its file
         let restored = &self.restored_records;
         let stays = |name: &String| {
-            names.contains(name) || restored.contains_key(name) || taken.contains_key(name)
+            names.contains(name.as_str()) || restored.contains_key(name) || taken.contains_key(name)
         };
         self.served.retain(|name, _| stays(name));
         self.served_place.retain(|name, _| stays(name));
@@ -3907,7 +3908,8 @@ impl Loader {
         self.served_files.retain(|name, _| stays(name));
         self.good.retain(|name, _| stays(name));
         self.declared.retain(|name, _| stays(name));
-        self.segment_ids.retain(|name, _| names.contains(name));
+        self.segment_ids
+            .retain(|name, _| names.contains(name.as_str()));
         self.built_segments.retain(|name, _| stays(name));
         self.entry_objects.retain(|name, _| stays(name));
     }
@@ -4653,11 +4655,11 @@ impl Loader {
         self.forget_places(self.places_of(&defs));
         Box::pin(self.prefetch(&defs)).await;
         let live_sets = self.note_live(&defs);
-        let mut names: Vec<String> = Vec::new();
+        let mut names: HashSet<&str> = HashSet::with_capacity(defs.len());
         let mut entries: Vec<LaneEntry> = Vec::new();
         let mut skipped: BTreeSet<ObjectId> = BTreeSet::new();
         for def in &defs {
-            if names.contains(&def.name) {
+            if !names.insert(&def.name) {
                 // the file was read, or it stands in with what it said before
                 if def.standing == Standing::Current || def.standing == Standing::BadKeys {
                     skipped.extend(def.file.clone());
@@ -4665,7 +4667,6 @@ impl Loader {
                 tracing::warn!("a flag set name is defined twice, the first definition wins");
                 continue;
             }
-            names.push(def.name.clone());
             if !self.served_without_reading(def, &mut entries).await {
                 Box::pin(self.load_set(def, &mut failures, &mut entries)).await;
             }

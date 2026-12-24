@@ -5,7 +5,7 @@
 //! are listed) and stores the result. The merge never depends on which lane finished first: the first definition of a
 //! flag set name wins, and an API key belongs to the first flag set that names it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use semaffore_config::ApiKey;
@@ -20,7 +20,7 @@ use crate::loader::{
 };
 use crate::refresh::PlaceMap;
 use crate::report::{Counter, PlaceReport, ServedObject};
-use crate::state::{FlagSetState, Registry, Snapshot, Status};
+use crate::state::{FlagSetState, Followed, Registry, Snapshot, Status};
 
 /// One flag set definition of a lane, in the order the lane found it.
 #[derive(Debug, Clone)]
@@ -176,7 +176,7 @@ const MSG_LOST_CLAIM: &str =
 /// What the flag sets that are served have claimed.
 #[derive(Default)]
 struct Claims<'a> {
-    keys: Vec<&'a ApiKey>,
+    keys: HashSet<&'a ApiKey>,
     public_flags: BTreeSet<&'a str>,
 }
 
@@ -194,7 +194,7 @@ impl<'a> Claims<'a> {
             .filter(|_| keys.is_empty())
             .flat_map(|state| state.flags.keys().map(String::as_str))
             .collect();
-        if keys.iter().any(|key| self.keys.contains(&key))
+        if keys.iter().any(|key| self.keys.contains(key))
             || public.iter().any(|flag| self.public_flags.contains(flag))
         {
             return false;
@@ -208,10 +208,10 @@ impl<'a> Claims<'a> {
 /// Entries with what the caller keeps beside each.
 type Placed<'a, T> = Vec<(&'a LaneEntry, T)>;
 
-/// The snapshot and whether it is empty, the place of each flag set, the lost claims and the files served from, and
+/// What follows the served snapshot and whether it is empty, the place of each flag set, the lost claims and the files served from, and
 /// the builds it serves that their lanes have not kept, as place and token.
 type Merged = (
-    (Snapshot, bool),
+    (Followed, bool),
     BTreeMap<String, usize>,
     (BTreeSet<String>, Vec<ServedObject>),
     Vec<(usize, u64)>,
@@ -308,28 +308,19 @@ struct Slots {
 impl Slots {
     /// The merge serves these builds: from now on they are what their places served, and the lanes are told.
     fn serve(&mut self, stood: Vec<(usize, u64)>) {
-        for (place, token) in stood {
-            let mut name = None;
-            let lanes = self.order.iter().zip(&mut self.outs);
-            for ((_, of), out) in lanes {
-                if *of != place {
+        if stood.is_empty() {
+            return;
+        }
+        let stood: HashSet<(usize, u64)> = stood.into_iter().collect();
+        for ((_, place), out) in self.order.iter().zip(&mut self.outs) {
+            for entry in out.iter_mut().flat_map(|out| &mut out.entries) {
+                let served = |unkept: &mut Unkept| stood.contains(&(*place, unkept.token));
+                let Some(unkept) = entry.unkept.take_if(served) else {
                     continue;
-                }
-                for entry in out.iter_mut().flat_map(|out| &mut out.entries) {
-                    if entry
-                        .unkept
-                        .take_if(|unkept| unkept.token == token)
-                        .is_some()
-                    {
-                        name = Some(entry.name.clone());
-                    }
-                }
+                };
+                self.stood.push((*place, unkept.token, entry.name.clone()));
+                self.notices.entry(*place).or_default().notify_one();
             }
-            let Some(name) = name else {
-                continue;
-            };
-            self.stood.push((place, token, name));
-            self.notices.entry(place).or_default().notify_one();
         }
     }
 }
@@ -518,15 +509,15 @@ impl Gather {
             out.entries.clone_from(&before.entries);
             out.modified.clone_from(&before.modified);
         }
-        if let Some(held) = slots.held.get_mut(index) {
+        if let Some(held) = slots.held.get_mut(index).filter(|held| !held.is_empty()) {
+            let read: HashSet<&(String, String)> =
+                out.entries.iter().filter_map(|e| e.file.as_ref()).collect();
             held.retain_mut(|(entry, _)| {
                 let Some(file) = &entry.file else {
                     return false;
                 };
                 // the place read the flag set file: what it says of the flag set stands
-                if out.skipped.contains(file)
-                    || out.entries.iter().any(|e| e.file.as_ref() == Some(file))
-                {
+                if out.skipped.contains(file) || read.contains(file) {
                     return false;
                 }
                 // semaphore `Source.takenOver`: a held set whose file the listing does not give is gone, unless
@@ -614,15 +605,7 @@ impl Gather {
                 slots.ghosts.insert(at, ghost);
             }
         }
-        let (snapshot, where_is, (lost, served), stood) =
-            Self::merge(&slots, &self.registry.load());
-        slots.serve(stood);
-        tell_lost(lost, &mut slots.told_lost);
-        self.report(&mut slots, &snapshot.0, served);
-        self.registry.store(snapshot.0);
-        if let Some(map) = &self.place_map {
-            map.replace(where_is);
-        }
+        self.serve(&mut slots);
         drop(slots);
     }
 
@@ -719,17 +702,26 @@ impl Gather {
         drop(slots);
     }
 
-    /// Publish the merge of what the places answered and tell the readiness. A place that has not answered yet makes
-    /// the relay unready only before the first pull is complete (semaphore: once ready, always ready).
-    fn store(&self, slots: &mut Slots) {
-        let (snapshot, where_is, (lost, served), stood) = Self::merge(slots, &self.registry.load());
+    /// Merge what the places answered and publish it, when [`Snapshot::follow`] finds a change. True when nothing is
+    /// served by a complete read.
+    fn serve(&self, slots: &mut Slots) -> bool {
+        let previous = self.registry.load();
+        let ((followed, empty), where_is, (lost, served), stood) = Self::merge(slots, &previous);
         slots.serve(stood);
         tell_lost(lost, &mut slots.told_lost);
-        self.report(slots, &snapshot.0, served);
-        self.registry.store(snapshot.0);
+        let snapshot = followed.next.as_ref().unwrap_or(&previous);
+        self.report(slots, (snapshot, followed.next.is_none()), served);
+        self.registry.advance(followed);
         if let Some(map) = &self.place_map {
             map.replace(where_is);
         }
+        empty
+    }
+
+    /// Publish the merge of what the places answered and tell the readiness. A place that has not answered yet makes
+    /// the relay unready only before the first pull is complete (semaphore: once ready, always ready).
+    fn store(&self, slots: &mut Slots) {
+        let empty = self.serve(slots);
         let unread = !self.status.flag_sources_read()
             && slots
                 .outs
@@ -739,7 +731,7 @@ impl Gather {
             .outs
             .iter()
             .any(|slot| slot.as_ref().is_none_or(|out| out.degraded));
-        self.status.pass_done(unread, degraded, snapshot.1);
+        self.status.pass_done(unread, degraded, empty);
         // against a read of every place only; a place that failed later keeps what it read last
         if slots
             .outs
@@ -754,8 +746,9 @@ impl Gather {
         self.clock.as_ref().map(|clock| clock.now())
     }
 
-    /// Publish what `/info` says about the loader, before the snapshot and the readiness tell of the pass.
-    fn report(&self, slots: &mut Slots, snapshot: &Snapshot, served: Vec<ServedObject>) {
+    /// Publish what `/info` says about the loader, before the snapshot and the readiness tell of the pass. The flag
+    /// says that the snapshot is the one that is served already.
+    fn report(&self, slots: &mut Slots, snapshot: (&Snapshot, bool), served: Vec<ServedObject>) {
         let mut place = PlaceReport {
             objects: served,
             ..PlaceReport::default()
@@ -812,12 +805,15 @@ impl Gather {
                         .iter()
                         .map(|entry| (entry, out.modified.get(&entry.name).copied()))
                 });
-                let standing = held.iter().filter_map(|(entry, date)| {
-                    let listed = slot
-                        .as_ref()
-                        .is_some_and(|out| out.entries.iter().any(|e| e.name == entry.name));
-                    (!listed).then_some((entry, *date))
-                });
+                let listed: HashSet<&str> = slot
+                    .iter()
+                    .filter(|_| !held.is_empty())
+                    .flat_map(|out| out.entries.iter().map(|entry| entry.name.as_str()))
+                    .collect();
+                let standing = held
+                    .iter()
+                    .filter(move |(entry, _)| !listed.contains(entry.name.as_str()))
+                    .map(|(entry, date)| (entry, *date));
                 answered
                     .chain(standing)
                     .map(move |(entry, date)| (entry, (date, *place)))
@@ -833,7 +829,7 @@ impl Gather {
         });
         let (kept, lost) = resolve(placed, unconfirmed);
         let mut served = Vec::new();
-        let mut states: Vec<FlagSetState> = Vec::new();
+        let mut states: Vec<&FlagSetState> = Vec::new();
         let mut modified = BTreeMap::new();
         let mut where_is: BTreeMap<String, usize> = BTreeMap::new();
         let mut stood = Vec::new();
@@ -847,7 +843,7 @@ impl Gather {
             if let Some(date) = date {
                 modified.insert(entry.name.clone(), date);
             }
-            states.push(state.clone());
+            states.push(state);
         }
         // semaphore, `Readiness.state`: only a source that cannot be listed is degraded before it is empty
         // a place that the request limit cut is listed: one that was never read holds the readiness by itself
@@ -857,10 +853,7 @@ impl Gather {
         });
         let empty = states.is_empty() && !unread;
         (
-            (
-                Snapshot::after(previous, states).with_modified(modified),
-                empty,
-            ),
+            (previous.follow(states.into_iter(), modified), empty),
             where_is,
             (lost, served),
             stood,
