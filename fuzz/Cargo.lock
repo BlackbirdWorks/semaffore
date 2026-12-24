@@ -2860,6 +2860,7 @@ dependencies = [
  "semaffore-testhelpers",
  "semaffore-valkey",
  "semaffore-yaml",
+ "semver",
  "serde",
  "serde_json",
  "tokio",
@@ -2936,6 +2937,7 @@ dependencies = [
 name = "semaffore-testhelpers"
 version = "0.1.0"
 dependencies = [
+ "arbitrary",
  "axum",
  "jiff",
  "reqwest",
@@ -2944,6 +2946,8 @@ dependencies = [
  "semaffore-core",
  "semaffore-eval",
  "semaffore-http",
+ "semaffore-rules",
+ "semver",
  "serde",
  "serde_json",
  "tokio",

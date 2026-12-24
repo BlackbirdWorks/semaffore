@@ -26,6 +26,11 @@ run_target() {
     bootstrap_yaml | flag_file | set_file | segments_document | yaml_events) max_len=65536 default_seconds=600 ;;
     rule_expression) max_len=65536 default_seconds=600 ;;
     eval_context_json | evaluation_request) max_len=65536 default_seconds=300 ;;
+    # the grammars of the rules engine: a case needs few bytes, more only slow each run down
+    jsonlogic_structured | query_structured) max_len=4096 default_seconds=600 ;;
+    # above the 1 MiB limit of a JSON Logic rule, so that the limit is met
+    rule_compile) max_len=1100000 default_seconds=600 ;;
+    jsonlogic_recorded) max_len=16 default_seconds=300 ;;
     if_none_match | otel_parsers) max_len=4096 default_seconds=300 ;;
     config_sync_query | dates_durations) max_len=4096 default_seconds=60 ;;
     percentage_rollout | progressive_rollout) max_len=4096 default_seconds=30 ;;
