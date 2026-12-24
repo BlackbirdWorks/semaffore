@@ -140,7 +140,8 @@ fn signal_of(
 /// a parser can normalise a path away, or write a host in another form. [`Url::parse`] only refuses input that does not
 /// parse. [`INVALID_ENDPOINT`] also when an `@`, as written or as `%40`, follows the authority (a password with an
 /// unencoded `/`, `?` or `#` ends it early, so what stands where the host should be is a piece of the user info), and
-/// when what would be shown is not made of letters, digits and `.`, `-`, `_`, `:`, `[`, `]`.
+/// when the authority holds a backslash or what would be shown is not made of letters, digits and `.`, `-`, `_`, `:`,
+/// `[`, `]`.
 fn host_of(endpoint: &str) -> String {
     let rest = endpoint
         .split_once("://")
@@ -151,6 +152,8 @@ fn host_of(endpoint: &str) -> String {
         .map_or(authority, |(_, host)| host);
     let plain = |c: char| c.is_alphanumeric() || ".-_:[]".contains(c);
     if shown.is_empty()
+        // a parser of a web URL ends the authority at a backslash
+        || authority.contains('\\')
         || !shown.chars().all(plain)
         || after.contains('@')
         || after.contains("%40")
