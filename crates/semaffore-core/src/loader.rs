@@ -693,6 +693,8 @@ impl Drop for OpenPass<'_> {
 struct Telling {
     // the keys of the problems that were told
     told: BTreeSet<String>,
+    // the keys of the problems of entries that could not be listed, as the last partial pass found them
+    unlisted: BTreeSet<String>,
     // problems that one complete pass has seen and no log has told yet: told when the next complete pass finds them
     settling: BTreeSet<String>,
     // the files of flag sets that fall back to their last good content and were told
@@ -1081,6 +1083,9 @@ pub struct LoaderStats {
     pub segment_providers_held: usize,
     /// Listings of flag file entries held now, to stand in while a listing fails.
     pub entry_lists_held: usize,
+    /// Merges of the flag files of a flag set, with their segment terms, made by passes so far: a build whose files are
+    /// unchanged makes none.
+    pub flag_merges: usize,
 }
 
 type FlagFile = (Arc<FlagMap>, Arc<Queries>);
@@ -1223,6 +1228,8 @@ pub struct Loader {
     lacks: Lacks,
     // an entry of the flag set that is being built could not be listed: the files it names are not all known
     build_partial: bool,
+    // the problems of this pass that are about an entry that cannot be listed: told also by a partial pass
+    unlisted_problems: BTreeSet<String>,
     // the objects that the pass named (the others are forgotten at its end: a file that leaves the flag sets leaves)
     touched: BTreeSet<ObjectId>,
     // refused content of an object that is still the object of the listing (a refusal is not read again)
@@ -1412,6 +1419,7 @@ impl Loader {
             build_fresh: 0,
             lacks: Lacks::default(),
             build_partial: false,
+            unlisted_problems: BTreeSet::new(),
             touched: BTreeSet::new(),
             refusals: HashMap::new(),
             round: Round::default(),
@@ -2035,7 +2043,8 @@ impl Loader {
         );
     }
 
-    /// An entry of flag files that could not be listed: a key that is read after all is no problem of anything.
+    /// An entry of flag files that could not be listed: a key that was listed before and can still be read is no
+    /// problem of anything.
     async fn judge_unlisted_flags(
         &mut self,
         owner: &Owner<'_>,
@@ -2053,14 +2062,21 @@ impl Loader {
         }
     }
 
-    /// semaphore `locate`: a key that cannot be listed is read instead, and only a read that fails is a problem. False
-    /// with nothing to read.
+    /// Whether a key that cannot be listed, and was listed before, can still be read: it is read once in a round, to
+    /// judge it only, and what is read is not served. False with nothing listed before.
     async fn key_reads(&mut self, connection: &str, info: Option<&ObjectInfo>) -> bool {
         let Some(info) = info else {
             return false;
         };
+        if self.round.read_in_place(connection, &info.key) {
+            return true;
+        }
         let read = self.fetch(connection, info, MAX_OBJECT_BYTES).await;
-        matches!(read, Some(Ok(_)))
+        let given = matches!(read, Some(Ok(_)));
+        if given {
+            self.round.keep_read_in_place(connection, &info.key);
+        }
+        given
     }
 
     /// semaphore `resolvePrefix`, `failPrefix`: an entry that cannot be listed is a problem of its flag set file,
@@ -2076,6 +2092,7 @@ impl Loader {
             owner: Some(owner.set_label.to_owned()),
         };
         let name = child_label(owner, of, id);
+        self.unlisted_problems.insert(name.clone());
         self.pass_problems.entry(name).or_insert(problem);
     }
 
@@ -3478,8 +3495,8 @@ impl Loader {
         // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
         // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
         // that name it), unless a flag has the next scheduled dates to take over from the advanced files
-        let now = self.prepare_from();
-        let unchanged = self.unchanged_build(&def.name, &version, now);
+        let unchanged = self.unchanged_build(&def.name, &version, self.prepare_from());
+        let merges = usize::from(unchanged.is_none());
         let (shared, terms) = unchanged.map_or_else(
             || {
                 let (flags, queries) = Self::merge_parts(parts);
@@ -3493,6 +3510,7 @@ impl Loader {
                 )
             },
         );
+        self.stats.flag_merges = self.stats.flag_merges.saturating_add(merges);
         self.refuse_entries(def, &owner);
         let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
         self.made.undefined = undefined_in(segments.as_ref(), &terms);
@@ -3890,8 +3908,11 @@ impl Loader {
     fn tell_problems(&mut self, live_sets: &BTreeSet<String>) {
         self.tell_listing_failures();
         if self.incomplete || self.spec_read.iter().any(|read| !read) {
+            self.tell_unlisted_entries();
             return;
         }
+        // every entry was listed
+        self.telling.unlisted.clear();
         let mut next: BTreeSet<String> = BTreeSet::new();
         let mut settling: BTreeSet<String> = BTreeSet::new();
         let mut fresh: Vec<(String, String)> = Vec::new();
@@ -3991,6 +4012,40 @@ impl Loader {
         self.telling.failing_files = now;
     }
 
+    /// semaphore `failPrefix`: an entry that cannot be listed is told, though its pass is a partial one. Once while it
+    /// lasts, and after a second pass for a flag set that never loaded (semaphore `noteInvalid`). Not when only the
+    /// request limit refused the listing: that pass judges nobody.
+    fn tell_unlisted_entries(&mut self) {
+        if self.round.refused() > 0 && !self.round.hard() {
+            return;
+        }
+        // an entry that is listed again is forgotten: a complete pass, which also forgets, may not come for long
+        let now: BTreeSet<String> = self
+            .unlisted_problems
+            .iter()
+            .filter_map(|file| Some(self.pass_problems.get(file)?.key(file)))
+            .collect();
+        for key in self.telling.unlisted.difference(&now) {
+            self.telling.told.remove(key);
+            self.telling.settling.remove(key);
+        }
+        self.telling.unlisted = now;
+        for file in &self.unlisted_problems {
+            let Some(problem) = self.pass_problems.get(file) else {
+                continue;
+            };
+            let key = problem.key(file);
+            if self.telling.told.contains(&key) || self.telling.told.len() >= MAX_PROBLEMS {
+                continue;
+            }
+            if problem.settles() && self.telling.settling.insert(key.clone()) {
+                continue;
+            }
+            self.telling.told.insert(key);
+            tell(file, problem);
+        }
+    }
+
     /// A segments file never loaded: the flag set file fails as a whole, with the first problem of its files as the
     /// reason, and the problems of its files are not told one by one (semaphore: `Consumer.variantOf` returns the
     /// first problem and drops the rest, `firstReason` words it).
@@ -4026,6 +4081,14 @@ impl Loader {
             });
         self.pass_problems
             .retain(|file, _| !file.starts_with(&prefix));
+        // the flag set file takes the place of its files, also of an entry that could not be listed
+        if self
+            .unlisted_problems
+            .iter()
+            .any(|file| file.starts_with(&prefix))
+        {
+            self.unlisted_problems.insert(def.label.clone());
+        }
         let reason = first.or_else(|| {
             self.lacks.flag_file.then(|| {
                 "flag set: flagspec: invalid document: documents[0].flagSets[0].sources: needs at least one source"
@@ -4077,11 +4140,11 @@ impl Loader {
         (unread, degraded)
     }
 
-    fn report_status(&self, failures: usize, sets: usize) {
+    fn report_status(&self, failures: usize, sets: usize, lost: bool) {
         let (unread, degraded) = self.health(failures);
         // semaphore, `Readiness.state`: a source that could not be listed and an invalid flag set file are degraded
         // before they are empty
-        let invalid = !self.pass_problems.is_empty();
+        let invalid = lost || !self.pass_problems.is_empty();
         self.status.pass_done(
             unread,
             degraded || invalid,
@@ -4140,6 +4203,7 @@ impl Loader {
         self.place_failures.resize(count, 0);
         if only.is_none() {
             self.pass_problems.clear();
+            self.unlisted_problems.clear();
             self.touched.clear();
             self.place_failures.fill(0);
         } else if let Some(slot) = only.and_then(|place| self.place_failures.get_mut(place)) {
@@ -4952,12 +5016,14 @@ impl Loader {
         skipped.extend(revoked.map(|(id, _)| id.clone()));
         self.attach_objects(&mut entries);
         // a lane serves all it has: the gather decides the claims, over all the places
+        let mut lost_a_claim = false;
         let states: Vec<FlagSetState> = if self.lane.is_some() {
             entries.iter().filter_map(|e| e.state.clone()).collect()
         } else {
             let claimants = entries.iter().map(|entry| (entry, ()));
             let (kept, mut lost) = lanes::resolve(claimants, std::iter::empty());
             lost.append(&mut twice);
+            lost_a_claim = !lost.is_empty();
             lanes::tell_lost(lost, &mut self.told_lost);
             self.live = tokens_of(&entries);
             let unkept = kept.iter().filter_map(|(e, ())| e.unkept.as_ref());
@@ -4985,7 +5051,7 @@ impl Loader {
                 failures: failed,
             };
         }
-        self.publish_alone(states, only, &live_sets, failures);
+        self.publish_alone(states, only, &live_sets, (failures, lost_a_claim));
         PassReport {
             sets,
             flags,
@@ -4999,7 +5065,7 @@ impl Loader {
         states: Vec<FlagSetState>,
         only: Option<usize>,
         live_sets: &BTreeSet<String>,
-        failures: usize,
+        (failures, lost_a_claim): (usize, bool),
     ) {
         let sets = states.len();
         self.registry.store(
@@ -5010,7 +5076,7 @@ impl Loader {
         }
         self.tell_problems(live_sets);
         self.tell_unknown_fields();
-        self.report_status(failures, sets);
+        self.report_status(failures, sets, lost_a_claim);
     }
 }
 

@@ -365,7 +365,6 @@ fn the_keys_are_still_named_as_not_applied() {
         keys,
         [
             "server.collector",
-            "server.inProcessEvaluation",
             "server.ofrepEventStream",
             "server.streams",
         ]

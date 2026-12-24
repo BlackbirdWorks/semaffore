@@ -6,15 +6,19 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/sdkwriter.rs"]
+pub mod sdkwriter;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use base64::Engine as _;
+use sdkwriter::SdkWriter;
 use semaffore_testhelpers::{GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, free_port, wait_until};
 use serde_json::Value;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 const VALKEY_IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
 
@@ -42,6 +46,16 @@ const IGNORED_HEADERS: &[(&str, &str)] = &[
 /// case name applies. Categories: `status`, `headers`, `body` (JSON deep equality, or bytes when not JSON), `bytes`
 /// (JSON equal but the bytes differ: key order, number text). Every listed case must differ in exactly these categories.
 const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
+    (
+        &["inprocess/snapshot-segment"],
+        &["headers", "body"],
+        "Go writes the members of a static or loaded snapshot segment into the rules of the flag (`inlineOutcomeOf`) and tags that form; semaffore refuses every flag with a segment until #224",
+    ),
+    (
+        &["inprocess/change-of-snapshot-segment"],
+        &["headers", "body"],
+        "with in-process evaluation on, Go mixes the loaded members of a snapshot segment into the hash of the flag (`captureSnapshots`); semaffore hashes the definition alone until #224",
+    ),
     (
         &["scope/goff-allflags"],
         &["status", "body"],
@@ -286,7 +300,7 @@ fn single_file_key(index: usize) -> String {
 // them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
     format!(
-        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  pollInterval: 1s\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
+        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  inProcessEvaluation: true\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
     )
 }
 
@@ -316,6 +330,8 @@ struct Case {
     inm: Inm,
     /// A header line written to the socket as it is: the client refuses to build a header with a control byte.
     raw_header: Option<&'static [u8]>,
+    /// The body is sent only when the relay asks for it: one that is refused unread is not written to a closed socket.
+    expect_continue: bool,
 }
 
 fn case(name: &str, method: &'static str, path: &str) -> Case {
@@ -327,6 +343,7 @@ fn case(name: &str, method: &'static str, path: &str) -> Case {
         body: None,
         inm: Inm::No,
         raw_header: None,
+        expect_continue: false,
     }
 }
 
@@ -360,6 +377,10 @@ impl Case {
     }
     fn raw_header(mut self, line: &'static [u8]) -> Self {
         self.raw_header = Some(line);
+        self
+    }
+    fn expect_continue(mut self) -> Self {
+        self.expect_continue = true;
         self
     }
     fn inm(mut self, inm: Inm) -> Self {
@@ -862,6 +883,7 @@ fn corpus() -> Vec<Case> {
         );
     }
     v.extend(wire_cases(&k, one, bulk));
+    v.extend(in_process_cases(&k));
     // a flag key that is not UTF-8: authentication first, then one U+FFFD per bad byte
     let bad = format!("{one}a%ff%e2%82");
     let context = r#"{"context":{"targetingKey":"u1"}}"#;
@@ -995,6 +1017,61 @@ fn wire_cases(k: &str, one: &str, bulk: &str) -> Vec<Case> {
     v
 }
 
+/// The routes that the in-process providers poll.
+fn in_process_cases(k: &str) -> Vec<Case> {
+    const CHANGE: &str = "/v1/flag/change";
+    const CONFIG: &str = "/v1/flag/configuration";
+    // the flag set of the last single file: it is served, and none of its flags uses a segment
+    let plain = single_file_key(SINGLE_FILE_SETS.len().saturating_sub(1));
+    let config = |name: &str, body: &str| case(name, "POST", CONFIG).key(k).json(body);
+    let over = format!("{{}}{}", " ".repeat(1 << 20));
+    let mut v = vec![
+        case("inprocess/change", "GET", CHANGE).key(&plain),
+        case("inprocess/change-head", "HEAD", CHANGE).key(&plain),
+        case("inprocess/change-of-snapshot-segment", "GET", CHANGE).key(k),
+        case("inprocess/change-post", "POST", CHANGE).key(k),
+        case("inprocess/change-no-key", "GET", CHANGE),
+        case("inprocess/every-flag", "POST", CONFIG)
+            .key(&plain)
+            .json("{}"),
+        config("inprocess/snapshot-segment", r#"{"flags":["snap-flag"]}"#),
+        config("inprocess/lookup-segment", r#"{"flags":["look-flag"]}"#),
+        config(
+            "inprocess/list",
+            r#"{"flags":["json-flag","bool-flag","nope","bool-flag","escape-flag","float-list-flag"]}"#,
+        ),
+        config("inprocess/unknown-only", r#"{"flags":["nope"]}"#),
+        config("inprocess/list-of-another-type", r#"{"flags":3}"#),
+        config("inprocess/bad-body", "{"),
+        config("inprocess/over-the-limit", &over).expect_continue(),
+        case("inprocess/content-type", "POST", CONFIG)
+            .key(k)
+            .raw(Some("text/plain"), "{}"),
+        case("inprocess/no-key", "POST", CONFIG).json("{}"),
+        case("inprocess/get", "GET", CONFIG).key(k),
+    ];
+    for (name, inm) in [
+        ("fresh", Inm::Fresh),
+        ("weak", Inm::Around("W/", "")),
+        ("star", Inm::Star),
+        ("wrong", Inm::Wrong),
+    ] {
+        v.push(
+            case(&format!("inprocess/change-tag-{name}"), "GET", CHANGE)
+                .key(&plain)
+                .inm(inm),
+        );
+        v.push(
+            config(
+                &format!("inprocess/tag-{name}"),
+                r#"{"flags":["bool-flag"]}"#,
+            )
+            .inm(inm),
+        );
+    }
+    v
+}
+
 #[derive(Debug)]
 struct Reply {
     status: u16,
@@ -1060,6 +1137,51 @@ async fn send_raw(base: &str, c: &Case, line: &[u8]) -> Reply {
         .await
         .unwrap()
         .unwrap();
+    parse_answer(&answer)
+}
+
+/// The answer to a request that asks before it sends its body (`Expect: 100-continue`), read off the socket until the
+/// relay closes it. A client that writes a body over the limit at once can find the socket closed before it has read
+/// the refusal.
+async fn send_expecting(base: &str, c: &Case) -> Reply {
+    let address = base.strip_prefix("http://").unwrap();
+    let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let mut stream = tokio::io::BufReader::new(stream);
+    let body = c.body.as_deref().unwrap_or_default();
+    let headers = c
+        .headers
+        .iter()
+        .fold(String::new(), |mut all, (name, value)| {
+            all.extend([name, ": ", value, "\r\n"]);
+            all
+        });
+    let head = format!(
+        "{} {} HTTP/1.1\r\nHost: {address}\r\n{headers}Content-Length: {}\r\nExpect: 100-continue\r\n\
+         Connection: close\r\n\r\n",
+        c.method,
+        c.path,
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut answer = vec![];
+        while !answer.ends_with(b"\r\n\r\n") {
+            assert_ne!(stream.read_until(b'\n', &mut answer).await.unwrap(), 0);
+        }
+        if answer.starts_with(b"HTTP/1.1 100 ") {
+            answer.clear();
+            // the relay may answer before it has read the last byte: what it answers is what is compared
+            let _ = stream.write_all(body).await;
+        }
+        stream.read_to_end(&mut answer).await.unwrap();
+        answer
+    })
+    .await
+    .unwrap();
+    parse_answer(&answer)
+}
+
+fn parse_answer(answer: &[u8]) -> Reply {
     let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
     let (head, body) = answer.split_at(end);
     let head = String::from_utf8_lossy(head);
@@ -1086,6 +1208,9 @@ async fn send_raw(base: &str, c: &Case, line: &[u8]) -> Reply {
 async fn ask(http: &reqwest::Client, base: &str, c: &Case) -> Reply {
     if let Some(line) = c.raw_header {
         return send_raw(base, c, line).await;
+    }
+    if c.expect_continue {
+        return send_expecting(base, c).await;
     }
     let tag = match c.inm {
         Inm::No => None,
@@ -1248,14 +1373,15 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         docker(&["exec", &valkey_id, "valkey-cli", "-p", &vp, "PING"]) == "PONG"
     })
     .await;
-    for (key, members) in [
-        ("semaphore:segment:{beta}", ["alice", "carol"]),
-        ("semaphore:segment:{staff}", ["bob", "dave"]),
-    ] {
-        let mut args = vec!["exec", &valkey_id, "valkey-cli", "-p", &vp, "SADD", key];
-        args.extend(members);
-        docker(&args);
-    }
+    // the segments as the Go SDK writes them
+    let written = SdkWriter::build().run(
+        valkey_port,
+        &[
+            serde_json::json!({"op": "set", "segment": "beta", "mode": "snapshot", "members": ["alice", "carol"]}),
+            serde_json::json!({"op": "set", "segment": "staff", "mode": "lookup", "members": ["bob", "dave"]}),
+        ],
+    );
+    assert_eq!(written.len(), 2, "one answer for each step");
 
     // the bucket, through the SDK as the other emulator rows do
     let word = decode(WORD_B64);
