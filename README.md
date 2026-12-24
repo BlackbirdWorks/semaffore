@@ -43,9 +43,23 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
 ## Flag set files
 
 **Upgrading (breaking change).** A flag set file with no API keys and no `public: true` used to be served without a
-key; now it is refused and nothing of it is served. Before you upgrade, add `public: true` to each flag set file that
-is meant to be public, or give it `apiKeys`. Entries of `apiKeys` that are not written as text, or are blank, refuse the
-file too: quote a key that reads as a number, a boolean or a date, and remove empty entries.
+key. Now it is refused: the flag set is not served (not from the version served before, and not from a `cacheDir` copy
+once the file is read), `/readyz` says `degraded`, `/info` counts the file in `invalidCount`, and one `error` line names
+it. `degraded` is still status 200, so a load balancer that checks the status keeps sending requests.
+
+Releases up to v0.2.0 do not know `public` and refuse a file that has it, so no keyless form is accepted by both. Change
+the public flag set files together with the upgrade, in the same deploy, not ahead of it. A running older relay keeps
+serving the version it read last and reports the file as invalid; one that starts with the changed file and no saved
+copy does not serve the set. So:
+
+1. stop restarts and scale-ups of the older relays;
+2. add `public: true` to each flag set file that is meant to be public, or give it `apiKeys`;
+3. roll out the new version at once.
+
+A rollback has no such order: the new relay stops serving the set as soon as it reads a file without `public: true`.
+
+Entries of `apiKeys` that are not written as text, or are blank, refuse the file too: quote a key that reads as a number,
+a boolean or a date, and remove empty entries.
 
 A flag set file says who may read its flag set:
 

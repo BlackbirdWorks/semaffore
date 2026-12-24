@@ -4200,8 +4200,9 @@ impl Loader {
         self.announced.retain(|name, _| names.contains(name));
         let taken = &self.taken;
         let files = &self.set_files;
+        // until the file reads well again: a version refused for something else does not undo the revocation
         self.revoked_names
-            .retain(|id, _| files.get(id).is_some_and(|c| c.revoked));
+            .retain(|id, _| files.get(id).is_some_and(|c| c.refused.is_some()));
         let revoked: BTreeSet<&String> = self.revoked_names.values().flatten().collect();
         self.modified
             .retain(|name, _| names.contains(name) || taken.contains_key(name));

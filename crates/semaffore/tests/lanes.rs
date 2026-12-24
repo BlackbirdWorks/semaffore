@@ -2785,10 +2785,14 @@ async fn the_saved_copy_of_a_fixed_file_keeps_its_segments() {
     rig.schedule.tick();
     rig.passes(2).await;
     assert_eq!(rig.serves("x"), None, "revoked");
+    // the revocation is not forgotten when the next version is refused for something else
+    double.put("sets/x.yaml", "name: [\n");
+    rig.schedule.tick();
+    rig.passes(3).await;
     double.put("sets/x.yaml", SEGMENTED);
     *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
     rig.schedule.tick();
-    rig.passes(3).await;
+    rig.passes(4).await;
     assert_eq!(rig.serves("x"), Some(1), "fixed");
     // the stop writes the copy of what is served last
     rig.stopped().await;
