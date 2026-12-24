@@ -271,3 +271,53 @@ async fn the_requests_that_wait_for_a_node_share_one_dial() {
         );
     }
 }
+
+/// Refuses the first dial, panics in the second, then takes requests again.
+#[derive(Debug, Clone, Default)]
+struct PanicsInDial {
+    dials: Arc<AtomicU64>,
+    answers: Arc<AtomicBool>,
+}
+
+impl Node for PanicsInDial {
+    fn send<'a>(
+        &'a self,
+        _: &'a glide::pipeline::Pipeline,
+    ) -> BoxFuture<'a, Result<Vec<ValkeyValue>, GlideError>> {
+        Box::pin(async {
+            if !self.answers.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
+            Ok(vec![ValkeyValue::Int(1)])
+        })
+    }
+
+    fn dial(&self) -> BoxFuture<'_, Option<Class>> {
+        let before = self.dials.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            assert!(before != 1, "the dial double panics once");
+            Some(Class::Refused)
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_is_not_left_down_by_a_dial_that_panics() {
+    let node = PanicsInDial::default();
+    let waiter = Arc::new(ManualWaiter::new());
+    let shard = Shard::new(node.clone(), Arc::<ManualWaiter>::clone(&waiter));
+    let pipeline = glide::pipe();
+    let first = tokio::time::timeout(BOUND, shard.send(&pipeline)).await;
+    assert!(!matches!(first, Ok(Sent::Answer(Ok(_)))), "refused");
+    node.answers.store(true, Ordering::SeqCst);
+    waiter.tick();
+    while node.dials.load(Ordering::SeqCst) < 2 {
+        tokio::task::yield_now().await;
+    }
+    tokio::task::yield_now().await;
+    let second = tokio::time::timeout(BOUND, shard.send(&pipeline)).await;
+    assert!(
+        matches!(second, Ok(Sent::Answer(Ok(_)))),
+        "the down mark is gone"
+    );
+}
