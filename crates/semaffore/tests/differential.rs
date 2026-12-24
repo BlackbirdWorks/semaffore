@@ -1806,3 +1806,154 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
         assert_eq!(ours, go, "{server}");
     }
 }
+
+/// How the first read of the `flags` block goes: the two ways a relay with that block alone ends ready, `degraded`.
+#[derive(Clone, Copy)]
+enum BlockRead {
+    /// Nothing listens at the store: the first listing fails at once.
+    Refused,
+    /// The store takes the connection and never answers, until the start bound.
+    Silent,
+}
+
+/// One bootstrap file with the `flags` block alone for each relay, `go.yaml` and `semaffore.yaml`: they differ in the
+/// ports of their `ports` (api, ops).
+fn write_block_only(dir: &std::path::Path, start: &str, store_port: u16, ports: [(u16, u16); 2]) {
+    for (name, (api, ops)) in ["go.yaml", "semaffore.yaml"].iter().zip(ports) {
+        let text = format!(
+            "version: 2\n{start}connections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{store_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\nflags: {{sources: [{{connection: s, key: flags.yaml}}]}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
+        );
+        let file = dir.join(name);
+        std::fs::write(&file, text).unwrap();
+        std::fs::set_permissions(&file, std::os::unix::fs::PermissionsExt::from_mode(0o644))
+            .unwrap();
+    }
+}
+
+/// What both relays say of one run: the `/readyz` status and body, and the `/info` fields an operator reads.
+async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
+    // never accepted: the handshake ends in the backlog, and no request gets an answer
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let (store_port, start) = match read {
+        BlockRead::Refused => (free_port(), ""),
+        BlockRead::Silent => (silent.local_addr().unwrap().port(), "startTimeout: 4s\n"),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    // the Go image runs as a non-root user: it must be able to read the file
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let ports = [(free_port(), free_port()), (free_port(), free_port())];
+    write_block_only(dir.path(), start, store_port, ports);
+    let mut rig = Rig::default();
+    let id = docker(&[
+        "run",
+        "--label",
+        &semaffore_testhelpers::containers::owned(),
+        "-d",
+        "--network",
+        "host",
+        "-e",
+        &format!("DIFF_AK={WORD_B64}"),
+        "-e",
+        &format!("DIFF_SK={WORD_B64}"),
+        "-v",
+        &format!("{}:/cfg:ro", dir.path().display()),
+        GO_RELAY_IMAGE,
+        "--config",
+        "/cfg/go.yaml",
+    ]);
+    assert!(!id.is_empty(), "the Go relay container did not start");
+    rig.containers.push(id.clone());
+    let log = std::fs::File::create(dir.path().join("semaffore.log")).unwrap();
+    rig.child = Some(
+        Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .env("SEMAPHORE_CONFIG", dir.path().join("semaffore.yaml"))
+            .env("DIFF_AK", WORD_B64)
+            .env("DIFF_SK", WORD_B64)
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .unwrap(),
+    );
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    let mut answers = Vec::new();
+    for (who, (api, ops)) in ["go", "semaffore"].into_iter().zip(ports) {
+        let url = format!("http://127.0.0.1:{api}/readyz");
+        let diag = || {
+            let out = Command::new("docker").args(["logs", &id]).output().unwrap();
+            format!(
+                "go: {}{}\nsemaffore: {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+                std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default()
+            )
+        };
+        wait_for(&format!("{who} relay /readyz"), diag, async || {
+            http.get(&url)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+        })
+        .await;
+        let ready = http.get(&url).send().await.unwrap();
+        let status = ready.status().as_u16();
+        let body = ready.text().await.unwrap();
+        let info = http
+            .get(format!("http://127.0.0.1:{ops}/info"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let info: Value = serde_json::from_str(&info).unwrap();
+        let sources = &info["config"]["flagSources"];
+        println!("{who}: {sources}");
+        answers.push((
+            status,
+            body,
+            serde_json::json!({
+                "startTimedOut": sources["startTimedOut"],
+                "restoredUnconfirmed": sources["restoredUnconfirmed"],
+                "waitingFor": sources["waitingFor"],
+                "invalidCount": sources["invalidCount"],
+                "flags": sources["flags"],
+            }),
+        ));
+    }
+    answers.try_into().unwrap()
+}
+
+/// A relay with a `flags` block alone whose first read fails, or never answers: both relays are ready, `degraded`, and
+/// say the same of it on `/info`. Not compared, all older than the rule and no part of it: the name and reason of the
+/// `invalid` entry of a failed listing (semaphore names the section of the bootstrap file, semaffore the flag set), and
+/// the pass counts and `lastError`, which semaphore takes from the read it cuts at the start bound while semaffore
+/// leaves that read running.
+#[tokio::test]
+async fn both_relays_are_ready_degraded_with_a_flags_block_that_cannot_be_read() {
+    if !image_present(GO_RELAY_IMAGE) {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+        );
+        eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
+        return;
+    }
+    for (name, read, timed_out) in [
+        ("the first listing fails", BlockRead::Refused, false),
+        ("the read never answers", BlockRead::Silent, true),
+    ] {
+        let [go, semaffore] = block_only_answers(read).await;
+        assert_eq!(semaffore, go, "{name}");
+        assert_eq!(go.0, 200, "{name}");
+        assert_eq!(go.1, r#"{"state":"degraded","ready":true}"#, "{name}");
+        assert_eq!(go.2["invalidCount"], 1, "{name}");
+        assert_eq!(go.2["startTimedOut"] == true, timed_out, "{name}");
+    }
+}

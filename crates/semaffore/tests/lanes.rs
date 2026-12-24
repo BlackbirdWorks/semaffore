@@ -5833,11 +5833,9 @@ async fn the_line_of_the_start_bound_names_the_places_that_were_never_read() {
     }
 }
 
-/// semaphore `/info` while the restored copy of the `flags` block waits for its first look: the flag set counts as
-/// `restoredUnconfirmed`; at the start bound the look is given up and the block is listed as not usable. Run against
-/// semaphore `main`.
-#[tokio::test(flavor = "multi_thread")]
-async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_bound() {
+/// A double that holds one flag file of the `flags` block, and a cache with the copy that an earlier run of the block
+/// saved.
+async fn restored_block() -> (Arc<Double>, Saved) {
     let saved = |restores| Saved {
         names: watch::channel(Vec::new()).0,
         records: watch::channel(Vec::new()).0,
@@ -5860,6 +5858,15 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
     assert!(saved_one, "no save");
     first.stopped().await;
     let cache = saved(records.borrow().clone());
+    (a, cache)
+}
+
+/// semaphore `/info` while the restored copy of the `flags` block waits for its first look: the flag set counts as
+/// `restoredUnconfirmed`; at the start bound the look is given up and the block is listed as not usable. Run against
+/// semaphore `main`.
+#[tokio::test(flavor = "multi_thread")]
+async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_bound() {
+    let (a, cache) = restored_block().await;
 
     a.hang.store(true, Ordering::SeqCst);
     let rig = Rig::start_from(
@@ -5883,5 +5890,54 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
     assert!(!start_bound_falls(&rig.status));
     assert_eq!(info(), (false, true), "after the bound");
     assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    rig.stopped().await;
+}
+
+/// semaphore `/readyz` and `/info` of a restored `flags` block whose first listing fails: ready, `degraded`, at once and
+/// at the start bound alike; the look is over, so nothing counts as `restoredUnconfirmed` and no start timed out; the
+/// block is listed as not usable and keeps the restored flags. Run against semaphore `main`.
+#[tokio::test(flavor = "multi_thread")]
+async fn info_of_a_restored_block_whose_first_listing_fails() {
+    let (a, cache) = restored_block().await;
+    a.fail.store(true, Ordering::SeqCst);
+    let rig = Rig::start_from(
+        &[Arc::clone(&a)],
+        &[],
+        Some(Box::new(cache)),
+        Some(block_of_one_file()),
+    );
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+    assert_eq!(rig.serves("default"), Some(1), "the restored copy");
+    let want = serde_json::json!({
+        "restoredUnconfirmed": null,
+        "startTimedOut": null,
+        "invalidCount": 1,
+        "keptPrevious": true,
+        "flagSets": 1,
+        "flags": 1,
+        "waitingFor": null,
+    });
+    let info = || {
+        let served = rig.registry.load();
+        let info =
+            semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+        let info = serde_json::to_value(&info).unwrap();
+        let sources = &info["flagSources"];
+        serde_json::json!({
+            "restoredUnconfirmed": sources["restoredUnconfirmed"],
+            "startTimedOut": sources["startTimedOut"],
+            "invalidCount": sources["invalidCount"],
+            "keptPrevious": sources["invalid"][0]["keptPrevious"],
+            "flagSets": sources["flagSets"],
+            "flags": sources["flags"],
+            "waitingFor": sources["waitingFor"],
+        })
+    };
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(info(), want, "before the bound");
+    assert!(!start_bound_falls(&rig.status));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(info(), want, "after the bound");
     rig.stopped().await;
 }
