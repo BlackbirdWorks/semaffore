@@ -768,12 +768,21 @@ fn sighup_reads_the_bootstrap_file_again_and_the_relay_keeps_serving() {
 
 /// The status of the evaluation of the flag `f` with `key`, none when nothing answers.
 fn evaluate(port: u16, key: &str) -> Option<u16> {
+    evaluate_with(port, &format!("X-API-Key: {key}\r\n"))
+}
+
+/// The same request without a key.
+fn evaluate_keyless(port: u16) -> Option<u16> {
+    evaluate_with(port, "")
+}
+
+fn evaluate_with(port: u16, header: &str) -> Option<u16> {
     let body = r#"{"context":{"targetingKey":"u"}}"#;
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
     stream.set_read_timeout(Some(scaled(BOUND))).ok()?;
     write!(
         stream,
-        "POST /ofrep/v1/evaluate/flags/f HTTP/1.0\r\nHost: x\r\nX-API-Key: {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST /ofrep/v1/evaluate/flags/f HTTP/1.0\r\nHost: x\r\n{header}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     )
     .ok()?;
@@ -882,6 +891,267 @@ fn sighup_applies_a_changed_source_list_while_the_relay_keeps_serving() {
         "{}",
         relay.output()
     );
+}
+
+/// API keys, in base64: plain strings as an operator writes them.
+const FIRST_KEY: &str = "cmVsYXktb2xkLWtleQ==";
+const SECOND_KEY: &str = "cmVsYXktbmV3LWtleQ==";
+const SET_KEY: &str = "cmVsYXktb3RoZXIta2V5";
+
+fn decoded(text: &str) -> String {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(text)
+        .unwrap();
+    String::from_utf8(bytes).unwrap()
+}
+
+/// A site with the flag files `f.yaml` (the flag `f`) and `g.yaml` (the flag `g`), and a flag set file with a key.
+fn site_with_flags_block(port: u16) -> Site {
+    let site = Site::new(port, "");
+    let root = site.dir.path();
+    for flag in ["f", "g"] {
+        let text = format!("{flag}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n");
+        std::fs::write(root.join(format!("{flag}.yaml")), text).unwrap();
+    }
+    let set = format!("apiKeys: [{}]\nflags:\n  - key: f.yaml\n", decoded(SET_KEY));
+    std::fs::write(root.join("flagsets").join("s.yaml"), set).unwrap();
+    site
+}
+
+/// The `flags` block that reads `file` under `keys` (base64).
+fn flags_block(keys: &[&str], file: &str) -> String {
+    let keys: Vec<String> = keys.iter().map(|key| decoded(key)).collect();
+    format!(
+        "flags:\n  apiKeys: [{}]\n  sources: [{{connection: control, key: {file}}}]\n",
+        keys.join(", ")
+    )
+}
+
+/// One reload of the `flags` block.
+struct BlockCase {
+    name: &'static str,
+    /// The `flags` block of the file, empty for none.
+    block: String,
+    /// The answers of the flag `f` to the first key, the second key, the key of the flag set file and no key.
+    want: (u16, u16, u16, u16),
+    logged: &'static str,
+    /// How often the relay has said by now that the flag set of the block turns public.
+    warned: usize,
+}
+
+const PUBLIC: &str = "it is served without an API key (public)";
+const APPLIED: &str = "reload: the flag sources changed and are applied";
+const REFUSED: &str = "the reload of the bootstrap file was refused, the relay keeps its settings";
+
+/// The reloads, one after the other.
+fn flags_block_cases() -> Vec<BlockCase> {
+    vec![
+        BlockCase {
+            name: "a key added",
+            block: flags_block(&[FIRST_KEY, SECOND_KEY], "f.yaml"),
+            want: (200, 200, 200, 401),
+            logged: APPLIED,
+            warned: 0,
+        },
+        BlockCase {
+            name: "a key removed",
+            block: flags_block(&[SECOND_KEY], "f.yaml"),
+            want: (401, 200, 200, 401),
+            logged: APPLIED,
+            warned: 0,
+        },
+        BlockCase {
+            name: "a refused file: a key that is not a string",
+            block: flags_block(&[FIRST_KEY], "f.yaml").replace("apiKeys: [", "apiKeys: [7, "),
+            want: (401, 200, 200, 401),
+            logged: REFUSED,
+            warned: 0,
+        },
+        BlockCase {
+            name: "a refused file: a source on a connection that does not run",
+            block: flags_block(&[FIRST_KEY], "f.yaml").replace("control", "nope"),
+            want: (401, 200, 200, 401),
+            logged: REFUSED,
+            warned: 0,
+        },
+        BlockCase {
+            name: "another flag file, without the flag",
+            block: flags_block(&[SECOND_KEY], "g.yaml"),
+            want: (401, 404, 200, 401),
+            logged: APPLIED,
+            warned: 0,
+        },
+        BlockCase {
+            name: "the block removed",
+            block: String::new(),
+            want: (401, 401, 200, 401),
+            logged: APPLIED,
+            warned: 0,
+        },
+        BlockCase {
+            name: "the block added",
+            block: flags_block(&[FIRST_KEY], "f.yaml"),
+            want: (200, 401, 200, 401),
+            logged: APPLIED,
+            warned: 0,
+        },
+        BlockCase {
+            name: "every key removed",
+            block: flags_block(&[], "f.yaml"),
+            want: (401, 401, 200, 200),
+            logged: APPLIED,
+            warned: 1,
+        },
+        BlockCase {
+            name: "another flag file, still without a key",
+            block: flags_block(&[], "g.yaml"),
+            want: (401, 401, 200, 404),
+            logged: APPLIED,
+            warned: 1,
+        },
+        BlockCase {
+            name: "the block removed again",
+            block: String::new(),
+            want: (401, 401, 200, 401),
+            logged: APPLIED,
+            warned: 1,
+        },
+        BlockCase {
+            name: "the block added without a key",
+            block: flags_block(&[], "f.yaml"),
+            want: (401, 401, 200, 200),
+            logged: APPLIED,
+            warned: 2,
+        },
+    ]
+}
+
+#[test]
+fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
+    let port = free_port();
+    let site = site_with_flags_block(port);
+    site.write(&site.bootstrap(port, &flags_block(&[FIRST_KEY], "f.yaml")));
+    let config = site.config();
+    let mut relay = Relay::start(
+        site.dir.path(),
+        &[],
+        &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+    );
+    assert!(ready(&mut relay, port), "not ready: {}", relay.output());
+    let (first, second, set) = (decoded(FIRST_KEY), decoded(SECOND_KEY), decoded(SET_KEY));
+    let answers = || {
+        (
+            evaluate(port, &first).unwrap_or_default(),
+            evaluate(port, &second).unwrap_or_default(),
+            evaluate(port, &set).unwrap_or_default(),
+            evaluate_keyless(port).unwrap_or_default(),
+        )
+    };
+    assert_eq!(answers(), (200, 401, 200, 401), "start");
+    for case in flags_block_cases() {
+        let times = relay.output().matches(case.logged).count();
+        site.write(&site.bootstrap(port, &case.block));
+        relay.signal("HUP");
+        assert!(
+            relay.has_logged_times(case.logged, times.saturating_add(1)),
+            "{}: {}",
+            case.name,
+            relay.output()
+        );
+        let mut got = (0, 0, 0, 0);
+        let matched = until(|| {
+            got = answers();
+            got == case.want
+        });
+        assert!(matched, "{}: {got:?}\n{}", case.name, relay.output());
+        assert_eq!(status(port, "/readyz"), Some(200), "{}", case.name);
+        let output = relay.output();
+        assert_eq!(
+            output.matches(PUBLIC).count(),
+            case.warned,
+            "{}: {output}",
+            case.name
+        );
+    }
+    let output = relay.output();
+    assert!(!output.contains("need a restart"), "{output}");
+    for key in [first, second, set] {
+        assert!(!output.contains(&key), "a key is in the log");
+    }
+}
+
+/// Whether a file below `dir` holds `text`.
+fn dir_holds(dir: &Path, text: &str) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            dir_holds(&path, text)
+        } else {
+            std::fs::read(&path).is_ok_and(|bytes| String::from_utf8_lossy(&bytes).contains(text))
+        }
+    })
+}
+
+#[test]
+fn a_restored_copy_does_not_bring_back_a_key_that_a_reload_removed() {
+    let port = free_port();
+    let site = site_with_flags_block(port);
+    let cache = site.dir.path().join("cache");
+    let text = |keys: &[&str]| {
+        let extra = format!(
+            "cacheDir: {}\n{}",
+            cache.display(),
+            flags_block(keys, "f.yaml")
+        );
+        site.bootstrap(port, &extra)
+    };
+    site.write(&text(&[FIRST_KEY]));
+    let config = site.config();
+    let env = [("SEMAPHORE_CONFIG", config.to_str().unwrap())];
+    let (first, second) = (decoded(FIRST_KEY), decoded(SECOND_KEY));
+    let mut relay = Relay::start(site.dir.path(), &[], &env);
+    assert!(ready(&mut relay, port), "not ready: {}", relay.output());
+    assert!(
+        until(|| dir_holds(&cache, &first)),
+        "the key was never saved"
+    );
+
+    site.write(&text(&[SECOND_KEY]));
+    relay.signal("HUP");
+    assert!(
+        until(|| dir_holds(&cache, &second) && !dir_holds(&cache, &first)),
+        "the copy keeps the removed key: {}",
+        relay.output()
+    );
+    assert_eq!(evaluate(port, &first), Some(401), "after the reload");
+    drop(relay);
+
+    // the flag file is gone, so only the copy can answer
+    std::fs::remove_file(site.dir.path().join("f.yaml")).unwrap();
+    let mut relay = Relay::start(site.dir.path(), &[], &env);
+    assert!(
+        until(|| evaluate(port, &second) == Some(200)),
+        "the copy does not serve: {}",
+        relay.output()
+    );
+    assert_eq!(evaluate(port, &first), Some(401), "after the restart");
+    assert_eq!(relay.child.try_wait().unwrap(), None, "{}", relay.output());
+    drop(relay);
+
+    // the file removes every key: what was saved for key holders is not served without one
+    site.write(&text(&[]));
+    let mut relay = Relay::start(site.dir.path(), &[], &env);
+    let set = decoded(SET_KEY);
+    assert!(
+        until(|| evaluate(port, &set) == Some(200)),
+        "the copy does not serve: {}",
+        relay.output()
+    );
+    assert_eq!(evaluate_keyless(port), Some(401), "without a key");
+    assert_eq!(relay.child.try_wait().unwrap(), None, "{}", relay.output());
 }
 
 /// The answer to `GET path`, empty when nothing answers.
@@ -1950,7 +2220,7 @@ fn a_place_over_max_objects_is_not_read_as_in_semaphore() {
 }
 
 /// A flag set with no flag file to serve is not served by the running relay, however good its segments file is
-/// (semaphore answers 401 for its key and `empty`).
+/// (semaphore answers 401 for its key and `degraded`).
 #[test]
 fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing() {
     struct Case {
@@ -1989,7 +2259,7 @@ fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing() {
         assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
         let state = body(port, "/readyz");
         assert!(
-            state.contains("\"empty\""),
+            state.contains("\"degraded\""),
             "{}: {state} {}",
             case.name,
             relay.output()
@@ -2346,3 +2616,87 @@ fn the_start_says_what_telemetry_is_on() {
 
 /// A header value of the start line row.
 const HEADER_VALUE_BASE64: &str = "Y29sbGVjdG9yLXRva2Vu";
+
+/// `maxConnections` is a key of this relay alone; without it the answer has no `connections`, as that of semaphore.
+#[test]
+fn info_shows_the_open_connections_of_a_listener_with_a_limit() {
+    let cases = [
+        ("no limit", "", serde_json::Value::Null),
+        (
+            "a limit",
+            ", maxConnections: 2",
+            serde_json::json!([{"name": "api", "open": 1, "max": 2}]),
+        ),
+    ];
+    for (name, key, want) in cases {
+        let (port, ops) = (free_port(), free_port());
+        let site = Site::new(port, "");
+        let text = site.bootstrap(port, "").replace(
+            &format!("address: \"127.0.0.1:{port}\"}}\n"),
+            &format!(
+                "address: \"127.0.0.1:{port}\"{key}}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
+            ),
+        );
+        site.write(&text);
+        let config = site.config();
+        let mut relay = Relay::start(
+            site.dir.path(),
+            &[],
+            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+        );
+        assert!(ready(&mut relay, ops), "{name}: {}", relay.output());
+        let _held = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let connections = || {
+            info(ops).map(|got| {
+                got.get("connections")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null)
+            })
+        };
+        assert!(
+            until(|| connections().as_ref() == Some(&want)),
+            "{name}: got {:?}",
+            connections()
+        );
+    }
+}
+
+/// At the limit of the only listener the probes wait as well, so the start says it.
+#[test]
+fn the_start_warns_when_the_only_listener_has_a_connection_limit() {
+    let cases = [
+        ("the only listener", ", maxConnections: 2", false, true),
+        (
+            "an ops listener beside it",
+            ", maxConnections: 2",
+            true,
+            false,
+        ),
+        ("no limit", "", false, false),
+    ];
+    for (name, key, with_ops, want) in cases {
+        let (port, ops) = (free_port(), free_port());
+        let site = Site::new(port, "");
+        let ops_line = if with_ops {
+            format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n")
+        } else {
+            String::new()
+        };
+        let text = site.bootstrap(port, "").replace(
+            &format!("address: \"127.0.0.1:{port}\"}}\n"),
+            &format!("address: \"127.0.0.1:{port}\"{key}}}\n{ops_line}"),
+        );
+        site.write(&text);
+        let config = site.config();
+        let mut relay = Relay::start(
+            site.dir.path(),
+            &[],
+            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+        );
+        assert!(ready(&mut relay, port), "{name}: {}", relay.output());
+        let warned = relay
+            .output()
+            .contains("maxConnections is set on the only listener");
+        assert_eq!(warned, want, "{name}: {}", relay.output());
+    }
+}

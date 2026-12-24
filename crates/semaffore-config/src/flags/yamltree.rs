@@ -23,7 +23,7 @@ mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
 use crate::error::{ConfigError, ReadFault, YamlError};
-use crate::{ANY_KEYS, ENRICHMENT, MEMBER};
+use crate::{ANY_KEYS, ENRICHMENT, MEMBER, shown_key};
 pub(super) use json::is_json;
 
 /// The alias ratio of `yaml.v3` (`allowedAliasRatio`): up to this many decodes a document may take 99% of them from alias
@@ -806,8 +806,9 @@ fn note_anchor(anchors: &mut BTreeMap<usize, Id>, anchor: usize, id: Id) {
     }
 }
 
+/// `isMergeKey` of semaphore: the tag alone does not make a merge key, the text must be `<<` too.
 fn is_merge_key(key: &Scalar, tag: &str) -> bool {
-    tag == "!!merge" || (key.tag.is_none() && key.style == ScalarStyle::Plain && key.text == "<<")
+    key.text == "<<" && tag == "!!merge"
 }
 
 /// The deserializer of one node of the tree.
@@ -1329,7 +1330,13 @@ impl ConfigError {
             .map(|reader| {
                 let at = tree.place(reader.id);
                 T::deserialize(reader).map_err(|error| {
-                    let marked = error.at(at).marked();
+                    let mut marked = error.at(at).marked();
+                    // names of the bootstrap file can hold a secret (`password:value`); flag keys keep their `:`
+                    if bootstrap {
+                        for step in &mut marked.path {
+                            *step = shown_key(step);
+                        }
+                    }
                     let mut message = path_text(&marked.path);
                     if !message.is_empty() {
                         message.push_str(": ");

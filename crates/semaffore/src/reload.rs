@@ -1,16 +1,16 @@
 //! SIGHUP: the bootstrap file is read again (semaphore `relay.reload`, `Core.Reload`).
 //!
-//! semaphore applies `flagSets.sources` and `auth.adminKeys` in place. This relay has no admin API; the source list is
-//! handed to the lanes of the poll loop, everything else that differs waits for a restart.
+//! semaphore applies `flagSets.sources`, the `flags` block and `auth.adminKeys` in place. This relay has no admin API;
+//! the places are handed to the lanes of the poll loop, everything else that differs waits for a restart.
 
 use semaffore_core::secret::Lookup;
 use std::path::Path;
 
 use semaffore_config::{Bootstrap, ConfigError, FlagSets, IgnoredKey, Overrides};
-use semaffore_core::loader::SetSource;
+use semaffore_core::loader::ReloadedPlaces;
 
 use crate::app::RunError;
-use crate::wire::set_sources;
+use crate::wire::{bootstrap_reads_flags_from, places};
 
 /// What a file that could be read and checked changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,8 +26,8 @@ pub enum Outcome {
 pub struct Reread {
     /// What it changes.
     pub outcome: Outcome,
-    /// The flag set sources the file lists now; they are applied in place.
-    pub sources: Vec<SetSource>,
+    /// The flag set sources and the `flags` block of the file; they are applied in place.
+    pub places: ReloadedPlaces,
     /// The keys of it that this relay ignores.
     pub ignored: Vec<IgnoredKey>,
     /// The admin keys of the file that was read.
@@ -71,16 +71,21 @@ pub async fn read_again(
         },
     };
     for name in connections_named(&next) {
-        // no source was built at the start for a kind that serves no flags
-        let cannot_serve = running.connections.get(name).is_none_or(|running| {
-            running.serves().is_some_and(|serves| !serves.flags) && flag_source(&next, name)
-        });
-        if cannot_serve {
-            return Err(RunError::Config(ConfigError::Invalid {
-                path: "flagSets.sources".to_owned(),
-                reason: "unknown connection: a reload cannot add a connection".to_owned(),
-            }));
-        }
+        // no source was built at the start for a kind that serves no flags, nor for a type with no adapter
+        let reason = match running.connections.get(name) {
+            None => "unknown connection: a reload cannot add a connection",
+            Some(running)
+                if running.serves().is_none_or(|serves| !serves.flags)
+                    && bootstrap_reads_flags_from(&next, name) =>
+            {
+                "a connection that runs without a flag source"
+            }
+            Some(_) => continue,
+        };
+        return Err(RunError::Config(ConfigError::Invalid {
+            path: naming_setting(&next, name).to_owned(),
+            reason: reason.to_owned(),
+        }));
     }
     let pending = pending_restart(running, &next);
     let outcome = if pending.is_empty() {
@@ -89,11 +94,24 @@ pub async fn read_again(
         Outcome::NeedsRestart(pending)
     };
     Ok(Reread {
-        sources: set_sources(&next),
+        places: places(&next),
         admin_keys: crate::wire::admin_keys(&next, var).await?,
         outcome,
         ignored: next.ignored,
     })
+}
+
+/// The setting of `next` that names the connection `name`, one of [`connections_named`].
+fn naming_setting(next: &Bootstrap, name: &str) -> &'static str {
+    let mut flag_sets = next.flag_sets.iter().flat_map(|f| &f.sources);
+    let mut sources = next.flags.iter().flat_map(|f| &f.sources);
+    if flag_sets.any(|source| source.connection == name) {
+        "flagSets.sources"
+    } else if sources.any(|entry| entry.connection == name) {
+        "flags.sources"
+    } else {
+        "flags.segments"
+    }
 }
 
 /// The settings of `next` that differ from the ones the process started with (semaphore `pendingRestart`), sorted.
@@ -105,7 +123,7 @@ fn pending_restart(base: &Bootstrap, next: &Bootstrap) -> Vec<&'static str> {
         _ => false,
     };
     let on = |value: Option<bool>| value.unwrap_or(true);
-    let rows: [(&'static str, bool); 26] = [
+    let rows: [(&'static str, bool); 25] = [
         ("version", base.version != next.version),
         ("server.listeners", b.listeners != n.listeners),
         (
@@ -159,8 +177,6 @@ fn pending_restart(base: &Bootstrap, next: &Bootstrap) -> Vec<&'static str> {
         ("observability", base.observability != next.observability),
         ("evaluation", base.evaluation != next.evaluation),
         ("segments", base.segments != next.segments),
-        // semaphore applies it in place; here it waits for a restart
-        ("flags", base.flags != next.flags),
     ];
     let mut out: Vec<&'static str> = rows
         .into_iter()
@@ -184,11 +200,4 @@ fn connections_named(boot: &Bootstrap) -> Vec<&str> {
             .map(|s| s.connection.as_str()),
     );
     names
-}
-
-fn flag_source(boot: &Bootstrap, name: &str) -> bool {
-    boot.flag_sets
-        .iter()
-        .flat_map(|f| f.sources.iter())
-        .any(|s| s.connection == name)
 }

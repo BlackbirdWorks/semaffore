@@ -454,6 +454,8 @@ struct SnapshotSegment {
 
 /// Every segment of the relay.
 pub struct Segments {
+    /// What the segments files say of each segment, by name.
+    definitions: HashMap<String, Definition>,
     statics: HashMap<String, HashSet<String>>,
     // dynamic definitions whose connection serves no segments, with the connection
     rejected: BTreeMap<String, String>,
@@ -475,6 +477,15 @@ pub struct Segments {
     checks: Vec<StoreCheck>,
     /// The check of each connection of segments that no file made; only the watcher reads it.
     probes: Mutex<HashMap<String, Arc<Mutex<Probe>>>>,
+}
+
+/// What the in-process providers are told of a segment definition.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Definition {
+    /// The hash of the definition as it is written, with its members.
+    pub(crate) hash: u64,
+    /// The mode of a segment that is in a store; none for one whose members are written in the file.
+    pub(crate) mode: Option<semaffore_config::Mode>,
 }
 
 /// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).
@@ -862,6 +873,7 @@ impl Segments {
     #[must_use]
     pub fn new(clock: Arc<dyn Ticker>, max_id: usize) -> Self {
         Self {
+            definitions: HashMap::new(),
             statics: HashMap::new(),
             rejected: BTreeMap::new(),
             lookups: HashMap::new(),
@@ -887,6 +899,16 @@ impl Segments {
     #[must_use]
     pub(crate) fn is_static(&self, name: &str) -> bool {
         self.statics.contains_key(name)
+    }
+
+    /// What the segments files say of `name`; none when nothing there defines it.
+    pub(crate) fn definition(&self, name: &str) -> Option<Definition> {
+        self.definitions.get(name).copied()
+    }
+
+    /// Is `name` a segment whose connection serves no segments?
+    pub(crate) fn is_rejected(&self, name: &str) -> bool {
+        self.rejected.contains_key(name)
     }
 
     /// Define a static segment.

@@ -202,3 +202,13 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
         wrong_paths.join("\n")
     );
 }
+
+/// semaphore `isMergeKey`: `!!merge` on a key other than `<<` makes no merge key, so the bootstrap file is not refused
+/// for a merge key: the v1.15.0 relay loads the connection under that name.
+#[test]
+fn a_merge_tag_on_another_key_of_the_bootstrap_file_is_an_ordinary_key() {
+    let text = "version: 2\nconnections:\n  !!merge control: {type: file, path: flags}\nflagSets:\n  sources:\n    - {connection: control, prefix: a/}\n";
+    let loaded =
+        semaffore_config::Bootstrap::from_yaml_with(text, &semaffore_config::Overrides::default());
+    assert!(loaded.is_ok(), "{loaded:?}");
+}
