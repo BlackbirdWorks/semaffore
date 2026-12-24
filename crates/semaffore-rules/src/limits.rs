@@ -30,6 +30,8 @@ pub enum Limit {
     Elements,
     /// Number of tokens.
     Tokens,
+    /// What a compiled JSON Logic document keeps.
+    Weight,
 }
 
 impl Limit {
@@ -42,6 +44,7 @@ impl Limit {
             Self::Path => "attribute path depth",
             Self::Elements => "number of list elements",
             Self::Tokens => "number of tokens",
+            Self::Weight => "compiled size",
         }
     }
 }
