@@ -156,6 +156,7 @@ pub async fn evaluate_one_in<'a>(
         EvalInputs::new(clock, batches.lookup(set, key)),
     );
     set.failures.note(&set.name, key, &outcome.rule_failures);
+    set.failures.note_cost(&set.name, key, outcome.costly_rule);
     Some(outcome)
 }
 
@@ -201,6 +202,7 @@ pub async fn evaluate_many_in<'a>(
         let outcome = evaluate(flag, key, ctx, inputs);
         spent = spent.saturating_add(steps.get());
         set.failures.note(&set.name, key, &outcome.rule_failures);
+        set.failures.note_cost(&set.name, key, outcome.costly_rule);
         out.push((key.as_str(), outcome));
     }
     out

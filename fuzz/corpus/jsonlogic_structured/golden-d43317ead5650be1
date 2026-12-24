@@ -1,0 +1,1 @@
+{"context":{"a":100,"b":null,"c":"1.5","empty":{},"items":[null,false,0],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}},"rule":{"%":[{"var":"anonymous"},{"some":[[" 2 ",3,"1.5"],{"%":[{"var":[".x","b",{"var":"many"}]}]},[null]]},{"none":[[{"var":"anonymous"}],{"filter":[{"var":"items"},{"contains_all":[[]," 2 "]}]},[]]}]}}

@@ -1,0 +1,1 @@
+{"context":{"a":" 2 ","b":"b","c":-1,"empty":{},"items":["user"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":100}},"rule":{"and":[{"none":[{"map":[{"var":"items"},"1",["null"]]},null,{"*":[]}]},{"filter":["abc",{"min":[{"merge":3},{"merge":[{"var":"targetingKey"},2]}]},"0"]},{"all":[{"var":"items"},{"if":[{"substr":[[],false]},{">=":[2,{"var":"items"}]}]}]}]}}

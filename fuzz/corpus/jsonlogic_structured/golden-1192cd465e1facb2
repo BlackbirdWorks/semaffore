@@ -1,0 +1,1 @@
+{"context":{"a":true,"b":true,"c":0,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}},"rule":{"in":[{"*":[{"!":[{"abs":[{"var":"c"},{"var":"a"}]},{"var":"items.0"}]},{"reduce":[{"var":"items"}," 2 "]}]},{"%":[{"var":".x"},{"var":[".x",true,{"var":["many",{"var":"accumulator"}]}]}]}]}}

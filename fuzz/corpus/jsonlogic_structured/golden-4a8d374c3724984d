@@ -1,0 +1,1 @@
+{"context":{"a":10,"arr":[5,15,25,0,10],"b":20,"n":0,"nested":{"list":[]},"s":"text"},"rule":{"===":[{"reduce":[{"merge":["",{"var":"arr"},"1e3"]},{"cat":[{"var":"accumulator"},"|",{"var":"current"}]},""]},"||5|15|25|0|10|1e3"]}}

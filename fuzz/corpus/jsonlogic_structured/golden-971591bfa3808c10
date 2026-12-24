@@ -1,0 +1,1 @@
+{"context":{"a":10,"b":100,"c":1e+21,"empty":{},"items":[false,10,-1],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":-1}},"rule":{"none":[{"var":"items"},false]}}

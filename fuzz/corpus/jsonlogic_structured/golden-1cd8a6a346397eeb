@@ -1,0 +1,1 @@
+{"context":{},"rule":{"and":[{"reduce":[{"var":"arr"},{"cat":[{"var":""},"!"]},null]},{"if":[{"var":"arr.1"},"0x1p3",{"var":["obj.x"]}]}]}}

@@ -1,0 +1,1 @@
+{"context":{"a":true,"b":1e+21,"c":1,"empty":{},"items":[3," 2 "," 2 "],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}},"rule":{"missing":[{"map":[{"var":"obj"},-2.5]},{"var":[{"map":[{"var":"named"},"é€"]},[]]},{"all":[["b"],0]}]}}

@@ -1,0 +1,1 @@
+{"context":{"a":true,"arr":[[1,2],[3],"q",0,""],"b":false,"e":null,"obj":{"x":[1,2]},"s":"a,b"},"rule":{"map":[{"var":"arr"},{"<":[{"missing_some":["5."]},{"if":[{"var":"arr.0"},"Inf"]},{"missing":[{"var":["obj.x","ABC"]}]}]}]}}

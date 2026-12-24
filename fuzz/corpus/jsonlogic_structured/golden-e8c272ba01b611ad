@@ -1,0 +1,1 @@
+{"context":{"a":false,"b":true,"c":100,"empty":{},"items":[3,10],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}},"rule":{"in":[{"in":[{"var":".x"},[]]},{"!=":[{"or":[{"contains_any":[1e+21,null]}]}]},{"map":[["null"],{"var":"anonymous"},{"var":"obj.x"}]}]}}

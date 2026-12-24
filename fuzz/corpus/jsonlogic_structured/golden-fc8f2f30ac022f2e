@@ -1,0 +1,1 @@
+{"context":{"a":false,"b":"true","c":3,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"0"}},"rule":{"some":[[1e+21,"b"],{"contains_any":[{"var":["b",{"var":["",-2.5,3]}]},{"min":{"var":["anonymous",1,{"var":"current"}]}}]},{"or":[{"!!":[{"var":"targetingKey"}]},null,null]}]}}

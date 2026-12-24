@@ -1,0 +1,1 @@
+{"context":{"a":1,"b":null,"c":"a","empty":{},"items":[2," 2 "],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":-1}},"rule":{"%":[{"filter":[{"var":"many"},{"!==":"1"},{"missing":[{"%":[[3,-1],"b"]},{"var":"x"}]}]},{"var":"targetingKey"},{"or":[{"/":[{"!==":["1","user"]},{"var":["anonymous",{"var":".x"}]}]},{"/":[{"var":"targetingKey"},{"var":[null]}]}]}]}}

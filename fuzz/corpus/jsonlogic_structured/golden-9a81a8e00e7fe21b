@@ -1,0 +1,1 @@
+{"context":{},"rule":{"===":[{"contains_none":[[{"if":[{"var":"targetingKey"},{"var":["arr.5"]},"-inf","+5","héllo"]},["a",-2.5]],[{"if":[{"var":"arr.5"},"1.5",{"var":"obj"},{"var":["t","b"]},{"var":[".a"]}]},true]]},false]}}

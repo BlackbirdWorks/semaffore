@@ -1,0 +1,1 @@
+{"context":{"expected":5,"items":[5,5,5]},"rule":{"all":[{"var":"items"},{"==":[{"var":""},{"var":"expected"}]}]}}

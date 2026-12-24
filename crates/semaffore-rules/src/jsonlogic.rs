@@ -1288,7 +1288,7 @@ impl Budget {
     fn produce(&self, bytes: usize) -> Result<(), EvalError> {
         let left = self.bytes.get();
         if bytes > left {
-            return Err(EvalError::JsonLogicLimit);
+            return Err(EvalError::JsonLogicOutputLimit);
         }
         self.touch(bytes / BYTES_PER_STEP)?;
         self.bytes.set(left.saturating_sub(bytes));

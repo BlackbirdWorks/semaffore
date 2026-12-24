@@ -1,0 +1,1 @@
+{"context":{},"rule":"not (a eq 1) with a = 1"}

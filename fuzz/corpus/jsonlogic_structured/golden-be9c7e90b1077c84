@@ -1,0 +1,1 @@
+{"context":{"a":true,"b":null,"c":true,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":-1}},"rule":{">=":[{"substr":[{"var":["x","1.5"]},{"var":["targetingKey",100,{"filter":[[{"var":"a"}],{"var":"c"},"0"]}]}]}]}}

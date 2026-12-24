@@ -1,0 +1,1 @@
+{"context":{"a":false,"b":"a","c":2,"empty":{},"items":["é€","abc"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":true}},"rule":{"contains_none":[{"contains_all":{"var":".x"}},{"var":"b"},{"map":[{"var":"items"},{"missing":["null",{"/":[{"var":"current"},"0"]}]},{"var":["a",-1,{"merge":[]}]}]}]}}

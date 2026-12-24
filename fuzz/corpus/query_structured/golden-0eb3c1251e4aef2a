@@ -1,0 +1,1 @@
+{"context":{},"rule":"u.plan eq \"pro\" and u.age gt 18"}

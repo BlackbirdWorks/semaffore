@@ -96,7 +96,8 @@ base64. Usage:
 ## Generated JSON Logic expressions
 
 `jsonlogic/` (its own module, pinned to a semaphore version, from which it takes the version of the JSON Logic library)
-answers the cases that `crates/semaffore-rules/tests/jsonlogic_generated.rs` generates from a fixed seed. The first line
+answers the cases that `crates/semaffore-rules/tests/jsonlogic_generated.rs` draws, from a fixed seed, with the grammar
+of `semaffore-testhelpers/src/rulecase/differential.rs`. The first line
 of a recorded file names the semaphore version. A recorded file is an input too: its cases are answered again. Usage,
 from `tools/golden/jsonlogic`, into another file that then takes the place of the recorded one:
 
@@ -197,6 +198,9 @@ module path lies under semaphore's so that the reader, an internal package, can 
 the test lists each row that it judges unlike semaphore under a named reason.
 
 ## Drift
+
+`differential.sh` compares the engine with the library on the inputs of the fuzz target `jsonlogic_differential`, and
+with `--record` writes `crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl` again (see `fuzz/README.md`).
 
 `drift.sh [version]` records the rows of `segment_ids`, `data_contract`, `numbers`, `jsonlogic` and `urls` again at another
 semaphore version (`main` when left out) and compares them with the tree; the nightly workflow runs it. When it finds a

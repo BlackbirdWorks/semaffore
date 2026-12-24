@@ -1,0 +1,1 @@
+{"context":{"a":" 2 ","b":null,"c":-1,"empty":{},"items":[true,"user"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":10}},"rule":{"contains_all":[{"==":[{"!!":[-1,[]]},{"!==":[{"<=":[{"var":"targetingKey"}]},{"*":["user"]}]}]},["true"," 2 "," 2 "],{"all":[{"var":[true]},{"var":"key"}]}]}}
