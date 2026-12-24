@@ -83,6 +83,9 @@ struct DocObject {
     size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     modified: Option<jiff::Timestamp>,
+    /// Only on the flag set document of the `flags` block: [`SetRecord::definition`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    definition: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -526,6 +529,7 @@ fn records(document: &Document, bodies: &BTreeMap<&str, Arc<[u8]>>) -> Option<Ve
             api_keys: set.api_keys.clone(),
             objects,
             modified: object.modified,
+            definition: object.definition.clone(),
         }));
     }
     Some(out)
@@ -559,6 +563,7 @@ fn add_set(
                         value: value.clone(),
                     },
                     modified,
+                    definition: None,
                 },
             );
             bodies.insert(value, body);
@@ -605,6 +610,9 @@ fn add_set(
         body.into_bytes().into(),
         set.modified,
     );
+    if let Some(document) = objects.get_mut(&set.id) {
+        document.definition.clone_from(&set.definition);
+    }
     Ok(())
 }
 

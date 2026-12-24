@@ -136,7 +136,7 @@ pub struct LaneOut {
     /// The pass could not read everything.
     pub incomplete: bool,
     /// How much of what it looked for the pass read. Only a pass of a new `flags` block that read all of it ends the
-    /// wait for that block ([`Gather::redefine`]).
+    /// wait for that block.
     pub coverage: Coverage,
     /// Whether the place listed its flag set files.
     pub listing: Listing,
@@ -343,10 +343,10 @@ struct Slots {
     /// Flag sets that a removed place served and a new place covers: served until that place has read them
     /// (semaphore `Source.takenOver`).
     held: Vec<Vec<(LaneEntry, Option<jiff::Timestamp>)>>,
-    /// Restored flag sets that are not confirmed, by id.
     /// The keys that reach what the flag set `default` serves from files that its block does not name any more; none
     /// when nothing waits for a build of the block.
     readers: Option<Vec<ApiKey>>,
+    /// Restored flag sets that are not confirmed, by id.
     ghosts: Vec<Ghost>,
     counter: Counter,
     /// The unknown fields are told here, once for all places (semaphore: one report for the merged runtime).

@@ -35,7 +35,9 @@ use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use tokio::sync::watch;
 
-use crate::cache::{BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache, set_id};
+use crate::cache::{
+    BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache, definition_id, set_id,
+};
 use crate::lanes::{
     self, Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listing, RestoredLane,
     Unkept,
@@ -3503,6 +3505,9 @@ impl Loader {
             api_keys: def.api_keys.clone(),
             objects: std::mem::take(&mut self.build_records),
             modified: def.modified,
+            definition: file
+                .is_none()
+                .then(|| definition_id(&def.entries, &def.segment_entries)),
         }));
     }
 
@@ -4916,9 +4921,19 @@ fn undefined_in(
 
 /// A saved record as the lane of `key` restores it, none when it is not to be served. The bootstrap file is read
 /// before the copy: the keys of its `flags` block replace the saved ones before anything is served, and what was saved
-/// for key holders is not served without a key, only a pass may make the set public.
+/// for key holders is not served without a key, only a pass may make the set public. A copy read under other `sources`
+/// or `segments` is not restored: a key added with that change must not read the old files.
 fn under_keys(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> {
     let mut record = Arc::clone(record);
+    if let LaneKey::Default(default) = key
+        && record.definition.as_deref()
+            != Some(definition_id(&default.sources, &default.segments).as_str())
+    {
+        tracing::info!(
+            "cache directory: the saved flag set default was read under other sources or segments, not restored"
+        );
+        return None;
+    }
     if let LaneKey::Default(default) = key
         && record.api_keys != default.api_keys
     {

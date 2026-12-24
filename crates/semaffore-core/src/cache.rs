@@ -7,7 +7,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use futures_util::FutureExt as _;
-use semaffore_config::ApiKey;
+use semaffore_config::{ApiKey, Entry};
 /// The clock that dates a saved generation.
 pub use semaffore_eval::Clock;
 use sha2::{Digest as _, Sha256};
@@ -49,6 +49,26 @@ pub struct SetRecord {
     pub objects: Vec<ObjectRecord>,
     /// The modification time of the flag set file.
     pub modified: Option<jiff::Timestamp>,
+    /// Which sources and segments the `flags` block named when this was read none for the
+    /// flag set of a flag set file. API keys are no part of it.
+    pub definition: Option<String>,
+}
+
+/// The identity of the `sources` and `segments` of a `flags` block: a copy saved under other ones is not restored.
+#[must_use]
+pub(crate) fn definition_id(sources: &[Entry], segments: &[Entry]) -> String {
+    let mut hash = Sha256::new();
+    for list in [sources, segments] {
+        hash.update(list.len().to_le_bytes());
+        for entry in list {
+            for part in [&entry.connection, &entry.key, &entry.prefix] {
+                let part = part.as_deref().unwrap_or_default();
+                hash.update(part.len().to_le_bytes());
+                hash.update(part);
+            }
+        }
+    }
+    crate::text::hex(&hash.finalize())
 }
 
 /// The identity of a flag set file (semaphore `setObjectName` of `Ref.String`).

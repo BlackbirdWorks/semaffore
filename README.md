@@ -41,14 +41,19 @@ ported and tested against semaphore's own documents. There is no server yet.
   once.
 - When the same SIGHUP also changed `flags.sources` or `flags.segments`, what was read from the old files is served only
   to keys that were there before and after, until one pass under the new block has read all of its files. A key that is
-  new is refused until then. With no key on both sides the flag set is refused until such a pass. A pass that could not
-  list or read one of the files, or that the request limit held back, does not count, so a file that stays unreadable or
-  invalid keeps the new key refused; the log names it.
+  new is refused until then. A pass that could not list or read one of the files, or that the request limit held back,
+  does not count, so a file that stays unreadable or invalid keeps the new key refused; the log names it. This rule keeps
+  old content from new keys. With no key on both sides nothing old is kept: the flag set starts as at a start of the
+  relay, refused until its first pass, which serves what it could read, also when that is not every file.
 - A SIGHUP that removes every API key of the `flags` block drops the flag set at once and serves it again, without a
   key, only with what a pass reads under the new block; until then it is refused. semaphore serves the old state until
   that pass ends, and then publicly the last good version when the new block cannot be read.
 - A `cacheDir` copy of the flag set of the `flags` block that was saved under API keys is not restored when the block
   has no keys.
+- A `cacheDir` copy of the flag set of the `flags` block is restored only when the block names the same `sources` and
+  `segments` as when it was read; otherwise the log says so and the set starts as without a copy. A copy written by a
+  build that did not record this is not restored either. The settings of the connections are not compared. semaphore
+  restores the copy without this check.
 - A SIGHUP that arrives while flag sets are still being restored from `cacheDir` at the start is applied when the restore
   ends: it waits no longer than the pass timeout (the larger of five minutes and five polling intervals) before the
   restore stops waiting for segment stores and finishes. Until then the keys of the start stay in force.

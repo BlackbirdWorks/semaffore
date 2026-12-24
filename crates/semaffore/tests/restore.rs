@@ -443,6 +443,25 @@ async fn the_restored_files_of_the_default_flag_set_serve_while_the_source_canno
     }
 }
 
+#[tokio::test]
+async fn the_copy_of_the_flags_block_is_not_restored_under_other_sources() {
+    let [old, new] = ["a2V5LWFhYQ==", "a2V5LWJiYg=="]
+        .map(|key| String::from_utf8(BASE64.decode(key).unwrap()).unwrap());
+    let (files, cache) = source(false);
+    lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+    lock(&files.default_keys).clone_from(&vec![old.clone()]);
+    run(&files, &cache, "d/g.yaml").await;
+
+    // the block now names files that cannot be read, and has a key that never read the old ones
+    lock(&files.down).push("e/");
+    lock(&files.default_keys).clone_from(&vec![old, new]);
+    for restart in ["first", "second"] {
+        let (served, saved) = run(&files, &cache, "e/g.yaml").await;
+        assert_eq!(served, ["a:1"], "{restart}: served");
+        assert_eq!(saved, ["a"], "{restart}: saved");
+    }
+}
+
 /// A sender that is dropped without sending `true` is a stop too (semaphore: a context that ends).
 #[tokio::test]
 async fn the_run_ends_and_writes_the_copy_however_the_stop_arrives() {
