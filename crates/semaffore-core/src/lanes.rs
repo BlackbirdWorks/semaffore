@@ -221,7 +221,7 @@ type Merged = (
 /// flag set files that are readable now, then the ones that only have a last good version, then the restored ones that
 /// no place has confirmed. Returns the entries that stand, in the order they were given, and the names of the flag sets
 /// that lost a claim.
-pub(crate) fn resolve<'a, T>(
+fn resolve<'a, T>(
     placed: impl Iterator<Item = (&'a LaneEntry, T)>,
     unconfirmed: impl Iterator<Item = (&'a LaneEntry, T)>,
 ) -> (Placed<'a, T>, BTreeSet<String>) {
@@ -259,7 +259,7 @@ pub(crate) fn resolve<'a, T>(
 }
 
 /// Tell each flag set that lost a claim once, until it stops losing (semaphore `tellProblem`).
-pub(crate) fn tell_lost(lost: BTreeSet<String>, told: &mut BTreeSet<String>) {
+fn tell_lost(lost: BTreeSet<String>, told: &mut BTreeSet<String>) {
     for name in lost.difference(told) {
         tracing::error!(flagSet = %name, "{MSG_LOST_CLAIM}");
     }

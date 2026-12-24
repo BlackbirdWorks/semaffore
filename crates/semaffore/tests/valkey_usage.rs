@@ -213,12 +213,12 @@ impl Relay {
         let flusher = parts.flusher.unwrap();
         let registry = Arc::new(Registry::new());
         let status = Arc::new(Status::new());
-        let mut loader = Loader::new(
+        let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
             parts.loader,
             parts.sources,
             Arc::clone(&registry),
             Arc::clone(&status),
-        );
+        ));
         loader.pass().await;
         let state = AppState {
             registry,

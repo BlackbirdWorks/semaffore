@@ -124,7 +124,7 @@ impl Source for Shared {
 struct Rig {
     files: Arc<Files>,
     clock: Arc<AtomicU64>,
-    loader: Loader,
+    loader: semaffore_testhelpers::Steps,
     registry: Arc<Registry>,
     status: Arc<Status>,
 }
@@ -164,7 +164,12 @@ fn rig_of(limit: u32, sets: usize) -> Rig {
     let shared: Arc<dyn Source> = Arc::new(source);
     let sources = BTreeMap::from([("flags".to_owned(), shared)]);
     let status = Arc::new(Status::new());
-    let loader = Loader::new(config, sources, Arc::clone(&registry), Arc::clone(&status));
+    let loader = semaffore_testhelpers::Steps::new(Loader::new(
+        config,
+        sources,
+        Arc::clone(&registry),
+        Arc::clone(&status),
+    ));
     Rig {
         files,
         clock,
@@ -505,12 +510,12 @@ async fn the_pages_of_a_listing_count_as_paid_passes() {
             }],
             default_set: None,
         };
-        let mut loader = Loader::new(
+        let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
             config,
             BTreeMap::from([("flags".to_owned(), source)]),
             Arc::new(Registry::new()),
             Arc::new(Status::new()),
-        );
+        ));
         for _ in 0..case.pages {
             loader.pass().await;
         }
@@ -663,13 +668,15 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
             default_set: None,
         };
         let source: Arc<dyn Source> = Arc::new(Shared(Arc::<Files>::clone(&files)));
-        let mut loader = Loader::new(
-            config,
-            BTreeMap::from([("flags".to_owned(), source)]),
-            Arc::new(Registry::new()),
-            Arc::new(Status::new()),
-        )
-        .with_max_objects(Some(10));
+        let mut loader = semaffore_testhelpers::Steps::new(
+            Loader::new(
+                config,
+                BTreeMap::from([("flags".to_owned(), source)]),
+                Arc::new(Registry::new()),
+                Arc::new(Status::new()),
+            )
+            .with_max_objects(Some(10)),
+        );
         loader.pass().await;
         assert_eq!(*files.bounds.lock().unwrap(), [20], "{}", case.name);
         assert_eq!(
@@ -752,12 +759,12 @@ async fn first_pass_of(limit: u32, entries: &[&str]) -> (usize, Readiness) {
     };
     let shared: Arc<dyn Source> = Arc::new(source);
     let status = Arc::new(Status::new());
-    let mut loader = Loader::new(
+    let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
         config,
         BTreeMap::from([("flags".to_owned(), shared)]),
         Arc::new(Registry::new()),
         Arc::clone(&status),
-    );
+    ));
     (loader.pass().await.failures, status.readiness())
 }
 

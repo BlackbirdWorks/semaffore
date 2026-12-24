@@ -76,11 +76,9 @@ impl Sync {
     async fn start(poll: bool) -> Self {
         let files = [("flagsets/s.yaml", SET.to_owned()), ("f.yaml", flag(1))];
         let Prepared {
-            dir,
-            mut loader,
-            state,
-            ..
+            dir, loader, state, ..
         } = Rig::prepare(&files, "").await;
+        let loader = loader.into_loader();
         let schedule = Arc::new(ManualWaiter::new());
         let interval = Arc::new(ManualWaiter::new());
         let slots = Arc::new(ManualWaiter::new());
@@ -96,7 +94,7 @@ impl Sync {
             &clock_port,
             &interval_port,
         ));
-        loader = loader.with_place_map(places.map());
+        let loader = loader.with_place_map(places.map());
         let mut settings = (*state.settings).clone();
         settings.config_check = Some(Arc::new(BoundedCheck::new(
             Arc::clone(&places),
@@ -125,7 +123,7 @@ impl Sync {
                 run_refreshable(polling, Some(places)).await;
             }));
         } else {
-            loader.pass().await;
+            semaffore_testhelpers::Steps::new(loader).pass().await;
         }
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());

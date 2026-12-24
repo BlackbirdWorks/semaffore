@@ -953,12 +953,9 @@ async fn the_poll_span_counts_what_was_listed_and_what_changed() {
     let dir = tempfile::tempdir().unwrap();
     let exporter = InMemorySpanExporter::default();
     let mut loader =
-        one_set_loader(dir.path())
-            .await
-            .with_tracer(Arc::new(OtelTracer::with_simple_exporter(
-                &settings(false, &[]),
-                exporter.clone(),
-            )));
+        semaffore_testhelpers::Steps::new(one_set_loader(dir.path()).await.with_tracer(Arc::new(
+            OtelTracer::with_simple_exporter(&settings(false, &[]), exporter.clone()),
+        )));
     loader.pass().await;
     loader.pass().await;
     let got: Vec<(String, String)> = exporter
@@ -1002,16 +999,18 @@ async fn a_pass_that_is_cut_has_the_cancelled_result() {
     parts
         .sources
         .insert("one".to_owned(), Arc::new(Hanging(Arc::clone(&asked))));
-    let mut loader = semaffore_core::loader::Loader::new(
-        parts.loader,
-        parts.sources,
-        Arc::new(Registry::new()),
-        Arc::new(semaffore_core::state::Status::new()),
-    )
-    .with_tracer(Arc::new(OtelTracer::with_simple_exporter(
-        &settings(false, &[]),
-        exporter.clone(),
-    )));
+    let mut loader = semaffore_testhelpers::Steps::new(
+        semaffore_core::loader::Loader::new(
+            parts.loader,
+            parts.sources,
+            Arc::new(Registry::new()),
+            Arc::new(semaffore_core::state::Status::new()),
+        )
+        .with_tracer(Arc::new(OtelTracer::with_simple_exporter(
+            &settings(false, &[]),
+            exporter.clone(),
+        ))),
+    );
     tokio::select! {
         biased;
         _ = loader.pass() => unreachable!("the listing never answers"),

@@ -144,7 +144,7 @@ impl Drop for Emulator {
 }
 
 struct Rig {
-    loader: Loader,
+    loader: semaffore_testhelpers::Steps,
     registry: Arc<Registry>,
     status: Arc<Status>,
     stats: Arc<S3Stats>,
@@ -279,12 +279,12 @@ async fn rig_creds(setup: Setup<'_>, secret: &str) -> Rig {
     sources.insert("s3".to_owned(), Arc::new(source));
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
-    let loader = Loader::new(
+    let loader = semaffore_testhelpers::Steps::new(Loader::new(
         parts.loader,
         sources,
         Arc::clone(&registry),
         Arc::clone(&status),
-    );
+    ));
     Rig {
         loader,
         registry,
@@ -476,7 +476,7 @@ async fn an_unreachable_endpoint_is_not_ready_until_it_answers() {
 /// An in-process server over the emulator: the bootstrap of an S3 flag source, one loader, port 0.
 struct Served {
     base: String,
-    loader: Loader,
+    loader: semaffore_testhelpers::Steps,
     http: reqwest::Client,
     _task: tokio::task::JoinHandle<std::io::Result<()>>,
     _stop: tokio::sync::oneshot::Sender<()>,
@@ -494,12 +494,12 @@ impl Served {
         let parts = from_bootstrap(&bootstrap, &|_| None).await.unwrap();
         let registry = Arc::new(Registry::new());
         let status = Arc::new(Status::new());
-        let loader = Loader::new(
+        let loader = semaffore_testhelpers::Steps::new(Loader::new(
             parts.loader,
             parts.sources,
             Arc::clone(&registry),
             Arc::clone(&status),
-        );
+        ));
         let state = AppState {
             registry,
             status,
@@ -1012,7 +1012,7 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
         .with_limit(Arc::new(Limit::new(5, Arc::new(Stepped(Arc::clone(&now))))));
     let stats = source.stats();
     let shared: Arc<dyn Source> = Arc::new(source);
-    let mut loader = Loader::new(
+    let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
         semaffore_core::loader::LoaderConfig {
             unusable: BTreeMap::default(),
             set_sources: vec![semaffore_core::loader::SetSource {
@@ -1025,7 +1025,7 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
         BTreeMap::from([("s3".to_owned(), shared)]),
         Arc::new(Registry::new()),
         Arc::new(Status::new()),
-    );
+    ));
     let mut made = Vec::new();
     loop {
         let before = stats.requests();

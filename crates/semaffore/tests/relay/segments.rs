@@ -38,15 +38,17 @@ async fn rig(store: &Arc<MemoryStore>) -> Rig {
     let mut prepared = Rig::prepare(&files, "").await;
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
     stores.insert("mem".to_owned(), Arc::<MemoryStore>::clone(store));
-    prepared.loader = prepared.loader.with_segments(SegmentSetup {
-        call: semaffore_core::segments::CallBound::default(),
-        states: semaffore_core::segments::ConnStates::default(),
-        stores,
-        prefixes: BTreeMap::default(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+    prepared.loader = prepared.loader.with(|loader| {
+        loader.with_segments(SegmentSetup {
+            call: semaffore_core::segments::CallBound::default(),
+            states: semaffore_core::segments::ConnStates::default(),
+            stores,
+            prefixes: BTreeMap::default(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
+        })
     });
     prepared.loader.pass().await;
     prepared.serve().await
@@ -205,15 +207,17 @@ async fn undefined_segments_are_reported_once_and_the_rule_matches_nobody() {
     ];
     let mut prepared = Rig::prepare(&files, "").await;
     let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
-    prepared.loader = prepared.loader.with_segments(SegmentSetup {
-        call: semaffore_core::segments::CallBound::default(),
-        states: semaffore_core::segments::ConnStates::default(),
-        stores: BTreeMap::from([("mem".to_owned(), store)]),
-        prefixes: BTreeMap::default(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+    prepared.loader = prepared.loader.with(|loader| {
+        loader.with_segments(SegmentSetup {
+            call: semaffore_core::segments::CallBound::default(),
+            states: semaffore_core::segments::ConnStates::default(),
+            stores: BTreeMap::from([("mem".to_owned(), store)]),
+            prefixes: BTreeMap::default(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
+        })
     });
     let sink = crate::capture();
     prepared.loader.pass().await;
@@ -251,15 +255,17 @@ async fn a_rejected_dynamic_definition_is_told_without_its_name() {
         ),
     ];
     let mut prepared = Rig::prepare(&files, "").await;
-    prepared.loader = prepared.loader.with_segments(SegmentSetup {
-        call: semaffore_core::segments::CallBound::default(),
-        states: semaffore_core::segments::ConnStates::default(),
-        stores: BTreeMap::default(),
-        prefixes: BTreeMap::default(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+    prepared.loader = prepared.loader.with(|loader| {
+        loader.with_segments(SegmentSetup {
+            call: semaffore_core::segments::CallBound::default(),
+            states: semaffore_core::segments::ConnStates::default(),
+            stores: BTreeMap::default(),
+            prefixes: BTreeMap::default(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
+        })
     });
     let sink = crate::capture();
     prepared.loader.pass().await;

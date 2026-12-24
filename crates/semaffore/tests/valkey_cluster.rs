@@ -299,13 +299,15 @@ impl Relay {
         .unwrap();
         let registry = Arc::new(Registry::new());
         let status = Arc::new(Status::new());
-        let mut loader = Loader::new(
-            parts.loader,
-            parts.sources,
-            Arc::clone(&registry),
-            Arc::clone(&status),
-        )
-        .with_segments(parts.segment_setup);
+        let mut loader = semaffore_testhelpers::Steps::new(
+            Loader::new(
+                parts.loader,
+                parts.sources,
+                Arc::clone(&registry),
+                Arc::clone(&status),
+            )
+            .with_segments(parts.segment_setup),
+        );
         loader.pass().await;
         let state = AppState {
             registry,

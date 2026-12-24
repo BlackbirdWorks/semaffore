@@ -67,13 +67,15 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
     );
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
-    let mut loader = Loader::new(
-        parts.loader,
-        parts.sources,
-        Arc::clone(&registry),
-        Arc::clone(&status),
-    )
-    .with_segments(parts.segment_setup);
+    let mut loader = semaffore_testhelpers::Steps::new(
+        Loader::new(
+            parts.loader,
+            parts.sources,
+            Arc::clone(&registry),
+            Arc::clone(&status),
+        )
+        .with_segments(parts.segment_setup),
+    );
     let began = Instant::now();
     loader.pass().await;
     assert!(
