@@ -20,6 +20,7 @@ use axum::extract::{ConnectInfo, Request};
 use axum::http::{Version, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
+use percent_encoding::percent_decode_str;
 use semaffore_core::trace::{ServerStart, SharedTracer, Span, SpanEnd};
 use tower_service::Service;
 
@@ -55,8 +56,11 @@ fn cleaned_path(path: &str) -> Cow<'_, str> {
     }
     let mut kept: Vec<String> = Vec::new();
     for segment in path.split('/') {
-        let decoded = unescape(segment);
-        match decoded.as_str() {
+        // a segment that is not UTF-8 once decoded stays as it is
+        let decoded = percent_decode_str(segment)
+            .decode_utf8()
+            .unwrap_or(Cow::Borrowed(segment));
+        match decoded.as_ref() {
             "" | "." => {}
             ".." => {
                 kept.pop();
@@ -69,29 +73,6 @@ fn cleaned_path(path: &str) -> Cow<'_, str> {
         cleaned.push('/');
     }
     Cow::Owned(cleaned)
-}
-
-/// One path segment with its escapes decoded; a segment that is not valid UTF-8 after decoding stays as it is.
-fn unescape(segment: &str) -> String {
-    let bytes = segment.as_bytes();
-    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
-    let mut at = 0;
-    while let Some(&byte) = bytes.get(at) {
-        let hex = |from: usize| {
-            bytes
-                .get(from..from.saturating_add(2))
-                .and_then(|pair| std::str::from_utf8(pair).ok())
-                .and_then(|pair| u8::from_str_radix(pair, 16).ok())
-        };
-        if let (b'%', Some(decoded)) = (byte, hex(at.saturating_add(1))) {
-            out.push(decoded);
-            at = at.saturating_add(3);
-        } else {
-            out.push(byte);
-            at = at.saturating_add(1);
-        }
-    }
-    String::from_utf8(out).unwrap_or_else(|_| segment.to_owned())
 }
 
 /// The right-most `X-Forwarded-For` entry of the last line, when it is an address (Go `forwardedClient`).
