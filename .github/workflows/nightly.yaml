@@ -67,6 +67,14 @@ jobs:
           persist-credentials: false
       - name: Install nightly with the standard library source
         run: rustup toolchain install nightly --profile minimal --component rust-src
+      # without llvm-symbolizer on the PATH a report is read with addr2line (ThreadSanitizer) or not named at all
+      # (AddressSanitizer). addr2line takes about a minute for one report of the relay, suppressed ones too, and the relay
+      # stands still meanwhile: tests then pass their bounds. The runner image has the versioned name only
+      - name: Point the sanitizer at llvm-symbolizer
+        run: |
+          symbolizer="$(find /usr/bin -name 'llvm-symbolizer-*' | sort -V | tail -n 1)"
+          test -x "$symbolizer"
+          echo "ASAN_SYMBOLIZER_PATH=$symbolizer" >> "$GITHUB_ENV"
       - name: Test under AddressSanitizer
         run: cargo +nightly test --locked --workspace --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu
       - name: Pull the images of the emulator tests
@@ -103,6 +111,14 @@ jobs:
           persist-credentials: false
       - name: Install nightly with the standard library source
         run: rustup toolchain install nightly --profile minimal --component rust-src
+      # without llvm-symbolizer on the PATH a report is read with addr2line (ThreadSanitizer) or not named at all
+      # (AddressSanitizer). addr2line takes about a minute for one report of the relay, suppressed ones too, and the relay
+      # stands still meanwhile: tests then pass their bounds. The runner image has the versioned name only
+      - name: Point the sanitizer at llvm-symbolizer
+        run: |
+          symbolizer="$(find /usr/bin -name 'llvm-symbolizer-*' | sort -V | tail -n 1)"
+          test -x "$symbolizer"
+          echo "TSAN_SYMBOLIZER_PATH=$symbolizer" >> "$GITHUB_ENV"
       - name: Test under ThreadSanitizer
         run: cargo +nightly test --locked --workspace --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu
       - name: Pull the images of the emulator tests

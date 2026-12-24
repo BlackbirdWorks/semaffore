@@ -2834,6 +2834,7 @@ dependencies = [
  "base64 0.23.1",
  "dashmap",
  "fnv",
+ "foldhash",
  "futures-util",
  "jiff",
  "lru 0.19.2",

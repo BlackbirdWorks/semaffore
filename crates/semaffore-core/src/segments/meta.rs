@@ -220,11 +220,12 @@ impl ConnStates {
     /// The state of a connection, made on first use.
     #[must_use]
     pub fn of(&self, connection: &str) -> Arc<ConnState> {
-        Arc::clone(
-            lock(&self.conns)
-                .entry(connection.to_owned())
-                .or_insert_with(|| Arc::new(ConnState::default())),
-        )
+        let mut conns = lock(&self.conns);
+        // asked for each call to a store: the name is copied once, when the connection is first seen
+        if let Some(state) = conns.get(connection) {
+            return Arc::clone(state);
+        }
+        Arc::clone(conns.entry(connection.to_owned()).or_default())
     }
 }
 
