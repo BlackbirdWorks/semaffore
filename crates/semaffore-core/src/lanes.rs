@@ -724,6 +724,14 @@ impl Gather {
     fn store(&self, slots: &mut Slots) {
         let (snapshot, where_is, (lost, served), stood) = Self::merge(slots, &self.registry.load());
         slots.serve(stood);
+        // semaphore, `Readiness.state`: an invalid flag set file, one that lost a claim included, is `degraded`,
+        // before `empty`
+        let invalid = !lost.is_empty()
+            || slots
+                .outs
+                .iter()
+                .flatten()
+                .any(|out| !out.report.invalid.is_empty());
         tell_lost(lost, &mut slots.told_lost);
         self.report(slots, &snapshot.0, served);
         self.registry.store(snapshot.0);
@@ -735,11 +743,13 @@ impl Gather {
                 .outs
                 .iter()
                 .any(|slot| slot.as_ref().is_none_or(|out| out.unread));
-        let degraded = slots
-            .outs
-            .iter()
-            .any(|slot| slot.as_ref().is_none_or(|out| out.degraded));
-        self.status.pass_done(unread, degraded, snapshot.1);
+        let degraded = invalid
+            || slots
+                .outs
+                .iter()
+                .any(|slot| slot.as_ref().is_none_or(|out| out.degraded));
+        self.status
+            .pass_done(unread, degraded, snapshot.1 && !invalid);
         // against a read of every place only; a place that failed later keeps what it read last
         if slots
             .outs

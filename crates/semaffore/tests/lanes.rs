@@ -1083,6 +1083,7 @@ async fn a_source_denied_after_it_listed_nothing_is_degraded_not_empty() {
         set: Option<&'static str>,
         /// The prefix denied once the source was read.
         denied: &'static str,
+        before: Readiness,
         want: Readiness,
     }
     let cases = [
@@ -1090,13 +1091,16 @@ async fn a_source_denied_after_it_listed_nothing_is_degraded_not_empty() {
             name: "the listing of the flag set files is denied",
             set: None,
             denied: "sets/",
+            before: Readiness::Ready("empty"),
             want: Readiness::Ready("degraded"),
         },
         Case {
             name: "the listing of a flag set's own prefix is denied",
             set: Some("name: x\nflags:\n  - prefix: bad/\n"),
             denied: "bad/",
-            want: Readiness::Ready("empty"),
+            // an invalid flag set file from the first pass on (semaphore v1.15.0 answers `degraded`)
+            before: Readiness::Ready("degraded"),
+            want: Readiness::Ready("degraded"),
         },
     ];
     for case in cases {
@@ -1108,12 +1112,7 @@ async fn a_source_denied_after_it_listed_nothing_is_degraded_not_empty() {
         }
         let rig = Rig::start(&[Arc::clone(&double)]);
         rig.passes(1).await;
-        assert_eq!(
-            rig.status.readiness(),
-            Readiness::Ready("empty"),
-            "{}: before",
-            case.name
-        );
+        assert_eq!(rig.status.readiness(), case.before, "{}: before", case.name);
         *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
         rig.schedule.tick();
         rig.passes(2).await;

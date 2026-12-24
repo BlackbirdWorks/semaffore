@@ -154,3 +154,11 @@ fn members_of_more_than_four_mebibytes_are_refused() {
         }
     }
 }
+
+/// semaphore `isMergeKey`: `!!merge` on a key other than `<<` makes no merge key. A segments file with it is refused,
+/// as the v1.15.0 relay refuses the flag set of such a file.
+#[test]
+fn a_merge_tag_on_another_key_of_a_segments_file_is_refused() {
+    let text = "apiVersion: semaphore/v1\n!!merge kind: Segments\nsegments: []\n";
+    assert!(SegmentsDocument::from_yaml_noting(text).is_err());
+}

@@ -712,13 +712,25 @@ enum ProblemKind {
     Missing,
     /// The object has no bytes (semaphore: `ProblemEmpty`).
     Empty,
+    /// The request limit held the read back: told as `unreadable`, but the file is not an invalid one (semaphore waits
+    /// for the limit and so finds no problem).
+    Limited,
+}
+
+/// What a failed listing says of a file that its entry names.
+fn unlisted_kind(err: &SourceError) -> ProblemKind {
+    if *err == SourceError::Throttled {
+        ProblemKind::Limited
+    } else {
+        ProblemKind::Unreadable
+    }
 }
 
 impl ProblemKind {
     const fn word(self) -> &'static str {
         match self {
             Self::Invalid => "invalid",
-            Self::Unreadable => "unreadable",
+            Self::Unreadable | Self::Limited => "unreadable",
             Self::Oversized => "oversized",
             Self::Missing => "missing",
             Self::Empty => "empty",
@@ -2090,8 +2102,8 @@ impl Loader {
             | SourceError::BadKey
             | SourceError::RootUnavailable
             | SourceError::Denied
-            | SourceError::Throttled
             | SourceError::Failed { .. } => ProblemKind::Unreadable,
+            SourceError::Throttled => ProblemKind::Limited,
         };
         // semaphore: `the object is over N bytes`
         let reason = match err {
@@ -3188,19 +3200,15 @@ impl Loader {
         owner: &Owner<'_>,
         connection: &str,
         key: &str,
-        listed: bool,
+        missed: Option<ProblemKind>,
     ) -> Option<CachedFlags> {
         let file_id = (connection.to_owned(), key.to_owned());
         self.touched.insert(file_id.clone());
         let previous = self.good_flags(owner, &file_id);
-        let problem = if listed {
-            (ProblemKind::Missing, "the object does not exist".to_owned())
-        } else {
-            (
-                ProblemKind::Unreadable,
-                "the object could not be listed".to_owned(),
-            )
-        };
+        let problem = missed.map_or_else(
+            || (ProblemKind::Missing, "the object does not exist".to_owned()),
+            |kind| (kind, "the object could not be listed".to_owned()),
+        );
         self.note_child(owner, Child::flags(&file_id), problem, previous.is_some());
         previous
     }
@@ -3306,16 +3314,16 @@ impl Loader {
             }
             let identity: EntryIdentity =
                 (connection.clone(), entry.key.clone(), entry.prefix.clone());
-            let (objects, listed) = match self
+            let (objects, missed) = match self
                 .list_entry(&connection, entry.key.as_deref(), entry.prefix.as_deref())
                 .await
             {
                 Ok(objects) => {
                     let listing = (identity, objects.clone());
                     self.made.entry_lists.insert(index, listing);
-                    (objects, true)
+                    (objects, None)
                 }
-                Err(SourceError::NotFound) => (Vec::new(), true),
+                Err(SourceError::NotFound) => (Vec::new(), None),
                 Err(err) => {
                     *failures = failures.saturating_add(1);
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
@@ -3327,14 +3335,14 @@ impl Loader {
                     }
                     self.build_partial = true;
                     prefixes = prefixes.max(PrefixMiss::of(entry.prefix.as_ref(), &held));
-                    (held, false)
+                    (held, Some(unlisted_kind(&err)))
                 }
             };
-            all_listed &= listed;
+            all_listed &= missed.is_none();
             if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty()) {
                 // a flag file that the flag set names by its key and the store does not give: it keeps its last good
                 // content (semaphore: `Consumer.serve` falls back for any problem of a file)
-                if let Some(cached) = self.missing_flag_file(&owner, &connection, key, listed) {
+                if let Some(cached) = self.missing_flag_file(&owner, &connection, key, missed) {
                     versions.push(format!("{key}:{}", cached.content.as_str()));
                     parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
                     self.record_flags((connection.clone(), key.to_owned()), cached);
@@ -3889,12 +3897,20 @@ impl Loader {
                     .to_owned()
             })
         });
-        if let Some(reason) = reason {
+        // semaphore: a flag set with an entry that could not be listed is an unusable one too
+        let unlisted = self
+            .lacks
+            .unlisted
+            .then(|| "the objects could not be listed".to_owned());
+        let found = reason
+            .map(|reason| (ProblemKind::Invalid, reason))
+            .or_else(|| unlisted.map(|reason| (ProblemKind::Unreadable, reason)));
+        if let Some((kind, reason)) = found {
             let kept = self.held_of(def).is_some();
             self.note(
                 def.label.clone(),
                 Problem {
-                    kind: ProblemKind::Invalid,
+                    kind,
                     reason,
                     child: false,
                     kept,
@@ -3914,9 +3930,9 @@ impl Loader {
     /// Tell the readiness how the pass went.
     fn health(&self, failures: usize) -> (bool, bool) {
         let unread = self.spec_read.iter().any(|read| !read);
-        // semaphore, `Readiness.state`: a refused file keeps the flag set serving what it served, and that is
-        // `serving`; only a source that could not be read or listed is `degraded`
-        // the lane of the `flags` block has no source: semaphore never calls it degraded
+        // semaphore, `Readiness.state`: here only a source that could not be read or listed counts; an invalid flag set
+        // file is added by the caller
+        // the lane of the `flags` block has no source, so it has no listing to fail
         // nor for a request that only the request limit refused: semaphore says it of a refused listing, never of a
         // refused read
         let limit_only =
@@ -3928,11 +3944,16 @@ impl Loader {
 
     fn report_status(&self, failures: usize, sets: usize) {
         let (unread, degraded) = self.health(failures);
-        // semaphore, `Readiness.state`: a source that could not be listed is degraded before it is empty
+        // semaphore, `Readiness.state`: a source that could not be listed and an invalid flag set file are degraded
+        // before they are empty
+        let invalid = self
+            .pass_problems
+            .values()
+            .any(|problem| problem.kind != ProblemKind::Limited);
         self.status.pass_done(
             unread,
-            degraded,
-            sets == 0 && self.listing != Listing::Failed,
+            degraded || invalid,
+            sets == 0 && self.listing != Listing::Failed && !invalid,
         );
     }
 
@@ -4622,7 +4643,11 @@ impl Loader {
     fn place_report(&self) -> PlaceReport {
         // semaphore names the flag set file, and for one of its files says which one in the reason
         let mut invalid: BTreeMap<&str, InvalidFile> = BTreeMap::new();
-        for (name, problem) in &self.pass_problems {
+        let invalid_now = self
+            .pass_problems
+            .iter()
+            .filter(|(_, problem)| problem.kind != ProblemKind::Limited);
+        for (name, problem) in invalid_now {
             let file = problem.owner.as_deref().unwrap_or(name);
             let part = name
                 .strip_prefix(file)
