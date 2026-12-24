@@ -1,5 +1,8 @@
 //! The bytes of Go's `encoding/json` encoder.
 //!
+//! It is here, below every crate that needs it: the flag model is written with it, and so are the bodies of the HTTP
+//! crate.
+//!
 //! A float with an integral value has no `.0`, a large or small float
 //! has Go's exponent form, and `<`, `>`, `&`, U+2028 and U+2029 are escaped. The `ETag` of a bulk answer hashes these
 //! bytes, so a client that moves between the two relays sees the same tag.
@@ -22,10 +25,15 @@ pub fn to_vec(value: &impl Serialize) -> Result<Vec<u8>, serde_json::Error> {
 ///
 /// # Errors
 /// As [`to_vec`].
-pub(crate) fn to_vec_sized(
-    value: &impl Serialize,
-    capacity: usize,
-) -> Result<Vec<u8>, serde_json::Error> {
+///
+/// # Examples
+///
+/// ```
+/// let body = semaffore_config::gojson::to_vec_sized(&[1.0], 16)?;
+/// assert_eq!(body, b"[1]");
+/// # Ok::<(), serde_json::Error>(())
+/// ```
+pub fn to_vec_sized(value: &impl Serialize, capacity: usize) -> Result<Vec<u8>, serde_json::Error> {
     let mut out = Vec::with_capacity(capacity);
     let mut serializer = Serializer::with_formatter(&mut out, GoFormatter);
     value.serialize(&mut serializer)?;

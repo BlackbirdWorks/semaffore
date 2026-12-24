@@ -19,6 +19,8 @@ use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 use serde_json::{Map, Number, Value};
 
+use semaffore_config::gojson;
+
 use crate::auth::{Admitted, Refusal, authenticate};
 use crate::configsync;
 use crate::etag;
@@ -173,7 +175,7 @@ struct Message {
 }
 
 fn json_body(status: StatusCode, value: &impl Serialize) -> Response {
-    let mut bytes = crate::gojson::to_vec(value).unwrap_or_default();
+    let mut bytes = gojson::to_vec(value).unwrap_or_default();
     bytes.push(b'\n');
     let mut response = (status, bytes).into_response();
     response
@@ -742,7 +744,7 @@ pub async fn evaluate_bulk(
         .iter()
         .map(|(key, outcome)| item(key, outcome, legacy_only))
         .collect();
-    let mut bytes = crate::gojson::to_vec_sized(&Bulk { flags }, room).unwrap_or_default();
+    let mut bytes = gojson::to_vec_sized(&Bulk { flags }, room).unwrap_or_default();
     bytes.push(b'\n');
     let tag = tag_of(&bytes);
     let tag_value =

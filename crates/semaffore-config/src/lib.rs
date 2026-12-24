@@ -7,6 +7,7 @@ mod connection;
 mod date;
 mod error;
 mod flags;
+pub mod gojson;
 mod ignored;
 mod overrides;
 pub mod rules;
@@ -14,6 +15,7 @@ mod scalar;
 mod segments;
 mod setfile;
 mod spanattr;
+mod streaming;
 
 /// The newtype a segment member is read as: the tree reader takes only a string for it.
 const MEMBER: &str = "$member";
@@ -54,6 +56,7 @@ pub use segments::{
 };
 pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile};
 pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
+pub use streaming::{Collector, EventStream, InProcess, Streams};
 
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.
 ///
