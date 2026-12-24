@@ -3,14 +3,21 @@
 //! The exporter, protocol and host of each signal as this relay runs them, from the environment and the bootstrap file.
 //! The `OTEL_*` variables are passed in as the values the tracer was built from.
 
+use http::header::HeaderName;
 use semaffore_config::{Bootstrap, Sampler, Tracing};
 use semaffore_http::otel_info::{OpenTelemetryInfo, SignalInfo};
 use semaffore_otel::{SamplerChoice, Variables};
+use std::collections::BTreeSet;
+use tracing::field;
+use url::Url;
 
 const BOOTSTRAP: &str = "bootstrap";
 const ENVIRONMENT: &str = "environment";
 const DEFAULT: &str = "default";
+const INVALID_ENDPOINT: &str = "invalid";
 const SAMPLER_DEFAULT: &str = "parentbased_always_on";
+const SDK_DISABLED: &str = "OTEL_SDK_DISABLED=true";
+const BOTH_NONE: &str = "the exporters of the traces and of the metrics are none";
 
 /// The settings of OpenTelemetry as `/info` tells them.
 ///
@@ -82,11 +89,11 @@ fn service_of(
 
 fn off_reason(env: &dyn Fn(&str) -> Option<String>) -> &'static str {
     if env("OTEL_SDK_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
-        "OTEL_SDK_DISABLED=true"
+        SDK_DISABLED
     } else if env("OTEL_TRACES_EXPORTER").as_deref() == Some("none")
         && env("OTEL_METRICS_EXPORTER").as_deref() == Some("none")
     {
-        "the exporters of the traces and of the metrics are none"
+        BOTH_NONE
     } else {
         "no endpoint or exporter configured"
     }
@@ -127,17 +134,35 @@ fn signal_of(
     SignalInfo::new("otlp", "http/protobuf", source).with_endpoint(host_of(&raw))
 }
 
-/// The host and port of an endpoint, which is a URL or a host and port: nothing else of it is shown.
+/// The host and port of an endpoint, which is a URL or a host and port, as written: nothing else of it is shown.
+///
+/// The authority is taken from the raw text, up to the first `/`, `?` or `#`, and what follows its last `@` is shown:
+/// a parser can normalise a path away, or write a host in another form. [`Url::parse`] only refuses input that does not
+/// parse. [`INVALID_ENDPOINT`] also when an `@`, as written or as `%40`, follows the authority (a password with an
+/// unencoded `/`, `?` or `#` ends it early, so what stands where the host should be is a piece of the user info), and
+/// when the authority holds a backslash or what would be shown is not made of letters, digits and `.`, `-`, `_`, `:`,
+/// `[`, `]`.
 fn host_of(endpoint: &str) -> String {
     let rest = endpoint
         .split_once("://")
         .map_or(endpoint, |(_, rest)| rest);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    // a user name and a password are not part of the host
-    authority
+    let (authority, after) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let shown = authority
         .rsplit_once('@')
-        .map_or(authority, |(_, host)| host)
-        .to_owned()
+        .map_or(authority, |(_, host)| host);
+    let plain = |c: char| c.is_alphanumeric() || ".-_:[]".contains(c);
+    if shown.is_empty()
+        // a parser of a web URL ends the authority at a backslash
+        || authority.contains('\\')
+        || !shown.chars().all(plain)
+        || after.contains('@')
+        || after.contains("%40")
+        // a scheme of no standard, so the check is the same whatever the scheme written
+        || Url::parse(&format!("endpoint://{rest}")).is_err()
+    {
+        return INVALID_ENDPOINT.to_owned();
+    }
+    shown.to_owned()
 }
 
 /// The sampler that runs, where it comes from, and the setting as written when the sampler did not take it as it is.
@@ -166,6 +191,116 @@ fn sampler_of(
             )
         },
     )
+}
+
+/// The line at the start that says whether OpenTelemetry is on and how, and a warning when tracing was asked for but no
+/// span can leave (semaphore `OtelService.LogStart`).
+///
+/// `info` is what `/info` says, so the two agree. Of the OTLP headers only the names are told, never a value. The
+/// attribute names are those of semaphore; a list is told as its debug text.
+///
+/// ```
+/// use semaffore::describe::{describe, log_start};
+/// use semaffore_otel::Variables;
+///
+/// let none = Variables::default();
+/// log_start(&describe(None, (false, false), &none), None, &none);
+/// ```
+pub fn log_start(info: &OpenTelemetryInfo, tracing: Option<&Tracing>, variables: &Variables) {
+    let on = info.enabled();
+    let traces = info.traces();
+    let metrics = info.metrics();
+    let (names, left_out) = header_names(
+        variables,
+        [traces.map(|_| "TRACES"), metrics.map(|_| "METRICS")],
+    );
+    tracing::info!(
+        enabled = on,
+        reason = (!on).then(|| info.reason()),
+        service_name = on.then(|| info.service_name()),
+        service_name_source = on.then(|| info.service_name_source()),
+        propagators = on.then(|| field::debug(info.propagators())),
+        traces = (on && traces.is_none()).then_some("off"),
+        traces.exporter = traces.map(SignalInfo::exporter),
+        traces.protocol = traces.map(SignalInfo::protocol),
+        traces.endpoint = traces.map(SignalInfo::endpoint),
+        traces.source = traces.map(SignalInfo::source),
+        traces.sampler = traces.map(SignalInfo::sampler),
+        traces.sampler_source = traces.map(SignalInfo::sampler_source),
+        traces.sampler_configured = traces
+            .map(SignalInfo::sampler_configured)
+            .filter(|written| !written.is_empty()),
+        metrics = (on && metrics.is_none()).then_some("off"),
+        metrics.exporter = metrics.map(SignalInfo::exporter),
+        metrics.protocol = metrics.map(SignalInfo::protocol),
+        metrics.endpoint = metrics.map(SignalInfo::endpoint),
+        metrics.source = metrics.map(SignalInfo::source),
+        trusted_caller = tracing.is_some_and(|t| t.trusted_caller),
+        otlp_header_names = (on && !names.is_empty()).then(|| field::debug(&names)),
+        otlp_header_names_left_out = (on && left_out > 0).then_some(left_out),
+        "OpenTelemetry"
+    );
+    if let Some(reason) = nothing_leaves(info, tracing, variables) {
+        tracing::warn!(reason = %reason, "tracing is configured but no span can leave the relay");
+    }
+}
+
+/// The names of the OTLP headers that the exporters of the signals that are on send, sorted, and how many entries are
+/// not told. The values carry credentials and are dropped here.
+///
+/// What stands before the first `=` can be a credential too: a padded token written without a name, or the piece of a
+/// value after a comma. So a name is told only when it is a header name and its entry has a value that is more than
+/// padding. semaphore tells every name, and reads the variable of the traces and the general one whatever signal is on;
+/// this is stricter about names and follows what is sent.
+fn header_names(variables: &Variables, signals: [Option<&str>; 2]) -> (Vec<String>, usize) {
+    let mut all = BTreeSet::new();
+    let mut names = BTreeSet::new();
+    for signal in signals.into_iter().flatten() {
+        // as the exporter: the variable of the signal wins over the general one
+        let entries = variables
+            .get(&format!("OTEL_EXPORTER_OTLP_{signal}_HEADERS"))
+            .or_else(|| variables.get("OTEL_EXPORTER_OTLP_HEADERS"))
+            .map_or_default(semaffore_otel::parse_headers);
+        for (name, value) in entries {
+            if HeaderName::from_bytes(name.as_bytes()).is_ok()
+                && !value.is_empty()
+                && !value.starts_with('=')
+            {
+                names.insert(name.clone());
+            }
+            all.insert(name);
+        }
+    }
+    let left_out = all.len().saturating_sub(names.len());
+    (names.into_iter().collect(), left_out)
+}
+
+/// Why no span can leave although tracing was asked for (Go `nothingLeaves`).
+fn nothing_leaves(
+    info: &OpenTelemetryInfo,
+    tracing: Option<&Tracing>,
+    variables: &Variables,
+) -> Option<String> {
+    if info.enabled() {
+        // the parent-based samplers still keep the trace of a sampled parent
+        let sampler = info.traces()?.sampler();
+        return matches!(sampler, "always_off" | "traceidratio(0)")
+            .then(|| format!("the sampler {sampler} keeps no trace"));
+    }
+    let asked = tracing
+        .and_then(|t| t.otlp_endpoint.as_deref())
+        .is_some_and(|endpoint| !endpoint.is_empty())
+        || variables.get("OTEL_EXPORTER_OTLP_ENDPOINT").is_some()
+        || variables
+            .get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT")
+            .is_some();
+    let switched_off = info.reason() == SDK_DISABLED || info.reason() == BOTH_NONE;
+    (asked && switched_off).then(|| {
+        format!(
+            "an endpoint is set but {}: no span is exported",
+            info.reason()
+        )
+    })
 }
 
 /// [`describe`] for the bootstrap file, with the signals that are on and the variables the tracer was built from.
