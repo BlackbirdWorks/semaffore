@@ -59,6 +59,22 @@ def cases():
     }.items():
         out.append((name, text, "a/b" if "a\\" in text else "real"))
     out.append(("key tag with a nul", '{"apiKeys":[!!null%%00x k],%s}' % FLAGS, "k"))
+    # `public` and who may be served without a key
+    for name, head in {
+        "true": "public: true", "True": "public: True", "false": "public: false", "null": "public: null",
+        "tilde": "public: ~", "yes": "public: yes", "on": "public: on", "one": "public: 1",
+        "quoted": 'public: "true"', "list": "public: []", "tagged yes": "public: !!bool yes",
+        "tagged text": "public: !!str true", "twice": "public: true\npublic: true",
+        "with a key": "public: true\napiKeys: [real]", "with a null key": "public: true\napiKeys: [~]",
+        "with no list": "public: true\napiKeys: []", "with null keys": "public: true\napiKeys: null",
+        "false with a key": "public: false\napiKeys: [real]", "false and no keys": "public: false\napiKeys: []",
+    }.items():
+        out.append(("public " + name, head + "\nflags:\n  - key: f.yaml\n", "real"))
+    for name, keys in {
+        "space": '" "', "tab": '"\\t"', "no-break space": '"\\u00a0"', "space beside a key": '" ", real',
+        "alias of a key": "&k real, *k", "alias of a number": "&n 5, *n",
+    }.items():
+        out.append(("blank key " + name, "apiKeys: [%s]\nflags:\n  - key: f.yaml\n" % keys, "real"))
     base = "apiKeys: [real]\nflags:\n  - key: f.yaml\n"
     for name, tail in {
         "second document": "---\nb: 1\n", "second empty": "---\n", "second bad": "---\n[\n",

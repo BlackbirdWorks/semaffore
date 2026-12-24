@@ -1291,6 +1291,7 @@ impl Bootstrap {
                 one @ (ConfigError::Yaml(_)
                 | ConfigError::Read(_)
                 | ConfigError::NotSupported { .. }
+                | ConfigError::SetFileKeys { .. }
                 | ConfigError::Invalid { .. }) => errs.push(one),
             }
         }

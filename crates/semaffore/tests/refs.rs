@@ -525,7 +525,8 @@ async fn a_set_with_no_segments_document_reads_not_configured() {
 
 #[tokio::test]
 async fn a_public_set_file_that_names_a_flag_of_an_earlier_one_is_not_served_at_all() {
-    let public = |name: &str, file: &str| format!("name: {name}\nflags: [{{key: {file}}}]\n");
+    let public =
+        |name: &str, file: &str| format!("name: {name}\npublic: true\nflags: [{{key: {file}}}]\n");
     let other = ONE.replace("one:", "two:");
     check(Case {
         name: "the later public file loses its other flags too",

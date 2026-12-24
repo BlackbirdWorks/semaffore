@@ -26,7 +26,14 @@ const UNAUTHORIZED: &str = r#"{"message":"Unauthorized"}"#;
 const MISSING: &str = r#"{"message":"missing value in request header"}"#;
 
 fn set(name: &str, file: &str, keys: Option<&str>) -> String {
-    let keys = keys.map_or_else(String::new, |keys| format!("apiKeys: [{keys}]\n"));
+    // a set without keys says that it is public, with no `apiKeys` or an empty list
+    let keys = keys.map_or_else(
+        || "public: true\n".to_owned(),
+        |keys| match keys {
+            "" => "public: true\napiKeys: []\n".to_owned(),
+            keys => format!("apiKeys: [{keys}]\n"),
+        },
+    );
     format!("name: {name}\n{keys}flags:\n  - key: {file}\n")
 }
 

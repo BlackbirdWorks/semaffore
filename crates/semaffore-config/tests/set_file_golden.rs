@@ -11,25 +11,11 @@ use serde::Deserialize;
 const ROWS: &str = include_str!("golden/set_file_rows.jsonl");
 
 /// Rows on which this reader differs, with the reason. A row that stops differing fails the test.
-const NULL: &str = "owner's decision: follow GO Feature Flag, a null entry in apiKeys never makes a set public; semaphore issue filed";
 const SLASH: &str = "libyaml reads the escape \\/ and yaml.v3 does not (#96)";
-const KNOWN_DIFFERENCES: [(&str, &str); 13] = [
+const KNOWN_DIFFERENCES: [(&str, &str); 3] = [
     ("key escape slash", SLASH),
     ("key and another escape slash", SLASH),
-    ("key null", NULL),
-    ("key and another null", NULL),
-    ("keys two nulls", NULL),
-    ("yaml key '~'", NULL),
-    ("yaml key 'null'", NULL),
-    ("yaml key 'Null'", NULL),
-    ("yaml key 'NULL'", NULL),
-    ("yaml key ''", NULL),
-    ("yaml key '!!null \"\"'", NULL),
     ("escaped slash key", SLASH),
-    (
-        "key tag with a nul",
-        "the C API gives a tag as a NUL terminated string, so it is cut at %00 (#96)",
-    ),
 ];
 
 #[derive(Deserialize)]
@@ -44,8 +30,8 @@ fn decoded(text: &str) -> Option<String> {
     String::from_utf8(STANDARD.decode(text).ok()?).ok()
 }
 
-/// The keys of a file the loader serves: it takes a valid name, a source, no empty key and no key twice
-/// (`check_set_file`).
+/// The keys of a file the loader serves: it takes a valid name, a source, key settings that say who may read the set
+/// (`SetFile::key_settings_fault`, as the loader asks) and no key twice.
 fn served(text: &str) -> Option<Vec<String>> {
     let file = SetFile::from_yaml(text).ok()?;
     let named = file.name.as_deref().is_none_or(valid_name);
@@ -58,8 +44,7 @@ fn served(text: &str) -> Option<Vec<String>> {
         .map(|k| k.expose().to_owned())
         .collect();
     let mut unique = std::collections::BTreeSet::new();
-    keys.iter()
-        .all(|k| !k.is_empty() && unique.insert(k.as_str()))
+    (file.key_settings_fault().is_none() && keys.iter().all(|k| unique.insert(k.as_str())))
         .then(|| keys.clone())
 }
 

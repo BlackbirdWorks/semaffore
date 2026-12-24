@@ -63,6 +63,7 @@ struct FlagSources {
     passes_seen: u64,
     flag_sets: usize,
     flags: usize,
+    invalid_count: usize,
 }
 
 #[derive(Serialize)]
@@ -444,6 +445,7 @@ fn flag_sources(report: &LoadReport) -> FlagSources {
             .filter(|object| object.kind.word() == "flags")
             .map(|object| object.flags.saturating_add(object.rejected))
             .sum(),
+        invalid_count: report.place.invalid_count,
     }
 }
 

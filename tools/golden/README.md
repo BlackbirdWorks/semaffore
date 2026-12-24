@@ -85,7 +85,7 @@ YAML event parser are listed by name in its `PARSER_LEVEL` table.
 
 ## Flag set files
 
-`set_file/set_file.py` serves one flag set file for each way an API key (and a few other fields) can be written from a
+`set_file/set_file.py` serves one flag set file for each way an API key, `public` (and a few other fields) can be written, from a
 built Go relay of semaphore, and records whether the set is public and which candidate keys open it. Texts and keys are
 base64. Usage:
 

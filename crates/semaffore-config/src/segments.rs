@@ -211,6 +211,7 @@ impl SegmentsDocument {
             other @ (ConfigError::Yaml(_)
             | ConfigError::Read(_)
             | ConfigError::NotSupported { .. }
+            | ConfigError::SetFileKeys { .. }
             | ConfigError::Many(_)) => other,
         })?;
         let empty = Self {

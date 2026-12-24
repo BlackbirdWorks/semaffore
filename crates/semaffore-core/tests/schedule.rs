@@ -13,7 +13,7 @@ use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError,
 use semaffore_core::state::{Registry, Status};
 use semaffore_eval::Clock;
 
-const SET: &str = "name: s\nflags:\n  - key: f.yaml\n";
+const SET: &str = "name: s\npublic: true\nflags:\n  - key: f.yaml\n";
 
 fn flags() -> String {
     let mut steps = String::new();

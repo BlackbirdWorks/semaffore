@@ -97,6 +97,10 @@ fn class(err: &ConfigError, out: &mut Vec<String>) -> bool {
             out.push(format!("yaml:{e}"));
             false
         }
+        ConfigError::SetFileKeys { reason, .. } => {
+            out.push(format!("set file:{reason}"));
+            false
+        }
         ConfigError::Read(fault) => {
             out.push(format!("read:{fault}"));
             false
