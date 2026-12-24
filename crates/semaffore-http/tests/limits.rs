@@ -128,11 +128,11 @@ mod rows {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_body_that_is_not_finished_in_the_read_time_cuts_the_connection_with_no_status() {
+    async fn a_body_that_is_not_finished_in_the_read_time_is_answered_400_and_closed() {
         let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
         client
-            .write_all(b"GET /stuck HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc")
+            .write_all(b"POST /sink HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc")
             .await
             .expect("write");
         assert!(
@@ -145,7 +145,7 @@ mod rows {
         let seen = tokio::time::timeout(Duration::from_secs(2), until_closed(&mut client))
             .await
             .expect("closed at the read limit");
-        assert!(seen.is_empty(), "no status: {seen:?}");
+        answered_400_and_closed(&seen);
         drop(server.stop);
         server.task.await.expect("ends");
     }
@@ -248,9 +248,50 @@ mod rows {
         let seen = tokio::time::timeout(Duration::from_secs(4), until_closed(&mut client))
             .await
             .expect("closed at the whole-request limit, not 30 seconds after the headers");
-        assert!(seen.is_empty(), "no status: {seen:?}");
+        answered_400_and_closed(&seen);
         drop(server.stop);
         server.task.await.expect("ends");
+    }
+
+    /// Over HTTP/2 the stream gets the 400 and the connection serves on, as the Go `http2` server.
+    #[tokio::test(start_paused = true)]
+    async fn an_h2_body_that_is_late_is_answered_400_and_the_connection_stays() {
+        let server = start(Limits::api(true, DEFAULT_DRAIN)).await;
+        let began = tokio::time::Instant::now();
+        let (send, connection) = h2::client::Builder::new()
+            .handshake::<_, axum::body::Bytes>(prompt(server.address).await)
+            .await
+            .expect("handshake");
+        let connection = tokio::spawn(connection);
+        let request = axum::http::Request::post("http://x/sink")
+            .body(())
+            .expect("request");
+        let mut send = send.ready().await.expect("ready");
+        let (response, mut body) = send.send_request(request, false).expect("send");
+        body.send_data(axum::body::Bytes::from_static(b"abc"), false)
+            .expect("data");
+        let response = response.await.expect("an answer, not a reset");
+        assert_eq!(response.status(), 400);
+        assert!(began.elapsed() >= READ_TIMEOUT, "not before the limit");
+        let request = axum::http::Request::get("http://x/ok")
+            .body(())
+            .expect("request");
+        let (response, _) = send
+            .ready()
+            .await
+            .expect("ready")
+            .send_request(request, true)
+            .expect("send");
+        assert_eq!(response.await.expect("still served").status(), 200);
+        connection.abort();
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
+    fn answered_400_and_closed(seen: &[u8]) {
+        let seen = String::from_utf8_lossy(seen);
+        assert!(seen.starts_with("HTTP/1.1 400 "), "{seen}");
+        assert!(seen.contains("\r\nconnection: close\r\n"), "{seen}");
     }
 
     #[tokio::test(start_paused = true)]

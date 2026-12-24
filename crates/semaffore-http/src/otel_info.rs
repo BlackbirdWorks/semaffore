@@ -175,6 +175,32 @@ impl OpenTelemetryInfo {
         self
     }
 
+    /// The service name of the resource; empty when OpenTelemetry is off.
+    ///
+    /// ```
+    /// use semaffore_http::otel_info::OpenTelemetryInfo;
+    ///
+    /// let info = OpenTelemetryInfo::on(("relay".to_owned(), "environment"), Vec::new());
+    /// assert_eq!((info.service_name(), info.service_name_source()), ("relay", "environment"));
+    /// assert!(info.propagators().is_empty());
+    /// ```
+    #[must_use]
+    pub fn service_name(&self) -> &str {
+        &self.service_name
+    }
+
+    /// Where the service name comes from.
+    #[must_use]
+    pub fn service_name_source(&self) -> &str {
+        &self.service_name_source
+    }
+
+    /// The headers the propagator reads and writes.
+    #[must_use]
+    pub fn propagators(&self) -> &[String] {
+        &self.propagators
+    }
+
     /// The traces, when they are on.
     #[must_use]
     pub const fn traces(&self) -> Option<&SignalInfo> {
