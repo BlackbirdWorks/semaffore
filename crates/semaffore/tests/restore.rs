@@ -2136,8 +2136,19 @@ fn put(files: &Bucket, name: &str, text: &str) {
 }
 
 /// The ways, by name, and whether the file that was not broken may be served without a key.
-fn failures() -> [(&'static str, Fail); 5] {
+fn failures() -> [(&'static str, Fail); 7] {
     [
+        ("the request limit cuts the pass", |files| {
+            lock(&files.fails).insert("p/a.yaml", || SourceError::Throttled);
+        }),
+        ("the definition is over its bounds", |files| {
+            let many = "  - key: p/a.yaml\n".repeat(1001);
+            put(
+                files,
+                "one/a.yaml",
+                &format!("public: true\nflags:\n{many}"),
+            );
+        }),
         ("every flag file unreadable", |files| {
             for name in ["p/a.yaml", "p/b.yaml"] {
                 lock(&files.fails).insert(name, || SourceError::failed("down"));
@@ -2216,6 +2227,7 @@ async fn a_flag_set_file_turned_public_never_serves_what_was_read_under_its_keys
         // what is read under the public definition is served without a key
         lock(&files.down).clear();
         lock(&files.fails).clear();
+        put(&files, "one/a.yaml", &open);
         for (file, text) in keyed.iter().filter(|(file, _)| *file != "one/a.yaml") {
             put(&files, file, text);
         }
@@ -2254,4 +2266,193 @@ async fn a_saved_keyed_flag_set_is_not_served_without_a_key_after_a_restart() {
         leaks.extend(behind_the_keys(&looked.registry, &key, &at));
     }
     assert_eq!(leaks, Vec::<String>::new());
+}
+
+/// Passes of a relay that started from the copy, on the ticks of the test.
+struct Restarted {
+    status: Arc<Status>,
+    registry: Arc<Registry>,
+    schedule: Arc<ManualWaiter>,
+    places: u64,
+    stop: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Restarted {
+    async fn start(files: &Arc<Bucket>, cache: &Cache) -> Self {
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (loader, places) = loader(files, cache, "", &registry, &status);
+        let places = u64::try_from(places).unwrap_or_default();
+        let (stop, stopped) = watch::channel(false);
+        let schedule = Arc::new(ManualWaiter::new());
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+            Arc::<ManualWaiter>::clone(&schedule),
+            Arc::new(ManualWaiter::new()),
+        );
+        let settings = Schedule {
+            settings: PollSettings::default(),
+            waits,
+            spread: Spread::new(7),
+        };
+        let task = tokio::spawn(run_lanes(loader, settings, stopped, None, None));
+        let relay = Self {
+            status,
+            registry,
+            schedule,
+            places,
+            stop,
+            task,
+        };
+        relay.passes(places).await;
+        relay
+    }
+
+    async fn passes(&self, want: u64) {
+        let mut seen = self.status.subscribe();
+        let looked = tokio::time::timeout(scaled(GUARD), seen.wait_for(|passes| *passes >= want))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(looked, "no further pass");
+    }
+
+    /// A tick lets the lane that has waited longest pass: two rounds reach every place.
+    async fn rounds(&self) {
+        for _ in 0..self.places.saturating_mul(2) {
+            let next = self.status.passes().saturating_add(1);
+            self.schedule.tick();
+            self.passes(next).await;
+        }
+    }
+
+    async fn stopped(self) {
+        self.stop.send_replace(true);
+        let joined = tokio::time::timeout(scaled(GUARD), self.task).await;
+        assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
+    }
+}
+
+/// What was taken over from the copy was read under keys, also when no pass with valid keys ever saw it: keys that are
+/// refused, then settings that revoke the file, then `public: true`.
+#[tokio::test]
+async fn a_taken_over_flag_set_is_never_served_without_a_key() {
+    let mut leaks = Vec::new();
+    for (name, fail) in failures() {
+        let (files, cache, open, key) = keyed_files();
+        look(&files, &cache, "").await;
+        let body = open.strip_prefix("public: true\n").unwrap_or_default();
+        put(
+            &files,
+            "one/a.yaml",
+            &format!("apiKeys: [{key}, {key}]\n{body}"),
+        );
+        let relay = Restarted::start(&files, &cache).await;
+        relay.rounds().await;
+        put(&files, "one/a.yaml", &format!("apiKeys: ['']\n{open}"));
+        relay.rounds().await;
+        put(&files, "one/a.yaml", &open);
+        fail(&files);
+        relay.rounds().await;
+        leaks.extend(behind_the_keys(&relay.registry, &key, name));
+        relay.stopped().await;
+        let looked = look(&files, &cache, "").await;
+        let at = format!("{name}, restart");
+        leaks.extend(behind_the_keys(&looked.registry, &key, &at));
+    }
+    assert_eq!(leaks, Vec::<String>::new());
+}
+
+/// Files that a keyed build read and never served, or that were served under a name that the flag set file gives up,
+/// are read again by the public definition: the same version in the listing is not enough.
+#[tokio::test]
+async fn a_public_definition_reads_again_what_a_keyed_build_parsed() {
+    let mut leaks = Vec::new();
+    for (name, served, rename) in [
+        ("never served", false, ""),
+        ("renamed and made public", true, "name: y\n"),
+    ] {
+        let (files, cache, open, key) = keyed_files();
+        if !served {
+            put(&files, "s.yaml", "segments: [");
+        }
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (relay, _) = loader(&files, &cache, "", &registry, &status);
+        let mut steps = semaffore_testhelpers::Steps::new(relay);
+        steps.pass().await;
+        assert_eq!(registry.load().resolve(&key).is_some(), served, "{name}");
+        if !served {
+            // the segments file loads now; the flag files that were read with the keys are unchanged
+            put(&files, "s.yaml", SECRET_SEGMENT);
+        }
+        put(&files, "one/a.yaml", &format!("{rename}{open}"));
+        lock(&files.fails).insert("p/a.yaml", || SourceError::failed("down"));
+        steps.pass().await;
+        leaks.extend(behind_the_keys(&registry, &key, name));
+        let flags = registry.load().public().map(|set| set.flags.len());
+        assert_eq!(flags, Some(1), "{name}: what is read now is served");
+    }
+    assert_eq!(leaks, Vec::<String>::new());
+}
+
+/// A build that lost its claim and waits to be served was made under keys: a cut pass of the public definition does
+/// not take it for the last read.
+#[tokio::test]
+async fn a_cut_public_pass_does_not_take_a_waiting_keyed_build() {
+    let (files, cache, open, key) = keyed_files();
+    let body = open.strip_prefix("public: true\n").unwrap_or_default();
+    put(
+        &files,
+        "one/0.yaml",
+        &format!("apiKeys: [{key}]\nflags:\n  - key: z.yaml\n"),
+    );
+    put(&files, "z.yaml", OTHER);
+    put(&files, "one/a.yaml", &format!("apiKeys: [{key}]\n{body}"));
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (relay, _) = loader(&files, &cache, "", &registry, &status);
+    let mut steps = semaffore_testhelpers::Steps::new(relay);
+    steps.pass().await;
+    put(&files, "one/a.yaml", &open);
+    lock(&files.fails).insert("p/a.yaml", || SourceError::Throttled);
+    for pass in ["first", "second"] {
+        steps.pass().await;
+        let snapshot = registry.load();
+        let leaked = snapshot
+            .public()
+            .is_some_and(|set| set.flags.contains_key("secret-flag"));
+        assert!(!leaked, "{pass}");
+    }
+}
+
+/// Two files of one place name one flag set. The keyed one that does not parse for a while yields to the public one and
+/// keeps its content for when it is back.
+#[tokio::test]
+async fn a_keyed_file_that_yields_to_a_public_one_keeps_its_content() {
+    let (files, cache, open, key) = keyed_files();
+    let body = open.strip_prefix("public: true\n").unwrap_or_default();
+    let keyed = format!("name: x\napiKeys: [{key}]\n{body}");
+    put(&files, "one/a.yaml", &keyed);
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (relay, _) = loader(&files, &cache, "", &registry, &status);
+    let mut steps = semaffore_testhelpers::Steps::new(relay);
+    steps.pass().await;
+    put(
+        &files,
+        "one/b.yaml",
+        "name: x\npublic: true\nflags:\n  - key: z.yaml\n",
+    );
+    steps.pass().await;
+    put(&files, "one/a.yaml", "name: [");
+    steps.pass().await;
+    assert!(
+        behind_the_keys(&registry, &key, "yielded")
+            .iter()
+            .all(|leak| leak.ends_with("the old key")),
+        "nothing keyed without a key"
+    );
+    put(&files, "one/a.yaml", &keyed);
+    for name in ["p/a.yaml", "p/b.yaml"] {
+        lock(&files.fails).insert(name, || SourceError::failed("down"));
+    }
+    steps.pass().await;
+    let flags = registry.load().resolve(&key).map(|set| set.flags.len());
+    assert_eq!(flags, Some(2), "the held content is back behind the key");
 }
