@@ -4,7 +4,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use jiff::Timestamp;
 use semaffore_config::Flag;
-use semaffore_eval::{Clock, Context, EvalInputs, PreparedFlag, Queries, RuleFailure, evaluate};
+use semaffore_eval::{
+    COSTLY_NODES, Clock, Context, ErrorCode, EvalInputs, PreparedFlag, Queries, RuleFailure,
+    evaluate,
+};
 
 struct Fixed;
 impl Clock for Fixed {
@@ -142,11 +145,7 @@ fn reasons() {
         let label = format!("{name} {ctx:?}");
         assert_eq!(got.variation, want_variation, "{label}");
         assert_eq!(got.reason.as_str(), want_reason, "{label}");
-        assert_eq!(
-            got.error_code.map(semaffore_eval::ErrorCode::as_str),
-            want_code,
-            "{label}"
-        );
+        assert_eq!(got.error_code.map(ErrorCode::as_str), want_code, "{label}");
         assert_eq!(got.cacheable, want_cacheable, "{label}");
     }
 }
@@ -326,10 +325,7 @@ f:
         &ctx,
         EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
     );
-    assert_eq!(
-        got.error_code.map(semaffore_eval::ErrorCode::as_str),
-        Some("FLAG_CONFIG")
-    );
+    assert_eq!(got.error_code.map(ErrorCode::as_str), Some("FLAG_CONFIG"));
     assert_eq!(
         got.rule_failures,
         vec![RuleFailure {
@@ -416,7 +412,7 @@ unset:
         assert_eq!(got.variation, case.want_variation, "{}", case.name);
         assert_eq!(got.reason.as_str(), case.want_reason, "{}", case.name);
         assert_eq!(
-            got.error_code.map(semaffore_eval::ErrorCode::as_str),
+            got.error_code.map(ErrorCode::as_str),
             case.want_code,
             "{}",
             case.name
@@ -490,4 +486,30 @@ fn only_a_flag_that_depends_on_the_date_reads_the_clock() {
         let _ = evaluate(&flag, name, &tester, inputs);
         assert_eq!(clock.0.load(Ordering::Relaxed), want, "{name}");
     }
+}
+
+/// The cost of the rules that ran is told also when the flag then ends in a configuration error.
+#[test]
+fn a_configuration_error_keeps_the_cost_of_the_rules_that_ran() {
+    let terms = vec!["false"; COSTLY_NODES].join(",");
+    let text = format!(
+        "broken:\n  variations: {{a: 1}}\n  targeting:\n    - query: '{{\"or\":[{terms}]}}'\n      variation: a\n  \
+         defaultRule: {{}}\n"
+    );
+    let flags = semaffore_testhelpers::flags(&text).unwrap().0;
+    let flag = prepared(&flags["broken"]);
+    let context = Context {
+        key: "u1".into(),
+        ..Context::default()
+    };
+    let outcome = evaluate(
+        &flag,
+        "broken",
+        &context,
+        EvalInputs::new(&Fixed, &semaffore_rules::NoSegments),
+    );
+    assert_eq!(outcome.error_code, Some(ErrorCode::FlagConfig));
+    let cost = outcome.costly_rule.unwrap();
+    assert_eq!(cost.rule_index, 0);
+    assert!(cost.nodes >= COSTLY_NODES, "{}", cost.nodes);
 }
