@@ -82,8 +82,8 @@ the commit of a release tag, and downloads that release only when its `checksums
 1. Get the commit of the new tag: `gh api repos/BlackbirdWorks/toolkit/commits/vX.Y.Z --jq .sha`.
 2. Get the hash: `gh release download vX.Y.Z --repo BlackbirdWorks/toolkit --pattern checksums.txt --output - | sha256sum`.
 3. In `.github/workflows/`, replace the commit and its `# vX.Y.Z` comment on every `uses:` line of a toolkit action, and
-   the two `env` values in every workflow that has them. Change all of them in one pull request: an update bot changes the
-   commit only.
+   the two `env` values in every workflow that has them. Change all of them in one pull request. Dependabot leaves toolkit
+   alone (`.github/dependabot.yml`): it would change the commit only.
 4. Change the version named in `Taskfile.yml`, `README.md` and `fuzz/README.md`.
 
 ## What is published

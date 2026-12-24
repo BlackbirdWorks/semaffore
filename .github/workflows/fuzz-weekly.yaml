@@ -108,10 +108,16 @@ jobs:
           require-checksum: "true"
       # an empty time takes the target's own one from fuzz/targets.yaml; another one must be from 10s to 30m
       - name: Run fuzz target
-        run: >-
-          toolkit fuzz run --lang rust --config fuzz/targets.yaml
-          --target "$FUZZ_TARGET" --keep-dir fuzz/kept --minimise --max-kept-bytes 8MiB
-          --min-seconds 10s --max-seconds 30m --seconds "$FUZZ_TIME"
+        # toolkit v0.2.2 does not fail when it cannot replace or bound the kept corpus: it only leaves out the
+        # "-> kept" line, so that line is required here.
+        run: |
+          set -euo pipefail
+          toolkit fuzz run --lang rust --config fuzz/targets.yaml \
+            --target "$FUZZ_TARGET" --keep-dir fuzz/kept --minimise --max-kept-bytes 8MiB \
+            --min-seconds 10s --max-seconds 30m --seconds "$FUZZ_TIME" | tee "$RUNNER_TEMP/fuzz.log"
+          grep -q "^-> kept [0-9]* inputs of $FUZZ_TARGET," "$RUNNER_TEMP/fuzz.log" || {
+            echo "::error::the kept corpus of $FUZZ_TARGET was not minimised and bounded"; exit 1
+          }
       - name: Upload crashing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
