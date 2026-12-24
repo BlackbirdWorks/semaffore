@@ -3,6 +3,7 @@
 //! [`Bootstrap::ignored`]; one the relay cannot run without is refused.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 
 use serde::Deserialize;
 use serde::de::{MapAccess, Visitor};
@@ -493,6 +494,8 @@ pub struct Listener {
     /// Protocols.
     #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub protocols: Vec<Protocol>,
+    /// Most open connections, 0 or unset for no cap. semaphore has no such key and refuses a file that has it.
+    pub max_connections: Option<i64>,
 }
 
 /// Shutdown tuning.
@@ -1153,6 +1156,12 @@ impl Bootstrap {
         self.server.check_streaming(&mut errs);
         self.validate_config_sync(&mut errs);
         for (index, listener) in self.server.listeners.iter().enumerate() {
+            if listener.max_connections.is_some_and(|max| max < 0) {
+                errs.push(ConfigError::invalid(
+                    format!("server.listeners[{index}].maxConnections"),
+                    "expected zero (no cap) or more",
+                ));
+            }
             if !valid_name(&listener.name) {
                 errs.push(ConfigError::invalid(
                     format!("server.listeners[{index}].name"),
@@ -1394,6 +1403,14 @@ impl Secret {
 }
 
 impl Listener {
+    /// The most open connections of the listener; `None` for no cap (`maxConnections` unset, null or zero).
+    #[must_use]
+    pub fn connection_cap(&self) -> Option<NonZeroUsize> {
+        self.max_connections
+            .and_then(|max| usize::try_from(max).ok())
+            .and_then(NonZeroUsize::new)
+    }
+
     /// The protocols and the `tls` block (`validate_listener_tls.go`): `h2` is TLS (with a generated certificate when the
     /// listener gives none), `h2c` is cleartext and refuses both. The first failure is returned, never a value.
     fn validate_tls(&self, base: &str) -> Result<(), ConfigError> {
