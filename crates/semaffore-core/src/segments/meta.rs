@@ -3,8 +3,8 @@
 //!
 //! The state of a connection (is the read denied, when is the next try, has the denial been told) belongs to the
 //! connection, as semaphore keeps it on the provider that every flag set shares: [`ConnStates`] hands one
-//! [`ConnState`] to every flag set that uses the connection. One read per connection covers the segments of all the
-//! flag sets ([`Segments::watch_pass_lines`]).
+//! [`ConnState`] to every flag set that uses the connection. One read per connection covers the segments of one
+//! segments file, whichever flag sets list it ([`Segments::watch_pass_lines`]); the metadata table is the file's too.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
