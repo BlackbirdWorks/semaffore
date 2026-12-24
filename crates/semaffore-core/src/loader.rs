@@ -2020,7 +2020,42 @@ impl Loader {
         self.outbox.take()
     }
 
-    /// What the merge took in place of the last answer: it stands for what this lane published.
+    /// What the merge took in place of the last answer: it stands for what this lane published. Call it with what
+    /// [`Gather::publish`] gives back, before [`Loader::keep`].
+    ///
+    /// On a loader that is not a lane nothing was published to the gather, so there is no such answer.
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::AtomicBool;
+    ///
+    /// use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+    /// use semaffore_core::state::{Registry, Status};
+    ///
+    /// let cfg = LoaderConfig {
+    ///     unusable: BTreeMap::new(),
+    ///     set_sources: vec![SetSource {
+    ///         connection: "mem".to_owned(),
+    ///         prefix: Some("sets/".to_owned()),
+    ///         key: None,
+    ///     }],
+    ///     default_set: None,
+    /// };
+    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let loader = Loader::new(cfg, BTreeMap::new(), registry, status);
+    /// let (gather, mut lanes) = loader.into_lanes();
+    /// let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// for lane in &mut lanes {
+    ///     runtime.block_on(lane.marked_pass(&AtomicBool::new(false)));
+    ///     let key = lane.lane_key().cloned().unwrap();
+    ///     let out = lane.take_out().unwrap();
+    ///     if let Some(merged) = gather.publish(&key, out) {
+    ///         lane.answered(&merged);
+    ///     }
+    ///     lane.keep(&gather);
+    /// }
+    /// ```
     pub fn answered(&mut self, merged: &LaneOut) {
         self.published = Some(merged.clone());
     }
@@ -4366,6 +4401,45 @@ impl Loader {
     /// One pass of a lane: discover the flag sets and load what changed. What it serves is ready for the [`Gather`]
     /// ([`Loader::take_out`]), which decides the claims, publishes and tells the readiness. Whoever drops the pass at a
     /// bound sets `abandoned` first, for the span.
+    ///
+    /// Call it on the lanes of [`Loader::into_lanes`]. On a loader that is not a lane the pass reads and returns its
+    /// report, but has no [`Loader::lane_key`] to publish under, so nothing is served, and [`Loader::keep`] does
+    /// nothing: what it built stays waiting.
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::AtomicBool;
+    ///
+    /// use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+    /// use semaffore_core::state::{Readiness, Registry, Status};
+    ///
+    /// // a connection that does not exist: the pass of its lane fails and the relay is not ready
+    /// let cfg = LoaderConfig {
+    ///     unusable: BTreeMap::new(),
+    ///     set_sources: vec![SetSource {
+    ///         connection: "mem".to_owned(),
+    ///         prefix: Some("sets/".to_owned()),
+    ///         key: None,
+    ///     }],
+    ///     default_set: None,
+    /// };
+    /// let status = Arc::new(Status::new());
+    /// let loader = Loader::new(cfg, BTreeMap::new(), Arc::new(Registry::new()), Arc::clone(&status));
+    /// let (gather, mut lanes) = loader.into_lanes();
+    /// let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// for lane in &mut lanes {
+    ///     lane.keep(&gather);
+    ///     let report = runtime.block_on(lane.marked_pass(&AtomicBool::new(false)));
+    ///     assert_eq!(report.failures, 1);
+    ///     let key = lane.lane_key().cloned().unwrap();
+    ///     if let Some(merged) = lane.take_out().and_then(|out| gather.publish(&key, out)) {
+    ///         lane.answered(&merged);
+    ///     }
+    ///     lane.keep(&gather);
+    /// }
+    /// assert_eq!(status.readiness(), Readiness::NotReady("flag-source-unread"));
+    /// ```
     pub async fn marked_pass(&mut self, abandoned: &AtomicBool) -> PassReport {
         let causes = std::mem::take(&mut self.causes);
         let mut span = BackgroundSpan::start_linked(

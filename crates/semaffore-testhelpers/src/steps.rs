@@ -7,7 +7,12 @@ use semaffore_core::loader::{Loader, LoaderStats, PassReport};
 /// The lanes of a loader, stepped by a test.
 ///
 /// Each place has a lane of its own and the [`Gather`] merges what they read, as the relay runs them, but a pass runs
-/// when the test asks for it and the lanes take turns in the order of the configuration.
+/// when the test asks for it and the lanes take turns in the order of the configuration. After each pass every lane
+/// keeps what the merge now serves of its builds, as a lane that waits in the relay does when a pass of another place
+/// releases one.
+///
+/// What differs from the relay: lanes never run at the same time, a pass has no time bound and its panic is not caught,
+/// nothing is restored from or written to the cache directory, and changed places of a reload are not followed.
 ///
 /// ```
 /// use std::collections::BTreeMap;
@@ -67,6 +72,16 @@ impl Steps {
         self.loader
     }
 
+    /// One pass of the lane at `at`, then every lane keeps what the merge now serves of it.
+    async fn step(&mut self, at: usize) -> Option<PassReport> {
+        let report = step(self.lanes.get_mut(at)?, &self.gather).await;
+        // the relay wakes the lane whose build was released; keeping in the others does nothing
+        for lane in &mut self.lanes {
+            lane.keep(&self.gather);
+        }
+        Some(report)
+    }
+
     /// One pass of every lane: each is merged and kept before the next one starts. The report is the sum of what the
     /// lanes say, before the merge decides who has a claim.
     pub async fn pass(&mut self) -> PassReport {
@@ -74,8 +89,10 @@ impl Steps {
             self.gather.settle_empty();
         }
         let mut sum = PassReport::default();
-        for lane in &mut self.lanes {
-            let report = step(lane, &self.gather).await;
+        for at in 0..self.lanes.len() {
+            let Some(report) = self.step(at).await else {
+                continue;
+            };
             sum.sets = sum.sets.saturating_add(report.sets);
             sum.flags = sum.flags.saturating_add(report.flags);
             sum.failures = sum.failures.saturating_add(report.failures);
@@ -85,11 +102,11 @@ impl Steps {
 
     /// One pass of the lane of `place` and of no other; none when no lane looks at it.
     pub async fn pass_of(&mut self, place: usize) -> Option<PassReport> {
-        let lane = self
+        let at = self
             .lanes
-            .iter_mut()
-            .find(|lane| lane.lane_place() == Some(place))?;
-        Some(step(lane, &self.gather).await)
+            .iter()
+            .position(|lane| lane.lane_place() == Some(place))?;
+        self.step(at).await
     }
 
     /// What the lanes counted, together.

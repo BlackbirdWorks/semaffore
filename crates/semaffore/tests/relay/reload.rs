@@ -2021,6 +2021,66 @@ async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() 
     assert!(!defines_beta(&rig), "the file of the other connection");
 }
 
+/// A build that lost a claim is kept by its lane as soon as a pass of another place releases it, before its own next
+/// pass, as a lane that waits in the relay is told to: the provider of the build it served before is dropped.
+#[tokio::test]
+async fn a_released_build_is_kept_before_the_next_pass_of_its_lane() {
+    let mem = Arc::new(Mem::default());
+    let set = |name: &str, key: &str, segments: &str| {
+        format!(
+            "name: {name}\napiKeys: [{key}]\nflags:\n  - key: f.yaml\nsegments:\n  - key: {segments}.yaml\n"
+        )
+    };
+    mem.put("f.yaml", &flag_file(1));
+    for name in ["before", "after"] {
+        mem.put(&format!("{name}.yaml"), STATIC_SEGMENTS);
+    }
+    mem.put("one/s.yaml", &set("first", KEY, "before"));
+    mem.put("two/s.yaml", &set("second", "second-key", "before"));
+    let source: Arc<dyn Source> = Arc::<Mem>::clone(&mem);
+    let cfg = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: ["one/", "two/"]
+            .map(|prefix| SetSource {
+                connection: "mem".to_owned(),
+                prefix: Some(prefix.to_owned()),
+                key: None,
+            })
+            .into(),
+        default_set: None,
+    };
+    let registry = Arc::new(Registry::new());
+    let loader = Loader::new(
+        cfg,
+        BTreeMap::from([("mem".to_owned(), source)]),
+        Arc::clone(&registry),
+        Arc::new(Status::new()),
+    );
+    let mut loader = semaffore_testhelpers::Steps::new(loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::segments::ConnStates::default(),
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
+    }));
+    loader.pass().await;
+    // the new build of the second claims the key of the first, which keeps it
+    mem.put("two/s.yaml", &set("second", KEY, "after"));
+    loader.pass_of(1).await.unwrap();
+    assert_eq!(
+        loader.stats().segment_providers_held,
+        3,
+        "the loser is not kept: the served one and its own are held"
+    );
+    mem.put("one/s.yaml", &set("first", "another-key", "before"));
+    loader.pass_of(0).await.unwrap();
+    assert!(registry.load().resolve(KEY).is_some(), "released");
+    assert_eq!(loader.stats().segment_providers_held, 2, "and kept");
+}
+
 /// The listing of an entry that a served set file no longer has is not held.
 #[tokio::test]
 async fn the_listing_of_a_removed_entry_is_not_held() {

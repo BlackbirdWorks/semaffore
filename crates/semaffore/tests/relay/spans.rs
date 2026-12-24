@@ -564,15 +564,17 @@ async fn readyz_waits_for_no_snapshot_of_a_store_that_does_not_connect() {
         ];
         let mut prepared = Rig::prepare(&files, "").await;
         let shared: Arc<dyn Store> = Arc::<Undialled>::clone(&store);
-        prepared.loader = prepared.loader.with_segments(SegmentSetup {
-            call: semaffore_core::segments::CallBound::default(),
-            stores: [("mem".to_owned(), shared)].into(),
-            prefixes: BTreeMap::default(),
-            clock: Arc::new(ManualTicker::default()),
-            lru: None,
-            states: semaffore_core::segments::ConnStates::default(),
-            max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+        prepared.loader = prepared.loader.with(|loader| {
+            loader.with_segments(SegmentSetup {
+                call: semaffore_core::segments::CallBound::default(),
+                stores: [("mem".to_owned(), shared)].into(),
+                prefixes: BTreeMap::default(),
+                clock: Arc::new(ManualTicker::default()),
+                lru: None,
+                states: semaffore_core::segments::ConnStates::default(),
+                max_id: 0,
+                normalize: semaffore_core::segments::Normalize::None,
+            })
         });
         prepared.loader.pass().await;
         prepared.state.settings = Arc::new(ServerSettings {
