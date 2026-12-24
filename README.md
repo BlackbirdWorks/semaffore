@@ -169,8 +169,8 @@ server:
 
 ## Memory allocator
 
-The relay binary uses [mimalloc](https://github.com/microsoft/mimalloc) as its global allocator: less CPU per request
-and less memory under load than the system allocator. The start log names it (`memory allocator`, field `allocator`).
+The relay binary uses [mimalloc](https://github.com/microsoft/mimalloc) as its global allocator (CPU and memory against
+the system allocator are measured: see the pull request that added it). The start log names it (`memory allocator`, field `allocator`).
 Its `secure` mode (guard pages, randomised and encoded free lists against heap exploits, at some cost in speed that was
 not measured here) is off. A build under Miri or a sanitizer keeps the system allocator. The libraries choose none.
 

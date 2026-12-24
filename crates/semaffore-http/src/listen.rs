@@ -194,6 +194,12 @@ impl Connections {
 
     /// How many of the connections accepted so far have a socket that sends without delay (`TCP_NODELAY`), as every
     /// one should.
+    ///
+    /// ```
+    /// use semaffore_http::listen::Connections;
+    ///
+    /// assert_eq!(Connections::new(None).accepted_without_delay(), 0);
+    /// ```
     #[must_use]
     pub fn accepted_without_delay(&self) -> usize {
         self.without_delay.load(Ordering::Relaxed)
