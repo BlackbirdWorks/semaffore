@@ -151,15 +151,15 @@ pub struct Parts {
 pub async fn admin_keys(bootstrap: &Bootstrap, var: &Lookup) -> Result<Vec<ApiKey>, WireError> {
     let mut keys = Vec::with_capacity(bootstrap.auth.admin_keys.len());
     for (index, key) in bootstrap.auth.admin_keys.iter().enumerate() {
-        let text = match key {
-            AdminKey::Plain(text) => Some(text.clone()),
+        match key {
+            AdminKey::Plain(plain) => keys.push(plain.clone()),
             AdminKey::Secret(secret) => {
-                semaffore_core::secret::resolve_secret_with(Some(secret), var)
+                let text = semaffore_core::secret::resolve_secret_with(Some(secret), var)
                     .await
-                    .map_err(|_| WireError::AdminKey(index))?
+                    .map_err(|_| WireError::AdminKey(index))?;
+                keys.extend(text.map(ApiKey::from));
             }
-        };
-        keys.extend(text.map(ApiKey::from));
+        }
     }
     Ok(keys)
 }
@@ -290,6 +290,9 @@ async fn build_valkey(
     options: &GlideOptions,
     var: &Lookup,
 ) -> Result<Built, WireError> {
+    if valkey.password.is_some() && !valkey.tls.as_ref().is_some_and(|tls| tls.enable) {
+        tracing::warn!(connection = %name, "valkey password is sent without TLS");
+    }
     let store = Arc::new(
         Box::pin(ValkeyStore::connect_with(name, valkey, options, var))
             .await?
