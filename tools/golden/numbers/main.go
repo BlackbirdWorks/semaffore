@@ -1,8 +1,8 @@
 // Command numbers records how semaphore compares the numbers of a context with number literals: each query of a table
-// against each context, read as the relay reads a request body (jsonkit, then whole numbers become ints). Usage:
+// against each context, read as the relay reads a request body (jsonkit, then whole numbers become ints). Run it from this
+// directory:
 //
-//	cd <semaphore> && GOWORK=off go run <semaffore>/tools/golden/numbers/main.go \
-//	    > <semaffore>/crates/semaffore-rules/tests/go_number_rows.json
+//	go run . > ../../../crates/semaffore-rules/tests/go_number_rows.json
 package main
 
 import (

@@ -6,12 +6,16 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/sdkwriter.rs"]
+pub mod sdkwriter;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use base64::Engine as _;
+use sdkwriter::SdkWriter;
 use semaffore_testhelpers::{GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, free_port, wait_until};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -1255,14 +1259,15 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         docker(&["exec", &valkey_id, "valkey-cli", "-p", &vp, "PING"]) == "PONG"
     })
     .await;
-    for (key, members) in [
-        ("semaphore:segment:{beta}", ["alice", "carol"]),
-        ("semaphore:segment:{staff}", ["bob", "dave"]),
-    ] {
-        let mut args = vec!["exec", &valkey_id, "valkey-cli", "-p", &vp, "SADD", key];
-        args.extend(members);
-        docker(&args);
-    }
+    // the segments as the Go SDK writes them
+    let written = SdkWriter::build().run(
+        valkey_port,
+        &[
+            serde_json::json!({"op": "set", "segment": "beta", "mode": "snapshot", "members": ["alice", "carol"]}),
+            serde_json::json!({"op": "set", "segment": "staff", "mode": "lookup", "members": ["bob", "dave"]}),
+        ],
+    );
+    assert_eq!(written.len(), 2, "one answer for each step");
 
     // the bucket, through the SDK as the other emulator rows do
     let word = decode(WORD_B64);
