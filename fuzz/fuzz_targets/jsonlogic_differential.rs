@@ -40,8 +40,9 @@ fuzz_target!(|data: &[u8]| {
         assert!(steps <= MAX_STEPS, "{rule}");
         assert!(query.terms.is_empty(), "{rule}");
     }
-    if differential::known(&rule).is_none()
-        && let Some(row) = ROWS.get(&differential::key(&rule, &context))
+    if let Some(known) = differential::known(&rule) {
+        assert!(differential::KNOWN.contains(&known), "{}", known.name);
+    } else if let Some(row) = ROWS.get(&differential::key(&rule, &context))
         && let Some(difference) = differential::difference(row)
     {
         panic!("{difference}");
