@@ -1,0 +1,5 @@
+static
+content-type: text/plain
+x-api-key: first
+
+{"context":{"targetingKey":"user-1","email":"john@example.com","age":42,"company":{"id":"x"},"country":"FR"}}

@@ -10,6 +10,7 @@ use axum::body::Body;
 use axum::http::Request;
 use opentelemetry::trace::SpanKind;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
+use semaffore_core::inprocess::InProcess;
 use semaffore_core::segments::{
     Command, DialState, MetaRead, Reply, SegmentSetup, Store, StoreError, default_key,
 };
@@ -404,6 +405,8 @@ async fn span_attributes_of_the_bootstrap_and_the_flag() {
 struct Undialled {
     inner: MemoryStore,
     dialing: AtomicBool,
+    /// The outcome of the first dial.
+    after: DialState,
 }
 
 impl Store for Undialled {
@@ -411,7 +414,7 @@ impl Store for Undialled {
         if self.dialing.load(Ordering::SeqCst) {
             DialState::Connecting
         } else {
-            DialState::Connected
+            self.after
         }
     }
 
@@ -492,6 +495,7 @@ async fn readyz_waits_for_the_first_dial_of_the_segment_stores_in_use() {
         let store = Arc::new(Undialled {
             inner: MemoryStore::new(),
             dialing: AtomicBool::new(true),
+            after: DialState::Connected,
         });
         let files = [
             ("flagsets/s.yaml", SET.replace("KEY", &decode(TENANT))),
@@ -535,5 +539,50 @@ async fn readyz_waits_for_the_first_dial_of_the_segment_stores_in_use() {
         );
         store.dialing.store(true, Ordering::SeqCst);
         assert_eq!(readyz(&prepared.state).await.0, 200, "{}: stays", case.name);
+    }
+}
+
+/// A snapshot segment is waited for until its store has failed to connect: the flag is refused then, and the relay
+/// serves the rest.
+#[tokio::test]
+async fn readyz_waits_for_no_snapshot_of_a_store_that_does_not_connect() {
+    for (after, want) in [(DialState::Connected, 503), (DialState::Failed, 200)] {
+        let store = Arc::new(Undialled {
+            inner: MemoryStore::new(),
+            dialing: AtomicBool::new(true),
+            after,
+        });
+        store.inner.set_down(true);
+        let files = [
+            ("flagsets/s.yaml", SET.replace("KEY", &decode(TENANT))),
+            ("flags.yaml", FLAGS.to_owned()),
+            ("segs.yaml", SEGMENTS.replace("lookup", "snapshot")),
+        ];
+        let mut prepared = Rig::prepare(&files, "").await;
+        let shared: Arc<dyn Store> = Arc::<Undialled>::clone(&store);
+        prepared.loader = prepared.loader.with_segments(SegmentSetup {
+            call: semaffore_core::segments::CallBound::default(),
+            stores: [("mem".to_owned(), shared)].into(),
+            prefixes: BTreeMap::default(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            states: semaffore_core::segments::ConnStates::default(),
+            max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
+        });
+        prepared.loader.pass().await;
+        prepared.state.settings = Arc::new(ServerSettings {
+            in_process: Some(Arc::new(InProcess::default())),
+            snapshot_wait: Arc::new(StoreWait::new(
+                Duration::from_secs(3600),
+                Arc::new(ManualTicker::default()),
+            )),
+            ..ServerSettings::default()
+        });
+        let (status, body) = readyz(&prepared.state).await;
+        assert_eq!(status, 503, "{after:?}, dialling: {body}");
+        assert!(body.contains("waiting-for-snapshot-segments"), "{body}");
+        store.dialing.store(false, Ordering::SeqCst);
+        assert_eq!(readyz(&prepared.state).await.0, want, "{after:?}");
     }
 }

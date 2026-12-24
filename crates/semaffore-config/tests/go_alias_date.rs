@@ -132,29 +132,29 @@ fn a_date_of_the_bootstrap_file_is_no_string() {
     );
 }
 
-/// The first are no list or an empty list, so a flag set that is public, as in semaphore. A null entry is kept as an
-/// empty key, which the relay refuses: it never makes a set public (semaphore drops the entry).
+/// No list or an empty list reads as no keys. A null or empty entry refuses the file, as in semaphore.
 #[test]
 fn the_forms_of_api_keys_and_the_keys_they_give() {
     struct Case {
         input: &'static str,
-        want: &'static [&'static str],
+        want: Option<&'static [&'static str]>,
     }
     let case = |input, want| Case { input, want };
     let cases = [
-        case("name: x\n", &[]),
-        case("apiKeys:\n", &[]),
-        case("apiKeys: null\n", &[]),
-        case("apiKeys: ~\n", &[]),
-        case("apiKeys: []\n", &[]),
-        case("apiKeys: [~]\n", &[""]),
-        case("apiKeys: [null]\n", &[""]),
-        case("apiKeys: [null,]\n", &[""]),
-        case("apiKeys:\n  -\n", &[""]),
-        case("apiKeys: [!!null \"\"]\n", &[""]),
-        case("apiKeys: [\"\"]\n", &[""]),
-        case("apiKeys: [~, a]\n", &["", "a"]),
-        case("apiKeys: [a, ~]\n", &["a", ""]),
+        case("name: x\n", Some(&[][..])),
+        case("apiKeys:\n", Some(&[])),
+        case("apiKeys: null\n", Some(&[])),
+        case("apiKeys: ~\n", Some(&[])),
+        case("apiKeys: []\n", Some(&[])),
+        case("apiKeys: [a]\n", Some(&["a"])),
+        case("apiKeys: [~]\n", None),
+        case("apiKeys: [null]\n", None),
+        case("apiKeys: [null,]\n", None),
+        case("apiKeys:\n  -\n", None),
+        case("apiKeys: [!!null \"\"]\n", None),
+        case("apiKeys: [\"\"]\n", None),
+        case("apiKeys: [~, a]\n", None),
+        case("apiKeys: [a, ~]\n", None),
     ];
     for case in cases {
         let got = SetFile::from_yaml(case.input).map(|file| {
@@ -163,8 +163,70 @@ fn the_forms_of_api_keys_and_the_keys_they_give() {
                 .map(|key| key.expose().to_owned())
                 .collect::<Vec<_>>()
         });
-        let want = case.want.iter().map(|&key| key.to_owned()).collect();
-        assert_eq!(got.ok(), Some(want), "{:?}", case.input);
+        let want = case
+            .want
+            .map(|keys| keys.iter().map(|&key| key.to_owned()).collect());
+        assert_eq!(got.ok(), want, "{:?}", case.input);
+    }
+}
+
+/// A file with a repeated key and a bad `apiKeys` or `public` value: which of the two semaphore v1.15.0 names
+/// (`DecodeSetFile`). `yaml.v3` sees a repeated key of the file itself before it reads a field; one further down does
+/// not stop the reading, or is never read, so the fault of the key settings is the answer.
+#[test]
+fn a_repeated_key_and_a_bad_key_setting_give_the_fault_that_semaphore_names() {
+    struct Case {
+        name: &'static str,
+        input: &'static str,
+        keys: bool,
+    }
+    let case = |name, input, keys| Case { name, input, keys };
+    let cases = [
+        case(
+            "in an unknown field",
+            "x: {a: 1, a: 2}\napiKeys: [~]\n",
+            true,
+        ),
+        case(
+            "in an unknown field, public",
+            "x: {a: 1, a: 2}\npublic: 3\n",
+            true,
+        ),
+        case(
+            "in an entry before",
+            "flags: [{key: a, key: b}]\napiKeys: [~]\n",
+            true,
+        ),
+        case(
+            "in an entry after",
+            "apiKeys: [~]\nflags: [{key: a, key: b}]\n",
+            true,
+        ),
+        case(
+            "flags as a map",
+            "flags: {a: 1, a: 2}\napiKeys: [~]\n",
+            true,
+        ),
+        case(
+            "of the file before",
+            "name: a\nname: b\napiKeys: [~]\n",
+            false,
+        ),
+        case(
+            "of the file after",
+            "apiKeys: [~]\nname: a\nname: b\n",
+            false,
+        ),
+        case("apiKeys itself", "apiKeys: [a]\napiKeys: [~]\n", false),
+    ];
+    for Case { name, input, keys } in cases {
+        let got = SetFile::from_yaml(input);
+        assert!(got.is_err(), "{name}");
+        assert_eq!(
+            matches!(got, Err(ConfigError::SetFileKeys { .. })),
+            keys,
+            "{name}: {got:?}"
+        );
     }
 }
 

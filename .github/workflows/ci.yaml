@@ -203,8 +203,8 @@ jobs:
           cache-dependency-path: tools/sdkwriter/go.sum
       - name: Pull the images
         run: |
-          # semaphore v1.13.0, gopherstack 1.10.4 and valkey 9.1, by digest
-          docker pull ghcr.io/blackbirdworks/semaphore@sha256:fed623ef20b7f6035ac4ed5622d87407623bbc1bb510fb45d03605a9acbdc69d
+          # semaphore v1.15.0, gopherstack 1.10.4 and valkey 9.1, by digest
+          docker pull ghcr.io/blackbirdworks/semaphore@sha256:d610110b56daf391af9ac65ae1cd695f08247ae6eee61db6aaa0b9ecc3a40523
           docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Compare the two relays
@@ -234,6 +234,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/deny.tgz" -C "$RUNNER_TEMP" --strip-components=1 --wildcards '*/cargo-deny'
       - name: Check advisories, bans, licenses and sources
         run: '"$RUNNER_TEMP/cargo-deny" --locked check'
+      # fuzz/ is a workspace of its own with its own lock file. No licence check there: libfuzzer-sys is partly NCSA,
+      # which the policy does not allow, and the fuzz binaries are not distributed.
+      - name: Check advisories, bans and sources of the fuzz workspace
+        run: '"$RUNNER_TEMP/cargo-deny" --manifest-path fuzz/Cargo.toml --locked check advisories bans sources'
 
   # Secret scan of every commit of the pull request (the whole history on a push to main). Pinned release binary with checksum. Local equivalent: task secrets-check.
   secrets:
@@ -480,8 +484,8 @@ jobs:
           cache-dependency-path: tools/sdkwriter/go.sum
       - name: Pull the images
         run: |
-          # semaphore v1.13.0, gopherstack 1.10.4 and valkey 9.1, by digest (as the emulator and differential jobs)
-          docker pull ghcr.io/blackbirdworks/semaphore@sha256:fed623ef20b7f6035ac4ed5622d87407623bbc1bb510fb45d03605a9acbdc69d
+          # semaphore v1.15.0, gopherstack 1.10.4 and valkey 9.1, by digest (as the emulator and differential jobs)
+          docker pull ghcr.io/blackbirdworks/semaphore@sha256:d610110b56daf391af9ac65ae1cd695f08247ae6eee61db6aaa0b9ecc3a40523
           docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       # one run of each test: lcov.info has all of them, plain.info those without the emulator tests. Outside the checkout,

@@ -18,7 +18,7 @@ use semaffore_rules::SegmentTerm;
 
 use crate::cache::SetRecord;
 use crate::flush::Flusher;
-use crate::inprocess::InProcessForms;
+use crate::inprocess::{Awaited, InProcessForms};
 use crate::loader::Refusal;
 use crate::pretag::PreTags;
 use crate::report::ContentDigest;
@@ -69,6 +69,8 @@ pub struct FlagSetState {
     counters: Counted,
     /// What a bulk over the whole set asks the segments, made when the flag set goes into a snapshot.
     whole_terms: WholeTerms,
+    /// What the readiness looks at with in-process evaluation on, made when the flag set goes into a snapshot.
+    pub(crate) awaited: Awaited,
 }
 
 /// The distinct `segment()` terms of the flags that each [`Segments`] serves.
@@ -149,6 +151,7 @@ impl FlagSetState {
             forms: InProcessForms::default(),
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
+            awaited: Awaited::default(),
         }
     }
 
@@ -359,6 +362,7 @@ impl Snapshot {
         // here, at load, and not by the first request
         for set in named.values().chain(&public) {
             set.whole_terms();
+            set.prepare_awaited();
         }
         Self {
             sets: named,
@@ -407,6 +411,7 @@ impl Snapshot {
             forms: InProcessForms::default(),
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
+            awaited: Awaited::default(),
         }
     }
 
@@ -450,6 +455,7 @@ impl Snapshot {
             forms: InProcessForms::default(),
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
+            awaited: Awaited::default(),
         }
     }
 

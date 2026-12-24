@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use crate::Rig;
 
-const SET: &str = "name: s\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n";
+const SET: &str =
+    "name: s\npublic: true\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n";
 const SEGMENTS: &str = "apiVersion: semaphore/v1
 kind: Segments
 segments:

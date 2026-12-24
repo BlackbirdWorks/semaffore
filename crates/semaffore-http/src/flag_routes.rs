@@ -12,6 +12,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
 use jiff::fmt::rfc2822;
+use semaffore_core::inprocess::Configuration;
 use semaffore_core::trace::{Attr, SpanKind, Trace};
 use serde::Serialize;
 
@@ -23,6 +24,10 @@ use crate::server::AppState;
 
 /// The largest body of a flag configuration request (semaphore `helper.MaxBodyBytes`).
 const MAX_BODY_BYTES: u64 = 1 << 20;
+
+/// A request that lists more names than this is answered on a blocking thread. The tag hashes every name of the list,
+/// repeats included, as semaphore does, and a body within the limit holds a few hundred thousand of them.
+const INLINE_NAMES: usize = 256;
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -70,8 +75,18 @@ pub async fn flag_change(State(state): State<AppState>, request: Request) -> Res
         Ok(admitted) => admitted,
         Err(refusal) => return refused(refusal),
     };
-    let change = admitted.set.as_deref().map(|set| set.flag_change());
-    let Some(Ok(change)) = change else {
+    let Some(set) = &admitted.set else {
+        return internal_error();
+    };
+    let in_process = &state.settings.in_process;
+    let make = || {
+        let (set, in_process) = (Arc::clone(set), in_process.clone());
+        move || set.flag_change(in_process.as_deref())
+    };
+    let Ok(change) = set
+        .flag_change_once(&state.settings.builds, in_process.as_deref(), make)
+        .await
+    else {
         return internal_error();
     };
     if matches_tag(&parts.headers, change.tag.as_bytes()) {
@@ -115,6 +130,20 @@ fn http_date(at: Timestamp) -> Option<HeaderValue> {
     HeaderValue::from_str(&text).ok()
 }
 
+/// The answer for the flags of `wanted`, and how many are in its body when it has one.
+fn listed_answer(
+    configuration: &Configuration,
+    headers: &HeaderMap,
+    wanted: &[String],
+) -> (Response, Option<usize>) {
+    let tag = configuration.tag(wanted);
+    if matches_tag(headers, tag.as_bytes()) {
+        return (not_modified(&tag), None);
+    }
+    let (body, listed) = configuration.body(wanted);
+    (stored(body, &tag), Some(listed))
+}
+
 /// `POST /v1/flag/configuration`: the flags that the request lists, in full.
 pub async fn flag_configuration(
     State(state): State<AppState>,
@@ -142,7 +171,14 @@ pub async fn flag_configuration(
     let (Some(set), Some(shown)) = (&admitted.set, &state.settings.in_process) else {
         return internal_error();
     };
-    let Ok(configuration) = set.flag_configuration(shown) else {
+    let make = || {
+        let (set, shown) = (Arc::clone(set), Arc::clone(shown));
+        move || set.flag_configuration(&shown)
+    };
+    let Ok(configuration) = set
+        .flag_configuration_once(&state.settings.builds, shown, make)
+        .await
+    else {
         return json_body(
             StatusCode::INTERNAL_SERVER_ERROR,
             &ConfigurationError {
@@ -151,17 +187,23 @@ pub async fn flag_configuration(
             },
         );
     };
-    let tag = configuration.tag(&wanted);
-    let mut response = if matches_tag(&parts.headers, tag.as_bytes()) {
-        not_modified(&tag)
+    let long = wanted.len() > INLINE_NAMES;
+    let headers = parts.headers;
+    let answer = move || listed_answer(&configuration, &headers, &wanted);
+    let answered = if long {
+        tokio::task::spawn_blocking(answer).await
     } else {
-        let (body, listed) = configuration.body(&wanted);
+        Ok(answer())
+    };
+    let Ok((mut response, listed)) = answered else {
+        return internal_error();
+    };
+    if let Some(listed) = listed {
         span.set(
             "flagConfiguration.configurationSize",
             Attr::Int(i64::try_from(listed).unwrap_or(i64::MAX)),
         );
-        stored(body, &tag)
-    };
+    }
     if let Some(date) = modified_of(&admitted.snapshot, set).and_then(http_date) {
         response.headers_mut().insert(header::LAST_MODIFIED, date);
     }

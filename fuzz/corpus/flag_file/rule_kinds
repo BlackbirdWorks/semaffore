@@ -1,0 +1,14 @@
+f:
+  variations: {on: "a", off: "b"}
+  bucketingKey: company.id
+  targeting:
+    - {name: mail, query: 'email ew "@example.com"', percentage: {on: 90, off: 10}}
+    - {name: logic, query: '{"<": [{"var": "age"}, 18]}', variation: on}
+  defaultRule:
+    progressiveRollout:
+      initial: {variation: off, percentage: 0, date: 2026-01-01T00:00:00Z}
+      end: {variation: on, percentage: 100, date: 2026-12-01T00:00:00Z}
+  scheduledRollout:
+    - {date: 2026-03-01T00:00:00Z, targeting: [{name: logic, disable: true}]}
+    - {date: 2026-02-01T00:00:00Z, targeting: [{name: mail, percentage: {on: 50, off: 50}}]}
+  experimentation: {start: 2026-01-01T00:00:00Z, end: 2026-07-01T00:00:00Z}

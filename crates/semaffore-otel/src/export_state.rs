@@ -36,6 +36,7 @@ enum Class {
     Timeout,
     Dns,
     Tls,
+    Redirect,
     Other,
 }
 
@@ -91,6 +92,7 @@ impl Class {
             Self::Timeout => 2,
             Self::Dns => 3,
             Self::Tls => 4,
+            Self::Redirect => 5,
         }
     }
 
@@ -100,6 +102,7 @@ impl Class {
             2 => Self::Timeout,
             3 => Self::Dns,
             4 => Self::Tls,
+            5 => Self::Redirect,
             _ => Self::Other,
         }
     }
@@ -110,6 +113,7 @@ impl Class {
             Self::Timeout => "timeout",
             Self::Dns => "dns",
             Self::Tls => "tls",
+            Self::Redirect => "redirect",
             Self::Other => "other",
         }
     }
@@ -126,6 +130,9 @@ impl Class {
             Self::Dns => "the name does not resolve: check the host name and the DNS of the relay",
             Self::Tls => {
                 "the TLS handshake failed: check the https endpoint and the CA bundle of the relay"
+            }
+            Self::Redirect => {
+                "the collector answered with a redirect, which is refused: set the endpoint to the final address"
             }
             Self::Other => "the export failed",
         }
@@ -167,9 +174,12 @@ impl HttpClient for ObservingClient {
                 self.observed.status.store(0, Ordering::Relaxed);
             }
             Ok(response) => {
-                self.observed
-                    .class
-                    .store(Class::Other.code(), Ordering::Relaxed);
+                let class = if response.status().is_redirection() {
+                    Class::Redirect
+                } else {
+                    Class::Other
+                };
+                self.observed.class.store(class.code(), Ordering::Relaxed);
                 self.observed
                     .status
                     .store(response.status().as_u16(), Ordering::Relaxed);

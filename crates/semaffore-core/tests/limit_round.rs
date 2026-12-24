@@ -36,6 +36,8 @@ struct Files {
     bounds: Mutex<Vec<usize>>,
     /// Keys whose read and prefixes whose listing are refused.
     denied: Mutex<BTreeSet<String>>,
+    /// Keys whose listing alone is refused.
+    unlisted: Mutex<BTreeSet<String>>,
     set_listings: AtomicU64,
 }
 
@@ -85,6 +87,9 @@ impl Source for Shared {
         Box::pin(async move {
             self.0.request()?;
             self.0.refuses(prefix)?;
+            if self.0.unlisted.lock().unwrap().contains(prefix) {
+                return Err(SourceError::Denied);
+            }
             if prefix == "flagsets/" {
                 self.0.set_listings.fetch_add(1, Ordering::SeqCst);
             }
@@ -290,7 +295,7 @@ async fn a_set_of_several_files_is_served_only_whole() {
     rig.files.put("g.yaml", FLAGS);
     rig.files.put(
         "flagsets/s00.yaml",
-        "name: s00\nflags:\n  - key: f.yaml\n  - key: g.yaml\n",
+        "name: s00\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\n",
     );
     let mut served = Vec::new();
     for _ in 0..6 {
@@ -322,8 +327,10 @@ async fn a_file_with_no_content_is_asked_once_in_a_round() {
         rig.files.put("d/a.yaml", case.before.unwrap_or(FLAGS));
         rig.files.put("d/b.yaml", case.before.unwrap_or(FLAGS));
         rig.files.put("d/c.yaml", FLAGS);
-        rig.files
-            .put("flagsets/s00.yaml", "name: s00\nflags:\n  - prefix: d/\n");
+        rig.files.put(
+            "flagsets/s00.yaml",
+            "name: s00\npublic: true\nflags:\n  - prefix: d/\n",
+        );
         // the listing of the sets and the set file, then the listing of the folder
         rig.pass().await;
         rig.pass().await;
@@ -533,9 +540,10 @@ async fn readiness_until_served(rig: &mut Rig, sets: usize, seen: &mut Vec<Readi
     }
 }
 
-/// semaphore `Readiness.state`: a pass that only the request limit cut never says `degraded`.
+/// semaphore v1.15.0 `Readiness.state`: a read that the request limit holds back is a problem of its flag set file
+/// (`polling/load.go` `unreadable`) until a later pass makes it, so `degraded` meanwhile.
 #[tokio::test]
-async fn a_round_under_the_request_limit_is_never_degraded() {
+async fn a_round_under_the_request_limit_is_degraded_until_it_is_read() {
     struct Case {
         name: &'static str,
         limit: u32,
@@ -543,23 +551,23 @@ async fn a_round_under_the_request_limit_is_never_degraded() {
         want: (Vec<Readiness>, Vec<Readiness>),
     }
     let unread = Readiness::NotReady("flag-source-unread");
-    let empty = Readiness::Ready("empty");
+    let degraded = Readiness::Ready("degraded");
     let serving = Readiness::Ready("serving");
     let cases = [
         Case {
             name: "the limit is spent by the listing: no flag set file is read yet",
             limit: 1,
-            want: (vec![unread, empty, serving], vec![serving]),
+            want: (vec![unread, degraded, serving], vec![degraded, serving]),
         },
         Case {
             name: "one flag set file is read by the first pass",
             limit: 2,
-            want: (vec![empty, serving], vec![serving]),
+            want: (vec![degraded, serving], vec![degraded, serving]),
         },
         Case {
             name: "four flag set files are read by the first pass, not yet their flag file",
             limit: 5,
-            want: (vec![empty, serving], vec![serving]),
+            want: (vec![degraded, serving], vec![degraded, serving]),
         },
         Case {
             name: "one pass reads everything",
@@ -585,8 +593,32 @@ async fn a_round_under_the_request_limit_is_never_degraded() {
                 later.push(now);
             }
         }
+        // a limit below what one pass asks holds a read back again in a later one: the first recovery is what counts
+        if case.limit < 100 {
+            later.truncate(case.want.1.len());
+        }
         assert_eq!((first, later), case.want, "{}", case.name);
     }
+}
+
+/// A refused flag set file stays `degraded` while the request limit holds back the read of its next version.
+#[tokio::test]
+async fn a_refused_file_stays_degraded_while_its_read_is_held_back() {
+    let mut rig = rig_of(1, 1);
+    rig.files.put("flagsets/s00.yaml", "name: [");
+    // the listing, then the read
+    rig.pass().await;
+    rig.pass().await;
+    let mut seen = vec![rig.status.readiness()];
+    rig.files.put("flagsets/s00.yaml", "name: [[");
+    for _ in 0..4 {
+        rig.pass().await;
+        let now = rig.status.readiness();
+        if seen.last() != Some(&now) {
+            seen.push(now);
+        }
+    }
+    assert_eq!(seen, [Readiness::Ready("degraded")]);
 }
 
 #[tokio::test]
@@ -648,7 +680,10 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
         let log = capture_logs();
         let files = Arc::new(Files::default());
         for i in 0..case.sets {
-            files.put(&format!("flagsets/s{i:02}.yaml"), "flags: []\n");
+            files.put(
+                &format!("flagsets/s{i:02}.yaml"),
+                "public: true\nflags: []\n",
+            );
         }
         for i in 0..case.others {
             files.put(&format!("flagsets/other{i:02}.txt"), "x");
@@ -894,4 +929,178 @@ async fn a_paged_listing_over_the_request_limit_is_refused_with_no_page() {
     assert!(!paged, "over the limit: no page was answered");
     assert_eq!(files.requests.load(Ordering::SeqCst), 1, "over the limit");
     assert_eq!(source.refused(), 1, "over the limit");
+}
+
+/// semaphore v1.15.0 `failPrefix`: a flag set file with a prefix that cannot be listed is told in the log, though the
+/// pass is a partial one; once, and after a second pass when the flag set never loaded (semaphore `noteInvalid`).
+#[tokio::test]
+async fn a_prefix_that_cannot_be_listed_is_told_in_the_log() {
+    struct Case {
+        name: &'static str,
+        /// The prefix was listed before the refusal: its last content stands in.
+        held: bool,
+        /// What the log names, and the line of each pass after the refusal.
+        file: &'static str,
+        lines: [usize; 3],
+    }
+    let cases = [
+        Case {
+            name: "content stands in",
+            held: true,
+            file: "flags flags/p/",
+            lines: [1, 1, 1],
+        },
+        Case {
+            name: "the flag set never loaded",
+            held: false,
+            file: "flagsets/s00.yaml",
+            lines: [0, 1, 1],
+        },
+    ];
+    for case in cases {
+        let log = capture_logs();
+        let mut rig = rig_of(100, 1);
+        rig.files.put("p/f.yaml", FLAGS);
+        rig.files.put(
+            "flagsets/s00.yaml",
+            "name: s00\napiKeys: [set-00]\nflags:\n  - prefix: p/\n",
+        );
+        if case.held {
+            rig.pass().await;
+        }
+        rig.files.denied.lock().unwrap().insert("p/".to_owned());
+        for want in case.lines {
+            rig.pass().await;
+            let text = log.text();
+            let lines: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains("a flag set file is not usable"))
+                .collect();
+            assert_eq!(lines.len(), want, "{}: {text}", case.name);
+            assert!(
+                lines.iter().all(|line| line.contains(case.file)),
+                "{}: {text}",
+                case.name
+            );
+        }
+    }
+}
+
+/// semaphore v1.15.0 `claims.go` `lose`: a flag set file that lost its name, an API key or a public flag key is an
+/// invalid one, so `degraded`, also for a loader without lanes.
+#[tokio::test]
+async fn a_lost_claim_is_degraded_without_lanes() {
+    struct Case {
+        name: &'static str,
+        first: &'static str,
+        second: &'static str,
+    }
+    let keyed = "name: s00\napiKeys: [set-00]\nflags:\n  - key: f.yaml\n";
+    let cases = [
+        Case {
+            name: "a name",
+            first: keyed,
+            second: "name: s00\napiKeys: [set-01]\nflags:\n  - key: f.yaml\n",
+        },
+        Case {
+            name: "an API key",
+            first: keyed,
+            second: "name: s01\napiKeys: [set-00]\nflags:\n  - key: f.yaml\n",
+        },
+        Case {
+            name: "a public flag key",
+            first: "name: s00\nflags:\n  - key: f.yaml\n",
+            second: "name: s01\nflags:\n  - key: f.yaml\n",
+        },
+    ];
+    for case in cases {
+        let mut rig = rig_of(100, 1);
+        rig.files.put("flagsets/s00.yaml", case.first);
+        rig.files.put("flagsets/s01.yaml", case.second);
+        rig.pass().await;
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("degraded"),
+            "{}",
+            case.name
+        );
+    }
+}
+
+/// A key that was listed before and now cannot be listed is read to judge it. With more such keys than requests a
+/// second the round still ends, so the places are listed again and a new flag set file is served.
+#[tokio::test]
+async fn a_round_with_more_unlisted_keys_than_the_limit_ends() {
+    let mut rig = rig_of(2, 1);
+    let keys = ["a.yaml", "b.yaml", "c.yaml"];
+    for (i, key) in keys.iter().enumerate() {
+        rig.files.put(
+            key,
+            &format!("f{i}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
+        );
+    }
+    rig.files.put(
+        "flagsets/s00.yaml",
+        "name: s00\napiKeys: [set-00]\nflags:\n  - key: a.yaml\n  - key: b.yaml\n  - key: c.yaml\n",
+    );
+    let mut loaded = false;
+    for _ in 0..20 {
+        loaded |= rig.pass().await.0 == 1;
+    }
+    assert!(loaded, "loaded while the keys can be listed");
+    rig.files
+        .unlisted
+        .lock()
+        .unwrap()
+        .extend(keys.map(str::to_owned));
+    rig.pass().await;
+    rig.files.put(
+        "flagsets/s01.yaml",
+        "name: s01\napiKeys: [set-01]\nflags:\n  - key: f.yaml\n",
+    );
+    let mut served = 0;
+    for _ in 0..20 {
+        served = rig.pass().await.0;
+    }
+    assert_eq!(served, 2);
+}
+
+/// "Once while it lasts" is per entry: a prefix that recovers and fails again is told again, also while another prefix
+/// keeps every pass partial.
+#[tokio::test]
+async fn a_prefix_that_fails_again_is_told_again() {
+    let log = capture_logs();
+    let mut rig = rig_of(100, 2);
+    for (set, prefix, flag) in [("s00", "p/", "p"), ("s01", "q/", "q")] {
+        rig.files.put(
+            &format!("{prefix}f.yaml"),
+            &format!("{flag}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
+        );
+        rig.files.put(
+            &format!("flagsets/{set}.yaml"),
+            &format!("name: {set}\napiKeys: [key-of-{set}]\nflags:\n  - prefix: {prefix}\n"),
+        );
+    }
+    rig.pass().await;
+    let told = |log: &LogCapture| {
+        log.text()
+            .lines()
+            .filter(|line| line.contains("a flag set file is not usable"))
+            .count()
+    };
+    // whether q/ is refused at the pass, and the lines after it
+    let passes = [(false, 1), (true, 2), (false, 2), (true, 3)];
+    rig.files.denied.lock().unwrap().insert("p/".to_owned());
+    for (refused, want) in passes {
+        {
+            let mut denied = rig.files.denied.lock().unwrap();
+            if refused {
+                denied.insert("q/".to_owned());
+            } else {
+                denied.remove("q/");
+            }
+        }
+        rig.pass().await;
+        assert_eq!(told(&log), want, "{}", log.text());
+    }
 }

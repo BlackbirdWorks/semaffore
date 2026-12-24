@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, Ready, ready};
+use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -23,32 +24,40 @@ use serde::Serialize;
 use tower_service::Service;
 
 use crate::auth::{Admitted, Refusal};
+use crate::collect::{self, COLLECT};
 use crate::config_info::{ConfigInfo, config_info};
 use crate::cors;
 use crate::flag_routes;
+use crate::listen::Connections;
 use crate::ofrep;
 use crate::otel_info::OpenTelemetryInfo;
 use crate::pretag::TagMemo;
 use crate::spanattr::SpanEntries;
+use crate::streams::{self, StreamGate, StreamRefusal};
 use crate::tls::{CertRegistry, ListenerInfo};
-use semaffore_core::inprocess::ShownEnrichment;
+use semaffore_core::events::EventIntake;
+use semaffore_core::inprocess::{Builds, InProcess};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::Snapshot;
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::usage::UsageLedger;
+use semaffore_stream::limiter::Limiter;
 
 /// Default largest request body of an evaluation (semaphore `helper.DefaultEvaluationMaxBodyBytes`).
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 64 * 1024;
 
-/// The wait of `/readyz` for the first dial of the segment stores (semaphore `segments.waitForStores`).
+/// A wait of `/readyz` for the segments: for the first dial of their stores (semaphore `segments.waitForStores`), or
+/// for the snapshot segments that the in-process providers are given.
 ///
-/// Only the stores that the served flag sets need are waited for. The wait ends for good once no store is waited for,
-/// or the bound of the start has passed.
+/// Only what the served flag sets need is waited for. The wait ends for good once nothing is waited for, or the bound
+/// of the start has passed.
 pub struct StoreWait {
     /// The clock and the time of it at which the wait ends; none when there is no wait.
     until: Option<(Arc<dyn Elapsed>, Duration)>,
     over: AtomicBool,
+    /// Whether the log says that the relay waits.
+    told: AtomicBool,
 }
 
 impl std::fmt::Debug for StoreWait {
@@ -67,6 +76,7 @@ impl StoreWait {
         Self {
             until: Some((clock, until)),
             over: AtomicBool::new(false),
+            told: AtomicBool::new(false),
         }
     }
 
@@ -76,30 +86,59 @@ impl StoreWait {
         Self {
             until: None,
             over: AtomicBool::new(true),
+            told: AtomicBool::new(false),
         }
     }
 
-    fn holds(&self, snapshot: &Snapshot) -> bool {
+    /// Does the wait go on? It does while `waited` says so, in time; once it does not, it is over for good.
+    fn holds(&self, waited: impl FnOnce() -> bool) -> bool {
         if self.over.load(Ordering::Acquire) {
             return false;
         }
-        let public = snapshot.public();
         let in_time = self
             .until
             .as_ref()
             .is_some_and(|(clock, until)| clock.elapsed() < *until);
-        let waited = in_time
-            && snapshot.sets().chain(public.iter()).any(|set| {
-                set.segments
-                    .iter()
-                    .chain(set.flag_segments.values())
-                    .any(|handle| handle.0.awaiting_first_dial())
-            });
+        let waited = in_time && waited();
         if !waited {
             self.over.store(true, Ordering::Release);
         }
         waited
     }
+}
+
+/// Has a segment store that the served flag sets need no outcome of its first dial yet?
+fn awaits_stores(snapshot: &Snapshot) -> bool {
+    let public = snapshot.public();
+    snapshot.sets().chain(public.iter()).any(|set| {
+        set.segments
+            .iter()
+            .chain(set.flag_segments.values())
+            .any(|handle| handle.0.awaiting_first_dial())
+    })
+}
+
+/// Does a flag that the in-process providers read wait for the first load of its snapshot segments? It only counts:
+/// a probe makes no configuration, which is made by the first client that asks for it.
+fn awaits_snapshots(state: &AppState, snapshot: &Snapshot) -> bool {
+    state.settings.in_process.is_some()
+        && {
+            let awaited: usize = snapshot.sets().map(|set| set.awaited_snapshots()).sum();
+            if awaited > 0
+                && !state
+                    .settings
+                    .snapshot_wait
+                    .told
+                    .swap(true, Ordering::AcqRel)
+            {
+                // the count alone, as semaphore writes it
+                tracing::info!(
+                    snapshotSegments = awaited,
+                    "the relay is not ready until the snapshot segments that in-process clients are served are loaded"
+                );
+            }
+            awaited > 0
+        }
 }
 
 /// The settings of the server.
@@ -131,11 +170,62 @@ pub struct Settings {
     pub span_entries: Arc<SpanEntries>,
     /// Whether `/readyz` still waits for the segment stores.
     pub store_wait: Arc<StoreWait>,
+    /// Whether `/readyz` still waits for the snapshot segments that the flag configuration needs; it is asked only with
+    /// [`Self::in_process`].
+    pub snapshot_wait: Arc<StoreWait>,
     /// The tags of the bulk answers that need no evaluation to be answered 304.
     pub tag_memo: Arc<TagMemo>,
-    /// What the flag configuration shows of `evaluation.contextEnrichment` (without the environment); none: the route of
-    /// the in-process providers is not there (`server.inProcessEvaluation`, default off).
-    pub in_process: Option<Arc<ShownEnrichment>>,
+    /// The limits of a request of the data collector (`server.collector`).
+    pub collector: collect::Limits,
+    /// The bytes that the bodies of the data collector hold, all requests together.
+    pub collector_budget: Arc<collect::Budget>,
+    /// Where the events of the data collector go; the default has no exporter of events.
+    pub events: Arc<EventIntake>,
+    /// The cap on open change streams, when the relay serves streams: `/info` shows its counts.
+    pub streams: Option<Arc<Limiter>>,
+    /// The connections of each listener; `/info` says those of a listener with a limit
+    /// (`server.listeners[].maxConnections`).
+    pub connections: ListenerConnections,
+    /// What the flag configuration shows of `evaluation.contextEnrichment` (without the environment), and the bounds of
+    /// the segments it holds; none: the route of the in-process providers is not there (`server.inProcessEvaluation`,
+    /// default off).
+    pub in_process: Option<Arc<InProcess>>,
+    /// The owner of the builds of the flag change and flag configuration answers, which run beside the requests: the
+    /// stop of the relay waits for them.
+    pub builds: Builds,
+}
+
+/// The connections of the listeners, by role.
+#[derive(Debug, Clone, Default)]
+pub struct ListenerConnections {
+    /// The client API listener.
+    pub api: Arc<Connections>,
+    /// The ops listener.
+    pub ops: Arc<Connections>,
+}
+
+impl ListenerConnections {
+    /// What `/info` says: the listeners that have a limit, so an answer without one is the answer of semaphore.
+    fn limited(&self) -> Vec<ConnectionsInfo> {
+        [("api", &self.api), ("ops", &self.ops)]
+            .into_iter()
+            .filter_map(|(name, connections)| {
+                Some(ConnectionsInfo {
+                    name,
+                    open: connections.open(),
+                    max: connections.max()?,
+                })
+            })
+            .collect()
+    }
+}
+
+/// One listener in `connections` of `/info`.
+#[derive(Serialize)]
+struct ConnectionsInfo {
+    name: &'static str,
+    open: usize,
+    max: NonZeroUsize,
 }
 
 /// The version this binary reports (`--version`, the version header). A release build sets `SEMAFFORE_VERSION` from the
@@ -160,8 +250,15 @@ impl Default for Settings {
             open_telemetry: None,
             span_entries: Arc::new(SpanEntries::default()),
             store_wait: Arc::new(StoreWait::off()),
+            snapshot_wait: Arc::new(StoreWait::off()),
             tag_memo: Arc::new(TagMemo::default()),
+            collector: collect::Limits::default(),
+            collector_budget: Arc::default(),
+            events: Arc::new(EventIntake::default()),
+            streams: None,
+            connections: ListenerConnections::default(),
             in_process: None,
+            builds: Builds::default(),
         }
     }
 }
@@ -195,14 +292,24 @@ struct Shared {
     version: Option<HeaderValue>,
     /// Set by [`MainService::keyed`]: the keys that a request of a keyed route is checked against before it is routed.
     registry: Option<Arc<Registry>>,
+    /// Set by [`MainService::with_streams`].
+    streams: Option<StreamGate>,
     /// The flag configuration route is there.
     configuration: bool,
+}
+
+/// Why the main port refuses a request ahead of the router.
+enum Refused {
+    Evaluation(Refusal),
+    Stream(StreamRefusal),
 }
 
 /// What the main port got from the inner service for one request.
 enum Routed<F> {
     /// An answer made here, the inner service is not called: a preflight or a refused key.
     Answered(Response),
+    /// The refusal of a stream, made here too.
+    Stream(StreamRefusal),
     /// The inner service panicked while it was called.
     Panicked,
     /// The future of the inner service.
@@ -235,24 +342,27 @@ impl Shared {
     fn is_keyed(&self, method: &Method, path: &str) -> bool {
         match *method {
             Method::POST => {
-                is_evaluation_path(path) || (self.configuration && path == FLAG_CONFIGURATION)
+                is_keyed_path(path) || (self.configuration && path == FLAG_CONFIGURATION)
             }
             Method::GET | Method::HEAD => path == FLAG_CHANGE,
             _ => false,
         }
     }
 
-    /// The key check of a request of a keyed route, made here, ahead of the router, because a caller without a
+    /// The key check of a request of a keyed route (the data collector is one), made here, ahead of the router, because a caller without a
     /// key may send any number of these: routing one builds path parameters and clones the route and the state for a
     /// handler that only says no. What an accepted request's check found goes with that request to its handler.
-    fn admit(&self, request: &mut Request) -> Result<(), Refusal> {
+    fn admit(&self, request: &mut Request) -> Result<(), Refused> {
         let Some(registry) = self.registry.as_ref() else {
             return Ok(());
         };
         if !self.is_keyed(request.method(), request.uri().path()) {
-            return Ok(());
+            return self.streams.as_ref().map_or(Ok(()), |gate| {
+                gate.admit(registry, request).map_err(Refused::Stream)
+            });
         }
-        let admitted = Admitted::check(registry.load(), request.headers())?;
+        let admitted =
+            Admitted::check(registry.load(), request.headers()).map_err(Refused::Evaluation)?;
         request.extensions_mut().insert(admitted);
         Ok(())
     }
@@ -300,6 +410,7 @@ impl Shared {
         let settings = &state.settings;
         Self {
             registry: None,
+            streams: None,
             configuration: settings.in_process.is_some(),
             version: settings
                 .version_header
@@ -327,6 +438,55 @@ impl<S> MainService<S> {
         Self {
             inner,
             shared: Arc::new(Shared::of(state)),
+        }
+    }
+
+    /// Check the stream routes of `gate` ahead of the inner service: the key first, then the cap on open streams.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use axum::Router;
+    /// use axum::body::Body;
+    /// use axum::extract::Request;
+    /// use axum::http::StatusCode;
+    /// use axum::routing::get;
+    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_testhelpers::FixedClock;
+    /// use semaffore_http::server::{AppState, MainService, Settings};
+    /// use semaffore_http::streams::StreamGate;
+    /// use semaffore_stream::limiter::{Caps, Limiter, Transport, random_jitter};
+    /// use tower::ServiceExt as _;
+    ///
+    /// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// # runtime.block_on(async {
+    /// // no flag set is loaded, so no request has an accepted key
+    /// let state = AppState {
+    ///     registry: Arc::new(Registry::new()),
+    ///     status: Arc::new(Status::new()),
+    ///     clock: Arc::new(FixedClock::epoch()),
+    ///     settings: Arc::new(Settings::default()),
+    /// };
+    /// let clock = Arc::new(Monotonic::start());
+    /// let limiter = Arc::new(Limiter::new(Caps::default(), clock, random_jitter()));
+    /// let gate = StreamGate::new(vec![("/events", Transport::Sse)], limiter);
+    /// let routes = Router::new().route("/events", get(|| async { "events" }));
+    /// let service = MainService::new(routes, &state).with_streams(&state, gate);
+    /// let request = Request::get("/events").body(Body::empty()).unwrap();
+    /// let response = service.oneshot(request).await.unwrap();
+    /// assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    /// # });
+    /// ```
+    #[must_use]
+    pub fn with_streams(self, state: &AppState, gate: StreamGate) -> Self {
+        Self {
+            inner: self.inner,
+            shared: Arc::new(Shared {
+                registry: Some(Arc::clone(&state.registry)),
+                streams: Some(gate),
+                ..Shared::of(state)
+            }),
         }
     }
 
@@ -385,7 +545,10 @@ where
                 std::panic::catch_unwind(AssertUnwindSafe(|| {
                     match self.shared.admit(&mut request) {
                         Ok(()) => Routed::Future(self.inner.call(request)),
-                        Err(refusal) => Routed::Answered(ofrep::refused(refusal)),
+                        Err(Refused::Evaluation(refusal)) => {
+                            Routed::Answered(ofrep::refused(refusal))
+                        }
+                        Err(Refused::Stream(refusal)) => Routed::Stream(refusal),
                     }
                 }))
                 .unwrap_or(Routed::Panicked)
@@ -395,6 +558,13 @@ where
             Routed::Answered(mut response) => {
                 self.shared
                     .finish(&mut response, &cors, health, unread_body);
+                return Either::Left(ready(Ok(response)));
+            }
+            Routed::Stream(refusal) => {
+                let mut response = refusal.respond();
+                self.shared
+                    .finish(&mut response, &cors, health, unread_body);
+                refusal.after(&mut response);
                 return Either::Left(ready(Ok(response)));
             }
             Routed::Panicked => None,
@@ -483,9 +653,14 @@ async fn livez(State(state): State<AppState>) -> Response {
 }
 
 async fn readyz(State(state): State<AppState>) -> Response {
+    let snapshot = state.registry.load();
+    let (stores, snapshots) = (&state.settings.store_wait, &state.settings.snapshot_wait);
     let readiness = match state.status.readiness() {
-        Readiness::Ready(_) if state.settings.store_wait.holds(&state.registry.load()) => {
+        Readiness::Ready(_) if stores.holds(|| awaits_stores(&snapshot)) => {
             Readiness::NotReady("waiting-for-segment-stores")
+        }
+        Readiness::Ready(_) if snapshots.holds(|| awaits_snapshots(&state, &snapshot)) => {
+            Readiness::NotReady("waiting-for-snapshot-segments")
         }
         other @ (Readiness::Ready(_) | Readiness::NotReady(_)) => other,
     };
@@ -553,15 +728,16 @@ pub const FLAG_CHANGE: &str = "/v1/flag/change";
 /// The route of the flag configuration, which the in-process providers read.
 pub const FLAG_CONFIGURATION: &str = "/v1/flag/configuration";
 
-/// Whether `path` is one of [`EVALUATE_BULK`] and [`EVALUATE_ONE`], as the router matches them. Every evaluation pays
-/// this check, so it does not walk the templates as [`route_template`] does.
-fn is_evaluation_path(path: &str) -> bool {
-    path.strip_prefix(EVALUATE_BULK).is_some_and(|rest| {
-        rest.is_empty()
-            || rest
-                .strip_prefix('/')
-                .is_some_and(|key| !key.is_empty() && !key.contains('/'))
-    })
+/// Whether `path` is one of [`EVALUATE_BULK`], [`EVALUATE_ONE`] and [`COLLECT`], as the router matches them. Every
+/// evaluation pays this check, so it does not walk the templates as [`route_template`] does.
+fn is_keyed_path(path: &str) -> bool {
+    path == COLLECT
+        || path.strip_prefix(EVALUATE_BULK).is_some_and(|rest| {
+            rest.is_empty()
+                || rest
+                    .strip_prefix('/')
+                    .is_some_and(|key| !key.is_empty() && !key.contains('/'))
+        })
 }
 
 /// A route of the main port. [`router`] serves the routes of [`MainRoute::ALL`] and no other;
@@ -579,6 +755,8 @@ pub enum MainRoute {
     EvaluateOne,
     /// The evaluation of the flags of a flag set.
     EvaluateBulk,
+    /// The data collector.
+    Collect,
     /// The hashes of the flags.
     FlagChange,
     /// The flags in full, for the in-process providers.
@@ -595,9 +773,10 @@ pub enum MainRoute {
 
 impl MainRoute {
     /// Every route of the main port.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::EvaluateOne,
         Self::EvaluateBulk,
+        Self::Collect,
         Self::FlagChange,
         Self::FlagConfiguration,
         Self::Health,
@@ -612,6 +791,7 @@ impl MainRoute {
         match self {
             Self::EvaluateOne => EVALUATE_ONE,
             Self::EvaluateBulk => EVALUATE_BULK,
+            Self::Collect => COLLECT,
             Self::FlagChange => FLAG_CHANGE,
             Self::FlagConfiguration => FLAG_CONFIGURATION,
             Self::Health => "/health",
@@ -625,6 +805,7 @@ impl MainRoute {
         match self {
             Self::EvaluateOne => post(ofrep::evaluate_one),
             Self::EvaluateBulk => post(ofrep::evaluate_bulk),
+            Self::Collect => post(collect::collect),
             Self::FlagChange => get(flag_routes::flag_change),
             Self::FlagConfiguration => post(flag_routes::flag_configuration),
             Self::Health => get(health),
@@ -654,7 +835,7 @@ pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
             }
         }
     };
-    [EVALUATE_ONE, EVALUATE_BULK]
+    [EVALUATE_ONE, EVALUATE_BULK, COLLECT]
         .into_iter()
         .find(|template| method == Method::POST && matches(template))
         .or(match (method, path) {
@@ -743,7 +924,7 @@ async fn ops_headers_layer(
 }
 
 /// What `/info` says: semaphore `model.InfoResponse`. `cacheRefresh`, `flagsets`, `config`, `openTelemetry` and
-/// `listeners`.
+/// `listeners`; and, of this relay alone, the counts of the change streams and `connections`.
 #[derive(Serialize)]
 struct Info<'a> {
     #[serde(rename = "cacheRefresh")]
@@ -755,6 +936,11 @@ struct Info<'a> {
     open_telemetry: Option<&'a OpenTelemetryInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     listeners: Vec<ListenerInfo>,
+    /// Not in semaphore, whose stream counts are in its Prometheus metrics alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    streams: Option<streams::StreamInfo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    connections: Vec<ConnectionsInfo>,
 }
 
 /// The zero time semaphore sends for `cacheRefresh` when no flag set has loaded.
@@ -776,6 +962,8 @@ async fn info(State(state): State<AppState>) -> Response {
         config: config_info(&state.status, &snapshot, state.clock.now()),
         open_telemetry: state.settings.open_telemetry.as_deref(),
         listeners: state.settings.certificates.snapshot(),
+        streams: state.settings.streams.as_deref().map(streams::info),
+        connections: state.settings.connections.limited(),
     };
     let mut bytes = serde_json::to_vec(&body).unwrap_or_default();
     bytes.push(b'\n');

@@ -400,6 +400,7 @@ pub struct ValkeyStore {
     up: AtomicBool,
     refused_logged: AtomicBool,
     read_only_refusals: AtomicU64,
+    refused_while_dialing: AtomicU64,
     sends: AtomicU64,
 }
 
@@ -1141,6 +1142,7 @@ impl ValkeyStore {
             up: AtomicBool::new(true),
             refused_logged: AtomicBool::new(false),
             read_only_refusals: AtomicU64::new(0),
+            refused_while_dialing: AtomicU64::new(0),
             sends: AtomicU64::new(0),
         })
     }
@@ -1878,8 +1880,12 @@ impl ValkeyStore {
         let now = Instant::now();
         let deadline = now.checked_add(self.lookup_timeout).unwrap_or(now);
         let call = Call { trace, deadline };
+        if self.phases.refuses_at_once(now) {
+            self.refused_while_dialing.fetch_add(1, Ordering::Relaxed);
+            return Err(self.not_connected(trace));
+        }
         // which client serves the call is known once the connection is made
-        let made = tokio::time::timeout_at(deadline, self.phases.ready()).await;
+        let made = tokio::time::timeout_at(deadline, self.phases.ready_from(now)).await;
         if !matches!(made, Ok(Ok(()))) {
             return Err(self.not_connected(trace));
         }
@@ -2181,6 +2187,10 @@ impl Store for ValkeyStore {
 
     fn take_meta_denial(&self) -> bool {
         self.meta_denied.swap(false, Ordering::Relaxed)
+    }
+
+    fn refused_while_dialing(&self) -> u64 {
+        self.refused_while_dialing.load(Ordering::Relaxed)
     }
 
     fn round_trip<'a>(

@@ -7,7 +7,7 @@ use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
 use futures_util::FutureExt as _;
-use semaffore_config::ApiKey;
+use semaffore_config::{ApiKey, Entry};
 /// The clock that dates a saved generation.
 pub use semaffore_eval::Clock;
 use sha2::{Digest as _, Sha256};
@@ -49,6 +49,31 @@ pub struct SetRecord {
     pub objects: Vec<ObjectRecord>,
     /// The modification time of the flag set file.
     pub modified: Option<jiff::Timestamp>,
+    /// Which sources and segments the `flags` block named when this was read none for the
+    /// flag set of a flag set file. API keys are no part of it.
+    pub definition: Option<String>,
+}
+
+/// The identity of the `sources` and `segments` of a `flags` block: a copy saved under other ones is not restored.
+#[must_use]
+pub(crate) fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
+    let mut hash = Sha256::new();
+    for list in [sources, segments] {
+        hash.update(list.len().to_le_bytes());
+        for entry in list {
+            let connection = entry.connection.as_deref().unwrap_or(fallback);
+            let [key, prefix] = [&entry.key, &entry.prefix].map(|part| part.as_deref());
+            for part in [
+                connection,
+                key.unwrap_or_default(),
+                prefix.unwrap_or_default(),
+            ] {
+                hash.update(part.len().to_le_bytes());
+                hash.update(part);
+            }
+        }
+    }
+    crate::text::hex(&hash.finalize())
 }
 
 /// The identity of a flag set file (semaphore `setObjectName` of `Ref.String`).
@@ -132,7 +157,7 @@ pub(crate) async fn run_writer(
         // sets and nothing else, and it does not wait until every source was read: a set that is removed, renamed, not
         // valid or without its claim leaves the copy although another source is unread. A source that is down takes
         // nothing away, because its restored flag sets are served. Only a save that fails leaves an older copy, and it
-        // is tried again after each pass and at the stop. (semaphore waits for every source and keeps such keys.)
+        // is tried again after each pass and at the stop. (semaphore does not wait for an unread source either, #838.)
         let now: Vec<Arc<SetRecord>> = registry
             .load()
             .sets()

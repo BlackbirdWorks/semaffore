@@ -8,6 +8,11 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# the grammar of generated rules reads the bytes of proptest here and of libFuzzer in fuzz/
+arbitrary = { version = "1", features = ["derive"] }
+# the order of versions as an independent library sees it
+semver = { version = "1", default-features = false, features = ["std"] }
+semaffore-rules = { path = "../semaffore-rules" }
 axum.workspace = true
 semaffore-http = { path = "../semaffore-http" }
 tower = { version = "0.5", default-features = false }

@@ -763,8 +763,13 @@ async fn a_loader_pass_over_the_same_content_keeps_the_answers_remembered() {
     let keyed = format!("apiKeys: [{}]\n", key(KEY_ONE));
     let kinds: [(&str, &[&str], &str, &str); 3] = [
         ("keyed", &["tenant"], &keyed, KEY_ONE),
-        ("public of one set", &["open"], "", ""),
-        ("public of two sets", &["open", "second"], "", ""),
+        ("public of one set", &["open"], "public: true\n", ""),
+        (
+            "public of two sets",
+            &["open", "second"],
+            "public: true\n",
+            "",
+        ),
     ];
     for (kind, names, keys, api_key) in kinds {
         for case in &cases {

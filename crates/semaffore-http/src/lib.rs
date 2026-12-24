@@ -2,9 +2,11 @@
 //! It takes the core's state ([`semaffore_core::state`]); it knows no source and no segment store.
 //!
 //! Go to Rust map: `internal/relay/handler/ofrep` -> [`ofrep`]; `internal/relay/api` (routes, key authentication,
-//! protected responses, probes) -> [`server`], [`auth`].
+//! protected responses, probes) -> [`server`], [`auth`]; its `stream_authorizer.go` and `stream_limiter.go` ->
+//! [`streams`].
 
 pub mod auth;
+pub mod collect;
 pub mod config_info;
 pub mod configsync;
 pub mod cors;
@@ -17,5 +19,6 @@ pub mod pretag;
 pub mod request;
 pub mod server;
 pub mod spanattr;
+pub mod streams;
 pub mod tls;
 pub mod traced;

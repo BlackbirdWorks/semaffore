@@ -18,7 +18,8 @@ mod rows {
     use rustls::pki_types::{CertificateDer, ServerName};
     use semaffore_eval::Clock;
     use semaffore_http::listen::{
-        DEFAULT_DRAIN, Limits, NoDelay, TlsListener, serve_any, serve_tls,
+        Connections, Counted, DEFAULT_DRAIN, Limits, NoDelay, Streamed, TlsListener, serve_any,
+        serve_tls,
     };
     use semaffore_http::tls::{
         CertRegistry, CertSource, Identity, PairFault, Redacted, SelfSignedSpec, TlsError,
@@ -178,6 +179,18 @@ mod rows {
         clock: Arc<FixedAt>,
         gate: Option<Arc<Gate>>,
     ) -> Running {
+        let connections = Arc::default();
+        start_counted(settings, (handshake, pending), clock, gate, connections).await
+    }
+
+    /// [`start_bounded`] with the connections of the listener, and their limit.
+    async fn start_counted(
+        settings: TlsSettings,
+        (handshake, pending): (Duration, usize),
+        clock: Arc<FixedAt>,
+        gate: Option<Arc<Gate>>,
+        connections: Arc<Connections>,
+    ) -> Running {
         let registry = Arc::new(CertRegistry::default());
         let identity = Identity::load(settings, Arc::clone(&registry), clock)
             .await
@@ -192,7 +205,7 @@ mod rows {
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn(async move {
             let _ = serve_tls(
-                listener,
+                Counted::new(listener, connections),
                 routes(gate),
                 tls,
                 Limits::api(false, DEFAULT_DRAIN),
@@ -287,6 +300,61 @@ mod rows {
         Default,
         Http1Only,
         MaxTls12,
+    }
+
+    /// The socket under TLS is shared on a listener that serves streams: a stream goes through it part by part.
+    #[tokio::test]
+    async fn a_stream_goes_over_tls_on_a_listener_that_serves_streams() {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        for h1_only in [true, false] {
+            let (events, received) = tokio::sync::mpsc::channel::<&'static str>(1);
+            let received = Arc::new(std::sync::Mutex::new(Some(received)));
+            let route = get(move || async move {
+                let events = received.lock().expect("lock").take().expect("one request");
+                let parts = futures_util::stream::unfold(events, |mut events| async move {
+                    let event = events.recv().await?;
+                    Some((Ok::<_, std::convert::Infallible>(event), events))
+                });
+                let mut answer =
+                    axum::response::Response::new(axum::body::Body::from_stream(parts));
+                answer.extensions_mut().insert(Streamed);
+                answer
+            });
+            let registry = Arc::new(CertRegistry::default());
+            let identity = Identity::load(settings(files.source(), true, false), registry, clock())
+                .await
+                .expect("identity");
+            let tls = TlsListener::new(identity, Arc::new(ManualWaiter::new()));
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let address = listener.local_addr().expect("address");
+            let (stop, stopped) = oneshot::channel::<()>();
+            let limits = Limits::api(false, DEFAULT_DRAIN).with_streams();
+            let routes = Router::new().route("/events", route);
+            let task = tokio::spawn(serve_tls(listener, routes, tls, limits, async {
+                let _ = stopped.await;
+            }));
+            let url = format!("https://localhost:{}/events", address.port());
+            let asked = client(&authority.pem, address, h1_only).get(url);
+            let mut answer = asked.send().await.expect("answered");
+            for event in ["one", "two"] {
+                events.send(event).await.expect("open");
+                let mut part = Vec::new();
+                // over HTTP/2 the last byte of a part is a frame of its own
+                while part.len() < event.len() {
+                    part.extend_from_slice(&answer.chunk().await.expect("read").expect("open"));
+                }
+                assert_eq!(part, event.as_bytes(), "h1 only {h1_only}");
+            }
+            drop(events);
+            while let Some(rest) = answer.chunk().await.expect("read") {
+                assert!(rest.is_empty(), "h1 only {h1_only}");
+            }
+            drop(answer);
+            stop.send(()).expect("runs");
+            task.await.expect("task").expect("serves");
+        }
     }
 
     #[tokio::test]
@@ -591,6 +659,50 @@ mod rows {
             assert!(answer.ends_with("pong"), "{answer}");
         }
         assert_eq!(running.failures.load(Ordering::Relaxed), 0);
+        drop(held);
+        running.stop().await;
+    }
+
+    // the connection limit is reached before the bound on handshakes: the client is never accepted to ask for a place
+    #[tokio::test]
+    async fn a_listener_at_its_connection_limit_closes_its_oldest_silent_handshake() {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        let connections = Arc::new(Connections::new(NonZeroUsize::new(2)));
+        let running = start_counted(
+            settings(files.source(), true, false),
+            (Duration::from_hours(24), 1024),
+            clock(),
+            None,
+            Arc::clone(&connections),
+        )
+        .await;
+        let held = hold_clock();
+        let mut oldest = TcpStream::connect(running.address).await.expect("connect");
+        let mut newer = TcpStream::connect(running.address).await.expect("connect");
+        until("both are accepted", || connections.open() == 2).await;
+        let client = client(&authority.pem, running.address, false);
+        let url = format!("https://localhost:{}/ping", running.address.port());
+        let request = tokio::spawn(client.get(url).send());
+        // far less than the handshake timeout: only the limit ends the silent ones
+        for _ in 0..60 {
+            if running.failures.load(Ordering::Relaxed) > 0 {
+                break;
+            }
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        // the client takes the place of the oldest; the listener is full again, so the other silent one goes too
+        for silent in [&mut oldest, &mut newer] {
+            let mut rest = Vec::new();
+            let read = tokio::time::timeout(BOUND, silent.read_to_end(&mut rest))
+                .await
+                .expect("the server closes it");
+            assert!(matches!(read, Ok(0)), "{read:?}");
+        }
+        let answer = request.await.expect("task").expect("answer");
+        assert_eq!(answer.status(), 200);
+        assert_eq!(running.failures.load(Ordering::Relaxed), 2);
         drop(held);
         running.stop().await;
     }

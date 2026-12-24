@@ -4,6 +4,8 @@
 //! space and the line breaks after it, and a line break anywhere else is a syntax error.
 //! Keywords are lower case or upper case, never mixed.
 
+use std::ops::Range;
+
 use thiserror::Error;
 
 use crate::ast::{CompareOp, Link, Literal, Node, Path, Query, SegmentTerm};
@@ -101,35 +103,52 @@ impl Query {
                 terms,
             });
         }
-        if text.len() > MAX_QUERY_BYTES {
-            return Err(LimitError {
-                limit: Limit::Bytes,
-                value: text.len(),
-                max: MAX_QUERY_BYTES,
-            }
-            .into());
-        }
-        let normal = normalize(text);
-        if normal.is_empty() {
-            return Err(ParseError::Empty);
-        }
-        let mut parser = Parser {
-            src: &normal,
-            pos: 0,
-            depth: 0,
-            tokens: 0,
-            elements: 0,
-            terms: Vec::new(),
-        };
-        let root = parser.query()?;
-        if parser.pos != normal.len() {
-            return Err(parser.syntax("unexpected input"));
-        }
-        Ok(Self {
-            root,
-            terms: parser.terms,
-        })
+        read_rule(text).map(|read| read.query)
     }
+}
+
+/// A rule as the parser read it.
+pub(crate) struct ReadRule {
+    /// The text the parser read: the line ends and the blanks are normalised.
+    pub(crate) text: String,
+    pub(crate) query: Query,
+    /// Where each of the terms of the query is in `text`, from the attribute to the closing parenthesis.
+    pub(crate) spans: Vec<Range<usize>>,
+}
+
+/// Read a rules-format text as it is.
+pub(crate) fn read_rule(text: &str) -> Result<ReadRule, ParseError> {
+    if text.len() > MAX_QUERY_BYTES {
+        return Err(LimitError {
+            limit: Limit::Bytes,
+            value: text.len(),
+            max: MAX_QUERY_BYTES,
+        }
+        .into());
+    }
+    let normal = normalize(text);
+    if normal.is_empty() {
+        return Err(ParseError::Empty);
+    }
+    let mut parser = Parser {
+        src: &normal,
+        pos: 0,
+        depth: 0,
+        tokens: 0,
+        elements: 0,
+        terms: Vec::new(),
+        spans: Vec::new(),
+    };
+    let root = parser.query()?;
+    if parser.pos != normal.len() {
+        return Err(parser.syntax("unexpected input"));
+    }
+    let (terms, spans) = (parser.terms, parser.spans);
+    Ok(ReadRule {
+        query: Query { root, terms },
+        spans,
+        text: normal,
+    })
 }
 
 /// Line breaks become `\n` and stay, runs of spaces and tabs outside strings become one space, the ends are trimmed.
@@ -173,6 +192,7 @@ struct Parser<'a> {
     tokens: usize,
     elements: usize,
     terms: Vec<SegmentTerm>,
+    spans: Vec<Range<usize>>,
 }
 
 impl Parser<'_> {
@@ -348,6 +368,7 @@ impl Parser<'_> {
     }
 
     fn comparison(&mut self) -> Result<Node, ParseError> {
+        let from = self.pos;
         let path = self.path()?;
         if !self.sp()? {
             return Err(self.syntax("a space is required after the attribute"));
@@ -380,7 +401,9 @@ impl Parser<'_> {
             return Err(self.syntax("a space is required after the operator"));
         }
         if op == CompareOp::In && self.word() == "segment" {
-            return self.segment(path);
+            let term = self.segment(path)?;
+            self.spans.push(from..self.pos);
+            return Ok(term);
         }
         let value = self.value()?;
         Ok(Node::Compare { path, op, value })

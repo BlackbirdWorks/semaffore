@@ -19,7 +19,7 @@ use crate::loader::{
     tell_unknown,
 };
 use crate::refresh::PlaceMap;
-use crate::report::{Counter, PlaceReport, ServedObject};
+use crate::report::{Counter, InvalidFile, PlaceReport, ServedObject};
 use crate::state::{FlagSetState, Registry, Snapshot, Status};
 
 /// One flag set definition of a lane, in the order the lane found it.
@@ -95,6 +95,18 @@ impl LaneEntry {
         self
     }
 
+    /// The entry under the API keys of a definition that changed, what it hands on included.
+    pub(crate) fn rekey(&mut self, keys: &[ApiKey]) {
+        match &mut self.state {
+            Some(state) => *state = rekeyed(state, keys),
+            None => self.claim = keys.to_vec(),
+        }
+        let kept = self.unkept.as_mut().and_then(|unkept| unkept.kept.as_mut());
+        if let Some(state) = kept.and_then(|kept| kept.0.state.as_mut()) {
+            *state = rekeyed(state, keys);
+        }
+    }
+
     /// A flag set that serves nothing and claims nothing.
     #[must_use]
     pub fn unserved(name: &str) -> Self {
@@ -123,14 +135,55 @@ pub struct LaneOut {
     pub degraded: bool,
     /// The pass could not read everything.
     pub incomplete: bool,
+    /// How much of what it looked for the pass read. Only a pass of a new `flags` block that read all of it ends the
+    /// wait for that block.
+    pub coverage: Coverage,
     /// Whether the place listed its flag set files.
     pub listing: Listing,
     /// The flag set files the pass found, as connection and key; none when it did not list them.
     pub set_files: Option<BTreeSet<(String, String)>>,
     /// The flag set files the pass read that have no entry: another file took the name they define.
     pub skipped: BTreeSet<(String, String)>,
+    /// The names that two flag set files of the place define: the later file lost its claim and has no entry.
+    pub twice: BTreeSet<String>,
     /// What the pass found, for `/info`.
     pub report: PlaceReport,
+}
+
+impl LaneOut {
+    /// What is served goes under `keys`, before the files are read again. An entry that only claims keys serves nothing
+    /// and is left to the caller.
+    fn rekey_served(&mut self, keys: &[ApiKey]) {
+        for entry in self
+            .entries
+            .iter_mut()
+            .filter(|entry| entry.state.is_some())
+        {
+            entry.rekey(keys);
+        }
+    }
+
+    /// Whether the pass read and built a flag set, not only repeated what was held.
+    fn built(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.state.is_some() && entry.unkept.is_some())
+    }
+}
+
+/// How much of what a pass looked for it read.
+///
+/// ```
+/// use semaffore_core::lanes::Coverage;
+///
+/// assert_ne!(Coverage::All, Coverage::Part);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coverage {
+    /// Every file was listed and read.
+    All,
+    /// A listing or a read failed or was held back, or content that was held stands in.
+    Part,
 }
 
 /// Whether a place could list its flag set files.
@@ -169,6 +222,9 @@ pub struct RestoredLane {
     pub ghosts: Vec<Ghost>,
 }
 
+/// semaphore `msgPublicSet`.
+const MSG_PUBLIC_SET: &str = "flag data: flag set is served without an API key (public)";
+
 /// semaphore `msgLostClaim`.
 const MSG_LOST_CLAIM: &str =
     "flag data: a flag set file lost a name, API key or public flag key to another file";
@@ -176,14 +232,54 @@ const MSG_LOST_CLAIM: &str =
 /// What the flag sets that are served have claimed.
 #[derive(Default)]
 struct Claims<'a> {
-    keys: Vec<&'a ApiKey>,
-    public_flags: BTreeSet<&'a str>,
+    keys: Vec<(&'a ApiKey, usize)>,
+    public_flags: BTreeMap<&'a str, usize>,
+}
+
+/// What a flag set file lost to another one.
+#[derive(Clone, Copy)]
+pub(crate) enum Claimed<'a> {
+    Name(&'a str),
+    ApiKey,
+    PublicFlag,
+}
+
+type File = (String, String);
+
+/// A flag set file that lost a claim as `/info` lists it (semaphore `lostReason`; the hash of an API key, which
+/// semaphore adds, is left out). `earlier`: the winner is in an earlier source.
+pub(crate) fn lost_file(
+    claimed: Claimed<'_>,
+    loser: &File,
+    winner: Option<&File>,
+    earlier: bool,
+) -> InvalidFile {
+    let what = match claimed {
+        Claimed::Name(name) => format!("the flag set name {name:?}"),
+        Claimed::ApiKey => "the API key [REDACTED]".to_owned(),
+        Claimed::PublicFlag => "a flag key of the public flag sets".to_owned(),
+    };
+    let winner = winner.map_or_else(
+        || "the flags section of the bootstrap file".to_owned(),
+        |(connection, key)| format!("{connection}/{key}"),
+    );
+    let why = if earlier {
+        " in an earlier source"
+    } else {
+        ", which comes first by its object key"
+    };
+    InvalidFile {
+        file: format!("{}/{}", loser.0, loser.1),
+        reason: format!("{what} is claimed by {winner}{why}"),
+        kept_previous: false,
+    }
 }
 
 impl<'a> Claims<'a> {
     /// semaphore `assignClaims`: the claims of a flag set are taken all together. One that names an API key, or (with
-    /// no keys) a public flag key, of an earlier flag set is not served at all and claims none.
-    fn take(&mut self, entry: &'a LaneEntry) -> bool {
+    /// no keys) a public flag key, of an earlier flag set is not served at all and claims none; the error says which
+    /// claim and whose it is. `by` is the flag set that asks.
+    fn take(&mut self, entry: &'a LaneEntry, by: usize) -> Result<(), (Claimed<'a>, usize)> {
         let keys = entry
             .state
             .as_ref()
@@ -194,14 +290,19 @@ impl<'a> Claims<'a> {
             .filter(|_| keys.is_empty())
             .flat_map(|state| state.flags.keys().map(String::as_str))
             .collect();
-        if keys.iter().any(|key| self.keys.contains(&key))
-            || public.iter().any(|flag| self.public_flags.contains(flag))
-        {
-            return false;
+        let taken_key = keys
+            .iter()
+            .find_map(|key| self.keys.iter().find(|(held, _)| *held == key));
+        if let Some((_, winner)) = taken_key {
+            return Err((Claimed::ApiKey, *winner));
         }
-        self.keys.extend(keys);
-        self.public_flags.extend(public);
-        true
+        if let Some(winner) = public.iter().find_map(|flag| self.public_flags.get(flag)) {
+            return Err((Claimed::PublicFlag, *winner));
+        }
+        self.keys.extend(keys.iter().map(|key| (key, by)));
+        self.public_flags
+            .extend(public.into_iter().map(|flag| (flag, by)));
+        Ok(())
     }
 }
 
@@ -213,41 +314,69 @@ type Placed<'a, T> = Vec<(&'a LaneEntry, T)>;
 type Merged = (
     (Snapshot, bool),
     BTreeMap<String, usize>,
-    (BTreeSet<String>, Vec<ServedObject>),
+    (
+        // the names of the flag sets that lost a claim, and their files
+        (BTreeSet<String>, Vec<InvalidFile>),
+        Vec<ServedObject>,
+        // the file and the name of each flag set served without a key
+        Vec<(String, String)>,
+    ),
     Vec<(usize, u64)>,
 );
 
 /// Decide who has each name, API key and public flag key, over the entries in the order of the configuration: first the
 /// flag set files that are readable now, then the ones that only have a last good version, then the restored ones that
 /// no place has confirmed. Returns the entries that stand, in the order they were given, and the names of the flag sets
-/// that lost a claim.
+/// that lost a claim, and the flag set files that lost one. `place` is the source an entry is from.
 pub(crate) fn resolve<'a, T>(
     placed: impl Iterator<Item = (&'a LaneEntry, T)>,
     unconfirmed: impl Iterator<Item = (&'a LaneEntry, T)>,
-) -> (Placed<'a, T>, BTreeSet<String>) {
+    place: impl Fn(&T) -> usize,
+) -> (Placed<'a, T>, BTreeSet<String>, Vec<InvalidFile>) {
     let mut entries: Vec<(u8, &LaneEntry, T)> = placed
         .map(|(entry, with)| (u8::from(entry.yields), entry, with))
         .collect();
     entries.extend(unconfirmed.map(|(entry, with)| (2, entry, with)));
-    let mut names: BTreeSet<&str> = BTreeSet::new();
+    // each name with the flag set that has it
+    let mut names: BTreeMap<&str, usize> = BTreeMap::new();
     let mut claims = Claims::default();
     let mut stands = vec![false; entries.len()];
     let mut lost = BTreeSet::new();
+    let mut losers = Vec::new();
     for turn in 0..=2 {
-        for ((of, entry, _), stands) in entries.iter().zip(&mut stands) {
+        for (index, ((of, entry, with), stands)) in entries.iter().zip(&mut stands).enumerate() {
             if *of != turn {
                 continue;
             }
-            if names.contains(entry.name.as_str()) {
+            let (claimed, winner) = if let Some(&first) = names.get(entry.name.as_str()) {
                 tracing::warn!("a flag set name is defined twice, the first definition wins");
-                continue;
+                // semaphore `claims.go` `lose`; the same file again, or a restored copy, loses nothing
+                let other = entries
+                    .get(first)
+                    .is_some_and(|(_, winner, _)| winner.file != entry.file);
+                if turn == 2 || !other {
+                    continue;
+                }
+                (Claimed::Name(&entry.name), first)
+            } else {
+                match claims.take(entry, index) {
+                    Ok(()) => {
+                        names.insert(entry.name.as_str(), index);
+                        *stands = true;
+                        continue;
+                    }
+                    Err(taken) => taken,
+                }
+            };
+            lost.insert(entry.name.clone());
+            // a restored copy is not a file that was read, so it is not listed (semaphore: `ghost`)
+            if turn != 2
+                && let Some(loser) = &entry.file
+                && let Some((_, first, at)) = entries.get(winner)
+            {
+                let earlier = place(at) != place(with);
+                losers.push(lost_file(claimed, loser, first.file.as_ref(), earlier));
             }
-            if !claims.take(entry) {
-                lost.insert(entry.name.clone());
-                continue;
-            }
-            names.insert(entry.name.as_str());
-            *stands = true;
         }
     }
     let kept = entries
@@ -255,7 +384,7 @@ pub(crate) fn resolve<'a, T>(
         .zip(stands)
         .filter_map(|((_, entry, with), stands)| stands.then_some((entry, with)))
         .collect();
-    (kept, lost)
+    (kept, lost, losers)
 }
 
 /// Tell each flag set that lost a claim once, until it stops losing (semaphore `tellProblem`).
@@ -292,6 +421,9 @@ struct Slots {
     /// Flag sets that a removed place served and a new place covers: served until that place has read them
     /// (semaphore `Source.takenOver`).
     held: Vec<Vec<(LaneEntry, Option<jiff::Timestamp>)>>,
+    /// The keys that reach what the flag set `default` serves from files that its block does not name any more; none
+    /// when nothing waits for a build of the block.
+    readers: Option<Vec<ApiKey>>,
     /// Restored flag sets that are not confirmed, by id.
     ghosts: Vec<Ghost>,
     counter: Counter,
@@ -299,6 +431,11 @@ struct Slots {
     told_unknown: ToldUnknown,
     /// The flag sets that were told to have lost a claim.
     told_lost: BTreeSet<String>,
+    // the generation at which the public flag sets were named
+    told_public: Option<u64>,
+    // the public flag sets that were named when the saved copy was served: they are not named again until every place
+    // has been read
+    told_restored: BTreeSet<String>,
     /// The builds that a merge served and their lanes are to keep, as place, token and flag set name.
     stood: Vec<(usize, u64, String)>,
     /// Wakes the lane of a place that has a build to keep.
@@ -379,6 +516,13 @@ impl LaneLink {
     }
 }
 
+/// semaphore `notePublic`: one line per flag set that is served without an API key.
+fn tell_public(public: Vec<(String, String)>) {
+    for (file, name) in public {
+        tracing::warn!(file = %file, flagSet = %name, "{MSG_PUBLIC_SET}");
+    }
+}
+
 impl Gather {
     /// A gather for lanes that look at `order` (the order of the merge, each with its place index).
     #[must_use]
@@ -399,10 +543,13 @@ impl Gather {
                 order,
                 outs,
                 held,
+                readers: None,
                 ghosts: Vec::new(),
                 counter: Counter::default(),
                 told_unknown: ToldUnknown::new(),
                 told_lost: BTreeSet::new(),
+                told_public: None,
+                told_restored: BTreeSet::new(),
                 stood: Vec::new(),
                 notices: BTreeMap::new(),
             }),
@@ -506,6 +653,8 @@ impl Gather {
     pub fn publish(&self, key: &LaneKey, mut out: LaneOut) -> Option<LaneOut> {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let index = slots.order.iter().position(|(known, _)| known == key)?;
+        let built =
+            matches!(key, LaneKey::Default(_)) && out.coverage == Coverage::All && out.built();
         let put_back = Self::keep_served(&slots, index, &mut out);
         let answer = put_back.then(|| out.clone());
         // a pass that panicked or ran past its bound before the place ever answered says nothing: what was restored
@@ -554,6 +703,15 @@ impl Gather {
         let complete = !out.incomplete && !out.unread;
         let now = self.now();
         slots.counter.pass(complete, now);
+        if matches!(key, LaneKey::Default(_)) {
+            // the first build from a full read of the block ends the wait; until then what stands in, and what a pass
+            // built from a part of the block, keeps its readers
+            if built {
+                slots.readers = None;
+            } else if let Some(readers) = &slots.readers {
+                out.rekey_served(readers);
+            }
+        }
         if let Some(slot) = slots.outs.get_mut(index) {
             *slot = Some(out);
         }
@@ -577,6 +735,7 @@ impl Gather {
             .flatten()
             .flat_map(|out| &out.entries)
             .filter_map(|entry| entry.file.as_ref())
+            .chain(outs.iter().flatten().flat_map(|out| &out.skipped))
             .map(|(connection, key)| set_id(Some((connection, key))))
             .collect();
         ghosts.retain(|ghost| {
@@ -614,11 +773,14 @@ impl Gather {
                 slots.ghosts.insert(at, ghost);
             }
         }
-        let (snapshot, where_is, (lost, served), stood) =
+        let (snapshot, where_is, ((lost, losers), served, mut public), stood) =
             Self::merge(&slots, &self.registry.load());
         slots.serve(stood);
         tell_lost(lost, &mut slots.told_lost);
-        self.report(&mut slots, &snapshot.0, served);
+        self.report(&mut slots, &snapshot.0, served, losers);
+        // a restored copy is served at once, and the first pass may take it away: its public sets are named now
+        public.retain(|(_, name)| slots.told_restored.insert(name.clone()));
+        tell_public(public);
         self.registry.store(snapshot.0);
         if let Some(map) = &self.place_map {
             map.replace(where_is);
@@ -635,6 +797,74 @@ impl Gather {
             .unwrap_or_default();
         drop(slots);
         held
+    }
+
+    /// The answer the merge holds for the place `key`: what was taken from its lane, under the API keys in force now.
+    /// An answer that was dropped is not in it.
+    pub(crate) fn answer_of(&self, key: &LaneKey) -> Option<LaneOut> {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = slots.order.iter().position(|(known, _)| known == key);
+        let answer = index.and_then(|index| slots.outs.get(index).cloned().flatten());
+        drop(slots);
+        answer
+    }
+
+    /// The flag set `default` as a reload defines it, none when its answer is to go: the file has no `flags` block any
+    /// more, or one that removes every key.
+    ///
+    /// Its keys apply at once, not after the next pass: a removed key is refused also while a store hangs. When the
+    /// reload changes `flags.sources` or `flags.segments` too, what is held was read from the old files: only the keys
+    /// that reached it before keep reaching it, until a pass of the new block that read all of it
+    /// ([`LaneOut::coverage`]) builds. False when no key is left for it: the answer is dropped, and the caller starts a lane that holds nothing, as for a block that loses every key.
+    ///
+    /// An answer that a pass made for the definition before this one is dropped by [`Gather::publish`], so it cannot
+    /// bring the key back. Without a place of the flag set `default` nothing changes: [`Gather::reshape`] adds one.
+    pub(crate) fn redefine(&self, default: Option<&DefaultSet>) -> bool {
+        let mut guard = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let slots = &mut *guard;
+        let Some((index, (key, _))) = slots
+            .order
+            .iter_mut()
+            .enumerate()
+            .find(|(_, (key, _))| matches!(key, LaneKey::Default(_)))
+        else {
+            return true;
+        };
+        let readers = match (&*key, default) {
+            // a block without keys is public: nothing waits
+            (LaneKey::Default(before), Some(after)) if !after.api_keys.is_empty() => {
+                let moved = before.definition_id() != after.definition_id();
+                let readers = slots.readers.take();
+                let readers = readers.or_else(|| moved.then(|| before.api_keys.clone()));
+                readers.map(|mut readers| {
+                    readers.retain(|key| after.api_keys.contains(key));
+                    readers
+                })
+            }
+            _ => None,
+        };
+        let kept = default.filter(|_| readers.as_ref().is_none_or(|readers| !readers.is_empty()));
+        slots.readers = kept.and(readers);
+        if let Some(default) = kept {
+            *key = LaneKey::Default(default.clone());
+        }
+        if let Some(slot) = slots.outs.get_mut(index) {
+            match (kept, slot.as_mut()) {
+                (Some(default), Some(out)) => {
+                    let keys = slots.readers.as_ref().unwrap_or(&default.api_keys);
+                    for entry in &mut out.entries {
+                        let served = entry.state.is_some();
+                        entry.rekey(if served { keys } else { &default.api_keys });
+                    }
+                }
+                (Some(_), None) => {}
+                // the place itself goes with the reshape that follows
+                (None, _) => *slot = None,
+            }
+        }
+        self.store(slots);
+        drop(guard);
+        kept.is_some()
     }
 
     /// Take the places of a changed source list (semaphore `laneSet.follow`): a place that stays keeps its answer, what
@@ -687,10 +917,13 @@ impl Gather {
                 }
             }
         }
+        let readers = slots.readers.take();
         let ghosts = std::mem::take(&mut slots.ghosts);
         let counter = std::mem::take(&mut slots.counter);
         let told_unknown = std::mem::take(&mut slots.told_unknown);
         let told_lost = std::mem::take(&mut slots.told_lost);
+        let told_public = slots.told_public;
+        let told_restored = std::mem::take(&mut slots.told_restored);
         let mut stood = std::mem::take(&mut slots.stood);
         // a place that is gone takes nothing any more
         stood.retain(|(place, ..)| order.iter().any(|(_, of)| of == place));
@@ -700,10 +933,13 @@ impl Gather {
             order,
             outs,
             held,
+            readers,
             ghosts,
             counter,
             told_unknown,
             told_lost,
+            told_public,
+            told_restored,
             stood,
             notices,
         };
@@ -722,10 +958,28 @@ impl Gather {
     /// Publish the merge of what the places answered and tell the readiness. A place that has not answered yet makes
     /// the relay unready only before the first pull is complete (semaphore: once ready, always ready).
     fn store(&self, slots: &mut Slots) {
-        let (snapshot, where_is, (lost, served), stood) = Self::merge(slots, &self.registry.load());
+        let (snapshot, where_is, ((mut lost, losers), served, mut public), stood) =
+            Self::merge(slots, &self.registry.load());
         slots.serve(stood);
+        for out in slots.outs.iter().flatten() {
+            lost.extend(out.twice.iter().cloned());
+        }
+        // semaphore, `Readiness.state`: an invalid flag set file, one that lost a claim included, is `degraded`,
+        // before `empty`
+        let invalid = !lost.is_empty()
+            || slots
+                .outs
+                .iter()
+                .flatten()
+                .any(|out| !out.report.invalid.is_empty());
         tell_lost(lost, &mut slots.told_lost);
-        self.report(slots, &snapshot.0, served);
+        let generation = self.report(slots, &snapshot.0, served, losers);
+        // semaphore `Consumer.apply`: at the first public flag set and at each change of what is served
+        if !public.is_empty() && slots.told_public != Some(generation) {
+            slots.told_public = Some(generation);
+            public.retain(|(_, name)| !slots.told_restored.contains(name));
+            tell_public(public);
+        }
         self.registry.store(snapshot.0);
         if let Some(map) = &self.place_map {
             map.replace(where_is);
@@ -735,17 +989,21 @@ impl Gather {
                 .outs
                 .iter()
                 .any(|slot| slot.as_ref().is_none_or(|out| out.unread));
-        let degraded = slots
-            .outs
-            .iter()
-            .any(|slot| slot.as_ref().is_none_or(|out| out.degraded));
-        self.status.pass_done(unread, degraded, snapshot.1);
+        let degraded = invalid
+            || slots
+                .outs
+                .iter()
+                .any(|slot| slot.as_ref().is_none_or(|out| out.degraded));
+        self.status
+            .pass_done(unread, degraded, snapshot.1 && !invalid);
         // against a read of every place only; a place that failed later keeps what it read last
         if slots
             .outs
             .iter()
             .all(|slot| slot.as_ref().is_some_and(|out| !out.unread))
         {
+            // the start is over: a restored public set is named again at the next change, as any other
+            slots.told_restored.clear();
             Self::tell_unknown(slots);
         }
     }
@@ -755,7 +1013,14 @@ impl Gather {
     }
 
     /// Publish what `/info` says about the loader, before the snapshot and the readiness tell of the pass.
-    fn report(&self, slots: &mut Slots, snapshot: &Snapshot, served: Vec<ServedObject>) {
+    /// The generation of what is published.
+    fn report(
+        &self,
+        slots: &mut Slots,
+        snapshot: &Snapshot,
+        served: Vec<ServedObject>,
+        losers: Vec<InvalidFile>,
+    ) -> u64 {
         let mut place = PlaceReport {
             objects: served,
             ..PlaceReport::default()
@@ -767,12 +1032,19 @@ impl Gather {
                 .extend(out.report.incomplete.iter().cloned());
         }
         // semaphore `Consumer.apply`: the files are in the order of their names, and the first ones are listed
+        // semaphore: a file is one flag set file, whatever number of places hold it; one that lost a claim and has a
+        // problem of its own keeps that report (the sort is stable, the losers come last)
+        place.invalid.extend(losers);
         place.invalid.sort_by(|a, b| a.file.cmp(&b.file));
+        place.invalid.dedup_by(|a, b| a.file == b.file);
+        place.invalid_count = place.invalid.len();
         place.invalid.truncate(MAX_PROBLEMS);
         let now = self.now();
         let mut report = slots.counter.serve(snapshot, place, now);
         report.unknown = sum_unknown(&Self::unknown_objects(slots));
+        let generation = report.tally.generation;
         self.status.publish_report(report);
+        generation
     }
 
     /// One report over the flag sets that are merged: a flag set whose name an earlier place took is not counted, and
@@ -831,12 +1103,13 @@ impl Gather {
             })?;
             Some((&ghost.entry, (ghost.modified, place)))
         });
-        let (kept, lost) = resolve(placed, unconfirmed);
+        let (kept, lost, losers) = resolve(placed, unconfirmed, |(_, place)| *place);
         let mut served = Vec::new();
         let mut states: Vec<FlagSetState> = Vec::new();
         let mut modified = BTreeMap::new();
         let mut where_is: BTreeMap<String, usize> = BTreeMap::new();
         let mut stood = Vec::new();
+        let mut public: Vec<(String, String)> = Vec::new();
         for (entry, (date, place)) in kept {
             stood.extend(entry.unkept.as_ref().map(|unkept| (place, unkept.token)));
             where_is.insert(entry.name.clone(), place);
@@ -847,8 +1120,24 @@ impl Gather {
             if let Some(date) = date {
                 modified.insert(entry.name.clone(), date);
             }
+            if state.api_keys.is_empty() {
+                // a flag set file of the saved copy is known by its connection alone until its place reads it
+                let source = slots.order.iter().find_map(|(key, of)| match key {
+                    LaneKey::Source(source) if *of == place => Some(&source.connection),
+                    _ => None,
+                });
+                let file = match (&entry.file, source) {
+                    (Some((connection, key)), _) => format!("{connection}/{key}"),
+                    (None, Some(connection)) => {
+                        format!("a flag set file of {connection} in the saved copy")
+                    }
+                    (None, None) => "the flags section of the bootstrap file".to_owned(),
+                };
+                public.push((file, entry.name.clone()));
+            }
             states.push(state.clone());
         }
+        public.sort();
         // semaphore, `Readiness.state`: only a source that cannot be listed is degraded before it is empty
         // a place that the request limit cut is listed: one that was never read holds the readiness by itself
         let unread = slots.outs.iter().any(|slot| {
@@ -862,7 +1151,7 @@ impl Gather {
                 empty,
             ),
             where_is,
-            (lost, served),
+            ((lost, losers), served, public),
             stood,
         )
     }

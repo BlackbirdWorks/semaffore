@@ -760,6 +760,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "crossbeam-epoch"
+version = "0.9.21"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc74980687109a3b14c72fd458107bf0baa1da1a1a805e178d15501ba9b86d9d"
+dependencies = [
+ "crossbeam-utils",
+]
+
+[[package]]
+name = "crossbeam-skiplist"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "df29de440c58ca2cc6e587ec3d22347551a32435fbde9d2bff64e78a9ffa151b"
+dependencies = [
+ "crossbeam-epoch",
+ "crossbeam-utils",
+]
+
+[[package]]
 name = "crossbeam-utils"
 version = "0.8.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2850,16 +2869,22 @@ dependencies = [
  "http-body-util",
  "jiff",
  "libfuzzer-sys",
+ "percent-encoding",
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
  "semaffore-http",
  "semaffore-otel",
  "semaffore-rules",
+ "semaffore-testhelpers",
  "semaffore-valkey",
+ "semaffore-yaml",
+ "semver",
+ "serde",
  "serde_json",
  "tokio",
  "tower",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -2883,8 +2908,10 @@ dependencies = [
  "semaffore-core",
  "semaffore-eval",
  "semaffore-rules",
+ "semaffore-stream",
  "serde",
  "serde_json",
+ "socket2",
  "thiserror 2.0.21",
  "time",
  "tokio",
@@ -2913,6 +2940,7 @@ dependencies = [
  "reqwest",
  "semaffore-config",
  "semaffore-core",
+ "semaffore-stream",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -2925,6 +2953,40 @@ dependencies = [
  "icu_properties",
  "serde_json",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "semaffore-stream"
+version = "0.1.0"
+dependencies = [
+ "crossbeam-skiplist",
+ "semaffore-config",
+ "semaffore-core",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "semaffore-testhelpers"
+version = "0.1.0"
+dependencies = [
+ "arbitrary",
+ "axum",
+ "jiff",
+ "reqwest",
+ "rustix 1.1.7",
+ "semaffore-config",
+ "semaffore-core",
+ "semaffore-eval",
+ "semaffore-http",
+ "semaffore-rules",
+ "semver",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
