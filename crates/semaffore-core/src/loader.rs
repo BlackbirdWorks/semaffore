@@ -165,7 +165,7 @@ struct Problem {
     /// The label of the flag set file that names the file (a child only).
     owner: Option<String>,
     /// The kind of the file and its identity, for [`Loader::check`] to read it again.
-    object: Option<(&'static str, ObjectId)>,
+    object: Option<(FileKind, ObjectId)>,
 }
 
 impl Problem {
@@ -352,19 +352,50 @@ const fn invalid(reason: String) -> (ProblemKind, String) {
     (ProblemKind::Invalid, reason)
 }
 
+/// What a file of a problem holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileKind {
+    /// A flag set file.
+    Set,
+    /// A flag file.
+    Flags,
+    /// A segments file.
+    Segments,
+    /// No file: a connection that cannot be used.
+    Connection,
+}
+
+impl FileKind {
+    /// The word of the kind in a label.
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Set => "set",
+            Self::Flags => "flags",
+            Self::Segments => "segments",
+            Self::Connection => "connection",
+        }
+    }
+}
+
 /// A file that a flag set file names: what it holds, for its label, and the object.
 struct Child<'a> {
-    of: &'static str,
+    of: FileKind,
     id: &'a ObjectId,
 }
 
 impl<'a> Child<'a> {
     const fn flags(id: &'a ObjectId) -> Self {
-        Self { of: "flags", id }
+        Self {
+            of: FileKind::Flags,
+            id,
+        }
     }
 
     const fn segments(id: &'a ObjectId) -> Self {
-        Self { of: "segments", id }
+        Self {
+            of: FileKind::Segments,
+            id,
+        }
     }
 }
 
@@ -2093,7 +2124,7 @@ impl Loader {
                 kept,
                 flag_set: None,
                 owner: None,
-                object: Some(("set", id.clone())),
+                object: Some((FileKind::Set, id.clone())),
             },
         );
     }
@@ -2161,7 +2192,7 @@ impl Loader {
         kept: bool,
     ) {
         self.note(
-            child_label(owner, of, id),
+            child_label(owner, of.word(), id),
             Problem {
                 kind: problem.0,
                 reason: problem.1,
@@ -2385,7 +2416,7 @@ impl Loader {
         self.note_child(
             owner,
             Child {
-                of: "connection",
+                of: FileKind::Connection,
                 id: &id,
             },
             invalid(reason),
@@ -2404,7 +2435,7 @@ impl Loader {
         self.note_child(
             owner,
             Child {
-                of: "connection",
+                of: FileKind::Connection,
                 id: &id,
             },
             invalid(reason),

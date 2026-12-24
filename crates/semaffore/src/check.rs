@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use semaffore_config::{Bootstrap, Connection, Overrides};
+use semaffore_config::{AdminKey, Bootstrap, Connection, Overrides, Startup};
 use semaffore_core::loader::Loader;
 use semaffore_core::loader::check::{Finding, Severity};
 use semaffore_core::segments::{Command, Reply, Store, StoreError};
@@ -20,7 +20,6 @@ use semaffore_otel::Variables;
 
 use crate::app::{RunError, WallClock, bounded};
 use crate::describe;
-use crate::environment::{Environment, resolve};
 use crate::wire;
 
 /// Check a bootstrap file, and the flag files of a folder, as the relay would read them.
@@ -58,8 +57,12 @@ impl Store for Unasked {
     }
 }
 
-/// Run the command: `args` start with `check`.
-pub fn command(args: impl IntoIterator<Item = impl Into<OsString> + Clone>) -> ExitCode {
+/// Run the command: `args` start with `check`; the overrides and the telemetry variables are those of the start.
+pub fn command(
+    args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
+    overrides: &Overrides,
+    telemetry: &Variables,
+) -> ExitCode {
     let arguments = match Arguments::try_parse_from(args) {
         Ok(arguments) => arguments,
         Err(error) => {
@@ -71,9 +74,6 @@ pub fn command(args: impl IntoIterator<Item = impl Into<OsString> + Clone>) -> E
             };
         }
     };
-    let environment = resolve(&Environment::read(|name| {
-        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
-    }));
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -84,21 +84,28 @@ pub fn command(args: impl IntoIterator<Item = impl Into<OsString> + Clone>) -> E
             return ExitCode::FAILURE;
         }
     };
-    let findings = runtime.block_on(findings(
-        &arguments,
-        &environment.overrides,
-        &environment.telemetry,
-    ));
+    let findings = runtime.block_on(findings(&arguments, overrides, telemetry));
+    // a refusal of the bootstrap file has one line per fault, and its names hold no control character
+    let bootstrap = arguments.bootstrap.display().to_string();
     for finding in &findings {
         let level = match finding.severity {
             Severity::Problem => "error",
             Severity::Warning => "warning",
         };
+        let text = if finding.file == bootstrap {
+            finding
+                .text
+                .split('\n')
+                .map(shown)
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else {
+            shown(&finding.text)
+        };
         let _ = writeln!(
             std::io::stderr(),
-            "{level}: {}: {}",
-            finding.file,
-            finding.text
+            "{level}: {}: {text}",
+            shown(&finding.file)
         );
     }
     if findings
@@ -109,6 +116,18 @@ pub fn command(args: impl IntoIterator<Item = impl Into<OsString> + Clone>) -> E
     }
     let _ = writeln!(std::io::stdout(), "Valid semaffore configuration");
     ExitCode::SUCCESS
+}
+
+/// Text of a file as a terminal may take it: every character that does not print (a control character, a line break,
+/// a direction mark) is shown escaped. Quotes and backslashes stay, so messages read as the start writes them.
+fn shown(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            let plain = matches!(c, '"' | '\'' | '\\').then_some(c);
+            let escaped = plain.is_none().then(|| c.escape_debug());
+            plain.into_iter().chain(escaped.into_iter().flatten())
+        })
+        .collect()
 }
 
 fn finding(severity: Severity, file: &str, text: String) -> Finding {
@@ -126,7 +145,7 @@ async fn findings(
 ) -> Vec<Finding> {
     let file = arguments.bootstrap.display().to_string();
     let refused = |error: RunError| vec![finding(Severity::Problem, &file, error.report())];
-    let text = match std::fs::read_to_string(&arguments.bootstrap) {
+    let text = match tokio::fs::read_to_string(&arguments.bootstrap).await {
         Ok(text) => text,
         Err(error) => return refused(error.into()),
     };
@@ -134,7 +153,7 @@ async fn findings(
         Ok(bootstrap) => bootstrap,
         Err(error) => return refused(error.into()),
     };
-    if let Err(error) = offline_rules(&bootstrap) {
+    if let Err(error) = wire::offline_rules(&bootstrap).await {
         return refused(error.into());
     }
     let mut found: Vec<Finding> = bootstrap
@@ -147,29 +166,84 @@ async fn findings(
             .into_iter()
             .map(|text| finding(Severity::Warning, &file, text)),
     );
+    found.extend(
+        not_checked(&bootstrap)
+            .await
+            .into_iter()
+            .map(|text| finding(Severity::Warning, &file, text)),
+    );
     if let Some(folder) = &arguments.folder {
         found.extend(folder_findings(&bootstrap, folder).await);
     }
     found
 }
 
-/// The rules of the start that need neither a secret nor the network.
-fn offline_rules(bootstrap: &Bootstrap) -> Result<(), wire::WireError> {
+/// What the start does that a check does not: it needs a secret, a socket, a store or a file of the relay's host.
+/// Each is told, by its place in the file, so a clean check does not pass it in silence. No value is told.
+async fn not_checked(bootstrap: &Bootstrap) -> Vec<String> {
+    const SECRET: &str = "the secret is not resolved";
+    const FILE: &str = "the file is read on the relay's host";
+    let mut found = Vec::new();
+    let mut tell = |place: String, why: &str| found.push(format!("not checked: {place}: {why}"));
     for (name, connection) in &bootstrap.connections {
-        if connection.serves().is_some_and(|serves| !serves.flags)
-            && wire::bootstrap_reads_flags_from(bootstrap, name)
-        {
-            return Err(wire::WireError::SourceNotBuilt(name.clone()));
-        }
-        if let Connection::File(file) = connection {
-            wire::build_file(name, file)?;
+        let place = |key: &str| format!("connections.{name}.{key}");
+        match connection {
+            Connection::S3(s3) => {
+                if s3.credentials.as_ref().is_some_and(|block| {
+                    block.access_key_id.is_some()
+                        || block.secret_access_key.is_some()
+                        || block.session_token.is_some()
+                        || block.external_id.is_some()
+                }) {
+                    tell(place("credentials"), SECRET);
+                }
+            }
+            Connection::Valkey(valkey) => {
+                if valkey.password.is_some() {
+                    tell(place("password"), SECRET);
+                }
+                let tls = valkey.tls.as_ref().filter(|tls| tls.enable);
+                if tls.is_some_and(|tls| tls.ca_bundle_file.is_some()) {
+                    tell(place("tls.caBundleFile"), FILE);
+                }
+                if valkey.startup == Some(Startup::Wait) {
+                    tell(
+                        place("startup"),
+                        "the store is not dialled, the start waits for it",
+                    );
+                }
+            }
+            Connection::File(_) | Connection::Unsupported => {}
         }
     }
-    wire::exporter_rules(bootstrap)?;
-    wire::api_address(bootstrap)?;
-    wire::settings_of(bootstrap, None)?;
-    wire::ops_address(bootstrap)?;
-    Ok(())
+    for (index, listener) in bootstrap.server.listeners.iter().enumerate() {
+        if let Some(tls) = &listener.tls
+            && (tls.cert_file.is_some() || tls.cert.is_some() || tls.key.is_some())
+        {
+            tell(
+                format!("server.listeners[{index}].tls"),
+                "the certificate and the key are loaded by the start",
+            );
+        }
+    }
+    for (index, key) in bootstrap.auth.admin_keys.iter().enumerate() {
+        if matches!(key, AdminKey::Secret(_)) {
+            tell(format!("auth.adminKeys[{index}]"), SECRET);
+        }
+    }
+    // the roots are looked at here; on another machine than the relay's they may well be missing
+    for (name, connection) in &bootstrap.connections {
+        if let Connection::File(file) = connection
+            && let Some(path) = &file.path
+            && FileSource::new(path).check_root().await.is_err()
+        {
+            let refusal = wire::WireError::NoRoot(name.clone());
+            found.push(format!(
+                "{refusal} (on this machine; the start refuses it if that is so on the relay's host)"
+            ));
+        }
+    }
+    found
 }
 
 /// The OpenTelemetry settings the start only warns about; it never stops for them. No value of a variable is told.

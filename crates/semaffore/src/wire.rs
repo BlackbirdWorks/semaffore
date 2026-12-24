@@ -197,7 +197,7 @@ fn request_limit(name: &str, configured: Option<i64>) -> Option<RequestLimit> {
 
 /// What the adapter of one connection gives the relay; a part it cannot give is absent.
 #[derive(Default)]
-pub(crate) struct Built {
+struct Built {
     /// Where flag and segments files are read.
     source: Option<Arc<dyn Source>>,
     /// Where segment lookups are made.
@@ -226,11 +226,6 @@ async fn build(
     (pass_trace, options): (&PassTrace, &GlideOptions),
     var: &Lookup,
 ) -> Result<Built, WireError> {
-    if connection.serves().is_some_and(|serves| !serves.flags)
-        && bootstrap_reads_flags_from(bootstrap, name)
-    {
-        return Err(WireError::SourceNotBuilt(name.to_owned()));
-    }
     match connection {
         Connection::File(file) => build_file(name, file),
         Connection::S3(s3) => build_s3(name, s3, pass_trace, var).await,
@@ -242,7 +237,7 @@ async fn build(
 }
 
 /// A `file` connection: a source, behind its request limit when it has one.
-pub(crate) fn build_file(name: &str, file: &FileConnection) -> Result<Built, WireError> {
+fn build_file(name: &str, file: &FileConnection) -> Result<Built, WireError> {
     let path = file
         .path
         .clone()
@@ -314,6 +309,71 @@ async fn build_valkey(
     })
 }
 
+/// The refusals of the start that need nothing from outside the bootstrap file, in the order the start meets them.
+///
+/// Outside are secrets, files of the relay's host, sockets and stores. The start and `semaffore check` both call this,
+/// so a rule added here is asked by both.
+///
+/// # Errors
+///
+/// [`WireError`] with the message of the start.
+///
+/// ```
+/// use semaffore::wire::offline_rules;
+/// use semaffore_config::Bootstrap;
+///
+/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+/// let bootstrap = Bootstrap::from_yaml_with(
+///     "version: 2\nconnections:\n  one: {type: s3, region: r, bucket: b, client: {retryMode: legacy}}\nflags: {sources: [{connection: one, key: a.json}]}\n",
+///     &Default::default(),
+/// )
+/// .unwrap();
+/// assert!(offline_rules(&bootstrap).await.is_err());
+/// # });
+/// ```
+pub async fn offline_rules(bootstrap: &Bootstrap) -> Result<(), WireError> {
+    if let Some(target) = exporter_target(bootstrap)? {
+        usage_layout(target.name, target.exporter)?;
+        ValkeyStore::rules(target.connection, target.valkey, &GlideOptions::default())?;
+        flush_settings(target.name, target.exporter)?;
+    }
+    for (name, connection) in &bootstrap.connections {
+        if connection.serves().is_some_and(|serves| !serves.flags)
+            && bootstrap_reads_flags_from(bootstrap, name)
+        {
+            return Err(WireError::SourceNotBuilt(name.clone()));
+        }
+        match connection {
+            Connection::File(file) => drop(build_file(name, file)?),
+            Connection::S3(s3) => S3Source::rules(name, s3)?,
+            Connection::Valkey(valkey) => {
+                ValkeyStore::rules(name, valkey, &GlideOptions::default())?;
+            }
+            Connection::Unsupported => {}
+        }
+    }
+    let address = api_address(bootstrap)?;
+    let settings = settings_of(bootstrap, None)?;
+    let ops = ops_address(bootstrap)?;
+    // a generated certificate needs nothing from outside; one of files or secrets is loaded by the start only
+    for (role, address) in [(Role::Api, Some(address)), (Role::Ops, ops)] {
+        if let Some(address) = address
+            && listener_of(bootstrap, role).is_some_and(|(_, l)| generates(l))
+        {
+            listener_identity(bootstrap, role, &address, &settings, &|_| None).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the certificate of a listener is generated: it names no pair of files and no pair of secrets.
+fn generates(listener: &Listener) -> bool {
+    listener.tls.as_ref().is_none_or(|tls| {
+        let file = |f: &Option<String>| f.as_deref().is_some_and(|f| !f.is_empty());
+        !(file(&tls.cert_file) && file(&tls.key_file)) && (tls.cert.is_none() || tls.key.is_none())
+    })
+}
+
 /// Look at the root of every `file` connection, as the start of the relay does.
 ///
 /// # Errors
@@ -358,6 +418,7 @@ pub async fn from_bootstrap(
     var: &Lookup,
     tracer: Option<&SharedTracer>,
 ) -> Result<Parts, WireError> {
+    offline_rules(bootstrap).await?;
     let dial_tracer = tracer.map(|tracer| DialTracer(Arc::clone(tracer)));
     crate::unapplied::warn(&bootstrap.ignored);
     let usage = usage_exporter(bootstrap, dial_tracer.clone(), var).await?;
@@ -733,15 +794,6 @@ fn usage_layout(
     Ok((retention, layout))
 }
 
-/// The rules of the exporter that need neither a secret nor the network.
-pub(crate) fn exporter_rules(bootstrap: &Bootstrap) -> Result<(), WireError> {
-    if let Some(target) = exporter_target(bootstrap)? {
-        usage_layout(target.name, target.exporter)?;
-        flush_settings(target.name, target.exporter)?;
-    }
-    Ok(())
-}
-
 /// The sink of a `valkey` exporter, on its own client.
 async fn build_valkey_usage_sink(
     (name, exporter): (&str, &semaffore_config::Exporter),
@@ -824,7 +876,7 @@ fn bucket(
 }
 
 /// The ops listener (semaphore `corehttp` listener settings: at most one with the role `ops`).
-pub(crate) fn ops_address(bootstrap: &Bootstrap) -> Result<Option<String>, WireError> {
+fn ops_address(bootstrap: &Bootstrap) -> Result<Option<String>, WireError> {
     let mut ops = bootstrap
         .server
         .listeners
@@ -844,7 +896,7 @@ pub(crate) fn ops_address(bootstrap: &Bootstrap) -> Result<Option<String>, WireE
 }
 
 /// The address of the api listener: one is served, so a second is refused and not left unbound.
-pub(crate) fn api_address(bootstrap: &Bootstrap) -> Result<String, WireError> {
+fn api_address(bootstrap: &Bootstrap) -> Result<String, WireError> {
     let mut api = bootstrap
         .server
         .listeners

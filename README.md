@@ -249,9 +249,16 @@ error: flags/checkout.yaml: line 1: new-cart.defaultRule: missing default rule (
 warning: flags/search.yaml: unknown key ranking.colour is ignored
 ```
 
-It tells every problem of every flag set file and of the files they name, the flag set files that lose a name, API key
+It tells the problems of the flag set files and of the files they name, the flag set files that lose a name, API key
 or public flag key to another one (both as `/info` lists them), and, as warnings, the keys that are ignored and the
-OpenTelemetry settings that are not supported. The `SEMAPHORE_*` overrides apply as at a start. A start can still fail for what a check does not look at: secrets, certificates and the stores.
+OpenTelemetry settings that are not supported. A file may have more faults than are told: a file that does not decode
+tells the first one, a segments file the first bad definition, a flag set file that loses its name is not read further,
+and only the first ten unknown keys of a file are named. So run it again after a fix. Control characters from a file are
+shown escaped. The `SEMAPHORE_*` overrides apply as at a start.
+
+The bootstrap file is refused by the same rules, with the same message, as at a start. What needs a secret, a store or a
+file of the relay's host is not checked and is named in a `not checked:` warning. A start can also still fail on a
+listen address that cannot be bound or a store that does not answer.
 
 | exit code | meaning |
 |---|---|

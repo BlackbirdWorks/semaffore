@@ -8,7 +8,7 @@ use semaffore_config::{
 };
 use semaffore_eval::{FindingKind, validate_flag_file};
 
-use super::{Loader, ObjectId, Problem, ProblemKind};
+use super::{FileKind, Loader, ObjectId, Problem, ProblemKind};
 
 /// How bad a [`Finding`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -106,10 +106,10 @@ impl Loader {
             }
         }
         for id in self.flag_files.keys() {
-            found.extend(self.notes(id, "flags").await);
+            found.extend(self.notes(id, FileKind::Flags).await);
         }
         for id in self.segment_files.keys() {
-            found.extend(self.notes(id, "segments").await);
+            found.extend(self.notes(id, FileKind::Segments).await);
         }
         found.into_iter().collect()
     }
@@ -125,13 +125,13 @@ impl Loader {
         let object = problem
             .object
             .as_ref()
-            .filter(|(of, _)| *of != "connection");
+            .filter(|(of, _)| *of != FileKind::Connection);
         let Some((of, id)) = object else {
             return vec![Finding::problem(name, problem.reason.clone())];
         };
         // a flag set file is told exactly as `/info` tells it: its name there and the reason of the pass. What the
         // reader has to say of a text that does not decode is told as well
-        if *of == "set" {
+        if *of == FileKind::Set {
             let detail = match self.text_of(id).await.map(|text| SetFile::from_yaml(&text)) {
                 Some(Err(error @ ConfigError::Yaml(_))) => Some(error.to_string()),
                 _ => None,
@@ -150,16 +150,16 @@ impl Loader {
         if problem.kind == ProblemKind::Invalid
             && let Some(text) = self.text_of(id).await
         {
-            match *of {
-                "segments" => {
+            match of {
+                FileKind::Segments => {
                     faults.extend(
                         SegmentsDocument::from_yaml_noting(&text)
                             .err()
                             .map(|e| e.to_string()),
                     );
                 }
-                "flags" => faults = Self::flag_faults(&text),
-                _ => {}
+                FileKind::Flags => faults = Self::flag_faults(&text),
+                FileKind::Set | FileKind::Connection => {}
             }
         }
         if faults.is_empty() {
@@ -194,11 +194,11 @@ impl Loader {
     }
 
     /// The warnings of a file that was read.
-    async fn notes(&self, id: &ObjectId, of: &str) -> Vec<Finding> {
+    async fn notes(&self, id: &ObjectId, of: FileKind) -> Vec<Finding> {
         let Some(text) = self.text_of(id).await else {
             return Vec::new();
         };
-        if of == "segments" {
+        if of == FileKind::Segments {
             return SegmentsDocument::from_yaml_noting(&text)
                 .map_or_else(|_| Vec::new(), |(_, keys)| unknown(&id.1, &keys).collect());
         }

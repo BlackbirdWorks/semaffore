@@ -195,15 +195,25 @@ fn adaptive(connection: &S3Connection) -> bool {
 }
 
 impl S3Source {
-    /// A source from a bootstrap S3 connection (`name` is the connection name, for errors).
+    /// The refusals of [`connect`](Self::connect) that need no secret, no file and no network. It calls this first,
+    /// so whoever asks here gets the start's answer.
     ///
     /// # Errors
-    /// [`S3BuildError`] when the bucket, a secret or the credentials block is not usable.
-    pub async fn connect(
-        name: &str,
-        connection: &S3Connection,
-        var: &Lookup,
-    ) -> Result<Self, S3BuildError> {
+    /// [`S3BuildError`] for a setting that cannot be used.
+    ///
+    /// ```
+    /// use semaffore_config::S3Connection;
+    /// use semaffore_s3::{S3BuildError, S3Source};
+    ///
+    /// let refused = S3Source::rules("one", &S3Connection::default());
+    /// assert!(matches!(refused, Err(S3BuildError::NoBucket(_))));
+    /// ```
+    pub fn rules(name: &str, connection: &S3Connection) -> Result<(), S3BuildError> {
+        Self::settings(name, connection).map(|_| ())
+    }
+
+    /// The bucket and the attempts of a connection whose settings can be used.
+    fn settings(name: &str, connection: &S3Connection) -> Result<(String, u32), S3BuildError> {
         let bucket = connection
             .bucket
             .clone()
@@ -225,6 +235,37 @@ impl S3Source {
             .map_or(Ok(MAX_ATTEMPTS), |n| {
                 u32::try_from(n).map_err(|_| S3BuildError::Attempts(name.to_owned()))
             })?;
+        if let Some(block) = connection.credentials.as_ref() {
+            match block.kind.unwrap_or(CredentialsKind::Chain) {
+                CredentialsKind::Static
+                    if block.access_key_id.is_none() || block.secret_access_key.is_none() =>
+                {
+                    return Err(S3BuildError::Secret(name.to_owned()));
+                }
+                CredentialsKind::WebIdentity
+                    if block.role_arn.is_none() || block.token_file.is_none() =>
+                {
+                    return Err(S3BuildError::Credentials(name.to_owned()));
+                }
+                CredentialsKind::AssumeRole if block.role_arn.is_none() => {
+                    return Err(S3BuildError::Credentials(name.to_owned()));
+                }
+                _ => {}
+            }
+        }
+        Ok((bucket, attempts))
+    }
+
+    /// A source from a bootstrap S3 connection (`name` is the connection name, for errors).
+    ///
+    /// # Errors
+    /// [`S3BuildError`] when the bucket, a secret or the credentials block is not usable.
+    pub async fn connect(
+        name: &str,
+        connection: &S3Connection,
+        var: &Lookup,
+    ) -> Result<Self, S3BuildError> {
+        let (bucket, attempts) = Self::settings(name, connection)?;
         let backoff = connection
             .retry
             .and_then(|r| r.max_backoff)
