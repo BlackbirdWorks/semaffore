@@ -98,8 +98,8 @@ async fn pass(State(inner): State<Inner>, request: Request) -> Response {
         .map_or("/", |path| path.as_str())
         .to_owned();
     let mut fault = inner.fault.subscribe();
-    let held = |fault: &Fault| matches!(fault, Fault::Hang(marker) if path.contains(marker));
-    if fault.wait_for(|now| !held(now)).await.is_err() {
+    let hangs = |fault: &Fault| matches!(fault, Fault::Hang(marker) if path.contains(marker));
+    if fault.wait_for(|now| !hangs(now)).await.is_err() {
         return answer(StatusCode::BAD_GATEWAY, Body::empty());
     }
     if matches!(&*fault.borrow(), Fault::Refuse(marker) if path.contains(marker)) {

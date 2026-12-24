@@ -2246,7 +2246,7 @@ impl Behind {
         info["config"]["flagSources"].clone()
     }
 
-    async fn until(&self, side: &Side, what: &str, met: impl Fn(&Value) -> bool) {
+    async fn until(&self, side: &Side, what: &str, met: impl Fn(&Value) -> bool + Send + Sync) {
         wait_for(what, String::new, async || met(&self.sources(side).await)).await;
     }
 
