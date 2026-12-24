@@ -1991,13 +1991,14 @@ impl<'a> Evaluated<'a> {
 impl Args {
     fn eval<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Evaluated<'a>, EvalError> {
         if self.list {
-            env.budget.made::<Val<'a>>(self.items.len());
-            return Ok(Evaluated::List(
-                self.items
-                    .iter()
-                    .map(|item| item.eval(env))
-                    .collect::<Result<Vec<_>, _>>()?,
-            ));
+            let list = self
+                .items
+                .iter()
+                .map(|item| item.eval(env))
+                .collect::<Result<Vec<_>, _>>()?;
+            // measured once the list is whole: an operand that fails leaves none
+            env.budget.made::<Val<'a>>(list.len());
+            return Ok(Evaluated::List(list));
         }
         let Some(only) = self.items.first() else {
             return Ok(Evaluated::List(Vec::new()));
