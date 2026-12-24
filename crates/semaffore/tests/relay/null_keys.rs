@@ -218,6 +218,52 @@ async fn a_reload_to_refused_key_settings_takes_the_set_away() {
     }
 }
 
+/// `statuses` of the two routes of an in-process provider: the change hashes, then the flag configuration.
+async fn provider_statuses(rig: &Rig) -> [[u16; 3]; 2] {
+    let key = decode(KEY);
+    let mut all = [[0; 3]; 2];
+    for (route, answers) in all.iter_mut().enumerate() {
+        for (who, answer) in [None, Some(""), Some(key.as_str())]
+            .into_iter()
+            .zip(answers)
+        {
+            let mut request = if route == 0 {
+                rig.client.get(rig.url("/v1/flag/change"))
+            } else {
+                rig.client.post(rig.url("/v1/flag/configuration"))
+            };
+            if let Some(who) = who {
+                request = request.header("x-api-key", who);
+            }
+            *answer = request.send().await.unwrap().status().as_u16();
+        }
+    }
+    all
+}
+
+/// An in-process provider reads what OFREP reads: a public set without a key, and nothing of a refused file.
+#[tokio::test]
+async fn an_in_process_provider_reads_no_refused_set() {
+    for (name, keys, want) in [
+        ("keyed", "apiKeys: [KEY]\n", KEYED),
+        ("public", "public: true\n", PUBLIC),
+    ] {
+        let files = [(FILE, set_file(keys)), ("f.yaml", flag())];
+        let extra = "  inProcessEvaluation: true\n";
+        let mut rig = Box::pin(Rig::start(&files, extra)).await;
+        assert_eq!(provider_statuses(&rig).await, [want; 2], "{name}");
+        for (step, text, want) in [
+            ("refused", set_file(""), NOT_SERVED),
+            ("fixed", set_file(keys), want),
+        ] {
+            std::fs::write(rig.dir.path().join(FILE), text).unwrap();
+            Box::pin(rig.loader.pass()).await;
+            assert_eq!(provider_statuses(&rig).await, [want; 2], "{name}: {step}");
+        }
+        rig.stop().await;
+    }
+}
+
 /// A file with refused key settings claims nothing: another file of the same name and key is served.
 #[tokio::test]
 async fn a_refused_file_claims_no_name_and_no_key() {
