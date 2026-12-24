@@ -23,6 +23,21 @@ fn a_reading_error_holds_no_value_of_the_document() {
             yaml: "version: marker-version\n",
             value: "marker-version",
         },
+        Case {
+            name: "a value with the words that precede what was expected",
+            yaml: "version: 'x, expected marker-words'\n",
+            value: "marker-words",
+        },
+        Case {
+            name: "the same in a secret reference",
+            yaml: "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"h:6379\"], password: 'x, expected marker-words'}\n",
+            value: "marker-words",
+        },
+        Case {
+            name: "the same in a list of API keys",
+            yaml: "version: 2\nflags: {apiKeys: 'x, expected marker-words'}\n",
+            value: "marker-words",
+        },
     ];
     for case in cases {
         let err = semaffore_testhelpers::bootstrap(case.yaml).unwrap_err();

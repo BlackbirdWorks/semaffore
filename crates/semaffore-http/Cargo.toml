@@ -21,8 +21,10 @@ semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
 semaffore-eval = { path = "../semaffore-eval" }
 semaffore-rules = { path = "../semaffore-rules" }
+semaffore-stream = { path = "../semaffore-stream" }
 serde.workspace = true
 serde_json.workspace = true
+socket2 = "0.6"
 thiserror.workspace = true
 time = { version = "0.3", default-features = false }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }

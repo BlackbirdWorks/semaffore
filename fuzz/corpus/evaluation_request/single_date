@@ -1,0 +1,5 @@
+window
+content-type: application/json
+x-api-key: first
+
+{"context":{"targetingKey":"a","semaphore":{"currentDateTime":"2026-01-15T00:00:00Z"}}}

@@ -33,6 +33,7 @@ use crate::ofrep;
 use crate::otel_info::OpenTelemetryInfo;
 use crate::pretag::TagMemo;
 use crate::spanattr::SpanEntries;
+use crate::streams::{self, StreamGate, StreamRefusal};
 use crate::tls::{CertRegistry, ListenerInfo};
 use semaffore_core::events::EventIntake;
 use semaffore_core::inprocess::ShownEnrichment;
@@ -41,6 +42,7 @@ use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::Snapshot;
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::usage::UsageLedger;
+use semaffore_stream::limiter::Limiter;
 
 /// Default largest request body of an evaluation (semaphore `helper.DefaultEvaluationMaxBodyBytes`).
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 64 * 1024;
@@ -143,6 +145,8 @@ pub struct Settings {
     pub collector_budget: Arc<collect::Budget>,
     /// Where the events of the data collector go; the default has no exporter of events.
     pub events: Arc<EventIntake>,
+    /// The cap on open change streams, when the relay serves streams: `/info` shows its counts.
+    pub streams: Option<Arc<Limiter>>,
     /// The connections of each listener; `/info` says those of a listener with a limit
     /// (`server.listeners[].maxConnections`).
     pub connections: ListenerConnections,
@@ -210,6 +214,7 @@ impl Default for Settings {
             collector: collect::Limits::default(),
             collector_budget: Arc::default(),
             events: Arc::new(EventIntake::default()),
+            streams: None,
             connections: ListenerConnections::default(),
             in_process: None,
         }
@@ -245,14 +250,24 @@ struct Shared {
     version: Option<HeaderValue>,
     /// Set by [`MainService::keyed`]: the keys that a request of a keyed route is checked against before it is routed.
     registry: Option<Arc<Registry>>,
+    /// Set by [`MainService::with_streams`].
+    streams: Option<StreamGate>,
     /// The flag configuration route is there.
     configuration: bool,
+}
+
+/// Why the main port refuses a request ahead of the router.
+enum Refused {
+    Evaluation(Refusal),
+    Stream(StreamRefusal),
 }
 
 /// What the main port got from the inner service for one request.
 enum Routed<F> {
     /// An answer made here, the inner service is not called: a preflight or a refused key.
     Answered(Response),
+    /// The refusal of a stream, made here too.
+    Stream(StreamRefusal),
     /// The inner service panicked while it was called.
     Panicked,
     /// The future of the inner service.
@@ -292,18 +307,20 @@ impl Shared {
         }
     }
 
-    /// The key check of a request of a keyed route (the data collector is one), made here, ahead of the router,
-    /// because a caller without a key may send any number of these: routing one builds path parameters and clones the
-    /// route and the state for a handler that only says no. What an accepted request's check found goes with that
-    /// request to its handler.
-    fn admit(&self, request: &mut Request) -> Result<(), Refusal> {
+    /// The key check of a request of a keyed route (the data collector is one), made here, ahead of the router, because a caller without a
+    /// key may send any number of these: routing one builds path parameters and clones the route and the state for a
+    /// handler that only says no. What an accepted request's check found goes with that request to its handler.
+    fn admit(&self, request: &mut Request) -> Result<(), Refused> {
         let Some(registry) = self.registry.as_ref() else {
             return Ok(());
         };
         if !self.is_keyed(request.method(), request.uri().path()) {
-            return Ok(());
+            return self.streams.as_ref().map_or(Ok(()), |gate| {
+                gate.admit(registry, request).map_err(Refused::Stream)
+            });
         }
-        let admitted = Admitted::check(registry.load(), request.headers())?;
+        let admitted =
+            Admitted::check(registry.load(), request.headers()).map_err(Refused::Evaluation)?;
         request.extensions_mut().insert(admitted);
         Ok(())
     }
@@ -351,6 +368,7 @@ impl Shared {
         let settings = &state.settings;
         Self {
             registry: None,
+            streams: None,
             configuration: settings.in_process.is_some(),
             version: settings
                 .version_header
@@ -378,6 +396,55 @@ impl<S> MainService<S> {
         Self {
             inner,
             shared: Arc::new(Shared::of(state)),
+        }
+    }
+
+    /// Check the stream routes of `gate` ahead of the inner service: the key first, then the cap on open streams.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use axum::Router;
+    /// use axum::body::Body;
+    /// use axum::extract::Request;
+    /// use axum::http::StatusCode;
+    /// use axum::routing::get;
+    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_testhelpers::FixedClock;
+    /// use semaffore_http::server::{AppState, MainService, Settings};
+    /// use semaffore_http::streams::StreamGate;
+    /// use semaffore_stream::limiter::{Caps, Limiter, Transport, random_jitter};
+    /// use tower::ServiceExt as _;
+    ///
+    /// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// # runtime.block_on(async {
+    /// // no flag set is loaded, so no request has an accepted key
+    /// let state = AppState {
+    ///     registry: Arc::new(Registry::new()),
+    ///     status: Arc::new(Status::new()),
+    ///     clock: Arc::new(FixedClock::epoch()),
+    ///     settings: Arc::new(Settings::default()),
+    /// };
+    /// let clock = Arc::new(Monotonic::start());
+    /// let limiter = Arc::new(Limiter::new(Caps::default(), clock, random_jitter()));
+    /// let gate = StreamGate::new(vec![("/events", Transport::Sse)], limiter);
+    /// let routes = Router::new().route("/events", get(|| async { "events" }));
+    /// let service = MainService::new(routes, &state).with_streams(&state, gate);
+    /// let request = Request::get("/events").body(Body::empty()).unwrap();
+    /// let response = service.oneshot(request).await.unwrap();
+    /// assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    /// # });
+    /// ```
+    #[must_use]
+    pub fn with_streams(self, state: &AppState, gate: StreamGate) -> Self {
+        Self {
+            inner: self.inner,
+            shared: Arc::new(Shared {
+                registry: Some(Arc::clone(&state.registry)),
+                streams: Some(gate),
+                ..Shared::of(state)
+            }),
         }
     }
 
@@ -436,7 +503,10 @@ where
                 std::panic::catch_unwind(AssertUnwindSafe(|| {
                     match self.shared.admit(&mut request) {
                         Ok(()) => Routed::Future(self.inner.call(request)),
-                        Err(refusal) => Routed::Answered(ofrep::refused(refusal)),
+                        Err(Refused::Evaluation(refusal)) => {
+                            Routed::Answered(ofrep::refused(refusal))
+                        }
+                        Err(Refused::Stream(refusal)) => Routed::Stream(refusal),
                     }
                 }))
                 .unwrap_or(Routed::Panicked)
@@ -446,6 +516,13 @@ where
             Routed::Answered(mut response) => {
                 self.shared
                     .finish(&mut response, &cors, health, unread_body);
+                return Either::Left(ready(Ok(response)));
+            }
+            Routed::Stream(refusal) => {
+                let mut response = refusal.respond();
+                self.shared
+                    .finish(&mut response, &cors, health, unread_body);
+                refusal.after(&mut response);
                 return Either::Left(ready(Ok(response)));
             }
             Routed::Panicked => None,
@@ -800,7 +877,7 @@ async fn ops_headers_layer(
 }
 
 /// What `/info` says: semaphore `model.InfoResponse`. `cacheRefresh`, `flagsets`, `config`, `openTelemetry` and
-/// `listeners`, and `connections` of this relay alone.
+/// `listeners`; and, of this relay alone, the counts of the change streams and `connections`.
 #[derive(Serialize)]
 struct Info<'a> {
     #[serde(rename = "cacheRefresh")]
@@ -812,6 +889,9 @@ struct Info<'a> {
     open_telemetry: Option<&'a OpenTelemetryInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     listeners: Vec<ListenerInfo>,
+    /// Not in semaphore, whose stream counts are in its Prometheus metrics alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    streams: Option<streams::StreamInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     connections: Vec<ConnectionsInfo>,
 }
@@ -835,6 +915,7 @@ async fn info(State(state): State<AppState>) -> Response {
         config: config_info(&state.status, &snapshot, state.clock.now()),
         open_telemetry: state.settings.open_telemetry.as_deref(),
         listeners: state.settings.certificates.snapshot(),
+        streams: state.settings.streams.as_deref().map(streams::info),
         connections: state.settings.connections.limited(),
     };
     let mut bytes = serde_json::to_vec(&body).unwrap_or_default();

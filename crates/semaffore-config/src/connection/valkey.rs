@@ -6,7 +6,7 @@ use std::time;
 use serde::Deserialize;
 use yaml_serde::Value;
 
-use super::Serves;
+use super::{ClientBlock, Serves};
 use crate::bootstrap::{
     Pipelining, RedisFlagFile, Secret, Startup, StoreRetry, StoreSentinel, StoreTls, ValkeyTimeouts,
 };
@@ -41,7 +41,7 @@ pub struct ValkeyConnection {
     pub startup: Option<Startup>,
     /// More client options, as semaphore documents them.
     #[serde(default, deserialize_with = "crate::rules::null_default")]
-    pub client: BTreeMap<String, Value>,
+    pub client: ClientBlock,
     /// Puts the commands of one lookup call in one `MULTI`/`EXEC`; unset means on, as in semaphore.
     pub atomic: Option<bool>,
     /// Timeout of one lookup.
@@ -308,7 +308,7 @@ impl ValkeyConnection {
         .collect()
     }
 
-    pub(super) const fn client_block(&self) -> (&BTreeMap<String, Value>, &'static [&'static str]) {
+    pub(super) fn client_block(&self) -> (&BTreeMap<String, Value>, &'static [&'static str]) {
         (&self.client, &[])
     }
 }

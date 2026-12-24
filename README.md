@@ -8,7 +8,10 @@ A Rust re-implementation of one use case of the Go feature flag relay
 YAML or Valkey, and answer OpenFeature clients over OFREP.
 
 Status: phase 1. The YAML document model of the bootstrap file, flag set files, flag files and segments files is
-ported and tested against semaphore's own documents. There is no server yet.
+ported and tested against semaphore's own documents, and the relay serves OFREP from them.
+
+Parity baseline: semaphore v1.15.0. CI runs that release and this relay over the same stores and compares their
+answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted differences).
 
 ## Scope
 
@@ -33,7 +36,8 @@ ported and tested against semaphore's own documents. There is no server yet.
   The Java and JavaScript server ones were run in remote mode only: their cases, written for in-process mode, fail alike
   here and on semaphore, so they are not tested here. The JavaScript web provider does not work with this relay: it reads
   `/v1/allflags`, which this relay does not have (it was not run).
-- Valkey usage export, Prometheus metrics, OpenTelemetry tracing on an ops port, hot reload, config sync.
+- Valkey usage export, OpenTelemetry metrics and tracing, counters in `/info` on the ops port, hot reload, config sync.
+  There is no Prometheus endpoint.
 - `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
 
 ## Connection limit
@@ -66,10 +70,24 @@ server:
   it. The start is refused when the relay cannot run without the setting: flags or usage counts through a connection of
   a type with no adapter, Sentinel, a unix socket, `tls.serverName`, an S3 `caBundleFile`.
 
+## Shutdown time
+
+From the first stop signal the relay ends, at the latest, after
+
+    server.shutdown.drainDelay + server.shutdown.timeout + the drain window of the usage exporters + 3 s + 5 s
+
+The number of open change streams is in none of these: they end one by one inside `drainDelay`, which lasts as long with
+many of them as with none, and a connection still open at the end of `timeout` is closed, upgraded ones included,
+whatever its handler is doing. The 3 s are the stop of OpenTelemetry. The 5 s are the most the process then waits at
+its exit for a blocking call that still runs, a reload of a flag file for one. A second signal ends the shutdown at
+once; one that comes while OpenTelemetry is stopping cuts that stop, and the wait at exit still applies.
+
 ## Known differences
 
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
+- A connection of HTTP/2 that has carried a change stream, open or ended, is closed when its socket takes nothing for
+  the 10 s of one write, the other requests on it with it; semaphore resets the stream.
 - An event of the data collector nested deeper than about 125 levels refuses the request with 400: the limit of the
   JSON library, which protects the stack. semaphore reads 10000 levels.
 - `server.collector.maxBodySize` is 1MiB by default, where semaphore has 16MiB: all collector requests in flight can

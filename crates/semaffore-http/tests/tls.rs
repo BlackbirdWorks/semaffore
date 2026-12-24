@@ -18,7 +18,8 @@ mod rows {
     use rustls::pki_types::{CertificateDer, ServerName};
     use semaffore_eval::Clock;
     use semaffore_http::listen::{
-        Connections, Counted, DEFAULT_DRAIN, Limits, NoDelay, TlsListener, serve_any, serve_tls,
+        Connections, Counted, DEFAULT_DRAIN, Limits, NoDelay, Streamed, TlsListener, serve_any,
+        serve_tls,
     };
     use semaffore_http::tls::{
         CertRegistry, CertSource, Identity, PairFault, Redacted, SelfSignedSpec, TlsError,
@@ -299,6 +300,61 @@ mod rows {
         Default,
         Http1Only,
         MaxTls12,
+    }
+
+    /// The socket under TLS is shared on a listener that serves streams: a stream goes through it part by part.
+    #[tokio::test]
+    async fn a_stream_goes_over_tls_on_a_listener_that_serves_streams() {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        for h1_only in [true, false] {
+            let (events, received) = tokio::sync::mpsc::channel::<&'static str>(1);
+            let received = Arc::new(std::sync::Mutex::new(Some(received)));
+            let route = get(move || async move {
+                let events = received.lock().expect("lock").take().expect("one request");
+                let parts = futures_util::stream::unfold(events, |mut events| async move {
+                    let event = events.recv().await?;
+                    Some((Ok::<_, std::convert::Infallible>(event), events))
+                });
+                let mut answer =
+                    axum::response::Response::new(axum::body::Body::from_stream(parts));
+                answer.extensions_mut().insert(Streamed);
+                answer
+            });
+            let registry = Arc::new(CertRegistry::default());
+            let identity = Identity::load(settings(files.source(), true, false), registry, clock())
+                .await
+                .expect("identity");
+            let tls = TlsListener::new(identity, Arc::new(ManualWaiter::new()));
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let address = listener.local_addr().expect("address");
+            let (stop, stopped) = oneshot::channel::<()>();
+            let limits = Limits::api(false, DEFAULT_DRAIN).with_streams();
+            let routes = Router::new().route("/events", route);
+            let task = tokio::spawn(serve_tls(listener, routes, tls, limits, async {
+                let _ = stopped.await;
+            }));
+            let url = format!("https://localhost:{}/events", address.port());
+            let asked = client(&authority.pem, address, h1_only).get(url);
+            let mut answer = asked.send().await.expect("answered");
+            for event in ["one", "two"] {
+                events.send(event).await.expect("open");
+                let mut part = Vec::new();
+                // over HTTP/2 the last byte of a part is a frame of its own
+                while part.len() < event.len() {
+                    part.extend_from_slice(&answer.chunk().await.expect("read").expect("open"));
+                }
+                assert_eq!(part, event.as_bytes(), "h1 only {h1_only}");
+            }
+            drop(events);
+            while let Some(rest) = answer.chunk().await.expect("read") {
+                assert!(rest.is_empty(), "h1 only {h1_only}");
+            }
+            drop(answer);
+            stop.send(()).expect("runs");
+            task.await.expect("task").expect("serves");
+        }
     }
 
     #[tokio::test]

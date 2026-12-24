@@ -1,0 +1,6 @@
+/ofrep/v1/evaluate/flags?flagConfigEtag=v&flagConfigLastModified=1
+content-type: application/json
+x-api-key: first
+origin: https://example.com
+
+{"context":{"targetingKey":"user-1","email":"john@example.com","age":42,"company":{"id":"x"},"country":"FR"}}

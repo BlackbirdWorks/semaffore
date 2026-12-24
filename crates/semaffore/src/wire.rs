@@ -7,6 +7,7 @@ use std::time::Duration;
 use semaffore_config::{
     AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, ExporterKind,
     FileConnection, Listener, Protocol, Role, S3Connection, Secret, Startup, Tls, ValkeyConnection,
+    shown_name,
 };
 use thiserror::Error;
 
@@ -1039,16 +1040,18 @@ fn pem_secret(
         (None, Some(name)) => (name, true),
         (None, None) => return Err(fail("not set".to_owned())),
     };
-    let value = var(name).ok_or_else(|| fail(format!("environment variable {name} is not set")))?;
+    let shown = shown_name(name);
+    let value =
+        var(name).ok_or_else(|| fail(format!("environment variable {shown} is not set")))?;
     let text = if encoded {
         // semaphore `decodeBase64`: either alphabet, padded or not, white space anywhere (`base64` wraps its lines)
         semaffore_core::secret::decode_base64(&value)
-            .ok_or_else(|| fail(format!("environment variable {name} is not valid base64")))?
+            .ok_or_else(|| fail(format!("environment variable {shown} is not valid base64")))?
     } else {
         value
     };
     if text.trim().is_empty() {
-        return Err(fail(format!("environment variable {name} is empty")));
+        return Err(fail(format!("environment variable {shown} is empty")));
     }
     Ok(text.into_bytes())
 }
