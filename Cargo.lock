@@ -3509,11 +3509,13 @@ dependencies = [
  "constant_time_eq",
  "jiff",
  "proptest",
+ "semaffore-rules",
  "semaffore-testhelpers",
  "semaffore-yaml",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "url",
  "yaml_serde",
 ]
 

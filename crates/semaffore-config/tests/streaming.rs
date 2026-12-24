@@ -9,7 +9,11 @@ use semaffore_config::{Bootstrap, ConfigError};
 
 const HEAD: &str = "version: 2\nconnections:\n  c: {type: file, path: flags}\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n";
 
-/// `https://user:pw@a.example.com`
+const UNKNOWN_STREAMS: &str = "yaml: server.streams.maxConnection: unknown key: \"maxConnection\"";
+const UNKNOWN_BOUND: &str =
+    "yaml: server.inProcessEvaluation.maxInlinedSegmentSize.count: unknown key: \"count\"";
+
+/// An origin with a user name and a password.
 const ORIGIN_WITH_CREDENTIALS: &str = "aHR0cHM6Ly91c2VyOnB3QGEuZXhhbXBsZS5jb20=";
 
 fn read(server: &str) -> Result<Bootstrap, ConfigError> {
@@ -22,7 +26,14 @@ fn refusals(server: &str) -> Vec<String> {
         match err {
             ConfigError::Many(all) => all.iter().for_each(|e| lines(e, out)),
             ConfigError::Invalid { path, reason } => out.push(format!("{path}: {reason}")),
-            ConfigError::Yaml(_) => out.push("yaml".to_owned()),
+            // without the place in the file, which semaphore words in its own way
+            ConfigError::Yaml(yaml) => {
+                let text = yaml.to_string();
+                let text = text
+                    .split_once(" at line ")
+                    .map_or(&*text, |(text, _)| text);
+                out.push(format!("yaml: {text}"));
+            }
             ConfigError::NotSupported { .. }
             | ConfigError::Read(_)
             | ConfigError::SetFileKeys { .. } => out.push(err.to_string()),
@@ -85,14 +96,18 @@ fn a_bad_stream_value_is_refused_with_the_path_and_text_of_semaphore() {
         (
             "unknown key",
             "  streams: {maxConnection: 5}",
-            vec!["yaml".into()],
+            vec![UNKNOWN_STREAMS.into()],
         ),
         (
             "cap as text",
             "  streams: {maxConnections: \"5\"}",
-            vec!["yaml".into()],
+            vec![r"yaml: server.streams.maxConnections: expected an integer".into()],
         ),
-        ("sse as text", "  streams: {sse: yes}", vec!["yaml".into()]),
+        (
+            "sse as text",
+            "  streams: {sse: yes}",
+            vec![r"yaml: server.streams.sse: expected a boolean".into()],
+        ),
         (
             "scheme",
             "  ofrepEventStream: {baseUrl: \"ftp://f.example.com\"}",
@@ -139,12 +154,12 @@ fn a_bad_collector_or_in_process_value_is_refused_with_the_path_and_text_of_sema
         (
             "events as text",
             "  collector: {maxEvents: lots}",
-            vec!["yaml".into()],
+            vec![r"yaml: server.collector.maxEvents: expected an integer".into()],
         ),
         (
             "body as number",
             "  collector: {maxBodySize: 100}",
-            vec!["yaml".into()],
+            vec![r#"yaml: server.collector.maxBodySize: invalid size: write it as a string such as "64KiB""#.into()],
         ),
         (
             "string",
@@ -155,7 +170,7 @@ fn a_bad_collector_or_in_process_value_is_refused_with_the_path_and_text_of_sema
         (
             "sequence",
             "  inProcessEvaluation: [true]",
-            vec![KIND.into()],
+            vec!["server.inProcessEvaluation: expected struct".into()],
         ),
         (
             "ids low",
@@ -190,16 +205,184 @@ fn a_bad_collector_or_in_process_value_is_refused_with_the_path_and_text_of_sema
         (
             "set bytes as number",
             "  inProcessEvaluation: {maxInlinedFlagSetBytes: 100}",
-            vec!["yaml".into()],
+            vec![r#"yaml: server.inProcessEvaluation.maxInlinedFlagSetBytes: invalid size: write it as a string such as "64KiB""#.into()],
         ),
         (
             "unknown bound",
             "  inProcessEvaluation: {maxInlinedSegmentSize: {count: 5}}",
-            vec!["yaml".into()],
+            vec![UNKNOWN_BOUND.into()],
         ),
     ];
     for (name, server, want) in cases {
         assert_eq!(refusals(server), want, "{name}");
+    }
+}
+
+/// The words of semaphore for a value that does not read, as its loader tells them.
+#[test]
+fn a_value_that_does_not_read_is_told_in_the_words_of_semaphore() {
+    const BOOL: &str = "expected a boolean";
+    const STRING: &str = "expected a string";
+    const LIST: &str = "invalid YAML: expected a list";
+    const MAPPING: &str = "invalid YAML: expected a mapping";
+    const TEXT: &str = "invalid duration: write it as a string such as \"10s\"";
+    const DELAY: &str = "invalid duration: expected a duration such as \"10s\" (\"0s\" for none)";
+    const UNTEXT: &str = "invalid size: write it as a string such as \"64KiB\"";
+    const SIZE: &str =
+        "invalid size: expected a size such as \"64KiB\", with a fraction only above the byte";
+    for (server, path, reason) in [
+        ("streams: {sse: 1}", "server.streams.sse", BOOL),
+        ("streams: {sse: \"true\"}", "server.streams.sse", BOOL),
+        (
+            "streams: {websocket: [1]}",
+            "server.streams.websocket",
+            BOOL,
+        ),
+        (
+            "inProcessEvaluation: {enabled: 1}",
+            "server.inProcessEvaluation.enabled",
+            BOOL,
+        ),
+        (
+            "streams: {reconnectMin: 5}",
+            "server.streams.reconnectMin",
+            TEXT,
+        ),
+        (
+            "streams: {reconnectMax: [1]}",
+            "server.streams.reconnectMax",
+            TEXT,
+        ),
+        (
+            "streams: {reconnectMin: abc}",
+            "server.streams.reconnectMin",
+            DELAY,
+        ),
+        (
+            "streams: {reconnectMax: -1s}",
+            "server.streams.reconnectMax",
+            DELAY,
+        ),
+        (
+            "collector: {maxBodySize: true}",
+            "server.collector.maxBodySize",
+            UNTEXT,
+        ),
+        (
+            "collector: {maxBodySize: abc}",
+            "server.collector.maxBodySize",
+            SIZE,
+        ),
+        (
+            "collector: {maxBodySize: \"0.5B\"}",
+            "server.collector.maxBodySize",
+            SIZE,
+        ),
+        (
+            "inProcessEvaluation: {maxInlinedSegmentSize: {bytes: x}}",
+            "server.inProcessEvaluation.maxInlinedSegmentSize.bytes",
+            SIZE,
+        ),
+        (
+            "ofrepEventStream: {baseUrl: 1}",
+            "server.ofrepEventStream.baseUrl",
+            STRING,
+        ),
+        (
+            "streams: {allowedOrigins: [1]}",
+            "server.streams.allowedOrigins[0]",
+            STRING,
+        ),
+        (
+            "streams: {allowedOrigins: a}",
+            "server.streams.allowedOrigins",
+            LIST,
+        ),
+        ("streams: 3", "server.streams", MAPPING),
+        ("ofrepEventStream: 3", "server.ofrepEventStream", MAPPING),
+        ("collector: 3", "server.collector", MAPPING),
+        (
+            "inProcessEvaluation: {maxInlinedSegmentSize: 3}",
+            "server.inProcessEvaluation.maxInlinedSegmentSize",
+            MAPPING,
+        ),
+    ] {
+        let want = vec![format!("yaml: {path}: {reason}")];
+        assert_eq!(refusals(&format!("  {server}")), want, "{server}");
+    }
+}
+
+/// The walker of semaphore tells every fault of the file at once, in the order of the file.
+#[test]
+fn every_value_that_does_not_read_is_told_at_once() {
+    const TWICE: &str = "duplicate name: key written twice";
+    for (name, server, want) in [
+        (
+            "two bad values",
+            "  streams: {sse: 1, maxConnections: a}",
+            vec![
+                "server.streams.sse: expected a boolean".to_owned(),
+                "server.streams.maxConnections: expected an integer".to_owned(),
+            ],
+        ),
+        (
+            "blocks in the order of the file, lists by entry",
+            "  collector: {banana: 1}\n  streams:\n    allowedOrigins: [1, ~]\n    zzq: 2\n  inProcessEvaluation: yes please",
+            vec![
+                "server.collector.banana: unknown key: \"banana\"".to_owned(),
+                "server.streams.allowedOrigins[0]: expected a string".to_owned(),
+                "server.streams.allowedOrigins[1]: required value missing: empty list entry"
+                    .to_owned(),
+                "server.streams.zzq: unknown key: \"zzq\"".to_owned(),
+                "server.inProcessEvaluation: expected a boolean or an object".to_owned(),
+            ],
+        ),
+        (
+            "a merge key and a key that is no string",
+            "  streams: {<<: 1, 1: 2}",
+            vec![
+                "server.streams.<<: unknown key: \"<<\"".to_owned(),
+                "server.streams.1: unknown key: \"1\"".to_owned(),
+            ],
+        ),
+        (
+            "a key that is no scalar",
+            "  streams: {sse: true, ? [a] : 1}",
+            vec!["server.streams.: unknown key: \"\"".to_owned()],
+        ),
+        (
+            "keys that are no scalars, with another fault",
+            "  streams: {sse: 1, ? {a: b} : 1, ? [c] : 2}",
+            vec![
+                "server.streams.sse: expected a boolean".to_owned(),
+                "server.streams.: unknown key: \"\"".to_owned(),
+                format!("server.streams.: {TWICE}"),
+            ],
+        ),
+        (
+            "a list for the block with two shapes",
+            "  inProcessEvaluation: []",
+            vec!["server.inProcessEvaluation: expected struct".to_owned()],
+        ),
+        (
+            "a key written twice",
+            "  streams: {sse: true, sse: false}",
+            vec![format!("server.streams.sse: {TWICE}")],
+        ),
+        (
+            "a block and a bound written twice",
+            "  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 1, ids: 2}}\n  inProcessEvaluation: true",
+            vec![
+                format!("server.inProcessEvaluation.maxInlinedSegmentSize.ids: {TWICE}"),
+                format!("server.inProcessEvaluation: {TWICE}"),
+            ],
+        ),
+    ] {
+        let got: Vec<String> = refusals(server)
+            .iter()
+            .map(|line| line.trim_start_matches("yaml: ").to_owned())
+            .collect();
+        assert_eq!(got, want, "{name}");
     }
 }
 
@@ -214,6 +397,9 @@ fn an_allowed_origin_is_an_origin_as_a_browser_sends_it() {
     ] {
         assert_eq!(entry(good), Vec::<String>::new(), "{good}");
     }
+    // quoted as Go's `%q` quotes it
+    let control = format!(r#"1 "http://a\x01\u00a0b": {FORM}"#);
+    assert_eq!(entry("\"http://a\\x01\\u00a0b\""), refused(&control));
     for (origin, reason) in [
         ("https://a.example.com/", "no trailing slash: "),
         ("https://a.example.com/app", "no path, query or fragment: "),
@@ -365,7 +551,7 @@ fn the_keys_are_still_named_as_not_applied() {
     let stream = file.server.ofrep_event_stream;
     assert_eq!(
         (stream.base_url(), stream.inactivity_delay_sec()),
-        (Some("https://f.example.com"), Some(3))
+        (Some("https://f.example.com/"), Some(3))
     );
 }
 
@@ -385,4 +571,161 @@ fn a_size_below_one_byte_is_refused() {
             "{server}: {got:?}"
         );
     }
+}
+
+/// `http://a\USER:PASSWORD@h`: the library ends the host at the backslash, so the password would be part of the path.
+const BACKSLASH_CREDENTIALS: &str = "aHR0cDovL2FcdXNlcjpwd0Bo";
+
+// review of pull request 288: a user written `DOMAIN\name` must not slip past the credentials rule
+#[test]
+fn a_url_with_a_backslash_that_the_library_reads_as_a_slash_is_refused_in_every_setting() {
+    let url = String::from_utf8(STANDARD.decode(BACKSLASH_CREDENTIALS).unwrap()).unwrap();
+    let url = format!("'{url}'");
+    let s3 = |settings: &str| {
+        format!(
+            "  apiAddress: \":1031\"\nflags:\n  sources:\n    - {{connection: s, key: f.json}}\nconnections:\n  s: {{type: s3, bucket: b, region: r, {settings}}}"
+        )
+    };
+    let server = format!("  ofrepEventStream: {{baseUrl: {url}}}");
+    assert_eq!(
+        refusals(&server),
+        ["server.ofrepEventStream.baseUrl: expected an http or https URL"]
+    );
+    let server = format!("  streams: {{allowedOrigins: [{url}]}}");
+    assert_eq!(refusals(&server).len(), 1, "allowedOrigins");
+    for (path, settings) in [
+        ("connections.s.endpoint", format!("endpoint: {url}")),
+        (
+            "connections.s.credentials.stsEndpoint",
+            format!("credentials: {{type: assumeRole, roleArn: a, stsEndpoint: {url}}}"),
+        ),
+    ] {
+        let file = format!(
+            "version: 2\n{}\n",
+            s3(&settings).replace("  apiAddress: \":1031\"\n", "")
+        );
+        let got = semaffore_testhelpers::bootstrap(&file)
+            .err()
+            .map(|err| err.to_string());
+        assert_eq!(
+            got,
+            Some(format!("{path}: expected an http or https URL")),
+            "{path}"
+        );
+    }
+}
+
+// what was judged is what is used: every setting holds the library's serialisation, never the text of the file
+#[test]
+fn a_url_setting_holds_what_the_url_library_read() {
+    let file = "version: 2\nconnections:\n  c: {type: file, path: flags}\n  s:\n    type: s3\n    bucket: b\n    region: r\n    \
+        endpoint: |\n      HTTP://Minio.Local:80\n    credentials:\n      type: assumeRole\n      roleArn: a\n      \
+        stsEndpoint: \" https:/Sts.Local \"\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n  \
+        ofrepEventStream:\n    baseUrl: |\n      HTTPS://Flags.Example.com:443/base\n  \
+        streams: {allowedOrigins: [\"*\", \" HTTPS:App.Example.com:443\"]}\n";
+    let file = semaffore_testhelpers::bootstrap(file).expect("a good file");
+    let Some(semaffore_config::Connection::S3(s3)) = file.connections.get("s") else {
+        panic!("no S3 connection");
+    };
+    let sts = s3
+        .credentials
+        .as_ref()
+        .and_then(|c| c.sts_endpoint.as_deref());
+    assert_eq!(
+        (
+            s3.endpoint.as_deref(),
+            sts,
+            file.server.ofrep_event_stream.base_url(),
+        ),
+        (
+            Some("http://minio.local/"),
+            Some("https://sts.local/"),
+            Some("https://flags.example.com/base"),
+        )
+    );
+    assert_eq!(
+        file.server.streams.allowed_origins(),
+        ["*", "https://app.example.com"]
+    );
+}
+
+#[test]
+fn an_unquoted_date_is_told_as_the_wrong_value_of_its_key() {
+    for (server, want) in [
+        (
+            "  streams: {sse: 2030-01-01}",
+            "server.streams.sse: expected a boolean",
+        ),
+        (
+            "  streams: {reconnectMin: 2030-01-01}",
+            "server.streams.reconnectMin: invalid duration: write it as a string such as \"10s\"",
+        ),
+        (
+            "  collector: {maxBodySize: 2030-01-01}",
+            "server.collector.maxBodySize: invalid size: write it as a string such as \"64KiB\"",
+        ),
+    ] {
+        let got: Vec<String> = refusals(server)
+            .iter()
+            .map(|line| line.trim_start_matches("yaml: ").to_owned())
+            .collect();
+        assert_eq!(got, [want], "{server}");
+    }
+}
+
+/// A URL is one that the `url` library takes; the rules after it (scheme, no user part) are of the settings.
+#[test]
+fn a_base_url_is_judged_by_the_url_library() {
+    const BAD: &str = "server.ofrepEventStream.baseUrl: expected an http or https URL";
+    const QUERY: &str = "server.ofrepEventStream.baseUrl: a query or a fragment is not allowed";
+    for (url, want) in [
+        ("http://[::1", Some(BAD)),
+        ("http://[x]", Some(BAD)),
+        ("http://%zz", Some(BAD)),
+        ("http://h/%zz", None),
+        ("https://:80", Some(BAD)),
+        ("https://", Some(BAD)),
+        ("ftp://h", Some(BAD)),
+        ("localhost:9000", Some(BAD)),
+        ("http://h a", Some(BAD)),
+        ("http://::1:9000", Some(BAD)),
+        ("http://[fe80::1%25en0]:80", Some(BAD)),
+        ("http://{host}:9000", None),
+        ("HTTPS://Flags.Example.com:443/base/", None),
+        ("http://[fd00::1]:9000/path", None),
+        ("http://h?a=b", Some(QUERY)),
+        ("http://h#", Some(QUERY)),
+    ] {
+        let server = format!("  ofrepEventStream: {{baseUrl: \"{url}\"}}");
+        let want: Vec<String> = want.map(str::to_owned).into_iter().collect();
+        assert_eq!(refusals(&server), want, "{url}");
+    }
+}
+
+// the typed reading takes a mapping tagged null as unset, so the reading of the blocks does too
+#[test]
+fn a_mapping_tagged_null_is_unset_in_every_block() {
+    for server in [
+        "  streams: !!null {banana: 1}",
+        "  inProcessEvaluation: {maxInlinedSegmentSize: !!null {banana: 1}}",
+        "  collector: !!null {banana: 1}",
+    ] {
+        assert_eq!(refusals(server), Vec::<String>::new(), "{server}");
+    }
+    let file = format!(
+        "{}server: !!null {{streams: {{banana: 1}}}}\n",
+        HEAD.trim_end_matches("server:\n")
+    );
+    let got = semaffore_testhelpers::bootstrap(&file)
+        .err()
+        .map(|err| err.to_string());
+    assert_eq!(got, None);
+}
+
+#[test]
+fn a_list_for_in_process_evaluation_is_told_with_the_faults_after_it() {
+    let got = refusals("  inProcessEvaluation: [~]\n  collector: {maxEvents: nope}");
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0], "server.inProcessEvaluation: expected struct");
+    assert!(got[1].contains("server.collector.maxEvents"), "{got:?}");
 }

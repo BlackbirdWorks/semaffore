@@ -4,16 +4,16 @@
 //! configuration route on; the start log names the other keys as not applied.
 
 use std::fmt;
-use std::net::Ipv6Addr;
 use std::time;
 
+use semaffore_rules::go_quoted;
 use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
-use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::bootstrap::Server;
 use crate::error::ConfigError;
-use crate::rules::{http_url, invalid};
+use crate::rules::{has_user, http_url, invalid, web_url};
 use crate::scalar::{ByteSize, DelayOrZero};
 
 const DEFAULT_MAX_STREAMS: i64 = 10_000;
@@ -35,19 +35,134 @@ const MAX_INLINED_SET_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_COLLECTOR_BYTES: u64 = 16 * 1024 * 1024;
 const DEFAULT_COLLECTOR_EVENTS: u64 = 20_000;
 
+/// A scalar of a key of these blocks: semaphore's words for a value of another kind, and `null` for none.
+struct Only<T> {
+    wrong: &'static str,
+    from_bool: fn(bool) -> Option<T>,
+    from_text: fn(&str) -> Result<Option<T>, &'static str>,
+}
+
+impl<'de, T> Visitor<'de> for Only<T> {
+    type Value = Option<T>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.wrong)
+    }
+
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
+        (self.from_bool)(value)
+            .map(Some)
+            .ok_or_else(|| E::custom(self.wrong))
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        (self.from_text)(value).map_err(E::custom)
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    // how the reader gives an unquoted date
+    fn visit_newtype_struct<D: Deserializer<'de>>(self, _: D) -> Result<Self::Value, D::Error> {
+        Err(de::Error::custom(self.wrong))
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Err(E::custom(self.wrong))
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+        Err(E::custom(self.wrong))
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Err(E::custom(self.wrong))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Err(de::Error::custom(self.wrong))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Err(de::Error::custom(self.wrong))
+    }
+}
+
+fn boolean<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    const WRONG: &str = "expected a boolean";
+    deserializer.deserialize_any(Only {
+        wrong: WRONG,
+        from_bool: Some,
+        from_text: |_| Err(WRONG),
+    })
+}
+
+fn plain_boolean<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    boolean(deserializer).map(Option::unwrap_or_default)
+}
+
+fn delay<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<DelayOrZero>, D::Error> {
+    deserializer.deserialize_any(Only {
+        wrong: "invalid duration: write it as a string such as \"10s\"",
+        from_bool: |_| None,
+        from_text: |text| {
+            text.parse().map(Some).map_err(
+                |_| "invalid duration: expected a duration such as \"10s\" (\"0s\" for none)",
+            )
+        },
+    })
+}
+
+fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ByteSize>, D::Error> {
+    const BAD: &str =
+        "invalid size: expected a size such as \"64KiB\", with a fraction only above the byte";
+    deserializer.deserialize_any(Only {
+        wrong: "invalid size: write it as a string such as \"64KiB\"",
+        from_bool: |_| None,
+        from_text: |text| {
+            let size: ByteSize = text.parse().map_err(|_| BAD)?;
+            // a written size that rounds to nothing is not the zero that stands for the default
+            if size.bytes() == 0 && text.contains(|c: char| matches!(c, '1'..='9')) {
+                return Err("invalid size: the size is below one byte");
+            }
+            Ok(Some(size))
+        },
+    })
+}
+
 /// The `server.streams` block: the change streams over SSE and WebSocket.
+///
+/// ```
+/// use semaffore_config::{Bootstrap, Overrides};
+///
+/// let file = Bootstrap::from_yaml_with(
+///     "version: 2\nflags: {sources: [{connection: f, key: a.yaml}]}\nconnections: {f: {type: file, path: d}}\nserver:\n  streams: {sse: false, maxConnections: 100}\n",
+///     &Overrides::default(),
+/// )?;
+/// let streams = file.server.streams;
+/// assert!(!streams.sse_on() && streams.websocket_on());
+/// assert_eq!(streams.max_connections_per_key(), Some(50));
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Streams {
+    #[serde(default, deserialize_with = "boolean")]
     sse: Option<bool>,
+    #[serde(default, deserialize_with = "boolean")]
     websocket: Option<bool>,
     max_connections: Option<i64>,
     max_connections_per_key: Option<i64>,
     max_anonymous_connections: Option<i64>,
+    #[serde(default, deserialize_with = "delay")]
     reconnect_min: Option<DelayOrZero>,
+    #[serde(default, deserialize_with = "delay")]
     reconnect_max: Option<DelayOrZero>,
-    #[serde(default, deserialize_with = "crate::rules::strict_string_list")]
-    allowed_origins: Vec<String>,
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string_list")]
+    allowed_origins: Option<Vec<String>>,
 }
 
 impl Streams {
@@ -109,10 +224,19 @@ impl Streams {
             .map_or(DEFAULT_RECONNECT_MAX, DelayOrZero::get)
     }
 
-    /// The origins a browser may open the WebSocket from, next to the own one.
+    /// Each origin as a browser sends it: no path, no default port, scheme and host in lower case.
+    pub(crate) fn as_read(&mut self) {
+        for origin in self.allowed_origins.iter_mut().flatten() {
+            if let Some(url) = web_url(origin) {
+                *origin = url.origin().ascii_serialization();
+            }
+        }
+    }
+
+    /// The origins a browser may open the WebSocket from, next to the own one, each as a browser sends it.
     #[must_use]
     pub fn allowed_origins(&self) -> &[String] {
-        &self.allowed_origins
+        self.allowed_origins.as_deref().unwrap_or_default()
     }
 
     /// Whether a reload of `other` changes nothing, as semaphore compares the block after its defaults.
@@ -155,13 +279,13 @@ impl Streams {
                 errs.push(invalid(path, reason));
             }
         }
-        for (index, origin) in self.allowed_origins.iter().enumerate() {
+        for (index, origin) in self.allowed_origins().iter().enumerate() {
             if let Some(reason) = origin_problem(origin) {
                 // an entry with credentials is not echoed
                 let shown = if origin.contains('@') {
                     "(not shown)".to_owned()
                 } else {
-                    format!("{origin:?}")
+                    go_quoted(origin)
                 };
                 errs.push(invalid(
                     "server.streams.allowedOrigins",
@@ -193,63 +317,50 @@ fn origin_problem(origin: &str) -> Option<String> {
     if origin == "*" {
         return None;
     }
-    let Some((_, rest)) = origin.split_once("://").filter(|(scheme, _)| {
-        scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")
-    }) else {
+    let Some(url) = web_url(origin) else {
         return Some(FORM.to_owned());
     };
-    let trimmed = rest.strip_suffix('/');
-    if trimmed.is_some_and(|host| !host.contains('/')) {
-        return Some(format!("no trailing slash: {FORM}"));
-    }
-    if rest.contains(['/', '?', '#']) {
+    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
         return Some(format!("no path, query or fragment: {FORM}"));
     }
-    if rest.contains(['@', ' ', '\t', '\r', '\n']) || !valid_authority(rest) {
-        return Some(FORM.to_owned());
+    // the parsed path of an http URL is `/` with or without it, and a browser sends an origin without it
+    if origin.ends_with('/') {
+        return Some(format!("no trailing slash: {FORM}"));
     }
-    None
-}
-
-/// `host[:port]` as Go's `url.Parse` takes it, with a host that is not empty.
-fn valid_authority(authority: &str) -> bool {
-    let valid_port = |port: &str| port.bytes().all(|b| b.is_ascii_digit());
-    if let Some(bracketed) = authority.strip_prefix('[') {
-        let Some((host, after)) = bracketed.split_once(']') else {
-            return false;
-        };
-        let address = host.split_once("%25").map_or(host, |(address, _)| address);
-        return address.parse::<Ipv6Addr>().is_ok()
-            && (after.is_empty() || after.strip_prefix(':').is_some_and(valid_port));
-    }
-    let (host, port) = authority.split_once(':').unwrap_or((authority, ""));
-    !host.is_empty() && valid_port(port) && valid_host(host)
-}
-
-/// A registered name: the ASCII that Go refuses is left out, and an escape stands only for a byte above ASCII.
-fn valid_host(host: &str) -> bool {
-    let mut escapes = host.split('%');
-    let plain = |text: &str| {
-        !text.chars().any(|c| {
-            c.is_ascii_control() || matches!(c, ':' | '[' | '\\' | '^' | '`' | '{' | '|' | '}')
-        })
-    };
-    escapes.next().is_some_and(plain)
-        && escapes.all(|part| {
-            part.split_at_checked(2).is_some_and(|(code, rest)| {
-                u8::from_str_radix(code, 16).is_ok_and(|byte| !byte.is_ascii()) && plain(rest)
-            })
-        })
+    has_user(&url).then(|| FORM.to_owned())
 }
 
 /// The `server.ofrepEventStream` block.
-#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+///
+/// ```
+/// use semaffore_config::{Bootstrap, Overrides};
+///
+/// let file = Bootstrap::from_yaml_with(
+///     "version: 2\nflags: {sources: [{connection: f, key: a.yaml}]}\nconnections: {f: {type: file, path: d}}\nserver:\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
+///     &Overrides::default(),
+/// )?;
+/// let stream = file.server.ofrep_event_stream;
+/// assert_eq!(stream.base_url(), Some("https://flags.example.com/"));
+/// assert_eq!(stream.inactivity_delay_sec(), None);
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
+#[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EventStream {
     #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     base_url: Option<String>,
     inactivity_delay_sec: Option<i64>,
 }
+
+/// As semaphore compares the block in a reload: its fields are plain values there, so a written-out empty one is none.
+impl PartialEq for EventStream {
+    fn eq(&self, other: &Self) -> bool {
+        self.base_url() == other.base_url()
+            && self.inactivity_delay_sec.unwrap_or(0) == other.inactivity_delay_sec.unwrap_or(0)
+    }
+}
+
+impl Eq for EventStream {}
 
 impl fmt::Debug for EventStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -261,7 +372,13 @@ impl fmt::Debug for EventStream {
 }
 
 impl EventStream {
-    /// The public URL of the relay that bulk answers advertise; `None` when nothing is advertised.
+    /// The URL as the `url` library writes it.
+    pub(crate) fn as_read(&mut self) {
+        crate::rules::as_read(&mut self.base_url, String::from);
+    }
+
+    /// The public URL of the relay that bulk answers advertise; `None` when nothing is advertised. It is written as the
+    /// `url` library writes it, so a URL of a host alone ends in `/`.
     #[must_use]
     pub fn base_url(&self) -> Option<&str> {
         self.base_url.as_deref().filter(|url| !url.is_empty())
@@ -286,9 +403,9 @@ impl EventStream {
         let Some(url) = self.base_url() else {
             return;
         };
-        let before = errs.len();
-        http_url(URL, url, errs);
-        if errs.len() == before && url.contains(['?', '#']) {
+        if http_url(URL, url, errs)
+            .is_some_and(|url| url.query().is_some() || url.fragment().is_some())
+        {
             errs.push(invalid(URL, "a query or a fragment is not allowed"));
         }
     }
@@ -299,7 +416,7 @@ impl EventStream {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SegmentSize {
     ids: Option<i64>,
-    #[serde(default, deserialize_with = "crate::rules::strict_size")]
+    #[serde(default, deserialize_with = "size")]
     bytes: Option<ByteSize>,
 }
 
@@ -308,16 +425,29 @@ struct SegmentSize {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct InProcessObject {
     // a plain boolean, so that an absent key and `false` compare equal in a reload
-    #[serde(default, deserialize_with = "crate::rules::null_default")]
+    #[serde(default, deserialize_with = "plain_boolean")]
     enabled: bool,
     max_inlined_segment_size: Option<SegmentSize>,
-    #[serde(default, deserialize_with = "crate::rules::strict_size")]
+    #[serde(default, deserialize_with = "size")]
     max_inlined_flag_bytes: Option<ByteSize>,
-    #[serde(default, deserialize_with = "crate::rules::strict_size")]
+    #[serde(default, deserialize_with = "size")]
     max_inlined_flag_set_bytes: Option<ByteSize>,
 }
 
 /// `server.inProcessEvaluation`: a boolean, or an object with the bounds of what is written into the rules.
+///
+/// ```
+/// use semaffore_config::{Bootstrap, Overrides};
+///
+/// let file = Bootstrap::from_yaml_with(
+///     "version: 2\nflags: {sources: [{connection: f, key: a.yaml}]}\nconnections: {f: {type: file, path: d}}\nserver:\n  inProcessEvaluation: true\n",
+///     &Overrides::default(),
+/// )?;
+/// let in_process = file.server.in_process_evaluation;
+/// assert!(in_process.enabled());
+/// assert_eq!(in_process.max_inlined_segment_ids(), 1000);
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InProcess(Form);
 
@@ -335,6 +465,18 @@ impl Default for Form {
 }
 
 impl InProcess {
+    /// Read `maxInlinedSegmentSize`, for its faults alone.
+    pub(crate) fn read_segment_size<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<(), D::Error> {
+        SegmentSize::deserialize(deserializer).map(drop)
+    }
+
+    /// Neither a boolean nor an object was written.
+    pub(crate) const fn refused(self) -> bool {
+        matches!(self.0, Form::Refused)
+    }
+
     fn object(&self) -> InProcessObject {
         match self.0 {
             Form::Object(object) => object,
@@ -467,10 +609,22 @@ impl<'de> Deserialize<'de> for InProcess {
 }
 
 /// The `server.collector` block.
+///
+/// ```
+/// use semaffore_config::{Bootstrap, Overrides};
+///
+/// let file = Bootstrap::from_yaml_with(
+///     "version: 2\nflags: {sources: [{connection: f, key: a.yaml}]}\nconnections: {f: {type: file, path: d}}\nserver:\n  collector: {maxEvents: 5}\n",
+///     &Overrides::default(),
+/// )?;
+/// let collector = file.server.collector;
+/// assert_eq!((collector.max_events(), collector.max_body_size()), (5, 16 * 1024 * 1024));
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Collector {
-    #[serde(default, deserialize_with = "crate::rules::strict_size")]
+    #[serde(default, deserialize_with = "size")]
     max_body_size: Option<ByteSize>,
     max_events: Option<i64>,
 }

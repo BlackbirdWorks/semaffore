@@ -184,11 +184,24 @@ Usage, from `tools/golden/data_contract`:
 
 `cargo test -p semaffore-valkey --test data_contract` compares each row with what this relay puts on the wire.
 
+## URLs
+
+`urls/` (its own module, pinned to a semaphore version) builds about 150 URLs and asks semaphore's bootstrap reader
+what it says of each one as `server.ofrepEventStream.baseUrl` and as an entry of `server.streams.allowedOrigins`. The
+module path lies under semaphore's so that the reader, an internal package, can be imported. The verdicts come from the
+`net/url` of the Go toolchain: the `go` line of its `go.mod` must name the version the Go relay is built with. Usage, from
+`tools/golden/urls`:
+
+    GOWORK=off go run . ../../../crates/semaffore-config/tests/golden
+
+`cargo test -p semaffore-config --test url_golden` asserts every row. This relay takes the verdict of the `url` library, so
+the test lists each row that it judges unlike semaphore under a named reason.
+
 ## Drift
 
 `differential.sh` compares the engine with the library on the inputs of the fuzz target `jsonlogic_differential`, and
 with `--record` writes `crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl` again (see `fuzz/README.md`).
 
-`drift.sh [version]` records the rows of `segment_ids`, `data_contract`, `numbers` and `jsonlogic` again at another
+`drift.sh [version]` records the rows of `segment_ids`, `data_contract`, `numbers`, `jsonlogic` and `urls` again at another
 semaphore version (`main` when left out) and compares them with the tree; the nightly workflow runs it. When it finds a
 difference: look at the change in semaphore, move the pin of the tool, record the rows, and change this relay to match.

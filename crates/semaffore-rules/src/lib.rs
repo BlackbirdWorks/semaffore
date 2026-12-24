@@ -24,7 +24,7 @@ pub use eval::{
     EvalError, Match, NoSegments, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus,
     subject_of,
 };
-pub use graphic::is_printed;
+pub use graphic::{go_quoted, is_printed};
 pub use inline::{InlineError, MemberList, NotWritable, inline_segments, is_writable};
 pub use jsonlogic::{JsonLogic, JsonLogicError};
 pub use limits::{Limit, LimitError};
