@@ -10,11 +10,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use semaffore_config::ApiKey;
 use semaffore_eval::Clock;
+use tokio::sync::Notify;
 
 use crate::cache::set_id;
 use crate::loader::FileCopy;
 use crate::loader::{
-    DefaultSet, MAX_PROBLEMS, SetSource, ToldUnknown, UnknownFields, sum_unknown, tell_unknown,
+    DefaultSet, MAX_PROBLEMS, SetSource, ToldUnknown, UnknownFields, rekeyed, sum_unknown,
+    tell_unknown,
 };
 use crate::refresh::PlaceMap;
 use crate::report::{Counter, PlaceReport, ServedObject};
@@ -41,6 +43,30 @@ pub struct LaneEntry {
     pub objects: Vec<ServedObject>,
     /// The last good content of the flag files of `state`: a place that takes the flag set over starts with it.
     pub files: Vec<FileCopy>,
+    /// Set while the lane has not kept the build that `state` shows: it is kept once a merge serves it.
+    pub unkept: Option<Unkept>,
+    /// The flag set file is not readable now, also when nothing is served for it (`yields` is of a served state).
+    pub unreadable: bool,
+    /// The API keys of the definition are not valid: nothing is served for it, held content included.
+    pub refused: bool,
+}
+
+/// A build that no merge has served yet.
+///
+/// ```
+/// use semaffore_core::lanes::{LaneEntry, Unkept};
+///
+/// let mut entry = LaneEntry::claim("checkout", &[]);
+/// entry.unkept = Some(Unkept { token: 1, kept: None });
+/// // the merge that serves the build takes the mark off
+/// assert!(entry.unkept.take_if(|unkept| unkept.token == 1).is_some());
+/// ```
+#[derive(Debug, Clone)]
+pub struct Unkept {
+    /// Names the build for the lane that made it.
+    pub token: u64,
+    /// What the flag set served before, with its date: a new place takes this over, never the build.
+    pub kept: Option<Box<(LaneEntry, Option<jiff::Timestamp>)>>,
 }
 
 impl LaneEntry {
@@ -56,6 +82,9 @@ impl LaneEntry {
             unknown: Vec::new(),
             objects: Vec::new(),
             files: Vec::new(),
+            unkept: None,
+            unreadable: false,
+            refused: false,
         }
     }
 
@@ -71,6 +100,14 @@ impl LaneEntry {
     pub fn unserved(name: &str) -> Self {
         Self::claim(name, &[])
     }
+}
+
+/// The API keys of an entry, served or only claimed.
+fn keys_of(entry: &LaneEntry) -> &[ApiKey] {
+    entry
+        .state
+        .as_ref()
+        .map_or(&entry.claim, |state| &state.api_keys)
 }
 
 /// What the pass of one lane ended with.
@@ -171,11 +208,13 @@ impl<'a> Claims<'a> {
 /// Entries with what the caller keeps beside each.
 type Placed<'a, T> = Vec<(&'a LaneEntry, T)>;
 
-/// The snapshot and whether it is empty, the place of each flag set, the lost claims and the files served from.
+/// The snapshot and whether it is empty, the place of each flag set, the lost claims and the files served from, and
+/// the builds it serves that their lanes have not kept, as place and token.
 type Merged = (
     (Snapshot, bool),
     BTreeMap<String, usize>,
     (BTreeSet<String>, Vec<ServedObject>),
+    Vec<(usize, u64)>,
 );
 
 /// Decide who has each name, API key and public flag key, over the entries in the order of the configuration: first the
@@ -260,6 +299,39 @@ struct Slots {
     told_unknown: ToldUnknown,
     /// The flag sets that were told to have lost a claim.
     told_lost: BTreeSet<String>,
+    /// The builds that a merge served and their lanes are to keep, as place, token and flag set name.
+    stood: Vec<(usize, u64, String)>,
+    /// Wakes the lane of a place that has a build to keep.
+    notices: BTreeMap<usize, Arc<Notify>>,
+}
+
+impl Slots {
+    /// The merge serves these builds: from now on they are what their places served, and the lanes are told.
+    fn serve(&mut self, stood: Vec<(usize, u64)>) {
+        for (place, token) in stood {
+            let mut name = None;
+            let lanes = self.order.iter().zip(&mut self.outs);
+            for ((_, of), out) in lanes {
+                if *of != place {
+                    continue;
+                }
+                for entry in out.iter_mut().flat_map(|out| &mut out.entries) {
+                    if entry
+                        .unkept
+                        .take_if(|unkept| unkept.token == token)
+                        .is_some()
+                    {
+                        name = Some(entry.name.clone());
+                    }
+                }
+            }
+            let Some(name) = name else {
+                continue;
+            };
+            self.stood.push((place, token, name));
+            self.notices.entry(place).or_default().notify_one();
+        }
+    }
 }
 
 /// Whether the flag set file `file` is one that the source looks at.
@@ -331,8 +403,94 @@ impl Gather {
                 counter: Counter::default(),
                 told_unknown: ToldUnknown::new(),
                 told_lost: BTreeSet::new(),
+                stood: Vec::new(),
+                notices: BTreeMap::new(),
             }),
         }
+    }
+
+    /// Told when the lane of `place` has a build to keep.
+    pub(crate) fn notice(&self, place: usize) -> Arc<Notify> {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let notice = Arc::clone(slots.notices.entry(place).or_default());
+        drop(slots);
+        notice
+    }
+
+    /// The builds of the lane of `place` that a merge served since the last call.
+    pub(crate) fn take_stood(&self, place: usize) -> Vec<u64> {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut taken = Vec::new();
+        slots.stood.retain(|(of, token, _)| {
+            if *of == place {
+                taken.push(*token);
+            }
+            *of != place
+        });
+        drop(slots);
+        taken
+    }
+
+    /// Put back into `out`, the answer of the lane at `index`, the builds that the merge served while the lane was in
+    /// this pass: the lane did not know, so what it says stands for them is older than what was served. True when
+    /// something was put back.
+    fn keep_served(slots: &Slots, index: usize, out: &mut LaneOut) -> bool {
+        let (Some((_, place)), Some(Some(before))) =
+            (slots.order.get(index), slots.outs.get(index))
+        else {
+            return false;
+        };
+        let mut put_back = false;
+        for (_, _, name) in slots.stood.iter().filter(|(of, ..)| of == place) {
+            let Some(served) = before.entries.iter().find(|held| held.name == *name) else {
+                continue;
+            };
+            // another file is another claim
+            let Some(entry) = out
+                .entries
+                .iter_mut()
+                .find(|entry| entry.name == *name && entry.file == served.file && !entry.refused)
+            else {
+                continue;
+            };
+            // a file that cannot be read and was never served in the eyes of the lane says nothing of keys
+            let unsaid = entry.unreadable && entry.state.is_none() && entry.claim.is_empty();
+            let keys = if unsaid {
+                keys_of(served)
+            } else {
+                keys_of(entry)
+            }
+            .to_vec();
+            // a new build of this pass under the same keys goes back too: it was made without what is served now,
+            // which a file that it could not read stands in with; the next pass builds from that
+            if keys != keys_of(served)
+                && let Some(unkept) = &mut entry.unkept
+            {
+                // the new build stays, and hands on what was served since it was made
+                let mut kept = served.clone();
+                if let Some(state) = &mut kept.state {
+                    *state = rekeyed(state, &keys);
+                }
+                unkept.kept = Some(Box::new((kept, before.modified.get(name).copied())));
+                put_back = true;
+                continue;
+            }
+            let yields = entry.yields || entry.unreadable;
+            let unreadable = entry.unreadable;
+            entry.clone_from(served);
+            // the content goes back, under the keys and in the turn that the pass found
+            entry.yields = yields;
+            entry.unreadable = unreadable;
+            if let Some(state) = &mut entry.state {
+                *state = rekeyed(state, &keys);
+            }
+            match before.modified.get(name) {
+                Some(date) => out.modified.insert(name.clone(), *date),
+                None => out.modified.remove(name),
+            };
+            put_back = true;
+        }
+        put_back
     }
 
     /// The same gather with the clock that dates what `/info` reports; without one it reports no times.
@@ -344,11 +502,12 @@ impl Gather {
 
     /// Take the answer of one lane, merge every answer so far, store the snapshot and tell the readiness. The answer of
     /// a lane that is not a place any more is dropped.
-    pub fn publish(&self, key: &LaneKey, mut out: LaneOut) {
+    /// Gives back the answer as it was merged when that is not the answer the lane sent.
+    pub fn publish(&self, key: &LaneKey, mut out: LaneOut) -> Option<LaneOut> {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(index) = slots.order.iter().position(|(known, _)| known == key) else {
-            return;
-        };
+        let index = slots.order.iter().position(|(known, _)| known == key)?;
+        let put_back = Self::keep_served(&slots, index, &mut out);
+        let answer = put_back.then(|| out.clone());
         // a pass that panicked or ran past its bound before the place ever answered says nothing: what was restored
         // for the place stays served, and so stays in the cache directory
         if out.unread
@@ -401,6 +560,7 @@ impl Gather {
         Self::confirm(&mut slots);
         self.store(&mut slots);
         drop(slots);
+        answer
     }
 
     /// Drop the restored flag sets that a place has found again, and the ones that no place of their connection can
@@ -454,7 +614,9 @@ impl Gather {
                 slots.ghosts.insert(at, ghost);
             }
         }
-        let (snapshot, where_is, (lost, served)) = Self::merge(&slots, &self.registry.load());
+        let (snapshot, where_is, (lost, served), stood) =
+            Self::merge(&slots, &self.registry.load());
+        slots.serve(stood);
         tell_lost(lost, &mut slots.told_lost);
         self.report(&mut slots, &snapshot.0, served);
         self.registry.store(snapshot.0);
@@ -505,6 +667,11 @@ impl Gather {
                     (entry, date)
                 })
             });
+            // a build that no merge served was never there to take over: what was served before it is
+            let served = served.filter_map(|(mut entry, date)| match entry.unkept.take() {
+                Some(unkept) => unkept.kept.map(|kept| *kept),
+                None => Some((entry, date)),
+            });
             for (entry, date) in served.chain(gone_held) {
                 let owner = entry.file.as_ref().and_then(|file| {
                     order.iter().position(|(key, _)| match key {
@@ -524,6 +691,11 @@ impl Gather {
         let counter = std::mem::take(&mut slots.counter);
         let told_unknown = std::mem::take(&mut slots.told_unknown);
         let told_lost = std::mem::take(&mut slots.told_lost);
+        let mut stood = std::mem::take(&mut slots.stood);
+        // a place that is gone takes nothing any more
+        stood.retain(|(place, ..)| order.iter().any(|(_, of)| of == place));
+        let mut notices = std::mem::take(&mut slots.notices);
+        notices.retain(|place, _| order.iter().any(|(_, of)| of == place));
         *slots = Slots {
             order,
             outs,
@@ -532,6 +704,8 @@ impl Gather {
             counter,
             told_unknown,
             told_lost,
+            stood,
+            notices,
         };
         Self::confirm(&mut slots);
         self.store(&mut slots);
@@ -548,7 +722,8 @@ impl Gather {
     /// Publish the merge of what the places answered and tell the readiness. A place that has not answered yet makes
     /// the relay unready only before the first pull is complete (semaphore: once ready, always ready).
     fn store(&self, slots: &mut Slots) {
-        let (snapshot, where_is, (lost, served)) = Self::merge(slots, &self.registry.load());
+        let (snapshot, where_is, (lost, served), stood) = Self::merge(slots, &self.registry.load());
+        slots.serve(stood);
         tell_lost(lost, &mut slots.told_lost);
         self.report(slots, &snapshot.0, served);
         self.registry.store(snapshot.0);
@@ -661,7 +836,9 @@ impl Gather {
         let mut states: Vec<FlagSetState> = Vec::new();
         let mut modified = BTreeMap::new();
         let mut where_is: BTreeMap<String, usize> = BTreeMap::new();
+        let mut stood = Vec::new();
         for (entry, (date, place)) in kept {
+            stood.extend(entry.unkept.as_ref().map(|unkept| (place, unkept.token)));
             where_is.insert(entry.name.clone(), place);
             served.extend(entry.objects.iter().cloned());
             let Some(state) = &entry.state else {
@@ -686,6 +863,7 @@ impl Gather {
             ),
             where_is,
             (lost, served),
+            stood,
         )
     }
 }
