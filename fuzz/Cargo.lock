@@ -1746,6 +1746,7 @@ dependencies = [
  "semaffore-config",
  "semaffore-eval",
  "semaffore-rules",
+ "serde",
  "serde_json",
  "sha1",
  "sha2",

@@ -377,7 +377,8 @@ async fn both_routes_ask_for_the_key_of_the_flag_set() {
 #[test]
 fn the_list_is_read_as_semaphore_reads_it() {
     let deep = format!("{{\"flags\":{}{}}}", "[".repeat(1500), "]".repeat(1500));
-    let rows: &[(&str, &[u8], Option<&[&str]>)] = &[
+    type Row<'a> = (&'a str, &'a [u8], Option<&'a [&'a str]>);
+    let rows: &[Row<'_>] = &[
         ("valid", br#"{"flags":["a","b"]}"#, Some(&["a", "b"])),
         ("first upper", br#"{"Flags":["a","b"]}"#, Some(&["a", "b"])),
         ("all upper", br#"{"FLAGS":["a","b"]}"#, Some(&["a", "b"])),
