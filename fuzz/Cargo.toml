@@ -111,6 +111,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "stream_key_query"
+path = "fuzz_targets/stream_key_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "if_none_match"
 path = "fuzz_targets/if_none_match.rs"
 test = false

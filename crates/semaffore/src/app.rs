@@ -38,6 +38,7 @@ use semaffore_http::server::{AppState, ops_router, router};
 use semaffore_http::tls::Identity;
 use semaffore_http::traced::Traced;
 use semaffore_otel::{OtelTracer, RuntimeMetrics, Variables};
+use semaffore_stream::limiter::Limiter;
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -329,7 +330,7 @@ pub async fn run_with(
     // semaphore builds every file store at the start and refuses a root that is not a directory
     check_roots(&bootstrap).await?;
     let (telemetry, parts) = wired(&bootstrap, variables, var.as_ref()).await?;
-    trace_flusher(parts.flusher.as_ref(), &telemetry);
+    report_to(&telemetry, &parts);
     let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock, sources) = make_loader(
@@ -344,9 +345,8 @@ pub async fn run_with(
             address: &parts.address,
             ops_address: parts.ops_address.as_deref(),
             tls: (parts.main_tls, parts.ops_tls),
-            h2c: parts.h2c,
+            limits: limits(&parts.settings, parts.h2c, parts.shutdown_timeout),
         },
-        parts.shutdown_timeout,
         telemetry,
     )
     .await?;
@@ -386,7 +386,7 @@ pub async fn run_with(
         clock: Arc::new(WallClock),
         settings: Arc::new(settings),
     };
-    let signals = spawn_signal(Arc::clone(&status), parts.drain_delay);
+    let signals = spawn_signal(&state, parts.drain_delay);
     let mut hard_rx = signals.hard.clone();
     let to = (sources, &stop, &signals, &state);
     let reload_task = spawn_reload(hangup, (config, overrides, bootstrap, var), to);
@@ -431,22 +431,20 @@ struct Wanted<'a> {
     address: &'a str,
     ops_address: Option<&'a str>,
     tls: (Option<Identity>, Option<Identity>),
-    h2c: (bool, bool),
+    limits: (Limits, Limits),
 }
 
 /// Bind the listeners; when one cannot bind, the exporters are stopped on the bounded shutdown first.
 async fn bind_or_stop(
     wanted: Wanted<'_>,
-    bound: Duration,
     telemetry: Telemetry,
 ) -> Result<(Listeners, Telemetry), RunError> {
     let Wanted {
         address,
         ops_address,
         tls,
-        h2c,
+        limits,
     } = wanted;
-    let limits = (Limits::api(h2c.0, bound), Limits::ops(h2c.1, bound));
     match bind_all(address, ops_address, tls, limits).await {
         Ok(listeners) => Ok((listeners, telemetry)),
         Err(error) => {
@@ -458,13 +456,30 @@ async fn bind_or_stop(
     }
 }
 
-/// The usage flusher starts its spans in the tracer of the relay, when there is one.
-fn trace_flusher(flusher: Option<&Arc<Flusher>>, telemetry: &Telemetry) {
-    if let Some(flusher) = flusher
+/// The usage flusher starts its spans in the tracer of the relay, and the counts of the change streams go out with its
+/// metrics, when these are on.
+fn report_to(telemetry: &Telemetry, parts: &Parts) {
+    if let Some(flusher) = &parts.flusher
         && let Some(tracer) = &telemetry.tracer
     {
         flusher.set_tracer(Arc::clone(tracer));
     }
+    if let Some(limiter) = &parts.settings.streams
+        && let Some(metrics) = &telemetry.metrics
+    {
+        metrics.observe_streams(limiter);
+    }
+}
+
+/// The limits of the main and the ops listener; `h2c` is in the same order.
+const fn limits(settings: &Settings, h2c: (bool, bool), bound: Duration) -> (Limits, Limits) {
+    let main = Limits::api(h2c.0, bound);
+    let main = if settings.streams.is_some() {
+        main.with_streams()
+    } else {
+        main
+    };
+    (main, Limits::ops(h2c.1, bound))
 }
 
 /// The stores with a start-up check: the shutdown closes the tasks they own.
@@ -620,9 +635,34 @@ struct Signals {
     drained_at: Arc<OnceLock<tokio::time::Instant>>,
 }
 
+/// The drain delay: the relay keeps serving while the load balancers notice `/readyz`.
+///
+/// New change streams are refused from the start of it, and the open ones end one by one inside it (semaphore
+/// `relay.drain`). It lasts `delay`, whatever the number of open streams, so the shutdown from the first signal takes
+/// at most `drainDelay + timeout + exporter drain window + TELEMETRY_BOUND`.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore::app::drain_delay;
+/// use semaffore_core::poll::TimerWaiter;
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+/// # runtime.block_on(async {
+/// drain_delay(None, Duration::ZERO, &TimerWaiter).await;
+/// # });
+/// ```
+pub async fn drain_delay(streams: Option<&Limiter>, delay: Duration, waiter: &dyn Waiter) {
+    match streams {
+        Some(streams) => streams.drain(delay, waiter).await,
+        None => waiter.wait(delay).await,
+    }
+}
+
 /// The signal task: on SIGTERM or SIGINT the probes turn to shutting down and the listeners keep serving for
 /// `drain_delay`. A second signal ends the drain and the shutdown at once (semaphore `hardStop`).
-fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
+fn spawn_signal(state: &AppState, delay: Duration) -> Signals {
+    let (status, limiter) = (Arc::clone(&state.status), state.settings.streams.clone());
     let (signalled, signal_rx) = watch::channel(false);
     let (drained, drain_rx) = watch::channel(false);
     let (hard, hard_rx) = watch::channel(false);
@@ -646,16 +686,20 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
         status.shutting_down();
         tracing::info!("shutdown: readiness off, /readyz answers 503");
         let _ = signalled.send(true);
-        if !drain_delay.is_zero() {
+        if !delay.is_zero() {
             tracing::info!("shutdown: draining, still serving");
         }
         // keep serving while the load balancer notices `/readyz`
         tokio::select! {
-            () = tokio::time::sleep(drain_delay) => {}
+            () = drain_delay(limiter.as_deref(), delay, &TimerWaiter) => {}
             () = next() => {
                 tracing::warn!("shutdown: the drain delay was cut short by a second signal");
                 let _ = hard.send(true);
             }
+        }
+        // the streams that are left end together, so that the listeners can (semaphore `closeStreams`)
+        if let Some(limiter) = &limiter {
+            limiter.end_all();
         }
         let _ = stamp.set(tokio::time::Instant::now());
         let _ = drained.send(true);
