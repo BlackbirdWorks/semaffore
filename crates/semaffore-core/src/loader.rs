@@ -1835,7 +1835,7 @@ impl Loader {
         }
         if !entries.is_empty() {
             restored.out = Some(LaneOut {
-                entries,
+                entries: entries.into_iter().map(Arc::new).collect(),
                 modified: self.modified.clone(),
                 unread: true,
                 degraded: false,
@@ -1854,8 +1854,9 @@ impl Loader {
 
     /// Make what a removed place served what this lane served last: a file that cannot be read yet, or that the
     /// request limit left out, keeps the flag set as it keeps one of this lane.
-    pub(crate) fn take_held(&mut self, held: Vec<(LaneEntry, Option<jiff::Timestamp>)>) {
+    pub(crate) fn take_held(&mut self, held: Vec<(Arc<LaneEntry>, Option<jiff::Timestamp>)>) {
         for (entry, date) in held {
+            let entry = Arc::unwrap_or_clone(entry);
             let Some(state) = entry.state else {
                 continue;
             };
@@ -5025,9 +5026,10 @@ impl Loader {
     /// Unmark the entries of `out` whose builds are not waiting to be kept any more.
     pub(crate) fn forget_committed(&self, out: &mut LaneOut) {
         for entry in &mut out.entries {
-            entry
-                .unkept
-                .take_if(|unkept| !self.pending.contains_key(&unkept.token));
+            let kept = |unkept: &Unkept| !self.pending.contains_key(&unkept.token);
+            if entry.unkept.as_ref().is_some_and(kept) {
+                Arc::make_mut(entry).unkept = None;
+            }
         }
     }
 
@@ -5236,8 +5238,8 @@ impl Loader {
         let published = self.published.as_ref()?.entries.iter();
         let mut entry = published
             .filter(|entry| entry.name == def.name && entry.file == def.file)
-            .find(|entry| entry.unkept.is_some())?
-            .clone();
+            .find(|entry| entry.unkept.is_some())
+            .map(|entry| LaneEntry::clone(entry))?;
         let pending = self.pending.get(&entry.unkept.as_ref()?.token)?;
         if pending.place != def.place {
             return None;
@@ -5337,7 +5339,7 @@ impl Loader {
             set_files: self.found_set_files.take(),
             skipped,
             twice,
-            entries,
+            entries: entries.into_iter().map(Arc::new).collect(),
             modified,
             unread,
             degraded,

@@ -129,8 +129,9 @@ fn keys_of(entry: &LaneEntry) -> &[ApiKey] {
 /// What the pass of one lane ended with.
 #[derive(Debug, Clone)]
 pub struct LaneOut {
-    /// The flag sets of the place, in order.
-    pub entries: Vec<LaneEntry>,
+    /// The flag sets of the place, in order. An answer is copied between a lane and the merge: a copy of an entry is
+    /// one pointer, and one that changes it takes a copy of its own.
+    pub entries: Vec<Arc<LaneEntry>>,
     /// When each flag set changed.
     pub modified: BTreeMap<String, jiff::Timestamp>,
     /// The place could not be read once yet.
@@ -166,7 +167,7 @@ impl LaneOut {
             .iter_mut()
             .filter(|entry| entry.state.is_some())
         {
-            entry.rekey(keys);
+            Arc::make_mut(entry).rekey(keys);
         }
     }
 
@@ -477,7 +478,7 @@ struct Slots {
     outs: Vec<Option<LaneOut>>,
     /// Flag sets that a removed place served and a new place covers: served until that place has read them
     /// (semaphore `Source.takenOver`).
-    held: Vec<Vec<(LaneEntry, Option<jiff::Timestamp>)>>,
+    held: Vec<Vec<(Arc<LaneEntry>, Option<jiff::Timestamp>)>>,
     /// The keys that reach what the flag set `default` serves from files that its block does not name any more; none
     /// when nothing waits for a build of the block.
     readers: Option<Vec<ApiKey>>,
@@ -710,8 +711,12 @@ impl Slots {
         let stood: HashSet<(usize, u64)> = stood.into_iter().collect();
         for ((_, place), out) in self.order.iter().zip(&mut self.outs) {
             for entry in out.iter_mut().flat_map(|out| &mut out.entries) {
-                let served = |unkept: &mut Unkept| stood.contains(&(*place, unkept.token));
-                let Some(unkept) = entry.unkept.take_if(served) else {
+                let served = |unkept: &Unkept| stood.contains(&(*place, unkept.token));
+                if !entry.unkept.as_ref().is_some_and(served) {
+                    continue;
+                }
+                let entry = Arc::make_mut(entry);
+                let Some(unkept) = entry.unkept.take() else {
                     continue;
                 };
                 self.stood.push((*place, unkept.token, entry.name.clone()));
@@ -909,12 +914,13 @@ impl Gather {
             }
             // a new build of this pass under the same keys goes back too: it was made without what is served now,
             // which a file that it could not read stands in with; the next pass builds from that
-            if keys != keys_of(served)
-                && let Some(unkept) = &mut entry.unkept
-            {
+            if keys != keys_of(served) && entry.unkept.is_some() {
                 // the new build stays, and hands on what was served since it was made
-                let mut kept = served.clone();
+                let mut kept = LaneEntry::clone(served);
                 kept.rekey(&keys);
+                let Some(unkept) = &mut Arc::make_mut(entry).unkept else {
+                    continue;
+                };
                 unkept.kept = Some(Box::new((kept, before.modified.get(name).copied())));
                 put_back = true;
                 continue;
@@ -922,6 +928,7 @@ impl Gather {
             let yields = entry.yields || entry.unreadable;
             let unreadable = entry.unreadable;
             entry.clone_from(served);
+            let entry = Arc::make_mut(entry);
             // the content goes back, under the keys and in the turn that the pass found
             entry.yields = yields;
             entry.unreadable = unreadable;
@@ -987,11 +994,15 @@ impl Gather {
                 // semaphore `assignClaims`, phase two: a listed file that gave the pass no flag set is not readable
                 // now, so what is held for it yields to a readable one. A pass that the request limit cut may not
                 // have read it at all
-                entry.yields |= out.listing == Listing::Read
+                if out.listing == Listing::Read
+                    && !entry.yields
                     && out
                         .set_files
                         .as_ref()
-                        .is_some_and(|found| found.contains(file));
+                        .is_some_and(|found| found.contains(file))
+                {
+                    Arc::make_mut(entry).yields = true;
+                }
                 kept
             });
         }
@@ -1127,7 +1138,7 @@ impl Gather {
     }
 
     /// What a removed place served that the place `key` is to cover.
-    pub(crate) fn held_for(&self, key: &LaneKey) -> Vec<(LaneEntry, Option<jiff::Timestamp>)> {
+    pub(crate) fn held_for(&self, key: &LaneKey) -> Vec<(Arc<LaneEntry>, Option<jiff::Timestamp>)> {
         let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let index = slots.order.iter().position(|(known, _)| known == key);
         let held = index
@@ -1197,7 +1208,7 @@ impl Gather {
                     let keys = slots.readers.as_ref().unwrap_or(&default.api_keys);
                     for entry in &mut out.entries {
                         let served = entry.state.is_some();
-                        entry.rekey(if served { keys } else { &default.api_keys });
+                        Arc::make_mut(entry).rekey(if served { keys } else { &default.api_keys });
                     }
                 }
                 (Some(_), None) => {}
@@ -1221,7 +1232,7 @@ impl Gather {
             .map(Some)
             .collect();
         let mut outs: Vec<Option<LaneOut>> = Vec::with_capacity(order.len());
-        let mut held: Vec<Vec<(LaneEntry, Option<jiff::Timestamp>)>> =
+        let mut held: Vec<Vec<(Arc<LaneEntry>, Option<jiff::Timestamp>)>> =
             Vec::with_capacity(order.len());
         for (key, _) in &order {
             let kept = before.iter_mut().find_map(|slot| {
@@ -1241,8 +1252,11 @@ impl Gather {
                 })
             });
             // a build that no merge served was never there to take over: what was served before it is
-            let served = served.filter_map(|(mut entry, date)| match entry.unkept.take() {
-                Some(unkept) => unkept.kept.map(|kept| *kept),
+            let served = served.filter_map(|(entry, date)| match &entry.unkept {
+                Some(unkept) => unkept
+                    .kept
+                    .as_deref()
+                    .map(|(kept, date)| (Arc::new(kept.clone()), *date)),
                 None => Some((entry, date)),
             });
             for (entry, date) in served.chain(gone_held) {
@@ -1551,7 +1565,7 @@ impl Gather {
                 let answered = slot.iter().flat_map(|out| {
                     out.entries
                         .iter()
-                        .map(|entry| (entry, out.modified.get(&entry.name).copied()))
+                        .map(|entry| (&**entry, out.modified.get(&entry.name).copied()))
                 });
                 let listed: HashSet<&str> = slot
                     .iter()
@@ -1561,7 +1575,7 @@ impl Gather {
                 let standing = held
                     .iter()
                     .filter(move |(entry, _)| !listed.contains(entry.name.as_str()))
-                    .map(|(entry, date)| (entry, *date));
+                    .map(|(entry, date)| (&**entry, *date));
                 answered
                     .chain(standing)
                     .map(move |(entry, date)| (entry, (date, *place)))
