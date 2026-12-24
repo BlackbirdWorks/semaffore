@@ -12,6 +12,7 @@ use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use semaffore_config::Tracing;
 use semaffore_core::events::EventIntake;
+use semaffore_core::segments::Store;
 use semaffore_stream::limiter::{Limiter, Reason, Transport};
 
 use crate::tracer::Settings;
@@ -340,6 +341,46 @@ impl RuntimeMetrics {
             .with_unit("{stream}")
             .with_description("The cap on open change streams of this replica, 0 for none")
             .with_callback(move |observer| observer.observe(cap, &[]))
+            .build();
+    }
+
+    /// Export the lookups that the segment stores refused while their connections were being dialled, summed over the
+    /// stores, with no attribute.
+    ///
+    /// ```
+    /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+    ///
+    /// let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// let settings = Settings {
+    ///     endpoint: None,
+    ///     service_name: None,
+    ///     sampler: None,
+    ///     skip_paths: Vec::new(),
+    ///     trusted_caller: false,
+    ///     version: "test".to_owned(),
+    ///     ca_pem: None,
+    ///     variables: Variables::default(),
+    /// };
+    /// let exporter = InMemoryMetricExporter::default();
+    /// let metrics = RuntimeMetrics::with_exporter(&settings, exporter, None, rt.handle()).unwrap();
+    /// metrics.observe_segment_stores(Vec::new());
+    /// ```
+    pub fn observe_segment_stores(&self, stores: Vec<Arc<dyn Store>>) {
+        self.provider
+            .meter("semaffore.segments")
+            .u64_observable_counter("semaffore.segment.refused_while_dialing")
+            .with_unit("{lookup}")
+            .with_description(
+                "Segment lookups refused at once while the store connection was being dialled",
+            )
+            .with_callback(move |observer| {
+                let refused = stores
+                    .iter()
+                    .map(|store| store.refused_while_dialing())
+                    .fold(0_u64, u64::saturating_add);
+                observer.observe(refused, &[]);
+            })
             .build();
     }
 
