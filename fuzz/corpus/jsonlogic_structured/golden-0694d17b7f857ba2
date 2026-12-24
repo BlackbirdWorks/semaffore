@@ -1,0 +1,1 @@
+{"rule":{"filter":[{"===":[{"map":[{"var":"items"},{"var":"targetingKey"},{"var":"items.0"}]},{"var":"items"},10]},{"var":["",null,{"or":[{"var":"anonymous"},{"var":"key"}]}]}]},"context":{"a":" 2 ","b":"a","c":"b","empty":{},"items":[null,0],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}}}

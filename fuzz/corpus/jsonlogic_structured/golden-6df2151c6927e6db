@@ -1,0 +1,1 @@
+{"rule":{"all":[{"max":[[],{"filter":[[{"var":"items.0"}],[]]}]},{"<":[{"max":[["é€",3,"0"],null]}]},{"===":[{"in":[[2,false]]},{"var":"missing"},null]}]},"context":{"a":" 2 ","b":"null","c":"é€","empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}}}

@@ -1,0 +1,1 @@
+{"rule":{"===":[{"reduce":[{"filter":[[1,2,3,4,5],{"%":[{"var":""},2]}]},{"cat":[{"var":"accumulator"},"|",{"var":"current"}]},""]},"|1|3|5"]},"context":{}}

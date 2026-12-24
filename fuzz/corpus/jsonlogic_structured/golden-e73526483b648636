@@ -1,0 +1,1 @@
+{"rule":{"==":[{"cat":[{"contains_none":[" 2 ",""]},{"var":"missing"}]},{"reduce":[["1",1,"null"],{"var":["missing",""]},{"var":"b"}]},{"if":[[2,0.5],[[-2.5,"é€","user"]]]}]},"context":{"a":false,"b":2,"c":true,"empty":{},"items":[null,"null",true],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}}}

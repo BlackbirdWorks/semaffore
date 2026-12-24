@@ -1,0 +1,1 @@
+{"rule":{"in":[{"cat":[[3],{"var":"items"}]},{"some":[["é€"],{"var":"obj"},{"map":[{"var":"items"},true]}]}]},"context":{"a":0,"b":-1,"c":" 2 ","empty":{},"items":[1e+21,false],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":true}}}

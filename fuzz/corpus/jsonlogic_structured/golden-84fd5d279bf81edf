@@ -1,0 +1,1 @@
+{"rule":{"abs":[{">=":[{"contains_all":[[],{"var":"obj.x"},"1"]},{"?:":[100,1]}]},{"substr":[{"var":"obj"},"é€",{"!":["0",[false]]}]},[0.5]]},"context":{"a":true,"b":0,"c":100,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"a"}}}

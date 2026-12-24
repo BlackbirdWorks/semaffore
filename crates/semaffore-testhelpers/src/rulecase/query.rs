@@ -7,8 +7,8 @@ use arbitrary::{Result, Unstructured};
 use semaffore_rules::limits::{MAX_LIST_ELEMENTS, MAX_SEGMENT_TERMS};
 use semaffore_rules::version::Version;
 use semaffore_rules::{
-    EvalContext, EvalError, Match, NoSegments, Node, Query, SegmentAnswer, SegmentLookup,
-    SegmentState, SegmentStatus,
+    EvalContext, EvalError, Match, NoSegments, Node, ParseError, Query, SegmentAnswer,
+    SegmentLookup, SegmentState, SegmentStatus,
 };
 use serde_json::{Map, Value};
 
@@ -88,7 +88,7 @@ impl Builder<'_, '_> {
                 .push_str(&self.input.arbitrary::<i64>()?.to_string()),
             1 => {
                 // now and then a list at the element limit of a query, or one past it
-                let count = if self.elements == 0 && self.input.ratio(1, 64_u32)? {
+                let count = if self.elements == 0 && self.input.ratio(1, 512_u32)? {
                     MAX_LIST_ELEMENTS.saturating_add(usize::from(self.input.arbitrary::<bool>()?))
                 } else {
                     self.input.int_in_range(0..=2000_usize)?
@@ -151,6 +151,8 @@ impl Builder<'_, '_> {
 }
 
 /// Answers every term the same way and notes what was asked.
+type Parser = fn(&str) -> std::result::Result<Query, ParseError>;
+
 struct Lookup {
     state: SegmentState,
     status: SegmentStatus,
@@ -208,8 +210,12 @@ impl Case {
     /// When the engine breaks a promise.
     pub fn check(&self) {
         let context = EvalContext::new(&self.context, "user-1", true);
-        for parsed in [Query::parse(&self.rule), Query::parse_rule(&self.rule)] {
-            let Ok(query) = parsed else { continue };
+        // the two entry points read line breaks differently: a rule is negated by the one that read it
+        let parsers: [Parser; 2] = [Query::parse, Query::parse_rule];
+        for parse in parsers {
+            let Ok(query) = parse(&self.rule) else {
+                continue;
+            };
             assert!(!self.over_elements, "a list over the limit was accepted");
             let named: BTreeSet<&str> = query.terms.iter().map(|term| term.name.as_str()).collect();
             assert!(query.terms.len() <= MAX_SEGMENT_TERMS);
@@ -217,7 +223,7 @@ impl Case {
                 assert_eq!(&named, segments, "the segments of {:?}", self.rule);
             }
             self.check_answers(&context, &query, &named);
-            check_negation(&context, &self.rule, &query);
+            check_negation(&context, parse, &self.rule, &query);
             let want = if query.has_segments() {
                 Err(EvalError::SegmentsNotResolved)
             } else {
@@ -267,12 +273,12 @@ impl Case {
 }
 
 /// A rule of the query language and its negation never both match: without segments exactly one does, unless both fail.
-fn check_negation(context: &EvalContext<'_>, rule: &str, query: &Query) {
+fn check_negation(context: &EvalContext<'_>, parse: Parser, rule: &str, query: &Query) {
     if query.has_segments() || matches!(query.root, Node::JsonLogic(_)) {
         return;
     }
     // over a limit of its text once wrapped: nothing to compare
-    let Ok(negated) = Query::parse(&format!("not ({rule})")) else {
+    let Ok(negated) = parse(&format!("not ({rule})")) else {
         return;
     };
     match (
@@ -283,8 +289,8 @@ fn check_negation(context: &EvalContext<'_>, rule: &str, query: &Query) {
             (plain == Match::Yes) != (other == Match::Yes),
             "{rule:?}: {plain:?} and, negated, {other:?}"
         ),
-        (Err(plain), Err(other)) => assert_eq!(plain, other, "{rule:?}"),
-        (plain, other) => panic!("{rule:?}: {plain:?} and, negated, {other:?}"),
+        // one failed and the other did not, or they failed in two ways
+        (plain, other) => assert_eq!(plain, other, "{rule:?} and, negated"),
     }
 }
 

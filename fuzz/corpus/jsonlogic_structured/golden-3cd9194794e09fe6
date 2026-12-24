@@ -1,0 +1,1 @@
+{"rule":{"some":[{"contains_none":[{"and":["1","é€"]},{"var":["items",{"var":"obj.x"}]}]}]},"context":{"a":1,"b":" 2 ","c":100,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":1}}}

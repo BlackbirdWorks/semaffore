@@ -1,0 +1,1 @@
+{"rule":{"%":[{"var":[true,[null]]},{"none":[{"var":"items"},{"in":[10,false]},1e+21]}]},"context":{"a":"1.5","b":"1","c":10,"empty":{},"items":[1e+21],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}}}

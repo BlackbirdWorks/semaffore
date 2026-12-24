@@ -32,8 +32,8 @@ pub struct RuleFailureLog {
     clock: Arc<dyn Elapsed>,
     // touched only by a failing evaluation; the lock keeps the count of a second exact at its turn
     window: Mutex<Window>,
-    // as `window`, for the lines about costly rules; touched only by a costly evaluation
-    costly_window: Mutex<Window>,
+    // one past the second of the last line about a costly rule: no lock, as a caller can make a rule costly at will
+    costly_told: AtomicU64,
     over_budget: AtomicU64,
     most_steps: AtomicU64,
     most_nodes: AtomicU64,
@@ -83,7 +83,7 @@ impl RuleFailureLog {
             counter,
             clock: Arc::new(Monotonic::start()),
             window: Mutex::default(),
-            costly_window: Mutex::default(),
+            costly_told: AtomicU64::new(0),
             over_budget: AtomicU64::new(0),
             most_steps: AtomicU64::new(0),
             most_nodes: AtomicU64::new(0),
@@ -104,8 +104,8 @@ impl RuleFailureLog {
     }
 
     /// Whether a failure now may be told, and how many the second before left out (semaphore `failureBudget.admit`).
-    fn admit(&self, window: &Mutex<Window>) -> Option<u64> {
-        let mut window = window.lock().unwrap_or_else(PoisonError::into_inner);
+    fn admit(&self) -> Option<u64> {
+        let mut window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
         let now = self.clock.elapsed();
         let new_second = window
             .start
@@ -135,7 +135,7 @@ impl RuleFailureLog {
             if failure.limit {
                 self.over_budget.fetch_add(1, Ordering::Relaxed);
             }
-            let Some(left) = self.admit(&self.window) else {
+            let Some(left) = self.admit() else {
                 continue;
             };
             let suppressed = (left > 0).then_some(left);
@@ -161,24 +161,24 @@ impl RuleFailureLog {
 }
 
 impl RuleFailureLog {
-    /// Keep the numbers of a costly rule and tell where it is, at most five lines in a second. Nothing happens without
+    /// Keep the numbers of a costly rule and tell where it is, at most one line in a second. Nothing happens without
     /// one.
     pub fn note_cost(&self, flag_set: &str, flag: &str, cost: Option<RuleCost>) {
         let Some(cost) = cost else {
             return;
         };
         self.most_steps
-            .fetch_max(cost.steps as u64, Ordering::Relaxed);
+            .fetch_max(wide(cost.steps), Ordering::Relaxed);
         self.most_nodes
-            .fetch_max(cost.nodes as u64, Ordering::Relaxed);
-        if let Some(left) = self.admit(&self.costly_window) {
+            .fetch_max(wide(cost.nodes), Ordering::Relaxed);
+        let second = self.clock.elapsed().as_secs().saturating_add(1);
+        if self.costly_told.fetch_max(second, Ordering::Relaxed) < second {
             tracing::warn!(
                 flag_set,
                 flag,
                 rule_index = cost.rule_index,
                 steps = cost.steps,
                 nodes = cost.nodes,
-                suppressed = (left > 0).then_some(left),
                 "costly jsonlogic query"
             );
         }
@@ -194,6 +194,10 @@ impl RuleFailureLog {
             most_nodes: self.most_nodes.load(Ordering::Relaxed),
         }
     }
+}
+
+fn wide(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 /// Two logs are equal only when they are the same log: the budget is not part of the content of a flag set.

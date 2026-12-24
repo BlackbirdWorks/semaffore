@@ -1,0 +1,1 @@
+{"rule":{"!==":[{"map":[[null,false],[-1,1]]},{"/":[{"==":[null,{"var":".x"}]}]},{"filter":[["1.5","1.5",null],{"if":[]},{"var":"b"}]}]},"context":{"a":"user","b":1,"c":false,"empty":{},"items":[0,"0",2],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":-2.5}}}

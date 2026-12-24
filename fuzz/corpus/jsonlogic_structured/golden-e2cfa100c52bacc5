@@ -1,0 +1,1 @@
+{"rule":{"some":[{"reduce":[[" 2 "],{"missing":["1.5","user"]},{"var":"key"}]},{"set":[{"and":[false,true]},{"*":[[]]}]},{"all":[{"var":"items"},{"missing":[]}]}]},"context":{"a":"","b":false,"c":"true","empty":{},"items":["0"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"é€"}}}

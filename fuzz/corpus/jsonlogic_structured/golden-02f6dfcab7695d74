@@ -1,0 +1,1 @@
+{"rule":{"==":[{"in":[{"var":"x"},{"!=":[true,{"var":"obj.x"}]}]},{"%":[10]},{"filter":[true,{"var":["b",100,{"var":"a"}]}]}]},"context":{"a":false,"b":false,"c":0,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":""}}}

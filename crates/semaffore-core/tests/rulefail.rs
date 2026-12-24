@@ -259,7 +259,8 @@ f:
     let stats = failures.stats();
     assert_eq!((stats.failures, stats.over_budget), (1, 1));
     assert!(
-        stats.most_steps >= semaffore_eval::COSTLY_STEPS as u64 && stats.most_nodes > 0,
+        stats.most_steps >= u64::try_from(semaffore_eval::COSTLY_STEPS).unwrap()
+            && stats.most_nodes > 0,
         "{stats:?}"
     );
     assert!(told.contains("costly jsonlogic query"), "{told}");

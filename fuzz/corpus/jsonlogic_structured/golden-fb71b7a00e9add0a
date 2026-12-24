@@ -1,0 +1,1 @@
+{"rule":{"var":[{"max":["null",{"filter":[{"var":"items"},"",1]}]}]},"context":{"a":"","b":true,"c":-1,"empty":{},"items":[0,3],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"user"}}}

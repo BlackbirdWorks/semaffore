@@ -1,0 +1,1 @@
+{"rule":{"filter":[[false,0.5],{"<=":[{"filter":[[{"var":"targetingKey"}],"é€","user"]},[""]]},{"===":[{"abs":[{"var":"x"},-1]},{"var":"targetingKey"}]}]},"context":{"a":"0","b":"user","c":"user","empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":1e+21}}}

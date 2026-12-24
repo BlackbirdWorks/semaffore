@@ -1,0 +1,1 @@
+{"rule":{"if":[{"filter":[3,[1e+21,true]]},{"+":{"map":[[2],"é€"]}}]},"context":{"a":true,"b":true,"c":0.5,"empty":{},"items":[10],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":3}}}

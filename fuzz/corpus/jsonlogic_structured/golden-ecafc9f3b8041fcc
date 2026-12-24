@@ -1,0 +1,1 @@
+{"rule":{"in":[{"merge":[null,{"map":[[1e+21],0.5,{"var":"items"}]}]},{"filter":[{"var":"items"},true,{"var":[["a"]]}]}]},"context":{"a":"b","b":10,"c":true,"empty":{},"items":[null,null],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}}}

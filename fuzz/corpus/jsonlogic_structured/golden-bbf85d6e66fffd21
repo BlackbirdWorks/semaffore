@@ -1,0 +1,1 @@
+{"rule":{"max":[{"!=":[{"var":["b",{"var":"a"}]},{"var":""}]}]},"context":{"a":100,"b":" 2 ","c":-2.5,"empty":{},"items":[false],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"a"}}}

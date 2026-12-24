@@ -1,0 +1,1 @@
+{"rule":{"-":[{"max":[{"var":["key","user",false]},{"!!":{"var":"c"}}]},{"==":[["true"],{"-":{"var":"items.0"}}]},{">":false}]},"context":{"a":-2.5,"b":3,"c":1e+21,"empty":{},"items":[-1,"1.5"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}}}

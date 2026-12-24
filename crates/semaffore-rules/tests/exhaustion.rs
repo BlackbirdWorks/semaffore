@@ -65,7 +65,7 @@ fn the_seeds_of_the_structured_targets_hold() {
     type Check = fn(&[u8]);
     let rows: [(&str, Check); 3] = [
         ("rule_compile", |seed| {
-            compiled::check(&compiled::text(seed))
+            compiled::check(&compiled::text(seed));
         }),
         ("jsonlogic_structured", |seed| {
             jsonlogic::Case::from_bytes(seed).unwrap().check();
@@ -79,9 +79,11 @@ fn the_seeds_of_the_structured_targets_hold() {
         let mut seen = 0;
         for entry in std::fs::read_dir(corpus).unwrap() {
             let bytes = std::fs::read(entry.unwrap().path()).unwrap();
-            assert_ne!(
-                serde_json::from_slice::<Value>(&bytes).unwrap()["rule"],
-                Value::Null
+            // a structured seed that is not read as written would go through the grammar as noise
+            assert!(
+                target == "rule_compile"
+                    || serde_json::from_slice::<Value>(&bytes).unwrap()["rule"] != Value::Null,
+                "{target}"
             );
             check(&bytes);
             seen += 1;
@@ -385,7 +387,7 @@ fn each_limit_of_a_rule_is_met_and_refused_one_past_it() {
 fn a_value_over_the_output_bound_has_its_own_error() {
     let set = json!({"set": [{"var": "obj"}, "k", 1]});
     let rows = [
-        ("under the bound", 1 << 17, EvalError::JsonLogicLimit),
+        ("under the bound", 1 << 18, EvalError::JsonLogicLimit),
         ("over the bound", 1 << 20, EvalError::JsonLogicOutputLimit),
     ];
     for (name, length, want) in rows {

@@ -1,0 +1,1 @@
+{"rule":{"cat":[{"var":["anonymous",{"filter":[[],{"var":"items.0"},null]}]}]},"context":{"a":100,"b":false,"c":100,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"abc"}}}

@@ -1,0 +1,1 @@
+{"rule":{"var":[{"in":[{"var":[{"var":"c"},{"var":"c"}]}]},[{"<":{"var":"targetingKey"}}],{"none":[[{"var":".x"}],{"reduce":[{"var":"items"},10]}]}]},"context":{"a":0.5,"b":null,"c":"a","empty":{},"items":[" 2 ",-2.5,"b"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}}}

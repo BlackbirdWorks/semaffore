@@ -1,0 +1,1 @@
+{"rule":{"some":[[[true,false,"a"]],{"set":[false,{"var":".x"}]}]},"context":{"a":"b","b":"a","c":3,"empty":{},"items":["1.5","a"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":1}}}

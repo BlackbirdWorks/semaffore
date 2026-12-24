@@ -1,0 +1,1 @@
+{"rule":{"missing_some":[{"contains_all":{"contains_none":[{"var":"current"},[" 2 "]]}},{"/":[{"max":[]},-1]},{"<":[10,"é€"]}]},"context":{"a":10,"b":0,"c":2,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"1.5"}}}

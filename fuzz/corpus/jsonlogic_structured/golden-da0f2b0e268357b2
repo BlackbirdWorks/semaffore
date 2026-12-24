@@ -1,0 +1,1 @@
+{"rule":{"all":[{"in":[-1,"é€"]},{"map":[{"var":"items"},false,-2.5]}]},"context":{"a":"b","b":2,"c":-1,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}}}

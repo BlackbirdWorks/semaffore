@@ -1,0 +1,1 @@
+{"rule":{"reduce":[{"none":[["true",3,1e+21],"user",3]},{"<=":[[],[-2.5]]},{"substr":[{"all":[{"var":"items"},{"var":"x"}]},[3,"a"]]}]},"context":{"a":null,"b":"0","c":0.5,"empty":{},"items":[10],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}}}

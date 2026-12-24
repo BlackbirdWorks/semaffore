@@ -1,0 +1,1 @@
+{"rule":{"+":[{"none":[{"abs":[{"var":".x"},100]},{"var":"x"},{"reduce":[{"var":"items"},"true","1.5"]}]},"b",{"var":[]}]},"context":{"a":" 2 ","b":"null","c":"true","empty":{},"items":[null,"é€",true],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}}}

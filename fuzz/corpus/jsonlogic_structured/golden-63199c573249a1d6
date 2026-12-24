@@ -1,0 +1,1 @@
+{"rule":{"min":[null,{"contains_none":["b",100]},{"map":[[false,null," 2 "],{"if":[{"missing":[null,{"var":""}]}]},[true]]}]},"context":{"a":2,"b":"b","c":-1,"empty":{},"items":[2,"null"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":""}}}

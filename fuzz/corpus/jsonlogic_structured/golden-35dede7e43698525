@@ -1,0 +1,1 @@
+{"rule":{"reduce":[{"some":[[],{"var":["a",{"var":"items"}]}]}]},"context":{"a":1e+21,"b":"abc","c":100,"empty":{},"items":["abc",10],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"b"}}}

@@ -247,8 +247,8 @@ A step is one element that an operator reads or makes, or 64 bytes of text. Valu
 once are refused before they are built; values made a little at a time run out of steps first.
 
 A rule evaluation that takes 10 000 steps or more, and a rule of 1 000 nodes or more, is costly: the relay logs a `warn`
-line `costly jsonlogic query` with the flag set, the flag, the index of the rule, its `steps` and `nodes` (at most five
-a second, counted apart from the errors). `GET /info` of the ops port then has `rules`, left out while every rule is cheap
+line `costly jsonlogic query` with the flag set, the flag, the index of the rule, its `steps` and `nodes` (at most one
+a second). `GET /info` of the ops port then has `rules`, left out while every rule is cheap
 and evaluates:
 
 ```json

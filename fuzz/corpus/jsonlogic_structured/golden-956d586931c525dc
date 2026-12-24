@@ -1,0 +1,1 @@
+{"rule":{"missing_some":[{"and":[["true"],"b"]}]},"context":{"a":"b","b":-2.5,"c":3,"empty":{},"items":["a","abc",true],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}}}

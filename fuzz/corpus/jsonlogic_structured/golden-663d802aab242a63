@@ -1,0 +1,1 @@
+{"rule":{"in":[{"abs":[]},{"var":"targetingKey"},{"if":[[-2.5]]}]},"context":{"a":false,"b":-2.5,"c":"b","empty":{},"items":[false,1],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}}}

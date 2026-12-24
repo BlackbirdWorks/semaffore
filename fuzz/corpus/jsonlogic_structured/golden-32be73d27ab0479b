@@ -1,0 +1,1 @@
+{"rule":{"abs":[{"abs":[{"var":["key","0",100]},[0.5,1e+21]]},{"none":[{"var":"items"},{"substr":[100,""]},""]},{"max":[{"or":[{"var":"accumulator"},{"var":"b"}]},{"var":"many"}]}]},"context":{"a":"1","b":100,"c":false,"empty":{},"items":[3,1],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":""}}}

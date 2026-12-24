@@ -1,0 +1,1 @@
+{"rule":{"!=":[{"some":[[{"var":""}],{"%":["",{"var":""},{"var":"key"}]}]},{"var":["a",null,""]}]},"context":{"a":"é€","b":false,"c":-1,"empty":{},"items":[0,null,false],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":1e+21}}}

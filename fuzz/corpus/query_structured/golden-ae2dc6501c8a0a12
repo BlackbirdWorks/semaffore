@@ -1,0 +1,1 @@
+{"rule":"x in [1.5, 2.5]","context":{"email":"user@example.com","name":"Zed","x":["abc","def"],"y":[]}}

@@ -1,0 +1,1 @@
+{"rule":{"and":[{"!=":[{"var":["a",100,"1"]},{"var":"obj.x"}]},{"var":"b"},{"/":[]}]},"context":{"a":"user","b":1e+21,"c":-2.5,"empty":{},"items":[true,false,-2.5],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":0.5}}}

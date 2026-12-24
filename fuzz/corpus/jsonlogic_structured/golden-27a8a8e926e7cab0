@@ -1,0 +1,1 @@
+{"rule":{"some":[{"cat":[{"var":".x"}]},{"!==":[{"<=":[{"var":"x"},-1]}]},{"some":[[true],{"var":"items.0"},{"missing_some":[null]}]}]},"context":{"a":"é€","b":true,"c":-2.5,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":0}}}

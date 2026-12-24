@@ -1,0 +1,1 @@
+{"rule":{"missing_some":[{"missing_some":[["abc",false],{"filter":[[{"var":".x"}],"user",1e+21]}]},[{"some":[[0,"b","a"],{"var":"x"}]}]]},"context":{"a":3,"b":10,"c":null,"empty":{},"items":[null],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"user"}}}
