@@ -834,7 +834,11 @@ async fn a_missing_bucket_is_not_a_missing_file() {
     );
     let mut rig = Rig::with_other(&first, Some(&second), None);
     rig.pass().await;
-    assert_eq!(second.counts(), (0, 4, 0), "each key once, and no read");
+    assert_eq!(
+        second.counts(),
+        (0, 4, 4),
+        "each key listed once, then read in its place"
+    );
     assert_eq!(rig.flags(), 0);
     rig.pass().await;
     assert_eq!(
@@ -994,13 +998,13 @@ async fn a_refused_folder_listing_is_asked_once_in_a_round() {
             name: "one folder at limit 1",
             limit: 1,
             keys_refused: true,
-            want: (8, 1),
+            want: (10, 1),
         },
         Case {
             name: "three folders at limit 3",
             limit: 3,
             keys_refused: true,
-            want: (5, 1),
+            want: (7, 1),
         },
         Case {
             name: "only the listing is refused",

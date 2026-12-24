@@ -1377,6 +1377,82 @@ async fn an_entry_that_cannot_be_listed_is_degraded() {
     }
 }
 
+/// Semaphore v1.15.0 `polling` `locate`: a key that cannot be listed has no stamp to compare, so it is read, and what
+/// the read gives is judged and served like a listed object: from the first pass on, and for every later content.
+#[tokio::test]
+async fn a_key_that_cannot_be_listed_is_read_and_served() {
+    struct Case {
+        name: &'static str,
+        /// The second content of the key, after the first one was read with the listing denied.
+        then: &'static str,
+        /// The flags of the flag set and the readiness after it.
+        want: (usize, &'static str),
+    }
+    let two = "one:\n  variations: {on: true}\n  defaultRule: {variation: on}\ntwo:\n  variations: {on: true}\n  \
+               defaultRule: {variation: on}\n";
+    let cases = [
+        Case {
+            name: "a new content is served",
+            then: two,
+            want: (2, "serving"),
+        },
+        Case {
+            name: "a broken content is told, the last good one stays",
+            then: "one: [",
+            want: (1, "degraded"),
+        },
+    ];
+    for case in cases {
+        let double = Double::new(SET, ONE);
+        double.put("p/f.yaml", ONE);
+        double.put("sets/x.yaml", BY_KEY);
+        // denied from the start: nothing was ever listed
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("p/f.yaml");
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        assert_eq!(rig.serves("x"), Some(1), "{}: cold start", case.name);
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("serving"),
+            "{}: cold start",
+            case.name
+        );
+        double.put("p/f.yaml", case.then);
+        rig.schedule.tick();
+        rig.passes(2).await;
+        let (flags, ready) = case.want;
+        assert_eq!(rig.serves("x"), Some(flags), "{}", case.name);
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready(ready),
+            "{}",
+            case.name
+        );
+        rig.stopped().await;
+    }
+}
+
+/// The same for a segments key: semaphore reads it like a flag key.
+#[tokio::test]
+async fn a_segments_key_that_cannot_be_listed_is_read_and_served() {
+    let segments =
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - name: s\n    members: [a]\n";
+    let double = Double::new(SET, ONE);
+    double.put("p/f.yaml", segments);
+    double.put("sets/x.yaml", BY_SEGMENTS_KEY);
+    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("p/f.yaml");
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    assert!(rig.segmented("x"), "cold start");
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+    double.put("p/f.yaml", "segments: [");
+    rig.schedule.tick();
+    rig.passes(2).await;
+    assert!(rig.segmented("x"), "the last good content stays");
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    rig.stopped().await;
+}
+
 /// A cache directory in memory: the names of the last save.
 struct Saved {
     names: watch::Sender<Vec<String>>,

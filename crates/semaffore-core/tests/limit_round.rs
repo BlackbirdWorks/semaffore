@@ -587,7 +587,9 @@ async fn a_round_under_the_request_limit_is_degraded_until_it_is_read() {
             }
         }
         // a limit below what one pass asks holds a read back again in a later one: the first recovery is what counts
-        later.truncate(case.want.1.len());
+        if case.limit < 100 {
+            later.truncate(case.want.1.len());
+        }
         assert_eq!((first, later), case.want, "{}", case.name);
     }
 }
@@ -838,7 +840,8 @@ async fn a_round_with_more_refused_requests_than_the_limit_ends() {
         what: Refused,
         refused: usize,
         /// Passes of the first round at one request each, the pass that lists again included: the listing, a set file
-        /// of each flag set, one request for each refused entry, two for each good one.
+        /// of each flag set, for a refused file one request to list it and one to read it in its place (semaphore
+        /// `locate`), one for a refused folder, two for each good one.
         want: u32,
     }
     let cases = [
@@ -846,13 +849,13 @@ async fn a_round_with_more_refused_requests_than_the_limit_ends() {
             name: "two refused flag files",
             what: Refused::Files,
             refused: 2,
-            want: 12,
+            want: 14,
         },
         Case {
             name: "five refused flag files",
             what: Refused::Files,
             refused: 5,
-            want: 18,
+            want: 23,
         },
         Case {
             name: "two refused folder listings",
@@ -917,4 +920,100 @@ async fn a_paged_listing_over_the_request_limit_is_refused_with_no_page() {
     assert!(!paged, "over the limit: no page was answered");
     assert_eq!(files.requests.load(Ordering::SeqCst), 1, "over the limit");
     assert_eq!(source.refused(), 1, "over the limit");
+}
+
+/// semaphore v1.15.0 `failPrefix`: a flag set file with a prefix that cannot be listed is told in the log, though the
+/// pass is a partial one; once, and after a second pass when the flag set never loaded (semaphore `noteInvalid`).
+#[tokio::test]
+async fn a_prefix_that_cannot_be_listed_is_told_in_the_log() {
+    struct Case {
+        name: &'static str,
+        /// The prefix was listed before the refusal: its last content stands in.
+        held: bool,
+        /// What the log names, and the line of each pass after the refusal.
+        file: &'static str,
+        lines: [usize; 3],
+    }
+    let cases = [
+        Case {
+            name: "content stands in",
+            held: true,
+            file: "flags flags/p/",
+            lines: [1, 1, 1],
+        },
+        Case {
+            name: "the flag set never loaded",
+            held: false,
+            file: "flagsets/s00.yaml",
+            lines: [0, 1, 1],
+        },
+    ];
+    for case in cases {
+        let log = capture_logs();
+        let mut rig = rig_of(100, 1);
+        rig.files.put("p/f.yaml", FLAGS);
+        rig.files.put(
+            "flagsets/s00.yaml",
+            "name: s00\napiKeys: [set-00]\nflags:\n  - prefix: p/\n",
+        );
+        if case.held {
+            rig.pass().await;
+        }
+        rig.files.denied.lock().unwrap().insert("p/".to_owned());
+        for want in case.lines {
+            rig.pass().await;
+            let text = log.text();
+            let lines: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains("a flag set file is not usable"))
+                .collect();
+            assert_eq!(lines.len(), want, "{}: {text}", case.name);
+            assert!(
+                lines.iter().all(|line| line.contains(case.file)),
+                "{}: {text}",
+                case.name
+            );
+        }
+    }
+}
+
+/// semaphore v1.15.0 `claims.go` `lose`: a flag set file that lost its name, an API key or a public flag key is an
+/// invalid one, so `degraded`, also for a loader without lanes.
+#[tokio::test]
+async fn a_lost_claim_is_degraded_without_lanes() {
+    struct Case {
+        name: &'static str,
+        first: &'static str,
+        second: &'static str,
+    }
+    let keyed = "name: s00\napiKeys: [set-00]\nflags:\n  - key: f.yaml\n";
+    let cases = [
+        Case {
+            name: "a name",
+            first: keyed,
+            second: "name: s00\napiKeys: [set-01]\nflags:\n  - key: f.yaml\n",
+        },
+        Case {
+            name: "an API key",
+            first: keyed,
+            second: "name: s01\napiKeys: [set-00]\nflags:\n  - key: f.yaml\n",
+        },
+        Case {
+            name: "a public flag key",
+            first: "name: s00\nflags:\n  - key: f.yaml\n",
+            second: "name: s01\nflags:\n  - key: f.yaml\n",
+        },
+    ];
+    for case in cases {
+        let mut rig = rig_of(100, 1);
+        rig.files.put("flagsets/s00.yaml", case.first);
+        rig.files.put("flagsets/s01.yaml", case.second);
+        rig.pass().await;
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("degraded"),
+            "{}",
+            case.name
+        );
+    }
 }

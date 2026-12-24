@@ -787,8 +787,8 @@ async fn a_refused_file_tells_the_words_of_the_go_relay() {
     }
 }
 
-/// A flag file named by its key whose LISTING failed is not a missing object (the store was down): the other file
-/// serves, the relay is ready and degraded, and the next complete pass tells nothing about a missing file.
+/// A flag file named by its key that can neither be listed nor read is not a missing object (the store was down): the
+/// other file serves, the relay is ready and degraded, and the next complete pass tells nothing about a missing file.
 #[tokio::test]
 async fn a_failed_listing_of_a_flag_file_is_not_a_missing_object() {
     let sink = capture();
@@ -797,6 +797,7 @@ async fn a_failed_listing_of_a_flag_file_is_not_a_missing_object() {
         mem.put(key, &body);
     }
     *mem.fail_prefix.lock().unwrap() = Some("a.yaml".to_owned());
+    mem.down.lock().unwrap().insert("a.yaml".to_owned());
     let mut rig = rig_over(&mem);
     rig.loader.pass().await;
     assert_eq!(value(&rig, "fa").await, None);
@@ -806,6 +807,7 @@ async fn a_failed_listing_of_a_flag_file_is_not_a_missing_object() {
     rig.loader.pass().await;
     assert_eq!(sink.count("does not exist"), 0);
     *mem.fail_prefix.lock().unwrap() = None;
+    mem.down.lock().unwrap().clear();
     rig.loader.pass().await;
     assert_eq!(value(&rig, "fa").await, Some(1));
     assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
@@ -1690,6 +1692,8 @@ async fn a_set_that_was_never_served_takes_nothing_of_a_refused_build() {
     mem.put("f.yaml", RULED);
     mem.put("other.yaml", &members("user"));
     let mut rig = segments_rig(&mem);
+    // the segments file can neither be listed nor read
+    mem.down.lock().unwrap().insert("segs.yaml".to_owned());
     refuse_then_revert_while_listing_fails(
         &mem,
         &mut rig,
@@ -1706,6 +1710,7 @@ async fn a_set_that_was_never_served_takes_nothing_of_a_refused_build() {
     rig.loader.pass().await;
     assert_eq!(value(&rig, "f").await, None, "nor one pass later");
     *mem.fail_prefix.lock().unwrap() = None;
+    mem.down.lock().unwrap().clear();
     rig.loader.pass().await;
     assert_eq!(value(&rig, "f").await, Some(1), "listed again");
     assert!(defines_beta(&rig), "the segments of the file that is named");
@@ -1747,10 +1752,13 @@ async fn a_set_never_served_is_not_served_while_an_entry_cannot_be_listed() {
         mem.put("b/g.yaml", &named("g", 1));
         mem.put("sets/s.yaml", &case.set);
         *mem.fail_prefix.lock().unwrap() = Some(case.failing.to_owned());
+        // a key that cannot be listed is read instead: its read fails too
+        mem.down.lock().unwrap().insert(case.failing.to_owned());
         let mut rig = segments_rig(&mem);
         rig.loader.pass().await;
         assert_eq!(value(&rig, "f").await, None, "{}", case.name);
         *mem.fail_prefix.lock().unwrap() = None;
+        mem.down.lock().unwrap().clear();
         rig.loader.pass().await;
         assert_eq!(value(&rig, "f").await, Some(1), "{}: listed", case.name);
     }
