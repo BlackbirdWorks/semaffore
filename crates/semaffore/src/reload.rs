@@ -182,7 +182,8 @@ fn flag_source(boot: &Bootstrap, name: &str) -> bool {
         .chain(
             boot.flags
                 .iter()
-                .flat_map(|f| f.sources.iter().map(|e| &e.connection)),
+                .flat_map(|f| f.sources.iter().chain(f.segments.iter()))
+                .map(|e| &e.connection),
         )
         .any(|connection| connection == name)
 }

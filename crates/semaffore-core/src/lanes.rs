@@ -663,6 +663,16 @@ impl Gather {
         held
     }
 
+    /// The answer the merge holds for the place `key`: what was taken from its lane, under the API keys in force now.
+    /// An answer that was dropped is not in it.
+    pub(crate) fn answer_of(&self, key: &LaneKey) -> Option<LaneOut> {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let index = slots.order.iter().position(|(known, _)| known == key);
+        let answer = index.and_then(|index| slots.outs.get(index).cloned().flatten());
+        drop(slots);
+        answer
+    }
+
     /// The flag set `default` as a reload defines it, none when the file has no `flags` block any more.
     ///
     /// Its keys apply at once, not after the next pass: a removed key is refused also while a store hangs. An answer

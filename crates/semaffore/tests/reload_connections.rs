@@ -34,6 +34,11 @@ async fn a_reload_that_names_a_new_connection_is_refused() {
             want_refused: true,
         },
         Case {
+            name: "segments on a connection that runs as a segment store",
+            next: "version: 2\nconnections:\n  fs: {type: file, path: data}\n  store: {type: file, path: other}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: store, key: s.yaml}]\n",
+            want_refused: true,
+        },
+        Case {
             name: "segments on a connection that runs",
             next: "version: 2\nconnections:\n  fs: {type: file, path: data}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: fs, key: s.yaml}]\n",
             want_refused: false,

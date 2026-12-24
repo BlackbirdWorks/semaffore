@@ -2438,6 +2438,17 @@ impl Loader {
         self.built_segments.len().saturating_add(own.count())
     }
 
+    /// What one flag file adds to the version of its flag set. The `flags` block of the bootstrap file can be pointed at
+    /// another connection by a reload, where the same name and stamp stand for other content: its files are named with it.
+    fn version_line(def: &SetDef, connection: &str, key: &str, cached: &CachedFlags) -> String {
+        let content = cached.content.as_str();
+        if def.file.is_none() {
+            format!("{connection}/{key}:{content}")
+        } else {
+            format!("{key}:{content}")
+        }
+    }
+
     /// The last build of the flag set at this version, served or not, that no scheduled date has overtaken.
     fn unchanged_build(&self, set: &str, version: &str, now: i128) -> Option<&FlagSetState> {
         let unkept = self.unkept(set).map(|pending| &pending.state);
@@ -3360,7 +3371,7 @@ impl Loader {
                 // a flag file that the flag set names by its key and the store does not give: it keeps its last good
                 // content (semaphore: `Consumer.serve` falls back for any problem of a file)
                 if let Some(cached) = self.missing_flag_file(&owner, &connection, key, listed) {
-                    versions.push(format!("{key}:{}", cached.content.as_str()));
+                    versions.push(Self::version_line(def, &connection, key, &cached));
                     parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
                     self.record_flags((connection.clone(), key.to_owned()), cached);
                 }
@@ -3373,7 +3384,7 @@ impl Loader {
                     if fresh {
                         self.build_fresh = self.build_fresh.saturating_add(1);
                     }
-                    versions.push(format!("{}:{}", info.key, cached.content.as_str()));
+                    versions.push(Self::version_line(def, &connection, &info.key, &cached));
                     parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
                     self.record_flags((connection.clone(), info.key.clone()), cached);
                 }

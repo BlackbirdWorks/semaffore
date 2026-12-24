@@ -918,63 +918,107 @@ fn flags_block(keys: &[&str], file: &str) -> String {
     )
 }
 
-#[test]
-fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
-    struct Case {
-        name: &'static str,
-        /// The `flags` block of the file, empty for none.
-        block: String,
-        /// The answers of the flag `f` to the first key, the second key and the key of the flag set file.
-        want: (u16, u16, u16),
-        logged: &'static str,
-    }
-    const APPLIED: &str = "reload: the flag sources changed and are applied";
-    const REFUSED: &str =
-        "the reload of the bootstrap file was refused, the relay keeps its settings";
-    let cases = [
-        Case {
+/// One reload of the `flags` block.
+struct BlockCase {
+    name: &'static str,
+    /// The `flags` block of the file, empty for none.
+    block: String,
+    /// The answers of the flag `f` to the first key, the second key and the key of the flag set file.
+    want: (u16, u16, u16),
+    logged: &'static str,
+    /// How often the relay has said by now that the flag set of the block turns public.
+    warned: usize,
+}
+
+const PUBLIC: &str = "it is served without an API key (public)";
+const APPLIED: &str = "reload: the flag sources changed and are applied";
+const REFUSED: &str = "the reload of the bootstrap file was refused, the relay keeps its settings";
+
+/// The reloads, one after the other.
+fn flags_block_cases() -> Vec<BlockCase> {
+    vec![
+        BlockCase {
             name: "a key added",
             block: flags_block(&[FIRST_KEY, SECOND_KEY], "f.yaml"),
             want: (200, 200, 200),
             logged: APPLIED,
+            warned: 0,
         },
-        Case {
+        BlockCase {
             name: "a key removed",
             block: flags_block(&[SECOND_KEY], "f.yaml"),
             want: (401, 200, 200),
             logged: APPLIED,
+            warned: 0,
         },
-        Case {
+        BlockCase {
             name: "a refused file: a key that is not a string",
             block: flags_block(&[FIRST_KEY], "f.yaml").replace("apiKeys: [", "apiKeys: [7, "),
             want: (401, 200, 200),
             logged: REFUSED,
+            warned: 0,
         },
-        Case {
+        BlockCase {
             name: "a refused file: a source on a connection that does not run",
             block: flags_block(&[FIRST_KEY], "f.yaml").replace("control", "nope"),
             want: (401, 200, 200),
             logged: REFUSED,
+            warned: 0,
         },
-        Case {
+        BlockCase {
             name: "another flag file, without the flag",
             block: flags_block(&[SECOND_KEY], "g.yaml"),
             want: (401, 404, 200),
             logged: APPLIED,
+            warned: 0,
         },
-        Case {
+        BlockCase {
             name: "the block removed",
             block: String::new(),
             want: (401, 401, 200),
             logged: APPLIED,
+            warned: 0,
         },
-        Case {
+        BlockCase {
             name: "the block added",
             block: flags_block(&[FIRST_KEY], "f.yaml"),
             want: (200, 401, 200),
             logged: APPLIED,
+            warned: 0,
         },
-    ];
+        BlockCase {
+            name: "every key removed",
+            block: flags_block(&[], "f.yaml"),
+            want: (401, 401, 200),
+            logged: APPLIED,
+            warned: 1,
+        },
+        BlockCase {
+            name: "another flag file, still without a key",
+            block: flags_block(&[], "g.yaml"),
+            want: (401, 401, 200),
+            logged: APPLIED,
+            warned: 1,
+        },
+        BlockCase {
+            name: "the block removed again",
+            block: String::new(),
+            want: (401, 401, 200),
+            logged: APPLIED,
+            warned: 1,
+        },
+        BlockCase {
+            name: "the block added without a key",
+            block: flags_block(&[], "f.yaml"),
+            want: (401, 401, 200),
+            logged: APPLIED,
+            warned: 2,
+        },
+    ]
+}
+
+#[test]
+fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
     let port = free_port();
     let site = site_with_flags_block(port);
     site.write(&site.bootstrap(port, &flags_block(&[FIRST_KEY], "f.yaml")));
@@ -994,7 +1038,7 @@ fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
         )
     };
     assert_eq!(answers(), (200, 401, 200), "start");
-    for case in cases {
+    for case in flags_block_cases() {
         let times = relay.output().matches(case.logged).count();
         site.write(&site.bootstrap(port, &case.block));
         relay.signal("HUP");
@@ -1011,6 +1055,13 @@ fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
         });
         assert!(matched, "{}: {got:?}\n{}", case.name, relay.output());
         assert_eq!(status(port, "/readyz"), Some(200), "{}", case.name);
+        let output = relay.output();
+        assert_eq!(
+            output.matches(PUBLIC).count(),
+            case.warned,
+            "{}: {output}",
+            case.name
+        );
     }
     let output = relay.output();
     assert!(!output.contains("need a restart"), "{output}");

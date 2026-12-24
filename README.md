@@ -38,6 +38,10 @@ ported and tested against semaphore's own documents. There is no server yet.
   lowercased here and left as they are by semaphore, so an id with one of them is looked up under another key. The
   case-insensitive string operators of targeting queries use the same mapping, so a value with one of these letters can
   match here and not in semaphore.
+- On SIGHUP, API keys changed in the `flags` block apply at once; semaphore applies them when the next pass has ended. A
+  removed key is refused also while a store hangs, and an added key gets the content held until then, also when the same
+  reload changed `flags.sources`. When every key is removed, the flag set turns public only once a pass has read the new block;
+  one that is abandoned at its bound does not count.
 
 ## Build, test, lint
 

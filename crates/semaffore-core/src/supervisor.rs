@@ -56,8 +56,8 @@ struct Tools {
     wake: Arc<Notify>,
     /// What a reload made of the flag set `default`: only the lane of that flag set is told.
     definition: watch::Receiver<Option<DefaultSet>>,
-    /// What the lane delivered last, so a failed pass can say the place is incomplete without losing what it serves.
-    last: Option<LaneOut>,
+    /// The lane delivered an answer, so a failed pass can say the place is incomplete without losing what it serves.
+    answered: bool,
     /// The failure of the place was delivered and no pass ended well since (Go `laneView.failed`): said once.
     failed_sent: bool,
 }
@@ -113,14 +113,13 @@ async fn deliver(lane: &mut Loader, tools: &mut Tools) -> bool {
     let (Some(key), Some(out)) = (lane.lane_key().cloned(), lane.take_out()) else {
         return true;
     };
-    tools.last = Some(out.clone());
+    tools.answered = true;
     tools.failed_sent = false;
     let Some(answer) = send_out(key, out, tools).await else {
         return false;
     };
     if let Some(merged) = answer {
         lane.answered(&merged);
-        tools.last = Some(merged);
     }
     true
 }
@@ -136,7 +135,10 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
         return true;
     }
     tools.failed_sent = true;
-    let mut out = tools.last.clone().map_or_else(
+    // what the merge holds, not what the lane sent last: it has the keys in force, also those of a reload that the lane
+    // never looked at, and nothing of an answer that was dropped
+    let held = tools.answered.then(|| tools.gather.answer_of(&key));
+    let mut out = held.flatten().map_or_else(
         || LaneOut {
             entries: Vec::new(),
             modified: BTreeMap::new(),
@@ -148,10 +150,10 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             skipped: BTreeSet::new(),
             report: PlaceReport::default(),
         },
-        |last| LaneOut {
+        |held| LaneOut {
             degraded: true,
             incomplete: true,
-            ..last
+            ..held
         },
     );
     // what was kept since it was delivered is what the place served, not a build that waits for a merge
@@ -173,15 +175,6 @@ async fn send_out(key: LaneKey, out: LaneOut, tools: &mut Tools) -> Option<Optio
     }
 }
 
-/// Keep what the merge serves of what the lane built. The answer held for a failed pass drops the content from
-/// before those builds with it.
-fn keep(lane: &mut Loader, gather: &Gather, last: &mut Option<LaneOut>) {
-    lane.keep(gather);
-    if let Some(last) = last {
-        lane.forget_committed(last);
-    }
-}
-
 /// Take over what a reload made of the flag set `default` since the last pass. A pass that ends before this delivered
 /// an answer for the old definition, which the gather drops.
 fn follow_definition(lane: &mut Loader, tools: &mut Tools) {
@@ -191,10 +184,6 @@ fn follow_definition(lane: &mut Loader, tools: &mut Tools) {
     let Some(default) = tools.definition.borrow_and_update().clone() else {
         return;
     };
-    // a pass that fails sends this again: it must not carry a key that was removed
-    if let Some(last) = &mut tools.last {
-        last.redefine(&default);
-    }
     tools.failed_sent = false;
     lane.redefine(default);
 }
@@ -206,7 +195,7 @@ async fn gated_pass(
     gate: Option<&Refresher>,
 ) -> Option<bool> {
     follow_definition(lane, tools);
-    keep(lane, &tools.gather, &mut tools.last);
+    lane.keep(&tools.gather);
     if let Some(gate) = gate {
         let (asked, causes) = gate.begin();
         if asked {
@@ -222,7 +211,7 @@ async fn gated_pass(
                 }
                 return None;
             }
-            keep(lane, &tools.gather, &mut tools.last);
+            lane.keep(&tools.gather);
             report.failures > 0
         }
         Ended::Failed => {
@@ -278,7 +267,7 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
                         Some(notice) => notice.notified().await,
                         None => std::future::pending().await,
                     }
-                } => keep(&mut lane, &tools.gather, &mut tools.last),
+                } => lane.keep(&tools.gather),
                 () = async {
                     match &gate {
                         Some(gate) => gate.asked().await,
@@ -356,7 +345,7 @@ impl Supervisor {
             wake: Arc::clone(&wake),
             definition: defined,
             gather: Arc::clone(&self.gather),
-            last: None,
+            answered: false,
             failed_sent: false,
         };
         let spread = self.spread.fork();
@@ -450,6 +439,22 @@ impl Supervisor {
         }
     }
 
+    /// Say that a reload makes the flag set `default` public: its block has no API keys, and the running one had some or
+    /// there was none.
+    fn tell_public(&self, default: Option<&DefaultSet>) {
+        let public = |default: &DefaultSet| default.api_keys.is_empty();
+        let was_public = self
+            .running
+            .iter()
+            .any(|entry| matches!(&entry.key, Some(LaneKey::Default(running)) if public(running)));
+        if default.is_some_and(public) && !was_public {
+            tracing::warn!(
+                flagSet = "default",
+                "reload: the flags block has no API keys: once its flags are read, it is served without an API key (public)"
+            );
+        }
+    }
+
     /// Follow changed places, as semaphore `laneSet.follow`: the lanes of the places that are gone are stopped
     /// and joined, what they served is taken out of the snapshot, the lanes that stay keep their state and look again,
     /// and the new places get a lane of their own.
@@ -458,6 +463,7 @@ impl Supervisor {
             set_sources,
             default_set,
         } = places;
+        self.tell_public(default_set.as_ref());
         self.redefine(default_set.as_ref());
         // the flag set `default` is merged before every source
         let mut wanted: Vec<LaneKey> = default_set.map(LaneKey::Default).into_iter().collect();
@@ -697,7 +703,9 @@ async fn supervise(
                 None => reload = None,
             },
             sent = merged.recv() => {
-                if let Some(Sent { key, out, merged }) = sent {
+                // a lane that was stopped waits for no answer. What it left in the channel is dropped: a lane started
+                // since then may have the same key
+                if let Some(Sent { key, out, merged }) = sent.filter(|sent| !sent.merged.is_closed()) {
                     let _ = merged.send(supervisor.gather.publish(&key, out));
                 }
             }
