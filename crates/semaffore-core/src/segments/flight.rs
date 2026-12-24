@@ -35,8 +35,18 @@ pub(super) type Waiting = watch::Receiver<Option<Told>>;
 
 /// The flights of one segment, by id. An entry lives only while its call runs, so they are bounded by the requests in
 /// progress.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub(super) struct Flights(DashMap<String, (u64, Waiting)>);
+
+/// The locks of one flight map (a power of two, at least 2). The default is four for each CPU, allocated for every
+/// lookup segment; an entry is held only for an insert or a removal, so a few are enough.
+const SHARDS: usize = 4;
+
+impl Default for Flights {
+    fn default() -> Self {
+        Self(DashMap::with_shard_amount(SHARDS))
+    }
+}
 
 /// The part of the evaluation that makes the call. Dropped with nothing published (its request went away), the
 /// waiters see the channel close and one of them makes the call.
