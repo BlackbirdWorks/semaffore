@@ -219,6 +219,65 @@ const SINGLE_FILE_SETS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Written once the corpus above has run: a public flag set changes what every request without a key is answered, and
+/// those rows are compared without one first. Who may read a flag set is semaphore `validateSetKeys`: it says
+/// `public: true` or has keys, never both.
+fn public_objects() -> Vec<(String, String)> {
+    let flag = |name: &str| {
+        format!(
+            "{name}-flag:\n  variations: {{on: true}}\n  defaultRule: {{name: default, variation: on}}\n"
+        )
+    };
+    let set = |name: &str, more: String| {
+        (
+            format!("sets/who-{name}.yaml"),
+            format!("name: {name}\n{more}flags:\n  - key: who/{name}.yaml\n"),
+        )
+    };
+    let mut objects = vec![
+        set("open", "public: true\n".to_owned()),
+        set("unsaid", String::new()),
+        set(
+            "both",
+            format!("public: true\napiKeys: [{}]\n", who_key("both")),
+        ),
+        set(
+            "unknown",
+            format!("apiKeys: [{}]\nnope: 1\n", who_key("unknown")),
+        ),
+    ];
+    for name in ["open", "unsaid", "both", "unknown"] {
+        objects.push((format!("who/{name}.yaml"), flag(name)));
+    }
+    objects
+}
+
+fn who_key(name: &str) -> String {
+    format!("{}-{name}", decode(TENANT_B64))
+}
+
+fn public_corpus() -> Vec<Case> {
+    const CTX: &str = r#"{"context":{"targetingKey":"u1"}}"#;
+    let ev = |name: &str, flag: &str| {
+        case(
+            name,
+            "POST",
+            &format!("/ofrep/v1/evaluate/flags/{flag}-flag"),
+        )
+        .json(CTX)
+    };
+    let bulk = |name: &str| case(name, "POST", "/ofrep/v1/evaluate/flags").json(CTX);
+    vec![
+        ev("public/said-public-without-a-key", "open"),
+        ev("public/no-keys-and-not-said-public", "unsaid"),
+        ev("public/keys-and-said-public", "both"),
+        ev("public/keys-and-said-public-with-the-key", "both").key(&who_key("both")),
+        ev("public/unknown-field-with-the-key", "unknown").key(&who_key("unknown")),
+        bulk("public/bulk-without-a-key"),
+        bulk("public/bulk-with-the-key-of-a-refused-file").key(&who_key("both")),
+    ]
+}
+
 fn single_file_key(index: usize) -> String {
     format!("{}-single-{index}", decode(TENANT_B64))
 }
@@ -227,7 +286,7 @@ fn single_file_key(index: usize) -> String {
 // them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
     format!(
-        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
+        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  pollInterval: 1s\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
     )
 }
 
@@ -1232,16 +1291,7 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         objects.push((format!("single/{name}.yaml"), (*body).to_owned()));
     }
     for (key, body) in &objects {
-        admin
-            .put_object()
-            .bucket("diff")
-            .key(key)
-            .body(aws_sdk_s3::primitives::ByteStream::from(
-                body.as_bytes().to_vec(),
-            ))
-            .send()
-            .await
-            .unwrap();
+        put(&admin, key, body).await;
     }
 
     // one bootstrap file for both relays; only the listen address differs (`--listen` on the Go relay)
@@ -1335,12 +1385,29 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         .await;
     }
 
-    let cases = corpus();
+    let mut cases = corpus();
+    let public_from = cases.len();
+    cases.extend(public_corpus());
     let (mut equal, mut known) = (0_usize, 0_usize);
     let mut unexpected = String::new();
     let mut table = String::new();
     let mut seen = vec![false; KNOWN_DIFFERENCES.len()];
-    for c in &cases {
+    for (index, c) in cases.iter().enumerate() {
+        if index == public_from {
+            for (key, body) in public_objects() {
+                put(&admin, &key, &body).await;
+            }
+            let open = public_corpus().remove(0);
+            for (who, base) in [("go", &go_base), ("semaffore", &rs_base)] {
+                wait_for(&format!("{who} public flag set"), String::new, async || {
+                    send(&http, base, &open, None)
+                        .await
+                        .body
+                        .starts_with(b"{\"key\":\"open-flag\"")
+                })
+                .await;
+            }
+        }
         let go = ask(&http, &go_base, c).await;
         let rs = ask(&http, &rs_base, c).await;
         let cats = categories(&go, &rs);
@@ -1399,6 +1466,19 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         let tail: Vec<&str> = relay_log.lines().rev().take(10).collect();
         panic!("{unexpected}\nsemaffore log tail: {tail:?}");
     }
+}
+
+async fn put(admin: &aws_sdk_s3::Client, key: &str, body: &str) {
+    admin
+        .put_object()
+        .bucket("diff")
+        .key(key)
+        .body(aws_sdk_s3::primitives::ByteStream::from(
+            body.as_bytes().to_vec(),
+        ))
+        .send()
+        .await
+        .unwrap();
 }
 
 /// Bad settings of streams, in-process evaluation and the collector: the Go relay refuses each file, and semaffore
