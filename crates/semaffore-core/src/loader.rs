@@ -196,6 +196,15 @@ impl Problem {
     }
 }
 
+/// The file of `def` lost its name to `first`, another file of the place (semaphore `claims.go` `lose`).
+fn note_twice(def: &SetDef, first: Option<&ObjectId>, twice: &mut Vec<(String, InvalidFile)>) {
+    if let Some(loser) = &def.file {
+        let claimed = lanes::Claimed::Name(&def.name);
+        let file = lanes::lost_file(claimed, loser, first, false);
+        twice.push((def.name.clone(), file));
+    }
+}
+
 /// The reason of a refused document as the log tells it: its class, the line for a document that does not decode, and
 /// for a rule that is broken the count of problems and the first one, never what the text says (a reader's message
 /// can repeat a value or a key). Semaphore: `redact`, `redactDecode`. Differences, none of them a value: semaffore's
@@ -1315,8 +1324,6 @@ pub struct Loader {
     segment_bodies: HashMap<ObjectId, (Arc<[u8]>, Option<jiff::Timestamp>)>,
     // the flag sets of each revoked flag set file that has served nothing again yet, with the segments they had
     revoked_names: BTreeMap<ObjectId, BTreeMap<String, Option<KeptSegments>>>,
-    /// The flag set files of the pass that another file of the place took the name from.
-    twice_files: Vec<InvalidFile>,
     // the flag sets restored from the cache directory, by the identity of their flag set file
     restored: HashMap<String, SetDef>,
     // the unknown fields of the content each object was last read valid with
@@ -1512,7 +1519,6 @@ impl Loader {
             build_rejected: 0,
             segment_bodies: HashMap::new(),
             revoked_names: BTreeMap::new(),
-            twice_files: Vec::new(),
             restored: HashMap::new(),
             restored_records: HashMap::new(),
             unclaimed: HashMap::new(),
@@ -1762,7 +1768,7 @@ impl Loader {
                 listing: Listing::Failed,
                 set_files: None,
                 skipped: BTreeSet::new(),
-                twice: BTreeSet::new(),
+                twice: Vec::new(),
                 report: PlaceReport::default(),
             });
         }
@@ -2669,12 +2675,48 @@ impl Loader {
         }
     }
 
-    /// The last build of the flag set at this version, served or not, that no scheduled date has overtaken.
-    fn unchanged_build(&self, set: &str, version: &str, now: i128) -> Option<&FlagSetState> {
-        let unkept = self.unkept(set).map(|pending| &pending.state);
-        self.served.get(set).into_iter().chain(unkept).find(|held| {
-            held.version == version && !held.flags.values().any(|flag| flag.is_behind(now))
-        })
+    /// The last build of the flag set at this version, served or not, that no scheduled date has overtaken and that
+    /// the definition may take: a definition without keys takes nothing of a build that has them.
+    fn unchanged_build(&self, def: &SetDef, version: &str, now: i128) -> Option<&FlagSetState> {
+        let unkept = self.unkept(&def.name).map(|pending| &pending.state);
+        self.served
+            .get(&def.name)
+            .into_iter()
+            .chain(unkept)
+            .find(|held| {
+                def.may_take(!held.api_keys.is_empty())
+                    && held.version == version
+                    && !held.flags.values().any(|flag| flag.is_behind(now))
+            })
+    }
+
+    /// The flags, queries and terms of the build: those of the last one when no file changed, else the files merged.
+    fn merged_parts(
+        &mut self,
+        def: &SetDef,
+        version: &str,
+        parts: Vec<FlagFile>,
+    ) -> (FlagFile, Arc<BTreeMap<String, Vec<SegmentTerm>>>) {
+        // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
+        // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
+        // that name it), unless a flag has the next scheduled dates to take over from the advanced files
+        let unchanged = self.unchanged_build(def, version, self.prepare_from());
+        let merges = usize::from(unchanged.is_none());
+        let made = unchanged.map_or_else(
+            || {
+                let (flags, queries) = Self::merge_parts(parts);
+                let terms = terms_of(&flags, &queries);
+                ((flags, queries), Arc::new(terms))
+            },
+            |held| {
+                (
+                    (Arc::clone(&held.flags), Arc::clone(&held.queries)),
+                    Arc::clone(&held.terms),
+                )
+            },
+        );
+        self.stats.flag_merges = self.stats.flag_merges.saturating_add(merges);
+        made
     }
 
     /// The counters of the loader.
@@ -3764,25 +3806,7 @@ impl Loader {
         // that holds nothing serves nothing. A file named by its key that is not given is left out, as before
         self.lacks.unlisted = !all_listed && (parts.is_empty() || prefixes != PrefixMiss::None);
         self.lacks.prefixes = prefixes;
-        // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
-        // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
-        // that name it), unless a flag has the next scheduled dates to take over from the advanced files
-        let unchanged = self.unchanged_build(&def.name, &version, self.prepare_from());
-        let merges = usize::from(unchanged.is_none());
-        let (shared, terms) = unchanged.map_or_else(
-            || {
-                let (flags, queries) = Self::merge_parts(parts);
-                let terms = terms_of(&flags, &queries);
-                ((flags, queries), Arc::new(terms))
-            },
-            |held| {
-                (
-                    (Arc::clone(&held.flags), Arc::clone(&held.queries)),
-                    Arc::clone(&held.terms),
-                )
-            },
-        );
-        self.stats.flag_merges = self.stats.flag_merges.saturating_add(merges);
+        let (shared, terms) = self.merged_parts(def, &version, parts);
         self.refuse_entries(def, &owner);
         let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
         self.made.undefined = undefined_in(segments.as_ref(), &terms);
@@ -5157,7 +5181,7 @@ impl Loader {
     fn publish_lane(
         &mut self,
         entries: Vec<LaneEntry>,
-        (skipped, twice): (BTreeSet<ObjectId>, BTreeSet<String>),
+        (skipped, twice): (BTreeSet<ObjectId>, Vec<(String, InvalidFile)>),
         live_sets: &BTreeSet<String>,
         failures: usize,
     ) {
@@ -5252,10 +5276,6 @@ impl Loader {
                 kept_previous: problem.kept,
             });
         }
-        // a file that has a problem of its own keeps that reason (semaphore `lose`)
-        for lost in &self.twice_files {
-            invalid.entry(&lost.file).or_insert_with(|| lost.clone());
-        }
         PlaceReport {
             objects: Vec::new(),
             invalid_count: invalid.len(),
@@ -5263,16 +5283,6 @@ impl Loader {
             incomplete: self.unlisted.clone(),
             // the merge of the places says these
             ..PlaceReport::default()
-        }
-    }
-
-    /// The file of `def` lost its name to `first`, another file of the place.
-    fn note_twice(&mut self, def: &SetDef, first: Option<&ObjectId>, twice: &mut BTreeSet<String>) {
-        twice.insert(def.name.clone());
-        if let Some(loser) = &def.file {
-            let claimed = lanes::Claimed::Name(&def.name);
-            let file = lanes::lost_file(claimed, loser, first, false);
-            self.twice_files.push(file);
         }
     }
 
@@ -5388,7 +5398,6 @@ impl Loader {
         self.found_set_files = None;
         self.incomplete = false;
         self.round.begin();
-        self.twice_files.clear();
         let defs = Box::pin(self.discover(&mut failures)).await;
         let unlisted = self.nothing_listed();
         if let Some(report) = self.keep_published(failures).await {
@@ -5399,7 +5408,7 @@ impl Loader {
         Box::pin(self.prefetch(&defs)).await;
         let live_sets = self.note_live(&defs);
         let mut names: BTreeMap<String, Option<ObjectId>> = BTreeMap::new();
-        let mut twice: BTreeSet<String> = BTreeSet::new();
+        let mut twice: Vec<(String, InvalidFile)> = Vec::new();
         let mut entries: Vec<LaneEntry> = Vec::new();
         let mut skipped: BTreeSet<ObjectId> = BTreeSet::new();
         for def in &defs {
@@ -5407,13 +5416,12 @@ impl Loader {
                 // semaphore `claims.go` `lose`: another file that names the set is an invalid one; the same file
                 // again, or a restored copy, loses nothing
                 if *first != def.file && !def.cached {
-                    self.note_twice(def, first.as_ref(), &mut twice);
+                    note_twice(def, first.as_ref(), &mut twice);
                 }
                 // the file was read, or it stands in with what it said before
                 if def.standing == Standing::Current || def.standing == Standing::BadKeys {
                     skipped.extend(def.file.clone());
                 }
-                tracing::warn!("a flag set name is defined twice, the first definition wins");
                 continue;
             }
             names.insert(def.name.clone(), def.file.clone());

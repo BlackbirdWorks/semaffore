@@ -11,10 +11,10 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use semaffore::app::{RunError, run_with};
+use semaffore::app::{Bounds, RunError, run_with, tell_bounds};
 use semaffore_config::Overrides;
 use semaffore_otel::Variables;
-use semaffore_testhelpers::wait_until;
+use semaffore_testhelpers::{capture_logs, wait_until};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::Layer;
@@ -33,7 +33,8 @@ const FIELD: &str = r#""startTimeout":"1.2s""#;
 /// A bootstrap file whose one flag source is an S3 endpoint that takes the connection and never answers: the listener
 /// is bound and never accepted.
 struct Silent {
-    _endpoint: TcpListener,
+    /// Dropped, the port refuses the connection.
+    endpoint: Option<TcpListener>,
     dir: tempfile::TempDir,
 }
 
@@ -52,7 +53,7 @@ impl Silent {
         let port = endpoint.local_addr().unwrap().port();
         let dir = tempfile::tempdir().unwrap();
         let silent = Self {
-            _endpoint: endpoint,
+            endpoint: Some(endpoint),
             dir,
         };
         std::fs::write(
@@ -116,6 +117,153 @@ async fn a_flag_source_that_never_answers_fails_the_start_at_the_timeout() {
     assert!(lines[0].contains(FIELD), "{text}");
 }
 
+/// Run the relay on `silent` until it ends by itself and give its exit code and log.
+async fn run_to_its_end(silent: &Silent, access: &str) -> (Option<i32>, String) {
+    let log = silent.dir.path().join("relay.log");
+    let out = File::create(&log).unwrap();
+    let mut relay = Relay(
+        Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .env("SEMAPHORE_CONFIG", silent.config())
+            .env("AK", access)
+            .env("SK", SECRET_KEY)
+            .stdin(Stdio::null())
+            .stderr(out.try_clone().unwrap())
+            .stdout(out)
+            .spawn()
+            .unwrap(),
+    );
+    let mut status = None;
+    let ended = wait_until(
+        Duration::from_millis(20),
+        Duration::from_secs(120),
+        async || {
+            status = relay.0.try_wait().unwrap();
+            status.is_some()
+        },
+    )
+    .await;
+    assert!(ended, "the relay did not end");
+    let code = status.and_then(|status| status.code());
+    (code, std::fs::read_to_string(&log).unwrap())
+}
+
+/// The first line of `text` that holds `part`.
+fn line<'a>(text: &'a str, part: &str) -> &'a str {
+    text.lines()
+        .find(|line| line.contains(part))
+        .unwrap_or_else(|| panic!("no {part}: {text}"))
+}
+
+/// The made-up marker, `marker-value`, base64 as the environment gives it.
+const MARKER_KEY: &str = "bWFya2VyLXZhbHVl";
+
+/// Semaphore `noteTimeout`: the line of the bound names each unread source with its cause. The start lines and the line
+/// of the bound hold no other content of the bootstrap file and no value of the environment.
+#[tokio::test]
+async fn the_line_of_the_bound_names_each_unread_source_and_its_cause() {
+    struct Case {
+        name: &'static str,
+        /// The endpoint refuses the connection; else it takes it and never answers.
+        refused: bool,
+        start_timeout: &'static str,
+        want: [&'static str; 3],
+    }
+    for case in [
+        Case {
+            name: "a source that never answers",
+            refused: false,
+            start_timeout: CONFIGURED,
+            want: [
+                "s/a/",
+                "timeout",
+                "the read took longer than the start deadline allowed",
+            ],
+        },
+        Case {
+            name: "a source that fails",
+            refused: true,
+            // room for the retries of the client, so that the failure is told before the bound
+            start_timeout: "20s",
+            want: ["causes", "s/a/", "unavailable"],
+        },
+    ] {
+        let api = format!("127.0.0.1:{}", semaffore_testhelpers::free_port());
+        let mut silent = Silent::new(&api, case.start_timeout);
+        // a source of `flagSets.sources`: the `flags` block is never one of the unread sources of the line
+        let config = std::fs::read_to_string(silent.config()).unwrap();
+        let config = config.replace(
+            "flags: {sources: [{connection: s, key: a.yaml}]}",
+            "flagSets: {sources: [{connection: s, prefix: a/}]}",
+        );
+        std::fs::write(silent.config(), config).unwrap();
+        if case.refused {
+            silent.endpoint = None;
+        }
+        let (code, text) = run_to_its_end(&silent, MARKER_KEY).await;
+        assert_eq!(code, Some(1), "{}: {text}", case.name);
+        let bound = line(&text, LINE);
+        for part in case.want {
+            assert!(bound.contains(part), "{}: {part}: {bound}", case.name);
+        }
+        let start = line(&text, "relay: starting");
+        for part in [
+            r#""drainDelay":"0ns""#,
+            r#""shutdownTimeout":"15s""#,
+            r#""drainTimeout":"0ns""#,
+            r#""worstCaseStop":"18s""#,
+        ] {
+            assert!(start.contains(part), "{}: {part}: {start}", case.name);
+        }
+        let zero = line(&text, "the drain delay is 0");
+        for told in [bound, start, zero] {
+            for marker in ["marker", MARKER_KEY, SECRET_KEY, "127.0.0.1", "us-east-1"] {
+                assert!(!told.contains(marker), "{}: {marker}: {told}", case.name);
+            }
+        }
+    }
+}
+
+/// The start line has the bounds and their sum; the warning is for a sum over 30 s, the note for no drain delay.
+#[test]
+fn the_start_lines_say_how_long_a_stop_can_take() {
+    struct Case {
+        name: &'static str,
+        /// Drain delay, shutdown timeout, exporter drain timeout, in seconds.
+        stages: [u64; 3],
+        worst: &'static str,
+        warned: usize,
+        noted: usize,
+    }
+    let case = |name, stages, worst, warned, noted| Case {
+        name,
+        stages,
+        worst,
+        warned,
+        noted,
+    };
+    for case in [
+        case("the defaults", [0, 15, 0], "18s", 0, 1),
+        case("30 s is inside the grace period", [2, 15, 10], "30s", 0, 0),
+        case("over 30 s", [3, 15, 10], "31s", 1, 0),
+    ] {
+        let logs = capture_logs();
+        let [delay, timeout, drain] = case.stages.map(Duration::from_secs);
+        tell_bounds(Bounds {
+            start_timeout: Duration::from_secs(60),
+            drain_delay: delay,
+            shutdown_timeout: timeout,
+            drain_timeout: drain,
+        });
+        for part in [env!("CARGO_PKG_VERSION"), "startTimeout", "60s", case.worst] {
+            assert!(logs.lines_with(part) >= 1, "{}: {part}", case.name);
+        }
+        let grace = logs.lines_with("the default grace period of Kubernetes");
+        assert_eq!(grace, case.warned, "{}", case.name);
+        let zero = logs.lines_with("the drain delay is 0");
+        assert_eq!(zero, case.noted, "{}", case.name);
+    }
+}
+
 /// A relay process that ends with the test, however the test ends.
 struct Relay(std::process::Child);
 
@@ -177,7 +325,10 @@ struct BoundLines(
 
 impl<S: Subscriber> Layer<S> for BoundLines {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        event.record(&mut self.clone());
+        // the start line names the bound too, at `info`
+        if *event.metadata().level() == tracing::Level::ERROR {
+            event.record(&mut self.clone());
+        }
     }
 }
 

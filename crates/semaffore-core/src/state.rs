@@ -1046,6 +1046,8 @@ pub struct StartPlaces {
     /// The places of `flagSets.sources` that were never read, by their configured names (semaphore
     /// `Consumer.neverRead`). One of them at the start bound fails the start; the `flags` block is never one.
     pub never_read: Vec<String>,
+    /// Why each of those places has not been read, at most 10 of them.
+    pub causes: Vec<StartCause>,
     /// The `flags` block while its first look runs, as `flags connection/place` (its first entry).
     pub block_waiting: Option<String>,
     /// The restored flag sets of the block that are served while it waits (semaphore: `restoredUnconfirmed`).
@@ -1060,6 +1062,35 @@ struct BoundHook(Box<dyn Fn() + Send + Sync>);
 impl std::fmt::Debug for BoundHook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("BoundHook")
+    }
+}
+
+/// Why a place of `flagSets.sources` has not been read (semaphore `IncompleteSource`, as `startCauses` gives it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartCause {
+    /// Connection and prefix (or key), as configured.
+    pub source: String,
+    /// The closed code of the failure.
+    pub reason: &'static str,
+    /// What more is said of it: only of a read that the bound cut.
+    pub detail: &'static str,
+}
+
+impl StartCause {
+    /// The cause of a place that has told none: the read that the bound cut.
+    ///
+    /// ```
+    /// use semaffore_core::state::StartCause;
+    ///
+    /// assert_eq!(StartCause::cut("s/a.yaml".to_owned()).reason, "timeout");
+    /// ```
+    #[must_use]
+    pub const fn cut(source: String) -> Self {
+        Self {
+            source,
+            reason: "timeout",
+            detail: START_CUT,
+        }
     }
 }
 

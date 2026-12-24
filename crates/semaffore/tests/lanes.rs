@@ -1313,7 +1313,7 @@ async fn a_flag_set_file_that_lost_a_claim_is_degraded() {
             .second
             .map(|second| {
                 let claimed = match second {
-                    SAME_KEY => "the API key [REDACTED]",
+                    SAME_KEY => "an API key",
                     SAME_FLAG => "a flag key of the public flag sets",
                     _ => "the flag set name \"x\"",
                 };
@@ -2322,25 +2322,76 @@ async fn a_losing_build_is_served_with_its_own_date() {
     rig.stopped().await;
 }
 
-/// A name that two places define is told once by each pass that merges it.
+/// Semaphore `tellProblem` with `ProblemLost`: one line with the flag set and both files, once until the state changes;
+/// the line and the `invalid` entry go with the clash, and a clash that comes back is told again.
 #[tokio::test]
-async fn a_name_of_two_places_is_told_once_for_each_pass() {
-    const TOLD: &str = "a flag set name is defined twice";
-    let logs = capture_logs();
-    let doubles = [Double::new(SET, ONE), Double::new(SET, TWO)];
-    let rig = Rig::start(&doubles);
-    rig.passes(2).await;
-    for pass in 3..=5 {
-        let before = logs.lines_with(TOLD);
-        rig.schedule.tick();
-        rig.passes(pass).await;
-        assert_eq!(
-            logs.lines_with(TOLD),
-            before.saturating_add(1),
-            "pass {pass}"
-        );
+async fn a_lost_claim_is_told_once_until_the_clash_goes() {
+    const TOLD: &str = "lost a name, API key or public flag key to another file";
+    const DUPLICATE: &str = "a flag set name is defined twice";
+    struct Case {
+        name: &'static str,
+        /// The second file is of the same place.
+        same_place: bool,
+        want: [&'static str; 2],
     }
-    rig.stopped().await;
+    for case in [
+        Case {
+            name: "a name of two places",
+            same_place: false,
+            want: [
+                "c1/sets/x.yaml",
+                "is claimed by c0/sets/x.yaml in an earlier source",
+            ],
+        },
+        Case {
+            name: "a name of two files of a place",
+            same_place: true,
+            want: [
+                "c0/sets/y.yaml",
+                "is claimed by c0/sets/x.yaml, which comes first by its object key",
+            ],
+        },
+    ] {
+        let logs = capture_logs();
+        let first = Double::new(SET, ONE);
+        let mut doubles = vec![Arc::clone(&first)];
+        let (clashing, key) = if case.same_place {
+            first.put("sets/y.yaml", SET);
+            (Arc::clone(&first), "sets/y.yaml")
+        } else {
+            doubles.push(Double::new(SET, TWO));
+            (Arc::clone(&doubles[1]), "sets/x.yaml")
+        };
+        let rig = Rig::start(&doubles);
+        let places = u64::try_from(doubles.len()).unwrap();
+        rig.passes(places).await;
+        for pass in 1..=3 {
+            rig.schedule.tick();
+            rig.passes(places.saturating_add(pass)).await;
+        }
+        assert_eq!(logs.lines_with(TOLD), 1, "{}", case.name);
+        assert_eq!(logs.lines_with(DUPLICATE), 0, "{}", case.name);
+        for text in [case.want[0], case.want[1], "flagSet", "keptPrevious"] {
+            assert!(logs.lines_with(text) >= 1, "{}: {text}", case.name);
+        }
+        assert_eq!(rig.status.report().place.invalid_count, 1, "{}", case.name);
+
+        let file = clashing.files().remove(key);
+        assert!(file.is_some(), "{}", case.name);
+        rig.tick_until("the entry goes", || {
+            rig.status.report().place.invalid.is_empty()
+        })
+        .await;
+        rig.tick_until("serving", || {
+            rig.status.readiness() == Readiness::Ready("serving")
+        })
+        .await;
+        assert_eq!(logs.lines_with(TOLD), 1, "{}", case.name);
+        clashing.put(key, SET);
+        rig.tick_until("told again", || logs.lines_with(TOLD) == 2)
+            .await;
+        rig.stopped().await;
+    }
 }
 
 /// A flag set file that loses its API key in one place does not stop the served flag set of the same name of another

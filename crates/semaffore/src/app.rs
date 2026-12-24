@@ -338,6 +338,7 @@ pub async fn run_with(
     check_roots(&bootstrap).await?;
     let (telemetry, parts) = wired(&bootstrap, variables, var.as_ref()).await?;
     report_to(&telemetry, &parts);
+    tell_bounds(bounds_of(&parts));
     let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock, sources) = make_loader(
@@ -472,6 +473,19 @@ async fn bind_or_stop(
             telemetry.shutdown(TELEMETRY_BOUND).await;
             Err(error)
         }
+    }
+}
+
+/// The bounds in force, as the start line names them.
+fn bounds_of(parts: &Parts) -> Bounds {
+    Bounds {
+        start_timeout: parts.start_timeout,
+        drain_delay: parts.drain_delay,
+        shutdown_timeout: parts.shutdown_timeout,
+        drain_timeout: parts
+            .flusher
+            .as_ref()
+            .map_or(Duration::ZERO, |flusher| flusher.drain_timeout()),
     }
 }
 
@@ -983,6 +997,67 @@ fn spawn_checkers(
         .collect()
 }
 
+/// The grace period that Kubernetes gives a pod by default: a stop that can take longer may be killed.
+const DEFAULT_GRACE_PERIOD: Duration = Duration::from_secs(30);
+
+/// The bounds of the start and of the stop, as they are in force.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    /// `startTimeout`.
+    pub start_timeout: Duration,
+    /// `server.shutdown.drainDelay`.
+    pub drain_delay: Duration,
+    /// `server.shutdown.timeout`.
+    pub shutdown_timeout: Duration,
+    /// The `drainTimeout` of the usage exporter; zero without one.
+    pub drain_timeout: Duration,
+}
+
+/// Tell the bounds at the start, with the longest a stop can take.
+///
+/// The stages of a stop add up (drain delay, listeners, exporter drain, [`TELEMETRY_BOUND`]). No value of the bootstrap
+/// file but these durations is in the lines.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore::app::{Bounds, tell_bounds};
+///
+/// tell_bounds(Bounds {
+///     start_timeout: Duration::from_secs(60),
+///     drain_delay: Duration::ZERO,
+///     shutdown_timeout: Duration::from_secs(15),
+///     drain_timeout: Duration::ZERO,
+/// });
+/// ```
+pub fn tell_bounds(bounds: Bounds) {
+    let worst = bounds
+        .drain_delay
+        .saturating_add(bounds.shutdown_timeout)
+        .saturating_add(bounds.drain_timeout)
+        .saturating_add(TELEMETRY_BOUND);
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        startTimeout = ?bounds.start_timeout,
+        drainDelay = ?bounds.drain_delay,
+        shutdownTimeout = ?bounds.shutdown_timeout,
+        drainTimeout = ?bounds.drain_timeout,
+        worstCaseStop = ?worst,
+        "relay: starting"
+    );
+    if worst > DEFAULT_GRACE_PERIOD {
+        tracing::warn!(
+            worstCaseStop = ?worst,
+            "relay: a stop can take longer than 30s, the default grace period of Kubernetes"
+        );
+    }
+    if bounds.drain_delay.is_zero() {
+        tracing::info!(
+            "relay: the drain delay is 0, the listeners close as soon as a stop is asked"
+        );
+    }
+}
+
 /// semaphore `Consumer.expire`: the start bound is over with the first pull still open.
 fn end_at_bound(status: &Status, deadline: Duration) -> Result<(), RunError> {
     let places = status.start_places();
@@ -1010,6 +1085,7 @@ fn end_at_bound(status: &Status, deadline: Duration) -> Result<(), RunError> {
             tracing::error!(
                 startTimeout = ?deadline,
                 sources = ?places.map_or(&[][..], |places| &places.never_read),
+                causes = ?places.map_or(&[][..], |places| &places.causes),
                 "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
             );
             Err(RunError::StartTimeout)

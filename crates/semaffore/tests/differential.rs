@@ -276,6 +276,26 @@ fn public_objects() -> Vec<(String, String)> {
     flags.into_iter().chain(sets).collect()
 }
 
+/// Two flag set files of one name: the second by object key loses it.
+fn clashing_objects() -> Vec<(String, String)> {
+    let set = |file: &str, key: &str| {
+        (
+            format!("sets/lost-{file}.yaml"),
+            format!(
+                "name: lost\napiKeys: [{}]\nflags:\n  - key: who/lost.yaml\n",
+                who_key(key)
+            ),
+        )
+    };
+    let flags =
+        "lost-flag:\n  variations: {on: true}\n  defaultRule: {name: default, variation: on}\n";
+    vec![
+        ("who/lost.yaml".to_owned(), flags.to_owned()),
+        set("a", "lost-a"),
+        set("b", "lost-b"),
+    ]
+}
+
 fn who_key(name: &str) -> String {
     format!("{}-{name}", decode(TENANT_B64))
 }
@@ -1651,6 +1671,34 @@ async fn the_go_relay_and_semaffore_answer_alike() {
     let mut seen = vec![false; KNOWN_DIFFERENCES.len()];
     for (index, c) in cases.iter().enumerate() {
         if index == public_from {
+            // `/readyz` while the one thing wrong is a file that lost a claim: before the unusable files are written
+            let ready = case("lost/readyz", "GET", "/readyz");
+            for (who, base) in [("go", &go_base), ("semaffore", &rs_base)] {
+                let before = send(&http, base, &ready, None).await;
+                assert!(
+                    !String::from_utf8_lossy(&before.body).contains("degraded"),
+                    "{who} is degraded before the clash"
+                );
+            }
+            for (key, body) in clashing_objects() {
+                put(&admin, &key, &body).await;
+            }
+            for (who, base) in [("go", &go_base), ("semaffore", &rs_base)] {
+                wait_for(&format!("{who} lost claim"), String::new, async || {
+                    let now = send(&http, base, &ready, None).await;
+                    String::from_utf8_lossy(&now.body).contains("degraded")
+                })
+                .await;
+            }
+            let go = ask(&http, &go_base, &ready).await;
+            let rs = ask(&http, &rs_base, &ready).await;
+            let cats = categories(&go, &rs);
+            assert!(
+                cats.is_empty(),
+                "lost/readyz differs in {cats:?}\ngo: {}\nsemaffore: {}",
+                show(&go),
+                show(&rs)
+            );
             for (key, body) in public_objects() {
                 put(&admin, &key, &body).await;
             }
