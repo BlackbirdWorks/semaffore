@@ -1,6 +1,6 @@
 //! The bytes of the answers are the bytes of Go's `encoding/json` (rows of issue 51; the `ETag` hashes them).
 
-use semaffore_http::gojson::to_vec;
+use semaffore_config::gojson::to_vec;
 use serde_json::Value;
 
 #[test]

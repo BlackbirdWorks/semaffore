@@ -52,6 +52,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "flag_json"
+path = "fuzz_targets/flag_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "set_file"
 path = "fuzz_targets/set_file.rs"
 test = false
