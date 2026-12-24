@@ -4,12 +4,11 @@
 
 use libfuzzer_sys::fuzz_target;
 use semaffore_config::{FlagSetDocument, SetFile};
-
-// Cap input length because unclosed YAML flow nesting is quadratic in the scanner (issue #91).
-const MAX_INPUT_LEN: usize = 4096;
+use semaffore_core::source::MAX_SET_FILE_BYTES;
 
 fuzz_target!(|data: &[u8]| {
-    if data.len() > MAX_INPUT_LEN {
+    // the relay refuses a set file over this size before it reads it
+    if data.len() as u64 > MAX_SET_FILE_BYTES {
         return;
     }
     let Ok(text) = std::str::from_utf8(data) else {
