@@ -12,7 +12,7 @@ pub mod validate;
 
 pub use engine::{
     COSTLY_NODES, COSTLY_STEPS, Clock, Context, ErrorCode, EvalInputs, Outcome, Reason, RuleCost,
-    RuleFailure, evaluate,
+    RuleFailure, RuleKind, evaluate,
 };
 pub use prepared::PreparedFlag;
 pub use queries::Queries;

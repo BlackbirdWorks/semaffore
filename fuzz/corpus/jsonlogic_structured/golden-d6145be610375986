@@ -1,1 +1,0 @@
-{"rule":{"or":[{"cat":[]}]},"context":{"a":"1.5","b":10,"c":"true","empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":3}}}

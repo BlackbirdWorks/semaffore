@@ -4,11 +4,12 @@
 
 use proptest::prelude::*;
 use semaffore_rules::jsonlogic::{
-    BYTES_PER_STEP, MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS, Usage,
+    BYTES_PER_STEP, MAX_JSON_DEPTH, MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES,
+    MAX_STEPS, Usage,
 };
-use semaffore_rules::limits::{Limit, MAX_SEGMENT_TERMS};
+use semaffore_rules::limits::{Limit, MAX_LIST_ELEMENTS, MAX_SEGMENT_TERMS};
 use semaffore_rules::{
-    EvalContext, EvalError, JsonLogic, JsonLogicError, Match, ParseError, Query,
+    EvalContext, EvalError, JsonLogic, JsonLogicError, Match, NoSegments, ParseError, Query,
 };
 use semaffore_testhelpers::rulecase::{compiled, jsonlogic, query};
 use serde_json::{Map, Value, json};
@@ -297,30 +298,102 @@ fn an_operator_that_reads_a_text_is_charged_by_its_length() {
     }
 }
 
-/// A rule at the nesting limit, on the stack of a worker thread.
+/// The query language has no step budget: its steps are linear in the rule and in the text it reads, and no part of a rule
+/// is evaluated twice. Asserted by exact counts on the largest list, the most terms and large contexts.
+#[test]
+#[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
+fn a_query_takes_steps_in_proportion_to_its_rule_and_context() {
+    /// Terms of the chain: close to the token limit of a query.
+    const TERMS: usize = 12_000;
+    let list = format!("v in [{}]", vec!["1"; MAX_LIST_ELEMENTS].join(","));
+    let chain = vec![r#"v eq "n""#; TERMS].join(" or ");
+    // rule, value of `v`, steps
+    let rows = [
+        ("the largest list", &list, json!(2), 1 + MAX_LIST_ELEMENTS),
+        // the chain, and for each term its comparison and its read of the text
+        (
+            "the most terms",
+            &chain,
+            json!("x".repeat(64)),
+            1 + TERMS * 2,
+        ),
+        (
+            "the most terms, 100 times the text",
+            &chain,
+            json!("x".repeat(6_400)),
+            1 + TERMS * 101,
+        ),
+        (
+            "a large context",
+            &r#"v eq "n" or v co "n""#.to_owned(),
+            json!("x".repeat(8 << 20)),
+            1 + 2 * (1 + (8 << 20) / 64),
+        ),
+    ];
+    for (name, rule, value, want) in rows {
+        let parsed = Query::parse(rule).unwrap();
+        let attributes: Map<String, Value> = std::iter::once(("v".to_owned(), value)).collect();
+        let context = EvalContext::new(&attributes, "user-1", false);
+        let (result, steps) = parsed.evaluate_counted(&context, &NoSegments);
+        assert_eq!((result, steps), (Ok(Match::No), want), "{name}");
+        assert!(
+            steps <= query::step_bound(&parsed, query::context_text(&attributes, "user-1")),
+            "{name}"
+        );
+    }
+}
+
+/// A rule at the nesting limit, on the stack of a worker thread, and one level past it, which is refused.
 #[test]
 fn a_rule_at_the_nesting_limit_needs_no_large_stack() {
     type Wrap = fn(Value) -> Value;
-    let rows: [(&str, Wrap, usize); 3] = [
-        ("map in map", |inner| json!({"map": [[1], inner]}), 30),
-        ("some in some", |inner| json!({"some": [[1], inner]}), 30),
-        (
-            "default in default",
-            |inner| json!({"var": ["zz", inner]}),
-            30,
-        ),
+    let rows: [(&str, Wrap); 3] = [
+        ("map in map", |inner| json!({"map": [[1], inner]})),
+        ("some in some", |inner| json!({"some": [[1], inner]})),
+        ("default in default", |inner| json!({"var": ["zz", inner]})),
     ];
     std::thread::Builder::new()
         .stack_size(STACK)
         .spawn(move || {
-            for (name, wrap, levels) in rows {
-                let rule = (0..levels).fold(json!({"==": [1, 1]}), |inner, _| wrap(inner));
-                assert_eq!(counted(&rule, &json!({})).0, Ok(Match::Yes), "{name}");
+            // each wrap is an object and a list: 2 levels beside those of the comparison inside
+            let wraps = (MAX_JSON_DEPTH - 2) / 2;
+            for (name, wrap) in rows {
+                let nest = |core: Value| (0..wraps).fold(core, |inner, _| wrap(inner));
+                let at = nest(json!({"==": [1, 1]}));
+                assert_eq!(json_depth(&at), MAX_JSON_DEPTH, "{name}");
+                assert_eq!(counted(&at, &json!({})).0, Ok(Match::Yes), "{name}");
+                let over = nest(json!({"==": [[1], 1]}));
+                assert_eq!(json_depth(&over), MAX_JSON_DEPTH + 1, "{name}");
+                assert!(
+                    matches!(
+                        JsonLogic::compile(&over.to_string()),
+                        Err(JsonLogicError::Limit(error)) if error.limit == Limit::Nesting
+                    ),
+                    "{name}"
+                );
             }
         })
         .unwrap()
         .join()
         .unwrap();
+}
+
+fn json_depth(value: &Value) -> usize {
+    match value {
+        Value::Array(list) => list
+            .iter()
+            .map(json_depth)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1),
+        Value::Object(map) => map
+            .values()
+            .map(json_depth)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1),
+        _ => 0,
+    }
 }
 
 /// Each limit of a JSON Logic document and the segment terms of a query: accepted at the limit, refused one past it by the

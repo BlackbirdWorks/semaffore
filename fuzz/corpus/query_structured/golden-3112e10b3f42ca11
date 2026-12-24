@@ -1,0 +1,1 @@
+{"context":{},"rule":"x gt 2.1.0-0 and not(y in [\"a\", \"b\", \"c\"])"}

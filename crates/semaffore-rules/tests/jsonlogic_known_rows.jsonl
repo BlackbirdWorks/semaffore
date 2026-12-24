@@ -1,0 +1,3 @@
+{"semaphore":"v1.15.1-0.20261223202542-2ec9cb5020fe"}
+{"rule":{"all":[[1],{"some":[[{"!":[{"var":"a"}]}],{"==":[{"var":"!.0"},true]}]}]},"context":{"a":true,"l":[1,2]},"want":true,"pin":{"===":[{"all":[[1],{"some":[[{"!":[{"var":"a"}]}],{"==":[{"var":"!.0"},true]}]}]},true]},"pinned":true}
+{"rule":{"all":[[1],{"some":[[{"var":"l"}],{"in":[{"var":""},"[object Object]"]}]}]},"context":{"a":true,"l":[1,2]},"want":"error"}

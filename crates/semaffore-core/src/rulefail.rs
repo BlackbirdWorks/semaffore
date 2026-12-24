@@ -41,6 +41,14 @@ pub struct RuleFailureLog {
 
 /// What the rules of the relay did that an operator may have to look at; all zero while every rule is cheap and
 /// evaluates.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::rulefail::RuleStats;
+///
+/// assert_eq!(RuleStats::default().failures, 0);
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct RuleStats {
     /// Rule evaluations that failed, for an error or a limit.
@@ -163,6 +171,24 @@ impl RuleFailureLog {
 impl RuleFailureLog {
     /// Keep the numbers of a costly rule and tell where it is, at most one line in a second. Nothing happens without
     /// one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::rulefail::RuleFailureLog;
+    /// use semaffore_eval::{RuleCost, RuleKind};
+    ///
+    /// let log = RuleFailureLog::default();
+    /// let cost = RuleCost {
+    ///     rule_index: 0,
+    ///     kind: RuleKind::JsonLogic,
+    ///     steps: 20_000,
+    ///     nodes: 3,
+    ///     most_nodes: 3,
+    /// };
+    /// log.note_cost("main", "flag", Some(cost));
+    /// assert_eq!(log.stats().most_steps, 20_000);
+    /// ```
     pub fn note_cost(&self, flag_set: &str, flag: &str, cost: Option<RuleCost>) {
         let Some(cost) = cost else {
             return;
@@ -170,21 +196,30 @@ impl RuleFailureLog {
         self.most_steps
             .fetch_max(wide(cost.steps), Ordering::Relaxed);
         self.most_nodes
-            .fetch_max(wide(cost.nodes), Ordering::Relaxed);
+            .fetch_max(wide(cost.most_nodes), Ordering::Relaxed);
         let second = self.clock.elapsed().as_secs().saturating_add(1);
         if self.costly_told.fetch_max(second, Ordering::Relaxed) < second {
             tracing::warn!(
                 flag_set,
                 flag,
                 rule_index = cost.rule_index,
+                kind = cost.kind.name(),
                 steps = cost.steps,
                 nodes = cost.nodes,
-                "costly jsonlogic query"
+                "costly rule"
             );
         }
     }
 
     /// The numbers so far.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::rulefail::{RuleFailureLog, RuleStats};
+    ///
+    /// assert_eq!(RuleFailureLog::default().stats(), RuleStats::default());
+    /// ```
     #[must_use]
     pub fn stats(&self) -> RuleStats {
         RuleStats {

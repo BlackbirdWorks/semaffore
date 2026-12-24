@@ -1,1 +1,0 @@
-{"rule":{"<=":[{"some":[{"var":"items"},"null",{"var":"items"}]},{"!":[[],{"all":["0",["a"],{"var":"items.0"}]}]},{"map":["abc",0.5,{"var":["targetingKey",1,{"map":[{"var":"items"},{"var":""},true]}]}]}]},"context":{"a":"abc","b":"","c":"user","empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":3}}}

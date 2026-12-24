@@ -1,1 +1,0 @@
-{"rule":{"or":[{"filter":[[{"var":"current"}],false,{"merge":[false,"abc"]}]},{"var":[true]}]},"context":{"a":false,"b":-1,"c":"true","empty":{},"items":[10,2],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"null"}}}

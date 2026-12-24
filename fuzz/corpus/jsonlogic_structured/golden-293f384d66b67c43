@@ -1,1 +1,0 @@
-{"rule":{">":[{"contains_all":[{"all":[{"var":"empty"},{"var":"current"},{"var":"obj"}]},{"cat":"0"}]},{"substr":[0,false]},{"!=":{"!":[{"var":"a"}]}}]},"context":{"a":"null","b":null,"c":null,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":1}}}

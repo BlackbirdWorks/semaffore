@@ -1,1 +1,0 @@
-{"rule":{"===":[{"-":[{"missing":[["0"," 2 "],"null"]},{"in":{"var":"many"}}]},{"+":[{"var":"current"},[10,1,"user"]]},{"some":[{"var":"empty"},"1",{"substr":["1","é€"]}]}]},"context":{"a":"0","b":1,"c":10,"empty":{},"items":[""],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"a"}}}

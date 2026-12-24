@@ -1,1 +1,0 @@
-{"rule":{"all":[[1],{"!!":[{"reduce":[{"var":"empty"},{"var":"current"},7]}]}]},"context":{"empty":{}}}

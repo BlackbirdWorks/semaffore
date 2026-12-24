@@ -1,1 +1,0 @@
-{"rule":{"all":[{"substr":[{"var":""},{"map":[{"var":"items"},1e+21]}]},{"min":[{"var":".x"},{"var":"obj"}]},{">":[{"var":"items.0"},["0",{"var":"items.0"}]]}]},"context":{"a":-1,"b":"a","c":"true","empty":{},"items":["é€",-2.5,false],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":true}}}

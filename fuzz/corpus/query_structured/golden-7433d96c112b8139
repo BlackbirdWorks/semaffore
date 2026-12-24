@@ -1,1 +1,0 @@
-{"rule":"((i eq 5) and (s eq \"hello\" or b eq true))","context":{}}

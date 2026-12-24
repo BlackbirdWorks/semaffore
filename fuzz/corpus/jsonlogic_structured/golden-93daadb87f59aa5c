@@ -1,0 +1,1 @@
+{"context":{"a":true,"arr":[[1,2],[3],"q",0,""],"b":false,"e":null,"obj":{"x":[1,2]},"s":"a,b"},"rule":{"===":[{"<":[{"if":[{"var":["obj.y.z","1_000"]},{">":["-inf",{"var":["anonymous"]},0.1]}]}]},false]}}

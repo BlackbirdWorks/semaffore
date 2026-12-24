@@ -1,1 +1,0 @@
-{"rule":{"abs":[{"min":[{"var":"a"},10,{"map":[[0.5],{"substr":10},"1"]}]},{"missing_some":[{"var":"items"},{"var":"items"}]}]},"context":{"a":"","b":"abc","c":" 2 ","empty":{},"items":[false,"true"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":-1}}}

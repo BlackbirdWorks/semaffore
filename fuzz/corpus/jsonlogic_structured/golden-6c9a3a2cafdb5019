@@ -1,1 +1,0 @@
-{"rule":{"missing_some":[{"!=":[{"substr":[2,{"var":"b"},"abc"]},[]]}]},"context":{"a":true,"b":"b","c":true,"empty":{},"items":[100,0.5],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}}}

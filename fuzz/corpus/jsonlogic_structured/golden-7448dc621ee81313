@@ -1,0 +1,1 @@
+{"context":{"a":1,"arr":[1,2,3],"b":"2","e":"","n":null,"obj":{"x":5,"y":{"z":"deep"}},"s":"hello","t":true,"z":0},"rule":{"<=":[{"if":[{"abs":[0.1]},"😀x",{"missing":[null]}]},"0X1P-2",[{"!":{"var":"t"}},{"if":[{"var":"targetingKey"},{"var":"missing"}]}]]}}

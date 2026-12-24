@@ -1,0 +1,1 @@
+{"context":{"a":"abc","b":"true","c":3,"empty":{},"items":[true,"abc",true],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":0}},"rule":{"or":[{"all":[[1,"a","abc"],{"reduce":[{"var":"items"},{"var":"accumulator"},[{"var":"x"}]]},{"var":"items"}]},{"set":[{"-":[{"<":2},{"===":[{"var":"items"},{"var":".x"}]}]},{"var":"current"}]}]}}

@@ -1,0 +1,1 @@
+{"context":{},"rule":{"+":[{"if":[{"if":["😀x",{"var":["a.",true]}]},{"if":[null,{"var":"obj.x"}]},""]},{"!":{"!":{"var":"targetingKey"}}},{"var":["targetingKey","日本語"]}]}}

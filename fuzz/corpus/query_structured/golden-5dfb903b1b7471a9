@@ -1,1 +1,0 @@
-{"rule":"x.a eq 1 or x.b.c eq 2","context":{"country":"FR","key":"user-1","targetingKey":"user-1","x":null,"y":"ABC"}}

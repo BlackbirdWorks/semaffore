@@ -244,7 +244,8 @@ pub const OPERATION_IN_WRITTEN_LIST: Known = Known {
     reason: "closing it means rewriting operations inside a written list at every evaluation",
 };
 
-/// A list that the data puts into a written list acts as `{}` in the engine; the library fails on it.
+/// A list or an object that the data puts into a written list acts as `{}` in the engine; the library reads it as a
+/// value it cannot take apart, and can fail on it.
 pub const DATA_LIST_IN_WRITTEN_LIST: Known = Known {
     name: "data-list-in-written-list",
     reason: "closing it means modelling a value that the library cannot read",
@@ -253,41 +254,142 @@ pub const DATA_LIST_IN_WRITTEN_LIST: Known = Known {
 /// Every known difference. Each has a row in `semaffore-rules/tests/jsonlogic_differential.rs`.
 pub const KNOWN: &[Known] = &[OPERATION_IN_WRITTEN_LIST, DATA_LIST_IN_WRITTEN_LIST];
 
-/// The known difference that `rule` can meet: it needs a written subject list inside the rule of `filter`, `all`,
-/// `some` or `none`.
+/// The known difference that `rule` can meet on `context`.
+///
+/// It needs a written subject list inside the rule of `filter`, `all`, `some` or `none`. An operation on a `var` in that
+/// list is one; a `var` on its own is one only where the value it names can be a list or an object.
 #[must_use]
-pub fn known(rule: &Value) -> Option<Known> {
-    find(rule, false)
+pub fn known(rule: &Value, context: &Value) -> Option<Known> {
+    let scope = Scope {
+        context,
+        binding: Binding::Outside,
+        root: true,
+        scalars: true,
+    };
+    find(rule, scope)
 }
 
-fn find(node: &Value, inside: bool) -> Option<Known> {
+/// Where the outermost `filter`, `all`, `some` or `none` around a part of a rule is: its library reads the data there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Binding {
+    /// There is none.
+    Outside,
+    /// It reads the context.
+    Context,
+    /// It reads an element.
+    Element,
+}
+
+/// What is known of the data where a part of a rule is evaluated.
+#[derive(Clone, Copy)]
+struct Scope<'c> {
+    /// The context of the evaluation.
+    context: &'c Value,
+    /// Where the outermost `filter`, `all`, `some` or `none` around a part of a rule is.
+    binding: Binding,
+    /// The data is the context.
+    root: bool,
+    /// Every element that a `var` can be read against on the way here is a scalar.
+    scalars: bool,
+}
+
+fn find(node: &Value, scope: Scope<'_>) -> Option<Known> {
     match node {
-        Value::Array(list) => list.iter().find_map(|item| find(item, inside)),
+        Value::Array(list) => list.iter().find_map(|item| find(item, scope)),
         Value::Object(map) => map.iter().find_map(|(op, args)| {
             let operands = match args.as_array() {
                 Some(list) if ARRAY_OPERATORS.contains(&op.as_str()) => list,
-                _ => return find(args, inside),
+                _ => return find(args, scope),
             };
             let binds = matches!(op.as_str(), "filter" | "all" | "some" | "none");
             operands.iter().enumerate().find_map(|(index, operand)| {
                 let written = match operand {
-                    Value::Array(items) if index == 0 && inside => written(items),
+                    Value::Array(items) if index == 0 && scope.binding != Binding::Outside => {
+                        written(items, scope)
+                    }
                     _ => None,
                 };
-                written.or_else(|| find(operand, inside || (binds && index == 1)))
+                let mut below = scope;
+                if index == 1 {
+                    below.root = false;
+                    // the data of `reduce` is an object
+                    below.scalars = scope.scalars
+                        && op != "reduce"
+                        && operands
+                            .first()
+                            .is_some_and(|subject| scalar_elements(subject, scope));
+                    if binds && scope.binding == Binding::Outside {
+                        below.binding = if scope.root {
+                            Binding::Context
+                        } else {
+                            Binding::Element
+                        };
+                    }
+                }
+                written.or_else(|| find(operand, below))
             })
         }),
         _ => None,
     }
 }
 
-fn written(items: &[Value]) -> Option<Known> {
+fn is_scalar(value: &Value) -> bool {
+    !(value.is_array() || value.is_object())
+}
+
+/// True when every element of the subject list is a scalar: a written list of scalars, or a list of the context.
+fn scalar_elements(subject: &Value, scope: Scope<'_>) -> bool {
+    match subject {
+        Value::Array(items) => items.iter().all(is_scalar),
+        Value::Object(map) if scope.root && map.len() == 1 => map
+            .get("var")
+            .and_then(Value::as_str)
+            .and_then(|name| value_of(scope.context, name))
+            .and_then(Value::as_array)
+            .is_some_and(|items| items.iter().all(is_scalar)),
+        _ => false,
+    }
+}
+
+fn value_of<'c>(context: &'c Value, name: &str) -> Option<&'c Value> {
+    name.split('.')
+        .filter(|part| !part.is_empty())
+        .try_fold(context, |value, part| match value {
+            Value::Array(list) => list.get(part.parse::<usize>().ok()?),
+            _ => value.get(part),
+        })
+}
+
+/// True when `{"var": operand}` can give a list or an object in `scope`.
+fn can_be_a_list(operand: &Value, scope: Scope<'_>) -> bool {
+    let (name, default) = match operand {
+        Value::Array(list) => (list.first(), list.get(1).filter(|_| list.len() == 2)),
+        _ => (Some(operand), None),
+    };
+    let Some(name) = name.and_then(Value::as_str) else {
+        return true;
+    };
+    if default.is_some_and(|value| !is_scalar(value)) {
+        return true;
+    }
+    // the library reads the context once for such a name, before it goes through the list
+    if scope.binding == Binding::Context
+        && !name.is_empty()
+        && !name.starts_with('.')
+        && let Some(value) = value_of(scope.context, name).filter(|value| !value.is_null())
+    {
+        return !is_scalar(value);
+    }
+    !scope.scalars
+}
+
+fn written(items: &[Value], scope: Scope<'_>) -> Option<Known> {
     items.iter().find_map(|item| match item {
-        Value::Array(list) => written(list),
-        Value::Object(map) if map.len() == 1 && map.contains_key("var") => {
-            Some(DATA_LIST_IN_WRITTEN_LIST)
-        }
-        Value::Object(map) if map.len() == 1 && has_var(item) => Some(OPERATION_IN_WRITTEN_LIST),
+        Value::Array(list) => written(list, scope),
+        Value::Object(map) if map.len() == 1 => map.get("var").map_or_else(
+            || has_var(item).then_some(OPERATION_IN_WRITTEN_LIST),
+            |operand| can_be_a_list(operand, scope).then_some(DATA_LIST_IN_WRITTEN_LIST),
+        ),
         _ => None,
     })
 }

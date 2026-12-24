@@ -1,0 +1,1 @@
+{"context":{"a":"user","b":2,"c":-1,"empty":{},"items":["null"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":1}},"rule":{"*":[{"missing":[{"/":[]},{"cat":[{"reduce":[[-2.5,false],true,[]]},{"none":[[{"var":"key"}],1e+21]}]}]},{"set":[{"var":["missing",-2.5,null]},3]},[1," 2 ",null]]}}

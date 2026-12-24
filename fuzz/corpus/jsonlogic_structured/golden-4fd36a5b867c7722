@@ -1,1 +1,0 @@
-{"rule":{"!=":[{"missing_some":[0,{">":[{"var":"items"},"a"]}]},{"cat":[{"map":[[],0,{"var":"accumulator"}]},{"-":[{"var":"c"}]}]},{"contains_all":[true,false]}]},"context":{"a":true,"b":-1,"c":null,"empty":{},"items":[1,false],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":0}}}

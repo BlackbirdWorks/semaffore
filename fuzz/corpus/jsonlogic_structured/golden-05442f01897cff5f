@@ -1,0 +1,1 @@
+{"context":{},"rule":{"if":[{"some":{"var":"a"}},{"if":[{"var":"obj"},"0x10",{"var":["nested.list.1.k"]}]}]}}

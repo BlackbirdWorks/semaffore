@@ -1,0 +1,1 @@
+{"context":{"items":[true]},"rule":{"all":[[1],{"some":[{"var":"items"},{"==":[{"var":""},true]}]}]}}

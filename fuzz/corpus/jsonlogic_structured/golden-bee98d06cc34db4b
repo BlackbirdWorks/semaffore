@@ -1,1 +1,0 @@
-{"rule":{"some":[{"var":["",{"var":"targetingKey"}]},{"or":[{"cat":[]},{"var":"accumulator"}]}]},"context":{"a":false,"b":null,"c":1e+21,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":0}}}

@@ -96,7 +96,8 @@ base64. Usage:
 ## Generated JSON Logic expressions
 
 `jsonlogic/` (its own module, pinned to a semaphore version, from which it takes the version of the JSON Logic library)
-answers the cases that `crates/semaffore-rules/tests/jsonlogic_generated.rs` generates from a fixed seed. The first line
+answers the cases that `crates/semaffore-rules/tests/jsonlogic_generated.rs` draws, from a fixed seed, with the grammar
+of `semaffore-testhelpers/src/rulecase/differential.rs`. The first line
 of a recorded file names the semaphore version. A recorded file is an input too: its cases are answered again. Usage,
 from `tools/golden/jsonlogic`, into another file that then takes the place of the recorded one:
 

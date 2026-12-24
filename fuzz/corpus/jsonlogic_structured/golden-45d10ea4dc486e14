@@ -1,0 +1,1 @@
+{"context":{"a":"abc","b":false,"c":10,"empty":{},"items":["é€","1",0.5],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}},"rule":{"cat":[{"%":[{"missing":[{"var":["many",0]}]},["1.5","a"]]},{"or":[[{"var":["b",2,3]}],{"var":["missing",1e+21,{"if":["true",100]}]}]}]}}

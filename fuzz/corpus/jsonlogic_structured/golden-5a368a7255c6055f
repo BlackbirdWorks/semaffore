@@ -1,1 +1,0 @@
-{"rule":{"reduce":[{"!=":[{"var":["",{"var":"accumulator"}]}]},{"var":["obj","true",{"!":[null,{"var":"obj"}]}]},{"/":{"var":"b"}}]},"context":{"a":"b","b":true,"c":true,"empty":{},"items":[1,false," 2 "],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"true"}}}

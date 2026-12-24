@@ -1,0 +1,1 @@
+{"context":{"items":["ab","c"],"list":[{"cat":["a","b"]},"c"],"target":{"cat":["a","b"]}},"rule":{"none":[["ab"],{"in":[{"var":""},{"var":"list"}]}]}}

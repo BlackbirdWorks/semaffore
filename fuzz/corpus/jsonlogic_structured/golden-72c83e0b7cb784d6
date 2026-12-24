@@ -1,1 +1,0 @@
-{"rule":{"min":[{"var":[".x",{"*":[3,"abc"]}]},{"*":[2,""]},{"some":[{"var":"items"},{"filter":[{"var":"items"},{"var":"key"}," 2 "]}]}]},"context":{"a":"user","b":"1","c":false,"empty":{},"items":[true,"0"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"1"}}}

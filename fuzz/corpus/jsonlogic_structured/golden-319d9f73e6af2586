@@ -1,1 +1,0 @@
-{"rule":{"min":[{"!":[null]},{"if":[{"var":["current",0.5,true]},{"/":[10,"1.5"]}]}]},"context":{"a":null,"b":-2.5,"c":"true","empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}}}

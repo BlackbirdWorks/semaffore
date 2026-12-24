@@ -1,1 +1,0 @@
-{"rule":{"if":[{"var":[true]},{"merge":[{"reduce":[false,10]},{"?:":{"contains_any":[{"var":"a"},1]}}]}]},"context":{"a":10,"b":true,"c":"null","empty":{},"items":[-1],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":-1}}}

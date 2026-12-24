@@ -1,1 +1,0 @@
-{"rule":{"reduce":[{"set":[]},{"substr":[{"var":"items"},{"var":"current"}]},{"missing":[1,{"var":"items.0"}]}]},"context":{"a":1,"b":-1,"c":"1.5","empty":{},"items":[""],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"1"}}}

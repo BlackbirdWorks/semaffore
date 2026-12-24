@@ -1,1 +1,0 @@
-{"rule":{"/":[{"contains_all":[{"var":"items"},10]},{"substr":[{"substr":[{"var":"targetingKey"},{"var":"accumulator"}]},{"var":"many"}]},{"===":{"var":"x"}}]},"context":{"a":3,"b":"1","c":" 2 ","empty":{},"items":[true],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}}}

@@ -1,1 +1,0 @@
-{"rule":{"in":[{"or":[null,{"var":["a",["true",""]]}]},{"<":[{"%":[["null"],{"var":"targetingKey"}]},{"none":[{"var":"empty"}," 2 "]}]},{"===":[null,[{"some":[[{"var":"b"}],null,{"var":"x"}]}]]}]},"context":{"a":3,"b":"true","c":true,"empty":{},"items":["user"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}}}

@@ -1,1 +1,0 @@
-{"rule":{"/":[{"var":[]},{"var":["many",10,{"substr":["b",["null"]]}]}]},"context":{"a":"null","b":"","c":0,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":1e+21}}}

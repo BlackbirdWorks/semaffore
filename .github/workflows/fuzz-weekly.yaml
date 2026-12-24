@@ -110,9 +110,8 @@ jobs:
           cache-dependency-path: tools/golden/jsonlogic/go.sum
       - name: Compare the kept cases with the answers of the Go library
         if: matrix.target == 'jsonlogic_differential'
-        env:
-          RUSTUP_TOOLCHAIN: stable
-        run: tools/golden/differential.sh
+        # without the job's nightly: the pinned toolchain of rust-toolchain.toml, as every other job builds with
+        run: env -u RUSTUP_TOOLCHAIN tools/golden/differential.sh
       - name: Upload crashing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

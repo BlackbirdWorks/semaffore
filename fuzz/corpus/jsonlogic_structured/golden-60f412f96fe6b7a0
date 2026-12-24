@@ -1,1 +1,0 @@
-{"rule":{"%":[{"var":["many",1e+21,{"contains_all":[{"var":"many"},{"var":"items"}]}]},{"contains_none":{"var":["obj",1,null]}}]},"context":{"a":false,"b":false,"c":-2.5,"empty":{},"items":[-1,true],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}}}

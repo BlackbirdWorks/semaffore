@@ -1,0 +1,1 @@
+{"context":{},"rule":"plan eq \"pro\" or targetingKey in segment(\"s\")"}

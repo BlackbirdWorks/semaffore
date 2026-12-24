@@ -1,1 +1,0 @@
-{"rule":{"===":[{"reduce":[{"map":[{"merge":[{"if":[10,{"if":[{"max":[{"var":"t"},{"var":["arr"]},""]},{"var":"arr"},[{"var":"arr"},{"var":"obj.y.z"}],{"var":"obj"},{"var":"z"}]}]}]},{"var":"a"}]},{"cat":[{"var":"accumulator"},"|",{"var":"current"}]},""]},""]},"context":{"a":[1,2],"arr":[],"b":[],"n":7,"obj":{},"s":"","z":-0.5}}

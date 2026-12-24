@@ -1,0 +1,1 @@
+{"context":{"a":true,"b":1e+21,"c":"é€","empty":{},"items":[null,1e+21,"0"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}},"rule":{"contains_any":[{"cat":[{"var":[null]},"b"]},"true"]}}

@@ -1,1 +1,0 @@
-{"rule":{"!=":[{"var":["accumulator","b"]},{"!!":[{"var":"current"},"a"]},{"reduce":[[{"var":""}],{"reduce":[[-1],{"max":{"reduce":[[{"var":"many"}],"1.5",{"var":"a"}]}},["b"]]},"true"]}]},"context":{"a":"abc","b":null,"c":3,"empty":{},"items":[false,false],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"user"}}}

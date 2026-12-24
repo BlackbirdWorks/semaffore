@@ -4,10 +4,11 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use arbitrary::{Result, Unstructured};
+use semaffore_rules::jsonlogic::{BYTES_PER_STEP, MAX_STEPS};
 use semaffore_rules::limits::{MAX_LIST_ELEMENTS, MAX_SEGMENT_TERMS};
 use semaffore_rules::version::Version;
 use semaffore_rules::{
-    EvalContext, EvalError, Match, NoSegments, Node, ParseError, Query, SegmentAnswer,
+    EvalContext, EvalError, Literal, Match, NoSegments, Node, ParseError, Query, SegmentAnswer,
     SegmentLookup, SegmentState, SegmentStatus,
 };
 use serde_json::{Map, Value};
@@ -150,9 +151,9 @@ impl Builder<'_, '_> {
     }
 }
 
-/// Answers every term the same way and notes what was asked.
 type Parser = fn(&str) -> std::result::Result<Query, ParseError>;
 
+/// Answers every term the same way and notes what was asked.
 struct Lookup {
     state: SegmentState,
     status: SegmentStatus,
@@ -237,6 +238,57 @@ impl Case {
     }
 }
 
+/// The longest text of a context, in bytes.
+#[must_use]
+pub fn context_text(attributes: &Map<String, Value>, key: &str) -> usize {
+    fn longest(value: &Value) -> usize {
+        match value {
+            Value::String(text) => text.len(),
+            Value::Array(list) => list.iter().map(longest).max().unwrap_or(0),
+            Value::Object(map) => map.values().map(longest).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    attributes
+        .values()
+        .map(longest)
+        .max()
+        .unwrap_or(0)
+        .max(key.len())
+}
+
+/// The most steps one evaluation of `query` can take on a context whose longest text has `text` bytes.
+///
+/// Every node of the tree once, every list element once, and the text once for each comparison. A JSON Logic document
+/// ends at [`MAX_STEPS`], beside its own node and its membership terms.
+#[must_use]
+pub fn step_bound(query: &Query, text: usize) -> usize {
+    bound(&query.root, text / BYTES_PER_STEP)
+}
+
+fn bound(node: &Node, text: usize) -> usize {
+    let below = match node {
+        Node::Paren { inner, .. } => bound(inner, text),
+        Node::Logical { first, rest } => rest.iter().fold(bound(first, text), |sum, link| {
+            sum.saturating_add(bound(&link.operand, text))
+        }),
+        Node::Present(_) | Node::Segment(_) => 0,
+        Node::Compare { value, .. } => text.saturating_add(match value {
+            Literal::Ints(list) => list.len(),
+            Literal::Floats(list) => list.len(),
+            Literal::Strs(list) => list.len(),
+            Literal::Bool(_)
+            | Literal::Null
+            | Literal::Str { .. }
+            | Literal::Int(_)
+            | Literal::Float(_)
+            | Literal::Version(_) => 0,
+        }),
+        Node::JsonLogic(_) => MAX_STEPS.saturating_add(MAX_SEGMENT_TERMS),
+    };
+    below.saturating_add(1)
+}
+
 impl Case {
     /// Every answer a segment can give, a failed lookup among them: the same answer twice, only named segments asked,
     /// and the status of a lookup never changes the answer, so a failed one never turns into a match of its own.
@@ -257,8 +309,15 @@ impl Case {
                     status,
                     asked: RefCell::default(),
                 };
-                let first = query.evaluate(context, &lookup);
-                assert_eq!(first, query.evaluate(context, &lookup), "{:?}", self.rule);
+                let (first, steps) = query.evaluate_counted(context, &lookup);
+                assert_eq!(
+                    (first, steps),
+                    query.evaluate_counted(context, &lookup),
+                    "{:?}",
+                    self.rule
+                );
+                let most = step_bound(query, context_text(&self.context, "user-1"));
+                assert!(steps <= most, "{steps} of {most} steps: {:?}", self.rule);
                 let asked = lookup.asked.into_inner();
                 assert!(asked.iter().all(|name| named.contains(name.as_str())));
                 first

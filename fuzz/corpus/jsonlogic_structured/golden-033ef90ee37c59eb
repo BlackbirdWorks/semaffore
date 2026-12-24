@@ -1,0 +1,1 @@
+{"context":{"a":10,"arr":[5,15,25,0,10],"b":20,"n":0,"nested":{"list":[]},"s":"text"},"rule":{"===":[{"reduce":[{"map":[["a","",null,0,true,[],[1]],{"min":[{"var":"arr.1.5"}]}]},{"cat":[{"var":"accumulator"},"|",{"var":"current"}]},""]},"|0|0|0|0|0|0|0"]}}

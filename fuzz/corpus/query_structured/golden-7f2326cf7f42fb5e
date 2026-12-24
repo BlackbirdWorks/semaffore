@@ -1,0 +1,1 @@
+{"context":{},"rule":"name eq \"é\" and key in segment(\"a\")"}

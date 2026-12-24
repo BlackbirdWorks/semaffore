@@ -1,1 +1,0 @@
-{"rule":{"==":[{"contains_none":[{"%":[{"var":"c"},{"var":"b"}]},{"var":""}]},{"var":[{"var":"accumulator"},{"<":[1,[true,3]]}]},{"none":[{"var":"items"},true,"abc"]}]},"context":{"a":0.5,"b":"0","c":"1.5","empty":{},"items":["0"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":-1}}}

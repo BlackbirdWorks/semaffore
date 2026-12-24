@@ -1,0 +1,1 @@
+{"context":{"a":true,"arr":[[1,2],[3],"q",0,""],"b":false,"e":null,"obj":{"x":[1,2]},"s":"a,b"},"rule":{"===":[{"!":[{"merge":[{"var":"missing"},[{"v":1,"w":0},{"v":0,"w":1},{"v":"x","w":null}],"ABC"]},[{"var":".a"},{"var":"arr.1"}]]},false]}}

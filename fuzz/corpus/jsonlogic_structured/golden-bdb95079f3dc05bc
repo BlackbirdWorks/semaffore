@@ -1,1 +1,0 @@
-{"rule":{"===":[{"!":[{"/":[{"var":"anonymous"},0,{"var":"items"}]},{"contains_all":[["user"],null]}]},{"/":[{">=":["é€","1.5"]}]},{"===":[{"var":""},{"var":"obj"},{"var":"obj"}]}]},"context":{"a":true,"b":"user","c":"b","empty":{},"items":["b",null," 2 "],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":" 2 "}}}

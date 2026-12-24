@@ -1,1 +1,0 @@
-{"rule":{"some":[{"min":[{"var":"anonymous"},{"%":[{"var":"x"},{"var":""}]}]},{">=":[{"filter":[{"var":"obj"},{"var":"accumulator"}]},{"var":["",["0"]]}]},{"<=":[{"%":[0,"user"]},{">=":[{"var":"anonymous"},-1]}]}]},"context":{"a":100,"b":-2.5,"c":"1","empty":{},"items":["a",1e+21,false],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"true"}}}

@@ -1,0 +1,1 @@
+{"context":{"a":" 2 ","b":"true","c":true,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":" 2 "}},"rule":{"some":[{"var":[[true],[]]},{"substr":[{">=":[{"map":[[{"var":"missing"}],-2.5,[100,null]]},{"substr":[1,{"var":"accumulator"}]}]}]}]}}

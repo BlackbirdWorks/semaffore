@@ -1,1 +1,0 @@
-{"rule":{"<":[{"if":[{"in":["",{"var":"a"}]},[]]},{"max":[{"var":"accumulator"},{"missing_some":[{"var":"b"},"b"]}]}]},"context":{"a":"a","b":1,"c":1e+21,"empty":{},"items":[1e+21],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"1.5"}}}

@@ -1,1 +1,0 @@
-{"rule":{"===":[{"all":[[1],{"some":[[[{"var":"a"}]],{"==":[{"var":"0"},true]}]}]},true]},"context":{"a":true}}

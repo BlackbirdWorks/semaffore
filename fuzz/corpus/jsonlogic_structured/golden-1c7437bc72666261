@@ -1,1 +1,0 @@
-{"rule":{"substr":[{"map":[["0"],{"var":null},{"var":"b"}]},{"!":[{"!":[{"var":"missing"},"true","0"]},"true"]},{"max":[{"var":"obj.x"},{"!==":[{"var":"items"},{"var":"missing"}]}]}]},"context":{"a":2,"b":"true","c":"abc","empty":{},"items":["1"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":true}}}

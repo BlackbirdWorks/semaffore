@@ -1,1 +1,0 @@
-{"rule":{"filter":[[1],{"reduce":[[1],{"var":"current"},{"var":"init"}]}]},"context":{"init":{"+":[1,2]}}}

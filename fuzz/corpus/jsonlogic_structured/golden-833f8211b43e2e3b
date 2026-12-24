@@ -1,0 +1,1 @@
+{"context":{"a":"1.5","b":0.5,"c":true,"empty":{},"items":[false,true,"null"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"1.5"}},"rule":{"abs":[{"some":[["b",-2.5,2],{"map":[[{"var":".x"}],[{"var":"missing"}]]}]}]}}

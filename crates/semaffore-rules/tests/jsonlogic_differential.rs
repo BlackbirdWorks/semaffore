@@ -63,12 +63,12 @@ fn fuzz_inputs_answer_as_the_library() {
         .collect();
 
     let mut failures = Vec::new();
-    for (name, (rule, _)) in &cases {
+    for (name, (rule, context)) in &cases {
         match rows.get(name) {
             None => failures.push(format!(
                 "{name}: no recorded answer, run tools/golden/differential.sh --record"
             )),
-            Some(row) if known(rule).is_none() => failures.extend(difference(row)),
+            Some(row) if known(rule, context).is_none() => failures.extend(difference(row)),
             Some(_) => {}
         }
     }
@@ -82,36 +82,67 @@ fn fuzz_inputs_answer_as_the_library() {
 }
 
 /// One row for each known difference: what the library answers and what the engine answers today. A fix makes the row
-/// fail; then take the difference off the list.
+/// fail; then take the difference off the list. `jsonlogic_known_rows.jsonl` holds the library's answers, recorded by
+/// `tools/golden/jsonlogic` and compared again by `tools/golden/drift.sh`.
 #[test]
 fn known_differences_are_as_listed() {
     struct Row {
         known: Known,
         rule: &'static str,
-        library: Value,
         engine: Value,
     }
     let rows = [
         Row {
             known: OPERATION_IN_WRITTEN_LIST,
             rule: r#"{"all":[[1],{"some":[[{"!":[{"var":"a"}]}],{"==":[{"var":"!.0"},true]}]}]}"#,
-            library: json!(true),
             engine: json!(false),
         },
         Row {
             known: DATA_LIST_IN_WRITTEN_LIST,
             rule: r#"{"all":[[1],{"some":[[{"var":"l"}],{"in":[{"var":""},"[object Object]"]}]}]}"#,
-            library: json!("error"),
             engine: json!(true),
         },
     ];
     let context = json!({ "a": true, "l": [1, 2] });
+    let recorded: Vec<Value> = include_str!("jsonlogic_known_rows.jsonl")
+        .lines()
+        .skip(1)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
 
     assert_eq!(rows.iter().map(|row| row.known).collect::<Vec<_>>(), KNOWN);
-    for row in rows {
+    assert_eq!(recorded.len(), rows.len());
+    for (row, library) in rows.into_iter().zip(&recorded) {
         let rule: Value = serde_json::from_str(row.rule).unwrap();
-        assert_eq!(known(&rule), Some(row.known), "{rule}");
+        assert_eq!(library["rule"], rule, "record the rows again");
+        assert_eq!(library["context"], context);
+        assert_eq!(known(&rule, &context), Some(row.known), "{rule}");
         assert_eq!(answer(&rule, &context), row.engine, "{rule}");
-        assert_ne!(row.library, row.engine, "{rule}");
+        assert_ne!(library["want"], row.engine, "{rule}");
+    }
+}
+
+/// A `var` on its own in a written list is compared where the value it names cannot be a list.
+#[test]
+fn a_var_that_cannot_be_a_list_is_compared() {
+    let context = json!({ "a": "x", "l": [1, 2], "o": { "k": 1 }, "items": [1] });
+    let in_list = |subject: &str, name: &str| {
+        format!(r#"{{"all":[{subject},{{"some":[[{{"var":"{name}"}}],{{"==":[1,1]}}]}}]}}"#)
+    };
+    let rows = [
+        ("[1]", "a", None),
+        ("[1]", "", None),
+        ("[1]", "nobody", None),
+        (r#"{"var":"items"}"#, "nobody", None),
+        ("[1]", "l", Some(DATA_LIST_IN_WRITTEN_LIST)),
+        ("[1]", "o", Some(DATA_LIST_IN_WRITTEN_LIST)),
+        ("[[1]]", "", Some(DATA_LIST_IN_WRITTEN_LIST)),
+    ];
+    for (subject, name, want) in rows {
+        let rule: Value = serde_json::from_str(&in_list(subject, name)).unwrap();
+        assert_eq!(known(&rule, &context), want, "{rule}");
+        if want.is_none() {
+            assert!(answer(&rule, &context).is_boolean(), "{rule}");
+        }
     }
 }

@@ -7,6 +7,7 @@ use libfuzzer_sys::fuzz_target;
 use semaffore_rules::jsonlogic::{MAX_JSONLOGIC_NODES, MAX_STEPS, is_json_logic};
 use semaffore_rules::limits::MAX_QUERY_BYTES;
 use semaffore_rules::{EvalContext, JsonLogic, Match, NoSegments, Node, Query};
+use semaffore_testhelpers::rulecase::query::{context_text, step_bound};
 use serde_json::{Map, Value};
 
 /// What the rule runs against. The rule itself is not part of it: it is the text before the first NUL of the input, so a
@@ -46,7 +47,8 @@ fuzz_target!(|data: &[u8]| {
         };
         let first = query.evaluate_counted(&ctx, &NoSegments);
         assert_eq!(first, query.evaluate_counted(&ctx, &NoSegments));
-        assert!(first.1 <= MAX_STEPS.saturating_mul(query.terms.len().max(1)));
+        // the query language has no step limit: every node, list element and read of a text once
+        assert!(first.1 <= step_bound(&query, context_text(&map, &input.targeting_key)));
         if let Node::JsonLogic(logic) = &query.root {
             assert!(logic.nodes() <= MAX_JSONLOGIC_NODES);
         }

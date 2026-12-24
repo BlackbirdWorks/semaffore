@@ -1,1 +1,0 @@
-{"rule":{"filter":[[{"<=":["abc"]}," 2 "]]},"context":{"a":1,"b":1,"c":2,"empty":{},"items":["é€",1e+21],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":2}}}

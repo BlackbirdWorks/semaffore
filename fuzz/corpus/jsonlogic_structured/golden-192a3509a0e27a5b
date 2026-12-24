@@ -1,1 +1,0 @@
-{"rule":{"contains_none":[{"in":[100,{"var":"items"}]},{"min":[{"substr":{"var":"a"}},{"var":"key"}]}]},"context":{"a":-2.5,"b":"","c":"null","empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":100}}}

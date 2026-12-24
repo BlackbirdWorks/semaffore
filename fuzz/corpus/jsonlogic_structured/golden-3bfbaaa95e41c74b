@@ -1,0 +1,1 @@
+{"context":{"a":"user","b":"abc","c":null,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}},"rule":{"!":[{"reduce":[["é€","",-1],{"var":true},{"map":[[{"var":"x"}],"0"]}]},{"*":[true,null]}]}}

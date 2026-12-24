@@ -1,0 +1,1 @@
+{"context":{},"rule":{"===":[{"reduce":[[true,false,true,null],{"or":[{"var":"current"},{"var":"accumulator"}]},false]},true]}}

@@ -14,7 +14,7 @@ use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::state::FlagSetState;
 use semaffore_core::trace::Child;
-use semaffore_eval::{Clock, Context, PreparedFlag, Queries, Reason};
+use semaffore_eval::{Clock, Context, PreparedFlag, Queries, Reason, RuleCost, RuleKind};
 use semaffore_testhelpers::capture_logs;
 
 struct Fixed;
@@ -263,7 +263,84 @@ f:
             && stats.most_nodes > 0,
         "{stats:?}"
     );
-    assert!(told.contains("costly jsonlogic query"), "{told}");
+    assert!(told.contains(r#"kind="jsonlogic""#), "{told}");
+    assert!(told.contains("costly rule"), "{told}");
+}
+
+fn cost(rule_index: usize, steps: usize, nodes: usize) -> RuleCost {
+    RuleCost {
+        rule_index,
+        kind: RuleKind::JsonLogic,
+        steps,
+        nodes,
+        most_nodes: nodes,
+    }
+}
+
+#[test]
+fn a_costly_rule_is_told_at_most_once_in_a_second() {
+    let log = capture_logs();
+    let clock = Arc::new(Millis::default());
+    let failures = relay_log(&clock);
+    // the time of an evaluation, and the lines told after it
+    for (at, want) in [(0, 1), (999, 1), (1_000, 2), (1_500, 2), (3_000, 3)] {
+        clock.0.store(at, Ordering::Relaxed);
+        failures.note_cost("main", "f", Some(cost(0, 20_000, 1)));
+        assert_eq!(log.text().matches("costly rule").count(), want, "at {at}");
+    }
+}
+
+/// The numbers kept from one evaluation of a flag whose rules are given.
+async fn numbers_of(rules: &[String]) -> semaffore_core::rulefail::RuleStats {
+    let failures = relay_log(&Arc::default());
+    let targeting = rules.iter().fold(String::new(), |lines, rule| {
+        lines + "    - {query: '" + rule + "', variation: off}\n"
+    });
+    let yaml = format!(
+        "f:\n  variations: {{on: true, off: false}}\n  targeting:\n{targeting}  defaultRule: {{variation: on}}\n"
+    );
+    let set = load("main", &yaml, &failures);
+    let context = Context {
+        attributes: [
+            ("v".to_owned(), vec!["x"; 30_000].into()),
+            (
+                "obj".to_owned(),
+                serde_json::json!({"list": vec![1; 1 << 20]}),
+            ),
+        ]
+        .into_iter()
+        .collect(),
+        ..context()
+    };
+    let got = evaluate_one_in(&set, "f", &context, &Fixed, &mut Child::default()).await;
+    assert!(got.is_some());
+    failures.stats()
+}
+
+#[tokio::test]
+async fn the_numbers_of_every_costly_rule_are_kept() {
+    let _log = capture_logs();
+    // a rule that takes many steps and has few nodes, and one that has many nodes and takes few steps
+    let steps = r#"{"in":["y",{"var":"v"}]}"#.to_owned();
+    let nodes = format!(r#"{{"and":[false{}]}}"#, ",1".repeat(1_500));
+    let output = r#"{"set":[{"var":"obj"},"k",1]}"#.to_owned();
+
+    let alone = numbers_of(std::slice::from_ref(&nodes)).await;
+    assert!(
+        alone.most_nodes >= 1_500,
+        "costly by its nodes only: {alone:?}"
+    );
+    assert!(
+        alone.most_steps < u64::try_from(semaffore_eval::COSTLY_STEPS).unwrap(),
+        "{alone:?}"
+    );
+
+    let both = numbers_of(&[steps, nodes]).await;
+    assert!(both.most_nodes >= 1_500, "{both:?}");
+    assert!(both.most_steps >= 30_000, "{both:?}");
+
+    let large = numbers_of(&[output]).await;
+    assert_eq!((large.failures, large.over_budget), (1, 1), "{large:?}");
 }
 
 #[tokio::test]

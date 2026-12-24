@@ -1,1 +1,0 @@
-{"rule":"name in \"\" or k in segment(\"a\")","context":{"email":"user@example.com","name":"Zed","x":["abc","def"],"y":[]}}

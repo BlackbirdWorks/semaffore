@@ -1,1 +1,0 @@
-{"rule":{"set":[{"reduce":[[{"var":"c"}],[false],{"missing":0}]},{"!=":[{"var":"obj.x"},{"var":""}]},{"some":[["user"],{"cat":["abc",{"var":"current"}]},[0,"abc","null"]]}]},"context":{"a":null,"b":0.5,"c":0.5,"empty":{},"items":["0",100],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":""}}}

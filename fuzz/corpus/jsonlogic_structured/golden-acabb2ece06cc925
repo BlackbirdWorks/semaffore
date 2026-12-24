@@ -1,1 +1,0 @@
-{"rule":{"-":[{"merge":[{"var":"targetingKey"},{"-":[{"var":".x"},[]]},[]]},{"cat":[{"contains_none":[{"var":"anonymous"}]},{"or":[{"var":""},true]}]}]},"context":{"a":0,"b":"b","c":-2.5,"empty":{},"items":[false],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":3}}}

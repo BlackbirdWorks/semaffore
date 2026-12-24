@@ -1,0 +1,1 @@
+{"context":{"a":-2.5,"b":"","c":"é€","empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"abc"}},"rule":{"in":["user","é€",{"contains_none":[{"missing":[{"merge":["null",{"var":"anonymous"}]},{"var":[true]},{"var":["obj.x","0","abc"]}]},[100,"a","0"]]}]}}

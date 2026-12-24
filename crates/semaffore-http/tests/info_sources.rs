@@ -19,7 +19,7 @@ use semaffore_core::lanes::{
 use semaffore_core::loader::SetSource;
 use semaffore_core::report::{IncompleteSource, LoadReport, PlaceReport};
 use semaffore_core::state::{Registry, Status};
-use semaffore_eval::{Queries, RuleCost, RuleFailure};
+use semaffore_eval::{Queries, RuleCost, RuleFailure, RuleKind};
 use semaffore_http::server::{AppState, Settings, ops_router};
 use semaffore_testhelpers::FixedClock;
 use serde_json::{Value, json};
@@ -288,8 +288,10 @@ async fn info_shows_the_rules_that_failed_or_were_costly() {
             "f",
             Some(RuleCost {
                 rule_index: 0,
+                kind: RuleKind::JsonLogic,
                 steps,
                 nodes,
+                most_nodes: nodes,
             }),
         );
     }

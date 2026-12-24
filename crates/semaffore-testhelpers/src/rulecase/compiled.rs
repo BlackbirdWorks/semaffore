@@ -3,14 +3,17 @@
 use std::borrow::Cow;
 
 use semaffore_rules::jsonlogic::{
-    MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS, MAX_WEIGHT_PER_BYTE,
-    WEIGHT_SLACK,
+    MAX_JSON_DEPTH, MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS,
+    MAX_WEIGHT_PER_BYTE, WEIGHT_SLACK,
 };
 use semaffore_rules::limits::{
     MAX_LIST_ELEMENTS, MAX_NESTING_DEPTH, MAX_PATH_DEPTH, MAX_QUERY_BYTES, MAX_SEGMENT_TERMS,
+    MAX_TOKENS,
 };
 use semaffore_rules::{EvalContext, JsonLogic, Literal, Match, NoSegments, Node, Path, Query};
-use serde_json::{Map, json};
+use serde_json::{Map, Value, json};
+
+use super::query::{context_text, step_bound};
 
 /// First byte of an input that asks for a text padded to a size limit; it is no UTF-8, so no seed starts with it.
 const PAD: u8 = 0xFF;
@@ -58,10 +61,15 @@ pub fn check(text: &str) {
         assert!(text.len() <= MAX_QUERY_BYTES, "{} bytes", text.len());
         assert!(query.terms.len() <= MAX_SEGMENT_TERMS);
         let mut elements = 0;
-        walk(&query.root, 0, &mut elements);
+        let mut tokens = 0;
+        walk(&query.root, 0, &mut elements, &mut tokens);
+        // no lexer here: each term is 3 tokens or more, a pair of parentheses 2, an `and` or `or` 1
+        assert!(tokens <= MAX_TOKENS, "{tokens} tokens or more");
         assert!(elements <= MAX_LIST_ELEMENTS, "{elements} elements");
         let first = query.evaluate_counted(&context, &NoSegments);
         assert_eq!(first, query.evaluate_counted(&context, &NoSegments));
+        let most = step_bound(&query, context_text(&attributes, "user-1"));
+        assert!(first.1 <= most, "{} of {most} steps", first.1);
     }
 
     if let Ok((logic, terms)) = JsonLogic::compile(text) {
@@ -74,6 +82,12 @@ pub fn check(text: &str) {
             .saturating_mul(MAX_WEIGHT_PER_BYTE.saturating_add(1))
             .saturating_add(WEIGHT_SLACK);
         assert!(logic.weight() <= most, "{} of {most}", logic.weight());
+        // the text is JSON, so its depth is what the library reads
+        let depth = serde_json::from_str(text).map(|document| json_depth(&document));
+        assert!(
+            depth.as_ref().is_ok_and(|depth| *depth <= MAX_JSON_DEPTH),
+            "nested {depth:?} levels"
+        );
         let run = || {
             logic.evaluate_counted(&context, &mut |index| {
                 assert!(index < terms.len(), "a term nobody named");
@@ -87,21 +101,46 @@ pub fn check(text: &str) {
     }
 }
 
+fn json_depth(value: &Value) -> usize {
+    match value {
+        Value::Array(list) => list
+            .iter()
+            .map(json_depth)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1),
+        Value::Object(map) => map
+            .values()
+            .map(json_depth)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1),
+        _ => 0,
+    }
+}
+
 fn path_within(path: &Path) {
     assert!(path.len() <= MAX_PATH_DEPTH, "{} names", path.len());
 }
 
 /// The tree of a query is inside the limits of its text.
-fn walk(node: &Node, depth: usize, elements: &mut usize) {
+fn walk(node: &Node, depth: usize, elements: &mut usize, tokens: &mut usize) {
+    let own = match node {
+        Node::Paren { .. } => 2,
+        Node::Logical { rest, .. } => rest.len(),
+        Node::Present(_) | Node::Compare { .. } | Node::Segment(_) => 3,
+        Node::JsonLogic(_) => 0,
+    };
+    *tokens = tokens.saturating_add(own);
     match node {
         Node::Paren { inner, .. } => {
             assert!(depth < MAX_NESTING_DEPTH, "nested {depth} levels");
-            walk(inner, depth.saturating_add(1), elements);
+            walk(inner, depth.saturating_add(1), elements, tokens);
         }
         Node::Logical { first, rest } => {
-            walk(first, depth, elements);
+            walk(first, depth, elements, tokens);
             for link in rest {
-                walk(&link.operand, depth, elements);
+                walk(&link.operand, depth, elements, tokens);
             }
         }
         Node::Present(path) => path_within(path),

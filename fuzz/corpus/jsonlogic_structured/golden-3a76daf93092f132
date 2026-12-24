@@ -1,1 +1,0 @@
-{"rule":{"==":[{"filter":[[false],{"var":["targetingKey",-1,[]]}]}]},"context":{"a":1e+21,"b":null,"c":"user","empty":{},"items":["b","abc"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":0}}}

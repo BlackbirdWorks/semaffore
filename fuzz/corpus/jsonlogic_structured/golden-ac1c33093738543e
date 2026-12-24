@@ -1,0 +1,1 @@
+{"context":{"a":10,"b":false,"c":1e+21,"empty":{},"items":["0","é€",0],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":""}},"rule":{"or":[{"if":[false,[false]]},{"in":[{">=":[{"all":[{"var":"named"},100]},[{"var":"a"}]]}]},{"contains_all":[{"%":["user",{"substr":[]}]},{"all":[{"var":"items"},{"<=":[10]},"abc"]}]}]}}

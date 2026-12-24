@@ -1,1 +1,0 @@
-{"rule":"not(x IN [\"cde\",\"fgh\"]) and y gt 11.1.0-0","context":{"country":"FR","key":"user-1","targetingKey":"user-1","x":null,"y":"ABC"}}

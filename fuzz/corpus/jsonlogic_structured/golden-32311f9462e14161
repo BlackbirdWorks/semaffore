@@ -1,1 +1,0 @@
-{"rule":{"in":[{"abs":[{"substr":[{"var":".x"},""]},{"var":[]}]},{"filter":[{"var":"items"},{"!!":[-1]}]}]},"context":{"a":"0","b":true,"c":0.5,"empty":{},"items":[" 2 ",null,null],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}}}

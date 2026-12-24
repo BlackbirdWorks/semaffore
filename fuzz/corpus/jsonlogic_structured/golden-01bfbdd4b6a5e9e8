@@ -1,1 +1,0 @@
-{"rule":{"missing":[{"missing":[]},{"!==":[[false],{"var":"items.0"}]},{"if":[{"===":[[true],1]},true]}]},"context":{"a":false,"b":null,"c":" 2 ","empty":{},"items":["b","1.5"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":-1}}}

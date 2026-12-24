@@ -1,0 +1,1 @@
+{"context":{"many":{"a":1,"b":2}},"rule":{"all":[[1],{"!!":[{"reduce":[{"var":"many"},{"var":"current"},7]}]}]}}

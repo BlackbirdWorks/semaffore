@@ -1,0 +1,1 @@
+{"context":{},"rule":{"===":[{"substr":["jsonlogic",4,-1e+20]},""]}}
