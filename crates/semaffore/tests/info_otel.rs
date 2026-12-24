@@ -127,43 +127,41 @@ fn propagators_follow_otel_propagators() {
     }
 }
 
-/// The sampler `/info` reports is the one the tracer runs, from the file, the environment or both (semaphore
-/// `samplerOf`): the file wins, a name is read without case and spaces, and what the SDK did not take as written is
-/// shown as `samplerConfigured`.
-#[test]
-fn the_sampler_is_the_one_that_runs() {
-    struct Case {
-        name: &'static str,
-        file: &'static str,
-        env: &'static [(&'static str, &'static str)],
-        want: (&'static str, &'static str, Option<&'static str>),
-    }
-    let cases = [
-        Case {
+/// One row of [`the_sampler_is_the_one_that_runs`].
+struct SamplerCase {
+    name: &'static str,
+    file: &'static str,
+    env: &'static [(&'static str, &'static str)],
+    want: (&'static str, &'static str, Option<&'static str>),
+}
+
+fn sampler_cases() -> Vec<SamplerCase> {
+    vec![
+        SamplerCase {
             name: "nothing sets it",
             file: "",
             env: &[],
             want: ("parentbased_always_on", "default", None),
         },
-        Case {
+        SamplerCase {
             name: "the file",
             file: ", sampler: always_off",
             env: &[],
             want: ("always_off", "bootstrap", None),
         },
-        Case {
+        SamplerCase {
             name: "the environment",
             file: "",
             env: &[("OTEL_TRACES_SAMPLER", "always_off")],
             want: ("always_off", "environment", None),
         },
-        Case {
+        SamplerCase {
             name: "both, the file wins",
             file: ", sampler: always_on",
             env: &[("OTEL_TRACES_SAMPLER", "always_off")],
             want: ("always_on", "bootstrap", None),
         },
-        Case {
+        SamplerCase {
             name: "a ratio from the environment",
             file: "",
             env: &[
@@ -172,29 +170,63 @@ fn the_sampler_is_the_one_that_runs() {
             ],
             want: ("parentbased_traceidratio(0.3)", "environment", None),
         },
-        Case {
-            name: "a bad ratio is 1 and says what was written",
+        SamplerCase {
+            name: "a bad ratio is 1 and says so",
             file: "",
             env: &[
                 ("OTEL_TRACES_SAMPLER", "traceidratio"),
                 ("OTEL_TRACES_SAMPLER_ARG", "x"),
             ],
-            want: ("traceidratio(1)", "environment", Some("traceidratio(x)")),
+            want: (
+                "traceidratio(1)",
+                "environment",
+                Some("traceidratio(not a known value)"),
+            ),
         },
-        Case {
-            name: "an unknown name is the default and says what was written",
+        SamplerCase {
+            name: "a ratio out of range is a number and is told",
+            file: "",
+            env: &[
+                ("OTEL_TRACES_SAMPLER", "traceidratio"),
+                ("OTEL_TRACES_SAMPLER_ARG", "2.5"),
+            ],
+            want: ("traceidratio(1)", "environment", Some("traceidratio(2.5)")),
+        },
+        SamplerCase {
+            name: "a sampler of another SDK is a known word",
+            file: "",
+            env: &[("OTEL_TRACES_SAMPLER", "Jaeger_Remote")],
+            want: (
+                "parentbased_always_on",
+                "environment",
+                Some("jaeger_remote"),
+            ),
+        },
+        SamplerCase {
+            name: "an unknown name is the default and says so",
             file: "",
             env: &[("OTEL_TRACES_SAMPLER", "bogus")],
-            want: ("parentbased_always_on", "environment", Some("bogus")),
+            want: (
+                "parentbased_always_on",
+                "environment",
+                Some("not a known value"),
+            ),
         },
-        Case {
+        SamplerCase {
             name: "case and spaces are not part of the name",
             file: "",
             env: &[("OTEL_TRACES_SAMPLER", " ALWAYS_OFF ")],
             want: ("always_off", "environment", None),
         },
-    ];
-    for case in cases {
+    ]
+}
+
+/// The sampler `/info` reports is the one the tracer runs, from the file, the environment or both (semaphore
+/// `samplerOf`): the file wins, a name is read without case and spaces, and what the SDK did not take as written is
+/// shown as `samplerConfigured`.
+#[test]
+fn the_sampler_is_the_one_that_runs() {
+    for case in sampler_cases() {
         let yaml = format!(
             "version: 2\nconnections:\n  c: {{type: file, path: x}}\nflagSets:\n  sources: [{{connection: c, prefix: f/}}]\nobservability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:1\"{}}}\n",
             case.file
