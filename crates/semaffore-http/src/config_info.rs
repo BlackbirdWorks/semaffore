@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
+use semaffore_core::loader::MAX_PROBLEMS;
 use semaffore_core::report::{LoadReport, SegmentCounts, SetReport};
 use semaffore_core::segments::{Bindings, DialState, SegmentStates, SnapshotState, VersionSource};
 use semaffore_core::state::{
@@ -431,6 +432,22 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
     let first = report.place.incomplete.first();
     let cut = cut_block(status);
     let cut_count = usize::from(cut.is_some());
+    let mut invalid: Vec<Invalid> = report
+        .place
+        .invalid
+        .iter()
+        .map(|file| Invalid {
+            file: file.file.clone(),
+            reason: file.reason.clone(),
+            kept_previous: file.kept_previous,
+        })
+        .collect();
+    if let Some(cut) = cut {
+        // semaphore sorts the files by name, the cut read among them, and lists the first ones
+        let at = invalid.partition_point(|file| file.file <= cut.file);
+        invalid.insert(at, cut);
+        invalid.truncate(MAX_PROBLEMS);
+    }
     FlagSources {
         last_pass: tally.last_pass,
         last_error_at: first.and(tally.last_failure),
@@ -454,17 +471,7 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
                 size: object.size,
             })
             .collect(),
-        invalid: report
-            .place
-            .invalid
-            .iter()
-            .map(|file| Invalid {
-                file: file.file.clone(),
-                reason: file.reason.clone(),
-                kept_previous: file.kept_previous,
-            })
-            .chain(cut)
-            .collect(),
+        invalid,
         incomplete_sources: report
             .place
             .incomplete

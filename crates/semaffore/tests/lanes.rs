@@ -5941,3 +5941,44 @@ async fn info_of_a_restored_block_whose_first_listing_fails() {
     assert_eq!(info(), want, "after the bound");
     rig.stopped().await;
 }
+
+/// semaphore `Consumer.apply`: the cut read of the `flags` block has its place in the name order of the files that are
+/// not usable, so with a full list of files before it, it is counted and not listed.
+#[tokio::test(flavor = "multi_thread")]
+async fn info_lists_the_first_files_by_name_with_a_cut_block_among_them() {
+    let (block, set) = (Double::new(SET, ONE), Double::new(SET, ONE));
+    block.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
+    for n in 10..30 {
+        set.put(&format!("sets/bad{n}.yaml"), "name: [");
+    }
+    block.hang.store(true, Ordering::SeqCst);
+    let rig = Rig::start_from(
+        &[Arc::clone(&block), set],
+        &[1],
+        None,
+        Some(block_of_one_file()),
+    );
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+    block.parked().await;
+    assert!(!start_bound_falls(&rig.status));
+    let served = rig.registry.load();
+    let info =
+        semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+    let info = serde_json::to_value(&info).unwrap();
+    let sources = &info["flagSources"];
+    assert_eq!(sources["invalidCount"], 21);
+    let files: Vec<&str> = sources["invalid"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| file["file"].as_str().unwrap())
+        .collect();
+    assert_eq!(files.len(), 20, "{files:?}");
+    assert!(files.is_sorted(), "{files:?}");
+    assert!(
+        files.iter().all(|file| file.starts_with("c1/")),
+        "{files:?}"
+    );
+    rig.stopped().await;
+}

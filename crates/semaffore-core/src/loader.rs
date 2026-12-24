@@ -136,7 +136,7 @@ type FlagsParsed = (Flags, UnknownKeys, Queries, usize);
 type EntryIdentity = (String, Option<String>, Option<String>);
 
 /// Longest list of problems that the log names at one time (semaphore: `maxProblems`).
-pub(crate) const MAX_PROBLEMS: usize = 20;
+pub const MAX_PROBLEMS: usize = 20;
 
 const MSG_NOT_USABLE: &str = "flag data: a flag set file is not usable";
 const MSG_MORE_NOT_USABLE: &str =
