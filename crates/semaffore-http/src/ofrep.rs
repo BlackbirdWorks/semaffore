@@ -440,13 +440,16 @@ async fn evaluate_in_span<'a>(
     };
     if let Some(outcome) = outcome.as_ref().filter(|o| o.reason != Reason::Error) {
         describe_evaluation(&mut span, flag_key, outcome);
-        state.settings.span_entries.record_flag(
-            &mut span,
-            headers,
-            set.and_then(|set| set.flags.get(flag_key))
-                .map(|prepared| prepared.flag()),
-            outcome,
-        );
+        // the flag is searched again only for what a span that records is given
+        if span.is_on() {
+            state.settings.span_entries.record_flag(
+                &mut span,
+                headers,
+                set.and_then(|set| set.flags.get(flag_key))
+                    .map(|prepared| prepared.flag()),
+                outcome,
+            );
+        }
     } else {
         // a failed evaluation has the request headers of the bootstrap alone
         state
