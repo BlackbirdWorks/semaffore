@@ -704,6 +704,7 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
         clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n\
          - {name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver-snap, interval: 1s}}\n\
@@ -766,6 +767,7 @@ async fn segment_background_span_cut_by_shutdown_is_no_error() {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n  - {name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver, interval: 1s}}\n"))
     .unwrap();
@@ -808,6 +810,7 @@ async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off()
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n  - {name: secret-look, connection: audiences, mode: lookup, lru: {hold: false}}\n"))
     .unwrap();
@@ -886,6 +889,7 @@ async fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore()
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     };
     let document = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
         "segments:\n  - {name: s, connection: audiences, mode: lookup, lru: {hold: false}}\n",
@@ -1162,6 +1166,7 @@ async fn the_store_check_has_a_root_span_until_it_passes() {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
         "segments:\n  - {name: secret-seg, connection: audiences, mode: lookup}\n",
