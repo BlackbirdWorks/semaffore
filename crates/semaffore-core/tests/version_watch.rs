@@ -66,7 +66,7 @@ async fn publish(registry: &Registry, setup: &SegmentSetup, yaml: &str) -> Arc<S
     handle.0
 }
 
-/// Publish the same segments again, as the flag pass does at every pass (it stores a snapshot whether or not a set changed).
+/// Publish the same segments again in a new snapshot, as a pass does that found a change of another flag set.
 fn republish(registry: &Registry, segments: &Arc<Segments>) {
     let set = semaffore_testhelpers::flag_set(
         "set".to_owned(),

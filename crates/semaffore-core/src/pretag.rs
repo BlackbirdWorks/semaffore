@@ -21,9 +21,9 @@ struct Table {
 }
 
 /// The table of a flag set, made by the first bulk evaluation. A clone starts empty (it may be changed before it is
-/// published), and the table is no part of what makes two flag sets equal. The loader shares it with the next snapshot
-/// when the content is the same: every pass publishes new flag sets, and a new generation for
-/// each would drop all that is remembered.
+/// published), and the table is no part of what makes two flag sets equal. A flag set that is
+/// made again with the same content, for example under other API keys, shares it: a new generation would drop all that
+/// is remembered.
 #[derive(Debug, Default)]
 pub(crate) struct PreTags(Arc<OnceLock<Table>>);
 
