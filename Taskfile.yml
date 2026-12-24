@@ -71,6 +71,7 @@ tasks:
     desc: cargo-deny (CI job deny; needs cargo-deny installed)
     cmds:
       - cargo deny --locked check
+      - cargo deny --manifest-path fuzz/Cargo.toml --locked check advisories bans sources
   secrets-check:
     desc: gitleaks over the tree and over every commit (CI job secrets; needs gitleaks on PATH)
     cmds:

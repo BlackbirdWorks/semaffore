@@ -227,6 +227,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/deny.tgz" -C "$RUNNER_TEMP" --strip-components=1 --wildcards '*/cargo-deny'
       - name: Check advisories, bans, licenses and sources
         run: '"$RUNNER_TEMP/cargo-deny" --locked check'
+      # fuzz/ is a workspace of its own with its own lock file. No licence check there: libfuzzer-sys is partly NCSA,
+      # which the policy does not allow, and the fuzz binaries are not distributed.
+      - name: Check advisories, bans and sources of the fuzz workspace
+        run: '"$RUNNER_TEMP/cargo-deny" --manifest-path fuzz/Cargo.toml --locked check advisories bans sources'
 
   # Secret scan of every commit of the pull request (the whole history on a push to main). Pinned release binary with checksum. Local equivalent: task secrets-check.
   secrets:
