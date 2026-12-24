@@ -1094,6 +1094,7 @@ impl Bootstrap {
         // a connection that cannot be served is told before the typed reading, which may refuse the file for something
         // else first. A tree too deep for this reading is left to the typed one, which names the unknown key as
         // semaphore does.
+        ConfigError::read_blocks(text)?;
         let tree = ConfigError::read_bootstrap::<AnyKeys>(text);
         if let Ok(Some(AnyKeys(tree))) = &tree {
             // first: every text told after this holds only names that passed

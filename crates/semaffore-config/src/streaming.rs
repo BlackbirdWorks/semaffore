@@ -431,7 +431,7 @@ impl EventStream {
 /// The bounds of one segment whose members are written into a rule.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct SegmentSize {
+pub(crate) struct SegmentSize {
     ids: Option<i64>,
     #[serde(default, deserialize_with = "size")]
     bytes: Option<ByteSize>,
@@ -482,6 +482,11 @@ impl Default for Form {
 }
 
 impl InProcess {
+    /// Neither a boolean nor an object was written.
+    pub(crate) const fn refused(self) -> bool {
+        matches!(self.0, Form::Refused)
+    }
+
     fn object(&self) -> InProcessObject {
         match self.0 {
             Form::Object(object) => object,

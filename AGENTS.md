@@ -16,8 +16,8 @@ Working rules of this repository.
 - Gates before a commit: see "Tools and before committing" at the end; its `cargo clippy` line is the full one, with
   `--all-targets --all-features`.
 - Parity: this relay acts exactly like the Go relay `semaphore` for OFREP, S3 flag sets and Valkey segments. A
-  behaviour difference is a defect. Port the Go function and its Go test one to one, do not paraphrase. Streams,
-  Prometheus and the admin API are out of scope. Correctness and parity come first; performance is never a merge gate.
+  behaviour difference is a defect. Port the Go function and its Go test one to one, do not paraphrase. Streams and
+  in-process evaluation are in scope; the Prometheus endpoint and the admin API are out. Correctness and parity come first; performance is never a merge gate.
 - Pull request text says what is left undone.
 - No machine-local paths, hostnames or session links in the repository, commits or pull requests.
 - No `println!`, `eprintln!` or `dbg!`; log with `tracing`. No commented-out code, no debug output in a commit.

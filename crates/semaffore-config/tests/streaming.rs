@@ -9,8 +9,10 @@ use semaffore_config::{Bootstrap, ConfigError};
 
 const HEAD: &str = "version: 2\nconnections:\n  c: {type: file, path: flags}\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n";
 
-const UNKNOWN_STREAMS: &str = "yaml: server.streams: unknown field `maxConnection`, expected one of `sse`, `websocket`, `maxConnections`, `maxConnectionsPerKey`, `maxAnonymousConnections`, `reconnectMin`, `reconnectMax`, `allowedOrigins`";
-const UNKNOWN_BOUND: &str = "yaml: server.inProcessEvaluation.maxInlinedSegmentSize: unknown field `count`, expected `ids` or `bytes`";
+const UNKNOWN_STREAMS: &str =
+    "yaml: server.streams.maxConnection: unknown key: \"maxConnection\"";
+const UNKNOWN_BOUND: &str =
+    "yaml: server.inProcessEvaluation.maxInlinedSegmentSize.count: unknown key: \"count\"";
 
 /// `https://user:pw@a.example.com`
 const ORIGIN_WITH_CREDENTIALS: &str = "aHR0cHM6Ly91c2VyOnB3QGEuZXhhbXBsZS5jb20=";
@@ -308,6 +310,61 @@ fn a_value_that_does_not_read_is_told_in_the_words_of_semaphore() {
     ] {
         let want = vec![format!("yaml: {path}: {reason}")];
         assert_eq!(refusals(&format!("  {server}")), want, "{server}");
+    }
+}
+
+/// The walker of semaphore tells every fault of the file at once, in the order of the file.
+#[test]
+fn every_value_that_does_not_read_is_told_at_once() {
+    const TWICE: &str = "duplicate name: key written twice";
+    for (name, server, want) in [
+        (
+            "two bad values",
+            "  streams: {sse: 1, maxConnections: a}",
+            vec![
+                "server.streams.sse: expected a boolean".to_owned(),
+                "server.streams.maxConnections: expected an integer".to_owned(),
+            ],
+        ),
+        (
+            "blocks in the order of the file, lists by entry",
+            "  collector: {banana: 1}\n  streams:\n    allowedOrigins: [1, ~]\n    zzq: 2\n  inProcessEvaluation: yes please",
+            vec![
+                "server.collector.banana: unknown key: \"banana\"".to_owned(),
+                "server.streams.allowedOrigins[0]: expected a string".to_owned(),
+                "server.streams.allowedOrigins[1]: required value missing: empty list entry"
+                    .to_owned(),
+                "server.streams.zzq: unknown key: \"zzq\"".to_owned(),
+                "server.inProcessEvaluation: expected a boolean or an object".to_owned(),
+            ],
+        ),
+        (
+            "a merge key and a key that is no string",
+            "  streams: {<<: 1, 1: 2}",
+            vec![
+                "server.streams.<<: unknown key: \"<<\"".to_owned(),
+                "server.streams.1: unknown key: \"1\"".to_owned(),
+            ],
+        ),
+        (
+            "a key written twice",
+            "  streams: {sse: true, sse: false}",
+            vec![format!("server.streams.sse: {TWICE}")],
+        ),
+        (
+            "a block and a bound written twice",
+            "  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 1, ids: 2}}\n  inProcessEvaluation: true",
+            vec![
+                format!("server.inProcessEvaluation.maxInlinedSegmentSize.ids: {TWICE}"),
+                format!("server.inProcessEvaluation: {TWICE}"),
+            ],
+        ),
+    ] {
+        let got: Vec<String> = refusals(server)
+            .iter()
+            .map(|line| line.trim_start_matches("yaml: ").to_owned())
+            .collect();
+        assert_eq!(got, want, "{name}");
     }
 }
 

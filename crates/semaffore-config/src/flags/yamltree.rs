@@ -19,6 +19,7 @@ use serde::de::value::StrDeserializer;
 use serde::de::{self, IntoDeserializer, Visitor};
 use yaml_serde::{Number, Value};
 
+mod blocks;
 mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
@@ -114,6 +115,14 @@ impl ReadError {
         let mut marked = self.marked();
         marked.at = marked.at.or(Some(place));
         Self::Marked(Box::new(marked))
+    }
+
+    fn is_unknown_field(&self) -> bool {
+        match self {
+            Self::Decode(message) => message.starts_with("unknown field"),
+            Self::Marked(marked) => marked.error.is_unknown_field(),
+            Self::Reason(_) => false,
+        }
     }
 
     /// The error one step further out: the key or index that led to the node.
