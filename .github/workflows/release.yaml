@@ -99,13 +99,14 @@ concurrency:
 
 env:
   # cosign: the version that signs and verifies (v3 writes the bundle format). GoReleaser is pinned in
-  # .github/goreleaser-version; zig, cargo-zigbuild and cargo-about in .github/ci-scripts/install-release-tools.sh.
+  # .github/tools.yaml, with zig, cargo-zigbuild and cargo-about.
   COSIGN_VERSION: "v3.1.5"
   # Certificate identity of every signature this workflow makes: this file as it is on main, nothing else. A signature
   # made by a run on any other ref has another identity and fails every verification below.
   IDENTITY: "https://github.com/BlackbirdWorks/semaffore/.github/workflows/release.yaml@refs/heads/main"
   ISSUER: "https://token.actions.githubusercontent.com"
   GH_MIN_VERSION: "2.86.0"
+  AUDITABLE_VERSION: "0.7.8"
 
 defaults:
   run:
@@ -222,6 +223,9 @@ jobs:
           COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
+      - name: Install toolkit
+        continue-on-error: true
+        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
       - name: Cross-build the instrumented binary
         id: instrument
         continue-on-error: true
@@ -229,7 +233,10 @@ jobs:
         env:
           SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          .github/ci-scripts/pgo-step.sh .github/ci-scripts/install-release-tools.sh build
+          .github/ci-scripts/pgo-step.sh toolkit tool install --manifest .github/tools.yaml --dest "$HOME/.cargo/bin" goreleaser zig cargo-zigbuild cargo-about
+          .github/ci-scripts/pgo-step.sh rustup toolchain install
+          .github/ci-scripts/pgo-step.sh rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+          .github/ci-scripts/pgo-step.sh cargo install --locked cargo-auditable --version "$AUDITABLE_VERSION"
           PGO_CARGO=zigbuild .github/ci-scripts/pgo-step.sh .github/ci-scripts/pgo-train.sh instrument aarch64-unknown-linux-gnu.2.36 "$RUNNER_TEMP/semaffore-instrumented"
       - name: Upload the instrumented binary
         id: upload
@@ -337,7 +344,18 @@ jobs:
         run: |
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Install the release tools
-        run: .github/ci-scripts/install-release-tools.sh build
+        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        with:
+          manifest: .github/tools.yaml
+          tools: goreleaser zig cargo-zigbuild cargo-about
+          dest: /home/runner/.cargo/bin
+      # Two commands: `toolchain install` without a toolchain name installs what rust-toolchain.toml says and ignores
+      # --target without a word. cargo-auditable is built from its crates.io source.
+      - name: Add the linux targets and cargo-auditable
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+          cargo install --locked cargo-auditable --version "$AUDITABLE_VERSION"
       - name: Install syft (SBOMs)
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - name: Set up QEMU
@@ -483,7 +501,18 @@ jobs:
         run: |
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Install the release tools
-        run: .github/ci-scripts/install-release-tools.sh build
+        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        with:
+          manifest: .github/tools.yaml
+          tools: goreleaser zig cargo-zigbuild cargo-about
+          dest: /home/runner/.cargo/bin
+      # Two commands: `toolchain install` without a toolchain name installs what rust-toolchain.toml says and ignores
+      # --target without a word. cargo-auditable is built from its crates.io source.
+      - name: Add the linux targets and cargo-auditable
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+          cargo install --locked cargo-auditable --version "$AUDITABLE_VERSION"
       - name: Install toolkit
         uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
       - name: Build the binaries (nothing is archived, signed or published here)
@@ -703,7 +732,11 @@ jobs:
           PREBUILT: ${{ runner.temp }}/prebuilt
         run: cp "$PREBUILT/release/THIRD_PARTY_LICENSES.txt" release/THIRD_PARTY_LICENSES.txt
       - name: Install GoReleaser (no compiler, no cargo)
-        run: .github/ci-scripts/install-release-tools.sh publish
+        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        with:
+          manifest: .github/tools.yaml
+          tools: goreleaser
+          dest: /home/runner/.cargo/bin
       - name: Install syft (SBOMs)
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - name: Set up QEMU

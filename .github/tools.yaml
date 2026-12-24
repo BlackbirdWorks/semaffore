@@ -25,3 +25,24 @@ tools:
     version: "1.33.1"
     url: https://github.com/zizmorcore/zizmor/releases/download/v{version}/zizmor-x86_64-unknown-linux-gnu.tar.gz
     sha256: 3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43
+  # the release tools (release.yaml); cargo-auditable is built from its crates.io source there
+  goreleaser:
+    version: "v2.20.6"
+    url: https://github.com/goreleaser/goreleaser/releases/download/{version}/goreleaser_Linux_x86_64.tar.gz
+    sha256: 73322553fcadde34cb79b8f889d97f08065d9eb33d54aa99a14500fd3c3def02
+  zig:
+    version: "0.15.2"
+    url: https://ziglang.org/download/{version}/zig-x86_64-linux-{version}.tar.xz
+    sha256: 02aa270f183da276e5b5920b1dac44a63f1a49e55050ebde3aecc9eb82f93239
+    tree: true
+    strip_components: 1
+  cargo-zigbuild:
+    version: "0.25.1"
+    url: https://github.com/rust-cross/cargo-zigbuild/releases/download/v{version}/cargo-zigbuild-x86_64-unknown-linux-gnu.tar.xz
+    sha256: 58b40e7992d49d967f0f024577d608524ef10dc125ea6edc5aa9ab5828c80ecd
+    strip_components: 1
+  cargo-about:
+    version: "0.9.3"
+    url: https://github.com/EmbarkStudios/cargo-about/releases/download/{version}/cargo-about-{version}-x86_64-unknown-linux-musl.tar.gz
+    sha256: 3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4
+    strip_components: 1

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests of the repo-specific release scripts (install-release-tools.sh and the pgo-*.sh scripts) against scratch data.
+# Tests of the pgo-*.sh scripts, and of the targets release.yaml adds, against scratch data.
 # No registry, no network, nothing is published. Run from anywhere: bash .github/ci-scripts/test-release-scripts.sh
 set -euo pipefail
 
@@ -13,22 +13,13 @@ ok() { pass=$((pass + 1)); echo "ok   $1"; }
 bad() { failed=$((failed + 1)); echo "FAIL $1"; }
 
 
-# install-release-tools.sh build: the cross targets must end up installed. The fake rustup does what rustup does:
-# `toolchain install` without a toolchain name installs what rust-toolchain.toml says and ignores --target.
-mkdir -p "$work/tools/bin"
-for tool in cargo curl sha256sum tar sudo; do printf '#!/usr/bin/env bash\nexit 0\n' > "$work/tools/bin/$tool"; done
-cat > "$work/tools/bin/rustup" <<'FAKE'
-#!/usr/bin/env bash
-if [[ "$1 $2" == "target add" ]]; then shift 2; printf '%s\n' "$@" >> "$FAKE_TARGETS"; fi
-FAKE
-chmod +x "$work/tools/bin/"*
-: > "$work/tools/targets"
-PATH="$work/tools/bin:$PATH" FAKE_TARGETS="$work/tools/targets" "$here/install-release-tools.sh" build > "$work/tools/out" 2>&1 || true
-got=$(sort "$work/tools/targets" | tr '\n' ' ')
-if [[ "$got" == "aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu " ]]; then
-  ok "install tools: both linux targets are added"
+# release.yaml: the cross targets are added by name in each of the three jobs that build (`rustup toolchain install`
+# without a toolchain name ignores --target).
+got=$(grep -c 'rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu$' "$here/../workflows/release.yaml" || true)
+if [[ "$got" == 3 ]]; then
+  ok "release.yaml: both linux targets are added in the three build jobs"
 else
-  bad "install tools: both linux targets are added (got '$got')"
+  bad "release.yaml: both linux targets are added in the three build jobs (found $got)"
 fi
 
 # pgo-step.sh: an allowed failure keeps its exit status and says why in its output; so do warnings of a step that passed.
