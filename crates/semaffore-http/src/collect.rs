@@ -29,8 +29,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt as _;
 use semaffore_core::events::{
-    ClientEvent, ENTRY_BYTES, EventIntake, EventKind, FeatureEvent, MAX_ENTRIES, MAX_STRING_BYTES,
-    MAX_VALUE_BYTES, MAX_VALUE_DEPTH, TrackingEvent,
+    ClientEvent, ENTRY_BYTES, EventIntake, EventKind, FeatureEvent, Handed, MAX_ENTRIES,
+    MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, TrackingEvent,
 };
 use semaffore_core::state::FlagSetState;
 use semaffore_core::trace::{Attr, SpanKind, Trace};
@@ -468,29 +468,33 @@ fn take(
     set.map_err(CollectError::Refused)?;
     intake.count(batch.received, batch.invalid, batch.not_public);
     intake.count_oversized(batch.oversized);
-    if batch.invalid > 0 || batch.not_public > 0 || batch.oversized > 0 || batch.millis > 0 {
-        tracing::debug!(
-            events = batch.received,
-            invalid = batch.invalid,
-            creation_date_in_milliseconds = batch.millis,
-            not_public = batch.not_public,
-            oversized = batch.oversized,
-            "events of the collector that were not taken as they were"
-        );
-    }
     let mut taken = Taken {
         received: batch.received,
         features: 0,
         tracking: 0,
     };
+    // those that did not fit, and those that the intake finds over a bound
+    let mut oversized = batch.oversized;
     for event in batch.events {
         let count = match event.kind() {
             EventKind::Feature => &mut taken.features,
             EventKind::Tracking => &mut taken.tracking,
         };
-        if intake.hand(event) {
-            *count = count.saturating_add(1);
+        match intake.hand(event) {
+            Handed::Taken => *count = count.saturating_add(1),
+            Handed::Oversized => oversized = oversized.saturating_add(1),
+            Handed::Refused => {}
         }
+    }
+    if batch.invalid > 0 || batch.not_public > 0 || oversized > 0 || batch.millis > 0 {
+        tracing::debug!(
+            events = batch.received,
+            invalid = batch.invalid,
+            creation_date_in_milliseconds = batch.millis,
+            not_public = batch.not_public,
+            oversized,
+            "events of the collector that were not taken as they were"
+        );
     }
     Ok(taken)
 }
@@ -1176,11 +1180,12 @@ enum Kind {
     Object(u32),
 }
 
-/// The kinds of the members of the objects of one value, which is what the rule on a repeated name needs. One table for
+/// The kinds of the members of the objects of one value, which is what the rule on a repeated name needs, each with the
+/// room that its copy took. One table for
 /// all objects: a table for each would cost a node of its own, many times the bytes that the object takes in the body.
 #[derive(Default)]
 struct Members<'de> {
-    kinds: BTreeMap<(u32, Cow<'de, str>), Kind>,
+    kinds: BTreeMap<(u32, Cow<'de, str>), (Kind, usize)>,
     objects: u32,
 }
 
@@ -1200,6 +1205,8 @@ struct Keep<'k> {
     text: usize,
     /// The bytes left of the whole value, as `within_bounds` counts them.
     room: &'k mut usize,
+    /// The room that the value in `slot` took when it was kept, so that it is never gone over to size it.
+    taken: usize,
 }
 
 impl<'k> Keep<'k> {
@@ -1210,6 +1217,7 @@ impl<'k> Keep<'k> {
             entries: usize::MAX,
             text: MAX_VALUE_BYTES,
             room,
+            taken: 0,
         }
     }
 
@@ -1221,6 +1229,7 @@ impl<'k> Keep<'k> {
             entries: MAX_ENTRIES,
             text: MAX_STRING_BYTES,
             room,
+            taken: 0,
         }
     }
 
@@ -1243,29 +1252,13 @@ impl<'k> Keep<'k> {
             entries: self.entries,
             text: self.text,
             room: self.room,
+            taken: 0,
         }
     }
 
     /// Whether one more entry is copied to a value that has `len`.
     const fn has_room(&self, len: usize) -> bool {
         self.depth > 0 && len <= self.entries && *self.room > 0
-    }
-}
-
-/// The room that a copy took, counted as `Keep` charges it.
-fn copy_bytes(value: &Value) -> usize {
-    match value {
-        Value::Null | Value::Bool(_) | Value::Number(_) => ENTRY_BYTES,
-        Value::String(text) => text.len(),
-        Value::Array(items) => items.iter().fold(0, |sum, item| {
-            sum.saturating_add(ENTRY_BYTES)
-                .saturating_add(copy_bytes(item))
-        }),
-        Value::Object(entries) => entries.iter().fold(0, |sum, (name, item)| {
-            sum.saturating_add(ENTRY_BYTES)
-                .saturating_add(name.len())
-                .saturating_add(copy_bytes(item))
-        }),
     }
 }
 
@@ -1324,7 +1317,7 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
         if let Some(mut keep) = self.keep {
             // only an object is still there to give back: the parent did so for the other kinds
             if keep.slot.is_object() {
-                keep.give_back(copy_bytes(keep.slot));
+                keep.give_back(keep.taken);
             }
             keep.charge(ENTRY_BYTES);
             *keep.slot = Value::Null;
@@ -1424,29 +1417,47 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
             *keep.slot = Value::Object(Map::new());
         }
         while let Some(Name(name)) = access.next_key::<Name<'de>>()? {
+            let member = (object, name);
+            let known = self.members.kinds.get(&member).copied();
+            if known.is_none() {
+                self.tally.name();
+            }
+            let (mut kind, mut taken) = known.unwrap_or_default();
+            // what an object already holds under this name: the new one is merged into it
+            let mut merged = 0;
             let copy = keep.as_mut().and_then(|keep| {
                 let Value::Object(entries) = &*keep.slot else {
                     return None;
                 };
+                // nothing is looked up for a repeat once the room is used up
+                if self.tally.cut {
+                    return None;
+                }
+                let name = member.1.as_ref();
                 let node = if entries.is_empty() {
                     OBJECT_BYTES
                 } else {
                     ENTRY_COPY_BYTES
                 };
-                // the entry is charged again; its value too, except an object, which the new one is merged into
-                let again = entries.get(name.as_ref()).map(|old| {
-                    let value = if old.is_object() { 0 } else { copy_bytes(old) };
-                    ENTRY_BYTES.saturating_add(name.len()).saturating_add(value)
-                });
-                let fits = !self.tally.cut
-                    && (again.is_some() || keep.has_room(entries.len()))
+                let old = entries.get(name).map(Value::is_object);
+                let fits = (old.is_some() || keep.has_room(entries.len()))
                     && self.tally.copy(node.saturating_add(name.len()));
                 fits.then(|| {
-                    keep.give_back(again.unwrap_or(0));
-                    keep.charge(ENTRY_BYTES.saturating_add(name.len()));
-                    name.as_ref().to_owned()
+                    // the entry is charged again; its value too, except an object
+                    let entry = ENTRY_BYTES.saturating_add(name.len());
+                    if let Some(object) = old {
+                        let value = if object { 0 } else { taken };
+                        keep.give_back(entry.saturating_add(value));
+                    }
+                    if old == Some(true) {
+                        merged = taken;
+                    }
+                    keep.charge(entry);
+                    name.to_owned()
                 })
             });
+            let before = keep.as_ref().map_or(0, |keep| *keep.room);
+            let copied = copy.is_some();
             let entry = match (copy, keep.as_mut()) {
                 (Some(copy), Some(keep)) => {
                     let Keep {
@@ -1455,6 +1466,7 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
                         entries,
                         text,
                         room,
+                        taken: _,
                     } = keep;
                     slot.as_object_mut().map(|map| Keep {
                         slot: map.entry(copy).or_insert(Value::Null),
@@ -1462,23 +1474,24 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
                         entries: *entries,
                         text: *text,
                         room,
+                        taken: merged,
                     })
                 }
                 _ => None,
             };
-            let member = (object, name);
-            let known = self.members.kinds.get(&member).copied();
-            if known.is_none() {
-                self.tally.name();
-            }
-            let mut kind = known.unwrap_or_default();
             access.next_value_seed(Check {
                 kind: &mut kind,
                 members: &mut *self.members,
                 tally: &mut *self.tally,
                 keep: entry,
             })?;
-            self.members.kinds.insert(member, kind);
+            if copied && let Some(keep) = keep.as_ref() {
+                let after = *keep.room;
+                taken = merged
+                    .saturating_add(before.saturating_sub(after))
+                    .saturating_sub(after.saturating_sub(before));
+            }
+            self.members.kinds.insert(member, (kind, taken));
         }
         Ok(())
     }

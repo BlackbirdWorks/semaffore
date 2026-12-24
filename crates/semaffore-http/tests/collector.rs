@@ -24,6 +24,7 @@ use semaffore_core::usage::UsageLedger;
 use semaffore_eval::Queries;
 use semaffore_http::collect::{Admission, Budget, COLLECT, CollectError, Limits, decode_events};
 use semaffore_http::server::{AppState, MainService, Settings, router};
+use semaffore_testhelpers::capture_logs;
 use semaffore_testhelpers::{FixedClock, capture_all_logs};
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
@@ -1549,4 +1550,44 @@ async fn a_body_that_cannot_be_read_is_answered_500() {
     let got = answer(&relay, post(Body::from_stream(broken))).await;
     let want = "{\"message\":\"Internal Server Error\"}\n".to_owned();
     assert_eq!(got, (StatusCode::INTERNAL_SERVER_ERROR, want));
+}
+
+/// Once the copies of an event have used up their room, the old value of a repeated member stays. Its size was stored
+/// when it was kept, so no repeat goes over it: a body under the default limit with a large kept value and tens of
+/// thousands of repeats of its name.
+#[test]
+fn repeats_after_the_room_is_used_up_leave_the_kept_value_alone() {
+    let three = |item: &str| format!("[{}]", vec![item; 65].join(","));
+    let large = three(&three(&three("0")));
+    let repeats = r#","a":[]"#.repeat(60_000);
+    let body =
+        format!(r#"{{"events":[{{"key":"pub","metadata":{{"a":{large}{repeats}}}}},{FEATURE}]}}"#);
+    assert!(body.len() <= 1 << 20, "{}", body.len());
+    let admission = Admission {
+        limit: 2,
+        has_flag: &|_| true,
+        takes: &|_| true,
+    };
+    let batch = decode_events(body.as_bytes(), &admission).unwrap();
+    assert_eq!(
+        (batch.received, batch.events.len(), batch.oversized),
+        (2, 1, 1)
+    );
+    let most = 48 * u64::try_from(body.len()).unwrap() + (64 << 10);
+    assert!(batch.held <= most, "{} > {most}", batch.held);
+}
+
+/// The line about events that were not taken counts every oversized one: those that did not fit the copies and those
+/// that are over a bound when they are handed over.
+#[tokio::test]
+async fn the_log_line_counts_every_oversized_event() {
+    let long = "k".repeat(4096);
+    let event = format!(r#"{{"kind":"feature","key":"pub","source":"{long}"}}"#);
+    let sink = Recorder::new(u64::MAX, None);
+    let relay = relay(Some(sink), Limits::default(), Vec::new());
+    let logs = capture_logs();
+    let got = answer(&relay, post(list(&[&event, FEATURE, &event]))).await;
+    assert_eq!(got, (StatusCode::OK, ingested(1)));
+    assert_eq!(logs.lines_with("oversized=2"), 1, "{}", logs.text());
+    assert!(!logs.text().contains(&long), "an event in a log line");
 }

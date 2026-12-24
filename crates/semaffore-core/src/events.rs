@@ -244,6 +244,17 @@ pub struct EventCounts {
     pub oversized: u64,
 }
 
+/// What became of an event that was handed to [`EventIntake::hand`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Handed {
+    /// An exporter took it.
+    Taken,
+    /// No exporter takes its kind, or the one that does had no room.
+    Refused,
+    /// It is over a bound.
+    Oversized,
+}
+
 /// The way of the events of clients to the exporters, with its counts.
 ///
 /// ```
@@ -287,21 +298,22 @@ impl EventIntake {
         self.sink.as_ref().is_some_and(|sink| sink.takes(kind))
     }
 
-    /// Hand one event to the exporters and say whether it was taken. An event over a bound is counted and dropped.
+    /// Hand one event to the exporters and say what became of it. An event over a bound is counted and dropped.
     #[must_use]
-    pub fn hand(&self, event: ClientEvent) -> bool {
+    pub fn hand(&self, event: ClientEvent) -> Handed {
         let Some(sink) = self.sink.as_ref().filter(|sink| sink.takes(event.kind())) else {
-            return false;
+            return Handed::Refused;
         };
         if !event.within_bounds() {
             self.oversized.fetch_add(1, Ordering::Relaxed);
-            return false;
+            return Handed::Oversized;
         }
-        let taken = sink.accept(event);
-        if taken {
+        if sink.accept(event) {
             self.ingested.fetch_add(1, Ordering::Relaxed);
+            Handed::Taken
+        } else {
+            Handed::Refused
         }
-        taken
     }
 
     /// Count the events of one accepted request: all of them, the invalid ones and the ones of a foreign flag.
