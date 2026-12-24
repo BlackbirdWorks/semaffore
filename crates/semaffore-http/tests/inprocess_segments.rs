@@ -446,41 +446,280 @@ async fn a_request_that_joins_a_build_of_older_members_gets_the_newer_ones() {
     }
 }
 
-/// A rule over several lines that the parser does not take once it names a segment is served switched off, as semaphore
-/// serves it (its rewrite reads the text as written, the evaluation joins the lines first). The refusal texts differ, so
-/// these shapes are no recorded rows.
-#[tokio::test]
-async fn a_rule_that_semaphore_cannot_rewrite_is_switched_off() {
-    const TERM: &str = r#"targetingKey in segment("s")"#;
-    for (name, query) in [
-        ("or ends a line", format!("{TERM} or\nplan eq \"p\"\n")),
-        ("or starts a line", format!("{TERM}\nor plan eq \"p\"\n")),
-        (
-            "the term is split",
-            "targetingKey in\n  segment(\n    \"s\"\n  )\n".to_owned(),
-        ),
-        (
-            "carriage returns",
-            format!("{TERM} or\r\nplan eq \"p\"\r\n"),
-        ),
-        (
-            "a tab starts a line",
-            format!("plan eq \"p\" and\n\t{TERM}\n"),
-        ),
-        ("a group over lines", format!("(\n  {TERM}\n)\n")),
-    ] {
-        let case = Case {
-            flags: FLAG.replace(
-                r#"'targetingKey in segment("s")'"#,
-                &serde_json::to_string(&query).expect("a string"),
-            ),
-            ..Case::of(STATIC)
+/// A flag whose only rule has the query given as a YAML scalar: the text after `query:`, with its lines.
+fn shape_flag(name: &str, scalar: &str) -> String {
+    format!(
+        "{name}:\n  variations: {{on: true, off: false}}\n  targeting:\n    - name: shape\n      query: {scalar}\n      variation: on\n  defaultRule: {{name: default, variation: off}}\n"
+    )
+}
+
+/// The answers of the relay for `contexts`, each as value and variant.
+async fn evaluated(relay: &Relay, flag: &str, contexts: &[Value]) -> Vec<(Value, Value)> {
+    let mut answers = Vec::with_capacity(contexts.len());
+    for context in contexts {
+        let request = Request::post(format!("/ofrep/v1/evaluate/flags/{flag}"))
+            .header("x-api-key", key())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "context": context }).to_string()))
+            .expect("request");
+        let response = match router(relay.state.clone()).oneshot(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
         };
-        let relay = Relay::new(&case, Some(InProcess::default()));
-        let [(_, body), _] = relay.answers(false).await;
-        let body: Value = serde_json::from_str(&body).expect("JSON");
-        assert_eq!(body["flags"]["f"]["disable"], json!(true), "{name}");
+        assert_eq!(response.status(), StatusCode::OK, "{flag}: {context}");
+        let body = response.into_body().collect().await.expect("body");
+        let body: Value = serde_json::from_slice(&body.to_bytes()).expect("JSON");
+        answers.push((body["value"].clone(), body["variant"].clone()));
     }
+    answers
+}
+
+/// The flags of `names` whose configuration, served to an in-process provider and evaluated with no segment, does not
+/// answer as the relay does: refused, or another answer.
+async fn unlike_the_relay(case: &Case, names: &[&str], contexts: &[Value]) -> Vec<String> {
+    let relay = Relay::new(case, Some(InProcess::default()));
+    relay.load().await;
+    let [(_, body), _] = relay.answers(false).await;
+    let body: Value = serde_json::from_str(&body).expect("JSON");
+    let served = Relay::new(
+        &Case {
+            flags: body["flags"].to_string(),
+            ..Case::of(STATIC)
+        },
+        None,
+    );
+    let mut unlike = Vec::new();
+    for name in names {
+        let flag = &body["flags"][*name];
+        assert!(flag.is_object(), "{name}: the flag is served");
+        if flag["metadata"]
+            .get("semaphore_in_process_refused")
+            .is_some()
+        {
+            unlike.push(format!("{name} (refused)"));
+            continue;
+        }
+        assert!(
+            !flag.to_string().contains("segment("),
+            "{name}: no segment term is left"
+        );
+        if evaluated(&served, name, contexts).await != evaluated(&relay, name, contexts).await {
+            unlike.push(format!("{name} (another answer)"));
+        }
+    }
+    unlike
+}
+
+/// semaphore `TestEvaluator_ConfigBody_EqualsTheRelayAnswer`: whatever the lines of the query.
+#[tokio::test]
+async fn a_rule_over_lines_is_served_as_the_relay_answers_it() {
+    const MEMBER: &str = r#"targetingKey in segment("small")"#;
+    const PLAN: &str = r#"plan eq "pro""#;
+    let shapes = [
+        ("single-line", format!("'{MEMBER}'")),
+        (
+            "literal-strip",
+            format!("|-\n        {PLAN} or\n        {MEMBER}"),
+        ),
+        ("literal-keep-newline", format!("|\n        {MEMBER}")),
+        ("folded-keep-newline", format!(">\n        {MEMBER}")),
+        (
+            "folded-lines",
+            format!(">\n        {PLAN} or\n        {MEMBER}"),
+        ),
+        (
+            "folded-strip",
+            format!(">-\n        {PLAN} or\n        {MEMBER}"),
+        ),
+        (
+            "folded-more-indented",
+            format!(">\n        {PLAN} or\n          {MEMBER}"),
+        ),
+        ("and", format!("|-\n        {PLAN}\n        and {MEMBER}")),
+        ("or", format!("|-\n        {PLAN}\n        or {MEMBER}")),
+        (
+            "nested",
+            format!(
+                "|-\n        (\n          {PLAN} and (\n            {MEMBER}\n          )\n        ) or not (targetingKey pr)"
+            ),
+        ),
+        (
+            "term-split",
+            "|-\n        targetingKey in\n        segment(\"small\")".to_owned(),
+        ),
+        (
+            "space-before-newline",
+            r#""plan eq \"pro\" or \ntargetingKey in segment(\"small\")""#.to_owned(),
+        ),
+        (
+            "crlf",
+            r#""plan eq \"pro\"\r\nor targetingKey in segment(\"small\")\r\n""#.to_owned(),
+        ),
+        (
+            "leading-newline",
+            r#""\ntargetingKey in segment(\"small\")""#.to_owned(),
+        ),
+        (
+            "tab-indented",
+            r#""\ttargetingKey in segment(\"small\")""#.to_owned(),
+        ),
+        (
+            "quoted-value-over-lines",
+            format!("|-\n        note eq \"two\n        words\" or {MEMBER}"),
+        ),
+        (
+            "several-rules",
+            format!(
+                "|-\n        {MEMBER}\n      variation: on\n    - name: second\n      query: |\n        {PLAN} or\n        {MEMBER}"
+            ),
+        ),
+    ];
+    // the date is before the clock of the relay, the Unix epoch
+    let scheduled = format!(
+        "scheduled:\n  variations: {{on: true, off: false}}\n  defaultRule: {{name: default, variation: off}}\n  scheduledRollout:\n    - date: 1960-01-01T00:00:00Z\n      targeting:\n        - name: later\n          query: |\n            {PLAN} or\n            {MEMBER}\n          variation: on\n"
+    );
+    let flags: String = shapes
+        .iter()
+        .map(|(name, scalar)| shape_flag(name, scalar))
+        .chain([scheduled])
+        .collect();
+    let names: Vec<&str> = shapes
+        .iter()
+        .map(|(name, _)| *name)
+        .chain(["scheduled"])
+        .collect();
+    assert_eq!(names.len(), 18);
+    let case = Case {
+        flags,
+        ..Case::of("  - {name: small, members: [alice, bob]}\n")
+    };
+    let contexts = [
+        json!({"targetingKey": "alice"}),
+        json!({"targetingKey": "mallory"}),
+        json!({"targetingKey": "mallory", "plan": "pro"}),
+        json!({"targetingKey": "alice", "plan": "pro"}),
+        json!({"targetingKey": "mallory", "note": "two words"}),
+    ];
+    let unlike = unlike_the_relay(&case, &names, &contexts).await;
+    assert!(unlike.is_empty(), "{} of 18: {unlike:#?}", unlike.len());
+}
+
+/// The contexts of the Go table: every key with every set of attributes.
+fn every_subject() -> Vec<Value> {
+    let keys = [
+        "alice",
+        "robert",
+        "mallory",
+        "say hi",
+        "ünï ☃",
+        "a]b, c",
+        "O'Neil",
+        "say \"hi\"",
+        "back\\slash",
+        "or",
+        "in",
+        "x]",
+        "42",
+        "007",
+        "-5",
+        "Alice",
+    ];
+    let extras = [
+        json!({}),
+        json!({"plan": "platinum"}),
+        json!({"uid": 42}),
+        json!({"uid": 42.0}),
+        json!({"uid": "42"}),
+        json!({"uid": 42.5}),
+        json!({"uid": "4.2e1"}),
+        json!({"uid": "-0"}),
+        json!({"uid": -0.0}),
+        json!({"uid": -5}),
+        json!({"uid": "007"}),
+        json!({"uid": 7}),
+        json!({"uid": "alice"}),
+        json!({"uid": ""}),
+        json!({"uid": true}),
+        json!({"uid": "carol", "contact": "carol"}),
+        json!({"contact": "alice"}),
+        json!({"contact": "robert", "plan": "platinum"}),
+        json!({"user": {"id": "robert"}}),
+        json!({"user": {"id": 42.0}}),
+        json!({"user": {}}),
+    ];
+    keys.iter()
+        .flat_map(|key| {
+            extras.iter().map(move |extra| {
+                let mut context = extra.clone();
+                context["targetingKey"] = json!(key);
+                context
+            })
+        })
+        .collect()
+}
+
+/// semaphore `TestInternalFlag_InlineSegments_EqualsTheRelayAnswer`, through the served configuration.
+#[tokio::test]
+async fn a_written_flag_answers_as_the_relay_does_for_every_subject() {
+    let queries = [
+        ("member", r#"targetingKey in segment("beta")"#),
+        ("negated", r#"not (targetingKey in segment("beta"))"#),
+        (
+            "or",
+            r#"plan eq "platinum" or targetingKey in segment("beta")"#,
+        ),
+        (
+            "and-not-two",
+            r#"targetingKey in segment("beta") and not (contact in segment("other"))"#,
+        ),
+        (
+            "or-not",
+            r#"not (targetingKey in segment("other")) or contact in segment("beta")"#,
+        ),
+        ("nobody", r#"targetingKey in segment("nobody")"#),
+        ("not-empty", r#"not (targetingKey in segment("nobody"))"#),
+        ("attribute", r#"uid in segment("beta")"#),
+        ("not-attribute", r#"not (uid in segment("beta"))"#),
+        (
+            "nested-group",
+            r#"(plan eq "platinum" and (uid in segment("beta") or uid in segment("other"))) or not (uid pr)"#,
+        ),
+        (
+            "unicode-before",
+            r#"note eq "ünï ☃ ñandú" or targetingKey in segment("beta")"#,
+        ),
+        ("spaced", "targetingKey   in  segment( \"beta\" )"),
+        (
+            "mixed-in-group",
+            r#"not (plan eq "platinum" and not (targetingKey in segment("beta")))"#,
+        ),
+        (
+            "or-over-lines",
+            "plan eq \"platinum\" or\ntargetingKey in segment(\"beta\")\n",
+        ),
+        ("term-split", "targetingKey in\r\n  segment(\"beta\")"),
+        (
+            "group-over-lines",
+            "not (\n  plan eq \"platinum\"\n  and uid in segment(\"beta\")\n)",
+        ),
+    ];
+    let flags: String = queries
+        .iter()
+        .map(|(name, query)| {
+            let scalar = serde_json::to_string(query).expect("a string");
+            shape_flag(name, &scalar)
+        })
+        .collect();
+    let case = Case {
+        flags,
+        ..Case::of(
+            "  - {name: beta, members: [alice, robert, 'say hi', 'ünï ☃', 'a]b, c', \"O'Neil\", 'or', 'in', '007', 'x]']}\n  - {name: nobody, members: []}\n  - {name: other, members: [carol, alice]}\n",
+        )
+    };
+    let contexts = every_subject();
+    let names: Vec<&str> = queries.iter().map(|(name, _)| *name).collect();
+    let unlike = unlike_the_relay(&case, &names, &contexts).await;
+    assert!(unlike.is_empty(), "{} of 16: {unlike:#?}", unlike.len());
 }
 
 /// The readiness answers from what the publish computed: it writes no member list, which only a client asks for.
