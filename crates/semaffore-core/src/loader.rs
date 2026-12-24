@@ -3717,6 +3717,7 @@ impl Loader {
         let mut used: BTreeSet<ObjectId> = BTreeSet::new();
         // the files used, in the order of their definitions
         let mut read: Vec<(ObjectId, Option<ContentDigest>, Arc<SegmentsDocument>)> = Vec::new();
+        let mut unlisted = false;
         for entry in &def.segment_entries {
             let connection = entry
                 .connection
@@ -3745,11 +3746,8 @@ impl Loader {
                         self.note_unlisted_entry(owner, "segments", &id, kept);
                     }
                     self.build_partial = true;
-                    if let Some(handle) = self.keep_provider(def) {
-                        return Some(handle);
-                    }
-                    // semaphore: the set serves its last good version, else nothing; never without these segments
-                    self.lacks.segments = true;
+                    // every entry is listed and judged before the held provider is kept
+                    unlisted = true;
                     continue;
                 }
             };
@@ -3776,6 +3774,13 @@ impl Loader {
                     self.record_segments(id, copy);
                 }
             }
+        }
+        if unlisted {
+            if let Some(handle) = self.keep_provider(def) {
+                return Some(handle);
+            }
+            // semaphore: the set serves its last good version, else nothing; never without these segments
+            self.lacks.segments = true;
         }
         self.made.segment_ids = Some(used);
         // the later definition of a name stands

@@ -159,14 +159,14 @@ impl Round {
 
     /// Whether a read of this round gave the key that could not be listed.
     #[must_use]
-    pub fn read_in_place(&self, connection: &str, key: &str) -> bool {
+    pub(crate) fn read_in_place(&self, connection: &str, key: &str) -> bool {
         self.judged
             .contains(&(connection.to_owned(), key.to_owned()))
     }
 
     /// Keep that a read gave the key that could not be listed until the round ends: read at every pass, more such keys
     /// than the limit allows would keep the round, and so the listings, for good.
-    pub fn keep_read_in_place(&mut self, connection: &str, key: &str) {
+    pub(crate) fn keep_read_in_place(&mut self, connection: &str, key: &str) {
         self.judged.insert((connection.to_owned(), key.to_owned()));
     }
 
