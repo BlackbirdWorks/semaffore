@@ -51,7 +51,7 @@ yaml_serde = "0.10"
 libyaml-rs = "=0.3.0"
 thiserror = "2"
 # the segment answer cache: constant time hit and eviction (it is already in the tree through the AWS SDK)
-lru = "0.18"
+lru = "0.19"
 base64 = "0.23"
 # test certificates only
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
