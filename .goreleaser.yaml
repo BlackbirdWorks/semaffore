@@ -1,7 +1,8 @@
 version: 2
 
 # Needs on PATH: rustup with the pinned toolchain, zig and cargo-zigbuild (goreleaser's Rust builder runs
-# `cargo zigbuild`), cargo-about (third-party licence notice), syft (SBOMs), cosign (signature). The release
+# `cargo zigbuild`), cargo-auditable (the crate list inside the binary), cargo-about (third-party licence notice), syft
+# (SBOMs), cosign (signature). The release
 # workflow installs each at an exact version; `task release-snapshot` runs the same file locally.
 before:
   hooks:
@@ -19,7 +20,8 @@ builds:
       - aarch64-unknown-linux-gnu.2.36
     # The publish job of the release workflow compiles nothing: with SEMAFFORE_PREBUILT=<dir> the build step is
     # .github/ci-scripts/import-binary.sh, which puts the binary the build job compiled where GoReleaser looks for it.
-    tool: '{{ if index .Env "SEMAFFORE_PREBUILT" }}.github/ci-scripts/import-binary.sh{{ else }}cargo{{ end }}'
+    # Built through `cargo auditable`, which embeds the dependency list that the SBOMs are made from.
+    tool: '{{ if index .Env "SEMAFFORE_PREBUILT" }}.github/ci-scripts/import-binary.sh{{ else }}.github/ci-scripts/auditable-cargo.sh{{ end }}'
     command: zigbuild
     flags:
       - --release
