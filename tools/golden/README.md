@@ -84,7 +84,7 @@ base64. Usage:
 
 ## Generated JSON Logic expressions
 
-`jsonlogic/main.go` answers, with the JSON Logic library that semaphore uses, the cases that
+`jsonlogic/main.go` answers, with the JSON Logic library that semaphore uses (v3.12.2 in its go.mod), the cases that
 `crates/semaffore-rules/tests/jsonlogic_generated.rs` generates from a fixed seed. After a change of the generator, run
 the test once (it writes `jsonlogic_inputs.jsonl` into the target's `tmp` directory and names it), then, into
 `crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl`:
@@ -92,3 +92,6 @@ the test once (it writes `jsonlogic_inputs.jsonl` into the target's `tmp` direct
     cd <semaphore> && GOWORK=off go run <semaffore>/tools/golden/jsonlogic/main.go < <inputs> > <rows>
 
 A larger count or another seed, recorded the same way, searches for new differences.
+
+The rows in the tree, and the answers in `jsonlogic_corpus.json`, were recorded at semaphore `2ec9cb502` with
+`github.com/diegoholiveira/jsonlogic/v3` v3.12.2.

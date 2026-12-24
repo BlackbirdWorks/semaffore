@@ -1,5 +1,5 @@
 //! JSON Logic queries. Each row names the Go function or test it was read from: the library
-//! `diegoholiveira/jsonlogic` v3.12.1 (functions `equals`, `less`, `hardEquals`, `lookupVar`, `_in`, `negative`, ...),
+//! `diegoholiveira/jsonlogic` v3.12.2 (functions `equals`, `less`, `hardEquals`, `lookupVar`, `_in`, `negative`, ...),
 //! semaphore's `flagdef` tests (`TestJSONLogicArithmeticOnMissingOperands`, `TestSegmentLookupsFollowTheOrderOfTheOperands`,
 //! `TestSegmentJSONLogicOperators`, `TestSegmentRuleWithTooManyTerms`) and `isJSONLogicTruthy`.
 
@@ -613,10 +613,10 @@ fn many(item: &str, count: usize) -> String {
 
 #[test]
 fn a_trailing_var_operand_is_evaluated_before_the_lookup() {
-    // the library parses every value of a var before the lookup (`getVar`: `parseValues`): the cat of `true` fails
+    // the library parses every value of a var before the lookup (`getVar`: `parseValues`): a substr of one operand fails
     let attrs = json!({"x": 1});
     let map = attributes(&attrs);
-    let query = Query::parse(r#"{"var":["x",{"cat":[true]},0]}"#).unwrap();
+    let query = Query::parse(r#"{"var":["x",{"substr":["a"]},0]}"#).unwrap();
     assert_eq!(
         query.matches(&EvalContext::new(&map, "k", false)),
         Err(EvalError::JsonLogic)
