@@ -1807,6 +1807,7 @@ dependencies = [
  "semaffore-core",
  "semaffore-eval",
  "semaffore-rules",
+ "semaffore-stream",
  "serde",
  "serde_json",
  "thiserror",
@@ -1837,6 +1838,7 @@ dependencies = [
  "reqwest",
  "semaffore-config",
  "semaffore-core",
+ "semaffore-stream",
  "thiserror",
  "tokio",
  "tracing",
@@ -1848,6 +1850,16 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "semaffore-stream"
+version = "0.1.0"
+dependencies = [
+ "semaffore-config",
+ "semaffore-core",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -29,12 +29,14 @@ use crate::ofrep;
 use crate::otel_info::OpenTelemetryInfo;
 use crate::pretag::TagMemo;
 use crate::spanattr::SpanEntries;
+use crate::streams::{self, StreamGate, StreamRefusal};
 use crate::tls::{CertRegistry, ListenerInfo};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::Snapshot;
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::usage::UsageLedger;
+use semaffore_stream::limiter::Limiter;
 
 /// Default largest request body of an evaluation (semaphore `helper.DefaultEvaluationMaxBodyBytes`).
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 64 * 1024;
@@ -131,6 +133,8 @@ pub struct Settings {
     pub store_wait: Arc<StoreWait>,
     /// The tags of the bulk answers that need no evaluation to be answered 304.
     pub tag_memo: Arc<TagMemo>,
+    /// The cap on open change streams, when the relay serves streams: `/info` shows its counts.
+    pub streams: Option<Arc<Limiter>>,
 }
 
 /// The version this binary reports (`--version`, the version header). A release build sets `SEMAFFORE_VERSION` from the
@@ -156,6 +160,7 @@ impl Default for Settings {
             span_entries: Arc::new(SpanEntries::default()),
             store_wait: Arc::new(StoreWait::off()),
             tag_memo: Arc::new(TagMemo::default()),
+            streams: None,
         }
     }
 }
@@ -189,12 +194,22 @@ struct Shared {
     version: Option<HeaderValue>,
     /// Set by [`router`]: the keys that a request of an evaluation route is checked against before it is routed.
     registry: Option<Arc<Registry>>,
+    /// Set by [`MainService::with_streams`].
+    streams: Option<StreamGate>,
+}
+
+/// Why the main port refuses a request ahead of the router.
+enum Refused {
+    Evaluation(Refusal),
+    Stream(StreamRefusal),
 }
 
 /// What the main port got from the inner service for one request.
 enum Routed<F> {
     /// An answer made here, the inner service is not called: a preflight or a refused key.
     Answered(Response),
+    /// The refusal of a stream, made here too.
+    Stream(StreamRefusal),
     /// The inner service panicked while it was called.
     Panicked,
     /// The future of the inner service.
@@ -225,14 +240,17 @@ impl Shared {
     /// The key check of a request of an evaluation route, made here, ahead of the router, because a caller without a
     /// key may send any number of these: routing one builds path parameters and clones the route and the state for a
     /// handler that only says no. What an accepted request's check found goes with that request to its handler.
-    fn admit(&self, request: &mut Request) -> Result<(), Refusal> {
+    fn admit(&self, request: &mut Request) -> Result<(), Refused> {
         let Some(registry) = self.registry.as_ref() else {
             return Ok(());
         };
         if request.method() != Method::POST || !is_evaluation_path(request.uri().path()) {
-            return Ok(());
+            return self.streams.as_ref().map_or(Ok(()), |gate| {
+                gate.admit(registry, request).map_err(Refused::Stream)
+            });
         }
-        let admitted = Admitted::check(registry.load(), request.headers())?;
+        let admitted =
+            Admitted::check(registry.load(), request.headers()).map_err(Refused::Evaluation)?;
         request.extensions_mut().insert(admitted);
         Ok(())
     }
@@ -280,6 +298,7 @@ impl Shared {
         let settings = &state.settings;
         Self {
             registry: None,
+            streams: None,
             version: settings
                 .version_header
                 .then(|| HeaderValue::from_str(&settings.version).ok())
@@ -306,6 +325,19 @@ impl<S> MainService<S> {
         Self {
             inner,
             shared: Arc::new(Shared::of(state)),
+        }
+    }
+
+    /// Check the stream routes of `gate` ahead of the inner service: the key first, then the cap on open streams.
+    #[must_use]
+    pub fn with_streams(self, state: &AppState, gate: StreamGate) -> Self {
+        Self {
+            inner: self.inner,
+            shared: Arc::new(Shared {
+                registry: Some(Arc::clone(&state.registry)),
+                streams: Some(gate),
+                ..Shared::of(state)
+            }),
         }
     }
 }
@@ -351,7 +383,10 @@ where
                 std::panic::catch_unwind(AssertUnwindSafe(|| {
                     match self.shared.admit(&mut request) {
                         Ok(()) => Routed::Future(self.inner.call(request)),
-                        Err(refusal) => Routed::Answered(ofrep::refused(refusal)),
+                        Err(Refused::Evaluation(refusal)) => {
+                            Routed::Answered(ofrep::refused(refusal))
+                        }
+                        Err(Refused::Stream(refusal)) => Routed::Stream(refusal),
                     }
                 }))
                 .unwrap_or(Routed::Panicked)
@@ -361,6 +396,13 @@ where
             Routed::Answered(mut response) => {
                 self.shared
                     .finish(&mut response, &cors, health, unread_body);
+                return Either::Left(ready(Ok(response)));
+            }
+            Routed::Stream(refusal) => {
+                let mut response = refusal.respond();
+                self.shared
+                    .finish(&mut response, &cors, health, unread_body);
+                refusal.after(&mut response);
                 return Either::Left(ready(Ok(response)));
             }
             Routed::Panicked => None,
@@ -693,7 +735,7 @@ async fn ops_headers_layer(
 }
 
 /// What `/info` says: semaphore `model.InfoResponse`. `cacheRefresh`, `flagsets`, `config`, `openTelemetry` and
-/// `listeners`.
+/// `listeners`; and the counts of the change streams.
 #[derive(Serialize)]
 struct Info<'a> {
     #[serde(rename = "cacheRefresh")]
@@ -705,6 +747,9 @@ struct Info<'a> {
     open_telemetry: Option<&'a OpenTelemetryInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     listeners: Vec<ListenerInfo>,
+    /// Not in semaphore, whose stream counts are in its Prometheus metrics alone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    streams: Option<streams::StreamInfo>,
 }
 
 /// The zero time semaphore sends for `cacheRefresh` when no flag set has loaded.
@@ -726,6 +771,7 @@ async fn info(State(state): State<AppState>) -> Response {
         config: config_info(&state.status, &snapshot, state.clock.now()),
         open_telemetry: state.settings.open_telemetry.as_deref(),
         listeners: state.settings.certificates.snapshot(),
+        streams: state.settings.streams.as_deref().map(streams::info),
     };
     let mut bytes = serde_json::to_vec(&body).unwrap_or_default();
     bytes.push(b'\n');

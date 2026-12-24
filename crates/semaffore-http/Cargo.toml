@@ -21,6 +21,7 @@ semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
 semaffore-eval = { path = "../semaffore-eval" }
 semaffore-rules = { path = "../semaffore-rules" }
+semaffore-stream = { path = "../semaffore-stream" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

@@ -3392,6 +3392,7 @@ dependencies = [
  "semaffore-otel",
  "semaffore-rules",
  "semaffore-s3",
+ "semaffore-stream",
  "semaffore-testhelpers",
  "semaffore-valkey",
  "serde",
@@ -3525,6 +3526,7 @@ dependencies = [
  "semaffore-core",
  "semaffore-eval",
  "semaffore-rules",
+ "semaffore-stream",
  "semaffore-testhelpers",
  "serde",
  "serde_json",
@@ -3562,6 +3564,7 @@ dependencies = [
  "rustls",
  "semaffore-config",
  "semaffore-core",
+ "semaffore-stream",
  "semaffore-testhelpers",
  "thiserror 2.0.21",
  "tokio",
@@ -3597,6 +3600,20 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "semaffore-stream"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "futures-util",
+ "semaffore-config",
+ "semaffore-core",
+ "semaffore-testhelpers",
+ "tokio",
+ "tracing",
+ "yaml_serde",
 ]
 
 [[package]]

@@ -31,7 +31,8 @@ the crate graph (a core crate does not depend on an adapter, so a wrong import d
 - Core, no store, HTTP or AWS client: `semaffore-config` (documents), `semaffore-rules` (query language),
   `semaffore-eval` (flag evaluation), `semaffore-yaml` (safe pull parser over `libyaml-rs`, used by
   `semaffore-config`), `semaffore-core` (ports `Source`, `Store`, `Ticker`, `Waiter`; loader, poller,
-  segment resolver with LRU, readiness, snapshot swap; tokio only for `sync`, `time`, `fs`, `select!`).
+  segment resolver with LRU, readiness, snapshot swap; tokio only for `sync`, `time`, `fs`, `select!`),
+  `semaffore-stream` (the cap on open change streams, its shares and the drain; no HTTP type).
 - Adapters, each depends on `semaffore-core` (http also on eval): `semaffore-file`, `semaffore-s3` (AWS SDK),
   `semaffore-valkey` (the official GLIDE client), `semaffore-http` (axum: OFREP routes, probes, key authentication).
 - Wiring: the `semaffore` crate (`wire.rs`: bootstrap to adapters, startup modes; `app.rs`: run and shutdown order).
@@ -93,7 +94,8 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
    a bounded LRU behind sharded locks).
    With tracing on, the `Mutex` of a round of that check (`refresh.rs`) is excepted too: held only to hand over its
    links, never across a wait. One more is the `Mutex` of the log budget of failed rules (`rulefail.rs`): a request takes
-   it only when a rule failed to evaluate, never across a wait.
+   it only when a rule failed to evaluate, never across a wait. And the `Mutex` of the open change streams
+   (`semaffore-stream/src/limiter.rs`): only opening and closing a stream takes it, no evaluation does.
    Check: grep for `Mutex`/`RwLock` in `crates/*/src`.
 7. Async discipline: no lock across `.await`; no blocking call on the runtime (file and DNS I/O through `tokio::fs` or
    `spawn_blocking`); every spawned task has an owner that awaits or cancels it; bounded channels only; a timeout on every
