@@ -89,7 +89,7 @@ async fn bounded_pass(lane: &mut Loader, tools: &mut Tools) -> Ended {
     let limit = tools.env.settings.pass_timeout();
     let abandoned = AtomicBool::new(false);
     let bound = tools.env.bound.wait(limit);
-    let pass = Box::pin(lane.marked_pass(None, &abandoned));
+    let pass = Box::pin(lane.marked_pass(&abandoned));
     tokio::select! {
         done = AssertUnwindSafe(pass).catch_unwind() => done.map_or_else(
             |_| {

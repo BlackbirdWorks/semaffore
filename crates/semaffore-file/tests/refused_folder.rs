@@ -50,7 +50,12 @@ fn mode(path: &Path, mode: u32) {
 }
 
 /// Passes a second apart until `want` flags are served, at most 30: the flags served then.
-async fn passes(loader: &mut Loader, clock: &Clock, registry: &Registry, want: usize) -> usize {
+async fn passes(
+    loader: &mut semaffore_testhelpers::Steps,
+    clock: &Clock,
+    registry: &Registry,
+    want: usize,
+) -> usize {
     let flags = || {
         registry
             .load()
@@ -100,12 +105,12 @@ async fn a_folder_that_can_not_be_listed_does_not_hold_the_round() {
         }],
         default_set: None,
     };
-    let mut loader = Loader::new(
+    let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
         config,
         BTreeMap::from([("c".to_owned(), source)]),
         Arc::clone(&registry),
         Arc::new(Status::new()),
-    );
+    ));
     assert_eq!(
         passes(&mut loader, &clock, &registry, 1).await,
         1,

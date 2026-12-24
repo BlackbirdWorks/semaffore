@@ -5120,7 +5120,7 @@ impl Hand {
     /// A pass of the lane of `place` that is not merged yet.
     async fn pass(&mut self, place: usize) -> Option<LaneOut> {
         let lane = self.lanes.get_mut(place)?;
-        lane.pass().await;
+        lane.marked_pass(&AtomicBool::new(false)).await;
         lane.take_out()
     }
 

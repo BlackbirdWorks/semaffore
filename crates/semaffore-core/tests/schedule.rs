@@ -99,13 +99,15 @@ async fn a_pass_prepares_the_dates_that_follow() {
     };
     let clock = Arc::new(AtomicI64::new(day(1).as_second()));
     let registry = Arc::new(Registry::new());
-    let mut loader = Loader::new(
-        config,
-        BTreeMap::from([("flags".to_owned(), source)]),
-        Arc::clone(&registry),
-        Arc::new(Status::new()),
-    )
-    .with_clock(Arc::new(Seconds(Arc::clone(&clock))));
+    let mut loader = semaffore_testhelpers::Steps::new(
+        Loader::new(
+            config,
+            BTreeMap::from([("flags".to_owned(), source)]),
+            Arc::clone(&registry),
+            Arc::new(Status::new()),
+        )
+        .with_clock(Arc::new(Seconds(Arc::clone(&clock)))),
+    );
     // on 1 January the dates up to the 4th are ready; the pass on the 6th readies up to the 9th
     let ready = |of: u8| {
         let snapshot = registry.load();

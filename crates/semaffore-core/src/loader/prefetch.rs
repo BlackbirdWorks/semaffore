@@ -101,15 +101,13 @@ const fn refused(error: &SourceError) -> bool {
 impl Loader {
     /// Ask about the keys that no listing of the pass covers. The answers go into the round, where the builds find
     /// them. A refusal of the limit is counted when a build asks for what was refused.
-    pub(super) async fn prefetch(&mut self, defs: &[SetDef], only: Option<usize>) {
+    pub(super) async fn prefetch(&mut self, defs: &[SetDef]) {
         let mut prefixes: Vec<Group> = Vec::new();
         let mut keys: BTreeMap<Group, Namers> = BTreeMap::new();
-        // every key a flag set names, also of the places this pass does not look at: their records stay
+        // every key a flag set names, also of the ones this pass does not read: their records stay
         let mut known: BTreeSet<Group> = BTreeSet::new();
         for def in defs {
-            let left = def.cached
-                || only.is_some_and(|place| place != def.place)
-                || super::refused_entries(def).is_some();
+            let left = def.cached || super::refused_entries(def).is_some();
             let segments = self.segment_setup.is_some().then_some(&def.segment_entries);
             for entry in def.entries.iter().chain(segments.into_iter().flatten()) {
                 let connection = entry.connection.as_ref().unwrap_or(&def.connection);

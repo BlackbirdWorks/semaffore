@@ -39,13 +39,17 @@ async fn a_pass_of_one_place_reads_only_that_place() {
         .await
         .unwrap();
     let registry = Arc::new(Registry::new());
-    let mut loader = Loader::new(
+    let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
         parts.loader,
         parts.sources,
         Arc::clone(&registry),
         Arc::new(Status::new()),
+    ));
+    assert_eq!(
+        loader.loader().places(),
+        3,
+        "two set sources and the default set"
     );
-    assert_eq!(loader.places(), 3, "two set sources and the default set");
     loader.pass().await;
     let version = |name: &str| {
         registry
@@ -67,11 +71,11 @@ async fn a_pass_of_one_place_reads_only_that_place() {
         .unwrap();
         std::fs::write(dir.path().join(place).join("f.yaml"), flag(place, 22)).unwrap();
     }
-    loader.pass_place(Some(0)).await;
+    let report = loader.pass_of(0).await.unwrap();
     assert!(version("a").is_some(), "place 0 still serves its set");
     assert_ne!(version("a"), a_before, "place 0 was read");
     assert_eq!(version("b"), b_before, "place 1 was not read");
-    assert_eq!(loader.place_failures().iter().sum::<usize>(), 0);
+    assert_eq!(report.failures, 0);
     loader.pass().await;
     assert!(version("b").is_some(), "place 1 still serves its set");
     assert_ne!(
