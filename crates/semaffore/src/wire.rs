@@ -289,6 +289,9 @@ async fn build_valkey(
     options: &GlideOptions,
     var: &Lookup,
 ) -> Result<Built, WireError> {
+    if valkey.password.is_some() && !valkey.tls.as_ref().is_some_and(|tls| tls.enable) {
+        tracing::warn!(connection = %name, "valkey password is sent without TLS");
+    }
     let store = Arc::new(
         Box::pin(ValkeyStore::connect_with(name, valkey, options, var))
             .await?
