@@ -416,9 +416,9 @@ struct ServerMetric {
     histogram: Histogram<f64>,
     clock: Arc<dyn Elapsed>,
     started: Duration,
-    method: String,
-    route: Option<String>,
-    http_version: String,
+    method: &'static str,
+    route: Option<&'static str>,
+    http_version: &'static str,
     tls: bool,
 }
 
@@ -613,11 +613,13 @@ impl Drop for OtelSpan {
     }
 }
 
-fn standard_method(method: &str) -> bool {
-    matches!(
-        method,
-        "CONNECT" | "DELETE" | "GET" | "HEAD" | "OPTIONS" | "PATCH" | "POST" | "PUT" | "TRACE"
-    )
+/// The name of a method of HTTP, fixed in the binary so that naming it copies nothing.
+fn standard_method(method: &str) -> Option<&'static str> {
+    [
+        "CONNECT", "DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT", "TRACE",
+    ]
+    .into_iter()
+    .find(|known| *known == method)
 }
 
 fn method_attributes(method: &str, attrs: &mut Vec<KeyValue>) {
@@ -626,12 +628,11 @@ fn method_attributes(method: &str, attrs: &mut Vec<KeyValue>) {
         attrs.push(KeyValue::new("http.request.method", "_OTHER"));
         return;
     }
-    if standard_method(&upper) {
-        attrs.push(KeyValue::new("http.request.method", upper));
-    } else {
-        attrs.push(KeyValue::new("http.request.method", "_OTHER"));
-    }
-    if !standard_method(method) {
+    attrs.push(KeyValue::new(
+        "http.request.method",
+        standard_method(&upper).unwrap_or("_OTHER"),
+    ));
+    if standard_method(method).is_none() {
         attrs.push(KeyValue::new(
             "http.request.method_original",
             method.to_owned(),
@@ -698,10 +699,10 @@ fn server_attributes(start: &ServerStart<'_>) -> Vec<KeyValue> {
     }
     attrs.push(KeyValue::new(
         "network.protocol.version",
-        start.http_version.to_owned(),
+        start.http_version,
     ));
     if let Some(route) = start.route {
-        attrs.push(KeyValue::new("http.route", route.to_owned()));
+        attrs.push(KeyValue::new("http.route", route));
     }
     attrs.push(KeyValue::new(WORK, "request"));
     attrs
@@ -718,8 +719,8 @@ impl Tracer for OtelTracer {
 
     fn server(&self, start: &ServerStart<'_>) -> Box<dyn Span> {
         let upper = start.method.to_ascii_uppercase();
-        let is_standard = standard_method(&upper);
-        let name = match (is_standard, start.route) {
+        let known = standard_method(&upper);
+        let name = match (known.is_some(), start.route) {
             (true, Some(route)) => format!("{upper} {route}"),
             (true, None) => upper.clone(),
             (false, Some(route)) => format!("HTTP {route}"),
@@ -750,13 +751,9 @@ impl Tracer for OtelTracer {
             histogram,
             clock: Arc::clone(&self.clock),
             started: self.clock.elapsed(),
-            method: if is_standard {
-                upper
-            } else {
-                "_OTHER".to_owned()
-            },
-            route: start.route.map(str::to_owned),
-            http_version: start.http_version.to_owned(),
+            method: known.unwrap_or("_OTHER"),
+            route: start.route,
+            http_version: start.http_version,
             tls: start.tls,
         });
         // child spans started from this request span use the relay scope (`semaphore`), matching Go
