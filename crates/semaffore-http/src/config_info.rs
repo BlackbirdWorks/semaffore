@@ -527,7 +527,7 @@ fn exporters(status: &Status) -> Vec<Exporter> {
             Exporter {
                 name: state.name,
                 kind: state.kind,
-                state: "running",
+                state: state.state,
                 last_error: state.last_error,
                 queued: state.queued,
                 usage_lost: state.usage_lost,
