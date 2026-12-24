@@ -11,8 +11,9 @@ use std::time::{Duration, Instant};
 
 use from_bootstrap::from_bootstrap;
 use semaffore_core::loader::Loader;
+use semaffore_core::segments::Stores;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, router};
+use semaffore_http::server::{AppState, ops_router, router};
 use semaffore_testhelpers::serve;
 use semaffore_testhelpers::{FixedClock, free_port, scaled};
 use tokio::net::TcpListener;
@@ -27,6 +28,15 @@ const BOUND: Duration = Duration::from_secs(30);
 /// start that waited for one of them would pass.
 fn bound() -> Duration {
     scaled(BOUND).min(Duration::from_secs(50))
+}
+
+/// The `refusedWhileDialing` of the one segment store in `/info`; 0 while the field is left out.
+async fn refused(http: &reqwest::Client, info: &str) -> u64 {
+    let answer = http.get(info).send().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&answer.bytes().await.unwrap()).unwrap();
+    let store = &body["config"]["segmentStores"][0];
+    assert_eq!(store["name"], "v", "{body}");
+    store["refusedWhileDialing"].as_u64().unwrap_or(0)
 }
 
 #[tokio::test]
@@ -67,6 +77,7 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
     );
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
+    status.set_adapters(Stores(parts.segment_setup.stores.clone()), None);
     let mut loader = Loader::new(
         parts.loader,
         parts.sources,
@@ -83,13 +94,20 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
     );
     let state = AppState {
         registry,
-        status,
+        status: Arc::clone(&status),
         clock: Arc::new(FixedClock("2025-06-15T12:00:00Z".parse().unwrap())),
         settings: Arc::new(parts.settings),
     };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let ops = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let info = format!("http://{}/info", ops.local_addr().unwrap());
+    let ops = tokio::spawn(serve(
+        ops,
+        ops_router(state.clone()),
+        std::future::pending(),
+    ));
     let task = tokio::spawn(serve(listener, router(state), async move {
         let _ = stopped.await;
     }));
@@ -111,6 +129,18 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
     let body: serde_json::Value = serde_json::from_slice(&answer.bytes().await.unwrap()).unwrap();
     // the segment answers by its onError (not a member), as semaphore does: the default rule
     assert_eq!(body["value"], "B");
+    // the first answer came after the dial ended or waited for it; the next one is refused at once, and `/info` counts it
+    let before = refused(&http, &info).await;
+    let again = http
+        .post(format!("{base}/ofrep/v1/evaluate/flags/gated"))
+        .header("Content-Type", "application/json")
+        .body(r#"{"context":{"userId":"bob"}}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 200);
+    assert_eq!(refused(&http, &info).await, before + 1);
+    ops.abort();
     let _ = stop.send(());
     let _ = task.await;
 }
