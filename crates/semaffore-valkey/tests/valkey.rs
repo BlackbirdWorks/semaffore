@@ -2949,21 +2949,6 @@ fn far_call() -> semaffore_core::segments::CallBound {
     )
 }
 
-/// Runs `work` on the paused clock of tokio, which moves only when every task waits, and then to the next timer: the time
-/// it returns is that of the timers `work` waited for, whatever the speed of the machine.
-async fn timers_of<T>(work: impl Future<Output = T>) -> (T, Duration) {
-    tokio::time::pause();
-    let began = tokio::time::Instant::now();
-    let done = work.await;
-    let waited = began.elapsed();
-    tokio::time::resume();
-    (done, waited)
-}
-
-/// The most that the timers of a lookup that is refused at once add up to: one that is due already is rounded up to the
-/// next millisecond. A lookup that waits for the dial waits for hundreds.
-const REFUSED: Duration = Duration::from_millis(10);
-
 const ONE_SET: &str = "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown}\n";
 
 /// A store whose connect takes `delay` (nothing is answered before it): the first lookup waits for the dial and
@@ -3010,8 +2995,8 @@ async fn a_store_with_a_slow_connect_is_answered_after_the_dial() {
 }
 
 /// A store that takes the connection and never answers: the first lookup waits one lookup timeout and answers by its
-/// `onError`; every lookup after that fails at once while the dial runs, and 200 at the same time make no connection of
-/// their own: the one dial is the only one, shared by all.
+/// `onError`; every lookup after that is refused at once while the dial runs (the store counts each), and 200 at the same
+/// time make no connection of their own: the one dial is the only one, shared by all.
 #[tokio::test]
 async fn a_silent_store_costs_one_dial_not_one_for_each_request() {
     let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
@@ -3024,7 +3009,12 @@ async fn a_silent_store_costs_one_dial_not_one_for_each_request() {
         &GlideOptions::default(),
     )
     .await;
-    let segments = Arc::new(segments(store, ONE_SET));
+    // no breaker: it would refuse the lookups after its fifth failure without asking the store
+    let segments = Arc::new(segments_bounded(
+        Arc::clone(&store),
+        ONE_SET,
+        semaffore_core::segments::CallBound::default().with_breaker(None),
+    ));
     let started = Instant::now();
     assert_eq!(
         state(&segments, "s", "alice").await,
@@ -3035,13 +3025,15 @@ async fn a_silent_store_costs_one_dial_not_one_for_each_request() {
         first >= Duration::from_millis(250),
         "the first lookup took {first:?}"
     );
-    let (rows, waited) = timers_of(futures::future::join_all((0..200).map(|_| {
+    assert_eq!(store.refused_while_dialing(), 0, "the first lookup waited");
+    // another id for each, so that no two share a call of the store
+    let rows = futures::future::join_all((0..200).map(|n| {
         let segments = Arc::clone(&segments);
-        async move { state(&segments, "s", "alice").await }
-    })))
+        async move { state(&segments, "s", &format!("u{n}")).await }
+    }))
     .await;
     assert!(rows.iter().all(|r| *r == (SegmentState::Unknown, true)));
-    assert!(waited <= REFUSED, "200 lookups waited {waited:?}");
+    assert_eq!(store.refused_while_dialing(), 200);
     assert!(
         proxy.accepted() <= 4,
         "{} connections for one dial",
@@ -3076,9 +3068,11 @@ async fn a_store_that_comes_up_after_a_refused_start_is_answered() {
     )
     .await;
     assert!(refused, "the refused dial has not ended");
-    let (got, spent) = timers_of(state(&segments, "s", "alice")).await;
-    assert_eq!(got, (SegmentState::Unknown, true));
-    assert!(spent <= REFUSED, "refused: waited {spent:?}");
+    assert_eq!(
+        state(&segments, "s", "alice").await,
+        (SegmentState::Unknown, true)
+    );
+    assert_eq!(store.refused_while_dialing(), 1, "refused at once");
     let server = Server::start_with("late", port, &[], &[]).await;
     let key = default_key("", "s", semaffore_config::Layout::Set);
     assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
@@ -3146,7 +3140,11 @@ async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() 
         },
     )
     .await;
-    let segments = segments(store, ONE_SET);
+    let segments = segments_bounded(
+        Arc::clone(&store),
+        ONE_SET,
+        semaffore_core::segments::CallBound::default().with_breaker(None),
+    );
     assert_eq!(
         state(&segments, "s", "alice").await,
         (SegmentState::Unknown, true),
@@ -3155,10 +3153,18 @@ async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() 
     // the dial ends at its bound and waits for the retry tick, which the test holds back
     wait_for_entry(&mut entered_rx).await;
     let dials = proxy.accepted();
-    for round in 0..5 {
-        let (got, spent) = timers_of(state(&segments, "s", "alice")).await;
-        assert_eq!(got, (SegmentState::Unknown, true), "round {round}");
-        assert!(spent <= REFUSED, "round {round}: waited {spent:?}");
+    let refused = store.refused_while_dialing();
+    for round in 1..=5 {
+        assert_eq!(
+            state(&segments, "s", "alice").await,
+            (SegmentState::Unknown, true),
+            "round {round}"
+        );
+        assert_eq!(
+            store.refused_while_dialing(),
+            refused + round,
+            "round {round}: refused at once"
+        );
     }
     assert_eq!(proxy.accepted(), dials, "no dial without the retry tick");
     assert_eq!(waiter.inner.delays(), vec![Duration::from_secs(1)]);
@@ -3270,29 +3276,35 @@ async fn the_wait_for_the_first_dial_is_spent_across_lookups() {
     let store = Arc::into_inner(store)
         .unwrap()
         .with_call_timeout(Duration::from_millis(200));
+    let store = Arc::new(store);
     let segments = segments_bounded(
-        Arc::new(store),
+        Arc::clone(&store),
         ONE_SET,
         semaffore_core::segments::CallBound::default().with_breaker(None),
     );
-    let rounds = async {
-        let mut waits = Vec::new();
-        for round in 0..12 {
-            let began = tokio::time::Instant::now();
-            assert_eq!(
-                state(&segments, "s", "alice").await,
-                (SegmentState::Unknown, true),
-                "round {round}"
-            );
-            waits.push(began.elapsed() > REFUSED);
-        }
-        waits
-    };
-    let (waits, _) = timers_of(rounds).await;
+    // on the paused clock, which moves only when every task waits: the deadlines that spend the wait are exact
+    tokio::time::pause();
+    let mut refused = Vec::new();
+    for round in 0..12 {
+        assert_eq!(
+            state(&segments, "s", "alice").await,
+            (SegmentState::Unknown, true),
+            "round {round}"
+        );
+        refused.push(store.refused_while_dialing());
+    }
+    tokio::time::resume();
     // five deadlines of 200 ms spend the one second, and no lookup after them waits
-    let mut want = vec![true; 5];
-    want.resize(12, false);
-    assert_eq!(waits, want, "which lookups waited for the dial");
+    assert_eq!(
+        refused,
+        [0, 0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 7],
+        "lookups refused at once"
+    );
+    assert!(
+        proxy.accepted() <= 4,
+        "{} connections for one dial",
+        proxy.accepted()
+    );
 }
 
 /// Cluster seeds: the first is dead, the second is a node; the client finds the cluster through it, as it does without
@@ -3486,17 +3498,30 @@ async fn a_store_that_is_not_connected_is_refused_at_once_with_a_retry_block() {
         &GlideOptions::default(),
     )
     .await;
-    let segments = segments(store, ONE_SET);
+    let segments = segments(Arc::clone(&store), ONE_SET);
     // the first lookup spends the one wait for the dial
     assert_eq!(
         state(&segments, "s", "alice").await,
         (SegmentState::Unknown, true)
     );
-    for round in 0..3 {
-        let (got, spent) = timers_of(state(&segments, "s", "alice")).await;
-        assert_eq!(got, (SegmentState::Unknown, true), "round {round}");
-        assert!(spent <= REFUSED, "round {round}: waited {spent:?}");
+    assert_eq!(store.refused_while_dialing(), 0, "the first lookup waited");
+    for round in 1..=3 {
+        assert_eq!(
+            state(&segments, "s", "alice").await,
+            (SegmentState::Unknown, true),
+            "round {round}"
+        );
+        assert_eq!(
+            store.refused_while_dialing(),
+            round,
+            "round {round}: refused at once"
+        );
     }
+    assert!(
+        proxy.accepted() <= 4,
+        "{} connections for one dial",
+        proxy.accepted()
+    );
 }
 
 /// The look at the address has its own connect timeout: a TLS handshake that takes more than half of it leaves the
