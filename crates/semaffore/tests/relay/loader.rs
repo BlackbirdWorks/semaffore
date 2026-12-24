@@ -365,14 +365,13 @@ async fn unknown_keys_of_two_sources_are_told_together() {
     ))
     .await
     .unwrap();
-    let loader = Loader::new(
+    let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
         parts.loader,
         parts.sources,
         Arc::new(Registry::new()),
         Arc::new(Status::new()),
-    );
+    ));
     let sink = crate::capture();
-    let (gather, mut places) = loader.into_lanes();
 
     let both = [
         logged("f-329b7e76a061-9ff7195a", "g", 8),
@@ -409,12 +408,7 @@ async fn unknown_keys_of_two_sources_are_told_together() {
         for (path, text) in input {
             write(path, &text);
         }
-        for lane in &mut places {
-            lane.pass().await;
-            let key = lane.lane_key().cloned().unwrap();
-            gather.publish(&key, lane.take_out().unwrap());
-            lane.keep(&gather);
-        }
+        loader.pass().await;
         let lines = unknown_lines(&sink);
         if want.is_empty() {
             assert_eq!(lines.len(), seen, "{name}: {lines:?}");
@@ -487,7 +481,8 @@ async fn a_source_that_was_never_read_keeps_the_relay_unready() {
         default_set: None,
     };
     let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
-    let mut loader = Loader::new(cfg, sources, registry, Arc::clone(&status));
+    let mut loader =
+        semaffore_testhelpers::Steps::new(Loader::new(cfg, sources, registry, Arc::clone(&status)));
     assert_eq!(status.readiness(), Readiness::NotReady("starting"));
     let report = loader.pass().await;
     assert_eq!(report.failures, 1);
@@ -550,7 +545,7 @@ async fn the_poll_loop_applies_changes_one_tick_at_a_time() {
     let task = tokio::spawn(async move {
         let waiter: Arc<dyn Waiter> = Arc::new(Ticks(Mutex::new(ticks)));
         let polling = Polling {
-            loader: prepared.loader,
+            loader: prepared.loader.into_loader(),
             settings: PollSettings::default(),
             waiter,
             spread: Spread::new(7),
