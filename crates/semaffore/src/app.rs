@@ -31,7 +31,7 @@ use semaffore_core::source::Source;
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_eval::Clock;
-use semaffore_http::listen::{Limits, TlsListener, serve_any};
+use semaffore_http::listen::{Counted, Limits, TlsListener, serve_any};
 use semaffore_http::server::Settings;
 use semaffore_http::server::VERSION;
 use semaffore_http::server::{AppState, ops_router, router};
@@ -1341,6 +1341,13 @@ async fn serve_listeners(
         }
     };
     let (main_listener, main_address, main_tls, main_limits) = listeners.main;
+    let connections = state.settings.connections.clone();
+    if listeners.ops.is_none() && connections.api.max().is_some() {
+        tracing::warn!(
+            "maxConnections is set on the only listener: at the limit the health probes wait too; add a listener with the role ops"
+        );
+    }
+    let main_listener = Counted::new(main_listener, connections.api);
     let server = Box::pin(async {
         // no tracer: the bare service is served, with no wrapper and no span
         let result = match tracer {
@@ -1377,7 +1384,7 @@ async fn serve_listeners(
     };
     let ops = Box::pin(async {
         serve_any(
-            ops_listener,
+            Counted::new(ops_listener, connections.ops),
             ops_router(state.clone()),
             ops_tls.map(tls_listener),
             ops_limits,

@@ -145,6 +145,80 @@ impl Limits {
     }
 }
 
+/// The open connections of one listener and the most it takes. The accept loop writes the count, `/info` reads it.
+///
+/// A connection counts from the moment it is accepted, its TLS handshake included, until it is closed. At the limit the
+/// listener accepts none: a new one waits in the kernel queue until another closes. A TLS listener at its limit closes
+/// its oldest handshake once that is 3 seconds old, one at a time.
+///
+/// # Examples
+///
+/// ```
+/// use std::num::NonZeroUsize;
+///
+/// use semaffore_http::listen::Connections;
+///
+/// let connections = Connections::new(NonZeroUsize::new(100));
+/// assert_eq!((connections.open(), connections.max()), (0, NonZeroUsize::new(100)));
+/// assert_eq!(Connections::default().max(), None);
+/// ```
+#[derive(Debug, Default)]
+pub struct Connections {
+    max: Option<NonZeroUsize>,
+    open: AtomicUsize,
+}
+
+impl Connections {
+    /// At most `max` open connections; `None` for no limit.
+    #[must_use]
+    pub const fn new(max: Option<NonZeroUsize>) -> Self {
+        Self {
+            max,
+            open: AtomicUsize::new(0),
+        }
+    }
+
+    /// How many connections are open.
+    #[must_use]
+    pub fn open(&self) -> usize {
+        self.open.load(Ordering::Relaxed)
+    }
+
+    /// The most open connections, when there is a limit.
+    #[must_use]
+    pub const fn max(&self) -> Option<NonZeroUsize> {
+        self.max
+    }
+
+    fn full(&self) -> bool {
+        self.max.is_some_and(|max| self.open() >= max.get())
+    }
+}
+
+/// A bound listener and the count of its connections. A bare [`TcpListener`] converts into one without a limit.
+#[derive(Debug)]
+pub struct Counted {
+    listener: TcpListener,
+    connections: Arc<Connections>,
+}
+
+impl Counted {
+    /// `listener`, whose connections are counted and limited by `connections`.
+    #[must_use]
+    pub const fn new(listener: TcpListener, connections: Arc<Connections>) -> Self {
+        Self {
+            listener,
+            connections,
+        }
+    }
+}
+
+impl From<TcpListener> for Counted {
+    fn from(listener: TcpListener) -> Self {
+        Self::new(listener, Arc::default())
+    }
+}
+
 /// What `net/http` writes to a client that speaks HTTP to a TLS listener.
 const PLAIN_HTTP_ANSWER: &[u8] =
     b"HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n";
@@ -272,13 +346,55 @@ impl Handshakes {
             }
         }
     }
+
+    /// Closes the oldest handshake once it is older than [`HANDSHAKE_GRACE`]; it does not end while there is none. Safe
+    /// to drop and call again.
+    async fn evict_oldest(&mut self) {
+        loop {
+            while self
+                .oldest_first
+                .front()
+                .is_some_and(|oldest| oldest.evict.is_closed())
+            {
+                self.oldest_first.pop_front();
+            }
+            let Some(due) = self
+                .oldest_first
+                .front()
+                .and_then(|oldest| oldest.since.checked_add(HANDSHAKE_GRACE))
+            else {
+                return std::future::pending().await;
+            };
+            tokio::time::sleep_until(due).await;
+            if let Some(oldest) = self.oldest_first.pop_front()
+                && oldest.evict.send(()).is_ok()
+            {
+                return;
+            }
+        }
+    }
 }
 
-/// A place for the handshake of a TLS connection; none for a cleartext listener.
-async fn admit(handshakes: Option<&mut Handshakes>) -> Option<Slot> {
+/// What the accept loop waited for in the handshakes.
+enum Room {
+    /// The place of the connection that waited; none for a cleartext listener.
+    Admitted(Option<Slot>),
+    /// The oldest handshake was told to end, for a listener at its connection limit.
+    Evicted,
+}
+
+/// A place for the handshake of the connection that waits. With none waiting (the listener is at its connection limit)
+/// the oldest handshake that is past its grace age is closed instead: without that, silent clients would hold the
+/// places of the listener for the whole handshake timeout.
+async fn room(handshakes: Option<&mut Handshakes>, waiting: bool) -> Room {
     match handshakes {
-        Some(handshakes) => handshakes.admit().await,
-        None => None,
+        Some(handshakes) if waiting => Room::Admitted(handshakes.admit().await),
+        Some(handshakes) => {
+            handshakes.evict_oldest().await;
+            Room::Evicted
+        }
+        None if waiting => Room::Admitted(None),
+        None => std::future::pending().await,
     }
 }
 
@@ -494,7 +610,7 @@ pub async fn speaks_http<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Resul
 /// # Errors
 /// The I/O error of the listener; a configuration that cannot be built is an [`std::io::ErrorKind::Other`] error.
 pub async fn serve_any<S>(
-    listener: TcpListener,
+    listener: impl Into<Counted>,
     service: S,
     tls: Option<TlsListener>,
     limits: Limits,
@@ -505,7 +621,7 @@ where
     S::Future: Send,
 {
     let Some(tls) = tls else {
-        return accept_loop(listener, service, None, limits, shutdown).await;
+        return accept_loop(listener.into(), service, None, limits, shutdown).await;
     };
     serve_tls(listener, service, tls, limits, shutdown)
         .await
@@ -521,7 +637,7 @@ where
 /// # Errors
 /// [`TlsError`] when the configuration of the listener cannot be built; the I/O error of the listener otherwise.
 pub async fn serve_tls<S>(
-    listener: TcpListener,
+    listener: impl Into<Counted>,
     service: S,
     tls: TlsListener,
     limits: Limits,
@@ -538,7 +654,7 @@ where
         timeout: tls.handshake_timeout,
         failures: Arc::clone(&tls.failures),
     });
-    let serving = accept_loop(listener, service, Some(entry), limits, shutdown);
+    let serving = accept_loop(listener.into(), service, Some(entry), limits, shutdown);
     let fresh = tls.identity.keep_fresh(tls.waiter.as_ref(), tls.interval);
     tokio::select! {
         served = serving => Ok(served?),
@@ -607,7 +723,7 @@ struct Flight {
 }
 
 async fn accept_loop<S>(
-    listener: TcpListener,
+    counted: Counted,
     service: S,
     entry: Option<Arc<Entry>>,
     limits: Limits,
@@ -617,6 +733,10 @@ where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
+    let Counted {
+        listener,
+        connections: count,
+    } = counted;
     let (drain, drained) = watch::channel(false);
     let flight = Arc::new(Flight::default());
     let mut connections = JoinSet::new();
@@ -625,11 +745,18 @@ where
         .map(|entry| Handshakes::new(entry.max_pending));
     // an accepted connection that waits for the place of its handshake; the ones after it wait in the kernel
     let mut waiting = None;
+    // one handshake at a time is closed at the connection limit: until a connection ends, its place is not yet free
+    let mut evicting = false;
     let mut shutdown = pin!(shutdown);
     loop {
+        let open = connections
+            .len()
+            .saturating_add(usize::from(waiting.is_some()));
+        count.open.store(open, Ordering::Relaxed);
         tokio::select! {
             () = &mut shutdown => break,
-            accepted = listener.accept(), if waiting.is_none() => match accepted {
+            // at the limit nothing is accepted until `join_next` below sees a connection end
+            accepted = listener.accept(), if waiting.is_none() && !count.full() => match accepted {
                 Ok((stream, peer)) => {
                     // a socket of both families gives an IPv4 peer as `::ffff:a.b.c.d`; Go names it `a.b.c.d`
                     let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
@@ -653,7 +780,13 @@ where
                     }
                 }
             },
-            slot = admit(handshakes.as_mut()), if waiting.is_some() => {
+            made = room(handshakes.as_mut(), waiting.is_some()),
+                if waiting.is_some() || (count.full() && !evicting) =>
+            {
+                let Room::Admitted(slot) = made else {
+                    evicting = true;
+                    continue;
+                };
                 if let Some((stream, peer, no_delay)) = waiting.take() {
                     connections.spawn(connection(
                         stream,
@@ -669,21 +802,18 @@ where
                     ));
                 }
             }
-            Some(_) = connections.join_next() => {}
+            Some(_) = connections.join_next() => evicting = false,
         }
     }
     drop(listener);
     let _ = drain.send(true);
-    let finished = tokio::time::timeout(limits.drain, async {
-        while connections.join_next().await.is_some() {}
-    })
-    .await;
+    let finished = tokio::time::timeout(limits.drain, all_closed(&mut connections, &count)).await;
     if finished.is_err() {
         // the hard stop: what is left is closed (an h2 peer that ignores the GOAWAY included)
         let aborted = connections.len();
         let cut = flight.requests.load(Ordering::Relaxed);
         connections.abort_all();
-        while connections.join_next().await.is_some() {}
+        all_closed(&mut connections, &count).await;
         if cut > 0 {
             tracing::error!(
                 connections = aborted,
@@ -698,6 +828,16 @@ where
         }
     }
     Ok(())
+}
+
+/// Wait for the end of every connection, and keep the count of those that are left.
+async fn all_closed(connections: &mut JoinSet<()>, count: &Connections) {
+    loop {
+        count.open.store(connections.len(), Ordering::Relaxed);
+        if connections.join_next().await.is_none() {
+            return;
+        }
+    }
 }
 
 /// One accepted connection, until its socket is closed: a connection that a handler took over with an upgrade is held

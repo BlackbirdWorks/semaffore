@@ -5,6 +5,7 @@
 mod rows {
     use std::convert::Infallible;
     use std::net::SocketAddr;
+    use std::num::NonZeroUsize;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
@@ -16,8 +17,8 @@ mod rows {
     use axum::routing::get;
     use hyper_util::rt::TokioIo;
     use semaffore_http::listen::{
-        DEFAULT_DRAIN, IDLE_TIMEOUT, Limits, STREAM_WRITE_TIMEOUT, Streamed, WRITE_TIMEOUT,
-        serve_any,
+        Connections, Counted, DEFAULT_DRAIN, IDLE_TIMEOUT, Limits, STREAM_WRITE_TIMEOUT, Streamed,
+        WRITE_TIMEOUT, serve_any,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -185,7 +186,17 @@ mod rows {
     }
 
     fn start_on(listener: TcpListener, ends: &Ends, limits: Limits) -> Running {
+        start_counted(listener, Arc::default(), ends, limits)
+    }
+
+    fn start_counted(
+        listener: TcpListener,
+        connections: Arc<Connections>,
+        ends: &Ends,
+        limits: Limits,
+    ) -> Running {
         let address = listener.local_addr().expect("address");
+        let listener = Counted::new(listener, connections);
         let (stop, stopped) = oneshot::channel::<()>();
         let router = routes(ends);
         let task = tokio::spawn(async move {
@@ -771,6 +782,68 @@ mod rows {
             "{:?}",
             answers[0]
         );
+    }
+
+    /// A connection that carries a stream holds one place among the `maxConnections` of its listener until its socket
+    /// is closed, whoever closes it.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_holds_one_place_of_a_listener_until_its_connection_closes() {
+        #[derive(Clone, Copy)]
+        enum Closer {
+            /// The write limit of the stream, with the client still there.
+            WriteLimit,
+            Client,
+            /// The bound of the stop.
+            Stop,
+        }
+        for (name, path, closer) in [
+            ("a stalled stream", "/flood", Closer::WriteLimit),
+            ("a stream left by its client", "/flood", Closer::Client),
+            ("an upgrade left by its client", "/echo", Closer::Client),
+            ("an upgrade cut by the stop", "/idle", Closer::Stop),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let connections = Arc::new(Connections::new(NonZeroUsize::new(1)));
+            let (dropped, cut) = oneshot::channel();
+            let ends = Ends::default();
+            *ends.dropped.lock().unwrap() = Some(dropped);
+            let limits = Limits::api(false, DEFAULT_DRAIN).with_streams();
+            let server = start_counted(listener, Arc::clone(&connections), &ends, limits);
+            // an upgrade is read up to the end of its head; a flood is never read, only seen to have begun
+            let first = if path == "/flood" {
+                let client = ask(server.address, path).await;
+                client.readable().await.expect("answered");
+                client
+            } else {
+                upgraded_on(server.address, path).await
+            };
+            assert_eq!(connections.open(), 1, "{name}");
+            let mut second = ask(server.address, "/ok").await;
+            let mut byte = [0_u8; 1];
+            let early = tokio::time::timeout(SECOND, second.peek(&mut byte)).await;
+            assert!(early.is_err(), "{name}: served over the limit");
+            assert_eq!(connections.open(), 1, "{name}");
+            let held = match closer {
+                Closer::WriteLimit => {
+                    cut.await.expect("the body is dropped");
+                    Some(first)
+                }
+                Closer::Client => {
+                    drop(first);
+                    None
+                }
+                Closer::Stop => {
+                    server.end().await;
+                    assert_eq!(connections.open(), 0, "{name}");
+                    continue;
+                }
+            };
+            read_until(&mut second, "ok").await;
+            assert_eq!(connections.open(), 1, "{name}: the second alone");
+            drop((second, held));
+            server.end().await;
+            assert_eq!(connections.open(), 0, "{name}");
+        }
     }
 
     /// The body of a stream is dropped, and with it all the handler put into it, when the client leaves.

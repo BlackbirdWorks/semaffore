@@ -25,6 +25,29 @@ ported and tested against semaphore's own documents. There is no server yet.
 - Valkey usage export, Prometheus metrics, OpenTelemetry tracing on an ops port, hot reload, config sync.
 - `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
 
+## Connection limit
+
+`maxConnections` of a listener is the most connections it holds open at once. It is off by default (unset or `0`).
+
+```yaml
+server:
+  listeners:
+    - name: api
+      address: ":1031"
+      maxConnections: 5000
+```
+
+- At the limit a new connection waits in the queue of the kernel and is served once another closes. It is not refused.
+- At the limit of a TLS listener, a handshake that is 3 seconds old is closed (the oldest first, one at a time), so
+  silent clients do not hold the places for the whole handshake timeout.
+- An idle kept-alive connection and a TLS handshake in progress count too. A proxy in front holds many connections by
+  design: set the limit well above what it keeps, or its requests wait.
+- The probes on the same listener wait too. Put them on an ops listener without a limit; the relay warns at the start
+  when the only listener has a limit.
+- `GET /info` of the ops listener shows `connections` (`name`, `open`, `max`) for each listener that has a limit.
+- semaphore has no such key, and neither has an older version of this relay: both refuse a file that uses it. Remove the
+  key before you go back.
+
 ## Non-goals
 
 - JSON and TOML documents, other connection types, other retriever and exporter kinds, notifiers, streams.
@@ -50,6 +73,31 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
 - A connection of HTTP/2 that has carried a change stream, open or ended, is closed when its socket takes nothing for
   the 10 s of one write, the other requests on it with it; semaphore resets the stream.
+
+## Limits of a targeting rule
+
+The text of a rule is limited in both forms. The work and memory of an evaluation have a budget for JSON Logic only.
+The query language has none: its work grows with the number of terms times the size of the context, and nothing but the
+limit of the rule text and of the request body bounds it (many `co` terms on one large attribute each scan it).
+
+| limit | query language | JSON Logic |
+|---|---|---|
+| length | 8 MiB | 1 MiB |
+| nesting | 200 levels | 64 levels |
+| size | 100 000 tokens, 500 000 list elements | 10 000 nodes, 4 times the length of the text |
+| attribute path | 32 names | |
+| `segment()` terms | 32 | 32 |
+| work of one evaluation | | 100 000 steps |
+| values made by one evaluation | | 16 MiB |
+
+A rule over a limit of its text is refused when the flags are loaded, with an error that names the limit. A JSON Logic
+rule that reaches a limit while it is evaluated does not match: the flag goes on to its next rule or its default, and the
+relay logs an `error` line with the flag set, the flag and the index of the rule ("needs more work or memory than the
+limit allows"). At most five such lines are logged each second for the whole relay; `suppressed` on a line is the number
+of failures of the second before it that were left out.
+
+A step is one element that an operator reads or makes, or 64 bytes of text. `JsonLogic::evaluate_counted` reports the
+steps and bytes of one evaluation, `JsonLogic::nodes` and `JsonLogic::weight` the size of a rule.
 
 ## Build, test, lint
 

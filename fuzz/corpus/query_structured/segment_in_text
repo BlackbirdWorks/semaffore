@@ -1,0 +1,1 @@
+{"rule": "a eq \"key in segment('beta')\" and key in segment(\"gamma\")", "context": {"a": "x"}}

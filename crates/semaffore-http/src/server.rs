@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, Ready, ready};
+use std::num::NonZeroUsize;
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -26,6 +27,7 @@ use crate::auth::{Admitted, Refusal};
 use crate::config_info::{ConfigInfo, config_info};
 use crate::cors;
 use crate::flag_routes;
+use crate::listen::Connections;
 use crate::ofrep;
 use crate::otel_info::OpenTelemetryInfo;
 use crate::pretag::TagMemo;
@@ -137,9 +139,45 @@ pub struct Settings {
     pub tag_memo: Arc<TagMemo>,
     /// The cap on open change streams, when the relay serves streams: `/info` shows its counts.
     pub streams: Option<Arc<Limiter>>,
+    /// The connections of each listener; `/info` says those of a listener with a limit
+    /// (`server.listeners[].maxConnections`).
+    pub connections: ListenerConnections,
     /// What the flag configuration shows of `evaluation.contextEnrichment` (without the environment); none: the route of
     /// the in-process providers is not there (`server.inProcessEvaluation`, default off).
     pub in_process: Option<Arc<ShownEnrichment>>,
+}
+
+/// The connections of the listeners, by role.
+#[derive(Debug, Clone, Default)]
+pub struct ListenerConnections {
+    /// The client API listener.
+    pub api: Arc<Connections>,
+    /// The ops listener.
+    pub ops: Arc<Connections>,
+}
+
+impl ListenerConnections {
+    /// What `/info` says: the listeners that have a limit, so an answer without one is the answer of semaphore.
+    fn limited(&self) -> Vec<ConnectionsInfo> {
+        [("api", &self.api), ("ops", &self.ops)]
+            .into_iter()
+            .filter_map(|(name, connections)| {
+                Some(ConnectionsInfo {
+                    name,
+                    open: connections.open(),
+                    max: connections.max()?,
+                })
+            })
+            .collect()
+    }
+}
+
+/// One listener in `connections` of `/info`.
+#[derive(Serialize)]
+struct ConnectionsInfo {
+    name: &'static str,
+    open: usize,
+    max: NonZeroUsize,
 }
 
 /// The version this binary reports (`--version`, the version header). A release build sets `SEMAFFORE_VERSION` from the
@@ -166,6 +204,7 @@ impl Default for Settings {
             store_wait: Arc::new(StoreWait::off()),
             tag_memo: Arc::new(TagMemo::default()),
             streams: None,
+            connections: ListenerConnections::default(),
             in_process: None,
         }
     }
@@ -821,7 +860,7 @@ async fn ops_headers_layer(
 }
 
 /// What `/info` says: semaphore `model.InfoResponse`. `cacheRefresh`, `flagsets`, `config`, `openTelemetry` and
-/// `listeners`; and the counts of the change streams.
+/// `listeners`; and, of this relay alone, the counts of the change streams and `connections`.
 #[derive(Serialize)]
 struct Info<'a> {
     #[serde(rename = "cacheRefresh")]
@@ -836,6 +875,8 @@ struct Info<'a> {
     /// Not in semaphore, whose stream counts are in its Prometheus metrics alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     streams: Option<streams::StreamInfo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    connections: Vec<ConnectionsInfo>,
 }
 
 /// The zero time semaphore sends for `cacheRefresh` when no flag set has loaded.
@@ -858,6 +899,7 @@ async fn info(State(state): State<AppState>) -> Response {
         open_telemetry: state.settings.open_telemetry.as_deref(),
         listeners: state.settings.certificates.snapshot(),
         streams: state.settings.streams.as_deref().map(streams::info),
+        connections: state.settings.connections.limited(),
     };
     let mut bytes = serde_json::to_vec(&body).unwrap_or_default();
     bytes.push(b'\n');

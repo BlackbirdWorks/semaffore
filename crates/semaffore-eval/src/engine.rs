@@ -385,7 +385,9 @@ fn rule_matches(
     inputs: EvalInputs<'_>,
     tally: &mut Tally,
 ) -> bool {
-    let EvalInputs { segments, .. } = inputs;
+    let EvalInputs {
+        segments, steps, ..
+    } = inputs;
     if rule.query.as_deref().is_none_or(|q| q.trim().is_empty()) {
         return true;
     }
@@ -397,7 +399,10 @@ fn rule_matches(
         inner: segments,
         reached: Cell::new(false),
     };
-    let result = query.evaluate(&eval_ctx, &recorder);
+    let (result, taken) = query.evaluate_counted(&eval_ctx, &recorder);
+    if let Some(steps) = steps {
+        steps.set(steps.get().saturating_add(taken));
+    }
     if recorder.reached.get() {
         // the subjects are read once, however many questions follow
         let subjects = query.subjects(&eval_ctx);
@@ -447,6 +452,7 @@ fn rule_variation<'a>(
 pub struct EvalInputs<'a> {
     clock: &'a dyn Clock,
     segments: &'a dyn SegmentLookup,
+    steps: Option<&'a Cell<usize>>,
 }
 
 impl<'a> EvalInputs<'a> {
@@ -471,7 +477,55 @@ impl<'a> EvalInputs<'a> {
     /// ```
     #[must_use]
     pub fn new(clock: &'a dyn Clock, segments: &'a dyn SegmentLookup) -> Self {
-        Self { clock, segments }
+        Self {
+            clock,
+            segments,
+            steps: None,
+        }
+    }
+
+    /// Add the steps that the rules take ([`Query::evaluate_counted`]) to `steps`. The answer does not depend on it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::cell::Cell;
+    ///
+    /// use semaffore_config::Flags;
+    /// use semaffore_eval::{Clock, Context, EvalInputs, PreparedFlag, Queries, evaluate};
+    /// use semaffore_rules::NoSegments;
+    ///
+    /// struct Epoch;
+    ///
+    /// impl Clock for Epoch {
+    ///     fn now(&self) -> jiff::Timestamp {
+    ///         jiff::Timestamp::UNIX_EPOCH
+    ///     }
+    /// }
+    ///
+    /// let (flags, _) = Flags::from_yaml_noting(
+    ///     r#"
+    /// banner:
+    ///   variations: {old: "a", new: "b"}
+    ///   targeting:
+    ///     - {query: 'key eq "user-1"', variation: new}
+    ///   defaultRule: {variation: old}
+    /// "#,
+    /// )?;
+    /// let queries = Queries::for_flags(flags.0.values());
+    /// let banner = PreparedFlag::new(flags.0["banner"].clone(), &queries);
+    /// let steps = Cell::new(0);
+    /// let inputs = EvalInputs::new(&Epoch, &NoSegments).counting(&steps);
+    /// let _ = evaluate(&banner, "banner", &Context::default(), inputs);
+    /// assert_eq!(steps.get(), 1);
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub const fn counting(self, steps: &'a Cell<usize>) -> Self {
+        Self {
+            steps: Some(steps),
+            ..self
+        }
     }
 }
 
