@@ -39,6 +39,15 @@ struct Silent {
 
 impl Silent {
     fn new(api: &str, start_timeout: &str) -> Self {
+        Self::naming(
+            api,
+            start_timeout,
+            "flags: {sources: [{connection: s, key: a.yaml}]}",
+        )
+    }
+
+    /// `named` is the line of the bootstrap file that names the source.
+    fn naming(api: &str, start_timeout: &str, named: &str) -> Self {
         let endpoint = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = endpoint.local_addr().unwrap().port();
         let dir = tempfile::tempdir().unwrap();
@@ -49,7 +58,7 @@ impl Silent {
         std::fs::write(
             silent.config(),
             format!(
-                "version: 2\nstartTimeout: {start_timeout}\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{port}\", pathStyle: true, bucket: b, credentials: {{type: static, accessKeyId: {{fromEnvB64: AK}}, secretAccessKey: {{fromEnvB64: SK}}}}}}\nflags: {{sources: [{{connection: s, key: a.yaml}}]}}\nserver:\n  listeners:\n    - {{name: api, address: \"{api}\"}}\n"
+                "version: 2\nstartTimeout: {start_timeout}\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{port}\", pathStyle: true, bucket: b, credentials: {{type: static, accessKeyId: {{fromEnvB64: AK}}, secretAccessKey: {{fromEnvB64: SK}}}}}}\n{named}\nserver:\n  listeners:\n    - {{name: api, address: \"{api}\"}}\n"
             ),
         )
         .unwrap();
@@ -157,7 +166,11 @@ async fn startupz_answers_200_while_a_source_has_not_ended_its_first_look() {
 
 /// The `startTimeout` value of each line of the bound, with the time at which it was logged.
 #[derive(Clone, Default)]
-struct BoundLines(Arc<Mutex<Vec<(tokio::time::Instant, String)>>>);
+struct BoundLines(
+    Arc<Mutex<Vec<(tokio::time::Instant, String)>>>,
+    /// The `sources` of those lines.
+    Arc<Mutex<Vec<String>>>,
+);
 
 impl<S: Subscriber> Layer<S> for BoundLines {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
@@ -167,6 +180,9 @@ impl<S: Subscriber> Layer<S> for BoundLines {
 
 impl Visit for BoundLines {
     fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        if field.name() == "sources" {
+            self.1.lock().unwrap().push(format!("{value:?}"));
+        }
         if field.name() == "startTimeout" {
             let line = (tokio::time::Instant::now(), format!("{value:?}"));
             self.0.lock().unwrap().push(line);
@@ -210,4 +226,31 @@ async fn the_start_bound_fires_at_the_configured_value_and_not_before() {
         (BOUND..=BOUND + Duration::from_millis(5)).contains(&after),
         "{after:?}"
     );
+}
+
+/// semaphore `Consumer.noteTimeout`: the line of the bound names each flag set source that was never read, as its
+/// connection and place.
+#[tokio::test(start_paused = true)]
+async fn the_line_of_the_start_bound_names_the_source_that_never_answered() {
+    let lines = BoundLines::default();
+    let _capture =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let silent = Silent::naming(
+        &format!("127.0.0.1:{}", semaffore_testhelpers::free_port()),
+        CONFIGURED,
+        "flagSets: {sources: [{connection: s, prefix: sets/}]}",
+    );
+    let result = Box::pin(run_with(
+        &silent.config(),
+        &Overrides::default(),
+        &Variables::default(),
+        Arc::new(|name: &str| match name {
+            "AK" => Some(ACCESS_KEY.to_owned()),
+            "SK" => Some(SECRET_KEY.to_owned()),
+            _ => None,
+        }),
+    ))
+    .await;
+    assert!(matches!(result, Err(RunError::StartTimeout)), "{result:?}");
+    assert_eq!(*lines.1.lock().unwrap(), [r#"["s/sets/"]"#]);
 }

@@ -1131,8 +1131,15 @@ impl Gather {
         if open && !unread {
             tell_moves(moved);
         }
-        self.status
-            .unread_only_waits(!slots.outs.iter().flatten().any(|out| out.unread));
+        // a pass that did not read its place says it was degraded, or that it listed it; what was only restored says
+        // neither, and semaphore names no failure for it
+        self.status.unread_only_waits(
+            !slots
+                .outs
+                .iter()
+                .flatten()
+                .any(|out| out.unread && (out.degraded || out.listing != Listing::Failed)),
+        );
         self.status
             .pass_done(unread, degraded, snapshot.1 && !invalid);
         // against a read of every place only; a place that failed later keeps what it read last

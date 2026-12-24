@@ -5472,3 +5472,141 @@ async fn the_provider_of_a_losing_build_is_counted_as_held() {
         assert_eq!(held(&hand), 1, "{}: once it stands", case.name);
     }
 }
+
+/// Which part of the bootstrap file names the one flag source of a relay.
+#[derive(Clone, Copy)]
+enum Named {
+    Block,
+    SetSource,
+}
+
+/// How the first look of that source goes.
+#[derive(Clone, Copy)]
+enum FirstLook {
+    Fails,
+    Silent,
+}
+
+/// Where the block of these tests keeps its one flag file: a double steers the listing of a prefix that starts `set`, so
+/// the block's listing fails or waits as that of a flag set source does.
+const BLOCK_PLACE: &str = "setblock/";
+
+/// The `flags` block that lists [`BLOCK_PLACE`] of the first double.
+fn block_of_one_file() -> DefaultSet {
+    DefaultSet {
+        sources: vec![semaffore_config::Entry {
+            connection: Some("c0".to_owned()),
+            key: None,
+            prefix: Some(BLOCK_PLACE.to_owned()),
+        }],
+        segments: Vec::new(),
+        api_keys: Vec::new(),
+        connection: String::new(),
+    }
+}
+
+/// semaphore `flagdata.Consumer`: `neverRead` holds the places of `flagSets.sources` only. A flag set source that
+/// fails its first look keeps the relay not ready; the `flags` block waits for its first look and is then ready,
+/// `degraded`, whether or not the look worked.
+#[tokio::test(flavor = "multi_thread")]
+async fn readiness_after_the_first_look_of_the_block_and_of_a_flag_set_source() {
+    struct Case {
+        name: &'static str,
+        named: Named,
+        first: FirstLook,
+        before: Readiness,
+    }
+    let cases = [
+        Case {
+            name: "the block fails its first look",
+            named: Named::Block,
+            first: FirstLook::Fails,
+            before: Readiness::Ready("degraded"),
+        },
+        Case {
+            name: "a flag set source fails its first look",
+            named: Named::SetSource,
+            first: FirstLook::Fails,
+            before: Readiness::NotReady("flag-source-unread"),
+        },
+        Case {
+            name: "the block has not answered",
+            named: Named::Block,
+            first: FirstLook::Silent,
+            before: Readiness::NotReady("waiting-for-flag-sets"),
+        },
+        Case {
+            name: "a flag set source has not answered",
+            named: Named::SetSource,
+            first: FirstLook::Silent,
+            before: Readiness::NotReady("waiting-for-flag-sets"),
+        },
+    ];
+    for case in cases {
+        let a = Double::new(SET, ONE);
+        a.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
+        match case.first {
+            FirstLook::Fails => a.fail.store(true, Ordering::SeqCst),
+            FirstLook::Silent => a.gated.store(true, Ordering::SeqCst),
+        }
+        let (which, block): (&[usize], _) = match case.named {
+            Named::Block => (&[], Some(block_of_one_file())),
+            Named::SetSource => (&[0], None),
+        };
+        let rig = Rig::start_from(&[Arc::clone(&a)], which, None, block);
+        rig.status.bootstrapped();
+        let passes = match case.first {
+            FirstLook::Fails => {
+                rig.passes(1).await;
+                assert_eq!(rig.status.readiness(), case.before, "{}", case.name);
+                a.fail.store(false, Ordering::SeqCst);
+                rig.schedule.tick();
+                2
+            }
+            FirstLook::Silent => {
+                assert_eq!(rig.status.readiness(), case.before, "{}", case.name);
+                a.gate.add_permits(100);
+                1
+            }
+        };
+        assert!(rig.status.started(), "{}: /startupz", case.name);
+        rig.passes(passes).await;
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("serving"),
+            "{}: after the source was read",
+            case.name
+        );
+        rig.stopped().await;
+    }
+}
+
+/// semaphore `waitingReason`: a restored `flags` block says nothing of a failure, so while it has not answered it is
+/// waited for, not named unread.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_block_that_has_not_answered_is_waited_for() {
+    let (block, set) = (Double::new(SET, ONE), three("b"));
+    block.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
+    let doubles = [Arc::clone(&block), Arc::clone(&set)];
+    let kept = Kept::default();
+    let start = || {
+        let cache: Box<dyn SnapshotCache> = Box::new(kept.clone());
+        Rig::start_from(&doubles, &[1], Some(cache), Some(block_of_one_file()))
+    };
+    let first = start();
+    first.passes(2).await;
+    first.stopped().await;
+
+    block.gated.store(true, Ordering::SeqCst);
+    let rig = start();
+    rig.passes(1).await;
+    assert_eq!(rig.serves("default"), Some(1), "the restored copy");
+    assert_eq!(
+        rig.status.readiness(),
+        Readiness::NotReady("waiting-for-flag-sets")
+    );
+    block.gate.add_permits(100);
+    rig.passes(2).await;
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+    rig.stopped().await;
+}

@@ -1152,8 +1152,18 @@ pub async fn start_watchdog(
             if !status.flag_sources_read() {
                 // semaphore `Consumer.noteTimeout`: the one line of the bound
                 // the bound in force, so that an operator sees which value ended the start
+                // by their configured names: the places that did not answer and those that could not be listed
+                let report = status.report();
+                let sources: Vec<&str> = report
+                    .place
+                    .waiting_for
+                    .iter()
+                    .map(String::as_str)
+                    .chain(report.place.incomplete.iter().map(|part| part.source.as_str()))
+                    .collect();
                 tracing::error!(
                     startTimeout = ?deadline,
+                    sources = ?sources,
                     "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
                 );
                 status.time_out_start();
