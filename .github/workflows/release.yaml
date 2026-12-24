@@ -394,7 +394,7 @@ jobs:
         env:
           SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          .github/ci-scripts/pgo-step.sh .github/ci-scripts/export-binaries.sh "$RUNNER_TEMP/dry-prebuilt"
+          .github/ci-scripts/pgo-step.sh toolkit rust export-binaries --dist dist --name semaffore --triple x86_64-unknown-linux-gnu --triple aarch64-unknown-linux-gnu --out "$RUNNER_TEMP/dry-prebuilt"
           .github/ci-scripts/pgo-step.sh rustup component add llvm-tools-preview
           .github/ci-scripts/pgo-step.sh .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64" "$RUNNER_TEMP/dry-prebuilt" "$RUNNER_TEMP/dry-unchecked" "$RUNNER_TEMP/pgo-plain"
       - name: Upload the optimised arm64 binary for its check
@@ -484,6 +484,8 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Install the release tools
         run: .github/ci-scripts/install-release-tools.sh build
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
       - name: Build the binaries (nothing is archived, signed or published here)
         env:
           # The version the binaries report: the planned tag without the `v`.
@@ -494,7 +496,7 @@ jobs:
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           goreleaser build --clean --snapshot
-          .github/ci-scripts/export-binaries.sh prebuilt
+          toolkit rust export-binaries --dist dist --name semaffore --triple x86_64-unknown-linux-gnu --triple aarch64-unknown-linux-gnu --out prebuilt
       - name: Download the arm64 profile
         id: download
         continue-on-error: true
@@ -632,7 +634,7 @@ jobs:
 
   # Archives, checksums, SBOMs, the image and the GitHub Release from the binaries `build` compiled; signs and attests.
   # This job holds the write permissions and the OIDC identity and runs no cargo and no build script (GoReleaser's
-  # `build` step is replaced by import-binary.sh; the `before` hook, cargo-about, ran in `build`).
+  # `build` step is replaced by `toolkit release import-binary`; the `before` hook, cargo-about, ran in `build`).
   release:
     name: release
     needs: [plan, build, create-tag, pgo-arm64-check]
@@ -718,18 +720,22 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+      # by this name toolkit stands in for `cargo zigbuild` (.goreleaser.yaml)
+      - name: Name toolkit as the build tool of GoReleaser
+        run: ln -s "$(command -v toolkit)" "$(dirname "$(command -v toolkit)")/toolkit-import-binary"
       - name: Run GoReleaser
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Several tags can point at HEAD (a stable tag on the commit of its -rc): pin the planned tag.
           GORELEASER_CURRENT_TAG: ${{ needs.plan.outputs.tag }}
           SEMAFFORE_PREBUILT: ${{ runner.temp }}/prebuilt/prebuilt
+          TOOLKIT_BINARY_NAME: semaffore
         run: |
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           goreleaser release --clean --skip=before
-      - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
       # the GitHub Release is still a draft: a failure here stops the run before anything is made public
       - name: Check that the archive SBOMs list the crates of the binary
         run: toolkit check sbom --require axum,serde,tokio dist/*_Linux_x86_64.tar.gz.sbom.json dist/*_Linux_arm64.tar.gz.sbom.json

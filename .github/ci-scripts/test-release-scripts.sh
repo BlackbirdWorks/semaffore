@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Tests of the repo-specific release scripts (import-binary.sh,
-# install-release-tools.sh and the pgo-*.sh scripts) against scratch data.
+# Tests of the repo-specific release scripts (install-release-tools.sh and the pgo-*.sh scripts) against scratch data.
 # No registry, no network, nothing is published. Run from anywhere: bash .github/ci-scripts/test-release-scripts.sh
 set -euo pipefail
 
@@ -13,17 +12,6 @@ failed=0
 ok() { pass=$((pass + 1)); echo "ok   $1"; }
 bad() { failed=$((failed + 1)); echo "FAIL $1"; }
 
-
-# --- import-binary.sh: an artifact download gives 0644, the imported binary must be executable ---------------------
-mkdir -p "$work/pre/x86_64-unknown-linux-gnu" "$work/imp"
-printf 'bin' > "$work/pre/x86_64-unknown-linux-gnu/semaffore"
-chmod 0644 "$work/pre/x86_64-unknown-linux-gnu/semaffore"
-if (cd "$work/imp" && SEMAFFORE_PREBUILT="$work/pre" "$here/import-binary.sh" zigbuild --target=x86_64-unknown-linux-gnu.2.36 --release) \
-  && [[ -x "$work/imp/target/x86_64-unknown-linux-gnu/release/semaffore" ]]; then
-  ok "import-binary: a 0644 input becomes executable"
-else
-  bad "import-binary: a 0644 input is not executable"
-fi
 
 # install-release-tools.sh build: the cross targets must end up installed. The fake rustup does what rustup does:
 # `toolchain install` without a toolchain name installs what rust-toolchain.toml says and ignores --target.

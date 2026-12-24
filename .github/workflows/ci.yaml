@@ -369,7 +369,7 @@ jobs:
           tools: actionlint
       - name: Lint the workflows
         run: actionlint -color
-      - name: Test the repo-specific scripts (import-binary, pgo-train, pgo-step)
+      - name: Test the repo-specific scripts (release tools, pgo-train, pgo-step)
         run: bash .github/ci-scripts/test-release-scripts.sh
 
   # Workflow security audit; offline, so it needs no token.

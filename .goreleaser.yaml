@@ -19,9 +19,10 @@ builds:
       - x86_64-unknown-linux-gnu.2.36
       - aarch64-unknown-linux-gnu.2.36
     # The publish job of the release workflow compiles nothing: with SEMAFFORE_PREBUILT=<dir> the build step is
-    # .github/ci-scripts/import-binary.sh, which puts the binary the build job compiled where GoReleaser looks for it.
+    # `toolkit release import-binary` (called as toolkit-import-binary, with TOOLKIT_BINARY_NAME=semaffore), which puts
+    # the binary the build job compiled where GoReleaser looks for it.
     # Built through `cargo auditable`, which embeds the dependency list that the SBOMs are made from.
-    tool: '{{ if index .Env "SEMAFFORE_PREBUILT" }}.github/ci-scripts/import-binary.sh{{ else }}.github/ci-scripts/auditable-cargo.sh{{ end }}'
+    tool: '{{ if index .Env "SEMAFFORE_PREBUILT" }}toolkit-import-binary{{ else }}.github/ci-scripts/auditable-cargo.sh{{ end }}'
     command: zigbuild
     flags:
       - --release
