@@ -93,6 +93,14 @@ async fn the_main_listener_routes_the_cleaned_path() {
         ("POST", "/ofrep%2Fv1/evaluate/flags", 404, 404, 404),
         // a dot segment at the end leaves no slash
         ("POST", "/ofrep/v1/evaluate/flags/a/..", 200, 401, 401),
+        // found by fuzzing: the cleaned path is the single route, whatever its key holds
+        (
+            "POST",
+            "/ofrep/v1/evaluate/flags/\"currentDateTime\"/.",
+            404,
+            401,
+            401,
+        ),
         ("GET", "//health", 200, 200, 200),
         ("GET", "/a/../readyz", 503, 503, 503),
         ("GET", "//startupz", 200, 200, 200),
