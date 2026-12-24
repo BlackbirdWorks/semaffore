@@ -109,7 +109,7 @@ fn hex(byte: u8) -> Option<u8> {
 
 /// When the flag set was last changed, as the relay saw it. The merged public flag set has the newest of the keyless
 /// flag sets it merges.
-fn modified_of(snapshot: &Snapshot, set: &Arc<FlagSetState>) -> Option<Timestamp> {
+pub(crate) fn modified_of(snapshot: &Snapshot, set: &Arc<FlagSetState>) -> Option<Timestamp> {
     let modified = snapshot.modified();
     if snapshot
         .public()

@@ -1,6 +1,6 @@
 //! `server.streams`, `server.ofrepEventStream`, `server.inProcessEvaluation` and `server.collector` (semaphore
-//! `streams.go`, `inprocess.go`, `server_settings.go`, `defaults.go`). The settings are read and checked; the start log
-//! still names the keys as not applied.
+//! `streams.go`, `inprocess.go`, `server_settings.go`, `defaults.go`). The settings are read and checked.
+//! `server.inProcessEvaluation` turns the flag configuration route on; the start log names the other keys as not applied.
 
 use std::fmt;
 use std::net::Ipv6Addr;

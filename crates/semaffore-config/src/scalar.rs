@@ -1,8 +1,9 @@
 //! Scalar types of the documents: durations, byte sizes and UTC times.
 
+use std::fmt;
 use std::str::FromStr;
 
-use serde::{Deserialize, Deserializer, de::Error as _};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de::Error as _};
 
 /// Why a scalar text is refused.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -114,6 +115,46 @@ impl FromStr for Duration {
             0 => Err(ScalarError::Duration),
             n => Ok(Self(std::time::Duration::from_nanos(n))),
         }
+    }
+}
+
+/// `whole.fraction`, the fraction without its last zeros and left out when it is zero.
+fn decimal(value: u128, digits: usize) -> String {
+    let text = format!("{value:0>width$}", width = digits.saturating_add(1));
+    let (whole, fraction) = text
+        .split_at_checked(text.len().saturating_sub(digits))
+        .unwrap_or((&text, ""));
+    match fraction.trim_end_matches('0') {
+        "" => whole.to_owned(),
+        fraction => format!("{whole}.{fraction}"),
+    }
+}
+
+/// The text Go's `time.Duration` prints: `1m0s`, `1.5s`, `250ms`.
+impl fmt::Display for Duration {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        const NANOS_PER_MINUTE: u128 = 60 * 1_000_000_000;
+        let nanos = self.0.as_nanos();
+        match nanos {
+            0..1_000 => return write!(f, "{nanos}ns"),
+            1_000..1_000_000 => return write!(f, "{}\u{b5}s", decimal(nanos, 3)),
+            1_000_000..1_000_000_000 => return write!(f, "{}ms", decimal(nanos, 6)),
+            _ => {}
+        }
+        let minutes = nanos / NANOS_PER_MINUTE;
+        if minutes >= 60 {
+            write!(f, "{}h", minutes / 60)?;
+        }
+        if minutes > 0 {
+            write!(f, "{}m", minutes % 60)?;
+        }
+        write!(f, "{}s", decimal(nanos % NANOS_PER_MINUTE, 9))
+    }
+}
+
+impl Serialize for Duration {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
     }
 }
 
