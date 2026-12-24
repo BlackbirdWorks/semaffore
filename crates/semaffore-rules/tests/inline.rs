@@ -182,6 +182,11 @@ fn a_written_rule_answers_as_the_segment_does() {
         r#"not (uid in segment("s"))"#,
         r#"not (uid in segment("none")) and plan eq "p""#,
         r#"plan eq "p" and uid in segment("s") or not (uid pr)"#,
+        // the shapes over several lines that the parser takes
+        "uid in segment(\"s\")\n",
+        "uid in segment(\"s\") or \nplan eq \"q\"\n",
+        "uid in \nsegment( \n\"s\" \n) \n",
+        "plan eq \"p\"\tand \r\nuid in segment(\"s\")\r\n",
     ] {
         let written = inline_segments(rule, |name, attribute| {
             MemberList::new(members.0[name].iter().copied()).map(|list| list.query(attribute))
@@ -189,7 +194,7 @@ fn a_written_rule_answers_as_the_segment_does() {
         .expect("the members are writable");
         let written = Query::parse(&written).expect("a written rule parses");
         let asked = Query::parse(rule).expect("the rule parses");
-        for uid in [
+        for (at, value) in [
             None,
             Some(Value::Null),
             Some(json!("alice")),
@@ -202,14 +207,24 @@ fn a_written_rule_answers_as_the_segment_does() {
             Some(json!(true)),
             Some(json!(["alice"])),
             Some(json!({"alice": 1})),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let mut map = Map::new();
             map.insert("plan".to_owned(), json!("p"));
-            map.extend(uid.clone().map(|uid| ("uid".to_owned(), uid)));
+            map.extend(value.map(|value| ("uid".to_owned(), value)));
             let ctx = EvalContext::new(&map, "key", false);
             let want = asked.evaluate(&ctx, &members);
-            assert!(matches!(want, Ok(Match::Yes | Match::No)), "{rule} {uid:?}");
-            assert_eq!(written.evaluate(&ctx, &NoSegments), want, "{rule} {uid:?}");
+            assert!(
+                matches!(want, Ok(Match::Yes | Match::No)),
+                "{rule}, value {at}"
+            );
+            assert_eq!(
+                written.evaluate(&ctx, &NoSegments),
+                want,
+                "{rule}, value {at}"
+            );
         }
     }
 }

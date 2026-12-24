@@ -14,11 +14,13 @@ use semaffore_rules::{
 };
 use serde_json::{Map, Value};
 
-const RULES: [&str; 4] = [
+const RULES: [&str; 6] = [
     r#"uid in segment("s")"#,
     r#"not (uid in segment("s"))"#,
     r#"plan eq "p" and  uid in segment("s") or not (uid pr)"#,
     r#"targetingKey in segment("s")"#,
+    "uid in segment(\"s\") or \nplan eq \"p\"\n",
+    "not (uid in \nsegment( \n\"s\" \n)) \r\n",
 ];
 
 /// The value of the attribute.

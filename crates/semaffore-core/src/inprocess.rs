@@ -5,7 +5,9 @@
 //! never touches them, and the configuration is not made at all while its route is off.
 //!
 //! With in-process evaluation on, both follow the members of the loaded snapshot segments: the first request after a
-//! segment got other members makes them again.
+//! segment got other members makes them again. That work is CPU-bound, so a server hands it to a blocking thread
+//! ([`FlagSetState::flag_change_once`], [`FlagSetState::flag_configuration_once`]): requests that find it under way wait
+//! without a thread, and one that comes after many changes makes only the newest.
 
 mod held;
 mod inline;
@@ -15,13 +17,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, OnceLock};
 
-use arc_swap::ArcSwapOption;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use semaffore_config::{Flag, Mode, Rule, ScheduledStep, Variations, gojson};
 use semaffore_rules::{is_printed, number_literals};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha1::{Digest as _, Sha1};
 use thiserror::Error;
+use tokio::sync::OnceCell;
 
 use held::{Held, Seen};
 use inline::Inliner;
@@ -614,15 +617,54 @@ impl PartialEq for Awaited {
     }
 }
 
+/// The work under way on one of the two answers: the requests that find no current answer share one cell, and the one
+/// after them gets a new cell.
+type Flight<T> = ArcSwap<OnceCell<Result<Arc<T>, EncodeError>>>;
+
+async fn shared<T, F>(
+    flight: &Flight<T>,
+    make: impl FnOnce() -> F + Send,
+) -> Result<Arc<T>, EncodeError>
+where
+    T: Send + Sync,
+    F: Future<Output = Result<Arc<T>, EncodeError>> + Send,
+{
+    let cell = flight.load_full();
+    let answer = cell.get_or_init(make).await.clone();
+    // the cell must not keep the answer: the next change needs another one
+    flight.compare_and_swap(&cell, Arc::default());
+    answer
+}
+
+#[derive(Debug, Default)]
+struct Kept {
+    forms: ArcSwapOption<Forms>,
+    change: Flight<FlagChange>,
+    configuration: Flight<Configuration>,
+}
+
 /// What the first request made of a flag set. A clone starts empty (it may be changed before it is published), and it is
 /// no part of what makes two flag sets equal. The loader shares it with the next snapshot when the content is the same.
 #[derive(Debug, Default)]
-pub(crate) struct InProcessForms(Arc<ArcSwapOption<Forms>>);
+pub(crate) struct InProcessForms(Arc<Kept>);
 
 impl InProcessForms {
     /// The same forms, for a flag set of the same content.
     pub(crate) fn share(&self) -> Self {
         Self(Arc::clone(&self.0))
+    }
+
+    /// The form that `slot` picks, when it is there and of the current members. It makes nothing.
+    fn ready<T: Clone>(
+        &self,
+        limits: Option<&InlineLimits>,
+        slot: impl Fn(&Made) -> &OnceLock<T>,
+    ) -> Option<T> {
+        let forms = self.0.forms.load();
+        let forms = forms
+            .as_ref()
+            .filter(|forms| forms.seen.is_current(limits))?;
+        slot(&forms.made).get().cloned()
     }
 
     /// The forms of the members that the segments of `set` hold now, and those members when this call looked them up.
@@ -633,7 +675,7 @@ impl InProcessForms {
         limits: Option<&InlineLimits>,
     ) -> (Arc<Forms>, Option<Held>) {
         loop {
-            let last = self.0.load_full();
+            let last = self.0.forms.load_full();
             if let Some(forms) = last.as_ref().filter(|forms| forms.seen.is_current(limits)) {
                 return (Arc::clone(forms), None);
             }
@@ -647,7 +689,10 @@ impl InProcessForms {
                 made,
             });
             // of several requests that come at once one wins, and the others use its forms
-            let before = self.0.compare_and_swap(&last, Some(Arc::clone(&next)));
+            let before = self
+                .0
+                .forms
+                .compare_and_swap(&last, Some(Arc::clone(&next)));
             if before.as_ref().map(Arc::as_ptr) == last.as_ref().map(Arc::as_ptr) {
                 return (next, Some(held));
             }
@@ -790,6 +835,94 @@ impl FlagSetState {
             return Ok(kept);
         }
         make(&Held::now(self, limits))
+    }
+
+    /// [`Self::flag_change`] for a caller that must not do the work itself: the answer that is there, or the one of
+    /// `make`, which calls [`Self::flag_change`] on a thread that may block. At most one `make` runs at a time for this
+    /// flag set, whatever the number of callers.
+    ///
+    /// # Errors
+    /// [`EncodeError`] as `make` answers it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::rulefail::RuleFailureLog;
+    /// use semaffore_core::state::FlagSetState;
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let set = FlagSetState::shared(
+    ///     "a".to_owned(),
+    ///     Vec::new(),
+    ///     Default::default(),
+    ///     "1".to_owned(),
+    ///     Arc::new(RuleFailureLog::new(Default::default())),
+    /// );
+    /// let change = set.flag_change_once(None, || async { set.flag_change(None) }).await;
+    /// assert_eq!(change.map(|change| change.tag.clone()), set.flag_change(None).map(|change| change.tag.clone()));
+    /// # }
+    /// ```
+    pub async fn flag_change_once<F>(
+        &self,
+        in_process: Option<&InProcess>,
+        make: impl FnOnce() -> F + Send,
+    ) -> Result<Arc<FlagChange>, EncodeError>
+    where
+        F: Future<Output = Result<Arc<FlagChange>, EncodeError>> + Send,
+    {
+        let limits = in_process.map(|on| &on.limits);
+        match self.forms.ready(limits, |made| &made.change) {
+            Some(ready) => ready,
+            None => shared(&self.forms.0.change, make).await,
+        }
+    }
+
+    /// [`Self::flag_configuration`] as [`Self::flag_change_once`] does it for the change.
+    ///
+    /// # Errors
+    /// [`EncodeError`] as `make` answers it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::inprocess::InProcess;
+    /// use semaffore_core::rulefail::RuleFailureLog;
+    /// use semaffore_core::state::FlagSetState;
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let set = FlagSetState::shared(
+    ///     "a".to_owned(),
+    ///     Vec::new(),
+    ///     Default::default(),
+    ///     "1".to_owned(),
+    ///     Arc::new(RuleFailureLog::new(Default::default())),
+    /// );
+    /// let shown = InProcess::default();
+    /// let made = set.flag_configuration_once(&shown, || async { set.flag_configuration(&shown) }).await;
+    /// assert!(made.is_ok());
+    /// # }
+    /// ```
+    pub async fn flag_configuration_once<F>(
+        &self,
+        in_process: &InProcess,
+        make: impl FnOnce() -> F + Send,
+    ) -> Result<Arc<Configuration>, EncodeError>
+    where
+        F: Future<Output = Result<Arc<Configuration>, EncodeError>> + Send,
+    {
+        match self
+            .forms
+            .ready(Some(&in_process.limits), |made| &made.configuration)
+        {
+            Some(Ok(ready)) if ready.enrichment == in_process.enrichment => Ok(ready),
+            _ => shared(&self.forms.0.configuration, make).await,
+        }
     }
 
     /// The snapshot segments whose first load would let a flag be served with its members: those of the served flags

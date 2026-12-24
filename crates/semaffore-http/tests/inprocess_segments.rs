@@ -291,6 +291,69 @@ async fn both_answers_follow_the_members_of_a_snapshot() {
     assert_eq!(relay.answers(false).await, second, "a store that is down");
 }
 
+#[tokio::test]
+async fn requests_at_once_share_one_build_of_the_newest_members() {
+    let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
+    relay.put("s", &["alice"]);
+    relay.store.put_version("ver", "1");
+    relay.load().await;
+    for (name, changes, lists) in [("the first load", 0, 1), ("three changes unasked", 3, 2)] {
+        for at in 0..changes {
+            relay.put("s", &["alice", &format!("member-{at}")]);
+            relay.store.put_version("ver", &format!("{name}-{at}"));
+            assert_eq!(relay.poll().await, 0, "{name}");
+        }
+        let (a, b, c) = tokio::join!(
+            relay.answers(false),
+            relay.answers(false),
+            relay.answers(false)
+        );
+        assert!(a == b && b == c, "{name}: one answer for all");
+        assert_eq!(relay.segments.member_lists(), lists, "{name}: lists");
+    }
+    assert_eq!(
+        relay.query().await,
+        json!(r#"(targetingKey in ["alice","member-2"])"#),
+    );
+}
+
+/// A rule over several lines that the parser does not take once it names a segment is served switched off, as semaphore
+/// serves it (its rewrite reads the text as written, the evaluation joins the lines first). The refusal texts differ, so
+/// these shapes are no recorded rows.
+#[tokio::test]
+async fn a_rule_that_semaphore_cannot_rewrite_is_switched_off() {
+    const TERM: &str = r#"targetingKey in segment("s")"#;
+    for (name, query) in [
+        ("or ends a line", format!("{TERM} or\nplan eq \"p\"\n")),
+        ("or starts a line", format!("{TERM}\nor plan eq \"p\"\n")),
+        (
+            "the term is split",
+            "targetingKey in\n  segment(\n    \"s\"\n  )\n".to_owned(),
+        ),
+        (
+            "carriage returns",
+            format!("{TERM} or\r\nplan eq \"p\"\r\n"),
+        ),
+        (
+            "a tab starts a line",
+            format!("plan eq \"p\" and\n\t{TERM}\n"),
+        ),
+        ("a group over lines", format!("(\n  {TERM}\n)\n")),
+    ] {
+        let case = Case {
+            flags: FLAG.replace(
+                r#"'targetingKey in segment("s")'"#,
+                &serde_json::to_string(&query).expect("a string"),
+            ),
+            ..Case::of(STATIC)
+        };
+        let relay = Relay::new(&case, Some(InProcess::default()));
+        let [(_, body), _] = relay.answers(false).await;
+        let body: Value = serde_json::from_str(&body).expect("JSON");
+        assert_eq!(body["flags"]["f"]["disable"], json!(true), "{name}");
+    }
+}
+
 /// The readiness answers from what the publish computed: it writes no member list, which only a client asks for.
 #[tokio::test]
 async fn the_readiness_probe_builds_nothing() {
@@ -407,5 +470,6 @@ async fn no_debug_output_shows_a_member() {
         .expect("a configuration");
     assert_eq!(relay.query().await, json!(r#"(targetingKey in ["alice"])"#));
     let shown = format!("{set:?} {configuration:?}");
-    assert!(!shown.contains("alice"), "{shown}");
+    // the text itself is not printed: it is what may hold a member or a credential
+    assert!(!shown.contains("alice"), "a Debug text shows a member");
 }
