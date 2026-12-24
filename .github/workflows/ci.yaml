@@ -438,10 +438,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # A report, not a gate: line coverage of all the tests, the `emulator` ones included, and beside it that of the tests
+  # Line coverage of all the tests, the `emulator` ones included, and beside it that of the tests
   # that need no container. The job summary has a row for each crate and the uncovered lines of every file under 90%;
-  # `lcov.info` is kept as an artifact and sent to Codecov when the CODECOV_TOKEN secret exists. Not part of
-  # `ci-ok`. Local equivalent: task coverage.
+  # `lcov.info` is kept as an artifact and sent to Codecov when the CODECOV_TOKEN secret exists. Part of
+  # `ci-ok`: the tests and the report must succeed. No percentage is enforced, and the upload cannot fail the job (forks
+  # and Dependabot have no token). Local equivalent: task coverage.
   coverage:
     name: coverage
     runs-on: ubuntu-24.04
@@ -504,6 +505,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Upload coverage to Codecov
+        continue-on-error: true
         if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
@@ -515,7 +517,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [fmt, clippy, doc, test, provider-tests, emulator, differential, deny, secrets, build, actionlint, zizmor, fuzz]
+    needs: [fmt, clippy, doc, test, provider-tests, emulator, differential, deny, secrets, build, actionlint, zizmor, fuzz, coverage]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}
