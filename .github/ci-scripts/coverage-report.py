@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Line coverage as Markdown: coverage-report.py <lcov file> [<lcov file of the run without the emulator tests>]
+"""Line coverage as Markdown: coverage-report.py <lcov file> [<lcov file of the job `test` alone>]
 
 One row for each crate and the total, then every file under 90% with the lines no test ran. The test helpers have a
 row of their own and are left out of the total and of the list of files. A report: it never fails for a low number.
@@ -72,7 +72,7 @@ def main(paths):
         print(f"| {' | '.join(cells)} |")
 
     print("### Line coverage\n")
-    print("| Crate | Lines | Covered |" + (" Without the emulator tests |" if plain is not None else ""))
+    print("| Crate | Lines | Covered |" + (" Job `test` alone |" if plain is not None else ""))
     print("|---|---|---|" + ("---|" if plain is not None else ""))
     for crate in sorted({crate_of(file) for file, lines in full.items() if lines}):
         note = " (not in the total)" if crate == HELPERS else ""
