@@ -1,0 +1,4 @@
+c63_d1: {variations: {a: 0}, defaultRule: {variation: a}, zz: &v 1}
+c63_f: {variations: {a: *v}, defaultRule: {variation: a}}
+c63_d2: {variations: {a: 0}, defaultRule: {variation: a}, zz: &v 2}
+c63_g: {variations: {a: *v}, defaultRule: {variation: a}}

@@ -1,0 +1,4 @@
+f:
+  variations: {a: 1}
+  defaultRule: {variation: a}
+  metadata: {m: !!int%00 5}

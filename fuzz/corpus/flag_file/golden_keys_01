@@ -1,0 +1,6 @@
+c159_d1: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b0 [x]}
+c159_d2: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b1 [*b0, *b0, *b0, *b0]}
+c159_d3: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b2 [*b1, *b1, *b1, *b1]}
+c159_d4: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b3 [*b2, *b2, *b2, *b2]}
+c159_d5: {variations: {a: 0}, defaultRule: {variation: a}, zz: &b4 [*b3, *b3, *b3, *b3]}
+c159_f: {variations: {a: *b4}, defaultRule: {variation: a}}
