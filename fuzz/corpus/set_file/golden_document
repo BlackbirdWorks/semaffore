@@ -1,0 +1,7 @@
+name: &a s
+flags:
+- {connection: control, key: f.yaml}
+...
+%YAML 1.1
+%YAML 1.1
+---

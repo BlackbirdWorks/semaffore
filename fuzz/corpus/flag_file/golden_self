@@ -1,0 +1,4 @@
+c77_f: &f
+  variations: {a: 1}
+  defaultRule: {variation: a}
+  metadata: {m: *f}

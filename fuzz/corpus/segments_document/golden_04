@@ -1,0 +1,5 @@
+apiVersion: semaphore/v1
+kind: Segments
+b: &b {members: [x]}
+c: &c {name: a}
+segments: [{<<: [*b, *c]}]

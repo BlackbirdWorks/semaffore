@@ -1,0 +1,3 @@
+h: &h {apiVersion: semaphore/v1, kind: Segments}
+<<: *h
+segments: [{name: a, members: [x]}]
