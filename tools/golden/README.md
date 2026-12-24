@@ -185,6 +185,9 @@ Usage, from `tools/golden/data_contract`:
 
 ## Drift
 
+`differential.sh` compares the engine with the library on the inputs of the fuzz target `jsonlogic_differential`, and
+with `--record` writes `crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl` again (see `fuzz/README.md`).
+
 `drift.sh [version]` records the rows of `segment_ids`, `data_contract`, `numbers` and `jsonlogic` again at another
 semaphore version (`main` when left out) and compares them with the tree; the nightly workflow runs it. When it finds a
 difference: look at the change in semaphore, move the pin of the tool, record the rows, and change this relay to match.

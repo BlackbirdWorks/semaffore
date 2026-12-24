@@ -1,0 +1,117 @@
+//! The cases of the fuzz target `jsonlogic_differential` against the answers of the library semaphore uses, and the
+//! known differences.
+//!
+//! `jsonlogic_fuzz_rows.jsonl` holds the library's answer for every checked-in input of
+//! `fuzz/corpus/jsonlogic_differential`. `tools/golden/differential.sh` records it, and compares more inputs, through
+//! the variables read here:
+//!
+//! - `SEMAFFORE_FUZZ_CORPUS`: directories of inputs, separated by `:`; the checked-in one when left out.
+//! - `SEMAFFORE_FUZZ_INPUTS`: a file to write their cases to, sorted, for the recording. Nothing is compared then.
+//! - `SEMAFFORE_FUZZ_ROWS`: a recorded file to compare with in place of the checked-in one.
+
+use std::collections::{BTreeMap, HashMap};
+
+use semaffore_testhelpers::rulecase::differential::{
+    DATA_LIST_IN_WRITTEN_LIST, KNOWN, Known, OPERATION_IN_WRITTEN_LIST, answer, case, difference,
+    key, known,
+};
+use serde_json::{Value, json};
+
+#[test]
+#[cfg_attr(miri, ignore = "reads files, which Miri isolation refuses")]
+fn fuzz_inputs_answer_as_the_library() {
+    let checked_in = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fuzz/corpus/jsonlogic_differential"
+    );
+    let directories = std::env::var("SEMAFFORE_FUZZ_CORPUS");
+    // each case once, in the order of its key
+    let cases: BTreeMap<String, (Value, Value)> = directories
+        .as_deref()
+        .unwrap_or(checked_in)
+        .split(':')
+        .flat_map(|directory| std::fs::read_dir(directory).unwrap())
+        .filter_map(|entry| case(&std::fs::read(entry.unwrap().path()).unwrap()))
+        .map(|(rule, context)| (key(&rule, &context), (rule, context)))
+        .collect();
+    assert!(!cases.is_empty());
+
+    if let Ok(path) = std::env::var("SEMAFFORE_FUZZ_INPUTS") {
+        let inputs: Vec<String> = cases
+            .values()
+            .map(|(rule, context)| json!({ "rule": rule, "context": context }).to_string())
+            .collect();
+        std::fs::write(path, inputs.join("\n")).unwrap();
+        return;
+    }
+
+    let text = std::env::var("SEMAFFORE_FUZZ_ROWS").map_or_else(
+        |_| include_str!("jsonlogic_fuzz_rows.jsonl").to_owned(),
+        |path| std::fs::read_to_string(path).unwrap(),
+    );
+    let mut lines = text.lines();
+    let source: Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+    assert!(
+        source["semaphore"].is_string(),
+        "the first line names semaphore"
+    );
+    let rows: HashMap<String, Value> = lines
+        .map(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            (key(&row["rule"], &row["context"]), row)
+        })
+        .collect();
+
+    let mut failures = Vec::new();
+    for (name, (rule, _)) in &cases {
+        match rows.get(name) {
+            None => failures.push(format!(
+                "{name}: no recorded answer, run tools/golden/differential.sh --record"
+            )),
+            Some(row) if known(rule).is_none() => failures.extend(difference(row)),
+            Some(_) => {}
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} of {} cases differ:\n{}",
+        failures.len(),
+        cases.len(),
+        failures.join("\n")
+    );
+}
+
+/// One row for each known difference: what the library answers and what the engine answers today. A fix makes the row
+/// fail; then take the difference off the list.
+#[test]
+fn known_differences_are_as_listed() {
+    struct Row {
+        known: Known,
+        rule: &'static str,
+        library: Value,
+        engine: Value,
+    }
+    let rows = [
+        Row {
+            known: OPERATION_IN_WRITTEN_LIST,
+            rule: r#"{"all":[[1],{"some":[[{"!":[{"var":"a"}]}],{"==":[{"var":"!.0"},true]}]}]}"#,
+            library: json!(true),
+            engine: json!(false),
+        },
+        Row {
+            known: DATA_LIST_IN_WRITTEN_LIST,
+            rule: r#"{"all":[[1],{"some":[[{"var":"l"}],{"in":[{"var":""},"[object Object]"]}]}]}"#,
+            library: json!("error"),
+            engine: json!(true),
+        },
+    ];
+    let context = json!({ "a": true, "l": [1, 2] });
+
+    assert_eq!(rows.iter().map(|row| row.known).collect::<Vec<_>>(), KNOWN);
+    for row in rows {
+        let rule: Value = serde_json::from_str(row.rule).unwrap();
+        assert_eq!(known(&rule), Some(row.known), "{rule}");
+        assert_eq!(answer(&rule, &context), row.engine, "{rule}");
+        assert_ne!(row.library, row.engine, "{rule}");
+    }
+}

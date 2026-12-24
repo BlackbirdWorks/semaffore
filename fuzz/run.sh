@@ -31,6 +31,8 @@ run_target() {
     # above the 1 MiB limit of a JSON Logic rule, so that the limit is met
     rule_compile) max_len=1100000 default_seconds=600 ;;
     jsonlogic_recorded) max_len=16 default_seconds=300 ;;
+    # one byte is one choice of the grammar
+    jsonlogic_differential) max_len=512 default_seconds=600 ;;
     eval_context_json) max_len=65536 default_seconds=300 ;;
     if_none_match | otel_parsers | stream_key_query) max_len=4096 default_seconds=300 ;;
     config_sync_query | dates_durations) max_len=4096 default_seconds=60 ;;

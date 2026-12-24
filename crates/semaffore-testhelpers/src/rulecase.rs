@@ -5,5 +5,6 @@
 
 pub mod compiled;
 pub mod context;
+pub mod differential;
 pub mod jsonlogic;
 pub mod query;
