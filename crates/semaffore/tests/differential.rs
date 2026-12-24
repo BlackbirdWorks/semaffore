@@ -296,6 +296,20 @@ fn clashing_objects() -> Vec<(String, String)> {
     ]
 }
 
+/// What a relay's log tells of the flag set file that lost a claim: the file, the reason, the flag set, whether it
+/// keeps what it served and what is served of it.
+fn lost_claim(log: &str) -> Option<[Value; 5]> {
+    log.lines()
+        .filter(|line| line.contains("a flag set file lost a name"))
+        .find_map(|line| serde_json::from_str::<Value>(line).ok())
+        .map(|line| {
+            // semaphore writes its fields beside the message, this relay under `fields`
+            let fields = line.get("fields").unwrap_or(&line);
+            ["file", "reason", "flagSet", "keptPrevious", "serving"]
+                .map(|name| fields.get(name).cloned().unwrap_or_default())
+        })
+}
+
 fn who_key(name: &str) -> String {
     format!("{}-{name}", decode(TENANT_B64))
 }
@@ -1671,25 +1685,31 @@ async fn the_go_relay_and_semaffore_answer_alike() {
     let mut seen = vec![false; KNOWN_DIFFERENCES.len()];
     for (index, c) in cases.iter().enumerate() {
         if index == public_from {
-            // `/readyz` while the one thing wrong is a file that lost a claim: before the unusable files are written
-            let ready = case("lost/readyz", "GET", "/readyz");
-            for (who, base) in [("go", &go_base), ("semaffore", &rs_base)] {
-                let before = send(&http, base, &ready, None).await;
-                assert!(
-                    !String::from_utf8_lossy(&before.body).contains("degraded"),
-                    "{who} is degraded before the clash"
-                );
-            }
+            // a flag set file that loses a claim: both relays tell it alike and `/readyz` answers alike (the unusable
+            // single-file sets above keep both `degraded` already)
             for (key, body) in clashing_objects() {
                 put(&admin, &key, &body).await;
             }
-            for (who, base) in [("go", &go_base), ("semaffore", &rs_base)] {
-                wait_for(&format!("{who} lost claim"), String::new, async || {
-                    let now = send(&http, base, &ready, None).await;
-                    String::from_utf8_lossy(&now.body).contains("degraded")
-                })
-                .await;
-            }
+            let go_told = || {
+                let logs = Command::new("docker")
+                    .args(["logs", &go_id])
+                    .output()
+                    .unwrap();
+                let all = [logs.stdout, logs.stderr].concat();
+                lost_claim(&String::from_utf8_lossy(&all))
+            };
+            let rs_told = || {
+                lost_claim(
+                    &std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default(),
+                )
+            };
+            wait_for("go lost claim", String::new, async || go_told().is_some()).await;
+            wait_for("semaffore lost claim", String::new, async || {
+                rs_told().is_some()
+            })
+            .await;
+            assert_eq!(rs_told(), go_told(), "lost/log");
+            let ready = case("lost/readyz", "GET", "/readyz");
             let go = ask(&http, &go_base, &ready).await;
             let rs = ask(&http, &rs_base, &ready).await;
             let cats = categories(&go, &rs);
