@@ -159,6 +159,8 @@ impl Round {
             SourceError::BadKey
             | SourceError::RootUnavailable
             | SourceError::Throttled
+            | SourceError::StillRunning(_)
+            | SourceError::NotStarted
             | SourceError::Failed { .. } => return,
         };
         self.answers
@@ -228,10 +230,13 @@ impl Round {
                 SourceError::NotFound
                 | SourceError::Empty
                 | SourceError::TooLarge
-                | SourceError::Denied,
+                | SourceError::Denied
+                // the request was made
+                | SourceError::StillRunning(_),
             ) => {
                 self.paid = true;
             }
+            Err(SourceError::NotStarted) => {}
             Err(SourceError::Throttled) => {
                 self.refused = self.refused.saturating_add(1);
                 self.wanted.insert((connection.to_owned(), key.to_owned()));

@@ -18,6 +18,7 @@
 pub mod check;
 mod offload;
 mod prefetch;
+mod slow;
 
 use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer, SpanLink};
 use offload::Offload;
@@ -25,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use semaffore_config::{
     ApiKey, ConfigError, Entry, Flags, ReadFault, SegmentDefinition, SegmentsDocument, SetFile,
@@ -43,6 +45,7 @@ use crate::lanes::{
     self, Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listed, Listing,
     RestoredLane, Unkept,
 };
+use crate::poll::Waiter;
 use crate::refresh::PlaceMap;
 use crate::report::{
     ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject, UnknownSummary,
@@ -1419,6 +1422,8 @@ pub struct Loader {
     // what a pass that the request limit cut keeps for the next one
     round: Round,
     folders: prefetch::Folders,
+    // the reads that have a time bound of their own
+    reads: slow::Reads,
     // the pass could not read everything (a listing failed, the request limit stopped it)
     incomplete: bool,
     listing_failures: Vec<ListingFailure>,
@@ -1610,6 +1615,7 @@ impl Loader {
             refusals: HashMap::new(),
             round: Round::default(),
             folders: prefetch::Folders::default(),
+            reads: slow::Reads::default(),
             incomplete: false,
             listing_failures: Vec::new(),
             listed_keys: 0,
@@ -1706,6 +1712,7 @@ impl Loader {
             Arc::clone(&self.status),
         );
         lane.tracer.clone_from(&self.tracer);
+        lane.reads = self.reads.sibling();
         lane.namers = Arc::clone(&self.namers);
         lane.max_objects = self.max_objects;
         lane.refused_span_headers = Arc::clone(&self.refused_span_headers);
@@ -1714,6 +1721,20 @@ impl Loader {
         lane.lane = Some(LaneLink::new(key, place));
         lane.recording = self.recording;
         lane
+    }
+
+    /// Bound the wait of a pass for one object by `interval`, kept between 5 s and 30 s (semaphore `readBound`), as
+    /// `waiter` measures it. A read that takes longer goes on, and the next pass takes its answer. The first pass
+    /// before the start bound waits as long as its reads take; without this call every pass does.
+    #[must_use]
+    pub fn with_read_bound(mut self, waiter: Arc<dyn Waiter>, interval: Duration) -> Self {
+        self.reads.set_bound(waiter, interval);
+        self
+    }
+
+    /// Told when a read that a pass left running has ended.
+    pub(crate) fn slow_read_ended(&self) -> Arc<tokio::sync::Notify> {
+        self.reads.woken()
     }
 
     /// The clock that dates what `/info` reports about the passes; without one no time is reported.
@@ -1951,7 +1972,7 @@ impl Loader {
                 version: cached.version.clone(),
                 modified: cached.modified.and_then(|at| {
                     let since = u64::try_from(at.as_second()).ok()?;
-                    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(since))
+                    std::time::UNIX_EPOCH.checked_add(Duration::from_secs(since))
                 }),
                 size: None,
             })
@@ -1980,7 +2001,7 @@ impl Loader {
                 version: Version::new("restored"),
                 modified: o.modified.and_then(|at| {
                     let since = u64::try_from(at.as_second()).ok()?;
-                    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(since))
+                    std::time::UNIX_EPOCH.checked_add(Duration::from_secs(since))
                 }),
                 size: u64::try_from(o.body.len()).ok(),
             })
@@ -2310,7 +2331,13 @@ impl Loader {
         if self.round.read_in_place(connection, &info.key) {
             return true;
         }
-        let read = self.fetch(connection, info, MAX_OBJECT_BYTES).await;
+        if self
+            .reads
+            .answered(&(connection.to_owned(), info.key.clone()))
+        {
+            return true;
+        }
+        let read = self.fetch(connection, info, MAX_OBJECT_BYTES, true).await;
         let given = matches!(read, Some(Ok(_)));
         if given {
             self.round.keep_read_in_place(connection, &info.key);
@@ -2426,6 +2453,8 @@ impl Loader {
             | SourceError::RootUnavailable
             | SourceError::Denied
             | SourceError::Throttled
+            | SourceError::StillRunning(_)
+            | SourceError::NotStarted
             | SourceError::Failed { .. } => ProblemKind::Unreadable,
         };
         // semaphore: `the object is over N bytes`
@@ -2437,6 +2466,8 @@ impl Loader {
             | SourceError::RootUnavailable
             | SourceError::Denied
             | SourceError::Throttled
+            | SourceError::StillRunning(_)
+            | SourceError::NotStarted
             | SourceError::Failed { .. } => err.to_string(),
         };
         (kind, reason)
@@ -2460,6 +2491,8 @@ impl Loader {
             SourceError::NotFound | SourceError::BadKey => "unresolved",
             SourceError::Throttled => "refused",
             SourceError::Failed { .. }
+            | SourceError::StillRunning(_)
+            | SourceError::NotStarted
             | SourceError::RootUnavailable
             | SourceError::Denied
             | SourceError::Empty
@@ -2630,7 +2663,10 @@ impl Loader {
             self.lacks.segments |= !kept;
             return previous;
         }
-        let object = match self.fetch(connection, info, MAX_OBJECT_BYTES).await? {
+        let object = match self
+            .fetch(connection, info, MAX_OBJECT_BYTES, owner.keyed)
+            .await?
+        {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
@@ -2934,12 +2970,20 @@ impl Loader {
         connection: &str,
         info: &ObjectInfo,
         limit: u64,
+        keyed: bool,
     ) -> Option<Result<Object, SourceError>> {
-        let source = self.sources.get(connection)?;
+        let source = Arc::clone(self.sources.get(connection)?);
         if let Some(known) = self.round.answer(connection, &info.key) {
             return Some(Err(known));
         }
-        let outcome = fetch(source.as_ref(), info, limit).await;
+        let ask = slow::Ask {
+            id: (connection.to_owned(), info.key.clone()),
+            info,
+            limit,
+            keyed,
+            bounded: self.status.ended_at_bound(),
+        };
+        let outcome = self.reads.read(ask, source, &self.status).await;
         self.round.note(connection, &info.key, &outcome);
         if let Err(error) = &outcome {
             self.round.keep_answer(connection, &info.key, error);
@@ -2950,6 +2994,16 @@ impl Loader {
             self.round.read_at(connection, &info.key, &object.version);
         }
         Some(outcome)
+    }
+
+    /// [`Loader::fetch`] of a flag set file: it has no keys of its own.
+    async fn fetch_set(
+        &mut self,
+        connection: &str,
+        info: &ObjectInfo,
+    ) -> Option<Result<Object, SourceError>> {
+        self.fetch(connection, info, MAX_SET_FILE_BYTES, false)
+            .await
     }
 
     /// No place could be listed: the one cut that is a failed pass (semaphore: `ErrPass`). Asked after discovery.
@@ -3050,6 +3104,8 @@ impl Loader {
             | SourceError::TooLarge
             | SourceError::RootUnavailable
             | SourceError::Throttled
+            | SourceError::StillRunning(_)
+            | SourceError::NotStarted
             | SourceError::Failed { .. } => "unavailable",
         };
         let reason = err.to_string();
@@ -3086,7 +3142,7 @@ impl Loader {
         let previous = self.set_files.get(&id).and_then(|c| c.file.clone());
         let claimed = self.set_files.get(&id).and_then(|c| c.claims_only.clone());
         let kept = previous.is_some();
-        let object = match self.fetch(connection, info, MAX_SET_FILE_BYTES).await? {
+        let object = match self.fetch_set(connection, info).await? {
             Ok(object) => object,
             Err(SourceError::TooLarge) => {
                 return self.refuse_oversized_set(id, info, previous, failures);
@@ -3293,7 +3349,10 @@ impl Loader {
             self.note_child(owner, Child::flags(&id), invalid(reason), kept);
             return stand_in;
         }
-        let object = match self.fetch(connection, info, MAX_OBJECT_BYTES).await? {
+        let object = match self
+            .fetch(connection, info, MAX_OBJECT_BYTES, owner.keyed)
+            .await?
+        {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
@@ -5486,6 +5545,12 @@ impl Loader {
     }
 
     async fn pass_once(&mut self) -> PassReport {
+        let report = Box::pin(self.pass_body()).await;
+        self.reads.pass_ended();
+        report
+    }
+
+    async fn pass_body(&mut self) -> PassReport {
         self.advance_schedules().await;
         let mut failures = 0_usize;
         self.refusal_failures = 0;

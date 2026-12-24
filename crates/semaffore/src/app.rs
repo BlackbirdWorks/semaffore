@@ -255,6 +255,7 @@ fn make_loader(
     let loader = Loader::new(config, sources, Arc::clone(registry), Arc::clone(status))
         .with_clock(Arc::new(WallClock))
         .with_segments(segments)
+        .with_read_bound(Arc::new(TimerWaiter), interval)
         .with_reload(changes);
     let (places, clock) = timed_places(loader.places(), interval);
     let places = Arc::new(places);

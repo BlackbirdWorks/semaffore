@@ -292,6 +292,7 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
     // another place may release what a build of this lane lost to: it is served at once, so it is kept at once
     let notice = lane.lane_place().map(|place| tools.gather.notice(place));
     let waiter = Arc::clone(&tools.env.waiter);
+    let slow_read_ended = lane.slow_read_ended();
     loop {
         let Some(failed) = gated_pass(lane, tools, gate.as_ref()).await else {
             return;
@@ -311,6 +312,8 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
         loop {
             tokio::select! {
                 () = &mut sleep => break,
+                // its answer is applied at once, with no new request
+                () = slow_read_ended.notified() => break,
                 () = async {
                     match &notice {
                         Some(notice) => notice.notified().await,

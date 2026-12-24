@@ -1,0 +1,226 @@
+//! The bound of the wait of a pass for one object (semaphore `polling/bound.go`): a read that takes longer is left
+//! running, the pass goes on without the file and the next pass takes the answer, with no new request.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::Duration;
+
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
+use tracing::Instrument as _;
+use tracing::instrument::WithSubscriber as _;
+
+use super::{ObjectId, fetch, label};
+use crate::poll::Waiter;
+use crate::source::{Object, ObjectInfo, Source, SourceError};
+use crate::state::Status;
+
+/// The bounds of the wait (semaphore `minReadBound`, `maxReadBound`): the interval, kept between them.
+const MIN_BOUND: Duration = Duration::from_secs(5);
+const MAX_BOUND: Duration = Duration::from_secs(30);
+/// The reads of one loader that may run at once after their pass left them (semaphore `DefaultConcurrency`).
+const MAX_RUNNING: usize = 8;
+/// How many passes keep an answer that no pass asked for (semaphore `latePasses`).
+const LATE_PASSES: u8 = 4;
+
+const RUNNING: u8 = 0;
+const ABANDONED: u8 = 1;
+const DONE: u8 = 2;
+
+type Outcome = Result<Object, SourceError>;
+
+/// Held by the task of a read: it ends the count of a slow read also when the task is aborted or panics.
+struct Ending {
+    state: Arc<AtomicU8>,
+    status: Arc<Status>,
+    woken: Arc<Notify>,
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        if self.state.swap(DONE, Ordering::AcqRel) == ABANDONED {
+            self.status.slow_read_ended();
+            self.woken.notify_one();
+        }
+    }
+}
+
+struct Flight {
+    task: JoinHandle<Outcome>,
+    state: Arc<AtomicU8>,
+    // the read was started for a flag set with API keys: its bytes are not given to one without
+    keyed: bool,
+    unasked: u8,
+}
+
+impl Flight {
+    /// The pass does not wait for this read any more. False when it has ended.
+    fn abandon(&self, status: &Status) -> bool {
+        status.slow_read_started();
+        match self
+            .state
+            .compare_exchange(RUNNING, ABANDONED, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => true,
+            Err(now) => {
+                status.slow_read_ended();
+                now == ABANDONED
+            }
+        }
+    }
+}
+
+/// The reads of one loader that run on tasks of their own.
+#[derive(Default)]
+pub(super) struct Reads {
+    // none: every read is waited for
+    bound: Option<(Arc<dyn Waiter>, Duration)>,
+    flights: HashMap<ObjectId, Flight>,
+    woken: Arc<Notify>,
+    // a pass of the loader has ended
+    passed: bool,
+    // the objects that were told to be slow
+    told: BTreeSet<ObjectId>,
+}
+
+/// What one read is asked with.
+pub(super) struct Ask<'a> {
+    pub id: ObjectId,
+    pub info: &'a ObjectInfo,
+    pub limit: u64,
+    pub keyed: bool,
+    /// The start bound has passed. Before it, the first pass waits as long as its reads take.
+    pub bounded: bool,
+}
+
+impl Reads {
+    pub(super) fn set_bound(&mut self, waiter: Arc<dyn Waiter>, interval: Duration) {
+        self.bound = Some((waiter, interval.clamp(MIN_BOUND, MAX_BOUND)));
+    }
+
+    /// The same bound for another loader.
+    pub(super) fn sibling(&self) -> Self {
+        let mut sibling = Self::default();
+        sibling.bound.clone_from(&self.bound);
+        sibling
+    }
+
+    /// Told when a slow read ended.
+    pub(super) fn woken(&self) -> Arc<Notify> {
+        Arc::clone(&self.woken)
+    }
+
+    /// Whether a slow read of `id` has answered with content and no pass took it yet.
+    pub(super) fn answered(&self, id: &ObjectId) -> bool {
+        self.flights
+            .get(id)
+            .is_some_and(|flight| flight.task.is_finished())
+    }
+
+    /// The end of a pass: answers that no pass asked for are dropped in time.
+    pub(super) fn pass_ended(&mut self) {
+        self.passed = true;
+        self.flights.retain(|_, flight| {
+            if flight.task.is_finished() {
+                flight.unasked = flight.unasked.saturating_add(1);
+            }
+            flight.unasked <= LATE_PASSES
+        });
+    }
+
+    pub(super) async fn read(
+        &mut self,
+        ask: Ask<'_>,
+        source: Arc<dyn Source>,
+        status: &Arc<Status>,
+    ) -> Outcome {
+        let Some((waiter, bound)) = self.bound.clone() else {
+            return fetch(source.as_ref(), ask.info, ask.limit).await;
+        };
+        if let Some(flight) = self.flights.get(&ask.id) {
+            if !flight.task.is_finished() && flight.abandon(status) {
+                return Err(SourceError::StillRunning(bound));
+            }
+            if let Some(mut flight) = self.flights.remove(&ask.id) {
+                let answer = (&mut flight.task).await;
+                // a failure that came late is not kept: the object is read again
+                if let Ok(Ok(object)) = answer
+                    && (ask.keyed || !flight.keyed)
+                {
+                    self.tell_back(&ask.id);
+                    return Ok(object);
+                }
+            }
+        }
+        if !(ask.bounded || self.passed) {
+            return fetch(source.as_ref(), ask.info, ask.limit).await;
+        }
+        let running = self.flights.values().filter(|f| !f.task.is_finished());
+        if running.count() >= MAX_RUNNING {
+            return Err(SourceError::NotStarted);
+        }
+        let state = Arc::new(AtomicU8::new(RUNNING));
+        let ending = Ending {
+            state: Arc::clone(&state),
+            status: Arc::clone(status),
+            woken: Arc::clone(&self.woken),
+        };
+        let (info, limit) = (ask.info.clone(), ask.limit);
+        let task = tokio::spawn(
+            async move {
+                let _ending = ending;
+                fetch(source.as_ref(), &info, limit).await
+            }
+            .in_current_span()
+            .with_current_subscriber(),
+        );
+        // kept before the wait, so that a pass that is dropped here leaves it for the next one
+        let flight = self.flights.entry(ask.id.clone()).or_insert(Flight {
+            task,
+            state,
+            keyed: ask.keyed,
+            unasked: 0,
+        });
+        let answer = tokio::select! {
+            biased;
+            answer = &mut flight.task => Some(answer),
+            () = waiter.wait(bound) => None,
+        };
+        let answer = match answer {
+            Some(answer) => answer,
+            None if flight.abandon(status) => {
+                if self.told.insert(ask.id.clone()) {
+                    tracing::warn!(
+                        object = %label(&ask.id),
+                        bound = ?bound,
+                        "flag source: the read of an object reached its time bound, the last good version stays"
+                    );
+                }
+                return Err(SourceError::StillRunning(bound));
+            }
+            None => (&mut flight.task).await,
+        };
+        self.flights.remove(&ask.id);
+        self.tell_back(&ask.id);
+        answer.unwrap_or_else(|_| Err(SourceError::failed("the read panicked")))
+    }
+
+    fn tell_back(&mut self, id: &ObjectId) {
+        if self.told.remove(id) {
+            tracing::info!(
+                object = %label(id),
+                "flag source: an object whose read reached its time bound is read again"
+            );
+        }
+    }
+}
+
+/// A lane that stops takes its reads with it: nothing asks a store after its owner is gone.
+impl Drop for Reads {
+    fn drop(&mut self) {
+        for flight in self.flights.values() {
+            flight.task.abort();
+        }
+    }
+}

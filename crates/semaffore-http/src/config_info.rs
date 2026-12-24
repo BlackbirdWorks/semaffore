@@ -68,6 +68,8 @@ struct FlagSources {
     restored_unconfirmed: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     start_claim_moves: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slow_reads: Option<usize>,
     generation: u64,
     passes: u64,
     failures: u64,
@@ -484,6 +486,7 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
         start_timed_out: status.start_timed_out(),
         restored_unconfirmed: Some(restored_unconfirmed(report, status)).filter(|count| *count > 0),
         start_claim_moves: Some(report.place.start_claim_moves).filter(|count| *count > 0),
+        slow_reads: Some(status.slow_reads()).filter(|count| *count > 0),
         generation: tally.generation,
         passes: tally.passes,
         failures: tally.failures,

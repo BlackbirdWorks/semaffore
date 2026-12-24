@@ -99,6 +99,12 @@ pub enum SourceError {
     /// The request limit of the connection is used up: nothing was asked, and the pass is partial.
     #[error("source failed: {reason}", reason = crate::ratelimit::REFUSED)]
     Throttled,
+    /// The read took longer than the bound of a pass and still runs: the last good version stays.
+    #[error("the read took longer than {0:?} and still runs")]
+    StillRunning(std::time::Duration),
+    /// The read was not started: too many reads of the source still run past their bound.
+    #[error("the read was not started: the readers of the source are busy with slow reads")]
+    NotStarted,
     /// The store failed.
     #[error("source failed: {detail}")]
     Failed {

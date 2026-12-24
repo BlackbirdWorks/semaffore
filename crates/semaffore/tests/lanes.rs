@@ -75,6 +75,11 @@ struct Double {
     failed_reads: std::sync::atomic::AtomicU64,
     /// The same for the reads of the flag set files.
     set_fails: Mutex<Option<fn() -> SourceError>>,
+    /// A file whose next read ends only when `slow_gate` gets a permit.
+    slow_read: Mutex<Option<&'static str>>,
+    slow_gate: Semaphore,
+    /// The reads that were asked for, by key.
+    asked: Mutex<Vec<String>>,
     /// A file whose next read never ends.
     hang_read: Mutex<Option<&'static str>>,
     /// Files that cannot be read, by name.
@@ -116,6 +121,9 @@ impl Double {
             set_fails: Mutex::new(None),
             failed_reads: std::sync::atomic::AtomicU64::new(0),
             unreadable: Mutex::new(Vec::new()),
+            slow_read: Mutex::new(None),
+            slow_gate: Semaphore::new(0),
+            asked: Mutex::new(Vec::new()),
             hang_read: Mutex::new(None),
             list_fails: Mutex::new(None),
             files: Mutex::new(files),
@@ -269,6 +277,21 @@ impl Source for Double {
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
+            self.asked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(key.to_owned());
+            let slow = self
+                .slow_read
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take_if(|name| *name == key);
+            if slow.is_some() {
+                self.parked.send_modify(|n| *n = n.saturating_add(1));
+                if let Ok(permit) = self.slow_gate.acquire().await {
+                    permit.forget();
+                }
+            }
             let hangs = self
                 .hang_read
                 .lock()
@@ -404,6 +427,17 @@ impl Rig {
         cache: Option<Box<dyn SnapshotCache>>,
         default_set: Option<DefaultSet>,
     ) -> Self {
+        Self::start_bounded(doubles, which, cache, default_set, None)
+    }
+
+    /// The same with a time bound per read, which `reads` measures.
+    fn start_bounded(
+        doubles: &[Arc<Double>],
+        which: &[usize],
+        cache: Option<Box<dyn SnapshotCache>>,
+        default_set: Option<DefaultSet>,
+        reads: Option<Arc<ManualWaiter>>,
+    ) -> Self {
         let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
         let schedule = Arc::new(ManualWaiter::new());
         let bound = Arc::new(ManualWaiter::new());
@@ -421,6 +455,9 @@ impl Rig {
             .with_reload(changed);
         if let Some(cache) = cache {
             loader = loader.with_cache(cache);
+        }
+        if let Some(reads) = reads {
+            loader = loader.with_read_bound(reads, Duration::from_secs(7));
         }
         let (stop, stopped) = watch::channel(false);
         let count = LaneCount::default();
@@ -6870,5 +6907,112 @@ async fn info_names_the_flags_block_that_the_start_waits_for() {
     assert_eq!(waiting(), ["$bootstrap/"]);
     assert!(!start_bound_falls(&rig.status));
     assert_eq!(waiting(), Vec::<String>::new());
+    rig.stopped().await;
+}
+
+/// The `slowReads` and the reasons of `invalid` of `/info`.
+fn slow_of_info(rig: &Rig) -> serde_json::Value {
+    let served = rig.registry.load();
+    let info =
+        semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+    let info = serde_json::to_value(&info).unwrap_or_default();
+    let reasons: Vec<serde_json::Value> = info
+        .pointer("/flagSources/invalid")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|file| file.get("reason").cloned())
+        .collect();
+    serde_json::json!([info.pointer("/flagSources/slowReads"), reasons])
+}
+
+fn asked(double: &Double, key: &str) -> usize {
+    let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
+    asked.iter().filter(|name| *name == key).count()
+}
+
+/// semaphore `boundedRead`: a flag file whose read passes its bound keeps the last good version, the pass goes on
+/// with the other flag sets and `/info` counts the read. No second read of it starts, and its answer is applied by a
+/// pass of its own, with no new request.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
+    let a = Double::new(SET, ONE);
+    let reads = Arc::new(ManualWaiter::new());
+    let rig = Rig::start_bounded(
+        &[Arc::clone(&a)],
+        &[0],
+        None,
+        None,
+        Some(Arc::clone(&reads)),
+    );
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+    assert_eq!(rig.flags_of_x(), Some(1));
+
+    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    a.put("f.yaml", TWO);
+    rig.schedule.tick();
+    a.parked().await;
+    reads.tick();
+    rig.passes(2).await;
+    assert_eq!(reads.delays().last(), Some(&Duration::from_secs(7)));
+    assert_eq!(rig.flags_of_x(), Some(1), "the last good version stays");
+    let cut = "flags c0/f.yaml: the read took longer than 7s and still runs";
+    assert_eq!(slow_of_info(&rig), serde_json::json!([1, [cut]]));
+
+    a.put("g.yaml", &ONE.replace("one:", "other:"));
+    a.put(
+        "sets/y.yaml",
+        "name: y\npublic: true\nflags:\n  - key: g.yaml\n",
+    );
+    let before = asked(&a, "f.yaml");
+    rig.tick_until("the other flag set", || rig.serves("y").is_some())
+        .await;
+    assert_eq!(
+        asked(&a, "f.yaml"),
+        before,
+        "one read of an object at a time"
+    );
+    assert_eq!(rig.flags_of_x(), Some(1));
+
+    let passes = rig.status.passes();
+    a.slow_gate.add_permits(1);
+    rig.passes(passes.saturating_add(1)).await;
+    assert_eq!(rig.flags_of_x(), Some(2), "without a tick of the schedule");
+    assert_eq!(slow_of_info(&rig), serde_json::json!([null, []]));
+    rig.stopped().await;
+}
+
+/// A read that was started for a flag set with API keys and answered late gives a flag set without keys nothing: the
+/// file is read again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_of_a_keyed_read_is_read_again_without_keys() {
+    let a = Double::new(&keyed("x"), ONE);
+    let reads = Arc::new(ManualWaiter::new());
+    let rig = Rig::start_bounded(
+        &[Arc::clone(&a)],
+        &[0],
+        None,
+        None,
+        Some(Arc::clone(&reads)),
+    );
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+
+    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    a.put("f.yaml", TWO);
+    rig.schedule.tick();
+    a.parked().await;
+    reads.tick();
+    rig.passes(2).await;
+
+    a.put("sets/x.yaml", SET);
+    rig.schedule.tick();
+    rig.passes(3).await;
+    let before = asked(&a, "f.yaml");
+    a.slow_gate.add_permits(1);
+    rig.passes(4).await;
+    assert_eq!(asked(&a, "f.yaml"), before.saturating_add(1));
+    assert_eq!(rig.flags_of_x(), Some(2));
     rig.stopped().await;
 }

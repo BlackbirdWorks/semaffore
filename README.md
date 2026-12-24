@@ -189,7 +189,11 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   and a class around the path and the reason. In `server.streams`, `server.ofrepEventStream`,
   `server.inProcessEvaluation` and `server.collector` every fault of reading is told at once, as semaphore tells them;
   elsewhere in the file only the first. A key holding `:` is named up to it, since a value can be written there.
-- `config.flagSources` of `/info` never has `slowReads`: a read of a file does not outlive its pass here.
+- A read of a flag file, segments file or flag set file that passes its time bound is left running, as in semaphore:
+  the last good version stays, the pass goes on and `slowReads` of `config.flagSources` in `/info` counts it. The bound
+  is the polling interval, at least 5 s and at most 30 s (30 s with the default interval of 60 s), and is not a setting of
+  its own. semaphore reads several files at once; this relay reads them one after another, so several files that hang
+  delay one pass by the bound each, once. A read whose bound is over while 8 reads still run is not started.
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
 - On SIGHUP, API keys changed in the `flags` block apply at once; semaphore applies them when the next pass has ended. A

@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -1115,6 +1115,7 @@ pub struct Status {
     only_waiting: AtomicBool,
     start_timed_out: AtomicBool,
     ended_at_bound: AtomicBool,
+    slow_reads: AtomicUsize,
     start_places: ArcSwapOption<StartPlaces>,
     bound_hook: OnceLock<BoundHook>,
     first_pass: AtomicBool,
@@ -1191,6 +1192,7 @@ impl Default for Status {
             only_waiting: AtomicBool::new(false),
             start_timed_out: AtomicBool::new(false),
             ended_at_bound: AtomicBool::new(false),
+            slow_reads: AtomicUsize::new(0),
             start_places: ArcSwapOption::default(),
             bound_hook: OnceLock::new(),
             first_pass: AtomicBool::new(false),
@@ -1461,6 +1463,26 @@ impl Status {
     #[must_use]
     pub fn ended_at_bound(&self) -> bool {
         self.ended_at_bound.load(Ordering::Acquire)
+    }
+
+    /// The reads of flag set files and flag files that reached their time bound and still run.
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// assert_eq!(Status::new().slow_reads(), 0);
+    /// ```
+    #[must_use]
+    pub fn slow_reads(&self) -> usize {
+        self.slow_reads.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn slow_read_started(&self) {
+        self.slow_reads.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn slow_read_ended(&self) {
+        self.slow_reads.fetch_sub(1, Ordering::AcqRel);
     }
 
     /// Record one pass: what stayed unread, whether it is degraded and whether nothing is served.
