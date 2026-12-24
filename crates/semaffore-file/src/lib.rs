@@ -35,13 +35,44 @@ use semaffore_core::source::{
 #[derive(Debug, Clone)]
 pub struct FileSource {
     root: PathBuf,
+    /// See [`Self::as_bucket`].
+    bucket_keys: bool,
 }
 
 impl FileSource {
     /// A source of the files below `root`.
     #[must_use]
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self {
+            root: root.into(),
+            bucket_keys: false,
+        }
+    }
+
+    /// The folder stands for a bucket, which takes a key literally: a key with an empty or `.` segment, which a
+    /// file system would still resolve, names no object.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::source::{Source as _, SourceError};
+    /// use semaffore_file::FileSource;
+    ///
+    /// # let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+    /// let source = FileSource::new(env!("CARGO_MANIFEST_DIR")).as_bucket();
+    /// let doubled = runtime.block_on(source.read("src//lib.rs"));
+    /// assert!(matches!(doubled, Err(SourceError::NotFound)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub const fn as_bucket(mut self) -> Self {
+        self.bucket_keys = true;
+        self
+    }
+
+    /// Whether the bucket the folder stands for has no object of this key, whatever the file system makes of it.
+    fn no_object(&self, key: &str) -> bool {
+        self.bucket_keys && key.split('/').any(|part| part.is_empty() || part == ".")
     }
 
     /// Whether the root is a directory now (semaphore `filestore.New`): a relay does not start with a root that is not
@@ -293,6 +324,9 @@ impl Source for FileSource {
             if let Err(refused) = Self::check_key(key) {
                 return (Err(refused), false);
             }
+            if self.no_object(key) {
+                return (Ok(Vec::new()), false);
+            }
             let (root, key) = (self.root.clone(), key.to_owned());
             (blocking(move || head_file(&root, &key)).await, false)
         })
@@ -330,6 +364,9 @@ impl Source for FileSource {
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
             Self::check_key(key)?;
+            if self.no_object(key) {
+                return Err(SourceError::NotFound);
+            }
             let (root, key) = (self.root.clone(), key.to_owned());
             blocking(move || read_file(&root, &key, || {})).await
         })

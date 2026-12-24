@@ -622,17 +622,14 @@ impl Tree {
         })
     }
 
-    /// The line of each key of the root mapping.
+    /// The line of each key of the root mapping, keys taken as the flag reader takes them. Held to the alias ratio,
+    /// since nothing says a typed read has bounded what this text expands to.
     pub(super) fn root_lines(&self) -> BTreeMap<String, usize> {
         let Some(root) = self.root else {
             return BTreeMap::new();
         };
-        self.walking.set(true);
-        let entries = self
-            .entries(root, Keys::Strings, 0, false)
-            .unwrap_or_default();
-        self.walking.set(false);
-        entries
+        self.entries(root, Keys::Scalars, 0, false)
+            .unwrap_or_default()
             .into_iter()
             .map(|(name, _, _, key)| (name.to_owned(), self.place(key).0))
             .collect()

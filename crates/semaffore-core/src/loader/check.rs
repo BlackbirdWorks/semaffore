@@ -52,6 +52,48 @@ impl Finding {
     }
 }
 
+/// The text of a flag fault. Keys are named (a variation that is declared is one); what a file writes as a value (a
+/// variation that a rule serves, a rule name, a query) is not repeated, nor is a number made of values.
+fn without_values(kind: &FindingKind) -> String {
+    match kind {
+        // the text of the query reader can repeat what the query compares with
+        FindingKind::InvalidQuery(_) => "invalid query".to_owned(),
+        FindingKind::InvalidVariation(_) => "invalid variation: it does not exist".to_owned(),
+        FindingKind::ProgressiveEndVariationUnknown(_) => {
+            "invalid progressive rollout, end variation does not exist".to_owned()
+        }
+        FindingKind::ProgressiveInitialVariationUnknown(_) => {
+            "invalid progressive rollout, initial variation does not exist".to_owned()
+        }
+        FindingKind::DuplicatedRuleName(_) => "duplicated rule name".to_owned(),
+        FindingKind::PercentageSumTooLarge(_) => {
+            "invalid percentages: the sum is too large".to_owned()
+        }
+        FindingKind::NoVariations
+        | FindingKind::NilVariationValue(_)
+        | FindingKind::VariationTypeMismatch
+        | FindingKind::NonFiniteNumber
+        | FindingKind::NonStringKey
+        | FindingKind::MissingDefaultRule
+        | FindingKind::ImpossibleToReturnValue
+        | FindingKind::SegmentInDefaultRule
+        | FindingKind::MissingQuery
+        | FindingKind::InvalidJsonLogic
+        | FindingKind::PercentagesEmpty
+        | FindingKind::InvalidPercentage(_)
+        | FindingKind::PercentageVariationUnknown(_)
+        | FindingKind::PercentageSumZero
+        | FindingKind::ProgressiveStepsRequired
+        | FindingKind::ProgressiveDateRequired
+        | FindingKind::ProgressiveVariationRequired
+        | FindingKind::RolloutInitialNotLowerThanEnd
+        | FindingKind::SpanHeader(_)
+        | FindingKind::SpanMetadataKey
+        | FindingKind::StepSpanAttributes
+        | FindingKind::IncompleteMergedRollout => kind.to_string(),
+    }
+}
+
 fn unknown(file: &str, keys: &UnknownKeys) -> impl Iterator<Item = Finding> {
     keys.paths()
         .iter()
@@ -246,11 +288,7 @@ impl Loader {
         validate_flag_file(&flags)
             .into_iter()
             .map(|finding| {
-                let what = match &finding.kind {
-                    // the text of the query reader can repeat what the query compares with
-                    FindingKind::InvalidQuery(_) => "invalid query".to_owned(),
-                    kind => kind.to_string(),
-                };
+                let what = without_values(&finding.kind);
                 let line = lines
                     .get(&finding.flag)
                     .map_or_else(String::new, |line| format!("line {line}: "));

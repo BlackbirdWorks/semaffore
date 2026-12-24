@@ -364,7 +364,7 @@ pub async fn offline_rules(bootstrap: &Bootstrap) -> Result<(), WireError> {
             && generates(listener)
             && let Some(block) = tls_block(listener)
             && let CertSource::SelfSigned(spec) =
-                cert_source(&block, index, &address, &|_| None).await?
+                cert_source(&block, index, &address, &|_| None, false).await?
         {
             spec.check()?;
         }
@@ -771,8 +771,11 @@ fn exporter_target(bootstrap: &Bootstrap) -> Result<Option<ExporterTarget<'_>>, 
         .as_deref()
         .ok_or_else(|| fail("connection is required"))?;
     let ExporterKind::Valkey = exporter.kind;
-    let Some(Connection::Valkey(valkey)) = bootstrap.connections.get(connection) else {
-        return Err(fail("connection must name a valkey connection"));
+    let valkey = match bootstrap.connections.get(connection) {
+        Some(Connection::Valkey(valkey)) => valkey,
+        Some(Connection::File(_) | Connection::S3(_) | Connection::Unsupported) | None => {
+            return Err(fail("connection must name a valkey connection"));
+        }
     };
     Ok(Some(ExporterTarget {
         name,
@@ -1100,7 +1103,7 @@ async fn listener_identity(
         Role::Api => "api",
         Role::Ops => "ops",
     };
-    let source = cert_source(&block, index, address, var).await?;
+    let source = cert_source(&block, index, address, var, true).await?;
     let tls = TlsSettings {
         name: name.to_owned(),
         source,
@@ -1121,6 +1124,7 @@ async fn cert_source(
     index: usize,
     address: &str,
     var: &Lookup,
+    of_host: bool,
 ) -> Result<CertSource, WireError> {
     if let (Some(cert_file), Some(key_file)) = (
         block.cert_file.as_deref().filter(|f| !f.is_empty()),
@@ -1143,10 +1147,15 @@ async fn cert_source(
             host.trim_start_matches('[').trim_end_matches(']')
         })
         .to_owned();
-    let hostname = tokio::fs::read_to_string("/proc/sys/kernel/hostname")
-        .await
-        .ok()
-        .map(|name| name.trim().to_owned());
+    // a file of the host: for a certificate that is served, never for the offline rules
+    let hostname = if of_host {
+        tokio::fs::read_to_string("/proc/sys/kernel/hostname")
+            .await
+            .ok()
+            .map(|name| name.trim().to_owned())
+    } else {
+        None
+    };
     Ok(CertSource::SelfSigned(SelfSignedSpec {
         bind_host,
         hosts: block

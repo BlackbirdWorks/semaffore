@@ -74,9 +74,13 @@ pub fn command(
     overrides: &Overrides,
     telemetry: &Variables,
 ) -> ExitCode {
-    let arguments = match Arguments::try_parse_from(args) {
+    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let arguments = match Arguments::try_parse_from(&args) {
         Ok(arguments) => arguments,
         Err(error) => {
+            // a refusal repeats the argument: it is told of the arguments as they print
+            let printable = args.iter().map(|arg| shown(&arg.to_string_lossy()));
+            let error = Arguments::try_parse_from(printable).err().unwrap_or(error);
             let _ = error.print();
             return if error.use_stderr() {
                 ExitCode::from(2)
@@ -85,6 +89,18 @@ pub fn command(
             };
         }
     };
+    let mut named = HashSet::new();
+    if !arguments
+        .connection_folders
+        .iter()
+        .all(|(name, _)| named.insert(name))
+    {
+        let _ = writeln!(
+            std::io::stderr(),
+            "error: --connection-folder is given twice for one connection"
+        );
+        return ExitCode::from(2);
+    }
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -286,11 +302,14 @@ async fn not_checked(bootstrap: &Bootstrap) -> Vec<String> {
                 if tls.is_some_and(|tls| tls.ca_bundle_file.is_some()) {
                     tell(place("tls.caBundleFile"), FILE);
                 }
-                if valkey.startup == Some(Startup::Wait) {
-                    tell(
+                match valkey.startup {
+                    Some(Startup::Wait) => tell(
                         place("startup"),
                         "the store is not dialled, the start waits for it",
-                    );
+                    ),
+                    Some(Startup::Skip) | None => {
+                        tell(format!("connections.{name}"), "the store is not dialled");
+                    }
                 }
             }
             Connection::File(_) | Connection::Unsupported => {}
@@ -351,7 +370,10 @@ async fn folder_findings(
 ) -> Vec<Finding> {
     let mut sources = BTreeMap::new();
     for (name, folder) in folders {
-        let source = FileSource::new(folder);
+        let mut source = FileSource::new(folder);
+        if matches!(bootstrap.connections.get(name), Some(Connection::S3(_))) {
+            source = source.as_bucket();
+        }
         if let Err(error) = source.check_root().await {
             let shown = folder.display().to_string();
             return vec![finding(Severity::Problem, &shown, error.to_string())];

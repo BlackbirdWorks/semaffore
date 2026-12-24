@@ -314,7 +314,20 @@ fn terminal_cases() -> Vec<Case> {
 
 /// A file refused for what it is, and a key where a field name belongs.
 fn refusal_cases() -> Vec<Case> {
+    let marker = marker();
     vec![
+        Case {
+            name: "a name written as a value is not shown",
+            files: one(&format!(
+                "f:\n  variations: {{a: 1}}\n  targeting:\n    - {{name: {marker}, query: 'a eq 1', variation: {marker}}}\n    - {{name: {marker}, query: 'a eq 1', variation: a}}\n  defaultRule:\n    progressiveRollout:\n      initial: {{variation: {marker}, date: 2026-01-01T00:00:00Z}}\n      end: {{variation: {marker}, date: 2026-02-01T00:00:00Z}}\n"
+            )),
+            code: 1,
+            err: &[
+                "f.targeting[0]: invalid variation: it does not exist",
+                "f.targeting[1]: duplicated rule name",
+                "f.defaultRule: invalid progressive rollout, end variation does not exist",
+            ],
+        },
         Case {
             name: "an empty flag file",
             files: one(""),
@@ -886,6 +899,16 @@ fn two_connections_with_one_prefix_are_not_read_from_one_folder() {
         "{}",
         ran.err
     );
+    let twice = run(&[
+        &boot,
+        "--connection-folder",
+        &both[0],
+        "--connection-folder",
+        &both[0],
+        "--connection-folder",
+        &both[1],
+    ]);
+    assert_eq!(twice.code, Some(2), "a folder given twice: {}", twice.err);
     // the two sets have one name, and the relay would see that too
     let ran = run(&[
         &boot,
@@ -982,4 +1005,69 @@ fn a_token_file_of_web_identity_is_named_as_not_checked() {
         "{}",
         ran.err
     );
+}
+
+/// An S3 bucket takes a key literally, a folder does not: a key with an empty or `.` segment names no object there.
+#[test]
+fn a_key_that_only_a_folder_resolves_is_not_found_for_a_bucket() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("a");
+    write(&root, "flags/a.yaml", FLAG);
+    let boot = dir.path().join("boot.yaml").display().to_string();
+    for key in ["flags//a.yaml", "flags/./a.yaml"] {
+        write(
+            dir.path(),
+            "boot.yaml",
+            &format!(
+                "version: 2\nconnections:\n  a: {{type: s3, region: r, bucket: a}}\nflags:\n  sources:\n    - {{connection: a, key: {key}}}\n"
+            ),
+        );
+        let ran = run(&[&boot, &root.display().to_string()]);
+        assert_eq!(ran.code, Some(1), "{key}: {}", ran.err);
+        assert!(
+            ran.err.contains("the object does not exist"),
+            "{key}: {}",
+            ran.err
+        );
+    }
+}
+
+/// An argument is repeated in a refusal of the arguments, so what does not print in it is escaped.
+#[test]
+fn a_refused_argument_cannot_forge_a_line() {
+    let ran = run(&[
+        "boot.yaml",
+        "--connection-folder",
+        "a\nerror: forged\u{1b}[2J",
+    ]);
+    assert_eq!(ran.code, Some(2), "{}", ran.err);
+    assert!(
+        ran.err.contains("a\\nerror: forged\\u{1b}[2J"),
+        "{}",
+        ran.err
+    );
+    assert!(!ran.err.contains('\u{1b}'), "{}", ran.err);
+}
+
+/// No store is dialled, whatever the start would do with one that is down, and each is told.
+#[test]
+fn check_tells_that_no_store_is_dialled() {
+    let dir = tempfile::tempdir().unwrap();
+    for startup in ["", ", startup: skip"] {
+        write(
+            dir.path(),
+            "boot.yaml",
+            &with_connection(&format!(
+                "  v: {{type: valkey, addresses: [\"127.0.0.1:1\"]{startup}}}\n"
+            )),
+        );
+        let ran = run(&[&dir.path().join("boot.yaml").display().to_string()]);
+        assert_eq!(ran.code, Some(0), "{startup}: {}", ran.err);
+        assert!(
+            ran.err
+                .contains("not checked: connections.v: the store is not dialled"),
+            "{startup}: {}",
+            ran.err
+        );
+    }
 }
