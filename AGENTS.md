@@ -31,7 +31,8 @@ the crate graph (a core crate does not depend on an adapter, so a wrong import d
 - Core, no store, HTTP or AWS client: `semaffore-config` (documents), `semaffore-rules` (query language),
   `semaffore-eval` (flag evaluation), `semaffore-yaml` (safe pull parser over `libyaml-rs`, used by
   `semaffore-config`), `semaffore-core` (ports `Source`, `Store`, `Ticker`, `Waiter`; loader, poller,
-  segment resolver with LRU, readiness, snapshot swap; tokio only for `sync`, `time`, `fs`, `select!`).
+  segment resolver with LRU, readiness, snapshot swap; tokio only for `sync`, `time`, `fs`, `select!`),
+  `semaffore-stream` (the cap on open change streams, its shares and the drain; no HTTP type).
 - Adapters, each depends on `semaffore-core` (http also on eval): `semaffore-file`, `semaffore-s3` (AWS SDK),
   `semaffore-valkey` (the official GLIDE client), `semaffore-http` (axum: OFREP routes, probes, key authentication).
 - Wiring: the `semaffore` crate (`wire.rs`: bootstrap to adapters, startup modes; `app.rs`: run and shutdown order).
