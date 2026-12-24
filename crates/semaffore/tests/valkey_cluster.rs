@@ -714,6 +714,7 @@ async fn a_hung_node_leaves_the_segments_of_the_other_nodes_answered_at_either_b
     for (name, lookup, call) in [
         ("callTimeout below lookupTimeout", "30s", "1s"),
         ("callTimeout above lookupTimeout", "1s", "30s"),
+        ("callTimeout equal to lookupTimeout", "1s", "1s"),
     ] {
         let connection = format!(
             "{{type: valkey, addresses: [\"{}\"], lookupTimeout: {lookup}, timeouts: {{connect: 10s, io: 30s}}}}",

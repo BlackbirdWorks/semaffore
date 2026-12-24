@@ -149,6 +149,7 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             listing: Listing::Failed,
             set_files: None,
             skipped: BTreeSet::new(),
+            twice: BTreeSet::new(),
             report: PlaceReport::default(),
         },
         |held| LaneOut {

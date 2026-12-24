@@ -298,8 +298,9 @@ async fn a_set_that_needs_a_connection_of_an_unusable_type_is_not_served() {
             ],
         ),
     ] {
+        // semaphore, `Readiness.state`: an invalid flag set file is `degraded`, before `empty`
         check(Case {
-            state: "empty",
+            state: "degraded",
             ..case
         })
         .await;
@@ -428,7 +429,7 @@ async fn an_entry_of_a_connection_with_no_files_refuses_the_flag_set_file() {
             name,
             boot: ("", SETS.replace("jitter: 0", "jitter: 0, pollInterval: 1s")),
             files: vec![("flags.yaml", FLAGS.to_owned()), ("sets/s.yaml", set)],
-            state: "empty",
+            state: "degraded",
             asks: vec![("KEY_S", "alice", 401, "")],
             logs: &[
                 "\"level\":\"WARN\"",
@@ -447,7 +448,8 @@ fn files_of(
     Case {
         boot: ("", SETS.to_owned()),
         logs: &[],
-        ..admins(name, sets, "serving", asks)
+        // a file that lost its claim is an invalid flag set file
+        ..admins(name, sets, "degraded", asks)
     }
 }
 
@@ -534,7 +536,7 @@ async fn a_public_set_file_that_names_a_flag_of_an_earlier_one_is_not_served_at_
             ("sets/a.yaml", public("a", "one.yaml")),
             ("sets/b.yaml", public("b", "both.yaml")),
         ],
-        state: "serving",
+        state: "degraded",
         asks: vec![("", "u", 200, "one=in:-")],
         logs: &[
             "\"level\":\"ERROR\"",

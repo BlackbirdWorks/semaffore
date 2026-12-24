@@ -1241,12 +1241,12 @@ async fn a_segments_file_the_store_refuses_leaves_the_relay_serving() {
         Case {
             name: "denied",
             failure: || SourceError::Denied,
-            want: "serving",
+            want: "degraded",
         },
         Case {
             name: "too large",
             failure: || SourceError::TooLarge,
-            want: "serving",
+            want: "degraded",
         },
         Case {
             name: "the store fails",

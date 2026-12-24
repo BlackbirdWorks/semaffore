@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use yaml_serde::Value;
 
 use crate::bootstrap::{Bootstrap, OverflowPolicy};
+use crate::shown_key;
 
 /// A block of the file that is taken and never read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -18,7 +19,8 @@ impl<'de> Deserialize<'de> for Unread {
     }
 }
 
-/// The path of an ignored key. It holds names of the file, never a value.
+/// The path of an ignored key. It holds names of the file, never a value: each name is held only up to its first `:`, at
+/// most 64 characters of it, without control characters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IgnoredKey {
     /// A key of a fixed place.
@@ -129,7 +131,7 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
                 .ignored_keys()
                 .into_iter()
                 .map(|key| IgnoredKey::Connection {
-                    name: name.clone(),
+                    name: shown_key(name),
                     key,
                 }),
         );
@@ -141,8 +143,8 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
                 .keys()
                 .filter(|key| !applied.contains(&key.as_str()))
                 .map(|key| IgnoredKey::Client {
-                    name: name.clone(),
-                    key: key.clone(),
+                    name: shown_key(name),
+                    key: shown_key(key),
                 }),
         );
     }
@@ -152,7 +154,7 @@ fn connections(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
 /// the first by name.
 fn exporters(tree: &Value, file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
     let whole = |name: &str| IgnoredKey::Exporter {
-        name: name.to_owned(),
+        name: shown_key(name),
         key: None,
     };
     out.extend(
@@ -179,7 +181,7 @@ fn exporters(tree: &Value, file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
         ] {
             if set {
                 out.push(IgnoredKey::Exporter {
-                    name: name.clone(),
+                    name: shown_key(name),
                     key: Some(key),
                 });
             }
@@ -200,5 +202,14 @@ fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
             .metrics
             .is_some_and(|m| m.enabled != Some(false)),
         "observability.metrics",
+    );
+    let resolver = file.segments.and_then(|s| s.resolver);
+    note(
+        resolver.is_some_and(|r| r.max_overdue.is_some()),
+        "segments.resolver.maxOverdue",
+    );
+    note(
+        resolver.is_some_and(|r| r.shutdown_grace.is_some()),
+        "segments.resolver.shutdownGrace",
     );
 }

@@ -11,10 +11,26 @@ task fuzz-smoke              # every target, 10 seconds each, as a pull request 
 | path | holds |
 |---|---|
 | `fuzz_targets/` | the targets |
+| `shared/` | checks that several targets use |
 | `corpus/<target>/` | checked-in seeds, one file for each shape of input |
 | `dict/<target>.dict` | the keys and tokens of the format, for libFuzzer's `-dict` |
 | `kept/<target>/` | inputs found by earlier runs (not checked in) |
 | `artifacts/<target>/` | crashing inputs (not checked in) |
+
+## What the targets check
+
+| target | reads | checks besides "no panic, the same answer twice" |
+|---|---|---|
+| `flag_file` | a flag file | a file that validates is evaluated without a configuration error, before and after its dates (at most 12 instants, the kinds of date in turn); its JSON and YAML spellings give the same flags; no error shows a value |
+| `bootstrap_yaml`, `set_file`, `segments_document` | the other documents | a marker word put in the place of a value is in no reading error; in the place of an API key it is in no error and no `Debug` text |
+| `bootstrap_yaml` | secret-bearing settings | a marker written in or beside one (also as a map key or in an address) is in no error, `Debug` text or ignored key name |
+| `segments_document` | a segments file | a document that validates reads the same from JSON, is built and answers; its poll interval is inside the bounds |
+| `yaml_events` | raw bytes | events are balanced; UTF-16 gives the events of UTF-8; the text of a document is what the standard library decodes |
+| `dates_durations` | dates and durations | the value it was written from; the instant `jiff` reads |
+| `flag_json` | a flag file | each flag written as JSON is JSON, and writing what reads back gives the same bytes |
+| `progressive_rollout` | a rollout, a user and two times | one of the two variations; a user keeps the end one |
+| `eval_context_json` | a request body | what `serde_json` reads, where Go has no rule of its own |
+| `evaluation_request` | path, header lines and body of a request | status, reason and error code from the closed lists; JSON; the flag set of the key; no usage for a refused request; no API key in the answer |
 
 ## Input size and time
 
@@ -24,10 +40,13 @@ flag file or a segments document, 1 MiB for a set file, 8 MiB for a rule. `rule_
 so that it meets the size limit of a JSON Logic rule. The targets with a grammar get few bytes: 4 KiB for
 `jsonlogic_structured` and `query_structured`, 16 bytes for `jsonlogic_recorded`.
 
-The weekly time is 10 minutes for the four YAML targets and `rule_expression`, which were still finding new coverage
+The weekly time is 10 minutes for the four document targets and `rule_expression`, which were still finding new coverage
 after 5 minutes. `rule_compile`, `jsonlogic_structured` and `query_structured` get the same 10 minutes, as the largest
-input spaces of the rules engine; how long they keep finding coverage is not measured yet. It is 5 minutes for `eval_context_json`, `if_none_match`, `jsonlogic_recorded` and `otel_parsers`, 1 minute for
+input spaces of the rules engine; how long they keep finding coverage is not measured yet. It is 5 minutes for
+`eval_context_json`, `if_none_match`, `jsonlogic_recorded` and `otel_parsers`, 1 minute for
 `config_sync_query` and 30 seconds for `percentage_rollout`: those two found no more in 5 minutes than in 10 seconds.
+`yaml_events` (10 minutes), `evaluation_request` (5 minutes), `dates_durations` (1 minute) and `progressive_rollout`
+(30 seconds) have the time of the target they are most like; none was measured yet.
 
 ## The rules engine
 

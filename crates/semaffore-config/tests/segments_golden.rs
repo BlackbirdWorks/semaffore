@@ -1,7 +1,7 @@
 //! The segments reader replayed over the documents the Go relay's reader judged
 //! (`tools/golden/segments_reader`): the same ones accepted, with the same definitions.
 
-use semaffore_config::{ConfigError, Duration, SegmentDefinition, SegmentsDocument};
+use semaffore_config::{ConfigError, Duration, ReadFault, SegmentDefinition, SegmentsDocument};
 use serde_json::{Value, json};
 
 fn definition(seg: &SegmentDefinition) -> Value {
@@ -153,4 +153,16 @@ fn members_of_more_than_four_mebibytes_are_refused() {
             ),
         }
     }
+}
+
+/// semaphore `isMergeKey`: `!!merge` on a key other than `<<` makes no merge key. A segments file with it is refused,
+/// as the v1.15.0 relay refuses the flag set of such a file.
+#[test]
+fn a_merge_tag_on_another_key_of_a_segments_file_is_refused() {
+    let text = "apiVersion: semaphore/v1\n!!merge kind: Segments\nsegments: []\n";
+    let got = SegmentsDocument::from_yaml_noting(text).map(|(document, _)| document);
+    assert!(
+        matches!(got, Err(ConfigError::Read(ReadFault::Decode { .. }))),
+        "{got:?}"
+    );
 }

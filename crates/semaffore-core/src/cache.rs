@@ -152,7 +152,7 @@ pub(crate) async fn run_writer(
         // sets and nothing else, and it does not wait until every source was read: a set that is removed, renamed, not
         // valid or without its claim leaves the copy although another source is unread. A source that is down takes
         // nothing away, because its restored flag sets are served. Only a save that fails leaves an older copy, and it
-        // is tried again after each pass and at the stop. (semaphore waits for every source and keeps such keys.)
+        // is tried again after each pass and at the stop. (semaphore does not wait for an unread source either, #838.)
         let now: Vec<Arc<SetRecord>> = registry
             .load()
             .sets()

@@ -30,6 +30,8 @@ pub struct Round {
     // the listings that were stopped at their bound: no listing of the prefix, but the answer for that bound
     over: BTreeMap<(String, String, usize), Vec<ObjectInfo>>,
     answers: BTreeMap<(String, String), Unusable>,
+    // the keys that could not be listed and that a read of this round gave: nothing else holds that they were read
+    judged: BTreeSet<(String, String)>,
     // the listings that failed in this pass, and the ones the store refused in this round
     failed: BTreeMap<(String, String, bool), SourceError>,
     // the folders whose listing the store refused in this round: a listing of a folder is not the listing of a prefix
@@ -153,6 +155,19 @@ impl Round {
         };
         self.answers
             .insert((connection.to_owned(), key.to_owned()), found);
+    }
+
+    /// Whether a read of this round gave the key that could not be listed.
+    #[must_use]
+    pub(crate) fn read_in_place(&self, connection: &str, key: &str) -> bool {
+        self.judged
+            .contains(&(connection.to_owned(), key.to_owned()))
+    }
+
+    /// Keep that a read gave the key that could not be listed until the round ends: read at every pass, more such keys
+    /// than the limit allows would keep the round, and so the listings, for good.
+    pub(crate) fn keep_read_in_place(&mut self, connection: &str, key: &str) {
+        self.judged.insert((connection.to_owned(), key.to_owned()));
     }
 
     /// A call was answered in part: semaphore counts each page of a listing as a paid request.
@@ -290,6 +305,7 @@ impl Round {
         self.prefixes.clear();
         self.over.clear();
         self.answers.clear();
+        self.judged.clear();
         self.failed.clear();
         self.refused_folders.clear();
         self.passes = 0;
