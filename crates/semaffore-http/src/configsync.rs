@@ -59,11 +59,15 @@ impl Target {
     /// otherwise the configuration is behind when it was built before the named date (whole seconds). A configuration
     /// with no date cannot be compared.
     #[must_use]
-    pub fn behind(&self, version: &str, date: Option<Timestamp>) -> bool {
-        if !self.etag.is_empty() {
-            return self.etag != version.as_bytes();
+    pub fn behind(&self, tag: &str, date: Option<Timestamp>) -> bool {
+        if self.names_tag() {
+            return self.etag != tag.as_bytes();
         }
         matches!((self.modified, date), (Some(named), Some(date)) if named > date.as_second())
+    }
+
+    const fn names_tag(&self) -> bool {
+        !self.etag.is_empty()
     }
 }
 
@@ -107,29 +111,17 @@ fn hex(byte: u8) -> Option<u8> {
         .and_then(|digit| u8::try_from(digit).ok())
 }
 
-/// When the flag set was last changed, as the relay saw it. The merged public flag set has the newest of the keyless
-/// flag sets it merges.
-pub(crate) fn modified_of(snapshot: &Snapshot, set: &Arc<FlagSetState>) -> Option<Timestamp> {
-    let modified = snapshot.modified();
-    if snapshot
-        .public()
-        .is_some_and(|public| Arc::ptr_eq(&public, set))
-    {
-        return snapshot
-            .sets()
-            .filter(|keyless| keyless.api_keys.is_empty())
-            .filter_map(|keyless| modified.get(&keyless.name))
-            .max()
-            .copied();
-    }
-    modified.get(&set.name).copied()
-}
-
 /// `behind` of the bulk handler: the flag set serves another configuration than the request names. A request with no
 /// flag set is not behind.
 #[must_use]
 pub fn behind(snapshot: &Snapshot, set: Option<&Arc<FlagSetState>>, target: &Target) -> bool {
-    set.is_some_and(|set| target.behind(&set.version, modified_of(snapshot, set)))
+    set.is_some_and(|set| {
+        // the first tag of a configuration hashes its flags, so it is made only to be compared
+        if target.names_tag() {
+            return target.behind(&snapshot.identity(set).tag.to_string(), None);
+        }
+        target.behind("", snapshot.modified_of(set))
+    })
 }
 
 /// The slot of a check and the flag sets it looks at.
