@@ -27,7 +27,8 @@
         "members": 4
       }
     ],
-    "live": 1
+    "live": 1,
+    "heldMembers": 4
   },
   "exporters": [
     {
