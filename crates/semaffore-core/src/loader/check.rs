@@ -190,9 +190,6 @@ impl Loader {
                 format!("{REJECTED_DEFINITIONS} (rejected: {rejected})"),
             ));
         }
-        for lost in &self.twice_files {
-            found.insert(Finding::problem(&lost.file, lost.reason.clone()));
-        }
         for (name, problem) in &self.pass_problems {
             match self.collapsed.get(name).filter(|files| !files.is_empty()) {
                 Some(files) => {

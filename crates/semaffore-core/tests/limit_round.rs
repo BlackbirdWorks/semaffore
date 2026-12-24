@@ -36,6 +36,8 @@ struct Files {
     bounds: Mutex<Vec<usize>>,
     /// Keys whose read and prefixes whose listing are refused.
     denied: Mutex<BTreeSet<String>>,
+    /// Keys whose read fails.
+    failing: Mutex<BTreeSet<String>>,
     /// Keys whose listing alone is refused.
     unlisted: Mutex<BTreeSet<String>>,
     set_listings: AtomicU64,
@@ -114,6 +116,9 @@ impl Source for Shared {
         Box::pin(async move {
             self.0.request()?;
             self.0.refuses(key)?;
+            if self.0.failing.lock().unwrap().contains(key) {
+                return Err(SourceError::failed("service"));
+            }
             let found = self.0.objects.lock().unwrap().get(key).cloned();
             let (version, body) = found.ok_or(SourceError::NotFound)?;
             Ok(Object {
@@ -1109,5 +1114,65 @@ async fn a_prefix_that_fails_again_is_told_again() {
         }
         rig.pass().await;
         assert_eq!(told(&log), want, "{}", log.text());
+    }
+}
+
+/// semaphore `unreadOf` and `startCauses`: a source that lists its flag set files and could read none of them has the
+/// cause of the first of them by name; the timeout cause is only of a source that no completed read explains.
+#[tokio::test]
+async fn a_source_whose_flag_set_files_cannot_be_read_tells_why_at_the_start() {
+    struct Case {
+        name: &'static str,
+        denied: &'static [&'static str],
+        failing: &'static [&'static str],
+        reason: &'static str,
+        detail: &'static str,
+    }
+    const DENIED: &str =
+        "no flag set file of the place could be read: the store refuses the object (denied)";
+    const FAILED: &str = "no flag set file of the place could be read: source failed: service";
+    const FIRST: &str = "flagsets/s00.yaml";
+    const SECOND: &str = "flagsets/s01.yaml";
+    for case in [
+        Case {
+            name: "every read is refused",
+            denied: &[FIRST, SECOND],
+            failing: &[],
+            reason: "refused",
+            detail: DENIED,
+        },
+        Case {
+            name: "every read fails",
+            denied: &[],
+            failing: &[FIRST, SECOND],
+            reason: "unavailable",
+            detail: FAILED,
+        },
+        Case {
+            name: "the first file by name is told",
+            denied: &[SECOND],
+            failing: &[FIRST],
+            reason: "unavailable",
+            detail: FAILED,
+        },
+    ] {
+        let mut rig = rig_of(100, 2);
+        for (held, keys) in [
+            (&rig.files.denied, case.denied),
+            (&rig.files.failing, case.failing),
+        ] {
+            held.lock()
+                .unwrap()
+                .extend(keys.iter().map(|key| (*key).to_owned()));
+        }
+        assert_eq!(rig.pass().await.0, 0, "{}", case.name);
+        let places = rig.status.start_places().unwrap();
+        let causes = &places.causes;
+        let [cause] = causes.as_slice() else {
+            panic!("{}: {causes:?}", case.name);
+        };
+        assert_eq!(cause.source, "flags/flagsets/", "{}", case.name);
+        assert_eq!(cause.reason, case.reason, "{}", case.name);
+        assert_eq!(cause.detail, case.detail, "{}", case.name);
     }
 }

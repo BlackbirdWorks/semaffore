@@ -20,6 +20,15 @@ enum Unusable {
     Denied,
 }
 
+/// Whether the last pass of the round came to its end.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Pass {
+    #[default]
+    Ended,
+    /// It still runs, or it was stopped.
+    Open,
+}
+
 /// What a lane keeps between the passes of one round. Within one pass it also asks for each listing once.
 #[derive(Debug, Default)]
 pub struct Round {
@@ -41,6 +50,7 @@ pub struct Round {
     wanted: BTreeSet<(String, String)>,
     paid: bool,
     hard: bool,
+    pass: Pass,
     passes: u32,
     warned: bool,
 }
@@ -55,8 +65,12 @@ pub struct Long {
 }
 
 impl Round {
-    /// A pass starts.
+    /// A pass starts. A round whose last pass never ended (it was abandoned at its bound, or panicked) is dropped with
+    /// what it listed, so that the next pass lists again (semaphore `carry`).
     pub fn begin(&mut self) {
+        if std::mem::replace(&mut self.pass, Pass::Open) == Pass::Open {
+            self.clear();
+        }
         self.refused = 0;
         self.wanted.clear();
         self.failed
@@ -276,6 +290,7 @@ impl Round {
 
     /// The pass ends. Some when the round is now long and was not told yet.
     pub fn end(&mut self) -> Option<Long> {
+        self.pass = Pass::Ended;
         if self.hard || self.refused == 0 {
             self.clear();
             return None;

@@ -1038,14 +1038,29 @@ pub struct Collisions {
 }
 
 /// semaphore `startCutDetail`: what is said of a read that the start bound cut.
+///
+/// ```
+/// use semaffore_core::state::{START_CUT, StartCause};
+///
+/// assert_eq!(StartCause::cut("s/a.yaml".to_owned()).detail, START_CUT);
+/// ```
 pub const START_CUT: &str = "the read took longer than the start deadline allowed";
 
 /// What the first pull still waits for, as the last merge saw it.
+///
+/// ```
+/// use semaffore_core::state::StartPlaces;
+///
+/// let places = StartPlaces::default();
+/// assert!(places.never_read.is_empty() && places.block_waiting.is_none());
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartPlaces {
     /// The places of `flagSets.sources` that were never read, by their configured names (semaphore
     /// `Consumer.neverRead`). One of them at the start bound fails the start; the `flags` block is never one.
     pub never_read: Vec<String>,
+    /// Why each of those places has not been read, at most 10 of them.
+    pub causes: Vec<StartCause>,
     /// The `flags` block while its first look runs, as `flags connection/place` (its first entry).
     pub block_waiting: Option<String>,
     /// The restored flag sets of the block that are served while it waits (semaphore: `restoredUnconfirmed`).
@@ -1060,6 +1075,35 @@ struct BoundHook(Box<dyn Fn() + Send + Sync>);
 impl std::fmt::Debug for BoundHook {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("BoundHook")
+    }
+}
+
+/// Why a place of `flagSets.sources` has not been read (semaphore `IncompleteSource`, as `startCauses` gives it).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct StartCause {
+    /// Connection and prefix (or key), as configured.
+    pub source: String,
+    /// The closed code of the failure.
+    pub reason: &'static str,
+    /// What more is said of it: of a read that the bound cut, and of flag set files of which none could be read.
+    pub detail: Cow<'static, str>,
+}
+
+impl StartCause {
+    /// The cause of a place that has told none: the read that the bound cut.
+    ///
+    /// ```
+    /// use semaffore_core::state::StartCause;
+    ///
+    /// assert_eq!(StartCause::cut("s/a.yaml".to_owned()).reason, "timeout");
+    /// ```
+    #[must_use]
+    pub const fn cut(source: String) -> Self {
+        Self {
+            source,
+            reason: "timeout",
+            detail: Cow::Borrowed(START_CUT),
+        }
     }
 }
 
@@ -1405,6 +1449,15 @@ impl Status {
     }
 
     /// Whether [`Status::end_first_pull_at_bound`] was called.
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// let status = Status::new();
+    /// assert!(!status.ended_at_bound());
+    /// status.end_first_pull_at_bound();
+    /// assert!(status.ended_at_bound());
+    /// ```
     #[must_use]
     pub fn ended_at_bound(&self) -> bool {
         self.ended_at_bound.load(Ordering::Acquire)
