@@ -363,7 +363,7 @@ pub async fn run_with(
         Arc::clone(&status),
     );
     let mut settings = parts.settings;
-    settings.open_telemetry = Some(Arc::new(describe::of_bootstrap(&bootstrap, variables)));
+    telemetry.attach(&mut settings, describe::of_bootstrap(&bootstrap, variables));
     let check = (&places, clock, parts.config_sync_interval);
     let checks_end = own_config_checks(&mut settings, check, &telemetry, stop.subscribe());
     let poller = spawn_poller(
@@ -1480,6 +1480,14 @@ struct Telemetry {
 }
 
 impl Telemetry {
+    /// Give the HTTP surface what `/info` says of OpenTelemetry, and export the counts that it keeps.
+    fn attach(&self, settings: &mut Settings, info: semaffore_http::otel_info::OpenTelemetryInfo) {
+        settings.open_telemetry = Some(Arc::new(info));
+        if let Some(metrics) = &self.metrics {
+            metrics.observe_events(Arc::clone(&settings.events));
+        }
+    }
+
     async fn start(
         bootstrap: &Bootstrap,
         version: &str,

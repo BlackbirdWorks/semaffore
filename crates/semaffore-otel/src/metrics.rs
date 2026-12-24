@@ -11,6 +11,7 @@ use opentelemetry_otlp::{MetricExporter, WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use semaffore_config::Tracing;
+use semaffore_core::events::EventIntake;
 use semaffore_stream::limiter::{Limiter, Reason, Transport};
 
 use crate::tracer::Settings;
@@ -218,6 +219,57 @@ impl RuntimeMetrics {
             provider,
             export_timeout: crate::DEFAULT_EXPORT_TIMEOUT,
         })
+    }
+
+    /// Export the counts of the events of the data collector as `semaffore.collector.events`, one series for each
+    /// `outcome`: `received` holds all of them, the others name what became of a part.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    /// use semaffore_core::events::EventIntake;
+    /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+    ///
+    /// let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// let settings = Settings {
+    ///     endpoint: None,
+    ///     service_name: None,
+    ///     sampler: None,
+    ///     skip_paths: Vec::new(),
+    ///     trusted_caller: false,
+    ///     version: "test".to_owned(),
+    ///     ca_pem: None,
+    ///     variables: Variables::default(),
+    /// };
+    /// let metrics = RuntimeMetrics::with_exporter(
+    ///     &settings,
+    ///     InMemoryMetricExporter::default(),
+    ///     None,
+    ///     rt.handle(),
+    /// )
+    /// .unwrap();
+    /// metrics.observe_events(Arc::new(EventIntake::default()));
+    /// ```
+    pub fn observe_events(&self, events: Arc<EventIntake>) {
+        self.provider
+            .meter("semaffore.collector")
+            .u64_observable_counter("semaffore.collector.events")
+            .with_unit("{event}")
+            .with_description("Events that clients sent to the data collector")
+            .with_callback(move |observer| {
+                let counts = events.counts();
+                for (outcome, count) in [
+                    ("received", counts.received),
+                    ("ingested", counts.ingested),
+                    ("invalid", counts.invalid),
+                    ("not_public", counts.not_public),
+                    ("oversized", counts.oversized),
+                ] {
+                    observer.observe(count, &[KeyValue::new("outcome", outcome)]);
+                }
+            })
+            .build();
     }
 
     /// Export the counts of the change streams: the open ones by `transport`, the refused ones by `transport` and

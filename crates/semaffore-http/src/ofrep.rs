@@ -234,7 +234,7 @@ impl ReadError {
 
 /// Go `helper.IsJSON`: the text before the first `;`, trimmed, equals `application/json` exactly: no case folding and
 /// no `+json` suffix.
-fn is_json(headers: &HeaderMap) -> bool {
+pub(crate) fn is_json(headers: &HeaderMap) -> bool {
     headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())

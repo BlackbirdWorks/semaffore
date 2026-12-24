@@ -530,6 +530,10 @@ fn settings_of(
         usage,
         span_entries: Arc::new(span_entries(bootstrap)),
         store_wait: Arc::new(store_wait(bootstrap)),
+        collector: semaffore_http::collect::Limits {
+            body_bytes: server.collector.max_body_size(),
+            events: server.collector.max_events(),
+        },
         connections: ListenerConnections {
             api: connections_of(bootstrap, Role::Api),
             ops: connections_of(bootstrap, Role::Ops),
