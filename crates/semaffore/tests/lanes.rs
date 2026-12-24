@@ -5697,36 +5697,6 @@ async fn readiness_after_the_first_look_of_the_block_and_of_a_flag_set_source() 
     }
 }
 
-/// semaphore `waitingReason`: a restored `flags` block says nothing of a failure, so while it has not answered it is
-/// waited for, not named unread.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_restored_block_that_has_not_answered_is_waited_for() {
-    let (block, set) = (Double::new(SET, ONE), three("b"));
-    block.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
-    let doubles = [Arc::clone(&block), Arc::clone(&set)];
-    let kept = Kept::default();
-    let start = || {
-        let cache: Box<dyn SnapshotCache> = Box::new(kept.clone());
-        Rig::start_from(&doubles, &[1], Some(cache), Some(block_of_one_file()))
-    };
-    let first = start();
-    first.passes(2).await;
-    first.stopped().await;
-
-    block.gated.store(true, Ordering::SeqCst);
-    let rig = start();
-    rig.passes(1).await;
-    assert_eq!(rig.serves("default"), Some(1), "the restored copy");
-    assert_eq!(
-        rig.status.readiness(),
-        Readiness::NotReady("waiting-for-flag-sets")
-    );
-    block.gate.add_permits(100);
-    rig.passes(2).await;
-    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
-    rig.stopped().await;
-}
-
 /// Start the watchdog of the start bound over `status` and let the bound fall. Returns whether it ended the start.
 fn start_bound_falls(status: &Arc<Status>) -> bool {
     let waiter = ManualWaiter::new();
@@ -6091,9 +6061,362 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
             AfterCut::Fails | AfterCut::RunsPastItsBound => (None, &gone),
         };
         assert_eq!(rig.serves("default"), serves, "{name}: the read ended");
+        let ready = Readiness::Ready(if serves.is_some() {
+            "serving"
+        } else {
+            "degraded"
+        });
+        assert_eq!(rig.status.readiness(), ready, "{name}: the read ended");
         assert_eq!(&info_of_the_sources(&rig), want, "{name}: the read ended");
         rig.stopped().await;
     }
+}
+
+/// How the first read of the `flags` block goes.
+#[derive(Clone, Copy, Debug)]
+enum Read {
+    Answers,
+    /// The listing fails at once.
+    Fails,
+    /// No answer; the read is abandoned at the pass bound only after the start bound.
+    Hangs,
+    /// No answer until after the start bound, then an error.
+    HangsThenErrors,
+    /// No answer until after the start bound, then the files.
+    HangsThenAnswers,
+    Panics,
+    /// Abandoned at the pass bound, before the start bound.
+    Abandoned,
+}
+
+/// What an operator sees at one moment: `/startupz` is 200, `/readyz`, whether the flag of the block is served,
+/// `invalidCount` and the number of `invalid` entries of `/info`, and `startTimedOut`.
+#[derive(Debug, PartialEq, Eq)]
+struct Seen272 {
+    started: bool,
+    readyz: Readiness,
+    served: bool,
+    invalid_count: u64,
+    listed: usize,
+    timed_out: bool,
+}
+
+/// `served`; `invalid`: the block is listed as not usable; `timed_out`.
+fn cell(readyz: Readiness, served: bool, invalid: bool, timed_out: bool) -> Seen272 {
+    Seen272 {
+        started: true,
+        readyz,
+        served,
+        invalid_count: u64::from(invalid),
+        listed: usize::from(invalid),
+        timed_out,
+    }
+}
+
+fn waiting(served: bool) -> Seen272 {
+    cell(
+        Readiness::NotReady("waiting-for-flag-sets"),
+        served,
+        false,
+        false,
+    )
+}
+
+fn degraded(served: bool, invalid: bool, timed_out: bool) -> Seen272 {
+    cell(Readiness::Ready("degraded"), served, invalid, timed_out)
+}
+
+fn serving(timed_out: bool) -> Seen272 {
+    cell(Readiness::Ready("serving"), true, false, timed_out)
+}
+
+fn empty(timed_out: bool) -> Seen272 {
+    cell(Readiness::Ready("empty"), false, false, timed_out)
+}
+
+/// One history of the `flags` block, observed in this order: before the start bound, at it, after the late outcome
+/// (what the first read ends with after the bound, else a further read that goes as the first), after a read that works,
+/// and after a reload that removes the block.
+struct History {
+    restored: bool,
+    /// A flag set source that lists no flag set stands beside the block.
+    beside: bool,
+    first: Read,
+    want: [Seen272; 5],
+}
+
+/// Every state of the `flags` block, as semaphore `flagdata.Consumer` has it. A row marked "run" was run against
+/// semaphore `main`; one marked "from reading" follows its source: a failed or abandoned pass keeps the units (so the
+/// cut read stays listed), a panic or an abandoned pass leaves a place incomplete and lists no file, and
+/// `startTimedOut` is never taken back.
+fn histories() -> Vec<History> {
+    let row = |restored, first, want| History {
+        restored,
+        beside: false,
+        first,
+        want,
+    };
+    let beside = |first, want| History {
+        restored: false,
+        beside: true,
+        first,
+        want,
+    };
+    let fails = |kept| {
+        [
+            degraded(kept, true, false),
+            degraded(kept, true, false),
+            degraded(kept, true, false),
+            serving(false),
+            empty(false),
+        ]
+    };
+    let answers = || {
+        [
+            serving(false),
+            serving(false),
+            serving(false),
+            serving(false),
+            empty(false),
+        ]
+    };
+    let cut = |kept| {
+        [
+            waiting(kept),
+            degraded(false, true, true),
+            degraded(false, true, true),
+            serving(true),
+            empty(true),
+        ]
+    };
+    let late = |kept| {
+        [
+            waiting(kept),
+            degraded(false, true, true),
+            serving(true),
+            serving(true),
+            empty(true),
+        ]
+    };
+    let lost = |kept| {
+        [
+            degraded(kept, false, false),
+            degraded(kept, false, false),
+            degraded(kept, false, false),
+            serving(false),
+            empty(false),
+        ]
+    };
+    vec![
+        row(false, Read::Answers, answers()),            // from reading
+        row(true, Read::Answers, answers()),             // from reading
+        row(false, Read::Fails, fails(false)),           // run: before and at the bound
+        row(true, Read::Fails, fails(true)),             // run: before and at the bound
+        row(false, Read::Hangs, cut(false)),             // run: before and at the bound
+        row(true, Read::Hangs, cut(true)),               // run: before and at the bound
+        row(false, Read::HangsThenErrors, cut(false)),   // from reading: the late outcome
+        row(true, Read::HangsThenErrors, cut(true)),     // from reading: the late outcome
+        row(false, Read::HangsThenAnswers, late(false)), // from reading
+        row(true, Read::HangsThenAnswers, late(true)),   // run: up to the late answer
+        row(false, Read::Panics, lost(false)),           // from reading
+        row(true, Read::Panics, lost(true)),             // from reading
+        row(false, Read::Abandoned, lost(false)),        // from reading
+        row(true, Read::Abandoned, lost(true)),          // from reading
+        beside(Read::Hangs, cut(false)),                 // from reading (the bound itself was run)
+        beside(Read::HangsThenErrors, cut(false)),       // from reading
+    ]
+}
+
+fn seen_272(rig: &Rig) -> Seen272 {
+    let served = rig.registry.load();
+    let info =
+        semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+    let info = serde_json::to_value(&info).unwrap_or_default();
+    let field = |name: &str| info.pointer(&format!("/flagSources/{name}"));
+    Seen272 {
+        started: rig.status.started(),
+        readyz: rig.status.readiness(),
+        served: rig.serves("default").is_some(),
+        invalid_count: field("invalidCount")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or_default(),
+        listed: field("invalid")
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, Vec::len),
+        timed_out: field("startTimedOut")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or_default(),
+    }
+}
+
+/// Let the one lane of `rig` read `double` and merge what it read: the lane is past that once it starts the read after.
+async fn read_again(rig: &Rig, double: &Double) {
+    let next = double.lists().saturating_add(1);
+    rig.schedule.tick();
+    double.listed(next).await;
+    rig.schedule.tick();
+    double.listed(next.saturating_add(1)).await;
+}
+
+/// What the first read comes to after the start bound; when it has ended already, a further read that goes as it did.
+async fn late_outcome(rig: &Rig, a: &Double, first: Read) {
+    let before = rig.status.passes();
+    match first {
+        Read::Answers | Read::Fails | Read::Panics => read_again(rig, a).await,
+        Read::Abandoned => {
+            let next = a.lists().saturating_add(1);
+            rig.schedule.tick();
+            a.listed(next).await;
+            rig.bound.tick();
+            // the read after the abandoned one hangs too: the lane is past the merge of that one
+            rig.schedule.tick();
+            a.listed(next.saturating_add(1)).await;
+        }
+        Read::Hangs | Read::HangsThenErrors | Read::HangsThenAnswers => {
+            match first {
+                Read::Hangs => rig.bound.tick(),
+                Read::HangsThenErrors => {
+                    a.fail.store(true, Ordering::SeqCst);
+                    a.gate.add_permits(1);
+                }
+                _ => a.gate.add_permits(1),
+            }
+            rig.passes(before.saturating_add(1)).await;
+        }
+    }
+}
+
+/// Drive one history and give what was seen at its five moments.
+async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> {
+    let (a, cache) = if restored {
+        let (a, cache) = restored_block().await;
+        let cache: Box<dyn SnapshotCache> = Box::new(cache);
+        (a, Some(cache))
+    } else {
+        let a = Double::new(SET, ONE);
+        a.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
+        (a, None)
+    };
+    let none = Double::new(SET, ONE);
+    none.files().clear();
+    match first {
+        Read::Answers => {}
+        Read::Fails => a.fail.store(true, Ordering::SeqCst),
+        Read::Panics => a.panics.store(true, Ordering::SeqCst),
+        Read::Abandoned => a.hang.store(true, Ordering::SeqCst),
+        Read::Hangs | Read::HangsThenErrors | Read::HangsThenAnswers => {
+            a.gated.store(true, Ordering::SeqCst);
+        }
+    }
+    let looks = a.lists().saturating_add(1);
+    let which: &[usize] = if beside { &[1] } else { &[] };
+    let rig = Rig::start_from(
+        &[Arc::clone(&a), Arc::clone(&none)],
+        which,
+        cache,
+        Some(block_of_one_file()),
+    );
+    rig.status.bootstrapped();
+    let mut seen = Vec::new();
+
+    a.listed(looks).await;
+    let others = u64::from(beside);
+    match first {
+        Read::Answers | Read::Fails | Read::Panics => rig.passes(others.saturating_add(1)).await,
+        Read::Abandoned => {
+            rig.bound.tick();
+            rig.passes(others.saturating_add(1)).await;
+        }
+        Read::Hangs | Read::HangsThenErrors | Read::HangsThenAnswers => rig.passes(others).await,
+    }
+    seen.push(seen_272(&rig));
+
+    start_bound_falls(&rig.status);
+    seen.push(seen_272(&rig));
+
+    late_outcome(&rig, &a, first).await;
+    seen.push(seen_272(&rig));
+
+    for fault in [&a.fail, &a.panics, &a.hang, &a.gated] {
+        fault.store(false, Ordering::SeqCst);
+    }
+    if matches!(first, Read::Abandoned) {
+        rig.bound.tick();
+    }
+    if beside {
+        // a tick releases whichever lane waits: tick until the block has had its read and it is merged
+        let status = Arc::clone(&rig.status);
+        rig.tick_until("the read of the block is merged", || {
+            status.readiness() == Readiness::Ready("serving")
+        })
+        .await;
+    } else {
+        read_again(&rig, &a).await;
+    }
+    seen.push(seen_272(&rig));
+
+    let mut passes = rig.status.subscribe();
+    rig.sources.0.send_replace(ReloadedPlaces {
+        set_sources: which
+            .iter()
+            .map(|i| SetSource {
+                connection: format!("c{i}"),
+                prefix: Some("sets/".to_owned()),
+                key: None,
+            })
+            .collect(),
+        default_set: None,
+    });
+    // the reload merges twice, with the answer of the block dropped and then without its place, and a read that was
+    // running may merge too: waited for by what the last of them says. Every row ends `empty`; one that does not is
+    // waited for up to the guard and then fails on what was seen
+    let status = Arc::clone(&rig.status);
+    let _ = tokio::time::timeout(
+        scaled(GUARD),
+        passes.wait_for(|_| status.readiness() == Readiness::Ready("empty")),
+    )
+    .await;
+    seen.push(seen_272(&rig));
+    rig.stopped().await;
+    seen
+}
+
+/// The state table of the `flags` block (issue #272): {no restored copy, a restored one} x {how the first read goes} x
+/// {the moment it is looked at}.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_state_of_the_flags_block_is_as_semaphore_has_it() {
+    const MOMENTS: [&str; 5] = [
+        "before the start bound",
+        "at the start bound",
+        "after the late outcome",
+        "after a read that works",
+        "after the block is removed",
+    ];
+    let mut rows = tokio::task::JoinSet::new();
+    for history in histories() {
+        rows.spawn(async move {
+            let History {
+                restored,
+                beside,
+                first,
+                want,
+            } = history;
+            let seen = run_history(restored, beside, first).await;
+            MOMENTS
+                .iter()
+                .zip(seen.into_iter().zip(want))
+                .filter(|(_, (seen, want))| seen != want)
+                .map(|(moment, (seen, want))| {
+                    format!(
+                        "restored={restored} beside={beside} {first:?}, {moment}:\n  seen {seen:?}\n  want {want:?}"
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+    }
+    let mut wrong: Vec<String> = rows.join_all().await.into_iter().flatten().collect();
+    wrong.sort();
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 /// Where [`block_with_segments`] keeps its segments file.

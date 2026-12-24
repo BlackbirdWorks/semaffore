@@ -1,5 +1,7 @@
 //! `SEMAPHORE_CONFIG=<bootstrap.yaml> semaffore`: the relay, configured by the file and the variables of semaphore.
+//! `semaffore check <bootstrap.yaml> [folder]`: the same readers over local files.
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -8,6 +10,7 @@ use semaffore::app;
 use semaffore::environment::{Environment, resolve};
 
 // used by the library of this package
+use clap as _;
 use jiff as _;
 use semaffore_config as _;
 use semaffore_eval as _;
@@ -19,10 +22,11 @@ use tracing_subscriber as _;
 const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
-    // the one argument: the release checks run `--version`
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match args.as_slice() {
-        [] => {}
+    // `check`, or the one argument of the release checks, `--version`
+    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let check = match args.as_slice() {
+        [] => false,
+        [first, ..] if first == "check" => true,
         [only] if only == "--version" => {
             let _ = writeln!(
                 std::io::stdout(),
@@ -38,13 +42,17 @@ fn main() -> ExitCode {
             );
             return ExitCode::from(2);
         }
-    }
-    app::log_panics();
+    };
     // the one place that reads the environment; the rest of the relay is handed the values
     // a value that is not UTF-8 is not dropped as unset: it reaches its check (which refuses it, naming the variable)
     let resolved = resolve(&Environment::read(|name| {
         std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
     }));
+    if check {
+        return semaffore::check::command(args, &resolved.overrides, &resolved.telemetry);
+    }
+    // the relay's hook logs a panic; a check has no log, so it keeps the hook that prints it
+    app::log_panics();
     let Some(config) = resolved.config else {
         let _ = writeln!(
             std::io::stderr(),

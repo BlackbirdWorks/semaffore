@@ -1318,8 +1318,9 @@ impl Gather {
             losers.push((name.clone(), file.clone()));
         }
         // semaphore, `Readiness.state`: an invalid flag set file, one that lost a claim included, is `degraded`,
-        // before `empty`
+        // before `empty`. The cut read of the `flags` block is such a file until the block is read
         let invalid = !lost.is_empty()
+            || slots.cut.is_some()
             || slots
                 .outs
                 .iter()
@@ -1399,6 +1400,18 @@ impl Gather {
             slots.told_restored.clear();
             Self::tell_unknown(slots);
         }
+    }
+
+    /// The flag set files that lost a claim, over the places and inside one, as `/info` lists them.
+    pub(crate) fn lost_files(&self) -> Vec<InvalidFile> {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, _, ((_, losers), _, _), _) = Self::merge(&slots, &self.registry.load(), false);
+        let twice = slots.outs.iter().flatten().flat_map(|out| &out.twice);
+        losers
+            .iter()
+            .chain(twice)
+            .map(|(_, file)| file.clone())
+            .collect()
     }
 
     fn now(&self) -> Option<jiff::Timestamp> {

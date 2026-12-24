@@ -405,6 +405,20 @@ impl Flags {
         let flags = flags.map_or_else(BTreeMap::new, |flags| flags.0.into_iter().collect());
         Ok((Self(flags), unknown))
     }
+
+    /// The line each flag of a flag file starts on, from 1; empty when the text does not read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    ///
+    /// assert_eq!(Flags::lines("a:\n  disable: true\nb: {}\n").get("b"), Some(&3));
+    /// ```
+    #[must_use]
+    pub fn lines(text: &str) -> BTreeMap<String, usize> {
+        yamltree::Tree::parse(text).map_or_else(|_| BTreeMap::new(), |tree| tree.root_lines())
+    }
 }
 
 /// Read `T` from the first document of `text`, and the keys no field of `T` knows. `None` for a text without a
