@@ -25,6 +25,7 @@
     "passes": 17,
     "failures": 0,
     "passesSeen": 17,
+    "invalidCount": 0,
     "flagSets": 1,
     "flags": 1
   },

@@ -169,6 +169,9 @@ pub struct RestoredLane {
     pub ghosts: Vec<Ghost>,
 }
 
+/// semaphore `msgPublicSet`.
+const MSG_PUBLIC_SET: &str = "flag data: flag set is served without an API key (public)";
+
 /// semaphore `msgLostClaim`.
 const MSG_LOST_CLAIM: &str =
     "flag data: a flag set file lost a name, API key or public flag key to another file";
@@ -213,7 +216,12 @@ type Placed<'a, T> = Vec<(&'a LaneEntry, T)>;
 type Merged = (
     (Snapshot, bool),
     BTreeMap<String, usize>,
-    (BTreeSet<String>, Vec<ServedObject>),
+    (
+        BTreeSet<String>,
+        Vec<ServedObject>,
+        // the file and the name of each flag set served without a key
+        Vec<(String, String)>,
+    ),
     Vec<(usize, u64)>,
 );
 
@@ -299,6 +307,8 @@ struct Slots {
     told_unknown: ToldUnknown,
     /// The flag sets that were told to have lost a claim.
     told_lost: BTreeSet<String>,
+    // the generation at which the public flag sets were named
+    told_public: Option<u64>,
     /// The builds that a merge served and their lanes are to keep, as place, token and flag set name.
     stood: Vec<(usize, u64, String)>,
     /// Wakes the lane of a place that has a build to keep.
@@ -403,6 +413,7 @@ impl Gather {
                 counter: Counter::default(),
                 told_unknown: ToldUnknown::new(),
                 told_lost: BTreeSet::new(),
+                told_public: None,
                 stood: Vec::new(),
                 notices: BTreeMap::new(),
             }),
@@ -615,7 +626,7 @@ impl Gather {
                 slots.ghosts.insert(at, ghost);
             }
         }
-        let (snapshot, where_is, (lost, served), stood) =
+        let (snapshot, where_is, (lost, served, _), stood) =
             Self::merge(&slots, &self.registry.load());
         slots.serve(stood);
         tell_lost(lost, &mut slots.told_lost);
@@ -692,6 +703,7 @@ impl Gather {
         let counter = std::mem::take(&mut slots.counter);
         let told_unknown = std::mem::take(&mut slots.told_unknown);
         let told_lost = std::mem::take(&mut slots.told_lost);
+        let told_public = slots.told_public;
         let mut stood = std::mem::take(&mut slots.stood);
         // a place that is gone takes nothing any more
         stood.retain(|(place, ..)| order.iter().any(|(_, of)| of == place));
@@ -705,6 +717,7 @@ impl Gather {
             counter,
             told_unknown,
             told_lost,
+            told_public,
             stood,
             notices,
         };
@@ -723,10 +736,18 @@ impl Gather {
     /// Publish the merge of what the places answered and tell the readiness. A place that has not answered yet makes
     /// the relay unready only before the first pull is complete (semaphore: once ready, always ready).
     fn store(&self, slots: &mut Slots) {
-        let (snapshot, where_is, (lost, served), stood) = Self::merge(slots, &self.registry.load());
+        let (snapshot, where_is, (lost, served, public), stood) =
+            Self::merge(slots, &self.registry.load());
         slots.serve(stood);
         tell_lost(lost, &mut slots.told_lost);
-        self.report(slots, &snapshot.0, served);
+        let generation = self.report(slots, &snapshot.0, served);
+        // semaphore `Consumer.apply`: at the first public flag set and at each change of what is served
+        if !public.is_empty() && slots.told_public != Some(generation) {
+            slots.told_public = Some(generation);
+            for (file, name) in public {
+                tracing::warn!(file = %file, flagSet = %name, "{MSG_PUBLIC_SET}");
+            }
+        }
         self.registry.store(snapshot.0);
         if let Some(map) = &self.place_map {
             map.replace(where_is);
@@ -756,7 +777,8 @@ impl Gather {
     }
 
     /// Publish what `/info` says about the loader, before the snapshot and the readiness tell of the pass.
-    fn report(&self, slots: &mut Slots, snapshot: &Snapshot, served: Vec<ServedObject>) {
+    /// The generation of what is published.
+    fn report(&self, slots: &mut Slots, snapshot: &Snapshot, served: Vec<ServedObject>) -> u64 {
         let mut place = PlaceReport {
             objects: served,
             ..PlaceReport::default()
@@ -768,12 +790,15 @@ impl Gather {
                 .extend(out.report.incomplete.iter().cloned());
         }
         // semaphore `Consumer.apply`: the files are in the order of their names, and the first ones are listed
+        place.invalid_count = place.invalid.len();
         place.invalid.sort_by(|a, b| a.file.cmp(&b.file));
         place.invalid.truncate(MAX_PROBLEMS);
         let now = self.now();
         let mut report = slots.counter.serve(snapshot, place, now);
         report.unknown = sum_unknown(&Self::unknown_objects(slots));
+        let generation = report.tally.generation;
         self.status.publish_report(report);
+        generation
     }
 
     /// One report over the flag sets that are merged: a flag set whose name an earlier place took is not counted, and
@@ -838,6 +863,7 @@ impl Gather {
         let mut modified = BTreeMap::new();
         let mut where_is: BTreeMap<String, usize> = BTreeMap::new();
         let mut stood = Vec::new();
+        let mut public: Vec<(String, String)> = Vec::new();
         for (entry, (date, place)) in kept {
             stood.extend(entry.unkept.as_ref().map(|unkept| (place, unkept.token)));
             where_is.insert(entry.name.clone(), place);
@@ -848,8 +874,16 @@ impl Gather {
             if let Some(date) = date {
                 modified.insert(entry.name.clone(), date);
             }
+            if state.api_keys.is_empty() {
+                let file = entry.file.as_ref().map_or_else(
+                    || "the flags section of the bootstrap file".to_owned(),
+                    |(connection, key)| format!("{connection}/{key}"),
+                );
+                public.push((file, entry.name.clone()));
+            }
             states.push(state.clone());
         }
+        public.sort();
         // semaphore, `Readiness.state`: only a source that cannot be listed is degraded before it is empty
         // a place that the request limit cut is listed: one that was never read holds the readiness by itself
         let unread = slots.outs.iter().any(|slot| {
@@ -863,7 +897,7 @@ impl Gather {
                 empty,
             ),
             where_is,
-            (lost, served),
+            (lost, served, public),
             stood,
         )
     }

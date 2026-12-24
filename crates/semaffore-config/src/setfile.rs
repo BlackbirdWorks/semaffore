@@ -126,6 +126,29 @@ fn key_fault(error: ConfigError) -> ConfigError {
     reason.map_or(error, |reason| ConfigError::SetFileKeys { line, reason })
 }
 
+/// `apiKeys` and `public` alone, whatever else the file says.
+#[derive(Deserialize)]
+struct KeySettings {
+    #[serde(default, rename = "apiKeys", deserialize_with = "strict_keys")]
+    _api_keys: Vec<ApiKey>,
+    #[serde(default, rename = "public", deserialize_with = "strict_flag")]
+    _public: bool,
+}
+
+/// The fault of `apiKeys` or `public` in a file that another fault stopped the reader of first, else `error`. `yaml.v3`
+/// (`flagsource.DecodeSetFile`) goes on past an unknown field or a value of the wrong type, and these two fields end
+/// the reading: their fault is the answer wherever it stands. A text that is no YAML, or that names a key twice, has
+/// no such fields in either reader.
+fn settings_fault(text: &str, error: ConfigError) -> ConfigError {
+    if matches!(error, ConfigError::SetFileKeys { .. }) {
+        return error;
+    }
+    match ConfigError::read_set_file::<Option<KeySettings>>(text).map_err(key_fault) {
+        Err(fault @ ConfigError::SetFileKeys { .. }) => fault,
+        Ok(_) | Err(_) => error,
+    }
+}
+
 /// The fields of a [`SetFile`] that may be shown.
 #[derive(Serialize)]
 struct Keyless<'a> {
@@ -188,7 +211,7 @@ impl SetFile {
         // `flagsource.ParseSetFile`: no document at all is an empty file, a null document is a set file with nothing
         // in it (it then has no source to serve)
         ConfigError::read_set_file::<Option<Self>>(text)
-            .map_err(key_fault)?
+            .map_err(|error| settings_fault(text, key_fault(error)))?
             .map(Option::unwrap_or_default)
             .ok_or_else(|| ConfigError::invalid("flag set file", "the file is empty"))
     }

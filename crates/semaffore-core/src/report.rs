@@ -244,6 +244,8 @@ pub struct PlaceReport {
     pub objects: Vec<ServedObject>,
     /// The flag set files that are not usable.
     pub invalid: Vec<InvalidFile>,
+    /// How many there are, also when `invalid` names only the first ones.
+    pub invalid_count: usize,
     /// The places that could not be listed.
     pub incomplete: Vec<IncompleteSource>,
 }

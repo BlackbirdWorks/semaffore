@@ -43,8 +43,11 @@ flags:
 
 A file sets `apiKeys` or `public: true`, never both and never neither. Every entry of `apiKeys` is a non-empty
 string (quote a key that reads as a number or a date), and `public` is a YAML boolean. A file that breaks one of these
-rules is not served, not even from the version served before, and an `error` line names it. The `flags` section of
-the bootstrap file is not a flag set file: without `apiKeys` it stays public.
+rules is not served, not even from the version served before, and an `error` line names it. One exception, as in
+semaphore: a file that is not YAML, names a field twice or has a flag set name that is not valid is refused for that
+first, and the version served before stays. While a flag set file is not usable `/readyz` says `degraded` and `/info`
+counts it in `invalidCount`. A `warn` line names each public flag set at the start and when what is served changes.
+The `flags` section of the bootstrap file is not a flag set file: without `apiKeys` it stays public.
 
 ## Non-goals
 

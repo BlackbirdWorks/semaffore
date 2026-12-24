@@ -299,7 +299,7 @@ async fn a_set_that_needs_a_connection_of_an_unusable_type_is_not_served() {
         ),
     ] {
         check(Case {
-            state: "empty",
+            state: "degraded",
             ..case
         })
         .await;
@@ -428,7 +428,7 @@ async fn an_entry_of_a_connection_with_no_files_refuses_the_flag_set_file() {
             name,
             boot: ("", SETS.replace("jitter: 0", "jitter: 0, pollInterval: 1s")),
             files: vec![("flags.yaml", FLAGS.to_owned()), ("sets/s.yaml", set)],
-            state: "empty",
+            state: "degraded",
             asks: vec![("KEY_S", "alice", 401, "")],
             logs: &[
                 "\"level\":\"WARN\"",

@@ -1077,8 +1077,8 @@ async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file() {
 }
 
 /// Semaphore `Readiness.state`: a source that cannot be listed after it was read is `degraded` also when no flag set
-/// is served. A flag set whose own flag prefix is denied is not a source that could not be listed: with nothing else
-/// served that is `empty` there too.
+/// is served. A flag set whose own flag prefix is denied is one that is not usable: that is `degraded` from the start
+/// (`InvalidCount`, `Incomplete`).
 #[tokio::test]
 async fn a_source_denied_after_it_listed_nothing_is_degraded_not_empty() {
     struct Case {
@@ -1087,20 +1087,20 @@ async fn a_source_denied_after_it_listed_nothing_is_degraded_not_empty() {
         set: Option<&'static str>,
         /// The prefix denied once the source was read.
         denied: &'static str,
-        want: Readiness,
+        before: &'static str,
     }
     let cases = [
         Case {
             name: "the listing of the flag set files is denied",
             set: None,
             denied: "sets/",
-            want: Readiness::Ready("degraded"),
+            before: "empty",
         },
         Case {
             name: "the listing of a flag set's own prefix is denied",
             set: Some("name: x\npublic: true\nflags:\n  - prefix: bad/\n"),
             denied: "bad/",
-            want: Readiness::Ready("empty"),
+            before: "degraded",
         },
     ];
     for case in cases {
@@ -1114,14 +1114,19 @@ async fn a_source_denied_after_it_listed_nothing_is_degraded_not_empty() {
         rig.passes(1).await;
         assert_eq!(
             rig.status.readiness(),
-            Readiness::Ready("empty"),
+            Readiness::Ready(case.before),
             "{}: before",
             case.name
         );
         *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
         rig.schedule.tick();
         rig.passes(2).await;
-        assert_eq!(rig.status.readiness(), case.want, "{}: /readyz", case.name);
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("degraded"),
+            "{}: /readyz",
+            case.name
+        );
         rig.stopped().await;
     }
 }
@@ -3161,4 +3166,141 @@ async fn a_last_read_hands_on_the_current_api_keys() {
     assert!(!held(OTHER_KEY), "the rotated-out key serves nothing");
     assert!(held(THIRD_KEY), "the set is served under its current key");
     rig.stopped().await;
+}
+
+/// semaphore `notePublic`: a flag set served without a key is named, at the start and when a reload makes it public.
+#[tokio::test]
+async fn a_public_flag_set_is_named_at_the_start_and_when_it_becomes_public() {
+    const TOLD: &str = "flag set is served without an API key (public)";
+    struct Case {
+        name: &'static str,
+        public_at_first: bool,
+    }
+    let cases = [
+        Case {
+            name: "public at the start",
+            public_at_first: true,
+        },
+        Case {
+            name: "made public by a reload",
+            public_at_first: false,
+        },
+    ];
+    for case in cases {
+        let logs = capture_logs();
+        let first = if case.public_at_first {
+            SET.to_owned()
+        } else {
+            keyed("x")
+        };
+        let double = Double::new(&first, ONE);
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        let at_start = usize::from(case.public_at_first);
+        assert_eq!(logs.lines_with(TOLD), at_start, "{}: start", case.name);
+        rig.schedule.tick();
+        rig.passes(2).await;
+        assert_eq!(logs.lines_with(TOLD), at_start, "{}: unchanged", case.name);
+        double.put("sets/x.yaml", SET);
+        double.put("f.yaml", TWO);
+        rig.schedule.tick();
+        rig.passes(3).await;
+        assert_eq!(
+            logs.lines_with(TOLD),
+            at_start.saturating_add(1),
+            "{}: changed",
+            case.name
+        );
+        let told = logs.text();
+        assert!(told.contains("c0/sets/x.yaml"), "{}: {told}", case.name);
+        assert!(!told.contains(&decoded(SERVED_KEY)), "{}: a key", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// semaphore `Readiness.state` and `/info` `invalidCount`: a refused flag set file is degraded, also when nothing else
+/// is served.
+#[tokio::test]
+async fn a_refused_flag_set_file_is_degraded_and_counted() {
+    struct Case {
+        name: &'static str,
+        set: &'static str,
+        want: Readiness,
+        invalid: usize,
+    }
+    let cases = [
+        Case {
+            name: "served",
+            set: SET,
+            want: Readiness::Ready("serving"),
+            invalid: 0,
+        },
+        Case {
+            name: "neither keys nor public",
+            set: KEYED_SET,
+            want: Readiness::Ready("degraded"),
+            invalid: 1,
+        },
+    ];
+    for case in cases {
+        let rig = Rig::start(&[Double::new(case.set, ONE)]);
+        rig.passes(1).await;
+        assert_eq!(rig.status.readiness(), case.want, "{}", case.name);
+        let report = rig.status.report();
+        assert_eq!(report.place.invalid_count, case.invalid, "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// A file with a fault of its keys and another fault, in the order semaphore finds them: its reader goes past an unknown
+/// field to `apiKeys` (`DecodeSetFile`), and it checks the name before the keys (`claimsOf`).
+#[tokio::test]
+async fn a_file_with_two_faults_is_judged_as_semaphore_judges_it() {
+    struct Case {
+        name: &'static str,
+        edit: &'static str,
+        kept: Option<usize>,
+    }
+    let cases = [
+        Case {
+            name: "an unknown key, then a bad entry",
+            edit: "name: x\nnope: 1\napiKeys: [12]\nflags:\n  - key: f.yaml\n",
+            kept: None,
+        },
+        Case {
+            name: "a bad entry, then an unknown key",
+            edit: "name: x\napiKeys: [12]\nnope: 1\nflags:\n  - key: f.yaml\n",
+            kept: None,
+        },
+        Case {
+            name: "an unknown key, then a bad public",
+            edit: "name: x\nnope: 1\npublic: \"yes\"\nflags:\n  - key: f.yaml\n",
+            kept: None,
+        },
+        Case {
+            name: "a field twice beside a bad entry",
+            edit: "name: x\napiKeys: [12]\nname: x\nflags:\n  - key: f.yaml\n",
+            kept: Some(1),
+        },
+        Case {
+            name: "an unknown key alone",
+            edit: "name: x\npublic: true\nnope: 1\nflags:\n  - key: f.yaml\n",
+            kept: Some(1),
+        },
+        Case {
+            name: "a reserved name and neither keys nor public",
+            edit: "name: default\nflags:\n  - key: f.yaml\n",
+            kept: Some(1),
+        },
+    ];
+    for case in cases {
+        let double = Double::new(SET, ONE);
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        double.put("sets/x.yaml", case.edit);
+        rig.schedule.tick();
+        rig.passes(2).await;
+        assert_eq!(rig.serves("x"), case.kept, "{}", case.name);
+        rig.stopped().await;
+    }
 }

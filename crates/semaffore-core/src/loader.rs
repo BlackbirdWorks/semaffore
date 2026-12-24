@@ -2761,7 +2761,7 @@ impl Loader {
             }
             Err(err) => {
                 *failures = failures.saturating_add(1);
-                // semaphore: a refused file leaves `/readyz` at `serving`, also one that was never read
+                // a refusal is no failed pass for the readiness: the file is in the report
                 if err == SourceError::Denied {
                     self.refusal_failures = self.refusal_failures.saturating_add(1);
                 }
@@ -4007,8 +4007,8 @@ impl Loader {
     /// Tell the readiness how the pass went.
     fn health(&self, failures: usize) -> (bool, bool) {
         let unread = self.spec_read.iter().any(|read| !read);
-        // semaphore, `Readiness.state`: a refused file keeps the flag set serving what it served, and that is
-        // `serving`; only a source that could not be read or listed is `degraded`
+        // what the pass itself says; a file that is not usable or a place that is not listed makes `/readyz`
+        // `degraded` through the report (semaphore, `Readiness.state`)
         // the lane of the `flags` block has no source: semaphore never calls it degraded
         // nor for a request that only the request limit refused: semaphore says it of a refused listing, never of a
         // refused read
@@ -4740,6 +4740,7 @@ impl Loader {
         }
         PlaceReport {
             objects: Vec::new(),
+            invalid_count: invalid.len(),
             invalid: invalid.into_values().collect(),
             incomplete: self.unlisted.clone(),
         }

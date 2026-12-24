@@ -1988,8 +1988,9 @@ fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing() {
         let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
         assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
         let state = body(port, "/readyz");
+        // semaphore, `Readiness.state`: a flag set file that is not usable is degraded, not empty
         assert!(
-            state.contains("\"empty\""),
+            state.contains("\"degraded\""),
             "{}: {state} {}",
             case.name,
             relay.output()

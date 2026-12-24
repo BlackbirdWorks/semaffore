@@ -1060,9 +1060,14 @@ impl Status {
         if self.is_waiting() {
             return Readiness::NotReady("waiting-for-connections");
         }
-        if self.empty.load(Ordering::Acquire) {
+        // semaphore, `Readiness.state`: a file that is not usable, or a place that is not listed, is degraded, also
+        // when nothing is served
+        let place = &self.report.load().place;
+        let unwell = !place.invalid.is_empty() || !place.incomplete.is_empty();
+        if !unwell && self.empty.load(Ordering::Acquire) {
             Readiness::Ready("empty")
         } else if self.degraded.load(Ordering::Acquire)
+            || unwell
             || self.collisions.load().disabled_admin_keys > 0
             // a flag set that does not serve a flag of its files
             || self.report.load().sets.iter().any(|set| set.rejected > 0)
