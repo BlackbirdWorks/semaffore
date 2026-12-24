@@ -12,6 +12,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use semaffore_config::ApiKey;
+use semaffore_core::cache::set_id;
 use semaffore_core::lanes::{
     Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listing, RestoredLane,
 };
@@ -129,7 +130,10 @@ async fn pending_places_are_waited_for_and_the_start_is_complete() {
     let (_, info) = get(&state, "/info").await;
     assert_eq!(info["config"]["flagSources"]["waitingFor"], json!(["s/b/"]));
     assert_eq!(get(&state, "/readyz").await, (503, waiting));
+    // nothing more to serve, so no snapshot: what is waited for and the readiness move all the same
+    let published = state.registry.publications().snapshots;
     gather.publish(&place("b/"), answer(Vec::new()));
+    assert_eq!(state.registry.publications().snapshots, published);
     let (_, info) = get(&state, "/info").await;
     assert_eq!(info["config"]["flagSources"].get("waitingFor"), None);
     assert_eq!(get(&state, "/readyz").await.0, 200);
@@ -155,15 +159,16 @@ async fn more_than_ten_pending_places_are_counted() {
 async fn a_restored_flag_set_is_unconfirmed_until_its_place_is_read() {
     let state = state();
     let gather = gather(&state, &["a/", "b/"]);
+    let saved = entry("saved", "a/saved.yaml");
     gather.seed(
         &place("a/"),
         RestoredLane {
             out: None,
             ghosts: vec![Ghost {
-                entry: entry("saved", "a/saved.yaml"),
+                entry: saved.clone(),
                 modified: None,
                 connection: "s".to_owned(),
-                id: "saved".to_owned(),
+                id: set_id(Some(("s", "a/saved.yaml"))),
             }],
         },
     );
@@ -172,16 +177,31 @@ async fn a_restored_flag_set_is_unconfirmed_until_its_place_is_read() {
         info["config"]["flagSources"]["restoredUnconfirmed"],
         json!(1)
     );
+    // the source has what was restored: the pass changes nothing that is served, and still confirms it
+    let published = state.registry.publications().snapshots;
+    gather.publish(&place("a/"), answer(vec![saved]));
+    assert_eq!(state.registry.publications().snapshots, published);
+    let (_, info) = get(&state, "/info").await;
+    assert_eq!(
+        info["config"]["flagSources"].get("restoredUnconfirmed"),
+        None
+    );
 }
 
 #[tokio::test]
 async fn a_claim_that_moves_to_an_earlier_place_during_the_first_pull_is_counted() {
     let state = state();
     let gather = gather(&state, &["a/", "b/"]);
-    gather.publish(&place("b/"), answer(vec![entry("one", "b/1.yaml")]));
+    let later = entry("one", "b/1.yaml");
+    let mut earlier = later.clone();
+    earlier.file = Some(("s".to_owned(), "a/1.yaml".to_owned()));
+    gather.publish(&place("b/"), answer(vec![later]));
     let (_, info) = get(&state, "/info").await;
     assert_eq!(info["config"]["flagSources"].get("startClaimMoves"), None);
-    gather.publish(&place("a/"), answer(vec![entry("one", "a/1.yaml")]));
+    // the same content from another file: no snapshot, and the move is counted
+    let published = state.registry.publications().snapshots;
+    gather.publish(&place("a/"), answer(vec![earlier]));
+    assert_eq!(state.registry.publications().snapshots, published);
     let (_, info) = get(&state, "/info").await;
     // the name and the API key
     assert_eq!(info["config"]["flagSources"]["startClaimMoves"], json!(2));

@@ -4,9 +4,9 @@
 
 use std::sync::Arc;
 
-use semaffore_core::state::FlagSetState;
+use semaffore_core::state::{FlagSetState, Readiness};
 
-use crate::{Rig, decode};
+use crate::{Prepared, Rig, decode};
 
 const KEY_ONE: &str = "b3RoZXI=";
 const KEY_TWO: &str = "c2Vjb25k";
@@ -458,4 +458,204 @@ async fn a_held_parse_does_not_admit_a_name_that_is_not_yaml() {
         "refused for its name, also with its content held"
     );
     rig.stop().await;
+}
+
+#[tokio::test]
+async fn a_pass_publishes_only_what_changed() {
+    struct Case {
+        name: &'static str,
+        // written before the pass, or removed when there is no text
+        change: Option<(&'static str, Option<String>)>,
+        // snapshots published and flag sets given a new state object
+        want: (u64, u64),
+    }
+    let cases = [
+        Case {
+            name: "nothing changed",
+            change: None,
+            want: (0, 0),
+        },
+        Case {
+            name: "a flag file of one set changed",
+            change: Some(("one.yaml", Some(flag_file("11")))),
+            want: (1, 1),
+        },
+        Case {
+            name: "one set has another API key",
+            change: Some(("flagsets/two.yaml", Some(set_file("dGhpcmQ=", "two.yaml")))),
+            want: (1, 1),
+        },
+        Case {
+            name: "a set left",
+            change: Some(("flagsets/two.yaml", None)),
+            want: (1, 0),
+        },
+        Case {
+            name: "a set that lost its key to another one changed",
+            change: Some(("loser.yaml", Some(flag_file("33")))),
+            want: (0, 0),
+        },
+    ];
+    for case in cases {
+        let mut all = files();
+        all.push(("flagsets/zz.yaml", set_file(KEY_ONE, "loser.yaml")));
+        all.push(("loser.yaml", flag_file("3")));
+        let mut rig = Rig::prepare(&all, "").await;
+        rig.loader.pass().await;
+        // the builds of the first pass are kept by now, so the passes below start from a quiet state
+        rig.loader.pass().await;
+        if let Some((file, text)) = &case.change {
+            let path = rig.dir.path().join(file);
+            match text {
+                Some(text) => std::fs::write(path, text).unwrap(),
+                None => std::fs::remove_file(path).unwrap(),
+            }
+        }
+        let before = rig.registry.publications();
+        let passes = rig.status.report().tally.passes;
+        for _ in 0..3 {
+            rig.loader.pass().await;
+        }
+        let after = rig.registry.publications();
+        assert_eq!(
+            (
+                after.snapshots - before.snapshots,
+                after.sets_rebuilt - before.sets_rebuilt
+            ),
+            case.want,
+            "{}",
+            case.name
+        );
+        assert!(after.sets_reused > before.sets_reused, "{}", case.name);
+        let counted = rig.status.report().tally.passes;
+        assert!(counted >= passes + 3, "/info counts: {}", case.name);
+    }
+}
+
+// a pass that publishes nothing still tells what it found beside the flags
+#[tokio::test]
+async fn a_pass_that_publishes_nothing_still_tells_of_an_unusable_file() {
+    struct Case {
+        name: &'static str,
+        file: &'static str,
+        text: String,
+        // the text that makes all well again, none when the file is removed
+        back: Option<String>,
+        // snapshots published by the pass that finds the file, and by the one that finds all well again
+        published: (u64, u64),
+    }
+    let cases = [
+        Case {
+            name: "a new flag set file claims a taken API key",
+            file: "flagsets/zz.yaml",
+            text: set_file(KEY_ONE, "two.yaml"),
+            back: None,
+            published: (0, 0),
+        },
+        // the file that is written back has a new date, which alone publishes
+        Case {
+            name: "a flag file is broken and its last good content stays",
+            file: "one.yaml",
+            text: "f: [".to_owned(),
+            back: Some(flag_file("1")),
+            published: (0, 1),
+        },
+    ];
+    for case in cases {
+        let mut rig = Rig::prepare(&files(), "").await;
+        rig.loader.pass().await;
+        rig.loader.pass().await;
+        let path = rig.dir.path().join(case.file);
+        let seen = |rig: &Prepared| {
+            (
+                rig.status.report().place.invalid.len(),
+                rig.status.readiness(),
+                rig.registry.publications().snapshots,
+            )
+        };
+        let start = rig.registry.publications().snapshots;
+        let mut passes = rig.status.subscribe();
+        passes.mark_unchanged();
+
+        std::fs::write(&path, &case.text).unwrap();
+        rig.loader.pass().await;
+        let found = seen(&rig);
+        rig.loader.pass().await;
+        let stays = seen(&rig);
+        match &case.back {
+            Some(text) => std::fs::write(&path, text).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        rig.loader.pass().await;
+
+        let (broke, mended) = (start + case.published.0, case.published.1);
+        let degraded = (1, Readiness::Ready("degraded"), broke);
+        assert_eq!(
+            [found, stays, seen(&rig)],
+            [
+                degraded,
+                degraded,
+                (0, Readiness::Ready("serving"), broke + mended)
+            ],
+            "{}",
+            case.name
+        );
+        assert!(passes.has_changed().unwrap(), "{}", case.name);
+    }
+}
+
+#[tokio::test]
+async fn an_unchanged_flag_set_keeps_its_state_object() {
+    let mut rig = Rig::start(&files(), "").await;
+    let before = (rig.registry.load(), set_of(&rig, KEY_TWO));
+    rig.loader.pass().await;
+    assert!(Arc::ptr_eq(&before.0, &rig.registry.load()), "quiet pass");
+    std::fs::write(rig.dir.path().join("one.yaml"), flag_file("11")).unwrap();
+    rig.loader.pass().await;
+    assert!(!Arc::ptr_eq(&before.0, &rig.registry.load()), "changed");
+    assert!(
+        Arc::ptr_eq(&before.1, &set_of(&rig, KEY_TWO)),
+        "the other set"
+    );
+    rig.stop().await;
+}
+
+// Go `pass.go`: the status lists the 256 names that were withdrawn last.
+#[tokio::test]
+async fn the_flag_sets_that_left_are_listed_up_to_256() {
+    let names: Vec<String> = (0..257).map(|i| format!("n{i:03}")).collect();
+    let texts: Vec<(String, String)> = names
+        .iter()
+        .chain([&"z".to_owned()])
+        .map(|name| {
+            let keys = format!("apiKeys: [{}-{name}]\n", decode(KEY_ONE));
+            let path = format!("flagsets/{name}.yaml");
+            (path, format!("{keys}flags:\n  - key: one.yaml\n"))
+        })
+        .collect();
+    let mut all = vec![("one.yaml", flag_file("1"))];
+    all.extend(
+        texts
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.clone())),
+    );
+    let mut rig = Rig::prepare(&all, "").await;
+    rig.loader.pass().await;
+    let remove = |rig: &Prepared, name: &str| {
+        let path = rig.dir.path().join(format!("flagsets/{name}.yaml"));
+        std::fs::remove_file(path).unwrap();
+    };
+    remove(&rig, "z");
+    rig.loader.pass().await;
+    let listed = |rig: &Prepared| -> Vec<String> {
+        let report = rig.status.report();
+        report.tally.withdrawn.keys().cloned().collect()
+    };
+    assert_eq!(listed(&rig), ["z"]);
+    for name in &names {
+        remove(&rig, name);
+    }
+    rig.loader.pass().await;
+    // the oldest generation goes first, then the first name of the next one
+    assert_eq!(listed(&rig), names[1..]);
 }

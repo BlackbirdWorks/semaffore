@@ -4336,8 +4336,8 @@ impl Loader {
     }
 
     /// A flag set that left is forgotten.
-    fn forget_sets(&mut self, names: &[String]) {
-        self.announced.retain(|name, _| names.contains(name));
+    fn forget_sets(&mut self, names: &BTreeMap<String, Option<ObjectId>>) {
+        self.announced.retain(|name, _| names.contains_key(name));
         let taken = &self.taken;
         let files = &self.set_files;
         // until the file reads well and serves again: a version refused for something else does not undo the
@@ -4359,11 +4359,11 @@ impl Loader {
             .flat_map(BTreeMap::keys)
             .collect();
         self.modified
-            .retain(|name, _| names.contains(name) || taken.contains_key(name));
+            .retain(|name, _| names.contains_key(name) || taken.contains_key(name));
         // a restored flag set that no listing has denied keeps its state, to stand in for its file
         let restored = &self.restored_records;
         let stays = |name: &String| {
-            names.contains(name)
+            names.contains_key(name)
                 || restored.contains_key(name)
                 || taken.contains_key(name)
                 || revoked.contains(name)
@@ -4375,7 +4375,7 @@ impl Loader {
         self.good.retain(|name, _| stays(name));
         self.declared.retain(|name, _| stays(name));
         self.segment_ids
-            .retain(|name, _| names.contains(name) || revoked.contains(name));
+            .retain(|name, _| names.contains_key(name) || revoked.contains(name));
         self.built_segments.retain(|name, _| stays(name));
         self.entry_objects.retain(|name, _| stays(name));
     }
@@ -5237,7 +5237,6 @@ impl Loader {
         // a lane serves all it has: the gather decides the claims, over all the places
         let states: Vec<FlagSetState> = entries.iter().filter_map(|e| e.state.clone()).collect();
         self.changed_sets = self.announce(&states);
-        let names: Vec<String> = names.into_keys().collect();
         self.forget_sets(&names);
         self.forget_untouched();
         Self::refresh_segments(states.iter()).await;
