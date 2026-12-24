@@ -1,0 +1,1 @@
+{"context":{"a":null,"b":10,"c":10,"empty":{},"items":["1"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":10}},"rule":{"in":[{"var":["obj.x",{"var":["obj.x",{"var":["obj.x",{"var":"c"}]}]}]},[[[true,true],[]],{"var":["a",{"var":["",[true,true,true]]}]}],[[[],null],{"var":["obj.x",[]]}]]}}

@@ -1,0 +1,1 @@
+{"context":{"a":"null","b":false,"c":"a","empty":{},"items":["null","null"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"abc"}},"rule":{"reduce":[[],{"==":[{"merge":[10]},{"all":[[],{"in":[{"var":"targetingKey"},[null]]}]}]}]}}

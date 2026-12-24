@@ -1,0 +1,1 @@
+{"context":{"a":10,"b":"0","c":"1.5","empty":{},"items":[null,0.5,true],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"1.5"}},"rule":{">=":[{"if":[[{"set":[null,[null,1]]}],[]]}]}}

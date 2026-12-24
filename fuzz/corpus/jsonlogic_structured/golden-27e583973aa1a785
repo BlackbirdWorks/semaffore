@@ -1,0 +1,1 @@
+{"context":{"a":true,"arr":[[1,2],[3],"q",0,""],"b":false,"e":null,"obj":{"x":[1,2]},"s":"a,b"},"rule":{"===":[{"reduce":[{"merge":"0X1P-2"},{"cat":[{"var":"accumulator"},"|",{"var":"current"}]},""]},"|0X1P-2"]}}

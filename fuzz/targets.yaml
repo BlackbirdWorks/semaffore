@@ -17,6 +17,8 @@ targets:
   # above the 1 MiB limit of a JSON Logic rule, so that the limit is met
   rule_compile: { max_len: 1100000, seconds: 600 }
   jsonlogic_recorded: { max_len: 16 }
+  # one byte is one choice of the grammar
+  jsonlogic_differential: { max_len: 512, seconds: 600 }
   if_none_match: { max_len: 4096 }
   otel_parsers: { max_len: 4096 }
   stream_key_query: { max_len: 4096 }

@@ -1,0 +1,1 @@
+{"context":{},"rule":{"!!":{"%":[{"var":["t"," "]},{"if":["1e3",{"var":["n",null]},{"var":["arr.1.5",1]}]},{"if":["1e3",{"var":"nested.list.1.k"},{"var":"a"}]}]}}}

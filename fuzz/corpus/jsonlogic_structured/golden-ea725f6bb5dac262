@@ -1,0 +1,1 @@
+{"context":{"a":10,"arr":[5,15,25,0,10],"b":20,"n":0,"nested":{"list":[]},"s":"text"},"rule":{"if":[{"var":"nested.list.1.k"},{"if":[{"var":["e",0.1]},[{"var":"nested.list.1.k"},{"var":"b"}]]},{"if":[{"if":[{"var":["nested.list.1.k"]},{"var":["obj"]},{"var":""},{"var":"nested.list.1.k"},"5."]},{"+":{"var":"nested.list.1.k"}},{"var":"a."}]}]}}

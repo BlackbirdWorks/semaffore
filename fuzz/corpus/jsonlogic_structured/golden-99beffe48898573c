@@ -1,0 +1,1 @@
+{"context":{"a":-2.5,"b":"b","c":false,"empty":{},"items":[true],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}},"rule":{"if":[{"!==":[{"contains_any":[{"in":[1,{"var":"targetingKey"}]},{"all":[{"var":"items"},{"var":"obj"},null]}]},{"map":[[],{"or":[1]},{"filter":[{"var":"named"},{"var":"x"},true]}]}]}]}}

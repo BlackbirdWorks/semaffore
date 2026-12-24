@@ -1,0 +1,1 @@
+{"context":{"a":-1,"b":"abc","c":true,"empty":{},"items":[1],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":""}},"rule":{"missing_some":[{"some":[[0],{"missing":[[],{"var":{"a":1,"b":2}}]},{"filter":[[true],{"var":""}]}]},{"reduce":[[],{"reduce":[{"var":"empty"},{"?:":[{"var":"c"},[],{"var":"a"}]}]}]},"true"]}}

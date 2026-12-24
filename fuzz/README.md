@@ -40,10 +40,11 @@ task fuzz-smoke              # every target, 10 seconds each, as a pull request 
 query, a header or a variable up to 4 KiB. A target itself only skips what the relay would refuse to read: 16 MiB for a
 flag file or a segments document, 1 MiB for a set file, 8 MiB for a rule. `rule_compile` alone gets inputs over 1 MiB,
 so that it meets the size limit of a JSON Logic rule. The targets with a grammar get few bytes: 4 KiB for
-`jsonlogic_structured` and `query_structured`, 16 bytes for `jsonlogic_recorded`.
+`jsonlogic_structured` and `query_structured`, 512 bytes for `jsonlogic_differential`, 16 bytes for `jsonlogic_recorded`.
 
 The weekly time is 10 minutes for the four document targets and `rule_expression`, which were still finding new coverage
-after 5 minutes. `rule_compile`, `jsonlogic_structured` and `query_structured` get the same 10 minutes, as the largest
+after 5 minutes. `jsonlogic_differential` has 10 minutes because it was still finding new inputs at the end of 5 minutes.
+`rule_compile`, `jsonlogic_structured` and `query_structured` get the same 10 minutes, as the largest
 input spaces of the rules engine; how long they keep finding coverage is not measured yet. It is 5 minutes for
 `eval_context_json`, `if_none_match`, `jsonlogic_recorded` and `otel_parsers`, 1 minute for
 `config_sync_query` and 30 seconds for `percentage_rollout`: those two found no more in 5 minutes than in 10 seconds.
@@ -54,15 +55,32 @@ input spaces of the rules engine; how long they keep finding coverage is not mea
 
 | target | input | what must hold |
 |---|---|---|
-| `rule_expression` | text and a small context | no panic, the same answer twice |
-| `rule_compile` | text up to the size limits | the compiled size is within the stated limits |
+| `rule_expression` | text and a small context | no panic, the same answer twice; JSON Logic inside its step and node limits, the query language linear in its rule and context |
+| `rule_compile` | text up to, at and past the size limits | what is accepted is inside the stated limits, parses and evaluates the same twice |
 | `jsonlogic_structured` | a JSON Logic rule and a context from a grammar | every evaluation ends inside its budget, and what it did and made is within a stated multiple of what it was charged |
-| `query_structured` | a query and a context from a grammar | the segments of the rule are the ones it asks for, an error is never a match, versions order as `semver` does |
+| `query_structured` | a query and a context from a grammar, with lists at the element limit | the segments of the rule are the ones it asks for, the status of a lookup never changes the answer, a rule and its negation never both match, the steps are linear in the rule and the context, versions order as `semver` does |
 | `jsonlogic_recorded` | a row recorded from the Go library, and operations around it | the recorded answer |
+| `jsonlogic_differential` | a JSON Logic rule and a context from a grammar, which also makes the cases of `jsonlogic_generated.rs` | the same answer twice, inside the limits; the recorded answer of the Go library, where the case has one |
 
 The grammars and the checks are in `crates/semaffore-testhelpers/src/rulecase/`: the tests of `semaffore-rules` run the
 same code on random bytes and on the seeds, with the stable toolchain. A seed of a structured target is JSON text:
-`{"rule": .., "context": {..}}`.
+`{"rule": .., "context": {..}}`. The `golden-*` seeds are every distinct rule of the golden files of `semaffore-rules`,
+one file each; `golden_seeds.rs` fails when they differ and writes them again with `SEMAFFORE_WRITE_SEEDS=1`. An input of `rule_compile` that starts with the
+byte `0xFF` is padded to a byte limit of a rule, or one past it.
+
+### Comparing with the Go library
+
+The library does not run inside the fuzz process. Its answers for every seed of `jsonlogic_differential` are in
+`crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl`, which a test of `semaffore-rules` replays. New cases are
+compared by a script that needs `cargo` and Go:
+
+```shell
+tools/golden/differential.sh            # the seeds and what fuzz/kept holds
+tools/golden/differential.sh --record   # record the rows of the seeds again, after the seeds changed
+```
+
+Known differences are listed in `crates/semaffore-testhelpers/src/rulecase/differential.rs` (`KNOWN`), each with a row
+in `jsonlogic_differential.rs`; their cases are not compared.
 
 ## CI
 
@@ -70,6 +88,8 @@ A pull request runs every target for 10 seconds. The workflow `fuzz-weekly.yaml`
 time given when it is started by hand), then minimises what it kept (`-merge=1`, at most 8 MiB for each target) and
 saves it in the workflow cache. The next weekly run and the pull request runs start from that cache. GitHub drops a cache
 that was not used for 7 days; the next run then starts from the seeds.
+
+The weekly run of `jsonlogic_differential` then compares what it kept with the answers of the Go library.
 
 A failed weekly run opens or updates the issue "Weekly fuzzing failed".
 

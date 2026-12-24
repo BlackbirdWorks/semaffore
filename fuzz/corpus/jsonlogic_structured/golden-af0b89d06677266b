@@ -1,0 +1,1 @@
+{"context":{"a":-2.5,"b":false,"c":10,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}},"rule":{"abs":[{"all":[[{"!==":[[10],true]},{"all":[[-2.5,null,-2.5],true,null]}],{"===":[0,{"+":[true,"abc",{"var":"b"}]}]}]}]}}

@@ -1,0 +1,1 @@
+{"context":{"a":"abc","arr":["x","y",null,4,{"k":1}],"b":3.5,"nested":{"list":[{"k":1},{"k":2}]},"obj":{"x":"5"},"s":"wörld","t":false},"rule":{"!!":[{"map":[{"filter":[[1,2,3,4],{"cat":[{"var":""},"!"]}]},{"cat":[{"var":""},"!"]}]},{"if":[{"var":"arr.-1"},"ABC",{"var":"key"}]}]}}

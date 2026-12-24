@@ -1,0 +1,1 @@
+{"context":{"a":false,"b":2,"c":" 2 ","empty":{},"items":[0,true,2],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"é€"}},"rule":{"-":[{"var":{"a":1,"b":2}},10,{"in":[{"var":"b"},{"abs":[{"max":[{"var":"anonymous"},{"var":"b"}]},{"var":"items"}]}]}]}}

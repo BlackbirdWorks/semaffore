@@ -118,6 +118,17 @@ jobs:
           grep -q "^-> kept [0-9]* inputs of $FUZZ_TARGET," "$RUNNER_TEMP/fuzz.log" || {
             echo "::error::the kept corpus of $FUZZ_TARGET was not minimised and bounded"; exit 1
           }
+      # the library does not run inside the fuzz process: its answers for what was kept are recorded and compared here
+      - name: Set up Go
+        if: matrix.target == 'jsonlogic_differential'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/golden/jsonlogic/go.mod
+          cache-dependency-path: tools/golden/jsonlogic/go.sum
+      - name: Compare the kept cases with the answers of the Go library
+        if: matrix.target == 'jsonlogic_differential'
+        # without the job's nightly: the pinned toolchain of rust-toolchain.toml, as every other job builds with
+        run: env -u RUSTUP_TOOLCHAIN tools/golden/differential.sh
       - name: Upload crashing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

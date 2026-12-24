@@ -4,11 +4,12 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use arbitrary::{Result, Unstructured};
-use semaffore_rules::limits::MAX_SEGMENT_TERMS;
+use semaffore_rules::jsonlogic::{BYTES_PER_STEP, MAX_STEPS};
+use semaffore_rules::limits::{MAX_LIST_ELEMENTS, MAX_SEGMENT_TERMS};
 use semaffore_rules::version::Version;
 use semaffore_rules::{
-    EvalContext, EvalError, NoSegments, Query, SegmentAnswer, SegmentLookup, SegmentState,
-    SegmentStatus,
+    EvalContext, EvalError, Literal, Match, NoSegments, Node, ParseError, Query, SegmentAnswer,
+    SegmentLookup, SegmentState, SegmentStatus,
 };
 use serde_json::{Map, Value};
 
@@ -68,12 +69,16 @@ pub struct Case {
     pub segments: Option<BTreeSet<&'static str>>,
     /// The attributes of the evaluation context.
     pub context: Map<String, Value>,
+    /// The rule holds more list elements than a query may: it must be refused.
+    pub over_elements: bool,
 }
 
 struct Builder<'i, 'b> {
     input: &'i mut Unstructured<'b>,
     text: String,
     segments: BTreeSet<&'static str>,
+    /// Elements of the long lists written so far.
+    elements: usize,
 }
 
 impl Builder<'_, '_> {
@@ -83,7 +88,13 @@ impl Builder<'_, '_> {
                 .text
                 .push_str(&self.input.arbitrary::<i64>()?.to_string()),
             1 => {
-                let count = self.input.int_in_range(0..=2000_usize)?;
+                // now and then a list at the element limit of a query, or one past it
+                let count = if self.elements == 0 && self.input.ratio(1, 512_u32)? {
+                    MAX_LIST_ELEMENTS.saturating_add(usize::from(self.input.arbitrary::<bool>()?))
+                } else {
+                    self.input.int_in_range(0..=2000_usize)?
+                };
+                self.elements = self.elements.saturating_add(count);
                 let item = self.input.choose(&["1", "\"a\"", "5.5"])?;
                 self.text.push('[');
                 self.text.push_str(&vec![*item; count].join(","));
@@ -140,9 +151,12 @@ impl Builder<'_, '_> {
     }
 }
 
+type Parser = fn(&str) -> std::result::Result<Query, ParseError>;
+
 /// Answers every term the same way and notes what was asked.
 struct Lookup {
     state: SegmentState,
+    status: SegmentStatus,
     asked: RefCell<BTreeSet<String>>,
 }
 
@@ -151,7 +165,7 @@ impl SegmentLookup for Lookup {
         self.asked.borrow_mut().insert(segment.to_owned());
         SegmentAnswer {
             state: self.state,
-            status: SegmentStatus::Healthy,
+            status: self.status,
         }
     }
 }
@@ -171,6 +185,7 @@ impl Case {
                 rule,
                 segments: None,
                 context,
+                over_elements: false,
             });
         }
         let mut input = Unstructured::new(bytes);
@@ -179,9 +194,11 @@ impl Case {
             input: &mut input,
             text: String::new(),
             segments: BTreeSet::new(),
+            elements: 0,
         };
         builder.rule(DEPTH)?;
         Ok(Self {
+            over_elements: builder.elements > MAX_LIST_ELEMENTS,
             rule: builder.text,
             segments: Some(builder.segments),
             context,
@@ -194,37 +211,145 @@ impl Case {
     /// When the engine breaks a promise.
     pub fn check(&self) {
         let context = EvalContext::new(&self.context, "user-1", true);
-        for parsed in [Query::parse(&self.rule), Query::parse_rule(&self.rule)] {
-            let Ok(query) = parsed else { continue };
+        // the two entry points read line breaks differently: a rule is negated by the one that read it
+        let parsers: [Parser; 2] = [Query::parse, Query::parse_rule];
+        for parse in parsers {
+            let Ok(query) = parse(&self.rule) else {
+                continue;
+            };
+            assert!(!self.over_elements, "a list over the limit was accepted");
             let named: BTreeSet<&str> = query.terms.iter().map(|term| term.name.as_str()).collect();
             assert!(query.terms.len() <= MAX_SEGMENT_TERMS);
             if let Some(segments) = &self.segments {
                 assert_eq!(&named, segments, "the segments of {:?}", self.rule);
             }
-            for state in [
-                SegmentState::Member,
-                SegmentState::NotMember,
-                SegmentState::Unknown,
-            ] {
-                let lookup = Lookup {
-                    state,
-                    asked: RefCell::default(),
-                };
-                let first = query.evaluate(&context, &lookup);
-                assert_eq!(first, query.evaluate(&context, &lookup), "{:?}", self.rule);
-                let asked = lookup.asked.into_inner();
-                assert!(asked.iter().all(|name| named.contains(name.as_str())));
-            }
+            self.check_answers(&context, &query, &named);
+            check_negation(&context, parse, &self.rule, &query);
             let want = if query.has_segments() {
                 Err(EvalError::SegmentsNotResolved)
             } else {
                 query
                     .evaluate(&context, &NoSegments)
-                    .map(|got| got == semaffore_rules::Match::Yes)
+                    .map(|got| got == Match::Yes)
             };
             assert_eq!(query.matches(&context), want, "{:?}", self.rule);
             assert_eq!(query.subjects(&context).len(), query.terms.len());
         }
+    }
+}
+
+/// The longest text of a context, in bytes.
+#[must_use]
+pub fn context_text(attributes: &Map<String, Value>, key: &str) -> usize {
+    fn longest(value: &Value) -> usize {
+        match value {
+            Value::String(text) => text.len(),
+            Value::Array(list) => list.iter().map(longest).max().unwrap_or(0),
+            Value::Object(map) => map.values().map(longest).max().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    attributes
+        .values()
+        .map(longest)
+        .max()
+        .unwrap_or(0)
+        .max(key.len())
+}
+
+/// The most steps one evaluation of `query` can take on a context whose longest text has `text` bytes.
+///
+/// Every node of the tree once, every list element once, and the text once for each comparison. A JSON Logic document
+/// ends at [`MAX_STEPS`], beside its own node and its membership terms.
+#[must_use]
+pub fn step_bound(query: &Query, text: usize) -> usize {
+    bound(&query.root, text / BYTES_PER_STEP)
+}
+
+fn bound(node: &Node, text: usize) -> usize {
+    let below = match node {
+        Node::Paren { inner, .. } => bound(inner, text),
+        Node::Logical { first, rest } => rest.iter().fold(bound(first, text), |sum, link| {
+            sum.saturating_add(bound(&link.operand, text))
+        }),
+        Node::Present(_) | Node::Segment(_) => 0,
+        Node::Compare { value, .. } => text.saturating_add(match value {
+            Literal::Ints(list) => list.len(),
+            Literal::Floats(list) => list.len(),
+            Literal::Strs(list) => list.len(),
+            Literal::Bool(_)
+            | Literal::Null
+            | Literal::Str { .. }
+            | Literal::Int(_)
+            | Literal::Float(_)
+            | Literal::Version(_) => 0,
+        }),
+        Node::JsonLogic(_) => MAX_STEPS.saturating_add(MAX_SEGMENT_TERMS),
+    };
+    below.saturating_add(1)
+}
+
+impl Case {
+    /// Every answer a segment can give, a failed lookup among them: the same answer twice, only named segments asked,
+    /// and the status of a lookup never changes the answer, so a failed one never turns into a match of its own.
+    fn check_answers(&self, context: &EvalContext<'_>, query: &Query, named: &BTreeSet<&str>) {
+        for state in [
+            SegmentState::Member,
+            SegmentState::NotMember,
+            SegmentState::Unknown,
+        ] {
+            let answers = [
+                SegmentStatus::Healthy,
+                SegmentStatus::None,
+                SegmentStatus::StoreError,
+            ]
+            .map(|status| {
+                let lookup = Lookup {
+                    state,
+                    status,
+                    asked: RefCell::default(),
+                };
+                let (first, steps) = query.evaluate_counted(context, &lookup);
+                assert_eq!(
+                    (first, steps),
+                    query.evaluate_counted(context, &lookup),
+                    "{:?}",
+                    self.rule
+                );
+                let most = step_bound(query, context_text(&self.context, "user-1"));
+                assert!(steps <= most, "{steps} of {most} steps: {:?}", self.rule);
+                let asked = lookup.asked.into_inner();
+                assert!(asked.iter().all(|name| named.contains(name.as_str())));
+                first
+            });
+            assert!(
+                answers.windows(2).all(|pair| pair.first() == pair.last()),
+                "the status of a lookup changed the answer of {:?}",
+                self.rule
+            );
+        }
+    }
+}
+
+/// A rule of the query language and its negation never both match: without segments exactly one does, unless both fail.
+fn check_negation(context: &EvalContext<'_>, parse: Parser, rule: &str, query: &Query) {
+    if query.has_segments() || matches!(query.root, Node::JsonLogic(_)) {
+        return;
+    }
+    // over a limit of its text once wrapped: nothing to compare
+    let Ok(negated) = parse(&format!("not ({rule})")) else {
+        return;
+    };
+    match (
+        query.evaluate(context, &NoSegments),
+        negated.evaluate(context, &NoSegments),
+    ) {
+        (Ok(plain), Ok(other)) => assert!(
+            (plain == Match::Yes) != (other == Match::Yes),
+            "{rule:?}: {plain:?} and, negated, {other:?}"
+        ),
+        // one failed and the other did not, or they failed in two ways
+        (plain, other) => assert_eq!(plain, other, "{rule:?} and, negated"),
     }
 }
 

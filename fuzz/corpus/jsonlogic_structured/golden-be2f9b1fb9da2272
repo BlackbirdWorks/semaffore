@@ -1,0 +1,1 @@
+{"context":{"a":1,"arr":[1,2,3],"b":"2","e":"","n":null,"obj":{"x":5,"y":{"z":"deep"}},"s":"hello","t":true,"z":0},"rule":{"max":{">=":[{"if":["5.","1.5","1.5",null,{"var":"nested.list.1.k"}]},{"min":[{"var":"n"},"0X1P-2","abc"]},[{"var":"arr.1"},{"var":"obj.x"}]]}}}

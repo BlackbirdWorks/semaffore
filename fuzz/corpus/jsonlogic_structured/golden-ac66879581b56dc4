@@ -1,0 +1,1 @@
+{"context":{"a":1e+21,"b":"null","c":3,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}},"rule":{"!!":[true,[{"+":[{"in":["0",1e+21]}]},{"var":"accumulator"}]]}}

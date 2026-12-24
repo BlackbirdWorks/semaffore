@@ -1,0 +1,1 @@
+{"context":{"a":false,"b":"null","c":"b","empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":0.5}},"rule":{"abs":[{"set":[[[-2.5,-2.5,1]],10]},true]}}

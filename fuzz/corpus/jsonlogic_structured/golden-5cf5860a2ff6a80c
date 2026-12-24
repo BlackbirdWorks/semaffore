@@ -1,0 +1,1 @@
+{"context":{"a":2,"b":"1","c":false,"empty":{},"items":[true,"null"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"true"}},"rule":{"filter":[{"var":"targetingKey"},{"var":""},{">=":[{"var":[" 2 ",{"map":[{"var":"items"},{"var":"targetingKey"}]},{"contains_any":[{"var":"missing"},-2.5]}]}]}]}}

@@ -1,0 +1,1 @@
+{"context":{"a":"abc","arr":["x","y",null,4,{"k":1}],"b":3.5,"nested":{"list":[{"k":1},{"k":2}]},"obj":{"x":"5"},"s":"wörld","t":false},"rule":{"===":[{"!=":[{"if":[{"var":"a"},{"var":["nested.list.1.k","0x1p3"]}]}]},true]}}

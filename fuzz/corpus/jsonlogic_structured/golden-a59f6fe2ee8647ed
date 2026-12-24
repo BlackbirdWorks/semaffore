@@ -1,0 +1,1 @@
+{"context":{"a":false,"b":-1,"c":100,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}},"rule":{"reduce":[{"?:":[2,{"var":"items"}]},{"and":[{"var":"targetingKey"}]},{"contains_none":["user",{"if":[{"none":[{"var":"x"},[-1],{"var":"key"}]}]}]}]}}
