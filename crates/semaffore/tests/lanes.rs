@@ -2242,6 +2242,70 @@ async fn a_build_released_while_its_lane_is_in_a_pass_stays_served() {
     rig.stopped().await;
 }
 
+/// A build released while its lane is in a pass that no longer lists its flag set file is not kept: the file coming back
+/// with nothing usable does not serve the content from before it was removed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_build_released_by_a_pass_without_its_file_is_not_kept() {
+    let z = format!("{}#\n", keyed("z"));
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&keyed("w"), ONE)];
+    let rig = Rig::start(&doubles);
+    rig.passes(2).await;
+    doubles[1].put("f.yaml", TWO);
+    doubles[1].put("sets/x.yaml", &z);
+    // the later place has the key of the earlier one: it loses, and holds what it built
+    rig.tick_until("the later place loses", || rig.serves("z").is_none())
+        .await;
+    rig.all_read(&doubles).await;
+    doubles[1].block.store(true, Ordering::SeqCst);
+    loop {
+        let before = rig.status.passes();
+        rig.schedule.tick();
+        tokio::select! {
+            () = doubles[1].parked() => break,
+            () = rig.passes(before.saturating_add(1)) => {}
+        }
+    }
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the key is free", || rig.serves("z") == Some(2))
+        .await;
+    doubles[1].files().remove("sets/x.yaml");
+    let before = rig.status.passes();
+    doubles[1].let_go();
+    rig.passes(before.saturating_add(1)).await;
+    assert_eq!(rig.serves("z"), None, "its file is gone");
+    doubles[1].put("f.yaml", "{");
+    doubles[1].put("sets/x.yaml", &z);
+    rig.all_read(&doubles).await;
+    assert_eq!(rig.serves("z"), None, "nothing from before the removal");
+    rig.stopped().await;
+}
+
+/// A flag set file renamed while its segments file is not valid serves nothing, and is not told as kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renamed_flag_set_file_with_broken_segments_is_not_told_as_kept() {
+    let set = "name: z\nflags:\n  - key: f.yaml\n";
+    let double = Double::new(set, ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    assert_eq!(rig.serves("z"), Some(1), "served");
+    double.put("s.yaml", "{");
+    double.put("sets/y.yaml", &format!("{set}segments:\n  - key: s.yaml\n"));
+    double.files().remove("sets/x.yaml");
+    rig.all_read(std::slice::from_ref(&double)).await;
+    assert_eq!(rig.serves("z"), None, "nothing is served");
+    let kept: Vec<bool> = rig
+        .status
+        .report()
+        .place
+        .invalid
+        .iter()
+        .filter(|file| file.file == "c0/sets/y.yaml")
+        .map(|file| file.kept_previous)
+        .collect();
+    assert_eq!(kept, [false], "told as not kept");
+    rig.stopped().await;
+}
+
 /// A lost name or public flag key is a lost claim like a lost API key, also between two flag sets of one place: once the
 /// winner is gone and the flag file cannot be used, the loser serves what it served before the loss, whatever its
 /// definition said while it lost (semaphore `choose`, `serveLastGood`).

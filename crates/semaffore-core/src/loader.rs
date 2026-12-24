@@ -3391,7 +3391,7 @@ impl Loader {
             kind: ProblemKind::Invalid,
             reason,
             child: false,
-            kept: self.served.contains_key(&def.name),
+            kept: self.held_of(def).is_some(),
             flag_set: Some(def.name.clone()),
             owner: Some(def.label.clone()),
         };
@@ -3428,7 +3428,7 @@ impl Loader {
                     kind: ProblemKind::Invalid,
                     reason: format!("{kind}: a prefix holds more than {MAX_PREFIX_KEYS} keys"),
                     child: false,
-                    kept: self.served.contains_key(&def.name),
+                    kept: self.held_of(def).is_some(),
                     flag_set: Some(owner.set_name.to_owned()),
                     owner: Some(owner.set_label.to_owned()),
                 };
@@ -3878,7 +3878,7 @@ impl Loader {
             })
         });
         if let Some(reason) = reason {
-            let kept = self.served.contains_key(&def.name);
+            let kept = self.held_of(def).is_some();
             self.note(
                 def.label.clone(),
                 Problem {
@@ -4244,7 +4244,9 @@ impl Loader {
     fn commit_stood(&mut self, mut stood: Vec<u64>) {
         stood.sort_unstable();
         for token in stood {
-            if let Some(pending) = self.pending.remove(&token) {
+            if let Some(pending) = self.pending.remove(&token)
+                && !self.left_listing(&pending)
+            {
                 self.commit(pending);
             }
         }
@@ -4254,6 +4256,17 @@ impl Loader {
             self.forget_committed(&mut out);
             self.published = Some(out);
         }
+    }
+
+    /// Whether the last listing of the place of a build no longer has its flag set file: the pass that did not know the
+    /// build had been served forgot the set, and keeping it now would bring it back.
+    fn left_listing(&self, pending: &Pending) -> bool {
+        let listed = self.listed.get(&pending.place);
+        pending.file.is_some()
+            && listed.is_some_and(|defs| {
+                let same = |def: &SetDef| def.name == pending.name && def.file == pending.file;
+                !defs.iter().any(same)
+            })
     }
 
     /// Unmark the entries of `out` whose builds are not waiting to be kept any more.
