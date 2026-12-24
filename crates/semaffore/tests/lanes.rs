@@ -6414,7 +6414,9 @@ async fn a_keyed_block_cut_at_the_start_bound_never_comes_back_public() {
         let snapshot = rig.registry.load();
         assert!(snapshot.public().is_none(), "{name}: public");
         assert_eq!(
-            snapshot.resolve(&decoded(SERVED_KEY)).map(|set| set.flags.len()),
+            snapshot
+                .resolve(&decoded(SERVED_KEY))
+                .map(|set| set.flags.len()),
             matches!(case.then, AfterCut::Answers).then_some(1),
             "{name}: under the key"
         );
@@ -6443,13 +6445,54 @@ async fn a_public_file_with_the_same_versions_never_takes_the_keyed_build() {
     assert!(rig.registry.load().public().is_none(), "y lost the name");
 
     a.put("sets/x.yaml", "name: [");
-    rig.tick_until("y takes the name", || rig.registry.load().public().is_some())
-        .await;
+    rig.tick_until("y takes the name", || {
+        rig.registry.load().public().is_some()
+    })
+    .await;
     let public = rig.registry.load().public();
     let flags: Vec<String> = public
         .iter()
         .flat_map(|set| set.flags.keys().map(ToString::to_string))
         .collect();
     assert_eq!(flags, ["two"]);
+    rig.stopped().await;
+}
+
+/// semaphore `carry`: a pass that was stopped drops what its round listed. After a pass was abandoned at its bound the
+/// next one lists again, and sees a flag set file written meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_after_an_abandoned_one_lists_again() {
+    let a = Double::new(SET, ONE);
+    *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    let rig = Rig::start(&[Arc::clone(&a)]);
+    rig.status.bootstrapped();
+    a.parked().await;
+    rig.bound.tick();
+    rig.passes(1).await;
+    a.put("sets/y.yaml", &keyed("y"));
+    rig.schedule.tick();
+    rig.passes(2).await;
+    assert_eq!(rig.serves("y"), Some(1));
+    rig.stopped().await;
+}
+
+/// semaphore `waitingFor`: once another place has reported, the `flags` block whose first look has not ended is named,
+/// as `$bootstrap/`, until the start bound cuts its read.
+#[tokio::test(flavor = "multi_thread")]
+async fn info_names_the_flags_block_that_the_start_waits_for() {
+    let (block, set) = (Double::new(SET, ONE), Double::new(SET, ONE));
+    block.hang.store(true, Ordering::SeqCst);
+    let rig = Rig::start_from(
+        &[Arc::clone(&block), set],
+        &[1],
+        None,
+        Some(block_of_one_file()),
+    );
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+    let waiting = || rig.status.report().place.waiting_for.clone();
+    assert_eq!(waiting(), ["$bootstrap/"]);
+    assert!(!start_bound_falls(&rig.status));
+    assert_eq!(waiting(), Vec::<String>::new());
     rig.stopped().await;
 }

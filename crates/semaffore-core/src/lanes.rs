@@ -23,9 +23,7 @@ use crate::report::{
     Counter, IncompleteSource, InvalidFile, LoadReport, PlaceReport, ServedObject,
 };
 use crate::source::SourceError;
-use crate::state::{
-    FlagSetState, Followed, Registry, Snapshot, StartCause, StartPlaces, Status,
-};
+use crate::state::{FlagSetState, Followed, Registry, Snapshot, StartCause, StartPlaces, Status};
 
 /// One flag set definition of a lane, in the order the lane found it.
 #[derive(Debug, Clone)]
@@ -578,7 +576,9 @@ fn holds_start(key: &LaneKey, out: Option<&LaneOut>) -> bool {
 
 /// What the start bound asks: the flag set sources that were never read and the `flags` block that has not answered.
 fn start_places(slots: &Slots) -> StartPlaces {
-    let never_read = waiting_for(slots.order.iter().zip(&slots.outs).map(|((key, _), out)| {
+    let sources = slots.order.iter().zip(&slots.outs);
+    let sources = sources.filter(|((key, _), _)| matches!(key, LaneKey::Source(_)));
+    let never_read = waiting_for(sources.map(|((key, _), out)| {
         // semaphore `Consumer.decide`: a source of a connection that the cache directory brought back is not one that
         // was never read, whatever its passes did
         let cached =
@@ -672,9 +672,10 @@ fn place_name(source: &SetSource) -> String {
 fn waiting_for<'a>(places: impl Iterator<Item = (&'a LaneKey, bool)>) -> Vec<String> {
     let mut waiting: Vec<String> = places
         .filter(|(_, answered)| !answered)
-        .filter_map(|(key, _)| match key {
-            LaneKey::Source(source) => Some(place_name(source)),
-            LaneKey::Default(_) => None,
+        .map(|(key, _)| match key {
+            LaneKey::Source(source) => place_name(source),
+            // semaphore `BootstrapConnection`
+            LaneKey::Default(_) => "$bootstrap/".to_owned(),
         })
         .collect();
     let more = waiting.len().saturating_sub(MAX_WAITING);
@@ -795,7 +796,12 @@ impl Gather {
         // `/info` names the places the start waits for before any of them has answered
         status.publish_report(LoadReport {
             place: PlaceReport {
-                waiting_for: waiting_for(order.iter().map(|(key, _)| (key, false))),
+                waiting_for: waiting_for(
+                    order
+                        .iter()
+                        .filter(|(key, _)| matches!(key, LaneKey::Source(_)))
+                        .map(|(key, _)| (key, false)),
+                ),
                 ..PlaceReport::default()
             },
             ..LoadReport::default()
@@ -1412,13 +1418,28 @@ impl Gather {
             objects: served,
             ..PlaceReport::default()
         };
-        place.waiting_for = waiting_for(
-            slots
-                .order
-                .iter()
-                .zip(&slots.outs)
-                .map(|((key, _), out)| (key, out.is_some())),
-        );
+        // semaphore `waitingFor`: the `flags` block is named, first, while its first look runs, once another place has
+        // reported and until the start bound cuts its read
+        let reported = slots
+            .order
+            .iter()
+            .zip(&slots.outs)
+            .any(|((key, _), out)| matches!(key, LaneKey::Source(_)) && out.is_some());
+        let block_named = reported && slots.cut.is_none() && !self.status.ended_at_bound();
+        let mut places: Vec<_> = slots
+            .order
+            .iter()
+            .zip(&slots.outs)
+            .map(|((key, _), out)| {
+                let answered = match key {
+                    LaneKey::Source(_) => out.is_some(),
+                    LaneKey::Default(_) => !(block_named && holds_start(key, out.as_ref())),
+                };
+                (key, answered)
+            })
+            .collect();
+        places.sort_by_key(|(key, _)| matches!(key, LaneKey::Source(_)));
+        place.waiting_for = waiting_for(places.into_iter());
         place.restored_unconfirmed = slots.ghosts.len();
         place.start_claim_moves = slots.claim_moves;
         for out in slots.outs.iter().flatten() {
