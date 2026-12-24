@@ -95,6 +95,18 @@ impl LaneEntry {
         self
     }
 
+    /// The entry under the API keys of a definition that changed, what it hands on included.
+    pub(crate) fn rekey(&mut self, keys: &[ApiKey]) {
+        match &mut self.state {
+            Some(state) => *state = rekeyed(state, keys),
+            None => self.claim = keys.to_vec(),
+        }
+        let kept = self.unkept.as_mut().and_then(|unkept| unkept.kept.as_mut());
+        if let Some(state) = kept.and_then(|kept| kept.0.state.as_mut()) {
+            *state = rekeyed(state, keys);
+        }
+    }
+
     /// A flag set that serves nothing and claims nothing.
     #[must_use]
     pub fn unserved(name: &str) -> Self {
@@ -131,6 +143,20 @@ pub struct LaneOut {
     pub skipped: BTreeSet<(String, String)>,
     /// What the pass found, for `/info`.
     pub report: PlaceReport,
+}
+
+impl LaneOut {
+    /// The answer of the flag set `default` under the keys of its definition now, before its files are read again. A
+    /// definition without keys changes nothing here: what was served to key holders turns public only once a pass has
+    /// read what the definition names.
+    pub(crate) fn redefine(&mut self, default: &DefaultSet) {
+        if default.api_keys.is_empty() {
+            return;
+        }
+        for entry in &mut self.entries {
+            entry.rekey(&default.api_keys);
+        }
+    }
 }
 
 /// Whether a place could list its flag set files.
@@ -635,6 +661,35 @@ impl Gather {
             .unwrap_or_default();
         drop(slots);
         held
+    }
+
+    /// The flag set `default` as a reload defines it, none when the file has no `flags` block any more.
+    ///
+    /// Its keys apply at once, not after the next pass: a removed key is refused also while a store hangs. An answer
+    /// that a pass made for the definition before this one is dropped by [`Gather::publish`], so it cannot bring the
+    /// key back. Without a place of the flag set `default` nothing changes: [`Gather::reshape`] adds one.
+    pub(crate) fn redefine(&self, default: Option<&DefaultSet>) {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(index) = slots
+            .order
+            .iter()
+            .position(|(key, _)| matches!(key, LaneKey::Default(_)))
+        else {
+            return;
+        };
+        if let (Some(default), Some((key, _))) = (default, slots.order.get_mut(index)) {
+            *key = LaneKey::Default(default.clone());
+        }
+        if let Some(slot) = slots.outs.get_mut(index) {
+            match (default, slot.as_mut()) {
+                (Some(default), Some(out)) => out.redefine(default),
+                (Some(_), None) => {}
+                // the place itself goes with the reshape that follows
+                (None, _) => *slot = None,
+            }
+        }
+        self.store(&mut slots);
+        drop(slots);
     }
 
     /// Take the places of a changed source list (semaphore `laneSet.follow`): a place that stays keeps its answer, what

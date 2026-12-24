@@ -11,7 +11,7 @@ use semaffore_config::{
 use thiserror::Error;
 
 use semaffore_core::flush::{FlushSettings, Flusher, RetrySettings};
-use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
+use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, ReloadedPlaces, SetSource};
 use semaffore_core::poll::{Awaited, PollSettings, TimerWaiter};
 use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
 use semaffore_core::report::RequestLimit;
@@ -455,7 +455,7 @@ fn max_objects(bootstrap: &Bootstrap) -> Option<usize> {
 }
 
 /// The set sources of the `flagSets` block, in order.
-pub(crate) fn set_sources(bootstrap: &Bootstrap) -> Vec<SetSource> {
+fn set_sources(bootstrap: &Bootstrap) -> Vec<SetSource> {
     bootstrap
         .flag_sets
         .iter()
@@ -480,9 +480,8 @@ pub fn with_cache(loader: Loader, dir: Option<String>) -> Loader {
     }
 }
 
-/// The flag sets and the default set the loader reads.
-fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
-    let set_sources = set_sources(bootstrap);
+/// The places of the bootstrap file: the set sources and the flag set of the `flags` block.
+pub(crate) fn places(bootstrap: &Bootstrap) -> ReloadedPlaces {
     let default_set = bootstrap.flags.as_ref().map(|flags| DefaultSet {
         segments: flags
             .segments
@@ -497,6 +496,18 @@ fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
         api_keys: flags.api_keys.clone(),
         connection: String::new(),
     });
+    ReloadedPlaces {
+        set_sources: set_sources(bootstrap),
+        default_set,
+    }
+}
+
+/// The flag sets and the default set the loader reads.
+fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
+    let ReloadedPlaces {
+        set_sources,
+        default_set,
+    } = places(bootstrap);
     LoaderConfig {
         unusable: bootstrap.unusable_connections.clone(),
         set_sources,

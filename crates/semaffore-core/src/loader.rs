@@ -76,6 +76,22 @@ pub struct DefaultSet {
     pub connection: String,
 }
 
+/// The places of a bootstrap file that was read again: what the running lanes follow.
+///
+/// ```
+/// use semaffore_core::loader::ReloadedPlaces;
+///
+/// let places = ReloadedPlaces::default();
+/// assert!(places.set_sources.is_empty() && places.default_set.is_none());
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReloadedPlaces {
+    /// Places that hold flag set files.
+    pub set_sources: Vec<SetSource>,
+    /// The flag set `default`, when the file defines it.
+    pub default_set: Option<DefaultSet>,
+}
+
 /// What the loader reads.
 #[derive(Debug, Clone, Default)]
 pub struct LoaderConfig {
@@ -1257,7 +1273,7 @@ pub struct Loader {
     lane: Option<LaneLink>,
     // what the last pass of a lane ended with, until the lane takes it to deliver it
     outbox: Option<LaneOut>,
-    reload: Option<watch::Receiver<Vec<SetSource>>>,
+    reload: Option<watch::Receiver<ReloadedPlaces>>,
     /// The flag sets that were told to have lost a claim (only a loader with no lane decides claims itself).
     told_lost: BTreeSet<String>,
 }
@@ -1921,16 +1937,25 @@ impl Loader {
         rebuilt.state.clone()
     }
 
-    /// Follow a changed list of set sources while the lanes run (semaphore `Source.SetSources`).
+    /// Follow changed places while the lanes run (semaphore `Source.SetSources`, `Source.SetDefault`).
     #[must_use]
-    pub fn with_reload(mut self, sources: watch::Receiver<Vec<SetSource>>) -> Self {
-        self.reload = Some(sources);
+    pub fn with_reload(mut self, places: watch::Receiver<ReloadedPlaces>) -> Self {
+        self.reload = Some(places);
         self
     }
 
-    /// The changed source lists, once: the supervisor of the lanes takes them.
-    pub const fn take_reload(&mut self) -> Option<watch::Receiver<Vec<SetSource>>> {
+    /// The changed places, once: the supervisor of the lanes takes them.
+    pub const fn take_reload(&mut self) -> Option<watch::Receiver<ReloadedPlaces>> {
         self.reload.take()
+    }
+
+    /// Look at the flag set `default` as a reload defines it now. What the lane holds stays: the content that did not
+    /// change is not read again, and the last good content stands in for a file that cannot be read.
+    pub(crate) fn redefine(&mut self, default: DefaultSet) {
+        if let Some(place) = self.lane_place() {
+            self.lane = Some(LaneLink::new(LaneKey::Default(default.clone()), place));
+        }
+        self.cfg.default_set = Some(default);
     }
 
     /// The identity of the place a lane loader looks at, none for a loader that is not a lane.

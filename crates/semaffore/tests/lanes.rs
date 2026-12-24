@@ -12,8 +12,9 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use semaffore_config::{ApiKey, Entry};
 use semaffore_core::cache::{SetRecord, SnapshotCache};
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, ReloadedPlaces, SetSource};
 use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
 use semaffore_core::ratelimit::{Elapsed, Monotonic};
 use semaffore_core::refresh::Places;
@@ -308,7 +309,19 @@ struct Rig {
     task: JoinHandle<()>,
     places: Arc<Places>,
     count: LaneCount,
-    sources: watch::Sender<Vec<SetSource>>,
+    sources: ReloadedSources,
+}
+
+/// The places of a reload; its sources change and the `flags` block stays absent.
+struct ReloadedSources(watch::Sender<ReloadedPlaces>);
+
+impl ReloadedSources {
+    fn send_replace(&self, set_sources: Vec<SetSource>) {
+        self.0.send_replace(ReloadedPlaces {
+            set_sources,
+            default_set: None,
+        });
+    }
 }
 
 impl Rig {
@@ -374,7 +387,7 @@ impl Rig {
             &clock,
             &waiter,
         ));
-        let (sources, changed) = watch::channel(Vec::new());
+        let (sources, changed) = watch::channel(ReloadedPlaces::default());
         let mut loader = Self::loader(doubles, which, &registry, &status)
             .with_place_map(places.map())
             .with_reload(changed);
@@ -415,7 +428,7 @@ impl Rig {
             task,
             places,
             count,
-            sources,
+            sources: ReloadedSources(sources),
         }
     }
 
@@ -3129,5 +3142,165 @@ async fn a_last_read_hands_on_the_current_api_keys() {
         .await;
     assert!(!held(OTHER_KEY), "the rotated-out key serves nothing");
     assert!(held(THIRD_KEY), "the set is served under its current key");
+    rig.stopped().await;
+}
+
+/// A reload whose `flags` block reads `sets/` of the first double under these keys (base64); none for no block.
+fn default_places(keys: Option<&[&str]>) -> ReloadedPlaces {
+    ReloadedPlaces {
+        set_sources: Vec::new(),
+        default_set: keys.map(|keys| DefaultSet {
+            sources: vec![Entry {
+                connection: Some("c0".to_owned()),
+                key: None,
+                prefix: Some("sets/".to_owned()),
+            }],
+            segments: Vec::new(),
+            api_keys: keys.iter().map(|key| ApiKey::from(decoded(key))).collect(),
+            connection: String::new(),
+        }),
+    }
+}
+
+/// The keys of a reloaded `flags` block apply while its store hangs, and no pass that was made for the old block, or
+/// that fails afterwards, brings a removed key back.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_keys_of_a_reloaded_default_set_do_not_wait_for_its_store() {
+    /// Whether the first and the second key, and no key, reach the flag set.
+    type Held = (bool, bool, bool);
+    struct Case {
+        name: &'static str,
+        next: Option<&'static [&'static str]>,
+        /// At once, while the pass of the old block hangs.
+        at_once: Held,
+        /// After a pass of the new block failed.
+        failed: Held,
+        /// After a pass read the flags.
+        read: Held,
+    }
+    let cases = [
+        Case {
+            name: "a key replaced",
+            next: Some(&[OTHER_KEY]),
+            at_once: (false, true, false),
+            failed: (false, true, false),
+            read: (false, true, false),
+        },
+        Case {
+            name: "a key added",
+            next: Some(&[SERVED_KEY, OTHER_KEY]),
+            at_once: (true, true, false),
+            failed: (true, true, false),
+            read: (true, true, false),
+        },
+        Case {
+            name: "every key removed: public once the flags are read",
+            next: Some(&[]),
+            at_once: (true, false, false),
+            failed: (true, false, false),
+            read: (false, false, true),
+        },
+        Case {
+            name: "the block removed",
+            next: None,
+            at_once: (false, false, false),
+            failed: (false, false, false),
+            read: (false, false, false),
+        },
+    ];
+    for case in cases {
+        let double = Double::new(ONE, ONE);
+        let rig = Rig::start_with(&[Arc::clone(&double)], &[]);
+        let held = || {
+            let snapshot = rig.registry.load();
+            (
+                snapshot.resolve(&decoded(SERVED_KEY)).is_some(),
+                snapshot.resolve(&decoded(OTHER_KEY)).is_some(),
+                snapshot.public().is_some(),
+            )
+        };
+        let reaches = async |step: &str, want: Held| {
+            let reached = tokio::time::timeout(scaled(GUARD), async {
+                while held() != want {
+                    tokio::task::yield_now().await;
+                }
+            });
+            assert!(reached.await.is_ok(), "{}, {step}: {:?}", case.name, held());
+        };
+        rig.sources
+            .0
+            .send_replace(default_places(Some(&[SERVED_KEY])));
+        reaches("start", (true, false, false)).await;
+
+        double.hang.store(true, Ordering::SeqCst);
+        rig.schedule.tick();
+        double.parked().await;
+        let parked = |count: u64| {
+            let mut seen = double.parked.subscribe();
+            async move {
+                let waited = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= count));
+                assert!(waited.await.is_ok_and(|seen| seen.is_ok()), "no new pass");
+            }
+        };
+        rig.sources.0.send_replace(default_places(case.next));
+        reaches("at once", case.at_once).await;
+        if case.next.is_some() {
+            // the pass of the old block fails, then one of the new block does: its answer is merged
+            rig.bound.tick();
+            parked(2).await;
+            assert_eq!(held(), case.at_once, "{}: the old pass", case.name);
+            let before = rig.status.passes();
+            rig.bound.tick();
+            rig.passes(before.saturating_add(1)).await;
+            assert_eq!(held(), case.failed, "{}: a failed pass", case.name);
+            double.hang.store(false, Ordering::SeqCst);
+            rig.schedule.tick();
+        }
+        reaches("read", case.read).await;
+        rig.stopped().await;
+    }
+}
+
+/// A pass that reads the flags for the old block and ends after the reload publishes nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_made_for_the_old_default_set_does_not_bring_a_removed_key_back() {
+    let double = Double::new(ONE, ONE);
+    double.gated.store(true, Ordering::SeqCst);
+    let rig = Rig::start_with(&[Arc::clone(&double)], &[]);
+    let held = |key: &str| rig.registry.load().resolve(&decoded(key)).is_some();
+    rig.sources
+        .0
+        .send_replace(default_places(Some(&[SERVED_KEY])));
+    double.listed(1).await;
+    rig.sources.0.send_replace(ReloadedPlaces {
+        // a place of its own whose pass shows that the reload was followed
+        set_sources: vec![SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        }],
+        ..default_places(Some(&[OTHER_KEY]))
+    });
+    double.listed(2).await;
+    let mut published = rig.registry.subscribe();
+    let watched = tokio::spawn({
+        let registry = Arc::clone(&rig.registry);
+        async move {
+            while published.changed().await.is_ok() {
+                let snapshot = registry.load();
+                assert!(
+                    snapshot.resolve(&decoded(SERVED_KEY)).is_none(),
+                    "the removed key was served"
+                );
+                if snapshot.resolve(&decoded(OTHER_KEY)).is_some() {
+                    return;
+                }
+            }
+        }
+    });
+    double.gate.add_permits(100);
+    let ended = tokio::time::timeout(scaled(GUARD), watched).await;
+    assert!(matches!(ended, Ok(Ok(()))), "{ended:?}");
+    assert!(!held(SERVED_KEY) && held(OTHER_KEY));
     rig.stopped().await;
 }

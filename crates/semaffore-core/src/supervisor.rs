@@ -23,7 +23,7 @@ use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
 use crate::cache::{SetRecord, SnapshotCache, run_writer};
 use crate::lanes::{Gather, LaneKey, LaneOut, Listing};
-use crate::loader::{Loader, PassReport, RebuiltSets, SetSource};
+use crate::loader::{DefaultSet, Loader, PassReport, RebuiltSets, ReloadedPlaces};
 use crate::poll::{PollSettings, Spread, Waiter};
 use crate::refresh::{Places, Refresher};
 use crate::report::PlaceReport;
@@ -54,6 +54,8 @@ struct Tools {
     stop: watch::Receiver<bool>,
     /// A change of the source list asks every place that stays for a pass.
     wake: Arc<Notify>,
+    /// What a reload made of the flag set `default`: only the lane of that flag set is told.
+    definition: watch::Receiver<Option<DefaultSet>>,
     /// What the lane delivered last, so a failed pass can say the place is incomplete without losing what it serves.
     last: Option<LaneOut>,
     /// The failure of the place was delivered and no pass ended well since (Go `laneView.failed`): said once.
@@ -180,12 +182,30 @@ fn keep(lane: &mut Loader, gather: &Gather, last: &mut Option<LaneOut>) {
     }
 }
 
+/// Take over what a reload made of the flag set `default` since the last pass. A pass that ends before this delivered
+/// an answer for the old definition, which the gather drops.
+fn follow_definition(lane: &mut Loader, tools: &mut Tools) {
+    if !tools.definition.has_changed().unwrap_or(false) {
+        return;
+    }
+    let Some(default) = tools.definition.borrow_and_update().clone() else {
+        return;
+    };
+    // a pass that fails sends this again: it must not carry a key that was removed
+    if let Some(last) = &mut tools.last {
+        last.redefine(&default);
+    }
+    tools.failed_sent = false;
+    lane.redefine(default);
+}
+
 /// A pass of the lane told to its place. `None` when the lane stopped, else whether the pass had failures.
 async fn gated_pass(
     lane: &mut Loader,
     tools: &mut Tools,
     gate: Option<&Refresher>,
 ) -> Option<bool> {
+    follow_definition(lane, tools);
     keep(lane, &tools.gather, &mut tools.last);
     if let Some(gate) = gate {
         let (asked, causes) = gate.begin();
@@ -288,6 +308,7 @@ struct Entry {
     key: Option<LaneKey>,
     place: Option<usize>,
     wake: Arc<Notify>,
+    definition: watch::Sender<Option<DefaultSet>>,
 }
 
 /// The count of the lanes, for a test or a metric.
@@ -327,11 +348,13 @@ impl Supervisor {
         let (stop, stopped) = watch::channel(false);
         let (key, place) = (lane.lane_key().cloned(), lane.lane_place());
         let wake = Arc::new(Notify::new());
+        let (definition, defined) = watch::channel(None);
         let tools = Tools {
             env: Arc::clone(&self.env),
             out: self.out.clone(),
             stop: stopped,
             wake: Arc::clone(&wake),
+            definition: defined,
             gather: Arc::clone(&self.gather),
             last: None,
             failed_sent: false,
@@ -347,6 +370,7 @@ impl Supervisor {
             key,
             place,
             wake,
+            definition,
         });
         self.count.live.store(self.running.len(), Ordering::SeqCst);
     }
@@ -403,12 +427,41 @@ impl Supervisor {
         0
     }
 
-    /// Follow a changed source list, as semaphore `laneSet.follow`: the lanes of the places that are gone are stopped
+    /// The flag set `default` as the reload defines it (semaphore `Source.SetDefault`): its keys apply now, and its lane
+    /// keeps what it holds and looks again. One that is gone is stopped by [`Supervisor::follow`], a new one started.
+    fn redefine(&mut self, default: Option<&DefaultSet>) {
+        let running = self
+            .running
+            .iter_mut()
+            .find(|entry| matches!(entry.key, Some(LaneKey::Default(_))));
+        let Some(entry) = running else {
+            return;
+        };
+        let wanted = default.cloned().map(LaneKey::Default);
+        if entry.key == wanted {
+            return;
+        }
+        // before the lane is told: an answer it makes for the new definition finds its place
+        self.gather.redefine(default);
+        if wanted.is_some() {
+            entry.key = wanted;
+            entry.definition.send_replace(default.cloned());
+            entry.wake.notify_one();
+        }
+    }
+
+    /// Follow changed places, as semaphore `laneSet.follow`: the lanes of the places that are gone are stopped
     /// and joined, what they served is taken out of the snapshot, the lanes that stay keep their state and look again,
     /// and the new places get a lane of their own.
-    async fn follow(&mut self, template: &Loader, sources: Vec<SetSource>, next: &mut usize) {
-        let mut wanted: Vec<LaneKey> = Vec::new();
-        for spec in sources {
+    async fn follow(&mut self, template: &Loader, places: ReloadedPlaces, next: &mut usize) {
+        let ReloadedPlaces {
+            set_sources,
+            default_set,
+        } = places;
+        self.redefine(default_set.as_ref());
+        // the flag set `default` is merged before every source
+        let mut wanted: Vec<LaneKey> = default_set.map(LaneKey::Default).into_iter().collect();
+        for spec in set_sources {
             let key = LaneKey::Source(spec);
             if !wanted.contains(&key) {
                 wanted.push(key);
@@ -416,10 +469,7 @@ impl Supervisor {
         }
         let (kept, gone): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.running)
             .into_iter()
-            .partition(|entry| {
-                matches!(entry.key, Some(LaneKey::Default(_)))
-                    || entry.key.as_ref().is_some_and(|key| wanted.contains(key))
-            });
+            .partition(|entry| entry.key.as_ref().is_some_and(|key| wanted.contains(key)));
         self.running = kept;
         // retired first: a check that waits for a removed place is done, not stopped with its lane
         if let Some(places) = &self.env.places {
@@ -434,12 +484,7 @@ impl Supervisor {
         }
         self.join(pending).await;
         self.count.live.store(self.running.len(), Ordering::SeqCst);
-        let mut order: Vec<(LaneKey, usize)> = self
-            .running
-            .iter()
-            .filter(|entry| matches!(entry.key, Some(LaneKey::Default(_))))
-            .filter_map(|entry| entry.key.clone().zip(entry.place))
-            .collect();
+        let mut order: Vec<(LaneKey, usize)> = Vec::with_capacity(wanted.len());
         let mut added = Vec::new();
         for key in wanted {
             let known = self
@@ -491,15 +536,15 @@ fn retire_idle(loader: &Loader, env: &Env) {
     }
 }
 
-/// The next changed source list; `None` when nothing will change it again. Never resolves without a sender.
-async fn changed_sources(
-    reload: Option<&mut watch::Receiver<Vec<SetSource>>>,
-) -> Option<Vec<SetSource>> {
-    let Some(sources) = reload else {
+/// The next changed places; `None` when nothing will change them again. Never resolves without a sender.
+async fn changed_places(
+    reload: Option<&mut watch::Receiver<ReloadedPlaces>>,
+) -> Option<ReloadedPlaces> {
+    let Some(places) = reload else {
         return std::future::pending().await;
     };
-    sources.changed().await.ok()?;
-    Some(sources.borrow_and_update().clone())
+    places.changed().await.ok()?;
+    Some(places.borrow_and_update().clone())
 }
 
 /// When the lanes of [`run_lanes`] run.
@@ -640,15 +685,15 @@ async fn restore_places(
 async fn supervise(
     mut supervisor: Supervisor,
     loader: &Loader,
-    mut reload: Option<watch::Receiver<Vec<SetSource>>>,
+    mut reload: Option<watch::Receiver<ReloadedPlaces>>,
     (mut next, stop): (usize, &mut watch::Receiver<bool>),
     merged: &mut mpsc::Receiver<Sent>,
 ) {
     loop {
         tokio::select! {
             () = halted(stop) => break,
-            next_sources = changed_sources(reload.as_mut()) => match next_sources {
-                Some(sources) => supervisor.follow(loader, sources, &mut next).await,
+            next_places = changed_places(reload.as_mut()) => match next_places {
+                Some(places) => supervisor.follow(loader, places, &mut next).await,
                 None => reload = None,
             },
             sent = merged.recv() => {

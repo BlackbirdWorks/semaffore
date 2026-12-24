@@ -16,7 +16,7 @@ use crate::reload;
 use crate::wire::{Parts, WireError, check_roots, from_bootstrap, with_cache};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
 use semaffore_core::flush::Flusher;
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+use semaffore_core::loader::{Loader, LoaderConfig, ReloadedPlaces};
 use semaffore_core::poll::{
     Awaited, CHECK_BOUND, Checked, MetaWatch, PollSettings, Polling, Spread, StartFailed,
     StartGate, Tally, TimerWaiter, Waiter, run_after_connections_refreshable, run_check,
@@ -249,9 +249,12 @@ fn make_loader(
     Loader,
     Arc<Places>,
     Arc<dyn Elapsed>,
-    watch::Sender<Vec<SetSource>>,
+    watch::Sender<ReloadedPlaces>,
 ) {
-    let (sender, changes) = watch::channel(config.set_sources.clone());
+    let (sender, changes) = watch::channel(ReloadedPlaces {
+        set_sources: config.set_sources.clone(),
+        default_set: config.default_set.clone(),
+    });
     let loader = Loader::new(config, sources, Arc::clone(registry), Arc::clone(status))
         .with_clock(Arc::new(WallClock))
         .with_segments(segments)
@@ -677,7 +680,7 @@ fn spawn_reload(
     hangup: io::Result<tokio::signal::unix::Signal>,
     (config, overrides, running, var): (&Path, &Overrides, Bootstrap, Arc<Lookup>),
     (sources, stop, signals, state): (
-        watch::Sender<Vec<SetSource>>,
+        watch::Sender<ReloadedPlaces>,
         &watch::Sender<bool>,
         &Signals,
         &AppState,
@@ -737,10 +740,10 @@ fn spawn_reload(
                     told_ignored = read.ignored;
                 }
                 registry.set_admin_keys(read.admin_keys);
-                // the lanes follow the list; one that did not change wakes nobody
+                // the lanes follow the places; a file that leaves them as they are wakes nobody
                 let applied = sources.send_if_modified(|running| {
-                    let changed = *running != read.sources;
-                    *running = read.sources;
+                    let changed = *running != read.places;
+                    *running = read.places;
                     changed
                 });
                 if applied {
