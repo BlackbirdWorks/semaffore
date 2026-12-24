@@ -5064,6 +5064,8 @@ impl Loader {
             invalid_count: invalid.len(),
             invalid: invalid.into_values().collect(),
             incomplete: self.unlisted.clone(),
+            // the merge of the places says these
+            ..PlaceReport::default()
         }
     }
 

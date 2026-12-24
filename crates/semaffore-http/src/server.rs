@@ -24,6 +24,7 @@ use serde::Serialize;
 use tower_service::Service;
 
 use crate::auth::{Admitted, Refusal};
+use crate::cleanpath;
 use crate::collect::{self, COLLECT};
 use crate::config_info::{ConfigInfo, config_info};
 use crate::cors;
@@ -532,6 +533,8 @@ where
     }
 
     fn call(&mut self, mut request: Request) -> Self::Future {
+        // before anything that decides on the path: the key check, the headers and the router
+        cleanpath::rewrite(&mut request);
         let health = HEALTH_PATHS.contains(&request.uri().path());
         // CORS (semaphore `browserPolicy`): a request without `Origin` costs one header lookup and nothing else
         let cors = cors::of(request.headers(), request.method());
@@ -897,9 +900,11 @@ async fn ops_panic_catch(request: Request, next: Next) -> Response {
 /// Version and `nosniff` headers of the ops port (no CORS, no `Vary`: the ops routes need no key).
 async fn ops_headers_layer(
     State(state): State<AppState>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
+    // outside the router of the routes, which therefore matches the cleaned path
+    cleanpath::rewrite(&mut request);
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     // axum adds `Allow` to a wrong-method answer; semaphore answers 404 there and sends none

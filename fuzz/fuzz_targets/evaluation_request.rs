@@ -20,6 +20,7 @@ use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::state::{FlagSetState, PUBLIC_NAME, Registry, Snapshot, Status};
 use semaffore_core::usage::UsageLedger;
 use semaffore_eval::{Clock, PreparedFlag, Queries};
+use semaffore_http::cleanpath::clean;
 use semaffore_http::server::{AppState, EVALUATE_BULK, MainService, Settings, router};
 use serde_json::Value;
 use tower::ServiceExt;
@@ -274,6 +275,8 @@ fn check(relay: &Relay, input: &Input) {
     });
     let used = relay.ledger.drain();
     let path = input.uri.path();
+    // the server routes the cleaned path
+    let cleaned = clean(path);
 
     // the answer repeats the flag key, which may hold the same word
     let asked = percent_decode_str(path).decode_utf8_lossy();
@@ -289,13 +292,17 @@ fn check(relay: &Relay, input: &Input) {
     }
 
     if status == StatusCode::NOT_MODIFIED {
-        assert_eq!(route(path), Some(None), "304 on another route than bulk");
+        assert_eq!(
+            route(&cleaned),
+            Some(None),
+            "304 on another route than bulk"
+        );
         assert!(body.is_empty(), "304 with a body");
         assert!(allowed(&input.headers, relay.public).is_some());
         return;
     }
     let answer: Value = serde_json::from_slice(&body).expect("a JSON answer");
-    let Some(flag) = route(path) else {
+    let Some(flag) = route(&cleaned) else {
         assert_eq!(status, StatusCode::NOT_FOUND, "a path that is no route");
         assert!(used.is_empty(), "a path that is no route counts usage");
         return;

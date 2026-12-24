@@ -92,6 +92,8 @@ fn the_deadline_fails_only_a_start_with_an_unread_source() {
             "{}: {ended:?}",
             case.name
         );
+        // `/info` says `startTimedOut` from then on
+        assert_eq!(status.start_timed_out(), case.fails, "{}", case.name);
         assert_eq!(waiter.delays(), [DEADLINE], "{}", case.name);
     }
 }

@@ -181,6 +181,11 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 
 ## Known differences
 
+- The binary takes no command line flags but `--version`: every setting is in the bootstrap file.
+- There is no manifest route, no pprof and no API that reads the usage counts.
+- An evaluation context nested deeper than about 125 levels is refused with 400: the limit of the JSON library, which
+  protects the stack. semaphore reads 10000 levels.
+- `config.flagSources` of `/info` never has `slowReads`: a read of a file does not outlive its pass here.
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
 - On SIGHUP, API keys changed in the `flags` block apply at once; semaphore applies them when the next pass has ended. A

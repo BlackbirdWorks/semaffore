@@ -103,3 +103,20 @@ async fn request_integers_are_rounded_as_in_semaphore() {
         assert_eq!(answer["value"], Value::from(case.want), "{}", case.name);
     }
 }
+
+/// README "Known differences": the limit of the JSON library on a nested context (semaphore reads 10000 levels).
+#[test]
+fn a_context_has_a_nesting_limit() {
+    for (depth, read) in [(120, true), (130, false)] {
+        let body = format!(
+            r#"{{"context":{}1{}}}"#,
+            r#"{"a":"#.repeat(depth),
+            "}".repeat(depth)
+        );
+        assert_eq!(
+            semaffore_http::request::decode_context(body.as_bytes()).is_ok(),
+            read,
+            "{depth}"
+        );
+    }
+}

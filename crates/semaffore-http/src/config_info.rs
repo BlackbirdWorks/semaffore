@@ -57,6 +57,14 @@ struct FlagSources {
     invalid: Vec<Invalid>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     incomplete_sources: Vec<Incomplete>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    waiting_for: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    start_timed_out: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restored_unconfirmed: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_claim_moves: Option<u64>,
     generation: u64,
     passes: u64,
     failures: u64,
@@ -394,7 +402,7 @@ const fn round(report: &LoadReport) -> Round {
     }
 }
 
-fn flag_sources(report: &LoadReport) -> FlagSources {
+fn flag_sources(report: &LoadReport, start_timed_out: bool) -> FlagSources {
     let tally = &report.tally;
     let first = report.place.incomplete.first();
     FlagSources {
@@ -440,6 +448,10 @@ fn flag_sources(report: &LoadReport) -> FlagSources {
                 detail: "the last pass of the place failed",
             })
             .collect(),
+        waiting_for: report.place.waiting_for.clone(),
+        start_timed_out,
+        restored_unconfirmed: Some(report.place.restored_unconfirmed).filter(|count| *count > 0),
+        start_claim_moves: Some(report.place.start_claim_moves).filter(|count| *count > 0),
         generation: tally.generation,
         passes: tally.passes,
         failures: tally.failures,
@@ -568,7 +580,7 @@ pub fn config_info(status: &Status, served: &Snapshot, now: Timestamp) -> Config
         withdrawn.entry(*generation).or_default().push(name);
     }
     ConfigInfo {
-        flag_sources: flag_sources(&report),
+        flag_sources: flag_sources(&report, status.start_timed_out()),
         request_limits: status
             .request_limits()
             .iter()
