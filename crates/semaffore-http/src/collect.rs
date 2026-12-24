@@ -87,7 +87,7 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            body_bytes: 1024 * 1024,
+            body_bytes: 16 * 1024 * 1024,
             events: 20_000,
         }
     }

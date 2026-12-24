@@ -472,7 +472,12 @@ async fn the_limit_of_the_body_and_its_type() {
         StatusCode::BAD_REQUEST,
         "{\"message\":\"Bad Request\"}\n".to_owned(),
     );
-    let mib = 1 << 20;
+    // `DefaultCollectorMaxBodyBytes` of semaphore
+    let default = 16 << 20;
+    assert_eq!(
+        Limits::default().body_bytes,
+        u64::try_from(default).unwrap()
+    );
     let cases = [
         ("at the limit", small, json, Body::from(sized(4096)), &ok),
         (
@@ -507,14 +512,14 @@ async fn the_limit_of_the_body_and_its_type() {
             "the default limit",
             Limits::default(),
             json,
-            Body::from(sized(mib)),
+            Body::from(sized(default)),
             &ok,
         ),
         (
             "over the default limit",
             Limits::default(),
             json,
-            Body::from(sized(mib + 1)),
+            Body::from(sized(default + 1)),
             &large,
         ),
         (

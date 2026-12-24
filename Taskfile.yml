@@ -94,7 +94,7 @@ tasks:
     cmds:
       - SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) goreleaser release --snapshot --clean --skip=publish,sign
   ci:
-    desc: Every required check of CI, in order
+    desc: Every required check of CI but coverage (task coverage, the same tests), in order
     cmds:
       - task: fmt-check
       - task: lint
