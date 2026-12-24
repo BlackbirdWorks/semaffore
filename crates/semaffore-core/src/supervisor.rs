@@ -22,7 +22,7 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
 use crate::cache::{SetRecord, SnapshotCache, run_writer};
-use crate::lanes::{Gather, LaneKey, LaneOut, Listing};
+use crate::lanes::{Coverage, Gather, LaneKey, LaneOut, Listing};
 use crate::loader::{DefaultSet, Loader, PassReport, RebuiltSets, ReloadedPlaces};
 use crate::poll::{PollSettings, Spread, Waiter};
 use crate::refresh::{Places, Refresher};
@@ -145,6 +145,7 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             unread: true,
             degraded: true,
             incomplete: true,
+            coverage: Coverage::Part,
             listing: Listing::Failed,
             set_files: None,
             skipped: BTreeSet::new(),
@@ -153,6 +154,7 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
         |held| LaneOut {
             degraded: true,
             incomplete: true,
+            coverage: Coverage::Part,
             ..held
         },
     );

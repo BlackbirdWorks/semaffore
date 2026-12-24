@@ -37,7 +37,8 @@ use tokio::sync::watch;
 
 use crate::cache::{BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache, set_id};
 use crate::lanes::{
-    self, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listing, RestoredLane, Unkept,
+    self, Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listing, RestoredLane,
+    Unkept,
 };
 use crate::refresh::PlaceMap;
 use crate::report::{
@@ -1622,6 +1623,7 @@ impl Loader {
                 unread: true,
                 degraded: false,
                 incomplete: true,
+                coverage: Coverage::Part,
                 listing: Listing::Failed,
                 set_files: None,
                 skipped: BTreeSet::new(),
@@ -4604,7 +4606,11 @@ impl Loader {
                 None => modified.remove(&entry.name),
             };
         }
+        // a problem that is noted is a file that was not read, whatever stands in for it
+        let whole = !self.incomplete && self.round.refused() == 0 && self.pass_problems.is_empty();
+        let coverage = if whole { Coverage::All } else { Coverage::Part };
         let out = LaneOut {
+            coverage,
             report,
             set_files: self.found_set_files.take(),
             skipped,
@@ -4637,6 +4643,7 @@ impl Loader {
         out.unread = unread;
         out.degraded = degraded;
         out.incomplete = true;
+        out.coverage = Coverage::Part;
         out.listing = Listing::Failed;
         out.set_files = None;
         out.skipped.clear();

@@ -87,13 +87,15 @@ async fn a_start_refuses_flags_on_a_segment_store_as_a_reload_does() {
         (
             "flag files",
             "  sources: [{connection: store, key: a.yaml}]\n",
+            "flags.sources",
         ),
         (
             "segments files",
             "  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: store, key: s.yaml}]\n",
+            "flags.segments",
         ),
     ];
-    for (name, flags) in cases {
+    for (name, flags, setting) in cases {
         let text = format!(
             "version: 2\nconnections:\n  fs: {{type: file, path: data}}\n  store: {{type: valkey, addresses: [\"127.0.0.1:1\"]}}\nflags:\n{flags}"
         );
@@ -111,7 +113,14 @@ async fn a_start_refuses_flags_on_a_segment_store_as_a_reload_does() {
         let path = dir.path().join("bootstrap.yaml");
         std::fs::write(&path, &text).unwrap();
         let reread = read_again(&path, &Overrides::default(), &bootstrap, &|_| None).await;
-        assert!(reread.is_err(), "{name}: the reload: {reread:?}");
+        assert!(
+            matches!(
+                &reread,
+                Err(semaffore::app::RunError::Config(ConfigError::Invalid { path, .. }))
+                    if path == setting
+            ),
+            "{name}: the reload: {reread:?}"
+        );
     }
 }
 

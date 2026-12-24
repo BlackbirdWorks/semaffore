@@ -135,6 +135,9 @@ pub struct LaneOut {
     pub degraded: bool,
     /// The pass could not read everything.
     pub incomplete: bool,
+    /// How much of what it looked for the pass read. Only a pass of a new `flags` block that read all of it ends the
+    /// wait for that block ([`Gather::redefine`]).
+    pub coverage: Coverage,
     /// Whether the place listed its flag set files.
     pub listing: Listing,
     /// The flag set files the pass found, as connection and key; none when it did not list them.
@@ -164,6 +167,21 @@ impl LaneOut {
             .iter()
             .any(|entry| entry.state.is_some() && entry.unkept.is_some())
     }
+}
+
+/// How much of what a pass looked for it read.
+///
+/// ```
+/// use semaffore_core::lanes::Coverage;
+///
+/// assert_ne!(Coverage::All, Coverage::Part);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Coverage {
+    /// Every file was listed and read.
+    All,
+    /// A listing or a read failed or was held back, or content that was held stands in.
+    Part,
 }
 
 /// Whether a place could list its flag set files.
@@ -543,7 +561,8 @@ impl Gather {
     pub fn publish(&self, key: &LaneKey, mut out: LaneOut) -> Option<LaneOut> {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let index = slots.order.iter().position(|(known, _)| known == key)?;
-        let built = matches!(key, LaneKey::Default(_)) && out.built();
+        let built =
+            matches!(key, LaneKey::Default(_)) && out.coverage == Coverage::All && out.built();
         let put_back = Self::keep_served(&slots, index, &mut out);
         let answer = put_back.then(|| out.clone());
         // a pass that panicked or ran past its bound before the place ever answered says nothing: what was restored
@@ -593,7 +612,8 @@ impl Gather {
         let now = self.now();
         slots.counter.pass(complete, now);
         if matches!(key, LaneKey::Default(_)) {
-            // the first build under the block ends the wait; until then what stands in keeps its readers
+            // the first build from a full read of the block ends the wait; until then what stands in, and what a pass
+            // built from a part of the block, keeps its readers
             if built {
                 slots.readers = None;
             } else if let Some(readers) = &slots.readers {
@@ -698,8 +718,8 @@ impl Gather {
     ///
     /// Its keys apply at once, not after the next pass: a removed key is refused also while a store hangs. When the
     /// reload changes `flags.sources` or `flags.segments` too, what is held was read from the old files: only the keys
-    /// that reached it before keep reaching it, until a pass of the new block builds. False when no key is left for
-    /// it: the answer is dropped, and the caller starts a lane that holds nothing, as for a block that loses every key.
+    /// that reached it before keep reaching it, until a pass of the new block that read all of it
+    /// ([`LaneOut::coverage`]) builds. False when no key is left for it: the answer is dropped, and the caller starts a lane that holds nothing, as for a block that loses every key.
     ///
     /// An answer that a pass made for the definition before this one is dropped by [`Gather::publish`], so it cannot
     /// bring the key back. Without a place of the flag set `default` nothing changes: [`Gather::reshape`] adds one.

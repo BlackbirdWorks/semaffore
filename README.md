@@ -40,8 +40,10 @@ ported and tested against semaphore's own documents. There is no server yet.
   removed key is refused also while a store hangs. When only the keys changed, an added key gets the content held, at
   once.
 - When the same SIGHUP also changed `flags.sources` or `flags.segments`, what was read from the old files is served only
-  to keys that were there before and after, until a pass under the new block has read the files. A key that is new is
-  refused until then. With no key on both sides the flag set is refused until that pass.
+  to keys that were there before and after, until one pass under the new block has read all of its files. A key that is
+  new is refused until then. With no key on both sides the flag set is refused until such a pass. A pass that could not
+  list or read one of the files, or that the request limit held back, does not count, so a file that stays unreadable or
+  invalid keeps the new key refused; the log names it.
 - A SIGHUP that removes every API key of the `flags` block drops the flag set at once and serves it again, without a
   key, only with what a pass reads under the new block; until then it is refused. semaphore serves the old state until
   that pass ends, and then publicly the last good version when the new block cannot be read.

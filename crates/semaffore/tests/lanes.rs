@@ -3449,6 +3449,160 @@ async fn a_key_added_with_a_new_flag_file_waits_for_that_file() {
     }
 }
 
+/// A `flags` block under `keys` (base64) that reads these flag and segments files of `c0`: a name that ends in `/`
+/// is a prefix, any other a key.
+fn read_block(keys: &[&str], flags: &[&str], segments: &[&str]) -> ReloadedPlaces {
+    let entry = |name: &&str| Entry {
+        connection: Some("c0".to_owned()),
+        key: (!name.ends_with('/')).then(|| (*name).to_owned()),
+        prefix: name.ends_with('/').then(|| (*name).to_owned()),
+    };
+    let mut places = default_places(Some(keys));
+    if let Some(default) = &mut places.default_set {
+        default.sources = flags.iter().map(entry).collect();
+        default.segments = segments.iter().map(entry).collect();
+    }
+    places
+}
+
+/// The flags a key reaches and the name of the segment it sees, none for a refused key.
+type Seen = Option<(usize, &'static str)>;
+
+struct PartCase {
+    name: &'static str,
+    flags: &'static [&'static str],
+    segments: &'static str,
+    /// What cannot be listed.
+    denied: Option<&'static str>,
+    /// What the reads of the files outside `sets/` answer.
+    read_fails: Option<fn() -> SourceError>,
+    /// What the key that stays sees meanwhile.
+    pending: Seen,
+    /// What both keys see once the files can be read.
+    read: Seen,
+}
+
+/// The reloads with one file of the new block that cannot be listed or read.
+fn part_cases() -> Vec<PartCase> {
+    vec![
+        PartCase {
+            name: "the new segments place cannot be listed",
+            flags: &["sets/"],
+            segments: "seg2/",
+            denied: Some("seg2/"),
+            read_fails: None,
+            pending: Some((1, "s")),
+            read: Some((1, "t")),
+        },
+        PartCase {
+            name: "a new segments file cannot be read",
+            flags: &["sets/"],
+            segments: "seg2/",
+            denied: None,
+            read_fails: Some(|| SourceError::failed("down")),
+            pending: Some((1, "s")),
+            read: Some((1, "t")),
+        },
+        PartCase {
+            name: "the new flag prefix cannot be listed",
+            flags: &["set2/"],
+            segments: "seg/",
+            denied: Some("set2/"),
+            read_fails: None,
+            pending: Some((1, "s")),
+            read: Some((2, "s")),
+        },
+        PartCase {
+            name: "one of two flag files cannot be listed",
+            flags: &["sets/x.yaml", "set2/x.yaml"],
+            segments: "seg/",
+            denied: Some("set2/x.yaml"),
+            read_fails: None,
+            pending: Some((1, "s")),
+            read: Some((2, "s")),
+        },
+        PartCase {
+            name: "one of two flag files cannot be read",
+            flags: &["sets/x.yaml", "set2/x.yaml"],
+            segments: "seg/",
+            denied: None,
+            read_fails: Some(|| SourceError::failed("down")),
+            pending: Some((1, "s")),
+            read: Some((2, "s")),
+        },
+        PartCase {
+            name: "the request limit holds a read back",
+            flags: &["sets/x.yaml", "set2/x.yaml"],
+            segments: "seg/",
+            denied: None,
+            read_fails: Some(|| SourceError::Throttled),
+            pending: Some((1, "s")),
+            read: Some((2, "s")),
+        },
+    ]
+}
+
+/// A new key waits until a pass of the new block has read every one of its files: a pass that could not list or read
+/// one of them, also one that the request limit held back, ends no wait, whatever stands in for that file.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_added_with_new_files_waits_until_all_of_them_are_read() {
+    for case in part_cases() {
+        let double = Double::new(ONE, ONE);
+        double.put("set2/x.yaml", TWO);
+        double.put("seg/a.yaml", SEGMENTS);
+        double.put("seg2/a.yaml", &SEGMENTS.replace("name: s,", "name: t,"));
+        let rig = Rig::start_with(&[Arc::clone(&double)], &[]);
+        let reach = || -> [Seen; 2] {
+            let snapshot = rig.registry.load();
+            [SERVED_KEY, OTHER_KEY].map(|key| {
+                let set = snapshot.resolve(&decoded(key))?;
+                let segments = set.segments.as_ref();
+                let seen = ["s", "t"]
+                    .into_iter()
+                    .find(|name| segments.is_some_and(|h| h.0.defines(name)));
+                Some((set.flags.len(), seen.unwrap_or("")))
+            })
+        };
+        rig.sources
+            .0
+            .send_replace(read_block(&[SERVED_KEY], &["sets/"], &["seg/"]));
+        rig.tick_until(case.name, || reach() == [Some((1, "s")), None])
+            .await;
+
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = case.denied;
+        *double
+            .read_fails
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = case.read_fails;
+        rig.sources.0.send_replace(read_block(
+            &[SERVED_KEY, OTHER_KEY],
+            case.flags,
+            &[case.segments],
+        ));
+        // a pass of the new block ran into the fault, and one more was merged after it
+        rig.tick_until(case.name, || {
+            let report = rig.status.report();
+            !report.place.invalid.is_empty()
+                || !report.place.incomplete.is_empty()
+                || double.failed_reads.load(Ordering::SeqCst) > 0
+        })
+        .await;
+        let before = rig.status.passes();
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(1)).await;
+        assert_eq!(reach(), [case.pending, None], "{}", case.name);
+
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        *double
+            .read_fails
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = None;
+        rig.tick_until(case.name, || reach() == [case.read, case.read])
+            .await;
+        rig.stopped().await;
+    }
+}
+
 /// A pass that reads the flags for the old block and ends after the reload publishes nothing, and what it read does not
 /// stand in for the pass of the new block when that one fails.
 #[tokio::test(flavor = "multi_thread")]
