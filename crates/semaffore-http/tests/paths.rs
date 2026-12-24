@@ -1,0 +1,124 @@
+//! The path both listeners route on: repeated slashes, dot segments and a trailing slash (semaphore `cleanpath`, ahead
+//! of its router), with and without an accepted key.
+
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::Request;
+use axum::http::StatusCode;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use http_body_util::BodyExt as _;
+use semaffore_config::ApiKey;
+use semaffore_core::state::{Registry, Snapshot, Status};
+use semaffore_eval::Queries;
+use semaffore_http::server::{AppState, Settings, ops_router, router};
+use semaffore_testhelpers::FixedClock;
+use tower::ServiceExt as _;
+
+const KEY: &str = "cGF0aC10ZXN0LWtleS1vbmU=";
+const WRONG: &str = "cGF0aC10ZXN0LWtleS10d28=";
+
+fn decoded(value: &str) -> String {
+    String::from_utf8(STANDARD.decode(value).expect("base64")).expect("utf-8")
+}
+
+fn state() -> AppState {
+    let flags: BTreeMap<_, _> = semaffore_testhelpers::flags(
+        "a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: on}\n",
+    )
+    .expect("flags")
+    .0;
+    let queries = Queries::for_flags(flags.values());
+    let set = semaffore_testhelpers::flag_set(
+        "keyed".to_owned(),
+        vec![ApiKey::from(decoded(KEY))],
+        (flags, queries),
+        "v".to_owned(),
+        Arc::default(),
+    );
+    let registry = Arc::new(Registry::new());
+    registry.store(Snapshot::new(vec![set]));
+    let status = Arc::new(Status::new());
+    status.bootstrapped();
+    AppState {
+        registry,
+        status,
+        clock: Arc::new(FixedClock::epoch()),
+        settings: Arc::new(Settings::default()),
+    }
+}
+
+async fn status_of<S>(app: S, method: &str, path: &str, key: Option<&str>) -> StatusCode
+where
+    S: tower_service::Service<
+            Request,
+            Response = axum::response::Response,
+            Error = std::convert::Infallible,
+        >,
+{
+    let mut request = Request::builder().method(method).uri(path);
+    if let Some(key) = key {
+        request = request.header("x-api-key", decoded(key));
+    }
+    let request = request
+        .header("content-type", "application/json")
+        .body(Body::from(r#"{"context":{"targetingKey":"t"}}"#))
+        .expect("request");
+    let response = app.oneshot(request).await.expect("answer");
+    let status = response.status();
+    response.into_body().collect().await.expect("body");
+    status
+}
+
+#[tokio::test]
+async fn the_main_listener_routes_the_cleaned_path() {
+    // path, with the accepted key, with a wrong key, with none
+    for (method, path, accepted, wrong, none) in [
+        ("POST", "//ofrep/v1/evaluate/flags", 200, 401, 401),
+        ("POST", "/ofrep//v1/evaluate/flags/a", 200, 401, 401),
+        ("POST", "/ofrep/./v1/evaluate/flags", 200, 401, 401),
+        ("POST", "/x/../ofrep/v1/evaluate/flags", 200, 401, 401),
+        ("POST", "/x/%2e%2E/ofrep/v1/evaluate/flags/a", 200, 401, 401),
+        ("POST", "/../ofrep/v1/evaluate/flags?x=1", 200, 401, 401),
+        // a trailing slash stays: another path
+        ("POST", "/ofrep/v1/evaluate/flags/", 404, 404, 404),
+        ("POST", "//ofrep/v1/evaluate/flags/", 404, 404, 404),
+        ("POST", "/ofrep/v1/evaluate/flags/a/", 404, 404, 404),
+        // an encoded slash is data of its segment
+        ("POST", "/ofrep%2Fv1/evaluate/flags", 404, 404, 404),
+        // a dot segment at the end leaves no slash
+        ("POST", "/ofrep/v1/evaluate/flags/a/..", 200, 401, 401),
+        ("GET", "//health", 200, 200, 200),
+        ("GET", "/a/../readyz", 503, 503, 503),
+        ("GET", "//startupz", 200, 200, 200),
+        ("GET", "/health/", 404, 404, 404),
+    ] {
+        let app: semaffore_http::server::MainService<Router> = router(state());
+        for (key, want) in [(Some(KEY), accepted), (Some(WRONG), wrong), (None, none)] {
+            let got = status_of(app.clone(), method, path, key).await;
+            assert_eq!(got.as_u16(), want, "{method} {path} {key:?}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_ops_listener_routes_the_cleaned_path() {
+    for (path, want) in [
+        ("//info", 200),
+        ("/x/../info", 200),
+        ("/./health", 200),
+        ("//startupz", 200),
+        ("/info/", 404),
+        ("//info//", 404),
+    ] {
+        for key in [Some(KEY), Some(WRONG), None] {
+            let got = status_of(ops_router(state()), "GET", path, key).await;
+            assert_eq!(got.as_u16(), want, "{path} {key:?}");
+        }
+    }
+}
