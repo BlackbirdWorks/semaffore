@@ -1306,7 +1306,8 @@ async fn serve_listeners(
             Some(tracer) => {
                 serve_any(
                     main_listener,
-                    Traced::new(router(state.clone()), tracer),
+                    Traced::new(router(state.clone()), tracer)
+                        .in_process(state.settings.in_process.is_some()),
                     main_tls.map(tls_listener),
                     main_limits,
                     stop_on(drain.clone(), halted.clone()),
