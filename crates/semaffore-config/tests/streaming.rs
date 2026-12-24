@@ -346,6 +346,20 @@ fn every_value_that_does_not_read_is_told_at_once() {
             ],
         ),
         (
+            "a key that is no scalar",
+            "  streams: {sse: true, ? [a] : 1}",
+            vec!["server.streams.: unknown key: \"\"".to_owned()],
+        ),
+        (
+            "keys that are no scalars, with another fault",
+            "  streams: {sse: 1, ? {a: b} : 1, ? [c] : 2}",
+            vec![
+                "server.streams.sse: expected a boolean".to_owned(),
+                "server.streams.: unknown key: \"\"".to_owned(),
+                format!("server.streams.: {TWICE}"),
+            ],
+        ),
+        (
             "a list for the block with two shapes",
             "  inProcessEvaluation: []",
             vec!["server.inProcessEvaluation: expected struct".to_owned()],

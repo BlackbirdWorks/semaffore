@@ -1752,6 +1752,8 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
         // values that do not read: an unknown key, a repeated key, and several bad values told at once
         "  streams: {zzqqbanana: 1}\n",
         "  streams: {sse: true, sse: false}\n",
+        "  streams: {sse: true, ? [a] : 1}\n",
+        "  streams: {sse: 1, ? [a] : 1}\n",
         "  collector: {banana: 1, maxBodySize: abc}\n  streams:\n    sse: 1\n    maxConnections: a\n    reconnectMin: 5\n    allowedOrigins: [1, ~]\n  inProcessEvaluation: {maxInlinedSegmentSize: {count: 1}}\n",
         "  inProcessEvaluation: []\n",
         // URLs that `url.Parse` of Go refuses

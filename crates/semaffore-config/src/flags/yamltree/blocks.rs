@@ -130,9 +130,8 @@ impl Walk {
         };
         let mut seen = Vec::new();
         for (key_id, value) in entries {
-            let Some(key) = key_text(&self.tree, key_id) else {
-                continue;
-            };
+            // the walker of semaphore reads a key that is a list or a mapping as the empty name
+            let key = key_text(&self.tree, key_id).unwrap_or_default();
             if !self.first(&mut seen, path, &key, key_id) {
                 continue;
             }
