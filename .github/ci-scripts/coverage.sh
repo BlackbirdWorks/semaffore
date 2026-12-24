@@ -11,7 +11,7 @@
 # merge and gate need `lcov` 2.
 set -euo pipefail
 
-# the line coverage below which `gate` fails, the test helpers not counted
+# the line coverage of crates/ below which `gate` fails, the test helpers not counted
 floor=90
 differential='^(differential|sdk_data)$'
 
@@ -81,7 +81,9 @@ case $mode in
   gate)
     total=$(mktemp)
     trap 'rm -f "$total"' EXIT
-    lcov --remove "$out" '*/crates/semaffore-testhelpers/*' --output-file "$total"
+    # the files of the total of coverage-report.py: those under crates/ but the test helpers
+    lcov --extract "$out" '*/crates/*' --output-file "$total"
+    lcov --remove "$total" '*/crates/semaffore-testhelpers/*' --output-file "$total"
     lcov --summary "$total" --fail-under-lines "$floor"
     ;;
   *)
