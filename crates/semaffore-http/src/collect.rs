@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
@@ -328,12 +328,14 @@ pub async fn collect(
     // looked up again after the body, which can take long to arrive: a reload may have taken the key away
     let set = authenticate(&state.registry.load(), &headers);
     let intake = Arc::clone(&state.settings.events);
+    let left = Left::default();
     let taken = if body.len() <= INLINE_BYTES {
-        take(&body, set, &intake, limits.events)?
+        take(&body, set, &intake, limits.events, &left.0)?
     } else {
-        // the bytes are held by the task, which runs to its end also when the client has left
+        // the bytes are held by the task, which outlives a request that is given up and is told so by `left`
+        let gone = Arc::clone(&left.0);
         let decode = move || {
-            let taken = take(&body, set, &intake, limits.events);
+            let taken = take(&body, set, &intake, limits.events, &gone);
             drop((body, held, decoding));
             taken
         };
@@ -444,6 +446,16 @@ impl Buffer {
     }
 }
 
+/// Set when the request is dropped, which is how `hyper` tells that the client has left (Go `ctx.Done()`).
+#[derive(Default)]
+struct Left(Arc<AtomicBool>);
+
+impl Drop for Left {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// What an accepted request held.
 struct Taken {
     received: u64,
@@ -457,6 +469,7 @@ fn take(
     set: Result<Option<Arc<FlagSetState>>, Refusal>,
     intake: &EventIntake,
     limit: u64,
+    left: &AtomicBool,
 ) -> Result<Taken, CollectError> {
     let flags = set.as_ref().ok().and_then(Option::as_ref);
     let admission = Admission {
@@ -466,8 +479,6 @@ fn take(
     };
     let batch = decode_events(body, &admission)?;
     set.map_err(CollectError::Refused)?;
-    intake.count(batch.received, batch.invalid, batch.not_public);
-    intake.count_oversized(batch.oversized);
     let mut taken = Taken {
         received: batch.received,
         features: 0,
@@ -475,7 +486,15 @@ fn take(
     };
     // those that did not fit, and those that the intake finds over a bound
     let mut oversized = batch.oversized;
+    // as in Go, a request whose client has left takes no more events and is not counted
+    let gone = || left.load(Ordering::Relaxed);
+    if batch.received > 0 && gone() {
+        return Err(CollectError::Unread);
+    }
     for event in batch.events {
+        if gone() {
+            return Err(CollectError::Unread);
+        }
         let count = match event.kind() {
             EventKind::Feature => &mut taken.features,
             EventKind::Tracking => &mut taken.tracking,
@@ -486,6 +505,8 @@ fn take(
             Handed::Refused => {}
         }
     }
+    intake.count(batch.received, batch.invalid, batch.not_public);
+    intake.count_oversized(batch.oversized);
     if batch.invalid > 0 || batch.not_public > 0 || oversized > 0 || batch.millis > 0 {
         tracing::debug!(
             events = batch.received,

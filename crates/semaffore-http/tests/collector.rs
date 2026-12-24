@@ -23,10 +23,12 @@ use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
 use semaffore_core::usage::UsageLedger;
 use semaffore_eval::Queries;
 use semaffore_http::collect::{Admission, Budget, COLLECT, CollectError, Limits, decode_events};
+use semaffore_http::listen::{self, Connections, Counted, serve_any};
 use semaffore_http::server::{AppState, MainService, Settings, router};
 use semaffore_testhelpers::capture_logs;
 use semaffore_testhelpers::{FixedClock, capture_all_logs};
 use serde_json::{Map, Value, json};
+use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 
@@ -791,6 +793,107 @@ async fn a_key_revoked_during_the_body_is_refused() {
         assert_eq!((status, body.as_str()), want, "{name}");
         assert_eq!(relay.events.counts(), EventCounts::default(), "{name}");
         assert!(sink.keys().is_empty(), "{name}");
+    }
+}
+
+/// Holds the hand-over of the `at`th event until the test lets it go.
+struct Stopper {
+    at: u64,
+    seen: AtomicU64,
+    reached: tokio::sync::Notify,
+    released: Mutex<bool>,
+    release: Condvar,
+}
+
+impl EventSink for Stopper {
+    fn takes(&self, _: EventKind) -> bool {
+        true
+    }
+
+    fn accept(&self, _: ClientEvent) -> bool {
+        if self.seen.fetch_add(1, Ordering::SeqCst).saturating_add(1) == self.at {
+            self.reached.notify_one();
+            let released = self.released.lock().unwrap();
+            drop(self.release.wait_while(released, |released| !*released));
+        }
+        true
+    }
+}
+
+impl Stopper {
+    fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.release.notify_all();
+    }
+}
+
+/// `TestCollectEvalData_Handler_cancellation`: a client that leaves while its events are handed over. The events up to
+/// then are taken, the others are not, and the request is not counted as received.
+#[tokio::test]
+async fn a_client_that_leaves_stops_the_hand_over() {
+    const EVENTS: usize = 1000;
+    let body = list(&[FEATURE; EVENTS]);
+    for (name, at) in [
+        ("it leaves at the first event", 1),
+        ("it leaves at the twentieth event", 20),
+    ] {
+        let sink = Arc::new(Stopper {
+            at,
+            seen: AtomicU64::new(0),
+            reached: tokio::sync::Notify::new(),
+            released: Mutex::new(false),
+            release: Condvar::new(),
+        });
+        let mut relay = relay(None, Limits::default(), Vec::new());
+        let events = Arc::new(EventIntake::new(Arc::clone(&sink) as Arc<dyn EventSink>));
+        let budget = Arc::clone(&relay.budget);
+        relay.events = Arc::clone(&events);
+        relay.app = router(AppState {
+            registry: Arc::clone(&relay.registry),
+            status: Arc::new(Status::new()),
+            clock: Arc::new(FixedClock::epoch()),
+            settings: Arc::new(Settings {
+                collector: Limits::default(),
+                events: Arc::clone(&events),
+                collector_budget: Arc::clone(&budget),
+                ..Settings::default()
+            }),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let connections = Arc::new(Connections::default());
+        let server = tokio::spawn(serve_any(
+            Counted::new(listener, Arc::clone(&connections)),
+            relay.app.clone(),
+            None,
+            listen::Limits::api(false, Duration::from_secs(1)),
+            std::future::pending::<()>(),
+        ));
+        let whole = Limits::default().body_bytes;
+        let free = budget.free(whole);
+        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+        let head = format!(
+            "POST {COLLECT} HTTP/1.1\r\nHost: relay\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        client.write_all(head.as_bytes()).await.unwrap();
+        client.write_all(body.as_bytes()).await.unwrap();
+        sink.reached.notified().await;
+        drop(client);
+        let every = Duration::from_millis(5);
+        let bound = Duration::from_secs(10);
+        let closed = wait_until(every, bound, async || connections.open() == 0).await;
+        sink.release();
+        assert!(closed, "{name}: the connection stays open");
+        let ended = wait_until(every, bound, async || budget.free(whole) == free).await;
+        assert!(ended, "{name}: the task holds its bytes");
+        assert_eq!(sink.seen.load(Ordering::SeqCst), at, "{name}");
+        let want = EventCounts {
+            ingested: at,
+            ..EventCounts::default()
+        };
+        assert_eq!(events.counts(), want, "{name}");
+        server.abort();
     }
 }
 
