@@ -28,7 +28,7 @@ async fn a_flag_set_file_with_a_bad_name_is_not_served() {
         Case {
             name: "an upper case name",
             file: "a.yaml",
-            text: "name: Alpha\nflags:\n  - key: f.yaml\n",
+            text: "name: Alpha\npublic: true\nflags:\n  - key: f.yaml\n",
             want_served: false,
         },
         Case {
@@ -40,7 +40,7 @@ async fn a_flag_set_file_with_a_bad_name_is_not_served() {
         Case {
             name: "a good name in the file",
             file: "a.yaml",
-            text: "name: alpha-1\nflags:\n  - key: f.yaml\n",
+            text: "name: alpha-1\npublic: true\nflags:\n  - key: f.yaml\n",
             want_served: true,
         },
         Case {

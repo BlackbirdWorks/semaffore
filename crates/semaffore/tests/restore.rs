@@ -1377,7 +1377,7 @@ async fn a_readable_file_takes_the_name_of_a_stand_in_beside_it() {
     lock(&files.files).insert("f.yaml".to_owned(), FLAG.to_owned());
     lock(&files.files).insert(
         "one/a.yaml".to_owned(),
-        "name: x\nflags:\n  - key: f.yaml\n".to_owned(),
+        "name: x\npublic: true\nflags:\n  - key: f.yaml\n".to_owned(),
     );
     run(&files, &cache, "").await;
     unparsable(&files);
@@ -1387,7 +1387,7 @@ async fn a_readable_file_takes_the_name_of_a_stand_in_beside_it() {
     );
     lock(&files.files).insert(
         "one/z.yaml".to_owned(),
-        "name: x\nflags:\n  - key: g.yaml\n".to_owned(),
+        "name: x\npublic: true\nflags:\n  - key: g.yaml\n".to_owned(),
     );
     assert_eq!(look(&files, &cache, "").await.served, ["x:2"]);
 }

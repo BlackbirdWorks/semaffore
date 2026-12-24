@@ -763,7 +763,7 @@ async fn a_refused_file_tells_the_words_of_the_go_relay() {
                 ("f.yaml", flag_file(1)),
             ],
             want: vec![
-                "flag set: flagspec: invalid document: documents[0].flagSets[0].apiKeys[1]: apiKeys holds an empty entry",
+                "apiKeys must not contain an empty key",
             ],
         },
     ];
@@ -2438,7 +2438,8 @@ async fn a_failed_store_is_named_when_the_watchdog_is_ready_too() {
     assert_eq!(sink.count("store-one"), 1);
 }
 
-const SEGMENT_SET: &str = "name: s\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n";
+const SEGMENT_SET: &str =
+    "name: s\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n";
 const SNAPSHOT: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: snap, connection: mem, mode: snapshot, version: {key: snap-version}}\n";
 const GATED: &str = "gated:\n  variations: {a: A, b: B}\n  targeting:\n    - {name: in, query: 'userId in segment(\"snap\")', variation: a}\n  defaultRule: {name: d, variation: b}\n";
 

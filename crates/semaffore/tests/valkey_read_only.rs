@@ -110,7 +110,7 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
     for (path, text) in [
         (
             "flagsets/s.yaml",
-            "name: s\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n",
+            "name: s\npublic: true\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n",
         ),
         ("flags.yaml", FLAGS),
         (
@@ -194,7 +194,7 @@ async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir) {
     for (path, text) in [
         (
             "flagsets/s.yaml",
-            "name: s\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n",
+            "name: s\npublic: true\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segs.yaml\n",
         ),
         ("flags.yaml", FLAGS),
         (

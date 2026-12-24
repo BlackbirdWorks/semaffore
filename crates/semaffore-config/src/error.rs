@@ -9,6 +9,15 @@ pub enum ConfigError {
     /// A flag file that does not read, told as far as the operator log may tell it (no value of the file).
     #[error("{0}")]
     Read(ReadFault),
+    /// `apiKeys` or `public` of a flag set file does not read: semaphore never serves such a file, not from its last
+    /// good content either.
+    #[error("not a flag set file: {}{reason}", line_prefix(*.line))]
+    SetFileKeys {
+        /// The line, when the reader knows it.
+        line: Option<usize>,
+        /// What is wrong, never a value.
+        reason: &'static str,
+    },
     /// A setting of semaphore that semaffore does not implement and cannot run without.
     #[error("{key}: not supported by semaffore")]
     NotSupported {
@@ -103,6 +112,10 @@ impl YamlError {
         }
     }
 
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
     /// Where the document went wrong, when the reader knows.
     #[must_use]
     pub const fn location(&self) -> Option<Location> {
@@ -179,4 +192,8 @@ impl ConfigError {
             reason: reason.into(),
         }
     }
+}
+
+fn line_prefix(line: Option<usize>) -> String {
+    line.map_or_else(String::new, |line| format!("line {line}: "))
 }

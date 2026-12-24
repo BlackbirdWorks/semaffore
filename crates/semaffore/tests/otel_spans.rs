@@ -919,7 +919,7 @@ async fn one_set_parts(dir: &std::path::Path) -> semaffore::wire::Parts {
     std::fs::create_dir_all(dir.join("sets")).unwrap();
     std::fs::write(
         dir.join("sets/a.yaml"),
-        "name: a\nflags:\n  - key: f.yaml\n",
+        "name: a\npublic: true\nflags:\n  - key: f.yaml\n",
     )
     .unwrap();
     std::fs::write(

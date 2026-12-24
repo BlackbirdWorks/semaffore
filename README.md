@@ -23,6 +23,29 @@ ported and tested against semaphore's own documents. There is no server yet.
 - Valkey usage export, Prometheus metrics, OpenTelemetry tracing on an ops port, hot reload, config sync.
 - `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
 
+## Flag set files
+
+A flag set file says who may read its flag set:
+
+```yaml
+name: checkout
+apiKeys: ["<client key>"]   # only clients with one of these keys
+flags:
+  - key: flags/checkout.yaml
+```
+
+```yaml
+name: banner
+public: true                # served to clients without an API key
+flags:
+  - key: flags/banner.yaml
+```
+
+A file sets `apiKeys` or `public: true`, never both and never neither. Every entry of `apiKeys` is a non-empty
+string (quote a key that reads as a number or a date), and `public` is a YAML boolean. A file that breaks one of these
+rules is not served, not even from the version served before, and an `error` line names it. The `flags` section of
+the bootstrap file is not a flag set file: without `apiKeys` it stays public.
+
 ## Non-goals
 
 - JSON and TOML documents, other connection types, other retriever and exporter kinds, notifiers, streams.

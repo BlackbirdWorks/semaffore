@@ -132,29 +132,29 @@ fn a_date_of_the_bootstrap_file_is_no_string() {
     );
 }
 
-/// The first are no list or an empty list, so a flag set that is public, as in semaphore. A null entry is kept as an
-/// empty key, which the relay refuses: it never makes a set public (semaphore drops the entry).
+/// No list or an empty list reads as no keys. A null or empty entry refuses the file, as in semaphore.
 #[test]
 fn the_forms_of_api_keys_and_the_keys_they_give() {
     struct Case {
         input: &'static str,
-        want: &'static [&'static str],
+        want: Option<&'static [&'static str]>,
     }
     let case = |input, want| Case { input, want };
     let cases = [
-        case("name: x\n", &[]),
-        case("apiKeys:\n", &[]),
-        case("apiKeys: null\n", &[]),
-        case("apiKeys: ~\n", &[]),
-        case("apiKeys: []\n", &[]),
-        case("apiKeys: [~]\n", &[""]),
-        case("apiKeys: [null]\n", &[""]),
-        case("apiKeys: [null,]\n", &[""]),
-        case("apiKeys:\n  -\n", &[""]),
-        case("apiKeys: [!!null \"\"]\n", &[""]),
-        case("apiKeys: [\"\"]\n", &[""]),
-        case("apiKeys: [~, a]\n", &["", "a"]),
-        case("apiKeys: [a, ~]\n", &["a", ""]),
+        case("name: x\n", Some(&[][..])),
+        case("apiKeys:\n", Some(&[])),
+        case("apiKeys: null\n", Some(&[])),
+        case("apiKeys: ~\n", Some(&[])),
+        case("apiKeys: []\n", Some(&[])),
+        case("apiKeys: [a]\n", Some(&["a"])),
+        case("apiKeys: [~]\n", None),
+        case("apiKeys: [null]\n", None),
+        case("apiKeys: [null,]\n", None),
+        case("apiKeys:\n  -\n", None),
+        case("apiKeys: [!!null \"\"]\n", None),
+        case("apiKeys: [\"\"]\n", None),
+        case("apiKeys: [~, a]\n", None),
+        case("apiKeys: [a, ~]\n", None),
     ];
     for case in cases {
         let got = SetFile::from_yaml(case.input).map(|file| {
@@ -163,8 +163,10 @@ fn the_forms_of_api_keys_and_the_keys_they_give() {
                 .map(|key| key.expose().to_owned())
                 .collect::<Vec<_>>()
         });
-        let want = case.want.iter().map(|&key| key.to_owned()).collect();
-        assert_eq!(got.ok(), Some(want), "{:?}", case.input);
+        let want = case
+            .want
+            .map(|keys| keys.iter().map(|&key| key.to_owned()).collect());
+        assert_eq!(got.ok(), want, "{:?}", case.input);
     }
 }
 

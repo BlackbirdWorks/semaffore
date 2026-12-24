@@ -1842,7 +1842,7 @@ fn info_shows_the_segments_and_the_ignored_reloads_as_semaphore_does() {
     for (file, text) in [
         (
             "flagsets/s.yaml",
-            "flags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
+            "public: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
         ),
         (
             "f.yaml",
@@ -1974,7 +1974,7 @@ fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing() {
         for (file, text) in [
             (
                 "flagsets/s.yaml",
-                "flags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
+                "public: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
             ),
             ("f.yaml", case.flags),
             (

@@ -577,6 +577,7 @@ impl Gather {
             .flatten()
             .flat_map(|out| &out.entries)
             .filter_map(|entry| entry.file.as_ref())
+            .chain(outs.iter().flatten().flat_map(|out| &out.skipped))
             .map(|(connection, key)| set_id(Some((connection, key))))
             .collect();
         ghosts.retain(|ghost| {

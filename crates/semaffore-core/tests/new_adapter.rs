@@ -127,7 +127,7 @@ async fn a_new_source_and_store_load_and_evaluate() {
     let source = MapSource(BTreeMap::from([
         (
             "sets/s.yaml",
-            "name: s\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segments.yaml\n",
+            "name: s\npublic: true\nflags:\n  - key: flags.yaml\nsegments:\n  - key: segments.yaml\n",
         ),
         (
             "flags.yaml",

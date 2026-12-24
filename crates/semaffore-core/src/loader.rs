@@ -114,8 +114,10 @@ type EntryIdentity = (String, Option<String>, Option<String>);
 /// Longest list of problems that the log names at one time (semaphore: `maxProblems`).
 pub(crate) const MAX_PROBLEMS: usize = 20;
 
-/// The problem of an empty or null entry in `apiKeys`: the one refusal of a flag set file that is told as an error.
-const EMPTY_KEY: &str = "apiKeys holds an empty entry";
+// semaphore `validateSetKeys`
+const EMPTY_KEY: &str = "apiKeys must not contain an empty key";
+const PUBLIC_AND_KEYS: &str = "public: true cannot be combined with apiKeys";
+const NO_KEYS: &str = "flag set has no API keys (add apiKeys or set public: true)";
 const MSG_NOT_USABLE: &str = "flag data: a flag set file is not usable";
 const MSG_MORE_NOT_USABLE: &str =
     "flag data: more flag set files are not usable than this log names; /info lists the first ones";
@@ -166,7 +168,7 @@ impl Problem {
     /// (semaphore: `problemKey`).
     fn key(&self, file: &str) -> String {
         let mut key = format!("{file}\0{}", self.kind.word());
-        if self.kind == ProblemKind::Invalid {
+        if self.kind.is_invalid() {
             key.push('\0');
             key.push_str(&self.reason);
         }
@@ -197,6 +199,8 @@ fn redact(err: &ConfigError) -> String {
         }
         // the key of `NotSupported` can be the key of an object: it is not repeated
         ConfigError::NotSupported { .. } => "the object is not valid".to_owned(),
+        // told in its own words by the reader of a flag set file
+        ConfigError::SetFileKeys { .. } => err.to_string(),
         // only the bootstrap validation collects, and a flag file is not a bootstrap file
         ConfigError::Many(all) => format!("the object is not valid: {} problems", all.len()),
     }
@@ -342,6 +346,7 @@ impl<'a> Child<'a> {
 /// A flag set file that was read and refused: the version the listing gave and the one read, why, the last good
 /// content and the file when only its API keys are refused.
 struct RefusedSet<'a> {
+    revoked: bool,
     id: ObjectId,
     listed: &'a Version,
     read: Version,
@@ -382,6 +387,9 @@ pub(crate) enum Refusal {
     /// The name or the API keys of a flag set file.
     #[error("{0}")]
     SetFile(String),
+    /// `apiKeys` or `public` of a flag set file (semaphore: `ProblemInvalidKeys`).
+    #[error("{0}")]
+    KeySettings(String),
 }
 
 fn parse_set(object: Object, key: &str) -> (Object, SetParsed) {
@@ -510,7 +518,7 @@ fn check_flags(flags: &Flags) -> Result<(), Refusal> {
 }
 
 /// What `claimsOf` and `flagspec.validateAPIKeys` refuse in a flag set file: a name that is not a valid flag set name
-/// or is the reserved `default`, an empty API key and a repeated one.
+/// or is the reserved `default`, key settings that are not usable and a repeated key.
 fn check_set_file(file: &SetFile, key: &str) -> Result<(), SetFault> {
     let name = file
         .name
@@ -528,14 +536,23 @@ fn check_set_file(file: &SetFile, key: &str) -> Result<(), SetFault> {
                 .to_owned(),
         ));
     }
+    // semaphore `validateSetKeys`: a flag set file is public only when it says so
+    let settings = if file.api_keys.iter().any(|k| k.expose().trim().is_empty()) {
+        Some(EMPTY_KEY)
+    } else if file.public && !file.api_keys.is_empty() {
+        Some(PUBLIC_AND_KEYS)
+    } else {
+        (!file.public && file.api_keys.is_empty()).then_some(NO_KEYS)
+    };
+    if let Some(reason) = settings {
+        return Err(SetFault::Settings(reason));
+    }
     let mut first_at: BTreeMap<&str, usize> = BTreeMap::new();
     let mut problems: Vec<String> = Vec::new();
     for (at, api_key) in file.api_keys.iter().enumerate() {
         let text = api_key.expose();
         let path = format!("documents[0].flagSets[0].apiKeys[{at}]");
-        if text.is_empty() {
-            problems.push(format!("{path}: {EMPTY_KEY}"));
-        } else if let Some(first) = first_at.get(text) {
+        if let Some(first) = first_at.get(text) {
             problems.push(format!(
                 "{path}: duplicate of documents[0].flagSets[0].apiKeys[{first}]"
             ));
@@ -704,6 +721,8 @@ struct Telling {
 enum ProblemKind {
     /// The bytes are not a valid document.
     Invalid,
+    /// The `apiKeys` or `public` of a flag set file (semaphore: `ProblemInvalidKeys`): told at once, as an error.
+    InvalidKeys,
     /// The store could not give the object now.
     Unreadable,
     /// The object is larger than the limit (semaphore: `ProblemOversized`).
@@ -715,9 +734,24 @@ enum ProblemKind {
 }
 
 impl ProblemKind {
+    /// The kind of a flag set file that was read and refused.
+    const fn of_set_file(revoked: bool) -> Self {
+        if revoked {
+            Self::InvalidKeys
+        } else {
+            Self::Invalid
+        }
+    }
+
+    /// semaphore `isInvalidKind`.
+    const fn is_invalid(self) -> bool {
+        matches!(self, Self::Invalid | Self::InvalidKeys)
+    }
+
     const fn word(self) -> &'static str {
         match self {
             Self::Invalid => "invalid",
+            Self::InvalidKeys => "invalid-keys",
             Self::Unreadable => "unreadable",
             Self::Oversized => "oversized",
             Self::Missing => "missing",
@@ -764,6 +798,8 @@ struct CachedSetFile {
     digest: Option<ContentDigest>,
     /// The content now, when it is refused for its API keys only.
     claims_only: Option<Arc<SetFile>>,
+    /// Refused for `apiKeys` or `public`: it claims nothing and nothing of it is served, old content included.
+    revoked: bool,
 }
 
 /// What a build made that a later pass reads as what is served: it is kept only when the build is served.
@@ -1014,8 +1050,10 @@ fn version_of(versions: &[String]) -> String {
 enum SetFault {
     /// The name is not usable: the file claims nothing.
     Name(String),
-    /// The API keys are not valid: the name and keys are claimed still.
+    /// A key is listed twice: the name and keys are claimed still.
     Keys(String),
+    /// `apiKeys` and `public` are empty, missing or conflicting: the file claims nothing and is never served.
+    Settings(&'static str),
 }
 
 /// How the last flag set file read went.
@@ -1170,6 +1208,8 @@ pub struct Loader {
     // the flags the files of the flag set being built left out
     build_rejected: usize,
     segment_bodies: HashMap<ObjectId, (Arc<[u8]>, Option<jiff::Timestamp>)>,
+    // the flag sets whose last good files stay for a flag set file that is revoked now
+    revoked_names: BTreeMap<ObjectId, BTreeSet<String>>,
     // the flag sets restored from the cache directory, by the identity of their flag set file
     restored: HashMap<String, SetDef>,
     // the unknown fields of the content each object was last read valid with
@@ -1364,6 +1404,7 @@ impl Loader {
             made: Made::default(),
             build_rejected: 0,
             segment_bodies: HashMap::new(),
+            revoked_names: BTreeMap::new(),
             restored: HashMap::new(),
             restored_records: HashMap::new(),
             unclaimed: HashMap::new(),
@@ -2052,7 +2093,7 @@ impl Loader {
             id,
             &info.version,
             previous.clone(),
-            (info.version.clone(), None),
+            (info.version.clone(), None, false),
         );
         previous
     }
@@ -2063,7 +2104,7 @@ impl Loader {
         id: ObjectId,
         listed: &Version,
         file: Option<Arc<SetFile>>,
-        (refused, claims_only): (Version, Option<Arc<SetFile>>),
+        (refused, claims_only, revoked): (Version, Option<Arc<SetFile>>, bool),
     ) {
         let digest = self.set_files.get(&id).and_then(|c| c.digest.clone());
         self.set_files.insert(
@@ -2072,6 +2113,7 @@ impl Loader {
                 version: Some(listed.clone()),
                 file,
                 claims_only,
+                revoked,
                 refused: Some(refused),
                 digest,
             },
@@ -2688,12 +2730,9 @@ impl Loader {
                 }
                 return Some(claimed);
             }
-            let file = cached.file.clone();
-            if let Some(reason) = self.refusals.get(&id).cloned() {
-                if file.is_some() {
-                    self.set_read = SetRead::Held;
-                }
-                self.note_set(&id, ProblemKind::Invalid, reason, file.is_some());
+            let (file, revoked) = (cached.file.clone(), cached.revoked);
+            if self.renote_refusal(&id, revoked, file.is_some()) && file.is_some() {
+                self.set_read = SetRead::Held;
             }
             return file;
         }
@@ -2759,6 +2798,7 @@ impl Loader {
                         version: Some(object.version),
                         file: Some(Arc::clone(&file)),
                         claims_only: None,
+                        revoked: false,
                         refused: None,
                         digest: Some(digest),
                     },
@@ -2767,6 +2807,7 @@ impl Loader {
             }
             Err(reason) => self.refuse_set_file(
                 RefusedSet {
+                    revoked: matches!(reason, Refusal::KeySettings(_)),
                     id,
                     listed: &info.version,
                     read: object.version,
@@ -2777,6 +2818,15 @@ impl Loader {
                 failures,
             ),
         }
+    }
+
+    /// Note again why the unchanged flag set file at `id` is refused; false when it is not.
+    fn renote_refusal(&mut self, id: &ObjectId, revoked: bool, kept: bool) -> bool {
+        let Some(reason) = self.refusals.get(id).cloned() else {
+            return false;
+        };
+        self.note_set(id, ProblemKind::of_set_file(revoked), reason, kept);
+        true
     }
 
     /// Note a flag set file that was read and refused, and what stands for it.
@@ -2792,7 +2842,14 @@ impl Loader {
             reason,
             previous,
             claims_only,
+            revoked,
         } = refused;
+        let previous = if revoked {
+            self.revoke(&id);
+            None
+        } else {
+            previous
+        };
         let kept = previous.is_some();
         let first = self
             .set_files
@@ -2804,14 +2861,43 @@ impl Loader {
         }
         self.refusals.insert(id.clone(), reason.clone());
         let bad_keys = claims_only.is_some();
-        self.note_set(&id, ProblemKind::Invalid, reason, kept && !bad_keys);
+        let kind = ProblemKind::of_set_file(revoked);
+        self.note_set(&id, kind, reason, kept && !bad_keys);
         if bad_keys {
             self.set_read = SetRead::BadKeys;
         } else if kept {
             self.set_read = SetRead::Held;
         }
-        self.keep_refused(id, listed, previous.clone(), (read, claims_only.clone()));
+        let now = (read, claims_only.clone(), revoked);
+        self.keep_refused(id, listed, previous.clone(), now);
         claims_only.or(previous)
+    }
+
+    /// semaphore `assignPhaseTwo`: invalid key settings never fall back to previously served keys or public access, so
+    /// what was served or restored for the flag set file goes. The last good content of its files stays, as semaphore
+    /// keeps it for the file that is fixed (`unit.good`).
+    fn revoke(&mut self, id: &ObjectId) {
+        let of = set_id(Some((&id.0, &id.1)));
+        self.restored.remove(&of);
+        self.unclaimed.remove(&of);
+        self.taken.retain(|_, (file, _)| file != id);
+        let restored = &mut self.restored_records;
+        let gone = restored.iter().filter(|(_, record)| record.id == of);
+        let mut names: Vec<String> = gone.map(|(name, _)| name.clone()).collect();
+        restored.retain(|_, record| record.id != of);
+        let served = self.served_place.iter();
+        names.extend(
+            served
+                .filter(|(_, (_, from))| from.as_ref() == Some(id))
+                .map(|(name, _)| name.clone()),
+        );
+        for name in &names {
+            self.served.remove(name);
+        }
+        self.revoked_names
+            .entry(id.clone())
+            .or_default()
+            .extend(names);
     }
 
     /// One flag file of a flag set: the content and whether it was read and valid now (not: what the flag set served
@@ -3774,13 +3860,13 @@ impl Loader {
         for key in &self.telling.told {
             let (file, rest) = key.split_once('\0').unwrap_or((key, ""));
             let kind = rest.split('\0').next().unwrap_or_default();
-            if kind != ProblemKind::Invalid.word() {
+            if kind != ProblemKind::Invalid.word() && kind != ProblemKind::InvalidKeys.word() {
                 continue;
             }
             if self
                 .pass_problems
                 .get(file)
-                .is_some_and(|p| p.kind != ProblemKind::Invalid)
+                .is_some_and(|p| !p.kind.is_invalid())
             {
                 next.insert(key.clone());
             }
@@ -3808,7 +3894,10 @@ impl Loader {
         for key in &self.telling.told {
             let (file, rest) = key.split_once('\0').unwrap_or((key, ""));
             let kind = rest.split('\0').next().unwrap_or_default();
-            if kind != ProblemKind::Invalid.word() && kind != ProblemKind::Missing.word() {
+            if kind != ProblemKind::Invalid.word()
+                && kind != ProblemKind::InvalidKeys.word()
+                && kind != ProblemKind::Missing.word()
+            {
                 continue;
             }
             if !next.contains(key)
@@ -3940,12 +4029,19 @@ impl Loader {
     fn forget_sets(&mut self, names: &[String]) {
         self.announced.retain(|name, _| names.contains(name));
         let taken = &self.taken;
+        let files = &self.set_files;
+        self.revoked_names
+            .retain(|id, _| files.get(id).is_some_and(|c| c.revoked));
+        let revoked: BTreeSet<&String> = self.revoked_names.values().flatten().collect();
         self.modified
             .retain(|name, _| names.contains(name) || taken.contains_key(name));
         // a restored flag set that no listing has denied keeps its state, to stand in for its file
         let restored = &self.restored_records;
         let stays = |name: &String| {
-            names.contains(name) || restored.contains_key(name) || taken.contains_key(name)
+            names.contains(name)
+                || restored.contains_key(name)
+                || taken.contains_key(name)
+                || revoked.contains(name)
         };
         self.served.retain(|name, _| stays(name));
         self.served_place.retain(|name, _| stays(name));
@@ -3953,7 +4049,8 @@ impl Loader {
         self.served_files.retain(|name, _| stays(name));
         self.good.retain(|name, _| stays(name));
         self.declared.retain(|name, _| stays(name));
-        self.segment_ids.retain(|name, _| names.contains(name));
+        self.segment_ids
+            .retain(|name, _| names.contains(name) || revoked.contains(name));
         self.built_segments.retain(|name, _| stays(name));
         self.entry_objects.retain(|name, _| stays(name));
     }
@@ -4772,7 +4869,13 @@ impl Loader {
             }
             mark_standing(def, &mut entries);
         }
+        for name in self.revoked_names.clone().values().flatten() {
+            self.touch_held(name);
+        }
         self.end_round();
+        // a revoked file was read and has no flag set: what another owner holds for it goes too
+        let revoked = self.set_files.iter().filter(|(_, c)| c.revoked);
+        skipped.extend(revoked.map(|(id, _)| id.clone()));
         self.attach_objects(&mut entries);
         // a lane serves all it has: the gather decides the claims, over all the places
         let states: Vec<FlagSetState> = if self.lane.is_some() {
@@ -4905,7 +5008,16 @@ fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<LaneEntry>) 
 fn read_set_file(body: &[u8], key: &str) -> SetParsed {
     let decoded = crate::text::document(body)
         .ok_or(Refusal::NotUtf8)
-        .and_then(|text| SetFile::from_yaml(&text).map_err(|e| Refusal::Document(redact(&e))));
+        .and_then(|text| {
+            SetFile::from_yaml(&text).map_err(|error| match error {
+                ConfigError::SetFileKeys { .. } => Refusal::KeySettings(error.to_string()),
+                ConfigError::Yaml(_)
+                | ConfigError::Read(_)
+                | ConfigError::NotSupported { .. }
+                | ConfigError::Invalid { .. }
+                | ConfigError::Many(_) => Refusal::Document(redact(&error)),
+            })
+        });
     let file = match decoded {
         Ok(file) => file,
         Err(reason) => return (Err(reason), None),
@@ -4914,28 +5026,29 @@ fn read_set_file(body: &[u8], key: &str) -> SetParsed {
     match check_set_file(&file, key) {
         Ok(()) => (Ok(file), None),
         Err(SetFault::Name(reason)) => (Err(Refusal::SetFile(reason)), None),
+        Err(SetFault::Settings(reason)) => (Err(Refusal::KeySettings(reason.to_owned())), None),
         Err(SetFault::Keys(reason)) => (Err(Refusal::SetFile(reason)), Some(Arc::new(file))),
     }
 }
 
 /// Write the record of one file that is not usable (semaphore: `tellProblem`). The fields name no key, flag or value.
 fn tell(file: &str, problem: &Problem) {
-    if let Some(flag_set) = &problem.flag_set {
+    if problem.kind == ProblemKind::InvalidKeys {
+        // semaphore `tellProblem`: a key or `public` is wrong, the operator has to act
+        tracing::error!(
+            file = %file,
+            reason = %problem.reason,
+            keptPrevious = problem.kept,
+            serving = problem.serving(),
+            "{MSG_NOT_USABLE}"
+        );
+    } else if let Some(flag_set) = &problem.flag_set {
         tracing::warn!(
             file = %file,
             reason = %problem.reason,
             keptPrevious = problem.kept,
             serving = problem.serving(),
             flagSet = %flag_set,
-            "{MSG_NOT_USABLE}"
-        );
-    } else if problem.reason.contains(EMPTY_KEY) {
-        // a key lost its value, for example in a template: the operator has to act
-        tracing::error!(
-            file = %file,
-            reason = %problem.reason,
-            keptPrevious = problem.kept,
-            serving = problem.serving(),
             "{MSG_NOT_USABLE}"
         );
     } else {

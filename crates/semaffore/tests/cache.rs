@@ -46,7 +46,11 @@ impl Site {
             apart: false,
         };
         std::fs::create_dir(site.path("flagsets")).unwrap();
-        std::fs::write(site.path("flagsets/s.yaml"), "flags:\n  - key: f.yaml\n").unwrap();
+        std::fs::write(
+            site.path("flagsets/s.yaml"),
+            "public: true\nflags:\n  - key: f.yaml\n",
+        )
+        .unwrap();
         std::fs::write(site.path("f.yaml"), flag(1)).unwrap();
         site
     }
@@ -845,7 +849,7 @@ fn unreadable_cases() -> [Refusal; 6] {
         Refusal {
             name: "the file of the flags block",
             more: "flags:\n  sources:\n    - {connection: control, key: d/g.yaml}\n",
-            set: "flags:\n  - key: f.yaml\n",
+            set: "public: true\nflags:\n  - key: f.yaml\n",
             unreadable: "d/g.yaml",
             state: "serving",
             status: "401",
@@ -855,7 +859,7 @@ fn unreadable_cases() -> [Refusal; 6] {
         Refusal {
             name: "the prefix of the flags block",
             more: "flags:\n  sources:\n    - {connection: control, prefix: d/}\n",
-            set: "flags:\n  - key: f.yaml\n",
+            set: "public: true\nflags:\n  - key: f.yaml\n",
             unreadable: "d",
             state: "serving",
             status: "401",
@@ -865,7 +869,7 @@ fn unreadable_cases() -> [Refusal; 6] {
         Refusal {
             name: "the prefix of a flag set",
             more: "",
-            set: "flags:\n  - prefix: d/\n",
+            set: "public: true\nflags:\n  - prefix: d/\n",
             unreadable: "d",
             state: "empty",
             status: "401",
@@ -876,7 +880,7 @@ fn unreadable_cases() -> [Refusal; 6] {
         Refusal {
             name: "the only flag file of a flag set",
             more: "",
-            set: "flags:\n  - key: f.yaml\n",
+            set: "public: true\nflags:\n  - key: f.yaml\n",
             unreadable: "f.yaml",
             state: "empty",
             status: "401",
@@ -886,7 +890,7 @@ fn unreadable_cases() -> [Refusal; 6] {
         Refusal {
             name: "one of the flag files of a flag set",
             more: "",
-            set: "flags:\n  - key: f.yaml\n  - key: d/g.yaml\n",
+            set: "public: true\nflags:\n  - key: f.yaml\n  - key: d/g.yaml\n",
             unreadable: "f.yaml",
             state: "serving",
             status: "200",
@@ -896,7 +900,7 @@ fn unreadable_cases() -> [Refusal; 6] {
         Refusal {
             name: "a flag set file beside another",
             more: "",
-            set: "flags:\n  - key: f.yaml\n",
+            set: "public: true\nflags:\n  - key: f.yaml\n",
             unreadable: "flagsets/s.yaml",
             state: "serving",
             status: "401",

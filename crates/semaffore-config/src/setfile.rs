@@ -1,7 +1,9 @@
 //! Flag set files: the S3 form (`flagsource.SetFile`, strict) and the document form (`flagspec.FlagSetFile`).
 
+use serde::de::{Error, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::MEMBER;
 use crate::apikey::ApiKey;
 use crate::error::ConfigError;
 
@@ -30,9 +32,12 @@ fn set_text<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Err
 pub struct SetFile {
     /// Name; defaults to the file name without its extension.
     pub name: Option<String>,
-    /// Plain API keys; none means public. A null entry is an empty key.
-    #[serde(default, deserialize_with = "written_keys")]
+    /// Plain API keys. Every entry is a written string; required unless [`SetFile::public`] is true.
+    #[serde(default, deserialize_with = "strict_keys")]
     pub api_keys: Vec<ApiKey>,
+    /// Serve the flag set to callers without an API key. Only a YAML boolean; cannot be combined with keys.
+    #[serde(default, deserialize_with = "strict_flag")]
+    pub public: bool,
     /// Flag files.
     #[serde(default)]
     pub flags: Vec<Entry>,
@@ -41,14 +46,84 @@ pub struct SetFile {
     pub segments: Vec<Entry>,
 }
 
-/// The keys as `yaml.v3` decodes them into a list of strings: a number, a boolean or a date is its written text. An
-/// empty entry becomes an empty key, which the loader refuses. semaphore drops it, so a list of empty entries only is
-/// public there: a key that lost its value must not publish the set (as with GO Feature Flag, nobody reads it).
-fn written_keys<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<ApiKey>, D::Error> {
-    Ok(Vec::<Option<String>>::deserialize(deserializer)?
+// the problems of `apiKeys` and `public`, in semaphore's words (`flagsource/setfile.go`)
+const WRONG_TYPE: &str = "wrong type";
+const NOT_A_STRING: &str = "apiKeys entries must be strings";
+const NULL_KEY: &str = "apiKeys must not contain a null entry";
+const EMPTY_KEY: &str = "apiKeys must not contain an empty key";
+// marks a reason of the two fields, so that it is told from any other reason of the reader
+const KEYS_MARK: &str = "set-file-keys:";
+
+/// One entry of `apiKeys`: a string as written, not empty. A number, a date or a null is not coerced.
+struct StrictKey(String);
+
+impl<'de> Deserialize<'de> for StrictKey {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Written;
+        impl<'de> Visitor<'de> for Written {
+            type Value = StrictKey;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a string")
+            }
+            fn visit_none<E: Error>(self) -> Result<Self::Value, E> {
+                Err(refused(NULL_KEY))
+            }
+            fn visit_some<D: Deserializer<'de>>(self, from: D) -> Result<Self::Value, D::Error> {
+                let text = from
+                    .deserialize_newtype_struct(MEMBER, Self)
+                    .map_err(|_| refused::<D::Error>(NOT_A_STRING))?;
+                if text.0.is_empty() {
+                    return Err(refused(EMPTY_KEY));
+                }
+                Ok(text)
+            }
+            fn visit_newtype_struct<D: Deserializer<'de>>(
+                self,
+                from: D,
+            ) -> Result<Self::Value, D::Error> {
+                String::deserialize(from).map(StrictKey)
+            }
+        }
+        from.deserialize_option(Written)
+    }
+}
+
+fn refused<E: Error>(reason: &str) -> E {
+    E::custom(format_args!("{KEYS_MARK}{reason}"))
+}
+
+fn strict_keys<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<ApiKey>, D::Error> {
+    let keys = Option::<Vec<StrictKey>>::deserialize(from).map_err(|error| {
+        // an entry says its own reason; anything else is a value that is no list
+        if error.to_string().contains(KEYS_MARK) {
+            error
+        } else {
+            refused(WRONG_TYPE)
+        }
+    })?;
+    Ok(keys
         .into_iter()
-        .map(|key| ApiKey::from(key.unwrap_or_default()))
+        .flatten()
+        .map(|key| ApiKey::from(key.0))
         .collect())
+}
+
+fn strict_flag<'de, D: Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    Option::<bool>::deserialize(from)
+        .map(Option::unwrap_or_default)
+        .map_err(|_| refused(WRONG_TYPE))
+}
+
+/// The reading error of `apiKeys` or `public` as its own variant; any other error as it is.
+fn key_fault(error: ConfigError) -> ConfigError {
+    let ConfigError::Yaml(yaml) = &error else {
+        return error;
+    };
+    let reason = [WRONG_TYPE, NOT_A_STRING, NULL_KEY, EMPTY_KEY]
+        .into_iter()
+        .find(|reason| yaml.message().contains(&format!("{KEYS_MARK}{reason}")));
+    let line = yaml.location().map(crate::error::Location::line);
+    reason.map_or(error, |reason| ConfigError::SetFileKeys { line, reason })
 }
 
 /// The fields of a [`SetFile`] that may be shown.
@@ -78,6 +153,8 @@ impl SetFile {
         let Self {
             name,
             api_keys: _,
+            // no part of what is served, and `/info` digests stay as they were
+            public: _,
             flags,
             segments,
         } = self;
@@ -93,8 +170,9 @@ impl SetFile {
     /// Read a YAML flag set file.
     ///
     /// # Errors
-    /// A YAML error (unknown key, wrong type, more than one document), or [`ConfigError::Invalid`] for a text without
-    /// a document.
+    /// A YAML error (unknown key, wrong type, more than one document), [`ConfigError::SetFileKeys`] for `apiKeys`
+    /// with a null, empty or non-string entry or a `public` that is no boolean, or [`ConfigError::Invalid`] for a
+    /// text without a document. Whether the keys and `public` fit together is for the reader of the flag set.
     ///
     /// # Examples
     ///
@@ -109,7 +187,8 @@ impl SetFile {
     pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
         // `flagsource.ParseSetFile`: no document at all is an empty file, a null document is a set file with nothing
         // in it (it then has no source to serve)
-        ConfigError::read_set_file::<Option<Self>>(text)?
+        ConfigError::read_set_file::<Option<Self>>(text)
+            .map_err(key_fault)?
             .map(Option::unwrap_or_default)
             .ok_or_else(|| ConfigError::invalid("flag set file", "the file is empty"))
     }
