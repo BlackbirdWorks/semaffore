@@ -39,7 +39,8 @@ pub use bootstrap::{
     VERSION, ValkeyTimeouts, valid_name,
 };
 pub use connection::{
-    Connection, FileConnection, S3Connection, Serves, ValkeyConnection, semaphore_serves,
+    ClientBlock, Connection, FileConnection, S3Connection, Serves, ValkeyConnection,
+    semaphore_serves,
 };
 pub use date::{UtcTime, parse_current_date_time};
 pub use error::{ConfigError, Location, ReadFault, YamlError};

@@ -41,6 +41,40 @@ pub struct Serves {
     pub flags: bool,
 }
 
+/// The `client` block of a connection: free-form settings of the client library.
+///
+/// `Debug` prints the names and no value, as an operator may write a password there.
+///
+/// ```
+/// let block: semaffore_config::ClientBlock = yaml_serde::from_str("{Password: hidden}")?;
+/// assert!(block.contains_key("Password"));
+/// assert_eq!(format!("{block:?}"), r#"{"Password"}"#);
+/// # Ok::<(), yaml_serde::Error>(())
+/// ```
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct ClientBlock(BTreeMap<String, Value>);
+
+impl std::ops::Deref for ClientBlock {
+    type Target = BTreeMap<String, Value>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ClientBlock {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl std::fmt::Debug for ClientBlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
 /// A connection of the bootstrap file, by its `type`.
 ///
 /// Every rule that depends on the kind is in the module of the kind and reached through a method below; nothing else in
@@ -133,7 +167,7 @@ impl Connection {
     }
 
     /// The `client` block, and the keys of it that are applied.
-    pub(crate) const fn client_block(
+    pub(crate) fn client_block(
         &self,
     ) -> Option<(&BTreeMap<String, Value>, &'static [&'static str])> {
         match self {

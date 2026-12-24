@@ -87,6 +87,12 @@ impl Location {
     }
 }
 
+const UNKNOWN_FIELD: &str = "unknown field";
+
+/// The fields of the blocks where an unknown key can be a secret, as the reader lists them: a secret reference and
+/// `auth`, where a mis-indented admin key is a key (semaphore tells no name there either).
+const BESIDE_SECRETS: [&str; 2] = ["one of `fromEnv`, `fromEnvB64`, `fromFile`", "`adminKeys`"];
+
 /// A YAML reading error whose text never holds a value of the document: only the position and the key names are shown,
 /// in `Display` and in `Debug`.
 pub struct YamlError {
@@ -117,6 +123,7 @@ impl YamlError {
             "invalid value",
             "invalid length",
             "unknown variant",
+            UNKNOWN_FIELD,
             "unexpected",
         ]
         .iter()
@@ -127,7 +134,17 @@ impl YamlError {
         };
         let (path, tail) = message.split_at(start);
         // the last one: the value stands before what was expected and may hold the same words
-        match tail.rsplit_once(", expected ") {
+        let parts = tail.rsplit_once(", expected ");
+        if tail.starts_with(UNKNOWN_FIELD) {
+            // a key is a name the author wrote and is told, but not where a secret may stand as that name
+            return match parts {
+                Some((_, expected)) if BESIDE_SECRETS.contains(&expected) => {
+                    format!("{path}{UNKNOWN_FIELD}, expected {expected}")
+                }
+                _ => message.to_owned(),
+            };
+        }
+        match parts {
             Some((_, expected)) => format!("{path}invalid value, expected {expected}"),
             None => format!("{path}invalid value"),
         }

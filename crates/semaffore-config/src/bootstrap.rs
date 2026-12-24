@@ -89,13 +89,23 @@ fn valid_env_name(name: &str) -> bool {
 }
 
 /// An admin key: a plain string or a secret reference.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub enum AdminKey {
     /// A plain key.
     Plain(String),
     /// A reference.
     Secret(Secret),
+}
+
+/// A plain key never prints.
+impl std::fmt::Debug for AdminKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plain(_) => f.write_str("Plain(<redacted>)"),
+            Self::Secret(secret) => f.debug_tuple("Secret").field(secret).finish(),
+        }
+    }
 }
 
 /// The `auth` block.
