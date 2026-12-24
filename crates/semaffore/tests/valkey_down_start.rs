@@ -7,7 +7,7 @@
 pub mod from_bootstrap;
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use from_bootstrap::from_bootstrap;
 use semaffore_core::loader::Loader;
@@ -63,18 +63,16 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
         "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], lookupTimeout: 60s, timeouts: {{connect: 60s, io: 60s}}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\n",
         dir.path().display(),
     );
-    let began = Instant::now();
-    let parts = Box::pin(from_bootstrap(
-        &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
-        &|_| None,
-    ))
+    let parts = tokio::time::timeout(
+        bound(),
+        Box::pin(from_bootstrap(
+            &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
+            &|_| None,
+        )),
+    )
     .await
+    .expect("the wiring waited for the store")
     .unwrap();
-    assert!(
-        began.elapsed() < bound(),
-        "the wiring took {:?}",
-        began.elapsed()
-    );
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
     status.set_adapters(Stores(parts.segment_setup.stores.clone()), None);
@@ -85,13 +83,9 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
         Arc::clone(&status),
     )
     .with_segments(parts.segment_setup);
-    let began = Instant::now();
-    loader.pass().await;
-    assert!(
-        began.elapsed() < bound(),
-        "the pass took {:?}",
-        began.elapsed()
-    );
+    tokio::time::timeout(bound(), loader.pass())
+        .await
+        .expect("the pass waited for the store");
     let state = AppState {
         registry,
         status: Arc::clone(&status),
