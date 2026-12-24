@@ -15,7 +15,7 @@ mod inline;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use arc_swap::ArcSwapOption;
 use semaffore_config::{Flag, Mode, Rule, ScheduledStep, Variations, gojson};
@@ -25,6 +25,7 @@ use serde_json::{Map, Value};
 use sha1::{Digest as _, Sha1};
 use thiserror::Error;
 use tokio::sync::watch;
+use tokio::task::JoinSet;
 
 use held::{Held, Seen};
 use inline::Inliner;
@@ -617,8 +618,11 @@ impl PartialEq for Awaited {
     }
 }
 
-/// What the requests that wait for a build hear of it: nothing until it is done.
-type Heard<T> = watch::Receiver<Option<Result<Arc<T>, EncodeError>>>;
+/// What a build has published: nothing until it is done.
+type Built<T> = Option<Result<Arc<T>, EncodeError>>;
+
+/// What the requests that wait for a build hear of it.
+type Heard<T> = watch::Receiver<Built<T>>;
 
 /// The build under way of one of the two answers, none between two builds. It is swapped without a lock.
 type Flight<T> = ArcSwapOption<Heard<T>>;
@@ -635,39 +639,109 @@ impl<T> Drop for Landing<T> {
     }
 }
 
-/// The answer of the build under way in the slot that `flight` picks, started with the job of `make` when there is
-/// none. The job has a task of its own: a request that is dropped ends its own wait and nothing else.
-async fn shared<T, J>(
-    kept: &Arc<Kept>,
+/// The owner of the builds that run on blocking threads, so that a stop can wait for them: a request that is dropped
+/// leaves its build running. A clone is the same owner.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::inprocess::Builds;
+///
+/// # #[tokio::main(flavor = "current_thread")]
+/// # async fn main() {
+/// Builds::default().ended().await;
+/// # }
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct Builds(Arc<Mutex<JoinSet<()>>>);
+
+impl Builds {
+    fn running(&self) -> MutexGuard<'_, JoinSet<()>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn spawn(&self, build: impl FnOnce() + Send + 'static) {
+        let mut running = self.running();
+        // the ones that ended are let go here, so that the set holds what runs and little more
+        while running.try_join_next().is_some() {}
+        running.spawn_blocking(build);
+    }
+
+    /// Waits until no build runs. Call it once nothing asks for an answer any more.
+    pub async fn ended(&self) {
+        loop {
+            // taken out, so that no lock is held across the wait
+            let mut running = std::mem::take(&mut *self.running());
+            if running.is_empty() {
+                return;
+            }
+            while running.join_next().await.is_some() {}
+        }
+    }
+}
+
+/// The build under way in the slot that `flight` picks. When there is none, a new one is put there, and the caller gets
+/// what it has to publish its answer with.
+fn claim<T>(
+    kept: &Kept,
     flight: fn(&Kept) -> &Flight<T>,
-    make: impl FnOnce() -> J + Send,
-) -> Result<Arc<T>, EncodeError>
-where
-    T: Send + Sync + 'static,
-    J: FnOnce() -> Result<Arc<T>, EncodeError> + Send + 'static,
-{
+) -> (Heard<T>, Option<watch::Sender<Built<T>>>) {
     let (publish, heard) = watch::channel(None);
     let before =
         flight(kept).compare_and_swap(&None::<Arc<Heard<T>>>, Some(Arc::new(heard.clone())));
-    let running = before.as_ref().map(|running| Heard::clone(running));
-    let mut heard = running.unwrap_or_else(|| {
-        let landing = Landing(Arc::clone(kept), flight);
-        let job = make();
-        tokio::task::spawn_blocking(move || {
-            // a local, so that a panic frees the slot before the waiters hear that nothing comes
-            let landing = landing;
-            let answer = job();
-            drop(landing);
-            publish.send_replace(Some(answer));
-        });
-        heard
-    });
+    before.as_ref().map_or_else(
+        || (heard, Some(publish)),
+        |running| (Heard::clone(running), None),
+    )
+}
+
+async fn answer_of<T: Send + Sync>(mut heard: Heard<T>) -> Result<Arc<T>, EncodeError> {
     heard
         .wait_for(Option::is_some)
         .await
         .ok()
         .and_then(|made| made.clone())
         .unwrap_or(Err(EncodeError))
+}
+
+/// The answer of a build in the slot that `flight` picks, started with the job of `make` when there is none. The job has
+/// a task of its own, which `builds` owns: a request that is dropped ends its own wait and nothing else.
+///
+/// A build that was under way when this call came may be of older members than the caller has heard of. Its answer is
+/// not taken: `current` gives the one of the members of now when it is there, and otherwise the call waits for the next
+/// build, which starts after this call came. So one call waits for two builds at most, whatever changes meanwhile.
+async fn shared<T, J>(
+    (kept, builds): (&Arc<Kept>, &Builds),
+    flight: fn(&Kept) -> &Flight<T>,
+    current: impl Fn() -> Option<Result<Arc<T>, EncodeError>> + Send + Sync,
+    make: impl FnOnce() -> J + Send,
+) -> Result<Arc<T>, EncodeError>
+where
+    T: Send + Sync + 'static,
+    J: FnOnce() -> Result<Arc<T>, EncodeError> + Send + 'static,
+{
+    let (mut heard, mut publish) = claim(kept, flight);
+    if publish.is_none() {
+        // for its end alone
+        let _ = answer_of(heard).await;
+        if let Some(answer) = current() {
+            return answer;
+        }
+        // the slot is free of that build: it left it before it published
+        (heard, publish) = claim(kept, flight);
+    }
+    if let Some(publish) = publish {
+        let landing = Landing(Arc::clone(kept), flight);
+        let job = make();
+        builds.spawn(move || {
+            // a local, so that a panic frees the slot before the waiters hear that nothing comes
+            let landing = landing;
+            let answer = job();
+            drop(landing);
+            publish.send_replace(Some(answer));
+        });
+    }
+    answer_of(heard).await
 }
 
 #[derive(Debug, Default)]
@@ -874,7 +948,8 @@ impl FlagSetState {
     /// [`Self::flag_change`] for a caller that must not do the work itself: the answer that is there, or the one of the
     /// job that `make` gives, which calls [`Self::flag_change`] on a blocking thread of the tokio runtime. At most one
     /// such job runs at a time for this flag set, whatever the number of callers and whether or not they wait for it to
-    /// end.
+    /// end; `builds` owns it. A caller that finds a job under way does not take an answer of members older than those of
+    /// its call, and waits for one more job at most.
     ///
     /// # Errors
     /// [`EncodeError`] as the job answers it, and when it panics.
@@ -884,6 +959,7 @@ impl FlagSetState {
     /// ```
     /// use std::sync::Arc;
     ///
+    /// use semaffore_core::inprocess::Builds;
     /// use semaffore_core::rulefail::RuleFailureLog;
     /// use semaffore_core::state::FlagSetState;
     ///
@@ -897,12 +973,13 @@ impl FlagSetState {
     ///     Arc::new(RuleFailureLog::new(Default::default())),
     /// ));
     /// let own = Arc::clone(&set);
-    /// let change = set.flag_change_once(None, || move || own.flag_change(None)).await;
+    /// let change = set.flag_change_once(&Builds::default(), None, || move || own.flag_change(None)).await;
     /// assert_eq!(change.map(|change| change.tag.clone()), set.flag_change(None).map(|change| change.tag.clone()));
     /// # }
     /// ```
     pub async fn flag_change_once<J>(
         &self,
+        builds: &Builds,
         in_process: Option<&InProcess>,
         make: impl FnOnce() -> J + Send,
     ) -> Result<Arc<FlagChange>, EncodeError>
@@ -910,10 +987,12 @@ impl FlagSetState {
         J: FnOnce() -> Result<Arc<FlagChange>, EncodeError> + Send + 'static,
     {
         let limits = in_process.map(|on| &on.limits);
-        match self.forms.ready(limits, |made| &made.change) {
-            Some(ready) => ready,
-            None => shared(&self.forms.0, |kept| &kept.change, make).await,
+        let current = || self.forms.ready(limits, |made| &made.change);
+        if let Some(ready) = current() {
+            return ready;
         }
+        let owned = (&self.forms.0, builds);
+        shared(owned, |kept| &kept.change, current, make).await
     }
 
     /// [`Self::flag_configuration`] as [`Self::flag_change_once`] does it for the change.
@@ -926,7 +1005,7 @@ impl FlagSetState {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::inprocess::InProcess;
+    /// use semaffore_core::inprocess::{Builds, InProcess};
     /// use semaffore_core::rulefail::RuleFailureLog;
     /// use semaffore_core::state::FlagSetState;
     ///
@@ -944,25 +1023,34 @@ impl FlagSetState {
     ///     let shown = shown.clone();
     ///     move || own.flag_configuration(&shown)
     /// };
-    /// let made = set.flag_configuration_once(&shown, job).await;
+    /// let made = set.flag_configuration_once(&Builds::default(), &shown, job).await;
     /// assert!(made.is_ok());
     /// # }
     /// ```
     pub async fn flag_configuration_once<J>(
         &self,
+        builds: &Builds,
         in_process: &InProcess,
         make: impl FnOnce() -> J + Send,
     ) -> Result<Arc<Configuration>, EncodeError>
     where
         J: FnOnce() -> Result<Arc<Configuration>, EncodeError> + Send + 'static,
     {
-        match self
-            .forms
-            .ready(Some(&in_process.limits), |made| &made.configuration)
-        {
-            Some(Ok(ready)) if ready.enrichment == in_process.enrichment => Ok(ready),
-            _ => shared(&self.forms.0, |kept| &kept.configuration, make).await,
+        let current = || {
+            let ready = self
+                .forms
+                .ready(Some(&in_process.limits), |made| &made.configuration)?;
+            // one of another enrichment is not the answer for this caller
+            ready
+                .ok()
+                .filter(|made| made.enrichment == in_process.enrichment)
+                .map(Ok)
+        };
+        if let Some(ready) = current() {
+            return ready;
         }
+        let owned = (&self.forms.0, builds);
+        shared(owned, |kept| &kept.configuration, current, make).await
     }
 
     /// The snapshot segments whose first load would let a flag be served with its members: those of the served flags

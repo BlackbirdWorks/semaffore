@@ -83,7 +83,10 @@ pub async fn flag_change(State(state): State<AppState>, request: Request) -> Res
         let (set, in_process) = (Arc::clone(set), in_process.clone());
         move || set.flag_change(in_process.as_deref())
     };
-    let Ok(change) = set.flag_change_once(in_process.as_deref(), make).await else {
+    let Ok(change) = set
+        .flag_change_once(&state.settings.builds, in_process.as_deref(), make)
+        .await
+    else {
         return internal_error();
     };
     if matches_tag(&parts.headers, change.tag.as_bytes()) {
@@ -172,7 +175,10 @@ pub async fn flag_configuration(
         let (set, shown) = (Arc::clone(set), Arc::clone(shown));
         move || set.flag_configuration(&shown)
     };
-    let Ok(configuration) = set.flag_configuration_once(shown, make).await else {
+    let Ok(configuration) = set
+        .flag_configuration_once(&state.settings.builds, shown, make)
+        .await
+    else {
         return json_body(
             StatusCode::INTERNAL_SERVER_ERROR,
             &ConfigurationError {

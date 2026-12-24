@@ -5,7 +5,7 @@
 #![cfg(test)]
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use semaffore_config::ApiKey;
-use semaffore_core::inprocess::{InProcess, InlineLimits};
+use semaffore_core::inprocess::{Builds, InProcess, InlineLimits};
 use semaffore_core::segments::{
     CallBound, ConnStates, Due, Normalize, SegmentSetup, Segments, Store, SystemTicker,
 };
@@ -315,6 +315,135 @@ async fn requests_at_once_share_one_build_of_the_newest_members() {
         relay.query().await,
         json!(r#"(targetingKey in ["alice","member-2"])"#),
     );
+}
+
+/// Ask the flag set for one answer through its flight; a build this call starts says so and waits to be released.
+async fn held_build(
+    builds: Builds,
+    set: Arc<FlagSetState>,
+    change: bool,
+    started: tokio::sync::mpsc::UnboundedSender<()>,
+    release: mpsc::Receiver<()>,
+) -> (String, Vec<u8>) {
+    let own = Arc::clone(&set);
+    let shown = InProcess::default();
+    let hold = move || {
+        let _ = started.send(());
+        let _ = release.recv();
+    };
+    if change {
+        let job = || {
+            move || {
+                let made = own.flag_change(Some(&InProcess::default()));
+                hold();
+                made
+            }
+        };
+        let made = set.flag_change_once(&builds, Some(&shown), job).await;
+        let made = made.expect("a change");
+        (made.tag.clone(), made.body.to_vec())
+    } else {
+        let job = || {
+            move || {
+                let made = own.flag_configuration(&InProcess::default());
+                hold();
+                made
+            }
+        };
+        let made = set.flag_configuration_once(&builds, &shown, job).await;
+        let made = made.expect("a configuration");
+        (made.tag(&[]), made.body(&[]).0.to_vec())
+    }
+}
+
+/// Poll a request once: it has to wait.
+async fn waits<F: Future + Unpin>(request: &mut F, name: &str) {
+    tokio::select! {
+        biased;
+        _ = request => panic!("{name}: the request has to wait"),
+        () = std::future::ready(()) => {}
+    }
+}
+
+/// Wait until the build of `request` is made and held.
+async fn held<F: Future + Unpin>(
+    request: &mut F,
+    started: &mut tokio::sync::mpsc::UnboundedReceiver<()>,
+    name: &str,
+) {
+    tokio::select! {
+        biased;
+        _ = request => panic!("{name}: the build is held"),
+        _ = started.recv() => {}
+    }
+}
+
+/// A request that finds a build of older members under way is not answered with it: the client may hold the change hash
+/// of the newer ones, and would never ask again. It waits for one more build at most, whatever changes meanwhile.
+#[tokio::test]
+async fn a_request_that_joins_a_build_of_older_members_gets_the_newer_ones() {
+    for (name, change, again) in [
+        ("configuration", false, false),
+        ("configuration, changed again", false, true),
+        ("change", true, false),
+        ("change, changed again", true, true),
+    ] {
+        let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
+        relay.put("s", &["alice"]);
+        relay.store.put_version("ver", "1");
+        relay.load().await;
+        let set = relay.state.registry.load().sets().next().cloned();
+        let set = set.expect("a flag set");
+        let (started, mut has_started) = tokio::sync::mpsc::unbounded_channel();
+        let (release, gate) = mpsc::channel();
+        let mut first = Box::pin(held_build(
+            relay.state.settings.builds.clone(),
+            Arc::clone(&set),
+            change,
+            started.clone(),
+            gate,
+        ));
+        held(&mut first, &mut has_started, &format!("{name}, first")).await;
+
+        relay.put("s", &["bob"]);
+        relay.store.put_version("ver", "2");
+        assert_eq!(relay.poll().await, 0, "{name}");
+        let (release_next, gate) = mpsc::channel();
+        let mut second = Box::pin(held_build(
+            relay.state.settings.builds.clone(),
+            Arc::clone(&set),
+            change,
+            started.clone(),
+            gate,
+        ));
+        waits(&mut second, name).await;
+        release.send(()).expect("the first build listens");
+        let old = first.await;
+
+        // the second request starts the build of the newer members
+        held(&mut second, &mut has_started, &format!("{name}, second")).await;
+        let shown = InProcess::default();
+        let current = if change {
+            let made = set.flag_change(Some(&shown)).expect("a change");
+            (made.tag.clone(), made.body.to_vec())
+        } else {
+            let made = set.flag_configuration(&shown).expect("a configuration");
+            (made.tag(&[]), made.body(&[]).0.to_vec())
+        };
+        if again {
+            relay.put("s", &["carol"]);
+            relay.store.put_version("ver", "3");
+            assert_eq!(relay.poll().await, 0, "{name}");
+        }
+        release_next.send(()).expect("the second build listens");
+        let answer = second.await;
+        assert_ne!(answer, old, "{name}: not the answer of the older members");
+        assert_eq!(answer, current, "{name}: the members of its time");
+
+        let [configuration, change_now] = relay.answers(false).await;
+        let (tag, body) = if change { change_now } else { configuration };
+        assert_eq!(answer == (tag, body.into_bytes()), !again, "{name}: now");
+    }
 }
 
 /// A rule over several lines that the parser does not take once it names a segment is served switched off, as semaphore

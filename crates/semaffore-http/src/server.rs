@@ -36,7 +36,7 @@ use crate::spanattr::SpanEntries;
 use crate::streams::{self, StreamGate, StreamRefusal};
 use crate::tls::{CertRegistry, ListenerInfo};
 use semaffore_core::events::EventIntake;
-use semaffore_core::inprocess::InProcess;
+use semaffore_core::inprocess::{Builds, InProcess};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::Snapshot;
@@ -190,6 +190,9 @@ pub struct Settings {
     /// the segments it holds; none: the route of the in-process providers is not there (`server.inProcessEvaluation`,
     /// default off).
     pub in_process: Option<Arc<InProcess>>,
+    /// The owner of the builds of the flag change and flag configuration answers, which run beside the requests: the
+    /// stop of the relay waits for them.
+    pub builds: Builds,
 }
 
 /// The connections of the listeners, by role.
@@ -255,6 +258,7 @@ impl Default for Settings {
             streams: None,
             connections: ListenerConnections::default(),
             in_process: None,
+            builds: Builds::default(),
         }
     }
 }
