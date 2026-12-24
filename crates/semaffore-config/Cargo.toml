@@ -11,10 +11,14 @@ license.workspace = true
 base64.workspace = true
 jiff.workspace = true
 semaffore-yaml = { path = "../semaffore-yaml" }
+# Go's `%q`, for the values that a refusal quotes
+semaffore-rules = { path = "../semaffore-rules" }
 # constant-time comparison of API keys, a word or a vector at a time behind an optimisation barrier
 constant_time_eq = "0.6"
 serde.workspace = true
 yaml_serde.workspace = true
+# whether a URL setting is a URL; already in the tree through the S3 client
+url = "2"
 thiserror.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 

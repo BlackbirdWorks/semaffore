@@ -1,11 +1,13 @@
 //! Per-section rules of the bootstrap file that semaphore's validator applies (`validate.go`, `validate_default.go`,
 //! `validate_rules.go`, `server_settings.go`). Each rule names the key path semaphore reports.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::time;
 
 use serde::Deserialize;
 use serde::de::{Deserializer, Error, Visitor};
+use url::{SyntaxViolation, Url};
 
 use crate::bootstrap::{
     Bootstrap, Credentials, CredentialsKind, DefaultFlagSet, Exporter, FlagEntry, Role, Secret,
@@ -181,8 +183,15 @@ pub fn truncating_opt_i32<'de, D: Deserializer<'de>>(
 pub fn strict_string_list<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<String>, D::Error> {
+    strict_opt_string_list(deserializer).map(Option::unwrap_or_default)
+}
+
+/// [`strict_string_list`] that keeps a written empty list apart from none, as a slice of Go does.
+pub(crate) fn strict_opt_string_list<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
     let items: Option<Vec<StrictText>> = Option::deserialize(deserializer)?;
-    Ok(items.unwrap_or_default().into_iter().map(|t| t.0).collect())
+    Ok(items.map(|items| items.into_iter().map(|t| t.0).collect()))
 }
 
 /// A map of texts written as YAML strings; `null` is an empty map.
@@ -243,36 +252,54 @@ impl Secret {
     }
 }
 
-/// `httpURL` (`validate.go`): an absolute http or https URL with a host and without credentials.
-pub(crate) fn http_url(path: &str, value: &str, errs: &mut Vec<ConfigError>) {
+/// `httpURL` (`validate.go`): an absolute http or https URL with a host and without credentials. Whether it is a URL
+/// is the verdict of the `url` library, which also has no http URL without a host. Gives the URL it read, `None` for
+/// an empty or a refused value.
+pub(crate) fn http_url(path: &str, value: &str, errs: &mut Vec<ConfigError>) -> Option<Url> {
     if value.is_empty() {
-        return;
+        return None;
     }
-    let lower = value.to_ascii_lowercase();
-    let Some(rest) = lower
-        .strip_prefix("http://")
-        .or_else(|| lower.strip_prefix("https://"))
-    else {
+    let Some(url) = web_url(value) else {
         errs.push(invalid(path, "expected an http or https URL"));
-        return;
+        return None;
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    if authority.contains('@') {
+    if has_user(&url) {
         errs.push(invalid(
             path,
             "credentials in the URL are not allowed, use a secret reference",
         ));
-        return;
+        return None;
     }
-    let host_ok = match authority.rsplit_once(':') {
-        Some((host, port)) if !authority.ends_with(']') => {
-            !host.is_empty() && port.chars().all(|c| c.is_ascii_digit())
+    Some(url)
+}
+
+/// `value` as an http or https URL. One that the library reports a backslash in is none: it reads it as a slash, so
+/// `http://a\USER:PASSWORD@h` would be host `a` with the password in its path.
+pub(crate) fn web_url(value: &str) -> Option<Url> {
+    let backslash = Cell::new(false);
+    let note = |violation| {
+        if violation == SyntaxViolation::Backslash {
+            backslash.set(true);
         }
-        _ => !authority.is_empty(),
     };
-    if !host_ok || value.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        errs.push(invalid(path, "expected an http or https URL"));
+    Url::options()
+        .syntax_violation_callback(Some(&note))
+        .parse(value)
+        .ok()
+        .filter(|url| !backslash.get() && matches!(url.scheme(), "http" | "https"))
+}
+
+/// Puts what the library read in place of the text of a checked URL setting, so that what was judged is what is used:
+/// the library takes spaces, line ends or a single slash that a client does not. A text it does not read stays.
+pub(crate) fn as_read(value: &mut Option<String>, form: fn(Url) -> String) {
+    if let Some(url) = value.as_deref().and_then(web_url) {
+        *value = Some(form(url));
     }
+}
+
+/// Whether the URL carries a user name or a password.
+pub(crate) fn has_user(url: &Url) -> bool {
+    !url.username().is_empty() || url.password().is_some()
 }
 
 pub(crate) fn require(path: String, present: bool, errs: &mut Vec<ConfigError>) {

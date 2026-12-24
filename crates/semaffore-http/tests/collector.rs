@@ -4,8 +4,10 @@
 #![cfg(test)]
 
 use semaffore_testhelpers::wait_until;
+use std::future::Future as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::task::Poll;
 use std::time::Duration;
 
 use axum::Router;
@@ -23,10 +25,12 @@ use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
 use semaffore_core::usage::UsageLedger;
 use semaffore_eval::Queries;
 use semaffore_http::collect::{Admission, Budget, COLLECT, CollectError, Limits, decode_events};
+use semaffore_http::listen::{self, Connections, Counted, serve_any};
 use semaffore_http::server::{AppState, MainService, Settings, router};
 use semaffore_testhelpers::capture_logs;
 use semaffore_testhelpers::{FixedClock, capture_all_logs};
 use serde_json::{Map, Value, json};
+use tokio::io::AsyncWriteExt as _;
 use tokio::sync::oneshot;
 use tower::ServiceExt;
 
@@ -571,7 +575,7 @@ async fn a_body_over_the_limit_is_read_no_further() {
     let seen = Arc::clone(&asked);
     let endless = Body::from_stream(futures_util::stream::poll_fn(move |_| {
         seen.fetch_add(1, Ordering::SeqCst);
-        std::task::Poll::Ready(Some(Ok::<_, std::io::Error>(Bytes::from_static(
+        Poll::Ready(Some(Ok::<_, std::io::Error>(Bytes::from_static(
             &[b' '; 1000],
         ))))
     }));
@@ -755,21 +759,30 @@ async fn collected_events_are_not_counted_as_usage() {
     assert_eq!(relay.ledger.drain(), Vec::new());
 }
 
-/// `TestCollectEvalData_Handle_AuthErrorsReturnUnauthorized`: a key that a reload takes away while the body arrives.
+/// `TestCollectEvalData_Handle_AuthErrorsReturnUnauthorized`: a key that a reload takes away, or makes an admin
+/// key, while the body arrives.
 #[tokio::test]
 async fn a_key_revoked_during_the_body_is_refused() {
     let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
     let unauthorized = "{\"message\":\"Unauthorized\"}\n";
-    for (name, body, want) in [
+    for (name, body, becomes_admin, want) in [
         (
             "a good body",
             list(&[FEATURE]),
+            false,
             (StatusCode::UNAUTHORIZED, unauthorized),
         ),
         (
             "a bad body is told first",
             "{".to_owned(),
+            false,
             (StatusCode::BAD_REQUEST, INVALID),
+        ),
+        (
+            "the key became an admin key",
+            list(&[FEATURE]),
+            true,
+            (StatusCode::UNAUTHORIZED, unauthorized),
         ),
     ] {
         let sink = Recorder::new(u64::MAX, None);
@@ -779,8 +792,14 @@ async fn a_key_revoked_during_the_body_is_refused() {
             vec![ApiKey::from(key.clone())],
         );
         let registry = Arc::clone(&relay.registry);
+        let admin = ApiKey::from(key.clone());
         let stream = futures_util::stream::once(async move {
-            registry.store(Snapshot::new(Vec::new()));
+            if becomes_admin {
+                // the flag set still holds the key
+                registry.set_admin_keys(vec![admin]);
+            } else {
+                registry.store(Snapshot::new(Vec::new()));
+            }
             Ok::<_, std::io::Error>(Bytes::from(body))
         });
         let mut request = post(Body::from_stream(stream));
@@ -791,6 +810,108 @@ async fn a_key_revoked_during_the_body_is_refused() {
         assert_eq!((status, body.as_str()), want, "{name}");
         assert_eq!(relay.events.counts(), EventCounts::default(), "{name}");
         assert!(sink.keys().is_empty(), "{name}");
+    }
+}
+
+/// Holds the hand-over of the `at`th event until the test lets it go.
+struct Stopper {
+    at: u64,
+    seen: AtomicU64,
+    reached: tokio::sync::Notify,
+    released: Mutex<bool>,
+    release: Condvar,
+}
+
+impl EventSink for Stopper {
+    fn takes(&self, _: EventKind) -> bool {
+        true
+    }
+
+    fn accept(&self, _: ClientEvent) -> bool {
+        if self.seen.fetch_add(1, Ordering::SeqCst).saturating_add(1) == self.at {
+            self.reached.notify_one();
+            let released = self.released.lock().unwrap();
+            drop(self.release.wait_while(released, |released| !*released));
+        }
+        true
+    }
+}
+
+impl Stopper {
+    fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.release.notify_all();
+    }
+}
+
+/// `TestCollectEvalData_Handler_cancellation`: a client that leaves while its events are handed over. The events up to
+/// then are taken, the others are not, and the request is not counted as received.
+#[tokio::test]
+async fn a_client_that_leaves_stops_the_hand_over() {
+    const EVENTS: usize = 1000;
+    let body = list(&[FEATURE; EVENTS]);
+    for (name, at) in [
+        ("it leaves at the first event", 1),
+        ("it leaves at the twentieth event", 20),
+    ] {
+        let sink = Arc::new(Stopper {
+            at,
+            seen: AtomicU64::new(0),
+            reached: tokio::sync::Notify::new(),
+            released: Mutex::new(false),
+            release: Condvar::new(),
+        });
+        let mut relay = relay(None, Limits::default(), Vec::new());
+        let shared: Arc<dyn EventSink> = Arc::<Stopper>::clone(&sink);
+        let events = Arc::new(EventIntake::new(shared));
+        let budget = Arc::clone(&relay.budget);
+        relay.events = Arc::clone(&events);
+        relay.app = router(AppState {
+            registry: Arc::clone(&relay.registry),
+            status: Arc::new(Status::new()),
+            clock: Arc::new(FixedClock::epoch()),
+            settings: Arc::new(Settings {
+                collector: Limits::default(),
+                events: Arc::clone(&events),
+                collector_budget: Arc::clone(&budget),
+                ..Settings::default()
+            }),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let connections = Arc::new(Connections::default());
+        let server = tokio::spawn(serve_any(
+            Counted::new(listener, Arc::clone(&connections)),
+            relay.app.clone(),
+            None,
+            listen::Limits::api(false, Duration::from_secs(1)),
+            std::future::pending::<()>(),
+        ));
+        let whole = Limits::default().body_bytes;
+        let free = budget.free(whole);
+        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+        let head = format!(
+            "POST {COLLECT} HTTP/1.1\r\nHost: relay\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        client.write_all(head.as_bytes()).await.unwrap();
+        client.write_all(body.as_bytes()).await.unwrap();
+        sink.reached.notified().await;
+        drop(client);
+        let every = Duration::from_millis(5);
+        let bound = Duration::from_secs(10);
+        let closed = wait_until(every, bound, async || connections.open() == 0).await;
+        sink.release();
+        assert!(closed, "{name}: the connection stays open");
+        let ended = wait_until(every, bound, async || budget.free(whole) == free).await;
+        assert!(ended, "{name}: the task holds its bytes");
+        assert_eq!(sink.seen.load(Ordering::SeqCst), at, "{name}");
+        let want = EventCounts {
+            ingested: at,
+            ..EventCounts::default()
+        };
+        assert_eq!(events.counts(), want, "{name}");
+        server.abort();
     }
 }
 
@@ -1610,4 +1731,162 @@ async fn the_log_line_counts_every_oversized_event() {
     assert_eq!(got, (StatusCode::OK, ingested(1)));
     assert_eq!(logs.lines_with("oversized=2"), 1, "{}", logs.text());
     assert!(!logs.text().contains(&long), "an event in a log line");
+}
+
+/// The relay of the hand-over rows, with `sink` behind the data collector.
+fn relay_over(sink: Arc<dyn EventSink>) -> Relay {
+    let mut relay = relay(None, Limits::default(), Vec::new());
+    let events = Arc::new(EventIntake::new(sink));
+    relay.events = Arc::clone(&events);
+    relay.app = router(AppState {
+        registry: Arc::clone(&relay.registry),
+        status: Arc::new(Status::new()),
+        clock: Arc::new(FixedClock::epoch()),
+        settings: Arc::new(Settings {
+            collector: Limits::default(),
+            events,
+            collector_budget: Arc::clone(&relay.budget),
+            ..Settings::default()
+        }),
+    });
+    relay
+}
+
+/// `TestCollectEvalData_Handler_cancellation` for a body of 64KiB or less: a request that is given up takes no more
+/// events. The request is polled by hand: the hand-over gives way before each event.
+#[tokio::test]
+async fn a_small_request_given_up_takes_no_more_events() {
+    let heavy = heavy_event();
+    let mut oversized = vec![heavy.as_str(); 70];
+    oversized.extend([TRACKED; 40]);
+    let oversized = list(&oversized);
+    let admission = Admission {
+        limit: 200,
+        has_flag: &|_| true,
+        takes: &|_| true,
+    };
+    let decoded = decode_events(oversized.as_bytes(), &admission).unwrap();
+    let heavy_kept = u64::try_from(decoded.events.len()).unwrap() - 40;
+    assert!(decoded.oversized > 0 && heavy_kept > 0);
+    let plain = list(&[FEATURE; 200]);
+    for (name, body, taken, dropped) in [
+        (
+            "cancelled before the request: no event is taken",
+            &plain,
+            0,
+            0,
+        ),
+        (
+            "cancelled while the twentieth event is taken: the others are not",
+            &plain,
+            20,
+            0,
+        ),
+        (
+            "cancelled after events that did not fit: they stay counted",
+            &oversized,
+            heavy_kept + 1,
+            decoded.oversized,
+        ),
+    ] {
+        assert!(body.len() <= 64 << 10, "{name}: {}", body.len());
+        let sink = Recorder::new(u64::MAX, None);
+        let shared: Arc<dyn EventSink> = Arc::<Recorder>::clone(&sink);
+        let relay = relay_over(shared);
+        let mut request = Box::pin(relay.app.clone().oneshot(post(body.clone())));
+        loop {
+            let answered = std::future::poll_fn(|context| {
+                Poll::Ready(request.as_mut().poll(context).is_ready())
+            })
+            .await;
+            assert!(!answered, "{name}: answered");
+            if sink.entered() >= taken {
+                break;
+            }
+        }
+        drop(request);
+        assert_eq!(sink.entered(), taken, "{name}");
+        let want = EventCounts {
+            ingested: taken,
+            oversized: dropped,
+            ..EventCounts::default()
+        };
+        assert_eq!(relay.events.counts(), want, "{name}");
+    }
+}
+
+/// Exporters that close the client's connection while they take the event `at`.
+struct Leaver {
+    at: u64,
+    seen: AtomicU64,
+    client: Mutex<Option<std::net::TcpStream>>,
+}
+
+impl EventSink for Leaver {
+    fn takes(&self, _: EventKind) -> bool {
+        true
+    }
+
+    fn accept(&self, _: ClientEvent) -> bool {
+        if self.seen.fetch_add(1, Ordering::SeqCst).saturating_add(1) == self.at {
+            drop(self.client.lock().unwrap().take());
+        }
+        true
+    }
+}
+
+/// The same over a connection: `hyper` sees that the client of a small request has left.
+#[tokio::test]
+async fn a_client_that_leaves_stops_the_hand_over_of_a_small_body() {
+    use std::io::Write as _;
+
+    let body = list(&[FEATURE; 200]);
+    assert!(body.len() <= 64 << 10);
+    let sink = Arc::new(Leaver {
+        at: 20,
+        seen: AtomicU64::new(0),
+        client: Mutex::new(None),
+    });
+    let shared: Arc<dyn EventSink> = Arc::<Leaver>::clone(&sink);
+    let relay = relay_over(shared);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let connections = Arc::new(Connections::default());
+    let server = tokio::spawn(serve_any(
+        Counted::new(listener, Arc::clone(&connections)),
+        relay.app.clone(),
+        None,
+        listen::Limits::api(false, Duration::from_secs(1)),
+        std::future::pending::<()>(),
+    ));
+    let mut client = std::net::TcpStream::connect(address).unwrap();
+    let request = format!(
+        "POST {COLLECT} HTTP/1.1\r\nHost: relay\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    client.write_all(request.as_bytes()).unwrap();
+    *sink.client.lock().unwrap() = Some(client);
+    let every = Duration::from_millis(5);
+    let bound = Duration::from_secs(10);
+    let closed = wait_until(every, bound, async || {
+        sink.seen.load(Ordering::SeqCst) >= 20 && connections.open() == 0
+    })
+    .await;
+    assert!(closed, "the connection stays open");
+    assert_eq!(sink.seen.load(Ordering::SeqCst), 20);
+    let want = EventCounts {
+        ingested: 20,
+        ..EventCounts::default()
+    };
+    assert_eq!(relay.events.counts(), want);
+    server.abort();
+}
+
+/// An event whose map is within the bounds of an event and costs many times its bytes to copy.
+fn heavy_event() -> String {
+    let entries: Vec<String> = (0..60).map(|i| format!(r#""{i}":{{"":{{}}}}"#)).collect();
+    format!(
+        r#"{{"kind":"tracking","key":"k","evaluationContext":{{{}}}}}"#,
+        entries.join(",")
+    )
 }

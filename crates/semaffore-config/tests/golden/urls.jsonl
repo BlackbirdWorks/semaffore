@@ -1,0 +1,157 @@
+{"semaphore":"v1.15.1-0.20261223202542-2ec9cb5020fe"}
+{"url":"://h","baseUrl":"expected an http or https URL","origin":"entry 1 \"://h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":":h","baseUrl":"expected an http or https URL","origin":"entry 1 \":h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":":/h","baseUrl":"expected an http or https URL","origin":"entry 1 \":/h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":":///h","baseUrl":"expected an http or https URL","origin":"entry 1 \":///h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"//h","baseUrl":"expected an http or https URL","origin":"entry 1 \"//h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h","baseUrl":"","origin":""}
+{"url":"http:h","baseUrl":"expected an http or https URL","origin":"entry 1 \"http:h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http:/h","baseUrl":"expected an http or https URL","origin":"entry 1 \"http:/h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http:///h","baseUrl":"expected an http or https URL","origin":"entry 1 \"http:///h\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http//h","baseUrl":"expected an http or https URL","origin":"entry 1 \"http//h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"HTTPS://h","baseUrl":"","origin":""}
+{"url":"HTTPS:h","baseUrl":"expected an http or https URL","origin":"entry 1 \"HTTPS:h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"HTTPS:/h","baseUrl":"expected an http or https URL","origin":"entry 1 \"HTTPS:/h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"HTTPS:///h","baseUrl":"expected an http or https URL","origin":"entry 1 \"HTTPS:///h\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"HTTPS//h","baseUrl":"expected an http or https URL","origin":"entry 1 \"HTTPS//h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"ftp://h","baseUrl":"expected an http or https URL","origin":"entry 1 \"ftp://h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"ftp:h","baseUrl":"expected an http or https URL","origin":"entry 1 \"ftp:h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"ftp:/h","baseUrl":"expected an http or https URL","origin":"entry 1 \"ftp:/h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"ftp:///h","baseUrl":"expected an http or https URL","origin":"entry 1 \"ftp:///h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"ftp//h","baseUrl":"expected an http or https URL","origin":"entry 1 \"ftp//h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"file://h","baseUrl":"expected an http or https URL","origin":"entry 1 \"file://h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"file:h","baseUrl":"expected an http or https URL","origin":"entry 1 \"file:h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"file:/h","baseUrl":"expected an http or https URL","origin":"entry 1 \"file:/h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"file:///h","baseUrl":"expected an http or https URL","origin":"entry 1 \"file:///h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"file//h","baseUrl":"expected an http or https URL","origin":"entry 1 \"file//h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":" http://h","baseUrl":"expected an http or https URL","origin":"entry 1 \" http://h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h ","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://h \": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"ht\ttp://h","baseUrl":"expected an http or https URL","origin":"entry 1 \"ht\\ttp://h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h\n","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://h\\n\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"1http://h","baseUrl":"expected an http or https URL","origin":"entry 1 \"1http://h\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://example.com","baseUrl":"","origin":""}
+{"url":"http://my_minio","baseUrl":"","origin":""}
+{"url":"http://a..b","baseUrl":"","origin":""}
+{"url":"http://1.2.3.4","baseUrl":"","origin":""}
+{"url":"http://999.1.1.1","baseUrl":"","origin":""}
+{"url":"http://é.example","baseUrl":"","origin":""}
+{"url":"http://[::1]","baseUrl":"","origin":""}
+{"url":"http://[fd00::1]","baseUrl":"","origin":""}
+{"url":"http://[::ffff:1.2.3.4]","baseUrl":"","origin":""}
+{"url":"http://[1.2.3.4]","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://[1.2.3.4]\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://[x]","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://[x]\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://[v1.a]","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://[v1.a]\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://[]","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://[]\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://[::1","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://[::1\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://::1]","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://::1]\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://::1","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://::1\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://[::1]x","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://[::1]x\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://a[::1]","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://a[::1]\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://[fe80::1%25eth0]","baseUrl":"","origin":""}
+{"url":"http://[fe80::1%eth0]","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://[fe80::1%eth0]\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://[fe80::1%25]","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://[fe80::1%25]\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://[fe80::1%25en%200]","baseUrl":"","origin":""}
+{"url":"http://[%3A%3A1]","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://[%3A%3A1]\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://{host}","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://{host}\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://${HOST}","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://${HOST}\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://ex%20ample.com","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://ex%20ample.com\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h%25","baseUrl":"","origin":""}
+{"url":"http://h%C3%A9","baseUrl":"","origin":""}
+{"url":"http://h%41","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://h%41\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h%zz","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://h%zz\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h%","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://h%\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://a|b","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://a|b\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://a\\b","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://a\\\\b\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://a b","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://a b\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://a<b>","baseUrl":"","origin":""}
+{"url":"http://a\"b","baseUrl":"","origin":""}
+{"url":"http://a^b","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://a^b\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://a`b","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://a`b\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://a b","baseUrl":"","origin":""}
+{"url":"http://a\u0000b","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://a\\x00b\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL0Bo","baseUrl":"credentials in the URL are not allowed, use a secret reference","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL0A5OTkuMS4xLjE=","baseUrl":"credentials in the URL are not allowed, use a secret reference","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL0A=","baseUrl":"expected an http or https URL","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL3VAaA==","baseUrl":"credentials in the URL are not allowed, use a secret reference","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL3VAOTk5LjEuMS4x","baseUrl":"credentials in the URL are not allowed, use a secret reference","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL3VA","baseUrl":"expected an http or https URL","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL3U6cEBo","baseUrl":"credentials in the URL are not allowed, use a secret reference","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL3U6cEA5OTkuMS4xLjE=","baseUrl":"credentials in the URL are not allowed, use a secret reference","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL3U6cEA=","baseUrl":"expected an http or https URL","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL8OpQGg=","baseUrl":"expected an http or https URL","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL8OpQDk5OS4xLjEuMQ==","baseUrl":"expected an http or https URL","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL8OpQA==","baseUrl":"expected an http or https URL","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL3UgdkBo","baseUrl":"expected an http or https URL","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL3UgdkA5OTkuMS4xLjE=","baseUrl":"expected an http or https URL","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL3UgdkA=","baseUrl":"expected an http or https URL","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://:","baseUrl":"","origin":"entry 1 \"https://:\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://:80","baseUrl":"","origin":"entry 1 \"https://:80\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://:65535","baseUrl":"","origin":"entry 1 \"https://:65535\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://:65536","baseUrl":"","origin":"entry 1 \"https://:65536\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://:-1","baseUrl":"expected an http or https URL","origin":"entry 1 \"https://:-1\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://:x","baseUrl":"expected an http or https URL","origin":"entry 1 \"https://:x\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://::","baseUrl":"expected an http or https URL","origin":"entry 1 \"https://::\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://:80:80","baseUrl":"expected an http or https URL","origin":"entry 1 \"https://:80:80\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://h:","baseUrl":"","origin":""}
+{"url":"https://h:80","baseUrl":"","origin":""}
+{"url":"https://h:65535","baseUrl":"","origin":""}
+{"url":"https://h:65536","baseUrl":"","origin":""}
+{"url":"https://h:-1","baseUrl":"expected an http or https URL","origin":"entry 1 \"https://h:-1\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://h:x","baseUrl":"expected an http or https URL","origin":"entry 1 \"https://h:x\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://h::","baseUrl":"expected an http or https URL","origin":"entry 1 \"https://h::\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://h:80:80","baseUrl":"expected an http or https URL","origin":"entry 1 \"https://h:80:80\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://[::1]:","baseUrl":"","origin":""}
+{"url":"https://[::1]:80","baseUrl":"","origin":""}
+{"url":"https://[::1]:65535","baseUrl":"","origin":""}
+{"url":"https://[::1]:65536","baseUrl":"","origin":""}
+{"url":"https://[::1]:-1","baseUrl":"expected an http or https URL","origin":"entry 1 \"https://[::1]:-1\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://[::1]:x","baseUrl":"expected an http or https URL","origin":"entry 1 \"https://[::1]:x\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://[::1]::","baseUrl":"expected an http or https URL","origin":"entry 1 \"https://[::1]::\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://[::1]:80:80","baseUrl":"expected an http or https URL","origin":"entry 1 \"https://[::1]:80:80\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h/","baseUrl":"","origin":"entry 1 \"http://h/\": no trailing slash: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h//","baseUrl":"","origin":"entry 1 \"http://h//\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h/a/b/","baseUrl":"","origin":"entry 1 \"http://h/a/b/\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h/.","baseUrl":"","origin":"entry 1 \"http://h/.\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h/%2e","baseUrl":"","origin":"entry 1 \"http://h/%2e\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h/a b","baseUrl":"","origin":"entry 1 \"http://h/a b\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h/é","baseUrl":"","origin":"entry 1 \"http://h/é\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h/%","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://h/%\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h/%zz","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://h/%zz\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h/%00","baseUrl":"","origin":"entry 1 \"http://h/%00\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"b64":"aHR0cDovL2gvYUBi","baseUrl":"","origin":"entry 1 (not shown): no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h/{x}","baseUrl":"","origin":"entry 1 \"http://h/{x}\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h/\\","baseUrl":"","origin":"entry 1 \"http://h/\\\\\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h?","baseUrl":"a query or a fragment is not allowed","origin":"entry 1 \"http://h?\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h?a=b","baseUrl":"a query or a fragment is not allowed","origin":"entry 1 \"http://h?a=b\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h?%zz","baseUrl":"a query or a fragment is not allowed","origin":"entry 1 \"http://h?%zz\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h#","baseUrl":"a query or a fragment is not allowed","origin":"entry 1 \"http://h#\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h#f","baseUrl":"a query or a fragment is not allowed","origin":"entry 1 \"http://h#f\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h#%zz","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://h#%zz\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://h/p?q#f","baseUrl":"a query or a fragment is not allowed","origin":"entry 1 \"http://h/p?q#f\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://localhost:9000","baseUrl":"","origin":""}
+{"url":"http://minio.default.svc.cluster.local:9000/","baseUrl":"","origin":"entry 1 \"http://minio.default.svc.cluster.local:9000/\": no trailing slash: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://my_minio:9000","baseUrl":"","origin":""}
+{"url":"http://[::1]:4566","baseUrl":"","origin":""}
+{"url":"http://[::1]:9000/","baseUrl":"","origin":"entry 1 \"http://[::1]:9000/\": no trailing slash: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://[fd00::1]:9000/path","baseUrl":"","origin":"entry 1 \"http://[fd00::1]:9000/path\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://[fe80::1%25eth0]:9000","baseUrl":"","origin":""}
+{"url":"HTTPS://Flags.Example.com","baseUrl":"","origin":""}
+{"url":"https://flags.example.com/","baseUrl":"","origin":"entry 1 \"https://flags.example.com/\": no trailing slash: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://flags.example.com/base/path","baseUrl":"","origin":"entry 1 \"https://flags.example.com/base/path\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://s3.eu-west-1.amazonaws.com","baseUrl":"","origin":""}
+{"url":"https://s3.eu-west-1.amazonaws.com:443","baseUrl":"","origin":""}
+{"url":"http://minio:80","baseUrl":"","origin":""}
+{"url":"https://sts.amazonaws.com","baseUrl":"","origin":""}
+{"b64":"aHR0cHM6Ly91c2VyOnB3QHMzLmV4YW1wbGUuY29t","baseUrl":"credentials in the URL are not allowed, use a secret reference","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"localhost:9000","baseUrl":"expected an http or https URL","origin":"entry 1 \"localhost:9000\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":" http://localhost:9000","baseUrl":"expected an http or https URL","origin":"entry 1 \" http://localhost:9000\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://localhost:9000 ","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://localhost:9000 \": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://::1:9000","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://::1:9000\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://[fe80::1%eth0]:9000","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://[fe80::1%eth0]:9000\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://{host}:9000","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://{host}:9000\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://${HOST}:9000","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://${HOST}:9000\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://a|b:9000","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://a|b:9000\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://a\\b:9000","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://a\\\\b:9000\": expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"https://app.example.com:8443","baseUrl":"","origin":""}
+{"b64":"aHR0cDovL2FcdTpwQGg=","baseUrl":"expected an http or https URL","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}
