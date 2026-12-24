@@ -82,15 +82,17 @@ async fn run(
     let mut prepared = Rig::prepare(&files, "").await;
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
     stores.insert("mem".to_owned(), Arc::<MemoryStore>::clone(&store));
-    prepared.loader = prepared.loader.with_segments(SegmentSetup {
-        call: semaffore_core::segments::CallBound::default(),
-        stores,
-        prefixes: BTreeMap::default(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        states: semaffore_core::segments::ConnStates::default(),
-        max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+    prepared.loader = prepared.loader.with(|loader| {
+        loader.with_segments(SegmentSetup {
+            call: semaffore_core::segments::CallBound::default(),
+            stores,
+            prefixes: BTreeMap::default(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            states: semaffore_core::segments::ConnStates::default(),
+            max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
+        })
     });
     prepared.loader.pass().await;
     let exporter = InMemorySpanExporter::default();
@@ -505,15 +507,17 @@ async fn readyz_waits_for_the_first_dial_of_the_segment_stores_in_use() {
         let mut prepared = Rig::prepare(&files, "").await;
         let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
         stores.insert("mem".to_owned(), Arc::<Undialled>::clone(&store));
-        prepared.loader = prepared.loader.with_segments(SegmentSetup {
-            call: semaffore_core::segments::CallBound::default(),
-            stores,
-            prefixes: BTreeMap::default(),
-            clock: Arc::new(ManualTicker::default()),
-            lru: None,
-            states: semaffore_core::segments::ConnStates::default(),
-            max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+        prepared.loader = prepared.loader.with(|loader| {
+            loader.with_segments(SegmentSetup {
+                call: semaffore_core::segments::CallBound::default(),
+                stores,
+                prefixes: BTreeMap::default(),
+                clock: Arc::new(ManualTicker::default()),
+                lru: None,
+                states: semaffore_core::segments::ConnStates::default(),
+                max_id: 0,
+                normalize: semaffore_core::segments::Normalize::None,
+            })
         });
         prepared.loader.pass().await;
         let clock = Arc::new(ManualTicker::default());
@@ -560,15 +564,17 @@ async fn readyz_waits_for_no_snapshot_of_a_store_that_does_not_connect() {
         ];
         let mut prepared = Rig::prepare(&files, "").await;
         let shared: Arc<dyn Store> = Arc::<Undialled>::clone(&store);
-        prepared.loader = prepared.loader.with_segments(SegmentSetup {
-            call: semaffore_core::segments::CallBound::default(),
-            stores: [("mem".to_owned(), shared)].into(),
-            prefixes: BTreeMap::default(),
-            clock: Arc::new(ManualTicker::default()),
-            lru: None,
-            states: semaffore_core::segments::ConnStates::default(),
-            max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+        prepared.loader = prepared.loader.with(|loader| {
+            loader.with_segments(SegmentSetup {
+                call: semaffore_core::segments::CallBound::default(),
+                stores: [("mem".to_owned(), shared)].into(),
+                prefixes: BTreeMap::default(),
+                clock: Arc::new(ManualTicker::default()),
+                lru: None,
+                states: semaffore_core::segments::ConnStates::default(),
+                max_id: 0,
+                normalize: semaffore_core::segments::Normalize::None,
+            })
         });
         prepared.loader.pass().await;
         prepared.state.settings = Arc::new(ServerSettings {

@@ -176,15 +176,17 @@ async fn the_bounds_of_the_segments_come_from_the_bootstrap_file() {
         ];
         let extra = format!("  inProcessEvaluation: {{enabled: true{settings}}}\n");
         let mut prepared = Box::pin(Rig::prepare(&files, &extra)).await;
-        prepared.loader = prepared.loader.with_segments(SegmentSetup {
-            states: ConnStates::default(),
-            call: CallBound::default(),
-            stores: BTreeMap::new(),
-            prefixes: BTreeMap::new(),
-            clock: Arc::new(ManualTicker::default()),
-            lru: None,
-            max_id: 0,
-            normalize: Normalize::None,
+        prepared.loader = prepared.loader.with(|loader| {
+            loader.with_segments(SegmentSetup {
+                states: ConnStates::default(),
+                call: CallBound::default(),
+                stores: BTreeMap::new(),
+                prefixes: BTreeMap::new(),
+                clock: Arc::new(ManualTicker::default()),
+                lru: None,
+                max_id: 0,
+                normalize: Normalize::None,
+            })
         });
         Box::pin(prepared.loader.pass()).await;
         let rig = prepared.serve().await;

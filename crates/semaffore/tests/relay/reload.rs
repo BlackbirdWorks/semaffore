@@ -12,7 +12,7 @@ use crate::{capture, decode};
 use jiff::Timestamp;
 use semaffore_core::evaluation::evaluate_one_in;
 use semaffore_core::lanes::LaneKey;
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+use semaffore_core::loader::{Loader, LoaderConfig, LoaderStats, PassReport, SetSource};
 use semaffore_core::poll::{
     Awaited, CHECK_RETRY_EVERY, Check, Class, PollSettings, Polling, Spread, StartGate, Waiter,
     run_after_connections_refreshable,
@@ -139,7 +139,7 @@ impl Source for Mem {
 }
 
 struct Rig {
-    loader: Loader,
+    loader: semaffore_testhelpers::Steps,
     registry: Arc<Registry>,
     status: Arc<Status>,
 }
@@ -161,12 +161,12 @@ fn rig_at(mem: &Arc<Mem>, prefix: Option<&str>, key: Option<&str>) -> Rig {
     };
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
-    let loader = Loader::new(
+    let loader = semaffore_testhelpers::Steps::new(Loader::new(
         cfg,
         BTreeMap::from([("mem".to_owned(), source)]),
         Arc::clone(&registry),
         Arc::clone(&status),
-    );
+    ));
     Rig {
         loader,
         registry,
@@ -1187,7 +1187,7 @@ impl Wired {
 
 fn wired_rig(mem: &Arc<Mem>) -> (Loader, Arc<Registry>, Arc<Status>) {
     let rig = rig_over(mem);
-    (rig.loader, rig.registry, rig.status)
+    (rig.loader.into_loader(), rig.registry, rig.status)
 }
 
 /// The start gate against the first pass (semaphore: `Readiness.Ready` and `firstPullWait`, `TestStartup_GatedConnection`
@@ -1363,15 +1363,17 @@ const STATIC_SEGMENTS: &str =
 
 fn segments_rig(mem: &Arc<Mem>) -> Rig {
     let mut rig = rig_over(mem);
-    rig.loader = rig.loader.with_segments(SegmentSetup {
-        call: semaffore_core::segments::CallBound::default(),
-        states: semaffore_core::segments::ConnStates::default(),
-        stores: BTreeMap::new(),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+    rig.loader = rig.loader.with(|loader| {
+        loader.with_segments(SegmentSetup {
+            call: semaffore_core::segments::CallBound::default(),
+            states: semaffore_core::segments::ConnStates::default(),
+            stores: BTreeMap::new(),
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
+        })
     });
     rig
 }
@@ -1500,8 +1502,8 @@ async fn a_build_that_is_not_served_keeps_the_segment_provider() {
         },
         Case {
             name: "the request limit cuts the build",
-            flags: "f.yaml",
-            throttled: Some("f.yaml"),
+            flags: "cut.yaml",
+            throttled: Some("cut.yaml"),
         },
     ];
     for case in cases {
@@ -1518,15 +1520,21 @@ async fn a_build_that_is_not_served_keeps_the_segment_provider() {
             ),
         );
         mem.put("f.yaml", &flag_file(2));
+        // valid, so a pass that reads it serves another value
+        mem.put("cut.yaml", &flag_file(2));
         *mem.throttled.lock().unwrap() = case.throttled.map(str::to_owned);
         rig.loader.pass().await;
         assert_eq!(value(&rig, "f").await, Some(1), "{}: refused", case.name);
+        if mem.throttled.lock().unwrap().take().is_some() {
+            // the round of a cut pass keeps its listings: a pass that reads the rest ends it, so the next one lists anew
+            mem.put("cut.yaml", BROKEN);
+            rig.loader.pass().await;
+            assert_eq!(value(&rig, "f").await, Some(1), "{}: read", case.name);
+        }
 
         mem.put("sets/s.yaml", SEGMENTS_SET);
-        *mem.throttled.lock().unwrap() = None;
         *mem.fail_prefix.lock().unwrap() = Some("segs.yaml".to_owned());
-        // a pass of the one place drops the listings that a cut round kept, so it sees the revert
-        rig.loader.pass_place(Some(0)).await;
+        rig.loader.pass().await;
         assert_eq!(value(&rig, "f").await, Some(2), "{}: served", case.name);
         assert!(defines_beta(&rig), "{}: the listing fails", case.name);
     }
@@ -1545,7 +1553,7 @@ async fn refuse_then_revert_while_listing_fails(
     rig.loader.pass().await;
     mem.put("sets/s.yaml", set);
     *mem.fail_prefix.lock().unwrap() = Some(failing.to_owned());
-    rig.loader.pass_place(Some(0)).await;
+    rig.loader.pass().await;
 }
 
 const REFUSED_WITH_OTHER_SEGMENTS: &str =
@@ -1833,7 +1841,9 @@ async fn a_due_step_of_a_shared_flag_file_is_advanced_once() {
     mem.put("f.yaml", &stepped);
     let clock = Arc::new(Movable(AtomicI64::new(0)));
     let mut rig = rig_over(&mem);
-    rig.loader = rig.loader.with_clock(Arc::<Movable>::clone(&clock));
+    rig.loader = rig
+        .loader
+        .with(|loader| loader.with_clock(Arc::<Movable>::clone(&clock)));
     rig.loader.pass().await;
     let after: Timestamp = "2025-01-01T00:00:00Z".parse().unwrap();
     clock.0.store(after.as_second(), Ordering::SeqCst);
@@ -1907,15 +1917,21 @@ async fn a_cut_build_keeps_the_served_segments_file() {
     let mem = segments_bucket();
     let mut rig = segments_rig(&mem);
     rig.loader.pass().await;
-    mem.put("sets/s.yaml", SET);
+    mem.put("sets/s.yaml", &SET.replace("f.yaml", "cut.yaml"));
     mem.put("f.yaml", &flag_file(2));
-    *mem.throttled.lock().unwrap() = Some("f.yaml".to_owned());
+    // valid, so a pass that reads it serves another value
+    mem.put("cut.yaml", &flag_file(2));
+    *mem.throttled.lock().unwrap() = Some("cut.yaml".to_owned());
     rig.loader.pass().await;
     assert_eq!(value(&rig, "f").await, Some(1), "cut");
     *mem.throttled.lock().unwrap() = None;
+    // the round of the cut pass keeps its listings: a pass that reads the rest ends it, so the next one lists anew
+    mem.put("cut.yaml", BROKEN);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "the rest is refused");
     mem.put("sets/s.yaml", SEGMENTS_SET);
     mem.down.lock().unwrap().insert("segs.yaml".to_owned());
-    rig.loader.pass_place(Some(0)).await;
+    rig.loader.pass().await;
     assert_eq!(value(&rig, "f").await, Some(2), "the read fails");
     assert!(defines_beta(&rig), "the segment is still defined");
 }
@@ -1935,15 +1951,17 @@ async fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     stores.insert("mem".to_owned(), Arc::<MemoryStore>::clone(&store));
     let mut rig = rig_over(&mem);
-    rig.loader = rig.loader.with_segments(SegmentSetup {
-        call: semaffore_core::segments::CallBound::default(),
-        states: semaffore_core::segments::ConnStates::default(),
-        stores,
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+    rig.loader = rig.loader.with(|loader| {
+        loader.with_segments(SegmentSetup {
+            call: semaffore_core::segments::CallBound::default(),
+            states: semaffore_core::segments::ConnStates::default(),
+            stores,
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
+        })
     });
     let told = || {
         let plans = store.declared_plans();
@@ -1989,7 +2007,7 @@ async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() 
     let status = Arc::new(Status::new());
     let loader = Loader::new(cfg, sources, Arc::clone(&registry), Arc::clone(&status));
     let mut rig = segments_rig(&mem);
-    rig.loader = loader.with_segments(SegmentSetup {
+    rig.loader = semaffore_testhelpers::Steps::new(loader.with_segments(SegmentSetup {
         call: semaffore_core::segments::CallBound::default(),
         states: semaffore_core::segments::ConnStates::default(),
         stores: BTreeMap::new(),
@@ -1998,13 +2016,73 @@ async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() 
         lru: None,
         max_id: 0,
         normalize: semaffore_core::segments::Normalize::None,
-    });
+    }));
     (rig.registry, rig.status) = (registry, status);
     rig.loader.pass().await;
     assert!(defines_beta(&rig), "first load");
     mem.put("sets/s.yaml", &set("other"));
     rig.loader.pass().await;
     assert!(!defines_beta(&rig), "the file of the other connection");
+}
+
+/// A build that lost a claim is kept by its lane as soon as a pass of another place releases it, before its own next
+/// pass, as a lane that waits in the relay is told to: the provider of the build it served before is dropped.
+#[tokio::test]
+async fn a_released_build_is_kept_before_the_next_pass_of_its_lane() {
+    let mem = Arc::new(Mem::default());
+    let set = |name: &str, key: &str, segments: &str| {
+        format!(
+            "name: {name}\napiKeys: [{key}]\nflags:\n  - key: f.yaml\nsegments:\n  - key: {segments}.yaml\n"
+        )
+    };
+    mem.put("f.yaml", &flag_file(1));
+    for name in ["before", "after"] {
+        mem.put(&format!("{name}.yaml"), STATIC_SEGMENTS);
+    }
+    mem.put("one/s.yaml", &set("first", KEY, "before"));
+    mem.put("two/s.yaml", &set("second", "second-key", "before"));
+    let source: Arc<dyn Source> = Arc::<Mem>::clone(&mem);
+    let cfg = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: ["one/", "two/"]
+            .map(|prefix| SetSource {
+                connection: "mem".to_owned(),
+                prefix: Some(prefix.to_owned()),
+                key: None,
+            })
+            .into(),
+        default_set: None,
+    };
+    let registry = Arc::new(Registry::new());
+    let loader = Loader::new(
+        cfg,
+        BTreeMap::from([("mem".to_owned(), source)]),
+        Arc::clone(&registry),
+        Arc::new(Status::new()),
+    );
+    let mut loader = semaffore_testhelpers::Steps::new(loader.with_segments(SegmentSetup {
+        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::segments::ConnStates::default(),
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
+    }));
+    loader.pass().await;
+    // the new build of the second claims the key of the first, which keeps it
+    mem.put("two/s.yaml", &set("second", KEY, "after"));
+    loader.pass_of(1).await.unwrap();
+    assert_eq!(
+        loader.stats().segment_providers_held,
+        3,
+        "the loser is not kept: the served one and its own are held"
+    );
+    mem.put("one/s.yaml", &set("first", "another-key", "before"));
+    loader.pass_of(0).await.unwrap();
+    assert!(registry.load().resolve(KEY).is_some(), "released");
+    assert_eq!(loader.stats().segment_providers_held, 2, "and kept");
 }
 
 /// The listing of an entry that a served set file no longer has is not held.
@@ -2026,6 +2104,52 @@ async fn the_listing_of_a_removed_entry_is_not_held() {
     assert_eq!(held(&rig), (1, 0, 1), "one entry");
 }
 
+/// Every lane reads the one registry: a parse that the lanes share is counted once.
+#[tokio::test]
+async fn the_stats_of_the_lanes_count_a_shared_parse_once() {
+    let mem = Arc::new(Mem::default());
+    mem.put("f.yaml", &flag_file(1));
+    mem.put("one/s.yaml", &SET.replace("reload-key", "one-key"));
+    mem.put(
+        "two/s.yaml",
+        &SET.replace("name: s", "name: t")
+            .replace("reload-key", "two-key"),
+    );
+    let source: Arc<dyn Source> = Arc::<Mem>::clone(&mem);
+    let spec = |prefix: &str| SetSource {
+        connection: "mem".to_owned(),
+        prefix: Some(prefix.to_owned()),
+        key: None,
+    };
+    let cfg = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![spec("one/"), spec("two/")],
+        default_set: None,
+    };
+    let mut steps = semaffore_testhelpers::Steps::new(Loader::new(
+        cfg,
+        BTreeMap::from([("mem".to_owned(), source)]),
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    ));
+    assert_eq!(steps.pass().await.sets, 2);
+    assert_eq!(steps.stats().flag_parses_held, 1);
+}
+
+/// A loader that is not a lane has nowhere to publish: its pass reads nothing and holds nothing.
+#[tokio::test]
+async fn a_pass_of_a_loader_that_is_not_a_lane_holds_nothing() {
+    let mem = Arc::new(Mem::default());
+    mem.put("f.yaml", &flag_file(1));
+    mem.put("sets/s.yaml", SET);
+    let mut loader = rig_over(&mem).loader.into_loader();
+    for _ in 0..2 {
+        let report = loader.marked_pass(&AtomicBool::new(false)).await;
+        assert_eq!(report, PassReport::default());
+    }
+    assert_eq!(loader.stats(), LoaderStats::default());
+}
+
 /// Lanes share their sources: a place is forgotten only when no lane names it any more.
 #[tokio::test]
 async fn a_place_that_another_lane_names_is_not_forgotten() {
@@ -2044,14 +2168,14 @@ async fn a_place_that_another_lane_names_is_not_forgotten() {
             prefix: Some(prefix.to_owned()),
             key: None,
         };
-        rig.loader.lane_of(LaneKey::Source(spec), place)
+        rig.loader.loader().lane_of(LaneKey::Source(spec), place)
     };
     let (mut one, mut two) = (lane(0, "one/"), lane(1, "two/"));
-    one.pass().await;
-    two.pass().await;
+    one.marked_pass(&AtomicBool::new(false)).await;
+    two.marked_pass(&AtomicBool::new(false)).await;
     let told = || std::mem::take(&mut *mem.forgotten.lock().unwrap());
     mem.put("one/s.yaml", &set("one", "own/"));
-    one.pass().await;
+    one.marked_pass(&AtomicBool::new(false)).await;
     assert_eq!(told(), Vec::<String>::new(), "the other lane names it");
     drop(one);
     let mut left = told();
@@ -2535,15 +2659,17 @@ async fn unchanged_bad_content_that_never_loaded_is_read_once() {
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     stores.insert("mem".to_owned(), store);
     let mut rig = rig_over(&mem);
-    rig.loader = rig.loader.with_segments(SegmentSetup {
-        call: semaffore_core::segments::CallBound::default(),
-        states: semaffore_core::segments::ConnStates::default(),
-        stores,
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+    rig.loader = rig.loader.with(|loader| {
+        loader.with_segments(SegmentSetup {
+            call: semaffore_core::segments::CallBound::default(),
+            states: semaffore_core::segments::ConnStates::default(),
+            stores,
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
+        })
     });
     for _ in 0..3 {
         rig.loader.pass().await;
@@ -2569,15 +2695,17 @@ async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     stores.insert("mem".to_owned(), Arc::new(MemoryStore::new()));
     let mut rig = rig_over(&mem);
-    rig.loader = rig.loader.with_segments(SegmentSetup {
-        call: semaffore_core::segments::CallBound::default(),
-        states: semaffore_core::segments::ConnStates::default(),
-        stores,
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+    rig.loader = rig.loader.with(|loader| {
+        loader.with_segments(SegmentSetup {
+            call: semaffore_core::segments::CallBound::default(),
+            states: semaffore_core::segments::ConnStates::default(),
+            stores,
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
+        })
     });
     rig.loader.pass().await;
     let value_text = String::from_utf8(
@@ -2733,15 +2861,17 @@ fn denied_rig(mem: &Arc<Mem>) -> (Rig, Arc<MemoryStore>) {
     );
     let mut rig = rig_over(mem);
     let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
-    rig.loader = rig.loader.with_segments(SegmentSetup {
-        call: semaffore_core::segments::CallBound::default(),
-        states: semaffore_core::segments::ConnStates::default(),
-        stores: BTreeMap::from([("c".to_owned(), shared)]),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+    rig.loader = rig.loader.with(|loader| {
+        loader.with_segments(SegmentSetup {
+            call: semaffore_core::segments::CallBound::default(),
+            states: semaffore_core::segments::ConnStates::default(),
+            stores: BTreeMap::from([("c".to_owned(), shared)]),
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
+        })
     });
     (rig, store)
 }
@@ -3165,7 +3295,7 @@ async fn the_span_attributes_block_of_a_flag_is_checked_as_semaphore_checks_it()
         let mut rig = rig_over(&mem);
         rig.loader = rig
             .loader
-            .with_refused_span_headers(&["x-internal".to_owned()]);
+            .with(|loader| loader.with_refused_span_headers(&["x-internal".to_owned()]));
         rig.loader.pass().await;
         let got = (value(&rig, "f").await, value(&rig, "g").await);
         assert_eq!(got, want, "{name}");

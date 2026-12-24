@@ -154,22 +154,24 @@ async fn a_new_source_and_store_load_and_evaluate() {
     let registry = Arc::new(Registry::new());
     let source: Arc<dyn Source> = Arc::new(source);
     let store: Arc<dyn Store> = Arc::new(store);
-    let mut loader = Loader::new(
-        config,
-        BTreeMap::from([("mine".to_owned(), source)]),
-        Arc::clone(&registry),
-        Arc::new(Status::new()),
-    )
-    .with_segments(SegmentSetup {
-        stores: BTreeMap::from([("mine".to_owned(), store)]),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(SystemTicker::start()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
-        states: ConnStates::default(),
-        call: CallBound::default(),
-    });
+    let mut loader = semaffore_testhelpers::Steps::new(
+        Loader::new(
+            config,
+            BTreeMap::from([("mine".to_owned(), source)]),
+            Arc::clone(&registry),
+            Arc::new(Status::new()),
+        )
+        .with_segments(SegmentSetup {
+            stores: BTreeMap::from([("mine".to_owned(), store)]),
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(SystemTicker::start()),
+            lru: None,
+            max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
+            states: ConnStates::default(),
+            call: CallBound::default(),
+        }),
+    );
     loader.pass().await;
 
     let snapshot = registry.load();

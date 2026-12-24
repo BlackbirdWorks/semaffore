@@ -2,6 +2,7 @@
 //! refused. Nothing here decides whether a file is good; the pass does.
 
 use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
 
 use semaffore_config::{
     ConfigError, Flags, SegmentsDocument, SetFile, UnknownKeys, check_span_header, require_yaml,
@@ -58,7 +59,7 @@ fn unknown(file: &str, keys: &UnknownKeys) -> impl Iterator<Item = Finding> {
 }
 
 impl Loader {
-    /// One pass, as the relay makes it, and everything it found: every fault of each refused file, the files that are
+    /// One pass of each place, in lanes as the relay runs them, and everything it found: every fault of each refused file, the files that are
     /// missing or unreadable, the segments that are not served, the flag sets that lose a name, API key or public flag key, and the keys that are ignored.
     ///
     /// # Examples
@@ -80,18 +81,50 @@ impl Loader {
     /// # });
     /// ```
     pub async fn check(&mut self) -> Vec<Finding> {
-        self.pass().await;
+        let (gather, mut lanes) = self.into_lanes();
+        if lanes.is_empty() {
+            gather.settle_empty();
+        }
+        // one pass of each place, in the order of the configuration, delivered as the supervisor of the relay does
+        let abandoned = AtomicBool::new(false);
+        for lane in &mut lanes {
+            lane.keep(&gather);
+            lane.marked_pass(&abandoned).await;
+            if let (Some(key), Some(out)) = (lane.lane_key().cloned(), lane.take_out())
+                && let Some(merged) = gather.publish(&key, out)
+            {
+                lane.answered(&merged);
+            }
+        }
+        for lane in &mut lanes {
+            lane.keep(&gather);
+        }
+        let mut found = BTreeSet::new();
+        // as `/info` lists them under `invalid`
+        for lost in gather.lost_files() {
+            found.insert(Finding::problem(&lost.file, lost.reason));
+        }
+        for lane in &lanes {
+            found.extend(lane.findings().await);
+        }
+        let listed = lanes.iter().any(|lane| !lane.set_files.is_empty());
+        let unlisted = lanes.iter().any(|lane| !lane.unlisted.is_empty());
+        if !self.cfg.set_sources.is_empty() && !listed && !unlisted {
+            found.insert(Finding::warning(
+                "bootstrap",
+                "no flag set file was found under flagSets.sources",
+            ));
+        }
+        found.into_iter().collect()
+    }
+
+    /// What the last pass of this lane found wrong.
+    async fn findings(&self) -> BTreeSet<Finding> {
         let mut found = BTreeSet::new();
         for place in &self.unlisted {
             found.insert(Finding::problem(
                 &place.source,
                 format!("cannot be listed: {}", place.code),
-            ));
-        }
-        if !self.cfg.set_sources.is_empty() && self.set_files.is_empty() && found.is_empty() {
-            found.insert(Finding::warning(
-                "bootstrap",
-                "no flag set file was found under flagSets.sources",
             ));
         }
         // what the pass warned of the segments, in the same words
@@ -107,8 +140,7 @@ impl Loader {
                 format!("{REJECTED_DEFINITIONS} (rejected: {rejected})"),
             ));
         }
-        // as `/info` lists them under `invalid`
-        for lost in self.twice_files.iter().chain(&self.lost_files) {
+        for lost in &self.twice_files {
             found.insert(Finding::problem(&lost.file, lost.reason.clone()));
         }
         for (name, problem) in &self.pass_problems {
@@ -127,7 +159,7 @@ impl Loader {
         for id in self.segment_files.keys() {
             found.extend(self.notes(id, FileKind::Segments).await);
         }
-        found.into_iter().collect()
+        found
     }
 
     async fn text_of(&self, id: &ObjectId) -> Option<String> {

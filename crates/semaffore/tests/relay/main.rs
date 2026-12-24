@@ -88,7 +88,7 @@ struct Rig {
     client: reqwest::Client,
     registry: Arc<Registry>,
     dir: TempDir,
-    loader: Loader,
+    loader: semaffore_testhelpers::Steps,
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<std::io::Result<()>>>,
 }
@@ -121,12 +121,12 @@ impl Rig {
             .unwrap();
         let registry = Arc::new(Registry::new());
         let status = Arc::new(Status::new());
-        let loader = Loader::new(
+        let loader = semaffore_testhelpers::Steps::new(Loader::new(
             parts.loader,
             parts.sources,
             Arc::clone(&registry),
             Arc::clone(&status),
-        );
+        ));
         let state = AppState {
             registry: Arc::clone(&registry),
             status: Arc::clone(&status),
@@ -159,7 +159,7 @@ impl Rig {
 #[cfg(test)]
 struct Prepared {
     dir: TempDir,
-    loader: Loader,
+    loader: semaffore_testhelpers::Steps,
     registry: Arc<Registry>,
     status: Arc<Status>,
     state: AppState,
