@@ -2722,3 +2722,146 @@ fn the_start_warns_when_the_only_listener_has_a_connection_limit() {
         assert_eq!(warned, want, "{name}: {}", relay.output());
     }
 }
+
+/// A credential-looking value put into the wrong variable, kept base64 as the repository rules ask.
+const COLLECTOR_TOKEN: &str = "Y29sbGVjdG9yLXRva2Vu";
+
+/// One row of [`info_says_which_exporters_run_and_holds_no_value_of_a_variable`].
+struct VariablesCase {
+    name: &'static str,
+    env: Vec<(&'static str, String)>,
+    /// Whether `/info` has the traces and the metrics.
+    running: (bool, bool),
+    reason: Option<&'static str>,
+    /// The signals of the one error line.
+    failed: Option<&'static str>,
+}
+
+fn variables_cases(token: &str) -> Vec<VariablesCase> {
+    let good = || "http://127.0.0.1:9".to_owned();
+    let bad = || "http://bad host".to_owned();
+    let both = |name, variables: &[(&'static str, &str)]| VariablesCase {
+        name,
+        env: std::iter::once(("OTEL_EXPORTER_OTLP_ENDPOINT", good()))
+            .chain(variables.iter().map(|(k, v)| (*k, (*v).to_owned())))
+            .collect(),
+        running: (true, true),
+        reason: None,
+        failed: None,
+    };
+    vec![
+        VariablesCase {
+            name: "the exporter of the metrics cannot be built",
+            env: vec![
+                ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", good()),
+                ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", bad()),
+            ],
+            running: (true, false),
+            reason: None,
+            failed: Some(r#""signals":"metrics""#),
+        },
+        VariablesCase {
+            name: "the exporter of the traces cannot be built",
+            env: vec![
+                ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", bad()),
+                ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", good()),
+            ],
+            running: (false, true),
+            reason: None,
+            failed: Some(r#""signals":"traces""#),
+        },
+        VariablesCase {
+            name: "no exporter can be built",
+            env: vec![("OTEL_EXPORTER_OTLP_ENDPOINT", bad())],
+            running: (false, false),
+            reason: Some("OpenTelemetry could not be started"),
+            failed: Some(r#""signals":"traces and metrics""#),
+        },
+        both(
+            "gzip and grpc are only warned about",
+            &[
+                ("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip"),
+                ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+            ],
+        ),
+        both(
+            "no compression",
+            &[("OTEL_EXPORTER_OTLP_COMPRESSION", "none")],
+        ),
+        both(
+            "a token in the variables",
+            &[
+                ("OTEL_EXPORTER_OTLP_PROTOCOL", token),
+                ("OTEL_EXPORTER_OTLP_COMPRESSION", token),
+                ("OTEL_TRACES_EXPORTER", token),
+                ("OTEL_TRACES_SAMPLER", token),
+                ("OTEL_PROPAGATORS", token),
+            ],
+        ),
+        both(
+            "a token as the ratio of the sampler",
+            &[
+                ("OTEL_TRACES_SAMPLER", "traceidratio"),
+                ("OTEL_TRACES_SAMPLER_ARG", token),
+            ],
+        ),
+    ]
+}
+
+/// What `/info` and the output of the real binary say with the `OTEL_*` variables of its environment, which the
+/// OpenTelemetry libraries read too: only what runs is told as running, and a value is never written as it is.
+#[test]
+fn info_says_which_exporters_run_and_holds_no_value_of_a_variable() {
+    let token = decoded(COLLECTOR_TOKEN);
+    for case in variables_cases(&token) {
+        let (port, ops) = (free_port(), free_port());
+        // `/info` is on the operations listener
+        let listener = format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n");
+        let site = Site::new(port, &(listener + &shutdown("0s")));
+        let config = site.config();
+        let mut env = vec![("SEMAPHORE_CONFIG", config.to_str().unwrap())];
+        env.extend(case.env.iter().map(|(k, v)| (*k, v.as_str())));
+        let mut relay = Relay::start(site.dir.path(), &[], &env);
+        assert!(ready(&mut relay, ops), "{}: {}", case.name, relay.output());
+        let answer = info(ops).unwrap();
+        let got = &answer["openTelemetry"];
+        assert_eq!(
+            (
+                got.get("traces").is_some(),
+                got.get("metrics").is_some(),
+                got["enabled"].as_bool(),
+                got["reason"].as_str()
+            ),
+            (
+                case.running.0,
+                case.running.1,
+                Some(case.running.0 || case.running.1),
+                case.reason
+            ),
+            "{}: {got}",
+            case.name
+        );
+        let output = relay.output();
+        let errors: Vec<&str> = output
+            .lines()
+            .filter(|line| line.contains("exporter cannot be built"))
+            .collect();
+        assert_eq!(
+            errors.len(),
+            usize::from(case.failed.is_some()),
+            "{}: {output}",
+            case.name
+        );
+        if let Some(signals) = case.failed {
+            assert!(errors[0].contains(signals), "{}: {output}", case.name);
+        }
+        for hidden in [token.as_str(), "bad host"] {
+            assert!(!output.contains(hidden), "{}: {output}", case.name);
+            assert!(
+                !answer.to_string().contains(hidden),
+                "{}: {answer}",
+                case.name
+            );
+        }
+    }
+}
