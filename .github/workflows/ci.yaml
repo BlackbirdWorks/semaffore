@@ -352,7 +352,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
       - name: Lint the workflows
         run: '"$RUNNER_TEMP/actionlint" -color'
-      - name: Test the repo-specific scripts (import-binary, pgo-train, coverage-report)
+      - name: Test the repo-specific scripts (import-binary, pgo-train, check-sbom)
         run: bash .github/ci-scripts/test-release-scripts.sh
 
   # Workflow security audit; offline, so it needs no token.
@@ -444,8 +444,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Runs no test. Merges the lcov file of each job that runs tests and fails under the floor of line coverage
-  # (.github/ci-scripts/coverage.sh); the job summary has a row for each crate, beside it the figure of the job `test`
+  # Runs no test. `toolkit coverage` merges the lcov file of each job that runs tests and fails under the floor of line
+  # coverage (90%); the job summary has a row for each crate, beside it the figure of the job `test`
   # alone, and the uncovered lines of every file under 90%. `lcov.info` is kept and sent to Codecov when the
   # CODECOV_TOKEN secret exists; the upload cannot fail the job (forks and Dependabot have no token).
   coverage:
@@ -462,10 +462,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install lcov
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends lcov
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
       - name: Fetch the line coverage of the test jobs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -473,14 +471,17 @@ jobs:
           path: ${{ runner.temp }}/parts
       # every part by name, so that a missing one fails the step
       - name: Merge
+        run: toolkit coverage merge --output lcov.info "$RUNNER_TEMP"/parts/coverage-{test,emulator,differential,provider-tests}/lcov.info
+      # One row for each crate and the total, the test helpers not in it, then the files under 90% with their uncovered
+      # lines. Fails under 90% of the lines, after it wrote the report: the numbers are readable in the summary and in
+      # the log whether or not Codecov processes the upload.
+      - name: Report the line coverage and require 90% of the lines
+        env:
+          COMPARE: Job `test` alone=${{ runner.temp }}/parts/coverage-test/lcov.info
         run: |
-          .github/ci-scripts/coverage.sh merge lcov.info "$RUNNER_TEMP"/parts/coverage-{test,emulator,differential,provider-tests}/lcov.info
-      # the numbers are readable here and in the log whether or not Codecov processes the upload
-      - name: Write the line coverage to the job summary
-        shell: bash  # bash -e -o pipefail: a failed report fails the step even though tee follows
-        run: python3 .github/ci-scripts/coverage-report.py lcov.info "$RUNNER_TEMP/parts/coverage-test/lcov.info" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Require 90% of the lines
-        run: .github/ci-scripts/coverage.sh gate lcov.info
+          toolkit coverage report lcov.info --include 'crates/**' --exclude 'crates/semaffore-testhelpers/**' \
+            --show-excluded --group-depth 2 --compare "$COMPARE" --files-under 90 --min-line 90 \
+            --title '### Line coverage' --write-step-summary
       - name: Keep lcov.info
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
