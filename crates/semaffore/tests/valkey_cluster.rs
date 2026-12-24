@@ -573,8 +573,8 @@ fn member_key(name: &str) -> String {
 
 /// A stopped node leaves slots uncovered and every node answers `CLUSTERDOWN`. semaphore answers each segment's
 /// `onError` at once, and so does this relay: a node client does not send a transaction again. Nothing is held or
-/// cached, so each request reads the store. A lookup that waited for a timeout of the connection would not end before
-/// the run of the tests is stopped; one that is sent again is counted by the nodes.
+/// cached, so each request reads the store. Every timeout of a lookup is a minute, the longest there is, and the answer
+/// has half of that: a lookup that waits for one fails the row. One that is sent again is counted by the nodes.
 #[tokio::test]
 async fn a_cluster_that_is_down_answers_as_semaphore_does() {
     let nodes = cluster().await;
@@ -601,17 +601,20 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
         }
     }
     let connection = format!(
-        "{{type: valkey, addresses: [\"{}\"], lookupTimeout: 10m, timeouts: {{connect: 10m, io: 10m}}}}",
+        "{{type: valkey, addresses: [\"{}\"], lookupTimeout: 1m, timeouts: {{connect: 1m, io: 1m}}}}",
         nodes.first().unwrap().address()
     );
     let flags = flags_of(&names.iter().map(String::as_str).collect::<Vec<_>>());
-    let relay = Relay::with_documents(&connection, "tenant", "", [flags, segments]).await;
+    let more = "segments:\n  resolver: {callTimeout: 1m}\n";
+    let relay = Relay::with_documents(&connection, "tenant", more, [flags, segments]).await;
     let mut up = Vec::new();
     for name in &names {
         let before = lookups_sent(&nodes).await;
         let value = relay.values(&format!("/{name}")).await;
         assert_eq!(value, format!("{name}=A"), "up");
-        up.push(lookups_sent(&nodes).await.saturating_sub(before));
+        let sent = lookups_sent(&nodes).await.saturating_sub(before);
+        assert!(sent > 0, "{name}: no command of a lookup was counted");
+        up.push(sent);
     }
     docker(&["stop", "-t", "0", &nodes.last().unwrap().id]).await;
     for node in nodes.iter().take(2) {
@@ -626,7 +629,10 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
     let alive = nodes.get(..2).unwrap();
     for (name, up) in names.iter().zip(up) {
         let before = lookups_sent(alive).await;
-        let body = relay.evaluate(&format!("/{name}")).await;
+        let path = format!("/{name}");
+        let body = tokio::time::timeout(Duration::from_secs(30), relay.evaluate(&path))
+            .await
+            .unwrap_or_else(|_| panic!("{name}: the answer waited for a timeout"));
         let sent = lookups_sent(alive).await.saturating_sub(before);
         assert!(
             sent <= up,

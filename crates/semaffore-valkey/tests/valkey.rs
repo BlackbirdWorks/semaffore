@@ -277,11 +277,20 @@ impl Drop for Server {
 }
 
 fn segments(store: Arc<ValkeyStore>, yaml: &str) -> Segments {
+    segments_bounded(store, yaml, semaffore_core::segments::CallBound::default())
+}
+
+/// [`segments`] with its own bound of one lookup call.
+fn segments_bounded(
+    store: Arc<ValkeyStore>,
+    yaml: &str,
+    call: semaffore_core::segments::CallBound,
+) -> Segments {
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     stores.insert("v".to_owned(), store);
     let setup = SegmentSetup {
         states: semaffore_core::segments::ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        call,
         stores,
         prefixes: BTreeMap::new(),
         clock: Arc::new(SystemTicker::start()),
@@ -2690,9 +2699,9 @@ async fn a_slot_that_moved_is_answered_by_its_new_primary() {
     }
 }
 
-/// While a call waits for the hung node, the healthy nodes answer. The store gives a lookup [`FAR`], so a lookup of a
-/// healthy node that the hung one held would not end before the run of the tests is stopped. Two rounds, the second with
-/// two calls that wait.
+/// While a call waits for the hung node, the healthy nodes answer. The store and the segments give a lookup [`FAR`], so a
+/// lookup of a healthy node that the hung one held would end only then, as unknown. Two rounds, the second with two calls
+/// that wait: each asks for another id, for calls of one id share one command.
 async fn healthy_stay_answered(
     atomic: &str,
     (store, segments): (&ValkeyStore, Arc<Segments>),
@@ -2700,10 +2709,10 @@ async fn healthy_stay_answered(
     only_healthy: &[(&str, &str)],
 ) {
     let mut held = tokio::task::JoinSet::new();
-    for round in 0..2 {
+    for (round, id) in ["alice", "bob"].into_iter().enumerate() {
         let sent = store.lookup_sends();
         let (waiting, name) = (Arc::clone(&segments), hung.to_owned());
-        held.spawn(async move { state(&waiting, &name, "alice").await });
+        held.spawn(async move { state(&waiting, &name, id).await });
         let asked = wait_until(
             Duration::from_millis(5),
             Duration::from_secs(60),
@@ -2786,7 +2795,13 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
             },
         )
         .await;
-        let segments = Arc::new(segments(Arc::clone(&store), &defs));
+        // the bound of the segments is the second one of a lookup: as far as that of the store where that one is far
+        let call = if lookup == FAR {
+            far_call()
+        } else {
+            semaffore_core::segments::CallBound::default()
+        };
+        let segments = Arc::new(segments_bounded(Arc::clone(&store), &defs, call));
         // the connection is made before the pause: GLIDE connects every node of a cluster before the first request, so a
         // node that hangs while the client connects is served by the node clients (see the cold row below)
         assert!(
@@ -2922,8 +2937,17 @@ async fn connect_timed(
     )
 }
 
-/// A timeout that no test outlives: what would wait for it does not end before the run of the tests is stopped.
-const FAR: &str = "10m";
+/// The longest timeout a connection takes: what waits for it ends a minute later, with what a timeout answers, and the
+/// row that expects an answer before that fails on the answer.
+const FAR: &str = "1m";
+
+/// [`FAR`] as the bound of the segments, which is 2 s unless it is set.
+fn far_call() -> semaffore_core::segments::CallBound {
+    semaffore_core::segments::CallBound::new(
+        Some(Duration::from_secs(60)),
+        Arc::new(semaffore_core::poll::TimerWaiter),
+    )
+}
 
 /// Runs `work` on the paused clock of tokio, which moves only when every task waits, and then to the next timer: the time
 /// it returns is that of the timers `work` waited for, whatever the speed of the machine.
@@ -3025,9 +3049,9 @@ async fn a_silent_store_costs_one_dial_not_one_for_each_request() {
     );
 }
 
-/// A store that is down when the relay starts and comes up later: the lookups fail at once while it is down (the
-/// refusal is told at once, not after the client's own tries, which have [`FAR`]), and the first dial after it is up, one
-/// retry wait later, makes the connection that answers the true membership.
+/// A store that is down when the relay starts and comes up later: the refused dial ends without the client's own tries
+/// (which have [`FAR`]), the lookups then fail at once, and the first dial after the store is up, one retry wait later,
+/// makes the connection that answers the true membership.
 #[tokio::test]
 async fn a_store_that_comes_up_after_a_refused_start_is_answered() {
     let port = free_port();
@@ -3044,11 +3068,17 @@ async fn a_store_that_comes_up_after_a_refused_start_is_answered() {
         },
     )
     .await;
-    let segments = segments(Arc::clone(&store), ONE_SET);
-    assert_eq!(
-        state(&segments, "s", "alice").await,
-        (SegmentState::Unknown, true)
-    );
+    let segments = segments_bounded(Arc::clone(&store), ONE_SET, far_call());
+    let refused = wait_until(
+        Duration::from_millis(5),
+        scaled(Duration::from_secs(30)),
+        async || !waiter.delays().is_empty(),
+    )
+    .await;
+    assert!(refused, "the refused dial has not ended");
+    let (got, spent) = timers_of(state(&segments, "s", "alice")).await;
+    assert_eq!(got, (SegmentState::Unknown, true));
+    assert!(spent <= REFUSED, "refused: waited {spent:?}");
     let server = Server::start_with("late", port, &[], &[]).await;
     let key = default_key("", "s", semaffore_config::Layout::Set);
     assert_eq!(server.cli(&["SADD", &key, "alice"]), "1");
@@ -3222,8 +3252,9 @@ async fn a_panic_in_the_dial_task_does_not_end_the_dialing() {
     }
 }
 
-/// The one wait of the first dial is spent once, though a request's own deadline (the I/O timeout, shorter than the
-/// lookup timeout here) cuts each lookup short: after the lookup timeout the lookups fail at once.
+/// The one wait of the first dial is spent once, though a request's own deadline (`callTimeout`, shorter than the lookup
+/// timeout here) cuts each lookup short: after the lookup timeout the lookups fail at once. No breaker: it would refuse
+/// the lookups after its fifth failure whatever the connection does.
 #[tokio::test]
 async fn the_wait_for_the_first_dial_is_spent_across_lookups() {
     let proxy = semaffore_testhelpers::DelayProxy::start(None, Duration::ZERO)
@@ -3233,13 +3264,17 @@ async fn the_wait_for_the_first_dial_is_spent_across_lookups() {
         &[proxy.address()],
         "1s",
         ", timeouts: {connect: 30s}",
-        &GlideOptions {
-            default_io_timeout: Some(Duration::from_millis(200)),
-            ..GlideOptions::default()
-        },
+        &GlideOptions::default(),
     )
     .await;
-    let segments = segments(store, ONE_SET);
+    let store = Arc::into_inner(store)
+        .unwrap()
+        .with_call_timeout(Duration::from_millis(200));
+    let segments = segments_bounded(
+        Arc::new(store),
+        ONE_SET,
+        semaffore_core::segments::CallBound::default().with_breaker(None),
+    );
     let rounds = async {
         let mut waits = Vec::new();
         for round in 0..12 {
