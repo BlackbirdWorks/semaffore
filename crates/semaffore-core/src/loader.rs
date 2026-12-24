@@ -1545,15 +1545,9 @@ impl Loader {
             if !mine {
                 continue;
             }
-            // the bootstrap file is read before the copy: its keys replace the saved ones before anything is served
-            let mut record = Arc::clone(record);
-            if let LaneKey::Default(default) = &key
-                && record.api_keys != default.api_keys
-            {
-                Arc::make_mut(&mut record)
-                    .api_keys
-                    .clone_from(&default.api_keys);
-            }
+            let Some(record) = under_keys(&key, record) else {
+                continue;
+            };
             let record = &record;
             // the lanes of a connection share one build: its segments are built, and read from the store, once
             if !built.built.contains_key(&record.id) {
@@ -1956,6 +1950,8 @@ impl Loader {
             self.lane = Some(LaneLink::new(LaneKey::Default(default.clone()), place));
         }
         self.cfg.default_set = Some(default);
+        // made for the definition before: a cut pass must not take it for the last full read
+        self.published = None;
     }
 
     /// The identity of the place a lane loader looks at, none for a loader that is not a lane.
@@ -4905,6 +4901,24 @@ fn undefined_in(
     all.filter(|(_, name)| !segments.is_some_and(|handle| handle.0.defines(name)))
         .map(|(flag, name)| (flag.clone(), name.clone()))
         .collect()
+}
+
+/// A saved record as the lane of `key` restores it, none when it is not to be served. The bootstrap file is read
+/// before the copy: the keys of its `flags` block replace the saved ones before anything is served, and what was saved
+/// for key holders is not served without a key, only a pass may make the set public.
+fn under_keys(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> {
+    let mut record = Arc::clone(record);
+    if let LaneKey::Default(default) = key
+        && record.api_keys != default.api_keys
+    {
+        if default.api_keys.is_empty() {
+            return None;
+        }
+        Arc::make_mut(&mut record)
+            .api_keys
+            .clone_from(&default.api_keys);
+    }
+    Some(record)
 }
 
 /// The held state under the API keys of the definition now, also in what the cache directory is to keep: a rotated key

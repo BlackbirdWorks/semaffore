@@ -768,12 +768,21 @@ fn sighup_reads_the_bootstrap_file_again_and_the_relay_keeps_serving() {
 
 /// The status of the evaluation of the flag `f` with `key`, none when nothing answers.
 fn evaluate(port: u16, key: &str) -> Option<u16> {
+    evaluate_with(port, &format!("X-API-Key: {key}\r\n"))
+}
+
+/// The same request without a key.
+fn evaluate_keyless(port: u16) -> Option<u16> {
+    evaluate_with(port, "")
+}
+
+fn evaluate_with(port: u16, header: &str) -> Option<u16> {
     let body = r#"{"context":{"targetingKey":"u"}}"#;
     let mut stream = TcpStream::connect(("127.0.0.1", port)).ok()?;
     stream.set_read_timeout(Some(scaled(BOUND))).ok()?;
     write!(
         stream,
-        "POST /ofrep/v1/evaluate/flags/f HTTP/1.0\r\nHost: x\r\nX-API-Key: {key}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST /ofrep/v1/evaluate/flags/f HTTP/1.0\r\nHost: x\r\n{header}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     )
     .ok()?;
@@ -923,8 +932,8 @@ struct BlockCase {
     name: &'static str,
     /// The `flags` block of the file, empty for none.
     block: String,
-    /// The answers of the flag `f` to the first key, the second key and the key of the flag set file.
-    want: (u16, u16, u16),
+    /// The answers of the flag `f` to the first key, the second key, the key of the flag set file and no key.
+    want: (u16, u16, u16, u16),
     logged: &'static str,
     /// How often the relay has said by now that the flag set of the block turns public.
     warned: usize,
@@ -940,77 +949,77 @@ fn flags_block_cases() -> Vec<BlockCase> {
         BlockCase {
             name: "a key added",
             block: flags_block(&[FIRST_KEY, SECOND_KEY], "f.yaml"),
-            want: (200, 200, 200),
+            want: (200, 200, 200, 401),
             logged: APPLIED,
             warned: 0,
         },
         BlockCase {
             name: "a key removed",
             block: flags_block(&[SECOND_KEY], "f.yaml"),
-            want: (401, 200, 200),
+            want: (401, 200, 200, 401),
             logged: APPLIED,
             warned: 0,
         },
         BlockCase {
             name: "a refused file: a key that is not a string",
             block: flags_block(&[FIRST_KEY], "f.yaml").replace("apiKeys: [", "apiKeys: [7, "),
-            want: (401, 200, 200),
+            want: (401, 200, 200, 401),
             logged: REFUSED,
             warned: 0,
         },
         BlockCase {
             name: "a refused file: a source on a connection that does not run",
             block: flags_block(&[FIRST_KEY], "f.yaml").replace("control", "nope"),
-            want: (401, 200, 200),
+            want: (401, 200, 200, 401),
             logged: REFUSED,
             warned: 0,
         },
         BlockCase {
             name: "another flag file, without the flag",
             block: flags_block(&[SECOND_KEY], "g.yaml"),
-            want: (401, 404, 200),
+            want: (401, 404, 200, 401),
             logged: APPLIED,
             warned: 0,
         },
         BlockCase {
             name: "the block removed",
             block: String::new(),
-            want: (401, 401, 200),
+            want: (401, 401, 200, 401),
             logged: APPLIED,
             warned: 0,
         },
         BlockCase {
             name: "the block added",
             block: flags_block(&[FIRST_KEY], "f.yaml"),
-            want: (200, 401, 200),
+            want: (200, 401, 200, 401),
             logged: APPLIED,
             warned: 0,
         },
         BlockCase {
             name: "every key removed",
             block: flags_block(&[], "f.yaml"),
-            want: (401, 401, 200),
+            want: (401, 401, 200, 200),
             logged: APPLIED,
             warned: 1,
         },
         BlockCase {
             name: "another flag file, still without a key",
             block: flags_block(&[], "g.yaml"),
-            want: (401, 401, 200),
+            want: (401, 401, 200, 404),
             logged: APPLIED,
             warned: 1,
         },
         BlockCase {
             name: "the block removed again",
             block: String::new(),
-            want: (401, 401, 200),
+            want: (401, 401, 200, 401),
             logged: APPLIED,
             warned: 1,
         },
         BlockCase {
             name: "the block added without a key",
             block: flags_block(&[], "f.yaml"),
-            want: (401, 401, 200),
+            want: (401, 401, 200, 200),
             logged: APPLIED,
             warned: 2,
         },
@@ -1035,9 +1044,10 @@ fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
             evaluate(port, &first).unwrap_or_default(),
             evaluate(port, &second).unwrap_or_default(),
             evaluate(port, &set).unwrap_or_default(),
+            evaluate_keyless(port).unwrap_or_default(),
         )
     };
-    assert_eq!(answers(), (200, 401, 200), "start");
+    assert_eq!(answers(), (200, 401, 200, 401), "start");
     for case in flags_block_cases() {
         let times = relay.output().matches(case.logged).count();
         site.write(&site.bootstrap(port, &case.block));
@@ -1048,7 +1058,7 @@ fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
             case.name,
             relay.output()
         );
-        let mut got = (0, 0, 0);
+        let mut got = (0, 0, 0, 0);
         let matched = until(|| {
             got = answers();
             got == case.want
@@ -1128,6 +1138,19 @@ fn a_restored_copy_does_not_bring_back_a_key_that_a_reload_removed() {
         relay.output()
     );
     assert_eq!(evaluate(port, &first), Some(401), "after the restart");
+    assert_eq!(relay.child.try_wait().unwrap(), None, "{}", relay.output());
+    drop(relay);
+
+    // the file removes every key: what was saved for key holders is not served without one
+    site.write(&text(&[]));
+    let mut relay = Relay::start(site.dir.path(), &[], &env);
+    let set = decoded(SET_KEY);
+    assert!(
+        until(|| evaluate(port, &set) == Some(200)),
+        "the copy does not serve: {}",
+        relay.output()
+    );
+    assert_eq!(evaluate_keyless(port), Some(401), "without a key");
     assert_eq!(relay.child.try_wait().unwrap(), None, "{}", relay.output());
 }
 

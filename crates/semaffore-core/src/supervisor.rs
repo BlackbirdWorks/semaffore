@@ -418,6 +418,11 @@ impl Supervisor {
 
     /// The flag set `default` as the reload defines it (semaphore `Source.SetDefault`): its keys apply now, and its lane
     /// keeps what it holds and looks again. One that is gone is stopped by [`Supervisor::follow`], a new one started.
+    ///
+    /// A block that removes every API key is not the running one changed: what its lane holds was read for key holders
+    /// and none of it may be served without a key. It leaves the snapshot now, and `follow` stops the lane and starts
+    /// one that holds nothing, so only what a pass reads under the new block is served. Stricter than semaphore, which
+    /// serves the last good version publicly when the new block cannot be read.
     fn redefine(&mut self, default: Option<&DefaultSet>) {
         let running = self
             .running
@@ -428,6 +433,13 @@ impl Supervisor {
         };
         let wanted = default.cloned().map(LaneKey::Default);
         if entry.key == wanted {
+            return;
+        }
+        let keyed =
+            matches!(&entry.key, Some(LaneKey::Default(running)) if !running.api_keys.is_empty());
+        if keyed && default.is_some_and(|default| default.api_keys.is_empty()) {
+            // the key of the entry stays, so `follow` takes the lane for one that is gone
+            self.gather.redefine(None);
             return;
         }
         // before the lane is told: an answer it makes for the new definition finds its place

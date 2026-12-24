@@ -147,12 +147,8 @@ pub struct LaneOut {
 
 impl LaneOut {
     /// The answer of the flag set `default` under the keys of its definition now, before its files are read again. A
-    /// definition without keys changes nothing here: what was served to key holders turns public only once a pass has
-    /// read what the definition names.
+    /// definition that removes every key never comes here: the answer is dropped whole.
     pub(crate) fn redefine(&mut self, default: &DefaultSet) {
-        if default.api_keys.is_empty() {
-            return;
-        }
         for entry in &mut self.entries {
             entry.rekey(&default.api_keys);
         }
@@ -673,7 +669,8 @@ impl Gather {
         answer
     }
 
-    /// The flag set `default` as a reload defines it, none when the file has no `flags` block any more.
+    /// The flag set `default` as a reload defines it, none when its answer is to go: the file has no `flags` block any
+    /// more, or one that removes every key.
     ///
     /// Its keys apply at once, not after the next pass: a removed key is refused also while a store hangs. An answer
     /// that a pass made for the definition before this one is dropped by [`Gather::publish`], so it cannot bring the

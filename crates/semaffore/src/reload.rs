@@ -10,7 +10,7 @@ use semaffore_config::{Bootstrap, ConfigError, FlagSets, IgnoredKey, Overrides};
 use semaffore_core::loader::ReloadedPlaces;
 
 use crate::app::RunError;
-use crate::wire::places;
+use crate::wire::{bootstrap_reads_flags_from, places};
 
 /// What a file that could be read and checked changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,15 +72,21 @@ pub async fn read_again(
     };
     for name in connections_named(&next) {
         // no source was built at the start for a kind that serves no flags
-        let cannot_serve = running.connections.get(name).is_none_or(|running| {
-            running.serves().is_some_and(|serves| !serves.flags) && flag_source(&next, name)
-        });
-        if cannot_serve {
-            return Err(RunError::Config(ConfigError::Invalid {
-                path: "flagSets.sources".to_owned(),
-                reason: "unknown connection: a reload cannot add a connection".to_owned(),
-            }));
-        }
+        // no source was built at the start for a kind that serves no flags
+        let reason = match running.connections.get(name) {
+            None => "unknown connection: a reload cannot add a connection",
+            Some(running)
+                if running.serves().is_some_and(|serves| !serves.flags)
+                    && bootstrap_reads_flags_from(&next, name) =>
+            {
+                "a connection that runs without a flag source"
+            }
+            Some(_) => continue,
+        };
+        return Err(RunError::Config(ConfigError::Invalid {
+            path: "flagSets.sources".to_owned(),
+            reason: reason.to_owned(),
+        }));
     }
     let pending = pending_restart(running, &next);
     let outcome = if pending.is_empty() {
@@ -182,18 +188,4 @@ fn connections_named(boot: &Bootstrap) -> Vec<&str> {
             .map(|s| s.connection.as_str()),
     );
     names
-}
-
-fn flag_source(boot: &Bootstrap, name: &str) -> bool {
-    boot.flag_sets
-        .iter()
-        .flat_map(|f| f.sources.iter())
-        .map(|s| &s.connection)
-        .chain(
-            boot.flags
-                .iter()
-                .flat_map(|f| f.sources.iter().chain(f.segments.iter()))
-                .map(|e| &e.connection),
-        )
-        .any(|connection| connection == name)
 }

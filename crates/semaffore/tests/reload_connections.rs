@@ -1,5 +1,9 @@
 //! A reload cannot add a connection, whichever block names it.
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
+use from_bootstrap::from_bootstrap;
 use semaffore::reload::{Outcome, read_again};
 use semaffore_config::{ConfigError, Overrides};
 
@@ -65,6 +69,41 @@ async fn a_reload_that_names_a_new_connection_is_refused() {
                 case.name
             );
         }
+    }
+}
+
+/// What a reload refuses for a connection that runs without a flag source, the start refuses too.
+#[tokio::test]
+async fn a_start_refuses_flags_on_a_segment_store_as_a_reload_does() {
+    let cases = [
+        (
+            "flag files",
+            "  sources: [{connection: store, key: a.yaml}]\n",
+        ),
+        (
+            "segments files",
+            "  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: store, key: s.yaml}]\n",
+        ),
+    ];
+    for (name, flags) in cases {
+        let text = format!(
+            "version: 2\nconnections:\n  fs: {{type: file, path: data}}\n  store: {{type: valkey, addresses: [\"127.0.0.1:1\"]}}\nflags:\n{flags}"
+        );
+        let bootstrap = semaffore_testhelpers::bootstrap(&text).unwrap();
+        let started = Box::pin(from_bootstrap(&bootstrap, &|_| None)).await;
+        assert!(
+            matches!(
+                &started,
+                Err(semaffore::wire::WireError::SourceNotBuilt(connection)) if connection == "store"
+            ),
+            "{name}: the start: {:?}",
+            started.err()
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bootstrap.yaml");
+        std::fs::write(&path, &text).unwrap();
+        let reread = read_again(&path, &Overrides::default(), &bootstrap, &|_| None).await;
+        assert!(reread.is_err(), "{name}: the reload: {reread:?}");
     }
 }
 

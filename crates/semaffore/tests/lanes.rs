@@ -2656,7 +2656,9 @@ async fn a_cut_pass_keeps_the_last_full_read_of_a_losing_set() {
         rig.all_read(&doubles).await;
         doubles[1].put("f.yaml", TWO);
         rig.all_read(&doubles).await;
-        // the next version is not read: the request limit cuts the pass
+        // the next version is not read: the request limit cuts the pass. The pass is held while the store changes, so
+        // none sees a part of the change
+        rig.hold_pass(&doubles[1]).await;
         *doubles[1]
             .read_fails
             .lock()
@@ -2669,6 +2671,7 @@ async fn a_cut_pass_keeps_the_last_full_read_of_a_losing_set() {
                 .unwrap_or_else(PoisonError::into_inner) = case.set_file;
             doubles[1].put("sets/x.yaml", &format!("{z}#\n"));
         }
+        doubles[1].let_go();
         // the request limit then holds the listing of that place back too: only the winner's place is waited for
         rig.read_failed(&doubles[1]).await;
         rig.all_read(&doubles[..1]).await;
@@ -3112,13 +3115,16 @@ async fn a_last_read_hands_on_the_current_api_keys() {
         .await;
     doubles[1].put("f.yaml", TWO);
     rig.all_read(&doubles).await;
-    // the key is rotated in a pass that the request limit cuts
+    // the key is rotated in a pass that the request limit cuts; the pass is held while the store changes, so it sees all
+    // of the change
+    rig.hold_pass(&doubles[1]).await;
     *doubles[1]
         .read_fails
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
     doubles[1].put("sets/x.yaml", &format!("{rotated}#\n"));
     doubles[1].put("f.yaml", &format!("{TWO}#\n"));
+    doubles[1].let_go();
     rig.read_failed(&doubles[1]).await;
     rig.all_read(&doubles[..1]).await;
     // a new place for the second source, which never reads it
@@ -3200,16 +3206,16 @@ fn key_cases() -> Vec<KeyCase> {
             name: "every key removed: public once the flags are read",
             between: None,
             next: Some(&[]),
-            at_once: (true, false, false),
-            failed: (true, false, false),
+            at_once: (false, false, false),
+            failed: (false, false, false),
             read: (false, false, true),
         },
         KeyCase {
             name: "a key replaced, then every key removed: the first key stays refused",
             between: Some(&[OTHER_KEY]),
             next: Some(&[]),
-            at_once: (false, true, false),
-            failed: (false, true, false),
+            at_once: (false, false, false),
+            failed: (false, false, false),
             read: (false, false, true),
         },
         KeyCase {
@@ -3267,11 +3273,19 @@ async fn the_keys_of_a_reloaded_default_set_do_not_wait_for_its_store() {
         }
         rig.sources.0.send_replace(default_places(case.next));
         reaches("at once", case.at_once).await;
-        if case.next.is_some() {
-            // the pass of the old block fails, then one of the new block does: its answer is merged
-            rig.bound.tick();
+        if let Some(keys) = case.next {
+            // a block without keys gets a lane of its own, which hangs too; else the pass of the old block fails, then
+            // the lane looks again and hangs
+            if !keys.is_empty() {
+                rig.bound.tick();
+            }
             parked(2).await;
-            assert_eq!(held(), case.at_once, "{}: the old pass", case.name);
+            assert_eq!(
+                held(),
+                case.at_once,
+                "{}: before a pass of it ends",
+                case.name
+            );
             let before = rig.status.passes();
             rig.bound.tick();
             rig.passes(before.saturating_add(1)).await;
@@ -3310,30 +3324,25 @@ async fn a_pass_made_for_the_old_default_set_does_not_bring_a_removed_key_back()
     double.listed(listed.saturating_add(1)).await;
     // the pass of the old block reads this once it goes on
     double.put("sets/x.yaml", TWO);
-    rig.sources.0.send_replace(ReloadedPlaces {
-        // a place of its own whose pass shows that the reload was followed
-        set_sources: vec![SetSource {
-            connection: "c0".to_owned(),
-            prefix: Some("sets".to_owned()),
-            key: None,
-        }],
-        ..default_places(Some(&[OTHER_KEY]))
+    rig.sources
+        .0
+        .send_replace(default_places(Some(&[OTHER_KEY])));
+    // the keys apply at once, which shows that the reload was followed
+    let rekeyed = tokio::time::timeout(scaled(GUARD), async {
+        while flags(OTHER_KEY).is_none() {
+            tokio::task::yield_now().await;
+        }
     });
-    double.listed(listed.saturating_add(2)).await;
-    let published = rig.registry.subscribe();
-    // the gate is first come, first served: this lets the pass of the old block go, and the next one stops at it
+    assert!(rekeyed.await.is_ok(), "the reload was not followed");
+    // this lets the pass of the old block go, and the next one stops at the gate
     double.gate.add_permits(1);
-    double.listed(listed.saturating_add(3)).await;
-    assert!(
-        !published.has_changed().unwrap(),
-        "the answer of the old block was published"
-    );
+    double.listed(listed.saturating_add(2)).await;
+    // the answer of the old block, with its two flags, was not published
     assert_eq!((flags(SERVED_KEY), flags(OTHER_KEY)), (None, Some(1)));
-    // the passes of the new block and of the other place fail at their bound
+    // the pass of the new block fails at its bound
     let before = rig.status.passes();
     rig.bound.tick();
-    rig.bound.tick();
-    rig.passes(before.saturating_add(2)).await;
+    rig.passes(before.saturating_add(1)).await;
     assert_eq!((flags(SERVED_KEY), flags(OTHER_KEY)), (None, Some(1)));
     rig.stopped().await;
 }
@@ -3363,5 +3372,138 @@ async fn a_reloaded_default_set_reads_the_file_of_its_new_connection() {
     rig.sources.0.send_replace(places);
     rig.tick_until("the second connection", || serves("two"))
         .await;
+    rig.stopped().await;
+}
+
+/// The `flags` block that reads one place of `c0` under `keys` (base64).
+fn one_place(keys: &[&str], key: Option<&str>, prefix: Option<&str>) -> ReloadedPlaces {
+    let mut places = default_places(Some(keys));
+    if let Some(entry) = places
+        .default_set
+        .as_mut()
+        .and_then(|default| default.sources.first_mut())
+    {
+        entry.key = key.map(str::to_owned);
+        entry.prefix = prefix.map(str::to_owned);
+    }
+    places
+}
+
+/// What was read for a block with API keys is never served without a key: a reload that removes every key and names
+/// files that cannot be read serves nothing until a pass of the new block reads them.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_that_removes_every_key_never_serves_what_was_behind_them() {
+    struct Case {
+        name: &'static str,
+        key: Option<&'static str>,
+        prefix: Option<&'static str>,
+        denied: Option<&'static str>,
+    }
+    let cases = [
+        Case {
+            name: "a file that is not there",
+            key: Some("g.yaml"),
+            prefix: None,
+            denied: None,
+        },
+        Case {
+            name: "a prefix that matches nothing",
+            key: None,
+            prefix: Some("none/"),
+            denied: None,
+        },
+        Case {
+            name: "a listing that is denied",
+            key: None,
+            prefix: Some("sets/"),
+            denied: Some("sets/"),
+        },
+    ];
+    for case in cases {
+        let double = Double::new(ONE, ONE);
+        let rig = Rig::start_with(&[Arc::clone(&double)], &[]);
+        let public = || rig.registry.load().public().is_some();
+        let keyed = || {
+            let snapshot = rig.registry.load();
+            snapshot.resolve(&decoded(SERVED_KEY)).is_some()
+        };
+        rig.sources
+            .0
+            .send_replace(one_place(&[SERVED_KEY], Some("f.yaml"), None));
+        rig.tick_until(case.name, keyed).await;
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = case.denied;
+        rig.sources
+            .0
+            .send_replace(one_place(&[], case.key, case.prefix));
+        let looked = tokio::time::timeout(scaled(GUARD), async {
+            loop {
+                let report = rig.status.report();
+                let told = !report.place.invalid.is_empty() || !report.place.incomplete.is_empty();
+                if public() || told {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        });
+        assert!(looked.await.is_ok(), "{}: no pass told", case.name);
+        assert_eq!((public(), keyed()), (false, false), "{}", case.name);
+
+        // the files can be read: the block is served, without a key
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        double.put("g.yaml", ONE);
+        double.put("none/x.yaml", ONE);
+        rig.tick_until(case.name, public).await;
+        rig.stopped().await;
+    }
+}
+
+/// A pass of the new block that the request limit cuts does not serve what the dropped pass of the old block read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_pass_does_not_serve_what_a_dropped_pass_read() {
+    let double = Double::new(ONE, ONE);
+    let rig = Rig::start_with(&[Arc::clone(&double)], &[]);
+    let flags = |key: &str| {
+        let snapshot = rig.registry.load();
+        snapshot.resolve(&decoded(key)).map(|set| set.flags.len())
+    };
+    rig.sources
+        .0
+        .send_replace(default_places(Some(&[SERVED_KEY])));
+    let started = tokio::time::timeout(scaled(GUARD), async {
+        while flags(SERVED_KEY) != Some(1) {
+            tokio::task::yield_now().await;
+        }
+    });
+    assert!(started.await.is_ok(), "the default set was never served");
+    double.gated.store(true, Ordering::SeqCst);
+    let listed = double.lists();
+    rig.schedule.tick();
+    double.listed(listed.saturating_add(1)).await;
+    double.put("sets/x.yaml", TWO);
+    rig.sources
+        .0
+        .send_replace(default_places(Some(&[OTHER_KEY])));
+    // the keys apply at once, which shows that the reload was followed
+    let rekeyed = tokio::time::timeout(scaled(GUARD), async {
+        while flags(OTHER_KEY).is_none() {
+            tokio::task::yield_now().await;
+        }
+    });
+    assert!(rekeyed.await.is_ok(), "the reload was not followed");
+    // the pass of the old block reads the two flags and is dropped; the pass of the new block stops at the gate
+    double.gate.add_permits(1);
+    double.listed(listed.saturating_add(2)).await;
+    assert_eq!(flags(OTHER_KEY), Some(1));
+    // it finds a file that changed again, and the limit refuses its read
+    double.put("sets/x.yaml", &format!("{TWO}# changed\n"));
+    *double
+        .set_fails
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
+    let before = rig.status.passes();
+    double.gated.store(false, Ordering::SeqCst);
+    double.gate.add_permits(8);
+    rig.passes(before.saturating_add(1)).await;
+    assert_eq!((flags(SERVED_KEY), flags(OTHER_KEY)), (None, Some(1)));
     rig.stopped().await;
 }

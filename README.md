@@ -40,8 +40,12 @@ ported and tested against semaphore's own documents. There is no server yet.
   match here and not in semaphore.
 - On SIGHUP, API keys changed in the `flags` block apply at once; semaphore applies them when the next pass has ended. A
   removed key is refused also while a store hangs, and an added key gets the content held until then, also when the same
-  reload changed `flags.sources`. When every key is removed, the flag set turns public only once a pass has read the new block;
-  one that is abandoned at its bound does not count.
+  reload changed `flags.sources` or `flags.segments`.
+- A SIGHUP that removes every API key of the `flags` block drops the flag set at once and serves it again, without a
+  key, only with what a pass reads under the new block; until then it is refused. semaphore serves the old state until
+  that pass ends, and then publicly the last good version when the new block cannot be read.
+- A `cacheDir` copy of the flag set of the `flags` block that was saved under API keys is not served when the block has
+  none.
 
 ## Build, test, lint
 

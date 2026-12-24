@@ -867,7 +867,9 @@ fn segment_options(dial_tracer: Option<DialTracer>) -> (PassTrace, GlideOptions)
     (pass_trace, options)
 }
 
-fn bootstrap_reads_flags_from(bootstrap: &Bootstrap, name: &str) -> bool {
+/// Whether a flag set file or a segments file is read from the connection `name`: it needs a flag source. The start
+/// and the reload ask the same.
+pub(crate) fn bootstrap_reads_flags_from(bootstrap: &Bootstrap, name: &str) -> bool {
     bootstrap
         .flag_sets
         .iter()
@@ -876,7 +878,8 @@ fn bootstrap_reads_flags_from(bootstrap: &Bootstrap, name: &str) -> bool {
             bootstrap
                 .flags
                 .iter()
-                .flat_map(|f| f.sources.iter().map(|e| e.connection.as_str())),
+                .flat_map(|f| f.sources.iter().chain(&f.segments))
+                .map(|e| e.connection.as_str()),
         )
         .any(|c| c == name)
 }
