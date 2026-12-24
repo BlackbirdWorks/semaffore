@@ -18,6 +18,7 @@ struct Input {
     a_str: String,
     b_int: i64,
     c_bool: bool,
+    d_float: f64,
 }
 
 fuzz_target!(|data: &[u8]| {
@@ -35,6 +36,8 @@ fuzz_target!(|data: &[u8]| {
     map.insert("a".to_owned(), Value::String(input.a_str));
     map.insert("b".to_owned(), Value::from(input.b_int));
     map.insert("c".to_owned(), Value::Bool(input.c_bool));
+    // a float that is not finite has no JSON form and becomes null
+    map.insert("d".to_owned(), Value::from(input.d_float));
     let ctx = EvalContext::new(&map, &input.targeting_key, input.anonymous);
 
     for parsed in [Query::parse(text), Query::parse_rule(text)] {
