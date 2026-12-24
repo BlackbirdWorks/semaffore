@@ -1,0 +1,134 @@
+# Complete example of the bootstrap file: every section, with the secrets as references.
+version: 2
+server:
+  listeners:
+    - {name: api, address: ":1031", protocols: [http1, h2c]}
+    - {name: ops, address: ":1032", role: ops}
+  hideBanner: false
+  ops:
+    pprof: {enabled: true}
+  ofrepEventStream: {baseUrl: "https://flags.example.com", inactivityDelaySec: 120}
+  validateFlags: {maxJsonBodySize: 2MiB, maxYamlBodySize: 128KiB, maxTomlBodySize: 128KiB}
+observability:
+  logging: {level: info, format: json}
+  metrics: {enabled: true, legacyNames: false, perFlagLabels: false}
+  tracing:
+    otlpEndpoint: "otel-collector:4317"
+    serviceName: semaphore
+    sampler: parentbased_always_off
+evaluation:
+  environment: production
+  contextEnrichment: {region: us-east-1}
+  disableSemaphoreMetadata: false
+connections:
+  control:
+    type: s3
+    region: us-east-1
+    bucket: acme-control
+  flags-eu:
+    type: s3
+    region: eu-west-1
+    bucket: acme-flags-eu
+    credentials:
+      type: assumeRole
+      roleArn: arn:aws:iam::123456789012:role/semaphore-reader
+      sessionName: semaphore
+    timeouts: {connect: 5s, request: 20s}
+    retry: {maxAttempts: 5, maxBackoff: 30s}
+  dev-s3:
+    type: s3
+    endpoint: http://localhost:4566
+    region: us-east-1
+    bucket: dev-flags
+    pathStyle: true
+    caBundleFile: /etc/ssl/emulator-ca.pem
+    requestChecksumCalculation: whenRequired
+    responseChecksumValidation: whenRequired
+    credentials:
+      type: static
+      accessKeyId: {fromEnv: DEV_S3_ACCESS_KEY}
+      secretAccessKey: {fromFile: /run/secrets/dev-s3-secret}
+  events-kinesis: {type: kinesis, region: us-east-1, stream: acme-flag-evals}
+  events-queue: {type: sqs, region: us-east-1, queueUrl: "https://sqs.us-east-1.amazonaws.com/123456789012/evals"}
+  warehouse: {type: redshift, region: us-east-1}
+  local-control: {type: file, path: /var/lib/semaphore/control}
+  segments-valkey:
+    type: valkey
+    addresses: ["valkey-1:6379", "valkey-2:6379"]
+    username: semaphore
+    password: {fromEnv: VALKEY_PASSWORD}
+    tls: {enable: true, caBundleFile: /etc/ssl/valkey-ca.pem, serverName: valkey.internal}
+    timeouts: {connect: 2s, io: 1s}
+    pipelining: auto
+    blockingPipeline: 64
+    atomic: true
+    keyPrefix: "acme:segment:"
+    lookupTimeout: 150ms
+    client: {maxFlushDelay: 20us, blockingPoolSize: 32}
+  segments-redis:
+    type: redis
+    addresses: ["redis:6379"]
+    db: 2
+    password: {fromFile: /run/secrets/redis-password}
+    timeouts: {connect: 2s, read: 1s, write: 1s}
+    maxRetries: 2
+    poolSize: 20
+    atomic: true
+    client: {minIdleConns: 2, connMaxIdleTime: 90s}
+exporters:
+  evals-kinesis:
+    kind: kinesis
+    connection: events-kinesis
+  evals-archive:
+    kind: s3
+    connection: flags-eu
+    path: evaluations/
+    format: parquet
+    parquetCompressionCodec: SNAPPY
+  evals-log:
+    kind: log
+  evals-webhook:
+    kind: webhook
+    endpointUrl: {fromEnv: EVALS_WEBHOOK_URL}
+    headers:
+      Authorization: {fromEnv: EVALS_WEBHOOK_TOKEN}
+  evals-warehouse:
+    kind: redshift
+    connection: warehouse
+    database: analytics
+    workgroupName: semaphore
+    tableName: flag_evaluations
+  evals-kafka:
+    kind: kafka
+    kafka: {topic: flag-evaluations, addresses: ["kafka-1:9092"]}
+notifiers:
+  team-slack:
+    kind: slack
+    webhookUrl: {fromEnv: SLACK_WEBHOOK_URL}
+  audit-hook:
+    kind: webhook
+    endpointUrl: {fromFile: /run/secrets/audit-url}
+    secret: {fromFile: /run/secrets/audit-signing}
+auth:
+  adminKeys:
+    - <admin-key>
+    - {fromEnv: SEMAPHORE_ADMIN_KEY}
+flags:
+  sources:
+    - {connection: control, key: shared/flags.yaml}
+flagSets:
+  sources:
+    - {connection: control, prefix: flagsets/prod-us-east-1/}
+  pollInterval: 60s
+  jitter: 0.1
+  maxObjects: 20000
+cacheDir: /var/lib/semaphore
+segments:
+  waitForStores: true
+  lru: {ttl: 30s, negativeTtl: 5s, maxEntries: 10000, shards: 16}
+  resolver:
+    callTimeout: 2s
+    shutdownGrace: 5s
+    maxOverdue: 8
+    maxIdBytes: 512
+    default: {normalize: trimLower, breakerFailures: 5, breakerCooldown: 10s}
