@@ -23,13 +23,13 @@ use serde_json::{Map, Value};
 use sha1::{Digest as _, Sha1};
 use thiserror::Error;
 
-use held::Held;
+use held::{Held, Seen};
 use inline::Inliner;
 
 pub use inline::InlineLimits;
 
 use crate::segments::Segments;
-use crate::state::FlagSetState;
+use crate::state::{FlagSetState, SegmentsHandle};
 use crate::text::hex;
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
@@ -166,8 +166,6 @@ struct SegmentUse {
     fixed: Option<&'static str>,
     /// One of them is in a store, or nothing defines it.
     remote: bool,
-    /// Nothing defines one of them.
-    unresolved: bool,
 }
 
 /// How a flag with segments is served.
@@ -229,7 +227,6 @@ impl SegmentUse {
             kind,
             fixed,
             remote,
-            unresolved,
         }
     }
 
@@ -292,8 +289,6 @@ pub struct Configuration {
     whole: Arc<[u8]>,
     whole_tag: String,
     entries: BTreeMap<String, Entry>,
-    /// The snapshot segments whose first load would let a flag be served with their members.
-    awaited: BTreeSet<String>,
 }
 
 impl std::fmt::Debug for Configuration {
@@ -318,7 +313,6 @@ impl Configuration {
     fn new(set: &FlagSetState, shown: &InProcess, held: &Held) -> Result<Self, EncodeError> {
         let mut body = BODY_START.to_vec();
         let mut entries = BTreeMap::new();
-        let mut awaited = BTreeSet::new();
         // the flag sets that may be written have keys, and so one table of segments
         let segments = set.segments.as_ref().map(|handle| &handle.0);
         let mut inliner = segments.map(|segments| Inliner::new(segments, held, &shown.limits));
@@ -343,12 +337,6 @@ impl Configuration {
                 };
                 (used, form)
             });
-            if let (Some((used, Form::Refused(_))), None, Some(inliner)) = (&used, &wide, &inliner)
-                && inliner.has_room()
-                && !set.api_keys.is_empty()
-            {
-                awaited.extend(inliner.awaited(used).cloned());
-            }
             if !entries.is_empty() {
                 body.push(b',');
             }
@@ -387,7 +375,6 @@ impl Configuration {
             whole: body.into(),
             whole_tag: String::new(),
             entries,
-            awaited,
         };
         made.whole_tag = made.tag_of(made.entries.iter());
         Ok(made)
@@ -601,7 +588,7 @@ fn change_of(set: &FlagSetState, held: &Held) -> Result<FlagChange, EncodeError>
 /// What the first request made, of the members that the snapshot segments held then.
 #[derive(Debug)]
 struct Forms {
-    held: Held,
+    seen: Seen,
     made: Arc<Made>,
 }
 
@@ -609,6 +596,22 @@ struct Forms {
 struct Made {
     change: OnceLock<Result<Arc<FlagChange>, EncodeError>>,
     configuration: OnceLock<Result<Arc<Configuration>, EncodeError>>,
+}
+
+/// The [`FlagSetState::awaitable`] of a published flag set. A copy, which may be changed, has none.
+#[derive(Debug, Default)]
+pub(crate) struct Awaited(OnceLock<Box<[(SegmentsHandle, String)]>>);
+
+impl Clone for Awaited {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for Awaited {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
 }
 
 /// What the first request made of a flag set. A clone starts empty (it may be changed before it is published), and it is
@@ -622,24 +625,51 @@ impl InProcessForms {
         Self(Arc::clone(&self.0))
     }
 
-    /// The forms of the members that the segments of `set` hold now. Members that were read again and are the same
-    /// keep what was made of them.
-    fn current(&self, set: &FlagSetState, limits: Option<&InlineLimits>) -> Arc<Forms> {
+    /// The forms of the members that the segments of `set` hold now, and those members when this call looked them up.
+    /// Members that were read again and are the same keep what was made of them.
+    fn current(
+        &self,
+        set: &FlagSetState,
+        limits: Option<&InlineLimits>,
+    ) -> (Arc<Forms>, Option<Held>) {
         loop {
             let last = self.0.load_full();
-            if let Some(forms) = last.as_ref().filter(|forms| forms.held.is_current(limits)) {
-                return Arc::clone(forms);
+            if let Some(forms) = last.as_ref().filter(|forms| forms.seen.is_current(limits)) {
+                return (Arc::clone(forms), None);
             }
             let held = Held::now(set, limits);
             let made = last
                 .as_ref()
-                .filter(|forms| forms.held.same_members(&held))
+                .filter(|forms| forms.seen.same_members(&held))
                 .map_or_else(Arc::default, |forms| Arc::clone(&forms.made));
-            let next = Arc::new(Forms { held, made });
+            let next = Arc::new(Forms {
+                seen: held.seen(),
+                made,
+            });
             // of several requests that come at once one wins, and the others use its forms
             let before = self.0.compare_and_swap(&last, Some(Arc::clone(&next)));
             if before.as_ref().map(Arc::as_ptr) == last.as_ref().map(Arc::as_ptr) {
-                return next;
+                return (next, Some(held));
+            }
+        }
+    }
+
+    /// The form that `slot` picks, made by `make` from the current members when it is not there yet.
+    fn form<T: Clone>(
+        &self,
+        set: &FlagSetState,
+        limits: Option<&InlineLimits>,
+        slot: impl Fn(&Made) -> &OnceLock<T>,
+        make: impl Fn(&Held) -> T,
+    ) -> T {
+        loop {
+            let (forms, held) = self.current(set, limits);
+            if let Some(made) = slot(&forms.made).get() {
+                return made.clone();
+            }
+            // none: newer members were published since, so look again
+            if let Some(held) = held.or_else(|| forms.seen.upgrade()) {
+                return slot(&forms.made).get_or_init(|| make(&held)).clone();
             }
         }
     }
@@ -714,9 +744,12 @@ impl FlagSetState {
         &self,
         in_process: Option<&InProcess>,
     ) -> Result<Arc<FlagChange>, EncodeError> {
-        let forms = self.forms.current(self, in_process.map(|on| &on.limits));
-        let make = || change_of(self, &forms.held).map(Arc::new);
-        forms.made.change.get_or_init(make).clone()
+        self.forms.form(
+            self,
+            in_process.map(|on| &on.limits),
+            |made| &made.change,
+            |held| change_of(self, held).map(Arc::new),
+        )
     }
 
     /// The flag configuration, made by the first call and again once a snapshot segment holds other members: a relay has
@@ -748,25 +781,60 @@ impl FlagSetState {
         &self,
         in_process: &InProcess,
     ) -> Result<Arc<Configuration>, EncodeError> {
-        let forms = self.forms.current(self, Some(&in_process.limits));
-        let make = || Configuration::new(self, in_process, &forms.held).map(Arc::new);
-        let kept = forms.made.configuration.get_or_init(make).clone()?;
+        let make = |held: &Held| Configuration::new(self, in_process, held).map(Arc::new);
+        let limits = Some(&in_process.limits);
+        let kept = self
+            .forms
+            .form(self, limits, |made| &made.configuration, make)?;
         if kept.enrichment == in_process.enrichment {
             return Ok(kept);
         }
-        make()
+        make(&Held::now(self, limits))
+    }
+
+    /// The snapshot segments whose first load would let a flag be served with its members: those of the served flags
+    /// that may have their segments written into their rules. It reads the definitions alone and writes no rule.
+    fn awaitable(&self) -> Box<[(SegmentsHandle, String)]> {
+        let Some(handle) = self.segments.as_ref().filter(|_| !self.api_keys.is_empty()) else {
+            return Box::default();
+        };
+        let mut names = BTreeSet::new();
+        for (key, prepared) in self.flags.iter() {
+            let Some(used) = self
+                .segment_names(key)
+                .map(|names| SegmentUse::new(names, self.segments_of(key), false))
+            else {
+                continue;
+            };
+            if used.fixed.is_some() || wide_refusal(prepared.flag()).is_some() {
+                continue;
+            }
+            names.extend(
+                used.names
+                    .into_iter()
+                    .filter(|name| handle.0.writable(name).is_ok()),
+            );
+        }
+        names
+            .into_iter()
+            .map(|name| (handle.clone(), name))
+            .collect()
+    }
+
+    /// Computes what [`Self::awaited_snapshots`] looks at, so that no probe does.
+    pub(crate) fn prepare_awaited(&self) {
+        self.awaited.0.get_or_init(|| self.awaitable());
     }
 
     /// How many snapshot segments the readiness waits for: those whose first load would let the configuration serve a
-    /// flag with their members, unless the dial of their store has failed. The configuration is made by this call, so
-    /// it is there when the wait ends.
+    /// flag with their members, unless the dial of their store has failed. It makes no configuration: what it looks at
+    /// was computed when the flag set went into a snapshot.
     ///
     /// # Examples
     ///
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::inprocess::InProcess;
     /// use semaffore_core::rulefail::RuleFailureLog;
     /// use semaffore_core::state::FlagSetState;
     ///
@@ -777,16 +845,18 @@ impl FlagSetState {
     ///     "1".to_owned(),
     ///     Arc::new(RuleFailureLog::new(Default::default())),
     /// );
-    /// assert_eq!(set.awaited_snapshots(&InProcess::default()), 0);
+    /// assert_eq!(set.awaited_snapshots(), 0);
     /// ```
     #[must_use]
-    pub fn awaited_snapshots(&self, in_process: &InProcess) -> usize {
-        let (Some(handle), Ok(made)) = (&self.segments, self.flag_configuration(in_process)) else {
-            return 0;
-        };
-        made.awaited
-            .iter()
-            .filter(|name| handle.0.is_awaited(name))
-            .count()
+    pub fn awaited_snapshots(&self) -> usize {
+        self.awaited.0.get().map_or(0, |awaitable| {
+            awaitable
+                .iter()
+                .filter(|(segments, name)| {
+                    let unloaded = segments.0.held_members(name);
+                    unloaded.is_some_and(|members| members.is_none()) && segments.0.is_awaited(name)
+                })
+                .count()
+        })
     }
 }

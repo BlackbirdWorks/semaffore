@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use semaffore_config::SegmentOnError;
 use semaffore_rules::MemberList;
 
-use super::{DialState, HeldMembers, NoList, Normalize, Segments, bump};
+use super::{DialState, HeldMembers, NoList, Normalize, Segments, bump, lock};
 use crate::inprocess::InlineLimits;
 
 impl Segments {
@@ -40,6 +40,31 @@ impl Segments {
     #[must_use]
     pub fn member_lists(&self) -> u64 {
         self.stats.member_lists.load(Ordering::Relaxed)
+    }
+
+    /// How many sets of snapshot segments are in memory: one for each loaded segment, more while something keeps a set
+    /// that a newer one replaced.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::segments::{Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// assert_eq!(segments.member_generations(), 0);
+    /// ```
+    #[must_use]
+    pub fn member_generations(&self) -> usize {
+        self.snapshots
+            .values()
+            .map(|snap| {
+                lock(&snap.generations)
+                    .iter()
+                    .filter(|set| set.strong_count() > 0)
+                    .count()
+            })
+            .sum()
     }
 
     /// Whether the set of a snapshot segment may go into a rule, whatever it holds.

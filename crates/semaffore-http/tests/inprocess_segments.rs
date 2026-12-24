@@ -243,7 +243,10 @@ async fn the_answers_are_the_ones_of_semaphore() {
         assert_eq!(tag, case.tag, "{name}: tag");
         assert_eq!(change, case.change, "{name}: change");
         let waits = relay.unready().await;
-        let want = (case.awaited > 0).then(|| WAITING.to_owned());
+        // a probe makes no configuration, so it does not see that the flags before have used up the bytes of the flag set
+        // exactly: the relay waits here where semaphore does not
+        let waits_alone = name == "no room for a flag that waits";
+        let want = (case.awaited > 0 || waits_alone).then(|| WAITING.to_owned());
         assert_eq!(waits, want, "{name}: readiness");
         rows += 1;
     }
@@ -286,6 +289,40 @@ async fn both_answers_follow_the_members_of_a_snapshot() {
     relay.store.put_version("ver", "4");
     assert_eq!(relay.poll().await, 1);
     assert_eq!(relay.answers(false).await, second, "a store that is down");
+}
+
+/// The readiness answers from what the publish computed: it writes no member list, which only a client asks for.
+#[tokio::test]
+async fn the_readiness_probe_builds_nothing() {
+    for (name, segments) in [("static", STATIC), ("snapshot", SNAPSHOT)] {
+        let relay = Relay::new(&Case::of(segments), Some(InProcess::default()));
+        relay.put("s", &["alice"]);
+        relay.load().await;
+        let both = tokio::join!(relay.unready(), relay.unready());
+        assert_eq!(both, (None, None), "{name}: two probes at once");
+        assert_eq!(relay.segments.member_lists(), 0, "{name}: after the probes");
+        let _ = relay.answers(false).await;
+        assert_eq!(relay.segments.member_lists(), 1, "{name}: after a client");
+    }
+}
+
+/// What was made for an earlier answer does not keep the set that a newer one replaced.
+#[tokio::test]
+async fn a_replaced_set_of_members_is_not_kept() {
+    for (name, asked) in [("probed only", false), ("asked by a client", true)] {
+        let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
+        relay.put("s", &["alice"]);
+        relay.store.put_version("ver", "1");
+        relay.load().await;
+        assert_eq!(relay.unready().await, None, "{name}");
+        if asked {
+            let _ = relay.answers(false).await;
+        }
+        relay.put("s", &["alice", "bob"]);
+        relay.store.put_version("ver", "2");
+        assert_eq!(relay.poll().await, 0, "{name}");
+        assert_eq!(relay.segments.member_generations(), 1, "{name}");
+    }
 }
 
 #[tokio::test]

@@ -112,20 +112,27 @@ fn awaits_stores(snapshot: &Snapshot) -> bool {
     })
 }
 
-/// Does a flag that the in-process providers read wait for the first load of its snapshot segments? The configurations
-/// are made on the way, so they are there when the relay is ready.
+/// Does a flag that the in-process providers read wait for the first load of its snapshot segments? It only counts:
+/// a probe makes no configuration, which is made by the first client that asks for it.
 fn awaits_snapshots(state: &AppState, snapshot: &Snapshot) -> bool {
-    state.settings.in_process.as_deref().is_some_and(|on| {
-        let awaited: usize = snapshot.sets().map(|set| set.awaited_snapshots(on)).sum();
-        if awaited > 0 && !state.settings.snapshot_wait.told.swap(true, Ordering::AcqRel) {
-            // the count alone, as semaphore writes it
-            tracing::info!(
-                snapshotSegments = awaited,
-                "the relay is not ready until the snapshot segments that in-process clients are served are loaded"
-            );
+    state.settings.in_process.is_some()
+        && {
+            let awaited: usize = snapshot.sets().map(|set| set.awaited_snapshots()).sum();
+            if awaited > 0
+                && !state
+                    .settings
+                    .snapshot_wait
+                    .told
+                    .swap(true, Ordering::AcqRel)
+            {
+                // the count alone, as semaphore writes it
+                tracing::info!(
+                    snapshotSegments = awaited,
+                    "the relay is not ready until the snapshot segments that in-process clients are served are loaded"
+                );
+            }
+            awaited > 0
         }
-        awaited > 0
-    })
 }
 
 /// The settings of the server.

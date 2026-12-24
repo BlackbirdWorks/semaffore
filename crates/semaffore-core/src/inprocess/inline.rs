@@ -11,7 +11,6 @@ use semaffore_rules::{InlineError, LimitError, MemberList, ParseError, Query, in
 use thiserror::Error;
 
 use super::held::Held;
-use super::{Kind, SegmentUse};
 use crate::segments::{NoList, Segments};
 
 const PREFIX: &str = "the flag uses segments that an in-process provider cannot evaluate and that cannot be written into its rules: ";
@@ -104,21 +103,6 @@ impl<'a> Inliner<'a> {
     /// Has the flag set bytes left?
     pub(super) const fn has_room(&self) -> bool {
         self.left > 0
-    }
-
-    /// The segments of a refused flag that wait for their first load.
-    pub(super) fn awaited<'n>(&self, used: &'n SegmentUse) -> impl Iterator<Item = &'n String> {
-        let names = if used.unresolved || used.kind == Kind::Lookup {
-            &[]
-        } else {
-            used.names.as_slice()
-        };
-        names.iter().filter(|name| {
-            self.held
-                .members(self.segments, name)
-                .is_some_and(Option::is_none)
-                && self.segments.writable(name).is_ok()
-        })
     }
 
     /// The flag with the members of its segments in its rules, in those of its scheduled steps too, or why it is not

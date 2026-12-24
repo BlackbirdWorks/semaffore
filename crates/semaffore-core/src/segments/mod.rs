@@ -18,7 +18,7 @@ mod store;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -443,6 +443,8 @@ pub(crate) type HeldMembers = Option<HashSet<String>>;
 struct SnapshotSegment {
     spec: SnapshotSpec,
     members: ArcSwap<HeldMembers>,
+    /// The sets that were published and may still be alive, for [`Segments::member_generations`].
+    generations: Mutex<Vec<Weak<HeldMembers>>>,
     seen_version: Mutex<Option<String>>,
     loaded: AtomicBool,
     /// The last refresh failed (`snap.failing`): the set answers STALE.
@@ -1249,6 +1251,7 @@ impl Segments {
                 file: None,
                 spec,
                 members: ArcSwap::from_pointee(None),
+                generations: Mutex::default(),
                 seen_version: Mutex::new(None),
                 missing: AtomicBool::new(false),
                 loaded: AtomicBool::new(false),
@@ -1421,7 +1424,13 @@ impl Segments {
             (None, MissingKey::Unknown) => None,
         };
         snap.missing.store(missing, Ordering::Release);
-        snap.members.store(Arc::new(held));
+        let held = Arc::new(held);
+        if held.is_some() {
+            let mut generations = lock(&snap.generations);
+            generations.retain(|old| old.strong_count() > 0);
+            generations.push(Arc::downgrade(&held));
+        }
+        snap.members.store(held);
         *lock(&snap.seen_version) = version;
         snap.loaded.store(true, Ordering::Release);
         // a load that worked ends the failure, whichever path made it (semaphore `Holder.Refresh` stores a fresh state)
