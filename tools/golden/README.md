@@ -146,8 +146,11 @@ readiness waits for. It uses the test helpers of semaphore, so it runs from a sc
         ROWS=<semaffore>/crates/semaffore-http/tests/flag_routes_vectors/inprocess_segments.jsonl \
         GOWORK=off go test ./internal/relay/flagruntime -run TestRecordInProcessSegments -count=1
 
-Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`; `v1.15.0` records the same rows. `cargo test -p semaffore-http --test
-inprocess_segments` compares the bytes.
+Recorded from semaphore commit `bc77774cbf9e20e6e1f6cb7f1c0a5c4177279c3b` (branch
+`fix/inprocess-multiline-segment-rules`, the fix of BlackbirdWorks/semaphore#851). That commit is on no release and not
+on `main` yet: record the rows again from the release that has the fix, and remove the entry of the `inprocess/` tags
+from `KNOWN_DIFFERENCES` of `crates/semaffore/tests/differential.rs` when the image pin moves to it. `cargo test -p
+semaffore-http --test inprocess_segments` compares the bytes.
 
 ## Data contract with the Go SDK
 

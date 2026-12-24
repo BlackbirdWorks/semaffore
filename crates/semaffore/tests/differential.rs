@@ -66,6 +66,14 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
         &["body"],
         "a float against an integer literal: semaphore compares by exact value since 39ac20a1c (#843), so 10.5 gt 10 holds; the change is in no release yet, and the pinned v1.15.0 still truncates. Remove when the pin moves to a release that has it",
     ),
+    (
+        &[
+            "inprocess/snapshot-segment",
+            "inprocess/every-flag-with-segments",
+        ],
+        &["headers"],
+        "the `ETag` of flags with segments written into their rules: the pinned v1.15.0 tags them with the `v1` form, the Go fix of semaphore#851, in no release yet, with `v2`. Remove when the pin moves to a release that has it",
+    ),
 ];
 
 fn decode(b64: &str) -> String {
