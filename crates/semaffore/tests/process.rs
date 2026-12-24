@@ -905,7 +905,7 @@ fn decoded(text: &str) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
-/// A site with the flag files `f.yaml` (the flag `f`) and `g.yaml` (the flag `g`), and a flag set file with a key.
+/// A site with the flag files `f.yaml` (the flag `f`) and `g.yaml` (the flag `g`), and a flag set file with a key and one that is refused.
 fn site_with_flags_block(port: u16) -> Site {
     let site = Site::new(port, "");
     let root = site.dir.path();
@@ -915,6 +915,9 @@ fn site_with_flags_block(port: u16) -> Site {
     }
     let set = format!("apiKeys: [{}]\nflags:\n  - key: f.yaml\n", decoded(SET_KEY));
     std::fs::write(root.join("flagsets").join("s.yaml"), set).unwrap();
+    // neither keys nor `public: true`: refused, and counted in `/info`
+    let open = "flags:\n  - key: g.yaml\n";
+    std::fs::write(root.join("flagsets").join("t.yaml"), open).unwrap();
     site
 }
 
@@ -1028,9 +1031,15 @@ fn flags_block_cases() -> Vec<BlockCase> {
 
 #[test]
 fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
-    let port = free_port();
+    let (port, ops) = (free_port(), free_port());
     let site = site_with_flags_block(port);
-    site.write(&site.bootstrap(port, &flags_block(&[FIRST_KEY], "f.yaml")));
+    // `/info` is on the ops listener, in every version of the file
+    let file = |block: &str| {
+        let api = format!("address: \"127.0.0.1:{port}\"}}\n");
+        let both = format!("{api}    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n");
+        site.bootstrap(port, block).replace(&api, &both)
+    };
+    site.write(&file(&flags_block(&[FIRST_KEY], "f.yaml")));
     let config = site.config();
     let mut relay = Relay::start(
         site.dir.path(),
@@ -1048,9 +1057,20 @@ fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
         )
     };
     assert_eq!(answers(), (200, 401, 200, 401), "start");
+    // what `/info` says about the refused flag set files: no reload of the `flags` block changes it
+    let invalid = || {
+        let loader = info(ops).map(|info| info["config"]["flagSources"].clone());
+        loader.map(|loader| (loader["invalidCount"].clone(), loader["invalid"].clone()))
+    };
+    assert!(
+        until(|| invalid().is_some_and(|(count, _)| count == 1)),
+        "{:?}",
+        invalid()
+    );
+    let refused = invalid();
     for case in flags_block_cases() {
         let times = relay.output().matches(case.logged).count();
-        site.write(&site.bootstrap(port, &case.block));
+        site.write(&file(&case.block));
         relay.signal("HUP");
         assert!(
             relay.has_logged_times(case.logged, times.saturating_add(1)),
@@ -1065,6 +1085,7 @@ fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
         });
         assert!(matched, "{}: {got:?}\n{}", case.name, relay.output());
         assert_eq!(status(port, "/readyz"), Some(200), "{}", case.name);
+        assert_eq!(invalid(), refused, "{}", case.name);
         let output = relay.output();
         assert_eq!(
             output.matches(PUBLIC).count(),
@@ -2112,7 +2133,7 @@ fn info_shows_the_segments_and_the_ignored_reloads_as_semaphore_does() {
     for (file, text) in [
         (
             "flagsets/s.yaml",
-            "flags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
+            "public: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
         ),
         (
             "f.yaml",
@@ -2244,7 +2265,7 @@ fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing() {
         for (file, text) in [
             (
                 "flagsets/s.yaml",
-                "flags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
+                "public: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
             ),
             ("f.yaml", case.flags),
             (
@@ -2258,6 +2279,7 @@ fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing() {
         let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
         assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
         let state = body(port, "/readyz");
+        // semaphore, `Readiness.state`: a flag set file that is not usable is degraded, not empty
         assert!(
             state.contains("\"degraded\""),
             "{}: {state} {}",
@@ -2698,5 +2720,148 @@ fn the_start_warns_when_the_only_listener_has_a_connection_limit() {
             .output()
             .contains("maxConnections is set on the only listener");
         assert_eq!(warned, want, "{name}: {}", relay.output());
+    }
+}
+
+/// A credential-looking value put into the wrong variable, kept base64 as the repository rules ask.
+const COLLECTOR_TOKEN: &str = "Y29sbGVjdG9yLXRva2Vu";
+
+/// One row of [`info_says_which_exporters_run_and_holds_no_value_of_a_variable`].
+struct VariablesCase {
+    name: &'static str,
+    env: Vec<(&'static str, String)>,
+    /// Whether `/info` has the traces and the metrics.
+    running: (bool, bool),
+    reason: Option<&'static str>,
+    /// The signals of the one error line.
+    failed: Option<&'static str>,
+}
+
+fn variables_cases(token: &str) -> Vec<VariablesCase> {
+    let good = || "http://127.0.0.1:9".to_owned();
+    let bad = || "http://bad host".to_owned();
+    let both = |name, variables: &[(&'static str, &str)]| VariablesCase {
+        name,
+        env: std::iter::once(("OTEL_EXPORTER_OTLP_ENDPOINT", good()))
+            .chain(variables.iter().map(|(k, v)| (*k, (*v).to_owned())))
+            .collect(),
+        running: (true, true),
+        reason: None,
+        failed: None,
+    };
+    vec![
+        VariablesCase {
+            name: "the exporter of the metrics cannot be built",
+            env: vec![
+                ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", good()),
+                ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", bad()),
+            ],
+            running: (true, false),
+            reason: None,
+            failed: Some(r#""signals":"metrics""#),
+        },
+        VariablesCase {
+            name: "the exporter of the traces cannot be built",
+            env: vec![
+                ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", bad()),
+                ("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", good()),
+            ],
+            running: (false, true),
+            reason: None,
+            failed: Some(r#""signals":"traces""#),
+        },
+        VariablesCase {
+            name: "no exporter can be built",
+            env: vec![("OTEL_EXPORTER_OTLP_ENDPOINT", bad())],
+            running: (false, false),
+            reason: Some("OpenTelemetry could not be started"),
+            failed: Some(r#""signals":"traces and metrics""#),
+        },
+        both(
+            "gzip and grpc are only warned about",
+            &[
+                ("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip"),
+                ("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
+            ],
+        ),
+        both(
+            "no compression",
+            &[("OTEL_EXPORTER_OTLP_COMPRESSION", "none")],
+        ),
+        both(
+            "a token in the variables",
+            &[
+                ("OTEL_EXPORTER_OTLP_PROTOCOL", token),
+                ("OTEL_EXPORTER_OTLP_COMPRESSION", token),
+                ("OTEL_TRACES_EXPORTER", token),
+                ("OTEL_TRACES_SAMPLER", token),
+                ("OTEL_PROPAGATORS", token),
+            ],
+        ),
+        both(
+            "a token as the ratio of the sampler",
+            &[
+                ("OTEL_TRACES_SAMPLER", "traceidratio"),
+                ("OTEL_TRACES_SAMPLER_ARG", token),
+            ],
+        ),
+    ]
+}
+
+/// What `/info` and the output of the real binary say with the `OTEL_*` variables of its environment, which the
+/// OpenTelemetry libraries read too: only what runs is told as running, and a value is never written as it is.
+#[test]
+fn info_says_which_exporters_run_and_holds_no_value_of_a_variable() {
+    let token = decoded(COLLECTOR_TOKEN);
+    for case in variables_cases(&token) {
+        let (port, ops) = (free_port(), free_port());
+        // `/info` is on the operations listener
+        let listener = format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n");
+        let site = Site::new(port, &(listener + &shutdown("0s")));
+        let config = site.config();
+        let mut env = vec![("SEMAPHORE_CONFIG", config.to_str().unwrap())];
+        env.extend(case.env.iter().map(|(k, v)| (*k, v.as_str())));
+        let mut relay = Relay::start(site.dir.path(), &[], &env);
+        assert!(ready(&mut relay, ops), "{}: {}", case.name, relay.output());
+        let answer = info(ops).unwrap();
+        let got = &answer["openTelemetry"];
+        assert_eq!(
+            (
+                got.get("traces").is_some(),
+                got.get("metrics").is_some(),
+                got["enabled"].as_bool(),
+                got["reason"].as_str()
+            ),
+            (
+                case.running.0,
+                case.running.1,
+                Some(case.running.0 || case.running.1),
+                case.reason
+            ),
+            "{}: {got}",
+            case.name
+        );
+        let output = relay.output();
+        let errors: Vec<&str> = output
+            .lines()
+            .filter(|line| line.contains("exporter cannot be built"))
+            .collect();
+        assert_eq!(
+            errors.len(),
+            usize::from(case.failed.is_some()),
+            "{}: {output}",
+            case.name
+        );
+        if let Some(signals) = case.failed {
+            assert!(errors[0].contains(signals), "{}: {output}", case.name);
+        }
+        for hidden in [token.as_str(), "bad host"] {
+            assert!(!output.contains(hidden), "{}: {output}", case.name);
+            assert!(
+                !answer.to_string().contains(hidden),
+                "{}: {answer}",
+                case.name
+            );
+        }
     }
 }

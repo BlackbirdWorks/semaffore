@@ -40,6 +40,96 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   There is no Prometheus endpoint.
 - `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
 
+## Flag set files
+
+**Upgrading (breaking change).** A flag set file with no API keys and no `public: true` used to be served without a
+key. Now it is refused: the flag set is not served (not from the version served before, and not from a `cacheDir` copy
+once the file is read), `/readyz` says `degraded`, `/info` counts the file in `invalidCount`, and one `error` line names
+it. `degraded` is still status 200, so a load balancer that checks the status keeps sending requests.
+
+Releases up to v0.2.0 do not know `public` and refuse a file that has it, so no keyless form is accepted by both. Change
+the public flag set files together with the upgrade, in the same deploy, not ahead of it. A running older relay keeps
+serving the version it read last and reports the file as invalid; one that starts with the changed file and no saved
+copy does not serve the set. So:
+
+1. stop restarts and scale-ups of the older relays;
+2. add `public: true` to each flag set file that is meant to be public, or give it `apiKeys`;
+3. roll out the new version at once.
+
+A rollback has no such order: the new relay stops serving the set as soon as it reads a file without `public: true`.
+
+Entries of `apiKeys` that are not written as text, or are blank, refuse the file too: quote a key that reads as a number,
+a boolean or a date, and remove empty entries.
+
+A flag set file says who may read its flag set:
+
+```yaml
+name: checkout
+apiKeys: ["<client key>"]   # only clients with one of these keys
+flags:
+  - key: flags/checkout.yaml
+```
+
+```yaml
+name: banner
+public: true                # served to clients without an API key
+flags:
+  - key: flags/banner.yaml
+```
+
+A file sets `apiKeys` or `public: true`, never both and never neither. Every entry of `apiKeys` is a non-empty
+string (quote a key that reads as a number or a date), and `public` is a YAML boolean. A file that breaks one of these
+rules is not served, not even from the version served before, and an `error` line names it. Some faults are judged
+first, as in semaphore, and then the version served before stays: a file that is not YAML or names one of its own fields twice, and a
+flag set name that is not valid in a file whose only other fault is a blank key, `public` beside keys, or neither. While a flag set file is not usable, or has lost its name, an API
+key or a public flag key to another file, `/readyz` says `degraded` and `/info` lists it and counts it in
+`invalidCount`. For a lost API key semaphore also gives the start of the hash of the key; this relay does not. A `warn` line names each public flag set at the start and when what is served changes.
+The `flags` section of the bootstrap file is not a flag set file: without `apiKeys` it stays public.
+
+## OpenTelemetry variables
+
+These are all the `OTEL_*` variables that the relay or an OpenTelemetry library in it reads.
+
+The relay applies these. Where the bootstrap file sets the same thing, the file wins.
+
+- `OTEL_SDK_DISABLED`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_PROPAGATORS` (`tracecontext`, `baggage`,
+  `b3`, `b3multi`, `none`).
+- `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` (`otlp`, `none`).
+- `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`: a ratio that is not a number from 0 to 1 gives 1.
+- `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_EXPORTER_OTLP_HEADERS`, and the `_TRACES_` and
+  `_METRICS_` form of each.
+- `OTEL_EXPORTER_OTLP_CERTIFICATE`.
+
+An OpenTelemetry library applies these by itself:
+
+- `OTEL_BSP_SCHEDULE_DELAY`, `OTEL_BSP_MAX_QUEUE_SIZE`, `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` (the batches of spans).
+- `OTEL_SPAN_ATTRIBUTE_COUNT_LIMIT`, `OTEL_SPAN_EVENT_COUNT_LIMIT`, `OTEL_SPAN_LINK_COUNT_LIMIT`.
+- `OTEL_METRIC_EXPORT_INTERVAL`.
+- `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` (`cumulative`, `delta`, `lowmemory`; anything else gives
+  `cumulative`, without a warning).
+
+These are read by a library and have no effect: `OTEL_BSP_EXPORT_TIMEOUT` and `OTEL_BSP_MAX_CONCURRENT_EXPORTS`
+(without a warning), and the protocol and compression variables below, which are warned about.
+
+These are not supported and are warned about:
+
+- `OTEL_EXPORTER_OTLP_PROTOCOL` and its `_TRACES_` and `_METRICS_` forms, with a value other than `http/protobuf`: the
+  relay speaks `http/protobuf` only.
+- `OTEL_EXPORTER_OTLP_COMPRESSION` and its `_TRACES_` and `_METRICS_` forms, with a value other than `none`.
+- `OTEL_EXPORTER_OTLP_INSECURE` and its `_TRACES_` and `_METRICS_` forms, with a value other than `false`.
+- `OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE`, `OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE`.
+- `OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE`, `OTEL_EXPORTER_OTLP_CLIENT_KEY`, and the `_TRACES_` and `_METRICS_` form of
+  each.
+- `OTEL_METRICS_PRODUCERS`, with a value other than `none`.
+
+A variable or value that is not supported is named in one warning at the start: those above, another exporter kind (the
+relay still sends OTLP over `http/protobuf`), an unknown sampler or propagator, a bad sampler ratio. Telemetry never stops
+the relay: when an exporter cannot be built (for example a CA file that cannot be read), one error line says so and the
+relay serves without it.
+The start line, `/info` and the warnings never write a setting that can be anything: of a protocol, an exporter kind or a
+sampler only a known word is written, of a sampler argument only a number, and `not a known value` in place of the rest.
+The service name is written as it is, and of an endpoint the host and port only.
+
 ## Connection limit
 
 `maxConnections` of a listener is the most connections it holds open at once. It is off by default (unset or `0`).

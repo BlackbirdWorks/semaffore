@@ -18,10 +18,13 @@ const INVALID_ENDPOINT: &str = "invalid";
 const SAMPLER_DEFAULT: &str = "parentbased_always_on";
 const SDK_DISABLED: &str = "OTEL_SDK_DISABLED=true";
 const BOTH_NONE: &str = "the exporters of the traces and of the metrics are none";
+const NOT_STARTED: &str = "OpenTelemetry could not be started";
+const NOT_KNOWN: &str = "not a known value";
 
 /// The settings of OpenTelemetry as `/info` tells them.
 ///
-/// `traces` and `metrics` say which signal is on. The propagators follow `OTEL_PROPAGATORS` (W3C `tracecontext` and
+/// `traces` and `metrics` say which signal runs; one that is asked for and does not run is not described, and with
+/// none of them the reason is that OpenTelemetry could not be started. The propagators follow `OTEL_PROPAGATORS` (W3C `tracecontext` and
 /// `baggage` by default); the sampler is the one the tracer runs, from the file or `OTEL_TRACES_SAMPLER`. The exporter
 /// is always OTLP over HTTP, which is the one this relay has, so an exporter variable that names another one is
 /// described as the OTLP exporter that runs.
@@ -42,7 +45,9 @@ pub fn describe(
 ) -> OpenTelemetryInfo {
     let env = |name: &str| variables.get(name).map(str::to_owned);
     if !(traces || metrics) {
-        return OpenTelemetryInfo::off(off_reason(&env));
+        let asked = semaffore_otel::enabled(tracing, variables)
+            || semaffore_otel::metrics_enabled(tracing, variables);
+        return OpenTelemetryInfo::off(off_reason(&env, asked));
     }
     let configured = tracing.and_then(|t| t.service_name.as_deref().filter(|n| !n.is_empty()));
     let (name, source) = service_of(configured, &env);
@@ -87,13 +92,16 @@ fn service_of(
     ("semaffore".to_owned(), DEFAULT)
 }
 
-fn off_reason(env: &dyn Fn(&str) -> Option<String>) -> &'static str {
+fn off_reason(env: &dyn Fn(&str) -> Option<String>, asked: bool) -> &'static str {
     if env("OTEL_SDK_DISABLED").is_some_and(|v| v.eq_ignore_ascii_case("true")) {
         SDK_DISABLED
     } else if env("OTEL_TRACES_EXPORTER").as_deref() == Some("none")
         && env("OTEL_METRICS_EXPORTER").as_deref() == Some("none")
     {
         BOTH_NONE
+    } else if asked {
+        // on by its settings and nothing runs: no exporter could be built (semaphore `offReason`)
+        NOT_STARTED
     } else {
         "no endpoint or exporter configured"
     }
@@ -191,6 +199,115 @@ fn sampler_of(
             )
         },
     )
+}
+
+/// The `OTEL_*` variables that this relay does not support.
+const UNREAD: [&str; 15] = [
+    "OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE",
+    "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE",
+    "OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE",
+    "OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE",
+    "OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE",
+    "OTEL_EXPORTER_OTLP_CLIENT_KEY",
+    "OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY",
+    "OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY",
+    "OTEL_EXPORTER_OTLP_INSECURE",
+    "OTEL_EXPORTER_OTLP_TRACES_INSECURE",
+    "OTEL_EXPORTER_OTLP_METRICS_INSECURE",
+    "OTEL_EXPORTER_OTLP_COMPRESSION",
+    "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION",
+    "OTEL_EXPORTER_OTLP_METRICS_COMPRESSION",
+    "OTEL_METRICS_PRODUCERS",
+];
+
+/// The protocols of the specification that this relay does not speak.
+const PROTOCOLS: &[&str] = &["grpc", "http/json"];
+
+/// The exporters that the Go SDK or the specification name and this relay does not have.
+const EXPORTERS: &[&str] = &["console", "logging", "prometheus", "zipkin", "jaeger"];
+
+/// The protocol and exporter kind variables, each with the values that this relay supports and the other values that
+/// are told in the warning.
+const KINDS: [(&str, &[&str], &[&str]); 5] = [
+    ("OTEL_EXPORTER_OTLP_PROTOCOL", &["http/protobuf"], PROTOCOLS),
+    (
+        "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL",
+        &["http/protobuf"],
+        PROTOCOLS,
+    ),
+    (
+        "OTEL_EXPORTER_OTLP_METRICS_PROTOCOL",
+        &["http/protobuf"],
+        PROTOCOLS,
+    ),
+    ("OTEL_TRACES_EXPORTER", &["otlp", "none"], EXPORTERS),
+    ("OTEL_METRICS_EXPORTER", &["otlp", "none"], EXPORTERS),
+];
+
+/// One `warn` line for each variable or value of the environment that this relay does not support.
+///
+/// A line names the variable. The value is told only for a protocol and an exporter kind, and only when it is one of a
+/// fixed list of known words: anything else is `not a known value`, so that an endpoint or a credential put there by
+/// mistake is not logged.
+///
+/// ```
+/// use semaffore::describe::warn_unsupported;
+///
+/// warn_unsupported(None, &semaffore_otel::Variables::default());
+/// ```
+pub fn warn_unsupported(tracing: Option<&Tracing>, variables: &Variables) {
+    for (name, supported, told) in KINDS {
+        if let Some(value) = variables.get(name).filter(|v| !supported.contains(v)) {
+            tracing::warn!(
+                variable = name,
+                value = told
+                    .iter()
+                    .find(|known| **known == value)
+                    .copied()
+                    .unwrap_or(NOT_KNOWN),
+                "unsupported OpenTelemetry setting"
+            );
+        }
+    }
+    let mut names: Vec<&str> = UNREAD
+        .into_iter()
+        .filter(|name| {
+            // `false` and `none` ask for what this relay does anyway
+            variables.get(name).is_some_and(|value| {
+                !(name.ends_with("INSECURE") && value.eq_ignore_ascii_case("false")
+                    || (name.ends_with("COMPRESSION") || name.ends_with("PRODUCERS"))
+                        && value == "none")
+            })
+        })
+        .collect();
+    // the sampler of the file wins, so its variable is not read then
+    let unknown_sampler = tracing.and_then(|t| t.sampler).is_none()
+        && SamplerChoice::resolve(None, variables.get("OTEL_TRACES_SAMPLER"), Some("1"))
+            .is_some_and(|choice| choice.configured.is_some());
+    if unknown_sampler {
+        names.push("OTEL_TRACES_SAMPLER");
+    }
+    // a known ratio sampler that does not take the argument runs with the ratio 1
+    let sampler = |argument| {
+        SamplerChoice::resolve(
+            tracing.and_then(|t| t.sampler),
+            variables.get("OTEL_TRACES_SAMPLER"),
+            argument,
+        )
+        .is_some_and(|choice| choice.configured.is_some())
+    };
+    if !sampler(None) && sampler(variables.get("OTEL_TRACES_SAMPLER_ARG")) {
+        names.push("OTEL_TRACES_SAMPLER_ARG");
+    }
+    if variables
+        .get("OTEL_PROPAGATORS")
+        .is_some_and(|spec| !semaffore_otel::supported_propagators(spec))
+    {
+        names.push("OTEL_PROPAGATORS");
+    }
+    for name in names {
+        tracing::warn!(variable = name, "unsupported OpenTelemetry setting");
+    }
 }
 
 /// The line at the start that says whether OpenTelemetry is on and how, and a warning when tracing was asked for but no
