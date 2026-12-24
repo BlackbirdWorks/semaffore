@@ -239,6 +239,25 @@ pub struct IncompleteSource {
     pub code: &'static str,
 }
 
+/// Why none of the flag set files of a place could be read.
+///
+/// ```
+/// use semaffore_core::report::UnreadFiles;
+///
+/// let unread = UnreadFiles {
+///     code: "refused",
+///     reason: "the store refuses the object (denied)".to_owned(),
+/// };
+/// assert_eq!(unread.code, "refused");
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadFiles {
+    /// The closed code of the failure of the first file by name.
+    pub code: &'static str,
+    /// Its text: the closed words of the source, never a key, an id or a host.
+    pub reason: String,
+}
+
 /// What one lane found in its last pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PlaceReport {
@@ -250,6 +269,8 @@ pub struct PlaceReport {
     pub invalid_count: usize,
     /// The places that could not be listed.
     pub incomplete: Vec<IncompleteSource>,
+    /// Set when the place listed its flag set files and the source gave none of them.
+    pub unread_files: Option<UnreadFiles>,
     /// The places whose first look has not ended, at most ten and then how many more (semaphore `waitingOf`).
     pub waiting_for: Vec<String>,
     /// The restored flag sets that no place has confirmed yet.

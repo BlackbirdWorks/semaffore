@@ -5,6 +5,7 @@
 //! are listed) and stores the result. The merge never depends on which lane finished first: the first definition of a
 //! flag set name wins, and an API key belongs to the first flag set that names it.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -634,8 +635,8 @@ fn start_places(slots: &Slots) -> StartPlaces {
     }
 }
 
-/// semaphore `startCauses`: each flag set source that was never read with what its last pass told, else the read that
-/// the bound cuts. At most [`MAX_WAITING`].
+/// semaphore `startCauses`: each flag set source that was never read with what its last pass told (the listing that
+/// failed, or the flag set files of which none could be read), else the read that the bound cuts. At most [`MAX_WAITING`].
 fn start_causes<'a>(
     places: impl Iterator<Item = (&'a LaneKey, Option<&'a LaneOut>)>,
 ) -> Vec<StartCause> {
@@ -654,13 +655,23 @@ fn start_causes<'a>(
                     .find(|part| part.source.trim_end_matches('/') == name.trim_end_matches('/'))
                     .or_else(|| incomplete.first())
             });
-            match told {
-                Some(part) if part.code != "timeout" => StartCause {
+            if let Some(part) = told.filter(|part| part.code != "timeout") {
+                return StartCause {
                     source: name,
                     reason: part.code,
-                    detail: "",
+                    detail: Cow::Borrowed(""),
+                };
+            }
+            match out.and_then(|out| out.report.unread_files.as_ref()) {
+                Some(unread) => StartCause {
+                    source: name,
+                    reason: unread.code,
+                    detail: Cow::Owned(format!(
+                        "no flag set file of the place could be read: {}",
+                        unread.reason
+                    )),
                 },
-                _ => StartCause::cut(name),
+                None => StartCause::cut(name),
             }
         })
         .collect()

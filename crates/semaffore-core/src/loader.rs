@@ -46,6 +46,7 @@ use crate::lanes::{
 use crate::refresh::PlaceMap;
 use crate::report::{
     ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject, UnknownSummary,
+    UnreadFiles,
 };
 use crate::round::{Long, Round};
 use crate::segments::{FileId, SegmentSetup};
@@ -1436,6 +1437,10 @@ pub struct Loader {
     told_listing: Vec<ListingFailure>,
     // set when the last flag set file read failed in the store (not: refused content, not: missing)
     set_read: SetRead,
+    /// The first flag set file of the last discovery that the source could not give.
+    set_failure: Option<UnreadFiles>,
+    /// `set_failure` of a place whose flag set files the source could give none of.
+    unread_files: Option<UnreadFiles>,
     // the last state of each flag set that was served from files that read now
     served: HashMap<String, FlagSetState>,
     // the flag files that each served flag set was built from
@@ -1607,6 +1612,8 @@ impl Loader {
             clock: None,
             told_listing: Vec::new(),
             set_read: SetRead::Fine,
+            set_failure: None,
+            unread_files: None,
             served: HashMap::new(),
             served_files: HashMap::new(),
             taken: HashMap::new(),
@@ -3026,6 +3033,22 @@ impl Loader {
         claimed
     }
 
+    /// semaphore `unreadOf`: what the first flag set file that could not be read tells.
+    fn note_unread_file(&mut self, err: &SourceError) {
+        let code = match err {
+            SourceError::Denied => "refused",
+            SourceError::BadKey => "unresolved",
+            SourceError::NotFound
+            | SourceError::Empty
+            | SourceError::TooLarge
+            | SourceError::RootUnavailable
+            | SourceError::Throttled
+            | SourceError::Failed { .. } => "unavailable",
+        };
+        let reason = err.to_string();
+        self.set_failure.get_or_insert(UnreadFiles { code, reason });
+    }
+
     async fn set_file(
         &mut self,
         spec: &SetSource,
@@ -3093,6 +3116,7 @@ impl Loader {
                 }
                 self.note_set(&id, kind, reason, kept);
                 self.set_read = SetRead::store_failed(kept, &err);
+                self.note_unread_file(&err);
                 return previous;
             }
         };
@@ -3474,6 +3498,7 @@ impl Loader {
                 cached: false,
             });
         }
+        self.unread_files = None;
         for index in 0..self.cfg.set_sources.len() {
             let Some(spec) = self.cfg.set_sources.get(index).cloned() else {
                 continue;
@@ -3493,6 +3518,7 @@ impl Loader {
                     let mut found = Vec::new();
                     let mut any = false;
                     let mut any_read = false;
+                    self.set_failure = None;
                     for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
                         any = true;
                         let file = self.set_file(&spec, info, failures).await;
@@ -3520,6 +3546,9 @@ impl Loader {
                                 cached: false,
                             });
                         }
+                    }
+                    if any && !any_read {
+                        self.unread_files = self.set_failure.take();
                     }
                     // as semaphore: a place whose flag set files the store could give none of is not read yet
                     if (!any || any_read)
@@ -5346,6 +5375,7 @@ impl Loader {
             invalid_count: invalid.len(),
             invalid: invalid.into_values().collect(),
             incomplete: self.unlisted.clone(),
+            unread_files: self.unread_files.clone(),
             // the merge of the places says these
             ..PlaceReport::default()
         }

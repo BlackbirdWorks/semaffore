@@ -1085,8 +1085,8 @@ pub struct StartCause {
     pub source: String,
     /// The closed code of the failure.
     pub reason: &'static str,
-    /// What more is said of it: only of a read that the bound cut.
-    pub detail: &'static str,
+    /// What more is said of it: of a read that the bound cut, and of flag set files of which none could be read.
+    pub detail: Cow<'static, str>,
 }
 
 impl StartCause {
@@ -1102,7 +1102,7 @@ impl StartCause {
         Self {
             source,
             reason: "timeout",
-            detail: START_CUT,
+            detail: Cow::Borrowed(START_CUT),
         }
     }
 }
