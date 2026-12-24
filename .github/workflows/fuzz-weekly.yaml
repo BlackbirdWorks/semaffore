@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       fuzztime:
-        description: "Time for each fuzz target (such as 30s or 5m); empty: each target's own time (fuzz/run.sh)"
+        description: "Time for each fuzz target (such as 30s or 5m); empty: each target's own time (fuzz/targets.yaml)"
         type: string
         default: ""
 
@@ -91,16 +91,14 @@ jobs:
           restore-keys: fuzz-corpus-
       # fuzz/ is an excluded workspace whose path dependencies track crates/*; omitting --locked avoids breaking
       # after workspace dependency changes, while fuzz/Cargo.lock stays checked in and updated by Dependabot.
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+      # an empty time takes the target's own one from fuzz/targets.yaml; another one must be from 10s to 30m
       - name: Run fuzz target
-        run: |
-          seconds=""
-          if [[ -n "$FUZZ_TIME" ]]; then
-            [[ "$FUZZ_TIME" =~ ^([0-9]{1,4})(s|m)$ ]] || { echo "::error::fuzztime must look like 30s or 5m"; exit 1; }
-            seconds=$(( 10#${BASH_REMATCH[1]} ))
-            if [[ "${BASH_REMATCH[2]}" == "m" ]]; then seconds=$(( seconds * 60 )); fi
-            (( seconds >= 10 && seconds <= 1800 )) || { echo "::error::fuzztime must be from 10s to 30m"; exit 1; }
-          fi
-          CARGO_FUZZ="$RUNNER_TEMP/cargo-fuzz" MINIMISE=1 fuzz/run.sh "$FUZZ_TARGET" "$seconds"
+        run: >-
+          toolkit fuzz run --lang rust --cargo-fuzz "$RUNNER_TEMP/cargo-fuzz" --config fuzz/targets.yaml
+          --target "$FUZZ_TARGET" --keep-dir fuzz/kept --minimise --max-kept-bytes 8MiB
+          --min-seconds 10s --max-seconds 30m --seconds "$FUZZ_TIME"
       - name: Upload crashing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -146,15 +144,11 @@ jobs:
           pattern: fuzz-corpus-*
           path: fuzz/kept-new
           merge-multiple: true
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
       - name: Replace the corpora that ran
         run: |
-          mkdir -p fuzz/kept fuzz/kept-new
-          for dir in fuzz/kept-new/*/; do
-            [[ -d "$dir" ]] || continue
-            name=$(basename "$dir")
-            rm -rf "fuzz/kept/$name"
-            mv "$dir" "fuzz/kept/$name"
-          done
+          toolkit fuzz corpus merge --from fuzz/kept-new --into fuzz/kept
           du -sh fuzz/kept
       - name: Save the kept corpus
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

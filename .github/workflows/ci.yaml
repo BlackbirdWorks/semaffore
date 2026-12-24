@@ -433,8 +433,12 @@ jobs:
           restore-keys: fuzz-corpus-
       # fuzz/ is an excluded workspace whose path dependencies track crates/*; omitting --locked avoids breaking
       # unrelated PRs that add dependencies to workspace crates, while fuzz/Cargo.lock stays checked in for Dependabot.
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
       - name: Run fuzz smoke
-        run: CARGO_FUZZ="$RUNNER_TEMP/cargo-fuzz" fuzz/run.sh all 10
+        run: >-
+          toolkit fuzz run --lang rust --cargo-fuzz "$RUNNER_TEMP/cargo-fuzz" --config fuzz/targets.yaml
+          --keep-dir fuzz/kept --seconds 10
       - name: Upload crashing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
