@@ -49,7 +49,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci
+          shared-key: clippy
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -73,7 +73,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
       - name: Build the docs
         run: cargo doc --locked --no-deps --workspace
 
@@ -90,6 +90,8 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
+      # The one job that saves the `ci` cache; `doc` and `provider-tests` restore it. The only features of the workspace
+      # (`emulator`) enable no dependency, so this build has the dependencies of an all-features build.
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -115,7 +117,7 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: false
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -142,73 +144,6 @@ jobs:
           dotnet-version: "9.0.x"
       - name: Run the provider suites
         run: provider_tests/run.sh
-
-  # The rows behind the `emulator` feature start their own containers (gopherstack and valkey, both public images).
-  emulator:
-    name: emulator
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Pull the images
-        run: |
-          # gopherstack 1.10.4 and valkey 9.1, by digest
-          docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
-          docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
-      - name: Test against the emulators
-        run: |
-          cargo test --locked -p semaffore --features emulator --test emulator
-          cargo test --locked -p semaffore-valkey --features emulator --test valkey
-          cargo test --locked -p semaffore --features emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
-
-  # The Go relay (semaphore, pinned image) and this build run over the same S3 emulator bucket and Valkey, get the same
-  # requests, and their answers are compared (crates/semaffore/tests/differential.rs); both follow the segments that the
-  # Go SDK writes, and the SDK reads their usage counts (sdk_data.rs). The image is pulled here, so a missing image fails
-  # the job instead of skipping the tests.
-  differential:
-    name: differential
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      # the tests build tools/sdkwriter, the Go SDK that writes their segments
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: tools/sdkwriter/go.mod
-          cache-dependency-path: tools/sdkwriter/go.sum
-      - name: Pull the images
-        run: |
-          # semaphore v1.15.0, gopherstack 1.10.4 and valkey 9.1, by digest
-          docker pull ghcr.io/blackbirdworks/semaphore@sha256:d610110b56daf391af9ac65ae1cd695f08247ae6eee61db6aaa0b9ecc3a40523
-          docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
-          docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
-      - name: Compare the two relays
-        run: cargo test --locked -p semaffore --features emulator --test differential --test sdk_data -- --nocapture
 
   deny:
     name: deny
@@ -355,38 +290,6 @@ jobs:
             exit 1
           fi
 
-  # A report, not a gate: shared runners are noisy, the real comparison is `bench/compare`. Not part of `ci-ok`.
-  bench:
-    name: bench
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: bench
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Run the benchmarks
-        shell: bash  # bash -e -o pipefail: a failed benchmark fails the step even though tee follows
-        run: cargo bench --locked -p semaffore-bench --bench evaluation --bench request -- --warm-up-time 1 --measurement-time 2 | tee "$RUNNER_TEMP/bench.txt"
-      - name: Write the numbers to the job summary
-        run: |
-          {
-            echo '### Evaluation and request benchmarks (report only, shared runner)'
-            echo '```'
-            grep -E 'time:|^[a-z0-9_]+$' "$RUNNER_TEMP/bench.txt"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
   fuzz:
     name: fuzz
     runs-on: ubuntu-24.04
@@ -438,6 +341,9 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The one run of the tests behind the `emulator` feature, which start their own containers: the adapters against
+  # gopherstack and valkey, and the comparison with the Go relay (semaphore) over the segments that the Go SDK writes.
+  # The images are pulled in a step of their own, so a missing image fails the job instead of skipping the tests.
   # Line coverage of all the tests, the `emulator` ones included, and beside it that of the tests
   # that need no container. The job summary has a row for each crate and the uncovered lines of every file under 90%;
   # `lcov.info` is kept as an artifact and sent to Codecov when the CODECOV_TOKEN secret exists. Part of
@@ -485,7 +391,7 @@ jobs:
           cache-dependency-path: tools/sdkwriter/go.sum
       - name: Pull the images
         run: |
-          # semaphore v1.15.0, gopherstack 1.10.4 and valkey 9.1, by digest (as the emulator and differential jobs)
+          # semaphore v1.15.0, gopherstack 1.10.4 and valkey 9.1, by digest
           docker pull ghcr.io/blackbirdworks/semaphore@sha256:d610110b56daf391af9ac65ae1cd695f08247ae6eee61db6aaa0b9ecc3a40523
           docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
@@ -517,7 +423,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [fmt, clippy, doc, test, provider-tests, emulator, differential, deny, secrets, build, actionlint, zizmor, fuzz, coverage]
+    needs: [fmt, clippy, doc, test, provider-tests, deny, secrets, build, actionlint, zizmor, fuzz, coverage]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

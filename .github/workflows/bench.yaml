@@ -1,0 +1,59 @@
+# Criterion benchmarks: on `main`, nightly, and on a pull request that has the label `bench`. A report, not a gate:
+# shared runners are noisy, the real comparison is `bench/compare`. A workflow of its own, so that adding a label does
+# not start the checks of ci.yaml again.
+name: bench
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches: [main]
+  schedule:
+    - cron: "47 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  bench:
+    name: bench
+    # another label added to a pull request that has `bench` starts nothing
+    if: >-
+      github.event_name != 'pull_request' ||
+      (contains(github.event.pull_request.labels.*.name, 'bench') &&
+      (github.event.action != 'labeled' || github.event.label.name == 'bench'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    # on the job, so that a skipped run cancels nothing
+    concurrency:
+      group: bench-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: bench
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run the benchmarks
+        shell: bash  # bash -e -o pipefail: a failed benchmark fails the step even though tee follows
+        run: cargo bench --locked -p semaffore-bench --bench evaluation --bench request -- --warm-up-time 1 --measurement-time 2 | tee "$RUNNER_TEMP/bench.txt"
+      - name: Write the numbers to the job summary
+        run: |
+          {
+            echo '### Evaluation and request benchmarks (report only, shared runner)'
+            echo '```'
+            grep -E 'time:|^[a-z0-9_]+$' "$RUNNER_TEMP/bench.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

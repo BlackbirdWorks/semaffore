@@ -641,7 +641,7 @@ pub const GOPHERSTACK_IMAGE: &str = "ghcr.io/blackbirdworks/gopherstack@sha256:2
 /// The Go relay of the differential test: semaphore v1.15.0, by digest of the multi-arch index.
 ///
 /// To refresh: `docker buildx imagetools inspect ghcr.io/blackbirdworks/semaphore:<tag>`, then change this constant
-/// and the digest in the `differential` job of the workflow (a test compares the two).
+/// and the digest in the `coverage` job of the workflow (a test compares the two).
 pub const GO_RELAY_IMAGE: &str = "ghcr.io/blackbirdworks/semaphore@sha256:d610110b56daf391af9ac65ae1cd695f08247ae6eee61db6aaa0b9ecc3a40523";
 
 /// A full tick of the watcher of `connection` for what is `due`, with its lines written at once, as for a connection

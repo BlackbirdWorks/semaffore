@@ -70,7 +70,7 @@ jobs:
           # gopherstack 1.10.4 and valkey 9.1, by digest
           docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
-      # the targets behind the `emulator` feature, as the CI job `emulator` runs them; the containers are not instrumented
+      # the targets behind the `emulator` feature, as the CI job `coverage` runs them; the containers are not instrumented
       - name: Test against the emulators under AddressSanitizer
         run: |
           run() { cargo +nightly test --locked --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu --features emulator "$@"; }
@@ -106,7 +106,7 @@ jobs:
           # gopherstack 1.10.4 and valkey 9.1, by digest
           docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
-      # the targets behind the `emulator` feature, as the CI job `emulator` runs them; the containers are not instrumented
+      # the targets behind the `emulator` feature, as the CI job `coverage` runs them; the containers are not instrumented
       - name: Test against the emulators under ThreadSanitizer
         run: |
           run() { cargo +nightly test --locked --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu --features emulator "$@"; }

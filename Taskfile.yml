@@ -49,7 +49,7 @@ tasks:
       - .github/ci-scripts/coverage.sh target/plain.info
       - python3 .github/ci-scripts/coverage-report.py lcov.info target/plain.info
   test-emulator:
-    desc: Tests against the gopherstack and valkey containers (CI job emulator; needs Docker)
+    desc: Tests against the gopherstack and valkey containers (part of CI job coverage; needs Docker)
     cmds:
       - cargo test --locked -p semaffore --features emulator --test emulator -j 3
       - cargo test --locked -p semaffore-valkey --features emulator --test valkey -j 3
@@ -82,7 +82,7 @@ tasks:
       - actionlint
       - zizmor --offline --no-progress .github
   bench:
-    desc: Criterion benchmarks of the evaluation and request paths (CI job bench, a report only)
+    desc: Criterion benchmarks of the evaluation and request paths (workflow bench, a report only)
     cmds:
       - cargo bench --locked -p semaffore-bench --bench evaluation --bench request
   release-check:
