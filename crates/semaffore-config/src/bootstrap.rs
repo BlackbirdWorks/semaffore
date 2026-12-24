@@ -707,7 +707,7 @@ pub enum Sampler {
 }
 
 /// The `tracing` block.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Tracing {
@@ -726,6 +726,31 @@ pub struct Tracing {
     /// Trust the trace context of the caller.
     #[serde(default, deserialize_with = "crate::rules::null_default")]
     pub trusted_caller: bool,
+}
+
+/// The endpoint can carry user information, so only that it is set is shown.
+impl std::fmt::Debug for Tracing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            otlp_endpoint,
+            service_name,
+            sampler,
+            skip_paths,
+            span_attributes,
+            trusted_caller,
+        } = self;
+        f.debug_struct("Tracing")
+            .field(
+                "otlp_endpoint",
+                &otlp_endpoint.as_ref().map(|_| "<redacted>"),
+            )
+            .field("service_name", service_name)
+            .field("sampler", sampler)
+            .field("skip_paths", skip_paths)
+            .field("span_attributes", span_attributes)
+            .field("trusted_caller", trusted_caller)
+            .finish()
+    }
 }
 
 impl Tracing {
