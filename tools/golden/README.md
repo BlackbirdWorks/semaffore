@@ -82,6 +82,17 @@ base64. Usage:
 
 `cargo test -p semaffore-config --test set_file_golden` asserts that the same keys open each file here.
 
+## Generated JSON Logic expressions
+
+`jsonlogic/main.go` answers, with the JSON Logic library that semaphore uses, the cases that
+`crates/semaffore-rules/tests/jsonlogic_generated.rs` generates from a fixed seed. After a change of the generator, run
+the test once (it writes `jsonlogic_inputs.jsonl` into the target's `tmp` directory and names it), then, into
+`crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl`:
+
+    cd <semaphore> && GOWORK=off go run <semaffore>/tools/golden/jsonlogic/main.go < <inputs> > <rows>
+
+A larger count or another seed, recorded the same way, searches for new differences.
+
 ## Segment ids
 
 `segment_ids/` (its own module, pinned to a semaphore version) calls `resolver.KeyWithin` and records `ids.jsonl` (raw
