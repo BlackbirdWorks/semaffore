@@ -1315,3 +1315,112 @@ proptest! {
         prop_assert_eq!(counts(true), counts(false));
     }
 }
+
+/// A name written again is read over its value: the bound of a value counts what it holds in the end, as semaphore
+/// checks the decoded value. Objects are merged, so their members all count.
+#[test]
+fn a_repeated_member_counts_once_to_the_bound_of_a_value() {
+    let long = format!("\"{}\"", "x".repeat(40_000));
+    let list = format!("[{long},0]");
+    let object = format!(r#"{{"b":{long}}}"#);
+    let twice = |value: &str| format!(r#"{{"a":{value},"a":{value}}}"#);
+    let nulls = format!("{{{}}}", vec![r#""abc":null"#; 3000].join(","));
+    let cases = [
+        ("a string", format!(r#"{{"a":{long}}}"#), twice(&long)),
+        ("a list", format!(r#"{{"a":{list}}}"#), twice(&list)),
+        ("null", r#"{"abc":null}"#.to_owned(), nulls),
+        (
+            "an object, then null",
+            r#"{"a":null,"c":1}"#.to_owned(),
+            format!(r#"{{"a":{object},"a":null,"a":{object},"a":null,"c":1}}"#),
+        ),
+        (
+            "a merged object",
+            format!(r#"{{"a":{object}}}"#),
+            twice(&object),
+        ),
+    ];
+    let admission = Admission {
+        limit: 1,
+        has_flag: &|_| true,
+        takes: &|_| true,
+    };
+    let kept = |name: &str, value: &str| {
+        let body = format!(r#"{{"events":[{{"key":"pub","value":{value}}}]}}"#);
+        let batch = decode_events(body.as_bytes(), &admission).unwrap();
+        assert_eq!(batch.oversized, 0, "{name}");
+        match batch.events.as_slice() {
+            [event @ ClientEvent::Feature(kept)] if event.within_bounds() => kept.value.clone(),
+            _ => panic!("{name}: no feature event within its bounds"),
+        }
+    };
+    for (name, single, repeated) in cases {
+        assert_eq!(kept(name, &repeated), kept(name, &single), "{name}");
+    }
+}
+
+/// What a repeated name does not give back: the members that a merge adds still count to the bound of the value, and
+/// every copy made counts to the room of the request. A value over its bound is held within that room.
+#[test]
+fn a_repeated_member_stays_bounded() {
+    let long = "x".repeat(40_000);
+    let merged = format!(r#"{{"a":{{"b":"{long}"}},"a":{{"c":"{long}"}}}}"#);
+    let repeated = format!("{{{}}}", vec![r#""a":{}"#; 10_000].join(","));
+    let admission = Admission {
+        limit: 1,
+        has_flag: &|_| true,
+        takes: &|_| true,
+    };
+    for (name, value) in [
+        ("merged members", merged),
+        ("copies of one member", repeated),
+    ] {
+        let body = format!(r#"{{"events":[{{"key":"pub","value":{value}}}]}}"#);
+        let batch = decode_events(body.as_bytes(), &admission).unwrap();
+        let oversized = batch.events.iter().filter(|e| !e.within_bounds()).count();
+        assert_eq!(
+            u64::try_from(oversized).unwrap() + batch.oversized,
+            1,
+            "{name}"
+        );
+        let most = 16 * u64::try_from(body.len()).unwrap() + (64 << 10) + 1024;
+        assert!(batch.held <= most, "{name}: {} > {most}", batch.held);
+    }
+}
+
+/// Where the double of a buffer does not fit, it grows by a step, not by each chunk.
+#[tokio::test]
+async fn a_buffer_near_a_full_share_grows_by_a_step() {
+    const ROOM: u64 = 100 << 10;
+    let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
+    let limits = Limits {
+        body_bytes: ROOM,
+        ..Limits::default()
+    };
+    let relay = relay(None, limits, vec![ApiKey::from(key.clone())]);
+    let (request, taken, release) = stalled(&key, " ".repeat(50_000));
+    let app = relay.app.clone();
+    let first = tokio::spawn(async move { app.oneshot(request).await.unwrap().status() });
+    taken.await.unwrap();
+
+    let (arrived, second_taken) = oneshot::channel::<()>();
+    let (second_release, released) = oneshot::channel::<()>();
+    let chunks = [Bytes::from(" ".repeat(30_000)), Bytes::from_static(b" ")];
+    let open =
+        futures_util::stream::iter(chunks.map(Ok)).chain(futures_util::stream::once(async move {
+            arrived.send(()).unwrap();
+            released.await.unwrap();
+            Ok::<_, std::io::Error>(Bytes::new())
+        }));
+    let request = keyed(&key, Body::from_stream(open));
+    let app = relay.app.clone();
+    let second = tokio::spawn(async move { app.oneshot(request).await.unwrap().status() });
+    second_taken.await.unwrap();
+    assert_eq!(relay.budget.free(ROOM), 4 * ROOM - 50_000 - (32 << 10));
+
+    for (held, release) in [(first, release), (second, second_release)] {
+        release.send(()).unwrap();
+        assert_eq!(held.await.unwrap(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(relay.budget.free(ROOM), 4 * ROOM);
+}

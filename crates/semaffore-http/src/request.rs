@@ -215,7 +215,7 @@ fn is_member(name: &str, member: &str) -> bool {
 }
 
 /// Reads a JSON value into a slot that may hold one already, as v2 reads into the `any` of a map that has the member.
-pub(crate) struct Merge<'a>(pub(crate) &'a mut Value);
+struct Merge<'a>(&'a mut Value);
 
 impl Merge<'_> {
     /// `null` takes any kind, otherwise the new value must be of the kind that is there.

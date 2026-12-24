@@ -72,6 +72,8 @@ const ITEM_BYTES: usize = 64;
 /// [`COPY_FACTOR`] times the body of the request as it arrived. The text fields of an event are not such copies.
 const COPY_FLOOR: usize = 64 << 10;
 const COPY_FACTOR: usize = 16;
+/// The step by which the buffer of a body grows where its double does not fit the budget.
+const BUFFER_STEP: usize = 16 << 10;
 
 /// The limits of a request (`server.collector`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,22 +180,21 @@ impl Budget {
         self.sets.load().get(set).map_or(new, Arc::clone)
     }
 
-    /// Take more for the buffer of a request of the flag set `set` that holds `held`: `ahead` bytes where they fit,
-    /// otherwise `need`. Returns what was taken.
+    /// Take more for the buffer of a request of the flag set `set` that holds `held`: the first of `sizes` that fits.
+    /// Returns what was taken.
     fn take(
         &self,
         share: (&str, u64),
-        (need, ahead): (usize, usize),
+        sizes: [usize; 3],
         held: &mut Option<Held>,
     ) -> Result<usize, CollectError> {
-        if self.try_take(share, ahead, held) {
-            Ok(ahead)
-        } else if self.try_take(share, need, held) {
-            Ok(need)
-        } else {
+        let taken = sizes
+            .into_iter()
+            .find(|&bytes| self.try_take(share, bytes, held));
+        taken.ok_or_else(|| {
             self.refused.fetch_add(1, Ordering::Relaxed);
-            Err(CollectError::Busy)
-        }
+            CollectError::Busy
+        })
     }
 
     fn try_take(&self, (set, limit): (&str, u64), bytes: usize, held: &mut Option<Held>) -> bool {
@@ -396,10 +397,9 @@ async fn read_body(
         let needed = len.saturating_add(chunk.len());
         if needed > capacity {
             let ahead = capacity.saturating_mul(2).min(most).max(needed);
-            let more = (
-                needed.saturating_sub(capacity),
-                ahead.saturating_sub(capacity),
-            );
+            // where the double does not fit, a step rather than each small chunk
+            let step = needed.next_multiple_of(BUFFER_STEP).min(most);
+            let more = [ahead, step.min(ahead), needed].map(|to| to.saturating_sub(capacity));
             let taken = budget.take(share, more, &mut held)?;
             bytes.reserve_exact(capacity.saturating_add(taken).saturating_sub(len));
         }
@@ -435,11 +435,13 @@ fn take(
     set.map_err(CollectError::Refused)?;
     intake.count(batch.received, batch.invalid, batch.not_public);
     intake.count_oversized(batch.oversized);
-    if batch.invalid > 0 || batch.millis > 0 {
+    if batch.invalid > 0 || batch.not_public > 0 || batch.oversized > 0 || batch.millis > 0 {
         tracing::debug!(
             events = batch.received,
             invalid = batch.invalid,
             creation_date_in_milliseconds = batch.millis,
+            not_public = batch.not_public,
+            oversized = batch.oversized,
             "events of the collector that were not taken as they were"
         );
     }
@@ -879,7 +881,10 @@ impl Fields {
                     .then(|| Keep::value(&mut self.value, &mut room)),
             })?;
             if room == 0 {
-                self.value = Value::String(" ".repeat(MAX_VALUE_BYTES + 1));
+                // a filler over the bound; it counts as the copies do
+                if tally.copy(MAX_VALUE_BYTES + 1) {
+                    self.value = Value::String(" ".repeat(MAX_VALUE_BYTES + 1));
+                }
             }
         } else {
             // a number out of range refuses the request here too, which `IgnoredAny` would not see
@@ -1190,6 +1195,13 @@ impl<'k> Keep<'k> {
         *self.room = self.room.saturating_sub(bytes);
     }
 
+    /// Give back the room of what is written again. A used up room stays so: what did not fit was not copied.
+    const fn give_back(&mut self, bytes: usize) {
+        if *self.room > 0 {
+            *self.room = self.room.saturating_add(bytes);
+        }
+    }
+
     /// The copy of an entry of this value, in `slot`.
     const fn entry<'a>(&'a mut self, slot: &'a mut Value) -> Keep<'a> {
         Keep {
@@ -1204,6 +1216,23 @@ impl<'k> Keep<'k> {
     /// Whether one more entry is copied to a value that has `len`.
     const fn has_room(&self, len: usize) -> bool {
         self.depth > 0 && len <= self.entries && *self.room > 0
+    }
+}
+
+/// The room that a copy took, counted as `Keep` charges it.
+fn copy_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Number(_) => ENTRY_BYTES,
+        Value::String(text) => text.len(),
+        Value::Array(items) => items.iter().fold(0, |sum, item| {
+            sum.saturating_add(ENTRY_BYTES)
+                .saturating_add(copy_bytes(item))
+        }),
+        Value::Object(entries) => entries.iter().fold(0, |sum, (name, item)| {
+            sum.saturating_add(ENTRY_BYTES)
+                .saturating_add(name.len())
+                .saturating_add(copy_bytes(item))
+        }),
     }
 }
 
@@ -1260,6 +1289,10 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
     fn visit_unit<E: de::Error>(self) -> Result<(), E> {
         *self.kind = Kind::Null;
         if let Some(mut keep) = self.keep {
+            // only an object is still there to give back: the parent did so for the other kinds
+            if keep.slot.is_object() {
+                keep.give_back(copy_bytes(keep.slot));
+            }
             keep.charge(ENTRY_BYTES);
             *keep.slot = Value::Null;
         }
@@ -1367,10 +1400,16 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
                 } else {
                     ENTRY_COPY_BYTES
                 };
+                // the entry is charged again; its value too, except an object, which the new one is merged into
+                let again = entries.get(name.as_ref()).map(|old| {
+                    let value = if old.is_object() { 0 } else { copy_bytes(old) };
+                    ENTRY_BYTES.saturating_add(name.len()).saturating_add(value)
+                });
                 let fits = !self.tally.cut
-                    && (entries.contains_key(name.as_ref()) || keep.has_room(entries.len()))
+                    && (again.is_some() || keep.has_room(entries.len()))
                     && self.tally.copy(node.saturating_add(name.len()));
                 fits.then(|| {
+                    keep.give_back(again.unwrap_or(0));
                     keep.charge(ENTRY_BYTES.saturating_add(name.len()));
                     name.as_ref().to_owned()
                 })
