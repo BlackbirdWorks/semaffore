@@ -97,6 +97,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "collector_body"
+path = "fuzz_targets/collector_body.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "flag_list_json"
 path = "fuzz_targets/flag_list_json.rs"
 test = false

@@ -241,7 +241,7 @@ fn single_file_key(index: usize) -> String {
 // them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
     format!(
-        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  inProcessEvaluation: true\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
+        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  inProcessEvaluation: true\n  collector: {{maxBodySize: 4KiB, maxEvents: 3}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
     )
 }
 
@@ -824,6 +824,7 @@ fn corpus() -> Vec<Case> {
         );
     }
     v.extend(wire_cases(&k, one, bulk));
+    v.extend(collector_cases(&k, &wrong));
     v.extend(in_process_cases(&k));
     // a flag key that is not UTF-8: authentication first, then one U+FFFD per bad byte
     let bad = format!("{one}a%ff%e2%82");
@@ -955,6 +956,82 @@ fn wire_cases(k: &str, one: &str, bulk: &str) -> Vec<Case> {
             .json(CTX)
             .inm(Inm::Fresh),
     );
+    v
+}
+
+/// The data collector. Both relays have the limits that [`bootstrap`] sets: a body of 4096 bytes, 3 events.
+fn collector_cases(k: &str, wrong: &str) -> Vec<Case> {
+    const PATH: &str = "/v1/data/collector";
+    const EVENT: &str = r#"{"kind":"feature","contextKind":"user","userKey":"u","creationDate":1680246000,"key":"bool-flag","variation":"enabled","value":true,"default":false,"version":"1","source":"PROVIDER_CACHE"}"#;
+    let list = |events: &[&str]| format!(r#"{{"meta":{{}},"events":[{}]}}"#, events.join(","));
+    let mut v: Vec<Case> = [
+        ("feature", list(&[EVENT])),
+        (
+            "tracking",
+            list(&[r#"{"kind":"tracking","key":"k","trackingEventDetails":{"value":1.5}}"#]),
+        ),
+        (
+            "foreign-flag",
+            list(&[r#"{"kind":"feature","key":"no-such-flag"}"#]),
+        ),
+        (
+            "wrong-type-of-a-member",
+            list(&[r#"{"kind":"feature","key":"bool-flag","userKey":5}"#]),
+        ),
+        ("null-event", list(&["null"])),
+        ("no-event", list(&[])),
+        ("at-the-limit-of-events", list(&[EVENT; 3])),
+        ("over-the-limit-of-events", list(&[EVENT; 4])),
+        ("number-as-an-event", list(&["5"])),
+        ("events-null", r#"{"events":null}"#.to_owned()),
+        ("no-events-member", "{}".to_owned()),
+        (
+            "names-in-another-case",
+            r#"{"EVENTS":[],"Meta":{}}"#.to_owned(),
+        ),
+        (
+            "metadata-that-is-a-number",
+            r#"{"meta":5,"events":[]}"#.to_owned(),
+        ),
+        (
+            "metadata-of-two-kinds",
+            r#"{"meta":{"a":1},"meta":{"a":"x"},"events":[]}"#.to_owned(),
+        ),
+        ("number-out-of-range", list(&[r#"{"value":1e999}"#])),
+        (
+            "number-out-of-range-in-an-unknown-member",
+            r#"{"x":1e999,"events":[]}"#.to_owned(),
+        ),
+        ("not-json", "{\"events\":[".to_owned()),
+        ("empty-body", String::new()),
+        (
+            "over-the-limit-of-the-body",
+            format!(r#"{{"events":[],"x":"{}"}}"#, "x".repeat(4096)),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, body)| {
+        case(&format!("collector/{name}"), "POST", PATH)
+            .key(k)
+            .json(&body)
+    })
+    .collect();
+    v.extend([
+        case("collector/content-type-text", "POST", PATH)
+            .key(k)
+            .raw(Some("text/plain"), &list(&[])),
+        case("collector/no-content-type", "POST", PATH)
+            .key(k)
+            .raw(None, &list(&[])),
+        case("collector/no-key", "POST", PATH).json(&list(&[EVENT])),
+        case("collector/wrong-key", "POST", PATH)
+            .key(wrong)
+            .json(&list(&[EVENT])),
+        case("collector/get", "GET", PATH).key(k),
+        case("collector/trailing-slash", "POST", "/v1/data/collector/")
+            .key(k)
+            .json(&list(&[])),
+    ]);
     v
 }
 

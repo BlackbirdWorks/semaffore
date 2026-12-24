@@ -288,7 +288,7 @@ fn the_defaults_and_the_given_values() {
         streams: [Some(10_000), Some(5_000), Some(2_500)],
         window: (Duration::from_secs(1), Duration::from_secs(15)),
         in_process: (false, [1000, 65_536, 262_144, 8_388_608]),
-        collector: (16_777_216, 20_000),
+        collector: (1_048_576, 20_000),
     };
     let shares = |streams| Limits {
         streams,
@@ -359,14 +359,7 @@ fn the_keys_are_still_named_as_not_applied() {
         .expect("a good file");
     let mut keys: Vec<String> = file.ignored.iter().map(ToString::to_string).collect();
     keys.sort_unstable();
-    assert_eq!(
-        keys,
-        [
-            "server.collector",
-            "server.ofrepEventStream",
-            "server.streams",
-        ]
-    );
+    assert_eq!(keys, ["server.ofrepEventStream", "server.streams",]);
     let stream = file.server.ofrep_event_stream;
     assert_eq!(
         (stream.base_url(), stream.inactivity_delay_sec()),
