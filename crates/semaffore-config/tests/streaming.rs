@@ -221,6 +221,9 @@ fn a_bad_collector_or_in_process_value_is_refused_with_the_path_and_text_of_sema
 #[test]
 fn a_value_that_does_not_read_is_told_in_the_words_of_semaphore() {
     const BOOL: &str = "expected a boolean";
+    const STRING: &str = "expected a string";
+    const LIST: &str = "invalid YAML: expected a list";
+    const MAPPING: &str = "invalid YAML: expected a mapping";
     const TEXT: &str = "invalid duration: write it as a string such as \"10s\"";
     const DELAY: &str = "invalid duration: expected a duration such as \"10s\" (\"0s\" for none)";
     const UNTEXT: &str = "invalid size: write it as a string such as \"64KiB\"";
@@ -278,6 +281,29 @@ fn a_value_that_does_not_read_is_told_in_the_words_of_semaphore() {
             "inProcessEvaluation: {maxInlinedSegmentSize: {bytes: x}}",
             "server.inProcessEvaluation.maxInlinedSegmentSize.bytes",
             SIZE,
+        ),
+        (
+            "ofrepEventStream: {baseUrl: 1}",
+            "server.ofrepEventStream.baseUrl",
+            STRING,
+        ),
+        (
+            "streams: {allowedOrigins: [1]}",
+            "server.streams.allowedOrigins[0]",
+            STRING,
+        ),
+        (
+            "streams: {allowedOrigins: a}",
+            "server.streams.allowedOrigins",
+            LIST,
+        ),
+        ("streams: 3", "server.streams", MAPPING),
+        ("ofrepEventStream: 3", "server.ofrepEventStream", MAPPING),
+        ("collector: 3", "server.collector", MAPPING),
+        (
+            "inProcessEvaluation: {maxInlinedSegmentSize: 3}",
+            "server.inProcessEvaluation.maxInlinedSegmentSize",
+            MAPPING,
         ),
     ] {
         let want = vec![format!("yaml: {path}: {reason}")];

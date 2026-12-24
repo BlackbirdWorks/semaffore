@@ -1353,10 +1353,11 @@ impl ConfigError {
                         }
                     }
                     let mut message = path_text(&marked.path);
+                    let told = YamlError::told(&message, &marked.error.to_string());
                     if !message.is_empty() {
                         message.push_str(": ");
                     }
-                    message.push_str(&YamlError::without_value(&marked.error.to_string()));
+                    message.push_str(&told);
                     Self::Yaml(YamlError::new(&message, marked.at))
                 })
             })
