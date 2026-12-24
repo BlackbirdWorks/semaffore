@@ -42,6 +42,9 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   `/v1/allflags`, which this relay does not have (it was not run).
 - Valkey usage export, OpenTelemetry metrics and tracing, counters in `/info` on the ops port, hot reload, config sync.
   There is no Prometheus endpoint.
+- While a Valkey segment connection is still being dialled, lookups refused at once are counted: `refusedWhileDialing`
+  in `segmentStores` of `/info` (left out at zero) and, with OpenTelemetry metrics on,
+  `semaffore.segment.refused_while_dialing`.
 - `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
 
 ## Flag set files

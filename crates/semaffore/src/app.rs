@@ -486,6 +486,11 @@ fn report_to(telemetry: &Telemetry, parts: &Parts) {
     {
         metrics.observe_streams(limiter);
     }
+    if let Some(metrics) = &telemetry.metrics
+        && !parts.segment_setup.stores.is_empty()
+    {
+        metrics.observe_segment_stores(parts.segment_setup.stores.values().cloned().collect());
+    }
 }
 
 /// The limits of the main and the ops listener; `h2c` is in the same order.

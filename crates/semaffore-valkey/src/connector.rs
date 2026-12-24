@@ -122,9 +122,27 @@ impl Phases {
     /// The rule of a request: `Ok` when the connection is made. While the first dial runs the request waits for it, one
     /// lookup timeout at most; a request that finds the wait spent, or the first dial failed, is refused at once.
     pub(super) async fn ready(&self) -> Result<(), GlideError> {
+        self.ready_from(Instant::now()).await
+    }
+
+    /// Would a request made at `now` be refused with no wait: the first dial failed, or the one wait for it is spent?
+    pub(super) fn refuses_at_once(&self, now: Instant) -> bool {
+        match self.now() {
+            Phase::Down => true,
+            Phase::Dialing => self
+                .began
+                .get()
+                .is_some_and(|began| now.saturating_duration_since(*began) >= self.wait),
+            Phase::Up => false,
+        }
+    }
+
+    /// [`Self::ready`] of a request that began at `now`: the one wait counts from there, so it is not later than the
+    /// deadline the request has from the same instant.
+    pub(super) async fn ready_from(&self, now: Instant) -> Result<(), GlideError> {
         let phase = match self.now() {
             Phase::Dialing => {
-                let spent = self.began.get_or_init(Instant::now).elapsed();
+                let spent = self.began.get_or_init(|| now).elapsed();
                 self.settled(self.wait.saturating_sub(spent)).await
             }
             ended @ (Phase::Down | Phase::Up) => ended,
