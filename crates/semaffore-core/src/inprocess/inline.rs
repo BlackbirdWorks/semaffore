@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use semaffore_config::{Flag, Rule, ScheduledStep};
 use semaffore_rules::jsonlogic::is_json_logic;
-use semaffore_rules::{InlineError, LimitError, MemberList, ParseError, Query, inline_segments};
+use semaffore_rules::{
+    InlineError, LimitError, MemberList, ParseError, Query, inline_segments, str_trim,
+};
 use thiserror::Error;
 
 use super::held::Held;
@@ -160,7 +162,11 @@ impl<'a> Inliner<'a> {
         if is_json_logic(query) {
             return Err(Refusal::JsonLogic);
         }
-        let out = inline_segments(query, |name, attribute| self.term(name, attribute, budget))?;
+        // the text that is rewritten is the one that the relay compiles, joined on one line: the query grammar does not
+        // read a line end where it needs a space
+        let out = inline_segments(&str_trim(query), |name, attribute| {
+            self.term(name, attribute, budget)
+        })?;
         // a client must never get a rule that it refuses
         match Query::parse(&out) {
             Ok(_) => Ok(out),
