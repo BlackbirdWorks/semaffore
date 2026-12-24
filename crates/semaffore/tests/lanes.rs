@@ -5832,3 +5832,56 @@ async fn the_line_of_the_start_bound_names_the_places_that_were_never_read() {
         rig.stopped().await;
     }
 }
+
+/// semaphore `/info` while the restored copy of the `flags` block waits for its first look: the flag set counts as
+/// `restoredUnconfirmed`; at the start bound the look is given up and the block is listed as not usable. Run against
+/// semaphore `main`.
+#[tokio::test(flavor = "multi_thread")]
+async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_bound() {
+    let saved = |restores| Saved {
+        names: watch::channel(Vec::new()).0,
+        records: watch::channel(Vec::new()).0,
+        restores,
+    };
+    let first_cache = saved(Vec::new());
+    let records = first_cache.records.clone();
+    let mut writes = records.subscribe();
+    let a = Double::new(SET, ONE);
+    a.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
+    let first = Rig::start_from(
+        &[Arc::clone(&a)],
+        &[],
+        Some(Box::new(first_cache)),
+        Some(block_of_one_file()),
+    );
+    let saved_one = tokio::time::timeout(scaled(GUARD), writes.wait_for(|sets| !sets.is_empty()))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(saved_one, "no save");
+    first.stopped().await;
+    let cache = saved(records.borrow().clone());
+
+    a.hang.store(true, Ordering::SeqCst);
+    let rig = Rig::start_from(
+        &[Arc::clone(&a)],
+        &[],
+        Some(Box::new(cache)),
+        Some(block_of_one_file()),
+    );
+    rig.status.bootstrapped();
+    a.parked().await;
+    let info = || {
+        let served = rig.registry.load();
+        let info =
+            semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+        let text = serde_json::to_string(&info).unwrap();
+        let unconfirmed = text.contains(r#""restoredUnconfirmed":1"#);
+        let unusable = text.contains(r#""invalidCount":1"#);
+        (unconfirmed, unusable)
+    };
+    assert_eq!(info(), (true, false), "before the bound");
+    assert!(!start_bound_falls(&rig.status));
+    assert_eq!(info(), (false, true), "after the bound");
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    rig.stopped().await;
+}

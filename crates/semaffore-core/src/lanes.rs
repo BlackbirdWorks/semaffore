@@ -526,27 +526,35 @@ fn start_places(slots: &Slots) -> StartPlaces {
         );
         (key, read)
     }));
-    let block_waiting = slots
+    // the block while its first look runs: nothing answered, or only what was restored for it is served
+    let block = slots
         .order
         .iter()
         .zip(&slots.outs)
-        .find_map(|((key, _), out)| match (key, out) {
-            (LaneKey::Default(block), None) => block.sources.first().map(|entry| {
-                format!(
-                    "flags {}/{}",
-                    entry.connection.as_deref().unwrap_or(&block.connection),
-                    entry
-                        .key
-                        .as_deref()
-                        .or(entry.prefix.as_deref())
-                        .unwrap_or_default()
-                )
-            }),
+        .find_map(|((key, _), out)| match key {
+            LaneKey::Default(block) if holds_start(key, out.as_ref()) => Some((block, out)),
             _ => None,
         });
+    let block_restored = block
+        .and_then(|(_, out)| out.as_ref())
+        .map_or(0, |out| out.entries.len());
+    let block_waiting = block.and_then(|(block, _)| {
+        block.sources.first().map(|entry| {
+            format!(
+                "flags {}/{}",
+                entry.connection.as_deref().unwrap_or(&block.connection),
+                entry
+                    .key
+                    .as_deref()
+                    .or(entry.prefix.as_deref())
+                    .unwrap_or_default()
+            )
+        })
+    });
     StartPlaces {
         never_read,
         block_waiting,
+        block_restored,
     }
 }
 

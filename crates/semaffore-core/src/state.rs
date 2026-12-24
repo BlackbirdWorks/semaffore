@@ -915,6 +915,8 @@ pub struct StartPlaces {
     pub never_read: Vec<String>,
     /// The `flags` block while its first look runs, as `flags connection/place` (its first entry).
     pub block_waiting: Option<String>,
+    /// The restored flag sets of the block that are served while it waits (semaphore: `restoredUnconfirmed`).
+    pub block_restored: usize,
 }
 
 /// Readiness facts, written by the loader and the shutdown, read by the probes.

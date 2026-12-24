@@ -416,6 +416,16 @@ fn cut_block(status: &Status) -> Option<Invalid> {
     })
 }
 
+/// The restored flag sets that no place has confirmed, those of a `flags` block that still waits included: at the
+/// start bound its look is given up.
+fn restored_unconfirmed(report: &LoadReport, status: &Status) -> usize {
+    let block = status
+        .start_places()
+        .filter(|_| !status.ended_at_bound())
+        .map_or(0, |places| places.block_restored);
+    report.place.restored_unconfirmed.saturating_add(block)
+}
+
 fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
     let tally = &report.tally;
     let first = report.place.incomplete.first();
@@ -467,7 +477,7 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
             .collect(),
         waiting_for: report.place.waiting_for.clone(),
         start_timed_out: status.start_timed_out(),
-        restored_unconfirmed: Some(report.place.restored_unconfirmed).filter(|count| *count > 0),
+        restored_unconfirmed: Some(restored_unconfirmed(report, status)).filter(|count| *count > 0),
         start_claim_moves: Some(report.place.start_claim_moves).filter(|count| *count > 0),
         generation: tally.generation,
         passes: tally.passes,
