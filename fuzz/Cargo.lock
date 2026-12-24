@@ -2869,17 +2869,22 @@ dependencies = [
  "http-body-util",
  "jiff",
  "libfuzzer-sys",
+ "percent-encoding",
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
  "semaffore-http",
  "semaffore-otel",
  "semaffore-rules",
+ "semaffore-testhelpers",
  "semaffore-valkey",
+ "semaffore-yaml",
  "semver",
+ "serde",
  "serde_json",
  "tokio",
  "tower",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -2959,6 +2964,29 @@ dependencies = [
  "semaffore-core",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "semaffore-testhelpers"
+version = "0.1.0"
+dependencies = [
+ "arbitrary",
+ "axum",
+ "jiff",
+ "reqwest",
+ "rustix 1.1.7",
+ "semaffore-config",
+ "semaffore-core",
+ "semaffore-eval",
+ "semaffore-http",
+ "semaffore-rules",
+ "semver",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

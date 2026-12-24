@@ -18,7 +18,7 @@ use crate::rules::SourceEntry;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
 use crate::spanattr::{check_header_name, check_span_header};
 use crate::streaming::{Collector, EventStream, InProcess, Streams};
-use crate::{ANY_KEYS, ENRICHMENT};
+use crate::{ANY_KEYS, ENRICHMENT, shown_key, shown_name};
 
 /// The only schema version of the bootstrap file.
 pub const VERSION: i64 = 2;
@@ -37,7 +37,7 @@ pub const DEFAULT_CONFIG_SYNC_MIN_INTERVAL: std::time::Duration = std::time::Dur
 const MAX_JITTER: f64 = 1.0;
 
 /// A secret reference: exactly one of an environment variable, a base64 variable or a file.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Secret {
     /// Name of an environment variable.
@@ -46,6 +46,18 @@ pub struct Secret {
     pub from_env_b64: Option<String>,
     /// Path of a file.
     pub from_file: Option<String>,
+}
+
+/// The names print, as in semaphore, each as [`shown_name`]: a secret can be written where a name belongs.
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = |name: &Option<String>| name.as_deref().map(shown_name);
+        f.debug_struct("Secret")
+            .field("from_env", &shown(&self.from_env))
+            .field("from_env_b64", &shown(&self.from_env_b64))
+            .field("from_file", &shown(&self.from_file))
+            .finish()
+    }
 }
 
 impl Secret {
@@ -90,13 +102,23 @@ fn valid_env_name(name: &str) -> bool {
 }
 
 /// An admin key: a plain string or a secret reference.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub enum AdminKey {
     /// A plain key.
     Plain(ApiKey),
     /// A reference.
     Secret(Secret),
+}
+
+/// A plain key never prints.
+impl std::fmt::Debug for AdminKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Plain(_) => f.write_str("Plain(<redacted>)"),
+            Self::Secret(secret) => f.debug_tuple("Secret").field(secret).finish(),
+        }
+    }
 }
 
 /// The `auth` block.
@@ -1035,7 +1057,8 @@ fn served_exporters<'de, D: serde::Deserializer<'de>>(
         .map(|(name, entry)| match Exporter::deserialize(entry) {
             Ok(exporter) => Ok((name, exporter)),
             Err(error) => Err(serde::de::Error::custom(format!(
-                "exporters.{name}: {error}"
+                "exporters.{}: {error}",
+                shown_key(&name)
             ))),
         })
         .collect()
@@ -1073,6 +1096,8 @@ impl Bootstrap {
         // semaphore does.
         let tree = ConfigError::read_bootstrap::<AnyKeys>(text);
         if let Ok(Some(AnyKeys(tree))) = &tree {
+            // first: every text told after this holds only names that passed
+            refuse_bad_names(tree)?;
             refuse_unusable(tree)?;
         }
         let mut parsed: Self = ConfigError::read_bootstrap(text)?.ok_or_else(empty)?;
@@ -1115,13 +1140,7 @@ impl Bootstrap {
         }
         let known = |name: &str| self.connections.contains_key(name);
         for (name, connection) in &self.connections {
-            if !valid_name(name) {
-                errs.push(ConfigError::invalid(
-                    format!("connections.{name}"),
-                    "name does not match ^[a-z][a-z0-9-]{0,62}$",
-                ));
-            }
-            connection.check_declared(name, &mut errs)?;
+            connection.check_declared(&shown_key(name), &mut errs)?;
         }
         let entries = self
             .flags
@@ -1147,7 +1166,10 @@ impl Bootstrap {
             if !known(connection) {
                 errs.push(ConfigError::invalid(
                     "connection",
-                    format!("{connection:?} is not a connection of the file"),
+                    format!(
+                        "{:?} is not a connection of the file",
+                        shown_key(connection)
+                    ),
                 ));
             }
         }
@@ -1232,7 +1254,7 @@ impl Bootstrap {
             if let Some(connection) = self.connections.get(&source.connection) {
                 let entry = SourceEntry {
                     base: &base,
-                    connection: &source.connection,
+                    connection: &shown_key(&source.connection),
                     key,
                     prefix,
                 };
@@ -1556,6 +1578,35 @@ fn used_connections(root: &Value) -> Vec<&str> {
         .chain(exporters)
         .filter_map(|entry| IgnoredKey::get(entry, "connection")?.as_str())
         .collect()
+}
+
+/// `validator.name` (`validate.go`): the one rule for the name of a connection and of an exporter, of any type or kind.
+/// A secret written where a name belongs (`password:value`) breaks it, and is told up to its `:`.
+fn refuse_bad_names(root: &Value) -> Result<(), ConfigError> {
+    let mut errs = Vec::new();
+    for block in ["connections", "exporters"] {
+        let mut names: Vec<&str> = IgnoredKey::get(root, block)
+            .and_then(Value::as_mapping)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        for name in names {
+            let why = if name == "default" {
+                "name \"default\" is reserved"
+            } else if !valid_name(name) {
+                "name does not match ^[a-z][a-z0-9-]{0,62}$"
+            } else {
+                continue;
+            };
+            errs.push(ConfigError::invalid(
+                format!("{block}.{}", shown_key(name)),
+                why,
+            ));
+        }
+    }
+    ConfigError::collect(errs)
 }
 
 // A connection of a type with no adapter cannot be ignored when flags or usage counts need it: the relay would serve
