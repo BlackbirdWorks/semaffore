@@ -1,0 +1,13 @@
+new-checkout:
+  variations:
+    enabled: true
+    disabled: false
+  targeting:
+    - name: beta users
+      query: targetingKey in segment("beta")
+      variation: enabled
+    - name: trial accounts
+      query: targetingKey in segment("trial")
+      variation: enabled
+  defaultRule:
+    variation: disabled

@@ -1,0 +1,6 @@
+apiVersion: semaphore/v1
+kind: Segments
+segments:
+  - name: a
+    connection: vk
+    version: {other: 1}

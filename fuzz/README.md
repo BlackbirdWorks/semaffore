@@ -1,0 +1,48 @@
+# Fuzz targets
+
+`cargo-fuzz` targets for everything that reads outside input. They need a nightly toolchain and `cargo-fuzz`.
+
+```shell
+fuzz/run.sh flag_file        # one target, its weekly time
+fuzz/run.sh flag_file 60     # one target, 60 seconds
+task fuzz-smoke              # every target, 10 seconds each, as a pull request does
+```
+
+| path | holds |
+|---|---|
+| `fuzz_targets/` | the targets |
+| `corpus/<target>/` | checked-in seeds, one file for each shape of input |
+| `dict/<target>.dict` | the keys and tokens of the format, for libFuzzer's `-dict` |
+| `kept/<target>/` | inputs found by earlier runs (not checked in) |
+| `artifacts/<target>/` | crashing inputs (not checked in) |
+
+## Input size and time
+
+`run.sh` sets both for each target. Documents, request bodies and rules are generated up to 64 KiB, the values of a
+query, a header or a variable up to 4 KiB. A target itself only skips what the relay would refuse to read: 16 MiB for a
+flag file or a segments document, 1 MiB for a set file, 8 MiB for a rule.
+
+The weekly time is 10 minutes for the four YAML targets and `rule_expression`, which were still finding new coverage
+after 5 minutes. It is 5 minutes for `eval_context_json`, `if_none_match` and `otel_parsers`, 1 minute for
+`config_sync_query` and 30 seconds for `percentage_rollout`: those two found no more in 5 minutes than in 10 seconds.
+
+## CI
+
+A pull request runs every target for 10 seconds. The workflow `fuzz-weekly.yaml` runs each for its weekly time (or the
+time given when it is started by hand), then minimises what it kept (`-merge=1`, at most 8 MiB for each target) and
+saves it in the workflow cache. The next weekly run and the pull request runs start from that cache. GitHub drops a cache
+that was not used for 7 days; the next run then starts from the seeds.
+
+A failed weekly run opens or updates the issue "Weekly fuzzing failed".
+
+## A crashing input
+
+1. Download the artifact `fuzz-crashers-<target>` (`fuzz-smoke-crashers` for a pull request run) from the failed run.
+2. Reproduce it: `cargo +nightly fuzz run <target> <file>`.
+3. Make it as small as it gets: `cargo +nightly fuzz tmin <target> <file>`.
+4. Add a named row to the table of the parser's test before the fix, and see it fail. For the configuration readers that
+   is `REGRESSIONS` in `crates/semaffore-config/tests/fuzz_*.rs`: a name that says what the input does, and the text.
+5. Fix the cause.
+6. Commit the input as a seed, `fuzz/corpus/<target>/<the same name>`, so that every later run starts from it.
+
+An input must not hold anything that looks like a secret; replace such a value with a plain word.

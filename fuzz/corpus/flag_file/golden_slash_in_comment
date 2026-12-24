@@ -1,0 +1,5 @@
+g:
+  variations:
+    a: !!str # see a\/b
+      "v"
+  defaultRule: {variation: a}

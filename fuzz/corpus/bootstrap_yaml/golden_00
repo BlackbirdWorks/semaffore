@@ -1,0 +1,6 @@
+version: 2
+connections:
+  gh: {type: github, repositorySlug: acme/flags, maxRequestsPerSecond: 3}
+flags:
+  sources:
+    - {connection: gh, key: flags/a.toml}
