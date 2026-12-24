@@ -5,7 +5,7 @@ flagSets:
     sources:
       - checkout-flags
     apiKeys:
-      - key-checkout-one
+      - first
   - name: no-keys-yet
     sources:
       - checkout-flags
