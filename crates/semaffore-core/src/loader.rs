@@ -4928,15 +4928,10 @@ impl Loader {
 
     /// The build of `def` is served: what only an earlier one used is dropped. A build that is not served releases
     /// nothing, as the state that stays may use it.
-    fn release_left(
-        &mut self,
-        (set, entries): (&str, usize),
-        (without_segments, partial): (bool, bool),
-        was_served: bool,
-    ) {
+    fn release_left(&mut self, (set, entries): (&str, usize), drop_segments: bool) {
         // a listing that failed says nothing about the segments: the provider stays for a later one that fails. A set
         // that was not served yet holds only the providers of builds that were not
-        if without_segments && (!partial || !was_served) {
+        if drop_segments {
             self.built_segments.remove(set);
             self.declared.remove(set);
         }
@@ -5027,6 +5022,7 @@ impl Loader {
         } = pending;
         self.made = made;
         let without_segments = state.segments.is_none();
+        let public = state.api_keys.is_empty();
         let was_served = self.served.insert(name.clone(), state).is_some();
         self.served_place.insert(name.clone(), (place, file));
         match date {
@@ -5042,7 +5038,11 @@ impl Loader {
         let content = std::mem::take(&mut self.made.content);
         self.good.insert(name.clone(), content);
         self.tell_served(&name);
-        self.release_left((&name, entries), (without_segments, partial), was_served);
+        let stays = partial && was_served;
+        // a provider made from content read under keys is of no use to a public flag set, whatever was listed, and
+        // while it is held the next pass would forget what the public one has read
+        let unusable = public && self.built_segments.get(&name).is_some_and(|p| p.keyed);
+        self.release_left((&name, entries), without_segments && (!stays || unusable));
         self.served_objects.insert(name.clone(), objects);
         self.served_files.insert(name, touched);
     }

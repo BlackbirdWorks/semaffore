@@ -2564,6 +2564,46 @@ async fn a_public_file_that_took_a_name_never_gets_the_keyed_segments() {
     assert_eq!(leaks, Vec::<String>::new());
 }
 
+/// The segments of the keyed file that lost the name stay with no one: the public file keeps what it read itself
+/// through a later failed read, and never gets those segments.
+#[tokio::test]
+async fn a_public_file_that_took_a_name_keeps_its_content_without_the_keyed_segments() {
+    let (files, _) = named_files();
+    put(&files, "o.yaml", OTHER);
+    let cache = Cache::default();
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (relay, _) = loader(&files, &cache, "", &registry, &status);
+    let mut steps = semaffore_testhelpers::Steps::new(relay);
+    steps.pass().await;
+    lock(&files.down).push("q.yaml");
+    put(&files, "one/a.yaml", "name: [");
+    put(
+        &files,
+        "one/b.yaml",
+        "name: n\npublic: true\nflags:\n  - key: o.yaml\n  - key: q.yaml\n",
+    );
+    steps.pass().await;
+    let mut leaks = keyed_members(&registry, "taken").await;
+    let other = || {
+        let public = registry.load().public();
+        public.is_some_and(|set| set.flags.contains_key("other"))
+    };
+    assert!(other(), "the public file takes the name");
+    lock(&files.fails).insert("o.yaml", || SourceError::failed("down"));
+    for pass in ["first", "second"] {
+        steps.pass().await;
+        leaks.extend(keyed_members(&registry, pass).await);
+        assert!(other(), "{pass}: the public content stays");
+    }
+    put(&files, "one/b.yaml", PUBLIC_SEGMENTED);
+    fail_segments(&files);
+    for pass in ["segments unlisted", "segments still unlisted"] {
+        steps.pass().await;
+        leaks.extend(keyed_members(&registry, pass).await);
+    }
+    assert_eq!(leaks, Vec::<String>::new());
+}
+
 /// The other direction drops nothing: what was read without keys is served behind them.
 #[tokio::test]
 async fn a_public_flag_set_turned_keyed_keeps_serving_through_a_failed_flag_file_read() {
