@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::net::Ipv6Addr;
 use std::time;
 
-use fluent_uri::Uri;
+use iri_string::types::UriStr;
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use serde::Deserialize;
 use serde::de::{Deserializer, Error, Visitor};
@@ -297,7 +297,7 @@ fn url_problem(value: &str) -> Option<&'static str> {
         utf8_percent_encode(rooted, GO_ONLY),
         utf8_percent_encode(fragment, GO_ONLY),
     );
-    if !go_host(host) || Uri::parse(reference.as_str()).is_err() {
+    if !go_host(host) || UriStr::new(&reference).is_err() {
         return Some(FORM);
     }
     user.map(|_| "credentials in the URL are not allowed, use a secret reference")
