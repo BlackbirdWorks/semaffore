@@ -1218,12 +1218,25 @@ pub struct Usage {
     pub steps: usize,
     /// Bytes produced, of [`MAX_PRODUCED_BYTES`].
     pub bytes: usize,
+    /// Expressions of the rule that were evaluated: the work as it was done, not as it was charged. At most
+    /// [`MAX_JSON_DEPTH`] times the nodes of the rule and the steps together.
+    pub evaluated: usize,
+    /// Bytes of the texts, lists and objects that were made, measured where each is made and not charged by it. At most
+    /// twice `bytes`, and [`BYTES_PER_STEP`] for each step and each expression evaluated.
+    pub built: usize,
 }
 
 /// The work and memory left in one evaluation.
 struct Budget {
     steps: Cell<usize>,
     bytes: Cell<usize>,
+    evaluated: Cell<usize>,
+    built: Cell<usize>,
+}
+
+/// Add to a measured amount.
+fn add(amount: &Cell<usize>, more: usize) {
+    amount.set(amount.get().saturating_add(more));
 }
 
 impl Budget {
@@ -1231,6 +1244,8 @@ impl Budget {
         Self {
             steps: Cell::new(MAX_STEPS),
             bytes: Cell::new(MAX_PRODUCED_BYTES),
+            evaluated: Cell::new(0),
+            built: Cell::new(0),
         }
     }
 
@@ -1238,6 +1253,8 @@ impl Budget {
         Usage {
             steps: MAX_STEPS.saturating_sub(self.steps.get()),
             bytes: MAX_PRODUCED_BYTES.saturating_sub(self.bytes.get()),
+            evaluated: self.evaluated.get(),
+            built: self.built.get(),
         }
     }
 
@@ -1254,6 +1271,16 @@ impl Budget {
     /// Read `bytes` of text.
     fn work(&self, bytes: usize) -> Result<(), EvalError> {
         self.touch(bytes.div_ceil(BYTES_PER_STEP))
+    }
+
+    /// Read `bytes` of a name or a short text that a node of the rule mostly pays for: only a long one costs more.
+    fn skim(&self, bytes: usize) -> Result<(), EvalError> {
+        self.touch(bytes / BYTES_PER_STEP)
+    }
+
+    /// Measure a list of `length` elements of `T` that was made.
+    fn made<T>(&self, length: usize) {
+        add(&self.built, length.saturating_mul(size_of::<T>()));
     }
 
     /// Build `bytes` of new values.
@@ -1526,21 +1553,28 @@ impl<'a> Val<'a> {
     }
 
     /// A value copied out of a document made while evaluating.
-    fn from_made(value: &Value) -> Self {
+    fn from_made(value: &Value, budget: &Budget) -> Self {
         match value {
-            Value::Array(_) | Value::Object(_) => Self::Json(Doc::Made(Rc::new(value.clone()))),
-            Value::String(s) => Self::Str(Text::Made(Rc::from(s.as_str()))),
+            Value::Array(_) | Value::Object(_) => Self::made_doc(value.clone(), budget),
+            Value::String(s) => Self::made_text(s, budget),
             Value::Null => Self::Null,
             Value::Bool(b) => Self::Bool(*b),
             Value::Number(n) => Self::Num(n.as_f64().unwrap_or(f64::NAN)),
         }
     }
 
-    fn made_text(text: String) -> Self {
+    fn made_text(text: &str, budget: &Budget) -> Self {
+        budget.made::<u8>(text.len());
         Self::Str(Text::Made(Rc::from(text)))
     }
 
-    fn list(items: Vec<Self>) -> Self {
+    fn made_doc(value: Value, budget: &Budget) -> Self {
+        add(&budget.built, json_weight(&value, usize::MAX));
+        Self::Json(Doc::Made(Rc::new(value)))
+    }
+
+    fn list(items: Vec<Self>, budget: &Budget) -> Self {
+        budget.made::<Self>(items.len());
         Self::List(Rc::from(items))
     }
 
@@ -1585,7 +1619,7 @@ impl<'a> Val<'a> {
             Self::Json(Doc::Made(container)) => match child_of(container, part) {
                 Some(found) => {
                     budget.copy(found)?;
-                    Ok(Some(Self::from_made(found)))
+                    Ok(Some(Self::from_made(found, budget)))
                 }
                 None => Ok(None),
             },
@@ -1641,7 +1675,7 @@ impl<'a> Val<'a> {
 
     /// The elements as a list of values, when this is an array; the list costs `budget`.
     fn items(&self, budget: &Budget) -> Result<Option<Vec<Self>>, EvalError> {
-        Ok(match self {
+        let items = match self {
             Self::Json(doc @ Doc::Borrowed(_)) => match doc.borrowed() {
                 Some(Value::Array(list)) => {
                     budget.slots(list.len())?;
@@ -1652,7 +1686,11 @@ impl<'a> Val<'a> {
             Self::Json(Doc::Made(container)) => match &**container {
                 Value::Array(list) => {
                     budget.copy(container)?;
-                    Some(list.iter().map(Self::from_made).collect())
+                    Some(
+                        list.iter()
+                            .map(|item| Self::from_made(item, budget))
+                            .collect(),
+                    )
                 }
                 _ => None,
             },
@@ -1661,7 +1699,9 @@ impl<'a> Val<'a> {
                 Some(list.to_vec())
             }
             Self::Null | Self::Bool(_) | Self::Num(_) | Self::Str(_) | Self::Data => None,
-        })
+        };
+        budget.made::<Self>(items.as_ref().map_or(0, Vec::len));
+        Ok(items)
     }
 
     /// `javascript.IsTrue`.
@@ -1727,10 +1767,12 @@ impl<'a> Val<'a> {
             Self::Num(n) => {
                 let text = format_number(*n);
                 budget.produce(text.len())?;
+                budget.made::<u8>(text.len());
                 Ok(text)
             }
             Self::Str(s) => {
                 budget.produce(s.len())?;
+                budget.made::<u8>(s.len());
                 Ok(s.to_string())
             }
             Self::Data => Ok("[object Object]".to_owned()),
@@ -1755,7 +1797,10 @@ impl<'a> Val<'a> {
                         .map(String::len)
                         .fold(commas, usize::saturating_add),
                 )?;
-                Ok(parts.join(","))
+                let text = parts.join(",");
+                budget.made::<String>(parts.len());
+                budget.made::<u8>(text.len());
+                Ok(text)
             }
         }
     }
@@ -1841,6 +1886,7 @@ fn contained(a: &Val<'_>, b: &Val<'_>, budget: &Budget) -> Result<bool, EvalErro
             let (Some(low), Some(high)) = (range.get(0), range.get(1)) else {
                 return Err(EvalError::JsonLogic);
             };
+            budget.skim(text_len(&low).saturating_add(text_len(&high)))?;
             let value = a.number();
             if value >= low.number() && high.number() >= value {
                 return Ok(true);
@@ -1945,6 +1991,7 @@ impl<'a> Evaluated<'a> {
 impl Args {
     fn eval<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Evaluated<'a>, EvalError> {
         if self.list {
+            env.budget.made::<Val<'a>>(self.items.len());
             return Ok(Evaluated::List(
                 self.items
                     .iter()
@@ -1967,6 +2014,7 @@ fn lookup<'a>(path: &[String], env: &Env<'_, 'a>) -> Result<Option<Val<'a>>, Eva
     let Some((first, rest)) = path.split_first() else {
         return Ok(Some(Val::Data));
     };
+    env.budget.skim(first.len())?;
     let ctx = env.ctx;
     let current = match first.as_str() {
         "anonymous" => Val::Bool(ctx.anonymous),
@@ -1986,6 +2034,7 @@ fn walk<'a>(
 ) -> Result<Option<Val<'a>>, EvalError> {
     let mut current = start;
     for part in rest {
+        budget.skim(part.len())?;
         match current.child(part, budget)? {
             Some(child) => current = child,
             None => return Ok(None),
@@ -2058,7 +2107,7 @@ fn reduce_context<'a>(
         "valueType".to_owned(),
         Value::String(kind.as_str().to_owned()),
     );
-    Ok(Val::Json(Doc::Made(Rc::new(Value::Object(map)))))
+    Ok(Val::made_doc(Value::Object(map), budget))
 }
 
 /// The data of a scope as one value.
@@ -2117,8 +2166,13 @@ fn lookup_var_value<'a>(
         }
     };
     // the lookup keeps a copy of the name, part by part
-    env.budget.produce(text.len())?;
-    Ok(lookup_in(&split_path(&text), scope, env)?.unwrap_or(default))
+    let dots = text.matches('.').count();
+    env.budget
+        .produce(dots.saturating_mul(SLOT_BYTES).saturating_add(text.len()))?;
+    let path = split_path(&text);
+    env.budget.made::<String>(path.len());
+    env.budget.made::<u8>(text.len());
+    Ok(lookup_in(&path, scope, env)?.unwrap_or(default))
 }
 
 impl Expr {
@@ -2139,6 +2193,7 @@ impl Expr {
     }
 
     fn eval<'a>(&'a self, env: &Env<'_, 'a>) -> Result<Val<'a>, EvalError> {
+        add(&env.budget.evaluated, 1);
         match self {
             Self::Lit(value) => Ok(Val::from_json(value)),
             Self::List(items) => {
@@ -2148,6 +2203,7 @@ impl Expr {
                         .iter()
                         .map(|item| item.eval(env))
                         .collect::<Result<Vec<_>, _>>()?,
+                    env.budget,
                 ))
             }
             Self::Fail => Err(EvalError::JsonLogic),
@@ -2341,13 +2397,13 @@ fn rewritten<'a>(
             Ok(match (item, slot) {
                 (Value::Array(items), Some(Slot::List(vars))) => {
                     env.budget.slots(items.len())?;
-                    Val::list(rewritten(items, vars, env)?)
+                    Val::list(rewritten(items, vars, env)?, env.budget)
                 }
                 (_, Some(Slot::Var(var))) => match var.answered_around(env)? {
                     Some(found @ (Val::Bool(_) | Val::Num(_) | Val::Str(_))) => found,
                     Some(_) => {
                         env.budget.produce(SLOT_BYTES)?;
-                        Val::Json(Doc::Made(Rc::new(Value::Object(Map::new()))))
+                        Val::made_doc(Value::Object(Map::new()), env.budget)
                     }
                     None => Val::from_json(item),
                 },
@@ -2403,10 +2459,10 @@ fn eval_map_filter<'a>(
     env: &Env<'_, 'a>,
 ) -> Result<Val<'a>, EvalError> {
     let Some(rule) = rule else {
-        return Ok(Val::list(Vec::new()));
+        return Ok(Val::list(Vec::new(), env.budget));
     };
     let Some(items) = elements(subject.eval(env)?)? else {
-        return Ok(Val::list(Vec::new()));
+        return Ok(Val::list(Vec::new(), env.budget));
     };
     let binder = Binder {
         scope: env.scope,
@@ -2433,7 +2489,7 @@ fn eval_map_filter<'a>(
             out.push(result);
         }
     }
-    Ok(Val::list(out))
+    Ok(Val::list(out, env.budget))
 }
 
 /// `all`, `some` and `none`.
@@ -2525,11 +2581,14 @@ fn eval_reduce<'a>(
         ))?;
         accumulator = match kind {
             ReduceKind::Bool => Val::Bool(result.is_true()),
-            ReduceKind::Number => Val::Num(result.number()),
+            ReduceKind::Number => {
+                env.budget.skim(text_len(&result))?;
+                Val::Num(result.number())
+            }
             ReduceKind::String => {
                 let text = result.text()?;
                 env.budget.produce(text.len())?;
-                Val::made_text(text.into_owned())
+                Val::made_text(&text, env.budget)
             }
         };
     }
@@ -2588,7 +2647,7 @@ impl Op {
             Evaluated::One(value) => {
                 let text = value.to_text(env.budget)?;
                 env.budget.produce(text.len())?;
-                return Ok(Val::made_text(text.into_owned()));
+                return Ok(Val::made_text(&text, env.budget));
             }
         };
         let mut out = String::new();
@@ -2597,7 +2656,7 @@ impl Op {
             env.budget.produce(text.len())?;
             out.push_str(&text);
         }
-        Ok(Val::made_text(out))
+        Ok(Val::made_text(&out, env.budget))
     }
 
     /// `merge`: the arguments, one level flattened; one value that is not a list is a list of that value.
@@ -2619,7 +2678,7 @@ impl Op {
                 out.push(value);
             }
         }
-        Ok(Val::list(out))
+        Ok(Val::list(out, env.budget))
     }
 
     /// `substr` of the library, which counts runes.
@@ -2630,8 +2689,8 @@ impl Op {
         };
         let text = text.to_text(env.budget)?;
         env.budget.work(text.len())?;
-        let runes: Vec<char> = text.chars().collect();
-        let length = int_to_float(i64::try_from(runes.len()).unwrap_or(i64::MAX));
+        let runes = text.chars().count();
+        let length = int_to_float(i64::try_from(runes).unwrap_or(i64::MAX));
         let start = start.number().trunc();
         if start >= length {
             return Ok(Val::Str(Text::Borrowed("")));
@@ -2641,26 +2700,23 @@ impl Op {
             // start is within the length here, or NaN, which keeps 0
             if let Some(position) = float_to_int(start) {
                 from = if position < 0 {
-                    usize::try_from(
-                        position.saturating_add(i64::try_from(runes.len()).unwrap_or(0)),
-                    )
-                    .unwrap_or(0)
+                    usize::try_from(position.saturating_add(i64::try_from(runes).unwrap_or(0)))
+                        .unwrap_or(0)
                 } else {
                     usize::try_from(position).unwrap_or(0)
                 };
             }
         }
-        let mut to = runes.len();
+        let mut to = runes;
         if let (3, Some(count)) = (list.len(), list.get(2)) {
             let n = count.number().trunc();
-            let available =
-                int_to_float(i64::try_from(runes.len().saturating_sub(from)).unwrap_or(0));
+            let available = int_to_float(i64::try_from(runes.saturating_sub(from)).unwrap_or(0));
             if n.is_nan() || n <= -available {
                 return Ok(Val::Str(Text::Borrowed("")));
             }
             if n < 0.0 {
                 let drop = usize::try_from(float_to_int(-n).unwrap_or(0)).unwrap_or(0);
-                to = runes.len().saturating_sub(drop);
+                to = runes.saturating_sub(drop);
             } else if n < available {
                 to =
                     from.saturating_add(usize::try_from(float_to_int(n).unwrap_or(0)).unwrap_or(0));
@@ -2669,9 +2725,14 @@ impl Op {
         if to <= from {
             return Ok(Val::Str(Text::Borrowed("")));
         }
-        let out: String = runes.get(from..to).unwrap_or_default().iter().collect();
+        let at = |rune: usize| {
+            text.char_indices()
+                .nth(rune)
+                .map_or(text.len(), |(at, _)| at)
+        };
+        let out = text.get(at(from)..at(to)).unwrap_or_default();
         env.budget.produce(out.len())?;
-        Ok(Val::made_text(out))
+        Ok(Val::made_text(out, env.budget))
     }
 
     /// `set`: a copy of an object with one property replaced (`setProperty`).
@@ -2701,7 +2762,7 @@ impl Op {
         )?;
         let mut modified = map.clone();
         modified.insert(property.to_string(), value.to_json());
-        Ok(Val::Json(Doc::Made(Rc::new(Value::Object(modified)))))
+        Ok(Val::made_doc(Value::Object(modified), env.budget))
     }
 
     fn compare_many<'a>(
@@ -2808,7 +2869,7 @@ impl Op {
                 out.push(name);
             }
         }
-        Ok(Val::list(out))
+        Ok(Val::list(out, env.budget))
     }
 
     fn missing_some<'a>(args: Evaluated<'a>, env: &Env<'_, 'a>) -> Result<Val<'a>, EvalError> {
@@ -2818,7 +2879,7 @@ impl Op {
         };
         let wanted = float_to_int(number.number()).unwrap_or(i64::MIN);
         let Some(names) = names.items(env.budget)?.filter(|names| !names.is_empty()) else {
-            return Ok(Val::list(Vec::new()));
+            return Ok(Val::list(Vec::new(), env.budget));
         };
         let mut out = Vec::new();
         let mut found: i64 = 0;
@@ -2830,7 +2891,10 @@ impl Op {
                 found = found.saturating_add(1);
             }
         }
-        Ok(Val::list(if wanted > found { out } else { Vec::new() }))
+        Ok(Val::list(
+            if wanted > found { out } else { Vec::new() },
+            env.budget,
+        ))
     }
 
     /// `contains_all`, `contains_any` and `contains_none`; a list inside a list fails, as the Go comparison panics.

@@ -30,6 +30,8 @@ http-body-util = "0.1"
 jiff = { version = "1", default-features = false, features = ["std"] }
 # evaluation context maps for rule_expression fuzz target
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# the order of versions as an independent library sees it
+semver = "1"
 # single-threaded runtime for the HTTP header fuzz target
 tokio = { version = "1", features = ["rt"] }
 # oneshot requests against the public axum router
@@ -101,6 +103,34 @@ bench = false
 [[bin]]
 name = "otel_parsers"
 path = "fuzz_targets/otel_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jsonlogic_structured"
+path = "fuzz_targets/jsonlogic_structured.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "query_structured"
+path = "fuzz_targets/query_structured.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rule_compile"
+path = "fuzz_targets/rule_compile.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "jsonlogic_recorded"
+path = "fuzz_targets/jsonlogic_recorded.rs"
 test = false
 doc = false
 bench = false

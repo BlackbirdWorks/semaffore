@@ -1,0 +1,343 @@
+//! One rule or one request cannot make the engine use time or memory out of proportion: every evaluation ends inside
+//! its budget, and the budget is charged for what is done. Asserted on what the engine reports, never on time or on
+//! the allocator.
+
+use proptest::prelude::*;
+use semaffore_rules::jsonlogic::{
+    BYTES_PER_STEP, MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS, Usage,
+};
+use semaffore_rules::limits::{Limit, MAX_SEGMENT_TERMS};
+use semaffore_rules::{
+    EvalContext, EvalError, JsonLogic, JsonLogicError, Match, ParseError, Query,
+};
+use semaffore_testhelpers::rulecase::{jsonlogic, query};
+use serde_json::{Map, Value, json};
+
+/// The stack of a tokio worker thread, where a request is evaluated.
+const STACK: usize = 2 * 1024 * 1024;
+
+fn counted(rule: &Value, context: &Value) -> (Result<Match, EvalError>, Usage) {
+    let attributes: Map<String, Value> = context.as_object().cloned().unwrap_or_default();
+    let compiled = JsonLogic::compile(&rule.to_string());
+    assert!(compiled.is_ok(), "the rule compiles");
+    let context = EvalContext::new(&attributes, "user-1", false);
+    compiled.map_or(
+        (
+            Err(EvalError::JsonLogic),
+            Usage {
+                steps: 0,
+                bytes: 0,
+                evaluated: 0,
+                built: 0,
+            },
+        ),
+        |(logic, _)| logic.evaluate_counted(&context, &mut |_| Ok(Match::No)),
+    )
+}
+
+proptest! {
+    #![proptest_config(semaffore_testhelpers::proptest_config!(400))]
+
+    #[test]
+    fn a_generated_json_logic_rule_stays_in_its_budget(bytes in prop::collection::vec(any::<u8>(), 0..1500)) {
+        if let Ok(case) = jsonlogic::Case::from_bytes(&bytes) {
+            case.check();
+        }
+    }
+
+    #[test]
+    fn a_generated_query_keeps_its_promises(bytes in prop::collection::vec(any::<u8>(), 0..1500)) {
+        if let Ok(case) = query::Case::from_bytes(&bytes) {
+            case.check();
+        }
+    }
+
+    #[test]
+    fn versions_order_as_the_semver_library_does(left in "[0-3.a+-]{1,3}|[0-2]\\.[0-2]\\.[0-2](-[0-2ab.-]{1,5})?(\\+[a0.]{1,3})?", right in "[0-2]\\.[0-2]\\.[0-2](-[0-2ab.-]{1,5})?") {
+        query::check_versions(&left, &right);
+    }
+}
+
+/// The seeds of the structured fuzz targets hold here too, without the nightly toolchain.
+#[test]
+#[cfg_attr(miri, ignore = "reads a directory, which Miri isolation refuses")]
+fn the_seeds_of_the_structured_targets_hold() {
+    type Check = fn(&[u8]);
+    let rows: [(&str, Check); 2] = [
+        ("jsonlogic_structured", |seed| {
+            jsonlogic::Case::from_bytes(seed).unwrap().check();
+        }),
+        ("query_structured", |seed| {
+            query::Case::from_bytes(seed).unwrap().check();
+        }),
+    ];
+    for (target, check) in rows {
+        let corpus = format!("{}/../../fuzz/corpus/{target}", env!("CARGO_MANIFEST_DIR"));
+        let mut seen = 0;
+        for entry in std::fs::read_dir(corpus).unwrap() {
+            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            assert_ne!(
+                serde_json::from_slice::<Value>(&bytes).unwrap()["rule"],
+                Value::Null
+            );
+            check(&bytes);
+            seen += 1;
+        }
+        assert!(seen > 0, "{target} has seeds");
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
+fn a_shape_that_grows_ends_at_its_budget() {
+    struct Row {
+        name: &'static str,
+        rule: Value,
+        /// Steps that one more element needs at most: fewer than that are left of the budget.
+        one_more: usize,
+    }
+    let current = json!({"var": "current"});
+    let accumulator = json!({"var": "accumulator"});
+    let thousand = json!(vec![1; 1000]);
+    let rows = [
+        Row {
+            name: "map in map in map",
+            rule: json!({"map": [thousand, {"map": [thousand, {"map": [thousand, {"var": ""}]}]}]}),
+            one_more: 1001,
+        },
+        Row {
+            name: "reduce that appends to a text",
+            rule: json!({"reduce": [thousand, {"cat": [accumulator, "x".repeat(1000)]}, ""]}),
+            one_more: 10_000,
+        },
+        Row {
+            name: "cat that doubles a text",
+            rule: json!({"reduce": [thousand, {"cat": [accumulator, accumulator]}, "x"]}),
+            one_more: 75_000,
+        },
+        Row {
+            name: "merge of what merge made",
+            rule: json!({"map": [thousand, {"merge": [{"merge": [thousand, thousand]}, thousand]}]}),
+            one_more: 20_000,
+        },
+        Row {
+            name: "set of an object made by set",
+            rule: json!({"map": [thousand, {"set": [
+                {"set": [{"a": "x".repeat(20_000), "b": 1}, "c", current]}, "d", 1
+            ]}]}),
+            one_more: 5_000,
+        },
+        Row {
+            name: "in over a long list for each element",
+            rule: json!({"filter": [thousand, {"in": [0, {"var": "zeroless"}]}]}),
+            one_more: 5_001,
+        },
+    ];
+    let context = json!({"zeroless": vec![1; 5000]});
+    for row in rows {
+        let (result, usage) = counted(&row.rule, &context);
+        assert_eq!(result, Err(EvalError::JsonLogicLimit), "{}", row.name);
+        assert!(
+            usage.steps <= MAX_STEPS && usage.steps + row.one_more >= MAX_STEPS,
+            "{}: {usage:?}",
+            row.name
+        );
+    }
+}
+
+/// Text that is read again for each element of a list costs steps each time: the reported steps grow by the length of the
+/// text for every element.
+#[test]
+fn a_text_read_for_each_element_is_charged_for_each() {
+    type Rule = fn(String) -> Value;
+    const ELEMENTS: usize = 50;
+    let digits = |length: usize| "1".repeat(length);
+    let rows: [(&str, Rule); 5] = [
+        (
+            "a part of a variable name",
+            |text| json!({"map": [vec![json!([1]); ELEMENTS], {"var": text}]}),
+        ),
+        (
+            "the name of an attribute",
+            |text| json!({"map": [vec![1; ELEMENTS], {"var": ["", {"var": text}]}]}),
+        ),
+        (
+            "the bounds of a range",
+            |text| json!({"map": [vec![2; ELEMENTS], {"in": [{"var": ""}, [[text, 0]]]}]}),
+        ),
+        (
+            "the number a reduce makes of a text",
+            |text| json!({"reduce": [vec![1; ELEMENTS], {"if": [true, text]}, 0]}),
+        ),
+        (
+            "a comparison",
+            |text| json!({"map": [vec![1; ELEMENTS], {"==": [1, text]}]}),
+        ),
+    ];
+    for (name, rule) in rows {
+        let steps = |length: usize| counted(&rule(digits(length)), &json!({})).1.steps;
+        let more = steps(100 * BYTES_PER_STEP) - steps(BYTES_PER_STEP);
+        assert_eq!(more, 99 * ELEMENTS, "{name}");
+    }
+}
+
+/// A name of many parts is kept as a list of parts: each part is charged as a slot, not only as text.
+#[test]
+fn the_parts_of_a_computed_name_are_charged() {
+    let rule = json!({"var": {"var": "name"}});
+    let used = |name: String| counted(&rule, &json!({ "name": name })).1.bytes;
+    assert_eq!(used("a.".repeat(1000)), used("ab".repeat(1000)) + 1000 * 32);
+}
+
+/// Every operator over a context as large and as deep as a request can bring, on the stack of a worker thread.
+#[test]
+#[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
+fn any_operator_over_a_large_context_ends_in_its_budget() {
+    let deep = (0..120).fold(json!("x"), |inner, _| json!([inner]));
+    let keys: Map<String, Value> = (0..20_000).map(|n| (format!("k{n}"), json!(n))).collect();
+    let contexts = [
+        ("deep lists", json!({ "v": deep })),
+        ("a long text", json!({ "v": "7".repeat(1 << 20) })),
+        ("a long list", json!({ "v": vec![1; 1 << 19] })),
+        ("many keys", json!({ "v": keys })),
+    ];
+    let v = json!({"var": "v"});
+    let operators = [
+        "==",
+        "===",
+        "<",
+        "<=",
+        "in",
+        "!",
+        "+",
+        "-",
+        "*",
+        "/",
+        "%",
+        "min",
+        "max",
+        "abs",
+        "cat",
+        "missing",
+        "missing_some",
+        "contains_all",
+        "contains_any",
+        "merge",
+        "substr",
+        "set",
+        "and",
+        "or",
+        "if",
+        "map",
+        "filter",
+        "reduce",
+        "all",
+        "some",
+        "none",
+        "var",
+    ];
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || {
+            for (name, context) in &contexts {
+                for operator in operators {
+                    for rule in [
+                        json!({operator: [v, v, v]}),
+                        json!({operator: [v, {"cat": v}, 0]}),
+                    ] {
+                        let (_, usage) = counted(&rule, context);
+                        assert!(
+                            usage.steps <= MAX_STEPS && usage.bytes <= MAX_PRODUCED_BYTES,
+                            "{operator} of {name}: {usage:?}"
+                        );
+                    }
+                }
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// A rule at the nesting limit, on the stack of a worker thread.
+#[test]
+fn a_rule_at_the_nesting_limit_needs_no_large_stack() {
+    type Wrap = fn(Value) -> Value;
+    let rows: [(&str, Wrap, usize); 3] = [
+        ("map in map", |inner| json!({"map": [[1], inner]}), 30),
+        ("some in some", |inner| json!({"some": [[1], inner]}), 30),
+        (
+            "default in default",
+            |inner| json!({"var": ["zz", inner]}),
+            30,
+        ),
+    ];
+    std::thread::Builder::new()
+        .stack_size(STACK)
+        .spawn(move || {
+            for (name, wrap, levels) in rows {
+                let rule = (0..levels).fold(json!({"==": [1, 1]}), |inner, _| wrap(inner));
+                assert_eq!(counted(&rule, &json!({})).0, Ok(Match::Yes), "{name}");
+            }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// Each limit of a JSON Logic document and the segment terms of a query: accepted at the limit, refused one past it by the
+/// error that names it.
+#[test]
+#[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
+fn each_limit_of_a_rule_is_met_and_refused_one_past_it() {
+    type Rule = fn(usize) -> String;
+    type Refused = fn(&ParseError, usize) -> bool;
+    fn limit(error: &ParseError, limit: Limit, value: usize) -> bool {
+        matches!(error, ParseError::JsonLogic(JsonLogicError::Limit(l)) if l.limit == limit && l.value == value)
+    }
+    let rows: [(&str, usize, Rule, Refused); 4] = [
+        (
+            "bytes of a JSON Logic rule",
+            MAX_JSONLOGIC_BYTES,
+            |n| format!(r#"{{"!":["{}"]}}"#, "x".repeat(n - r#"{"!":[""]}"#.len())),
+            |error, value| limit(error, Limit::Bytes, value),
+        ),
+        (
+            "nodes of a JSON Logic rule",
+            MAX_JSONLOGIC_NODES,
+            |n| format!(r#"{{"and":[{}]}}"#, vec!["1"; n - 1].join(",")),
+            |error, value| limit(error, Limit::Tokens, value),
+        ),
+        (
+            "segment terms of a JSON Logic rule",
+            MAX_SEGMENT_TERMS,
+            |n| {
+                let terms: Vec<String> = (0..n)
+                    .map(|i| format!(r#"{{"inSegment":[{{"var":"key"}},"s{i}"]}}"#))
+                    .collect();
+                format!(r#"{{"and":[{}]}}"#, terms.join(","))
+            },
+            |error, _| matches!(error, ParseError::JsonLogic(JsonLogicError::Segment { .. })),
+        ),
+        (
+            "segment terms of a query",
+            MAX_SEGMENT_TERMS,
+            |n| {
+                let terms: Vec<String> = (0..n)
+                    .map(|i| format!(r#"key in segment("s{i}")"#))
+                    .collect();
+                terms.join(" or ")
+            },
+            |error, _| matches!(error, ParseError::Segment { .. }),
+        ),
+    ];
+    for (name, max, rule, refused) in rows {
+        assert_eq!(
+            Query::parse(&rule(max)).map(|_| ()),
+            Ok(()),
+            "{name}: at the limit"
+        );
+        let error = Query::parse(&rule(max + 1)).map(|_| ()).unwrap_err();
+        assert!(refused(&error, max + 1), "{name}: one past it: {error:?}");
+    }
+}

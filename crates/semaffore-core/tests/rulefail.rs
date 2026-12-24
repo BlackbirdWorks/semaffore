@@ -14,7 +14,7 @@ use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::state::FlagSetState;
 use semaffore_core::trace::Child;
-use semaffore_eval::{Clock, Context, PreparedFlag, Queries};
+use semaffore_eval::{Clock, Context, PreparedFlag, Queries, Reason};
 use semaffore_testhelpers::capture_logs;
 
 struct Fixed;
@@ -208,6 +208,51 @@ async fn a_failing_rule_of_a_scheduled_step_is_told() {
         told.matches("error while evaluating the jsonlogic query")
             .count(),
         2,
+        "{told}"
+    );
+}
+
+/// A rule that a request drives over its budget: the flag falls to its next rule or its default, the relay answers the next
+/// request, and the failure is counted and told as a limit.
+#[tokio::test]
+async fn a_rule_over_its_budget_leaves_the_flag_to_its_default() {
+    const RULES: &str = r#"
+f:
+  variations: {on: true, off: false}
+  targeting:
+    - query: '{"some":[{"var":"v"},{"some":[{"var":"w"},{"==":[{"var":""},"x"]}]}]}'
+      variation: on
+  defaultRule: {variation: off}
+"#;
+    let log = capture_logs();
+    let failures = relay_log(&Arc::default());
+    let set = load("main", RULES, &failures);
+    let with = |length: usize| Context {
+        attributes: [
+            ("v".to_owned(), vec!["x"; length].into()),
+            ("w".to_owned(), vec!["y"; length].into()),
+        ]
+        .into_iter()
+        .collect(),
+        ..context()
+    };
+    // length of the lists, failures counted after the request
+    for (length, want) in [(3, 0), (1_000, 1), (3, 1)] {
+        let got = evaluate_one_in(&set, "f", &with(length), &Fixed, &mut Child::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            (got.variation.as_ref(), got.reason),
+            ("off", Reason::Default),
+            "{length}"
+        );
+        assert_eq!(failures.counter().load(Ordering::Relaxed), want, "{length}");
+    }
+    let told = log.text();
+    assert_eq!(
+        told.matches("needs more work or memory than the limit allows")
+            .count(),
+        1,
         "{told}"
     );
 }

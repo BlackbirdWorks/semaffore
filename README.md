@@ -39,6 +39,29 @@ ported and tested against semaphore's own documents. There is no server yet.
   case-insensitive string operators of targeting queries use the same mapping, so a value with one of these letters can
   match here and not in semaphore.
 
+## Limits of a targeting rule
+
+One rule or one request cannot make the relay use time or memory out of proportion.
+
+| limit | query language | JSON Logic |
+|---|---|---|
+| length | 8 MiB | 1 MiB |
+| nesting | 200 levels | 64 levels |
+| size | 100 000 tokens, 500 000 list elements | 10 000 nodes, 4 times the length of the text |
+| attribute path | 32 names | |
+| `segment()` terms | 32 | 32 |
+| work of one evaluation | | 100 000 steps |
+| values made by one evaluation | | 16 MiB |
+
+A rule over a limit of its text is refused when the flags are loaded, with an error that names the limit. A JSON Logic
+rule that reaches a limit while it is evaluated does not match: the flag goes on to its next rule or its default, and the
+relay logs an `error` line with the flag set, the flag and the index of the rule ("needs more work or memory than the
+limit allows"). At most five such lines are logged each second for the whole relay; `suppressed` on a line is the number
+of failures of the second before it that were left out.
+
+A step is one element that an operator reads or makes, or 64 bytes of text. `JsonLogic::evaluate_counted` reports the
+steps and bytes of one evaluation, `JsonLogic::nodes` and `JsonLogic::weight` the size of a rule.
+
 ## Build, test, lint
 
 Uses [Task](https://taskfile.dev). Set `CARGO_TARGET_DIR` to build outside the repository.
