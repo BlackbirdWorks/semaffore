@@ -206,6 +206,7 @@ fn listener(name: &str, address: &str, role: Role) -> Listener {
         address: Some(address.to_owned()),
         role: Some(role),
         protocols: Vec::new(),
+        max_connections: None,
     }
 }
 
