@@ -28,3 +28,32 @@ fn category(c: char) -> GeneralCategory {
 pub fn is_printed(c: char) -> bool {
     c == ' ' || PRINTED.contains(category(c))
 }
+
+/// The text between double quotes with the escapes of Go's `%q`.
+///
+/// ```
+/// assert_eq!(semaffore_rules::go_quoted("a\u{1}\u{a0}"), r#""a\x01\u00a0""#);
+/// ```
+#[must_use]
+pub fn go_quoted(text: &str) -> String {
+    let mut out = String::with_capacity(text.len().saturating_add(2));
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' | '\\' => out.extend(['\\', c]),
+            '\u{7}' => out.push_str("\\a"),
+            '\u{8}' => out.push_str("\\b"),
+            '\u{b}' => out.push_str("\\v"),
+            '\u{c}' => out.push_str("\\f"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0'..='\u{1f}' | '\u{7f}' => out.extend(format!("\\x{:02x}", u32::from(c)).chars()),
+            _ if is_printed(c) => out.push(c),
+            '\u{80}'..='\u{ffff}' => out.extend(format!("\\u{:04x}", u32::from(c)).chars()),
+            _ => out.extend(format!("\\U{:08x}", u32::from(c)).chars()),
+        }
+    }
+    out.push('"');
+    out
+}

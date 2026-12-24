@@ -7,9 +7,10 @@ use std::fmt;
 use std::net::Ipv6Addr;
 use std::time;
 
+use semaffore_rules::go_quoted;
 use serde::Deserialize;
 use serde::de::value::MapAccessDeserializer;
-use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::bootstrap::Server;
 use crate::error::ConfigError;
@@ -35,16 +36,113 @@ const MAX_INLINED_SET_BYTES: u64 = 64 * 1024 * 1024;
 const DEFAULT_COLLECTOR_BYTES: u64 = 16 * 1024 * 1024;
 const DEFAULT_COLLECTOR_EVENTS: u64 = 20_000;
 
+/// A scalar of a key of these blocks: semaphore's words for a value of another kind, and `null` for none.
+struct Only<T> {
+    wrong: &'static str,
+    from_bool: fn(bool) -> Option<T>,
+    from_text: fn(&str) -> Result<Option<T>, &'static str>,
+}
+
+impl<'de, T> Visitor<'de> for Only<T> {
+    type Value = Option<T>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.wrong)
+    }
+
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> {
+        (self.from_bool)(value)
+            .map(Some)
+            .ok_or_else(|| E::custom(self.wrong))
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        (self.from_text)(value).map_err(E::custom)
+    }
+
+    fn visit_unit<E>(self) -> Result<Self::Value, E> {
+        Ok(None)
+    }
+
+    fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
+        Err(E::custom(self.wrong))
+    }
+
+    fn visit_u64<E: de::Error>(self, _: u64) -> Result<Self::Value, E> {
+        Err(E::custom(self.wrong))
+    }
+
+    fn visit_f64<E: de::Error>(self, _: f64) -> Result<Self::Value, E> {
+        Err(E::custom(self.wrong))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        while seq.next_element::<IgnoredAny>()?.is_some() {}
+        Err(de::Error::custom(self.wrong))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+        Err(de::Error::custom(self.wrong))
+    }
+}
+
+fn boolean<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<bool>, D::Error> {
+    const WRONG: &str = "expected a boolean";
+    deserializer.deserialize_any(Only {
+        wrong: WRONG,
+        from_bool: Some,
+        from_text: |_| Err(WRONG),
+    })
+}
+
+fn plain_boolean<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    boolean(deserializer).map(Option::unwrap_or_default)
+}
+
+fn delay<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<DelayOrZero>, D::Error> {
+    deserializer.deserialize_any(Only {
+        wrong: "invalid duration: write it as a string such as \"10s\"",
+        from_bool: |_| None,
+        from_text: |text| {
+            text.parse().map(Some).map_err(
+                |_| "invalid duration: expected a duration such as \"10s\" (\"0s\" for none)",
+            )
+        },
+    })
+}
+
+fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ByteSize>, D::Error> {
+    const BAD: &str =
+        "invalid size: expected a size such as \"64KiB\", with a fraction only above the byte";
+    deserializer.deserialize_any(Only {
+        wrong: "invalid size: write it as a string such as \"64KiB\"",
+        from_bool: |_| None,
+        from_text: |text| {
+            let size: ByteSize = text.parse().map_err(|_| BAD)?;
+            // a written size that rounds to nothing is not the zero that stands for the default
+            if size.bytes() == 0 && text.contains(|c: char| matches!(c, '1'..='9')) {
+                return Err("invalid size: the size is below one byte");
+            }
+            Ok(Some(size))
+        },
+    })
+}
+
 /// The `server.streams` block: the change streams over SSE and WebSocket.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Streams {
+    #[serde(default, deserialize_with = "boolean")]
     sse: Option<bool>,
+    #[serde(default, deserialize_with = "boolean")]
     websocket: Option<bool>,
     max_connections: Option<i64>,
     max_connections_per_key: Option<i64>,
     max_anonymous_connections: Option<i64>,
+    #[serde(default, deserialize_with = "delay")]
     reconnect_min: Option<DelayOrZero>,
+    #[serde(default, deserialize_with = "delay")]
     reconnect_max: Option<DelayOrZero>,
     #[serde(default, deserialize_with = "crate::rules::strict_string_list")]
     allowed_origins: Vec<String>,
@@ -161,7 +259,7 @@ impl Streams {
                 let shown = if origin.contains('@') {
                     "(not shown)".to_owned()
                 } else {
-                    format!("{origin:?}")
+                    go_quoted(origin)
                 };
                 errs.push(invalid(
                     "server.streams.allowedOrigins",
@@ -243,13 +341,23 @@ fn valid_host(host: &str) -> bool {
 }
 
 /// The `server.ofrepEventStream` block.
-#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EventStream {
     #[serde(default, deserialize_with = "crate::rules::strict_opt_string")]
     base_url: Option<String>,
     inactivity_delay_sec: Option<i64>,
 }
+
+/// As semaphore compares the block in a reload: its fields are plain values there, so a written-out empty one is none.
+impl PartialEq for EventStream {
+    fn eq(&self, other: &Self) -> bool {
+        self.base_url() == other.base_url()
+            && self.inactivity_delay_sec.unwrap_or(0) == other.inactivity_delay_sec.unwrap_or(0)
+    }
+}
+
+impl Eq for EventStream {}
 
 impl fmt::Debug for EventStream {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -299,7 +407,7 @@ impl EventStream {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct SegmentSize {
     ids: Option<i64>,
-    #[serde(default, deserialize_with = "crate::rules::strict_size")]
+    #[serde(default, deserialize_with = "size")]
     bytes: Option<ByteSize>,
 }
 
@@ -308,12 +416,12 @@ struct SegmentSize {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct InProcessObject {
     // a plain boolean, so that an absent key and `false` compare equal in a reload
-    #[serde(default, deserialize_with = "crate::rules::null_default")]
+    #[serde(default, deserialize_with = "plain_boolean")]
     enabled: bool,
     max_inlined_segment_size: Option<SegmentSize>,
-    #[serde(default, deserialize_with = "crate::rules::strict_size")]
+    #[serde(default, deserialize_with = "size")]
     max_inlined_flag_bytes: Option<ByteSize>,
-    #[serde(default, deserialize_with = "crate::rules::strict_size")]
+    #[serde(default, deserialize_with = "size")]
     max_inlined_flag_set_bytes: Option<ByteSize>,
 }
 
@@ -470,7 +578,7 @@ impl<'de> Deserialize<'de> for InProcess {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Collector {
-    #[serde(default, deserialize_with = "crate::rules::strict_size")]
+    #[serde(default, deserialize_with = "size")]
     max_body_size: Option<ByteSize>,
     max_events: Option<i64>,
 }

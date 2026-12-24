@@ -9,6 +9,9 @@ use semaffore_config::{Bootstrap, ConfigError};
 
 const HEAD: &str = "version: 2\nconnections:\n  c: {type: file, path: flags}\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n";
 
+const UNKNOWN_STREAMS: &str = "yaml: server.streams: unknown field `maxConnection`, expected one of `sse`, `websocket`, `maxConnections`, `maxConnectionsPerKey`, `maxAnonymousConnections`, `reconnectMin`, `reconnectMax`, `allowedOrigins`";
+const UNKNOWN_BOUND: &str = "yaml: server.inProcessEvaluation.maxInlinedSegmentSize: unknown field `count`, expected `ids` or `bytes`";
+
 /// `https://user:pw@a.example.com`
 const ORIGIN_WITH_CREDENTIALS: &str = "aHR0cHM6Ly91c2VyOnB3QGEuZXhhbXBsZS5jb20=";
 
@@ -22,7 +25,14 @@ fn refusals(server: &str) -> Vec<String> {
         match err {
             ConfigError::Many(all) => all.iter().for_each(|e| lines(e, out)),
             ConfigError::Invalid { path, reason } => out.push(format!("{path}: {reason}")),
-            ConfigError::Yaml(_) => out.push("yaml".to_owned()),
+            // without the place in the file, which semaphore words in its own way
+            ConfigError::Yaml(yaml) => {
+                let text = yaml.to_string();
+                let text = text
+                    .split_once(" at line ")
+                    .map_or(&*text, |(text, _)| text);
+                out.push(format!("yaml: {text}"));
+            }
             ConfigError::NotSupported { .. }
             | ConfigError::Read(_)
             | ConfigError::SetFileKeys { .. } => out.push(err.to_string()),
@@ -85,14 +95,18 @@ fn a_bad_stream_value_is_refused_with_the_path_and_text_of_semaphore() {
         (
             "unknown key",
             "  streams: {maxConnection: 5}",
-            vec!["yaml".into()],
+            vec![UNKNOWN_STREAMS.into()],
         ),
         (
             "cap as text",
             "  streams: {maxConnections: \"5\"}",
-            vec!["yaml".into()],
+            vec![r#"yaml: server.streams.maxConnections: expected an integer"#.into()],
         ),
-        ("sse as text", "  streams: {sse: yes}", vec!["yaml".into()]),
+        (
+            "sse as text",
+            "  streams: {sse: yes}",
+            vec![r#"yaml: server.streams.sse: expected a boolean"#.into()],
+        ),
         (
             "scheme",
             "  ofrepEventStream: {baseUrl: \"ftp://f.example.com\"}",
@@ -139,12 +153,12 @@ fn a_bad_collector_or_in_process_value_is_refused_with_the_path_and_text_of_sema
         (
             "events as text",
             "  collector: {maxEvents: lots}",
-            vec!["yaml".into()],
+            vec![r#"yaml: server.collector.maxEvents: expected an integer"#.into()],
         ),
         (
             "body as number",
             "  collector: {maxBodySize: 100}",
-            vec!["yaml".into()],
+            vec![r#"yaml: server.collector.maxBodySize: invalid size: write it as a string such as "64KiB""#.into()],
         ),
         (
             "string",
@@ -190,16 +204,84 @@ fn a_bad_collector_or_in_process_value_is_refused_with_the_path_and_text_of_sema
         (
             "set bytes as number",
             "  inProcessEvaluation: {maxInlinedFlagSetBytes: 100}",
-            vec!["yaml".into()],
+            vec![r#"yaml: server.inProcessEvaluation.maxInlinedFlagSetBytes: invalid size: write it as a string such as "64KiB""#.into()],
         ),
         (
             "unknown bound",
             "  inProcessEvaluation: {maxInlinedSegmentSize: {count: 5}}",
-            vec!["yaml".into()],
+            vec![UNKNOWN_BOUND.into()],
         ),
     ];
     for (name, server, want) in cases {
         assert_eq!(refusals(server), want, "{name}");
+    }
+}
+
+/// The words of semaphore for a value that does not read, as its loader tells them.
+#[test]
+fn a_value_that_does_not_read_is_told_in_the_words_of_semaphore() {
+    const BOOL: &str = "expected a boolean";
+    const TEXT: &str = "invalid duration: write it as a string such as \"10s\"";
+    const DELAY: &str = "invalid duration: expected a duration such as \"10s\" (\"0s\" for none)";
+    const UNTEXT: &str = "invalid size: write it as a string such as \"64KiB\"";
+    const SIZE: &str =
+        "invalid size: expected a size such as \"64KiB\", with a fraction only above the byte";
+    for (server, path, reason) in [
+        ("streams: {sse: 1}", "server.streams.sse", BOOL),
+        ("streams: {sse: \"true\"}", "server.streams.sse", BOOL),
+        (
+            "streams: {websocket: [1]}",
+            "server.streams.websocket",
+            BOOL,
+        ),
+        (
+            "inProcessEvaluation: {enabled: 1}",
+            "server.inProcessEvaluation.enabled",
+            BOOL,
+        ),
+        (
+            "streams: {reconnectMin: 5}",
+            "server.streams.reconnectMin",
+            TEXT,
+        ),
+        (
+            "streams: {reconnectMax: [1]}",
+            "server.streams.reconnectMax",
+            TEXT,
+        ),
+        (
+            "streams: {reconnectMin: abc}",
+            "server.streams.reconnectMin",
+            DELAY,
+        ),
+        (
+            "streams: {reconnectMax: -1s}",
+            "server.streams.reconnectMax",
+            DELAY,
+        ),
+        (
+            "collector: {maxBodySize: true}",
+            "server.collector.maxBodySize",
+            UNTEXT,
+        ),
+        (
+            "collector: {maxBodySize: abc}",
+            "server.collector.maxBodySize",
+            SIZE,
+        ),
+        (
+            "collector: {maxBodySize: \"0.5B\"}",
+            "server.collector.maxBodySize",
+            SIZE,
+        ),
+        (
+            "inProcessEvaluation: {maxInlinedSegmentSize: {bytes: x}}",
+            "server.inProcessEvaluation.maxInlinedSegmentSize.bytes",
+            SIZE,
+        ),
+    ] {
+        let want = vec![format!("yaml: {path}: {reason}")];
+        assert_eq!(refusals(&format!("  {server}")), want, "{server}");
     }
 }
 
@@ -214,6 +296,9 @@ fn an_allowed_origin_is_an_origin_as_a_browser_sends_it() {
     ] {
         assert_eq!(entry(good), Vec::<String>::new(), "{good}");
     }
+    // quoted as Go's `%q` quotes it
+    let control = format!(r#"1 "http://a\x01\u00a0b": {FORM}"#);
+    assert_eq!(entry("\"http://a\\x01\\u00a0b\""), refused(&control));
     for (origin, reason) in [
         ("https://a.example.com/", "no trailing slash: "),
         ("https://a.example.com/app", "no path, query or fragment: "),

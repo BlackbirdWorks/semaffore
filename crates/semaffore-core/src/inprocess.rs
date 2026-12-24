@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use arc_swap::ArcSwapOption;
 use semaffore_config::{Flag, Mode, Rule, ScheduledStep, Variations, gojson};
-use semaffore_rules::{is_printed, number_literals};
+use semaffore_rules::{go_quoted, number_literals};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha1::{Digest as _, Sha1};
@@ -487,7 +487,7 @@ fn wide_place(numbers: &Numbers<'_>) -> Option<String> {
         .flat_map(Variations::iter)
         .find(|(_, value)| value.as_f64().is_some_and(is_wide));
     if let Some((name, _)) = variation {
-        return Some(format!("variation {}", quoted(name)));
+        return Some(format!("variation {}", go_quoted(name)));
     }
     if let Some(at) = numbers
         .targeting
@@ -521,33 +521,6 @@ fn is_wide(number: f64) -> bool {
     number.is_infinite()
         || (number.trunc().total_cmp(&number).is_eq()
             && !(f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&number))
-}
-
-/// The text between double quotes with the escapes of Go's `%q`.
-fn quoted(text: &str) -> String {
-    let mut out = String::with_capacity(text.len().saturating_add(2));
-    out.push('"');
-    for c in text.chars() {
-        match c {
-            '"' | '\\' => out.extend(['\\', c]),
-            '\u{7}' => out.push_str("\\a"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{b}' => out.push_str("\\v"),
-            '\u{c}' => out.push_str("\\f"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\0'..='\u{1f}' | '\u{7f}' => {
-                out.push_str("\\x");
-                out.push_str(&hex(&[u8::try_from(c).unwrap_or_default()]));
-            }
-            _ if is_printed(c) => out.push(c),
-            '\u{80}'..='\u{ffff}' => out.extend(format!("\\u{:04x}", u32::from(c)).chars()),
-            _ => out.extend(format!("\\U{:08x}", u32::from(c)).chars()),
-        }
-    }
-    out.push('"');
-    out
 }
 
 #[derive(Serialize)]
