@@ -81,6 +81,11 @@ task pgo    # fresh profile and optimised binary for this machine in target/pgo
   - `vX`: the latest release of that major; moves only forward.
   - `latest`: the highest stable release; a patch of an older line never takes it.
 - GitHub Release: `tar.gz` archives for both architectures, `checksums.txt` with its cosign bundle, SBOMs.
+- SBOMs (SPDX): one for each archive, attached to the release, and one for each platform of the image, stored with it
+  in the registry. They list the crates of the binary: every release build goes through `cargo auditable`, which embeds
+  that list in the binary. `.github/ci-scripts/check-sbom.sh` fails the run when an SBOM does not list them: for the
+  archives in a dry run and before the draft is finished, for the images in a dry run (the snapshot images) and in
+  `verify` (the pushed ones).
 - A keyless cosign signature and a build provenance attestation of every image digest and of every archive.
 
 ## Verify a release
