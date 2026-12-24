@@ -1,0 +1,8 @@
+version: 2
+connections:
+  c: {type: file, path: flags}
+flagSets:
+  sources:
+    - {connection: c, prefix: flagsets/}
+server:
+  inProcessEvaluation: true
