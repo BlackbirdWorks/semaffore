@@ -8,6 +8,7 @@ pub mod gofuzz;
 mod logs;
 mod port;
 mod proptest_cases;
+pub mod rulecase;
 mod sample;
 mod signal;
 mod slow;

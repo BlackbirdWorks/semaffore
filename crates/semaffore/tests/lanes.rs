@@ -53,6 +53,8 @@ struct Double {
     fail: AtomicBool,
     /// A prefix that can never be listed.
     denied: Mutex<Option<&'static str>>,
+    /// More prefixes whose listing is denied.
+    unlisted: Mutex<Vec<&'static str>>,
     panics: AtomicBool,
     gated: AtomicBool,
     gate: Semaphore,
@@ -120,6 +122,7 @@ impl Double {
             hang: AtomicBool::new(false),
             fail: AtomicBool::new(false),
             denied: Mutex::new(None),
+            unlisted: Mutex::new(Vec::new()),
             panics: AtomicBool::new(false),
             gated: AtomicBool::new(false),
             gate: Semaphore::new(0),
@@ -221,7 +224,14 @@ impl Double {
 impl Source for Double {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
-            if *self.denied.lock().unwrap_or_else(PoisonError::into_inner) == Some(prefix) {
+            let refused = self
+                .unlisted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&prefix);
+            if refused
+                || *self.denied.lock().unwrap_or_else(PoisonError::into_inner) == Some(prefix)
+            {
                 return Err(SourceError::Denied);
             }
             // only the listing of the flag set files is a pass of the place; the listing of a flag file is part of it
@@ -1303,6 +1313,7 @@ const BY_SEGMENTS: &str =
     "name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - prefix: p/\n";
 const BY_SEGMENTS_KEY: &str =
     "name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: p/f.yaml\n";
+const BY_TWO_SEGMENTS: &str = "name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/a.yaml\n  - prefix: p/\n";
 
 fn unlisted_entries() -> Vec<UnlistedEntry> {
     let case = |name, set, denied, unread, late, want| UnlistedEntry {
@@ -1370,6 +1381,14 @@ fn unlisted_entries() -> Vec<UnlistedEntry> {
             false,
             "degraded",
         ),
+        case(
+            "a segments prefix after a key that is read, both unlisted",
+            BY_TWO_SEGMENTS,
+            "p/",
+            false,
+            false,
+            "degraded",
+        ),
     ]
 }
 
@@ -1383,6 +1402,10 @@ async fn an_entry_that_cannot_be_listed_is_degraded() {
         let segments = "apiVersion: semaphore/v1\nkind: Segments\nsegments: []\n";
         let named = case.set.contains("segments:");
         double.put("p/f.yaml", if named { segments } else { ONE });
+        let two = case.set == BY_TWO_SEGMENTS;
+        if two {
+            double.put("seg/a.yaml", segments);
+        }
         if !case.late {
             double.put("sets/x.yaml", case.set);
         }
@@ -1395,6 +1418,13 @@ async fn an_entry_that_cannot_be_listed_is_degraded() {
             case.name
         );
         *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
+        if two {
+            double
+                .unlisted
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push("seg/a.yaml");
+        }
         if case.unread {
             *double
                 .read_fails
@@ -1412,8 +1442,141 @@ async fn an_entry_that_cannot_be_listed_is_degraded() {
             "{}",
             case.name
         );
+        if two {
+            let report = rig.status.report();
+            let invalid = &report.place.invalid;
+            let named = invalid.iter().any(|file| file.reason.contains("c0/p/"));
+            assert!(named, "{}", case.name);
+            assert!(named, "{}", case.name);
+        }
         rig.stopped().await;
     }
+}
+
+/// The entries of one block of a flag set file that cannot be listed: every one is listed and judged. A key is read to
+/// judge it when the set holds it; a key the set holds nothing of, and any prefix, is a problem, whatever another flag
+/// set read.
+#[tokio::test]
+async fn every_entry_that_cannot_be_listed_is_judged() {
+    use At::{First, Later};
+    use Entry::{Key, Prefix};
+    use In::{Flags, Segments};
+    // entry kind, block, position beside a key that is read, the set holds content, another set read the key
+    #[rustfmt::skip]
+    let cells = [
+        (Key, Flags, First, true, false, "serving"),
+        (Key, Flags, First, true, true, "serving"),
+        (Key, Flags, First, false, false, "degraded"),
+        (Key, Flags, First, false, true, "degraded"),
+        (Key, Flags, Later, true, false, "serving"),
+        (Key, Flags, Later, true, true, "serving"),
+        (Key, Flags, Later, false, false, "degraded"),
+        (Key, Flags, Later, false, true, "degraded"),
+        (Key, Segments, First, true, false, "serving"),
+        (Key, Segments, First, true, true, "serving"),
+        (Key, Segments, First, false, false, "degraded"),
+        (Key, Segments, First, false, true, "degraded"),
+        (Key, Segments, Later, true, false, "serving"),
+        (Key, Segments, Later, true, true, "serving"),
+        (Key, Segments, Later, false, false, "degraded"),
+        (Key, Segments, Later, false, true, "degraded"),
+        (Prefix, Flags, First, true, false, "degraded"),
+        (Prefix, Flags, First, true, true, "degraded"),
+        (Prefix, Flags, First, false, false, "degraded"),
+        (Prefix, Flags, First, false, true, "degraded"),
+        (Prefix, Flags, Later, true, false, "degraded"),
+        (Prefix, Flags, Later, true, true, "degraded"),
+        (Prefix, Flags, Later, false, false, "degraded"),
+        (Prefix, Flags, Later, false, true, "degraded"),
+        (Prefix, Segments, First, true, false, "degraded"),
+        (Prefix, Segments, First, true, true, "degraded"),
+        (Prefix, Segments, First, false, false, "degraded"),
+        (Prefix, Segments, First, false, true, "degraded"),
+        (Prefix, Segments, Later, true, false, "degraded"),
+        (Prefix, Segments, Later, true, true, "degraded"),
+        (Prefix, Segments, Later, false, false, "degraded"),
+        (Prefix, Segments, Later, false, true, "degraded"),
+    ];
+    let mut failed = Vec::new();
+    for cell @ (entry, block, at, holds, other, want) in cells {
+        let target = match entry {
+            Key => "  - key: p/f.yaml\n",
+            Prefix => "  - prefix: p/\n",
+        };
+        let beside = "  - key: n/f.yaml\n";
+        let entries = match at {
+            First => format!("{target}{beside}"),
+            Later => format!("{beside}{target}"),
+        };
+        let set = |name: &str, entries: &str| {
+            let body = match block {
+                Flags => format!("flags:\n{entries}"),
+                Segments => format!("flags:\n  - key: f.yaml\nsegments:\n{entries}"),
+            };
+            format!("name: {name}\napiKeys: [set-{name}]\n{body}")
+        };
+        let x = set("x", &entries);
+        let double = Double::new(
+            if holds {
+                &x
+            } else {
+                "name: z\npublic: true\nflags:\n  - key: f.yaml\n"
+            },
+            ONE,
+        );
+        let file = match block {
+            Flags => ONE,
+            Segments => "apiVersion: semaphore/v1\nkind: Segments\nsegments: []\n",
+        };
+        double.put("p/f.yaml", file);
+        double.put("n/f.yaml", file);
+        if other {
+            double.put("sets/w.yaml", &set("w", "  - key: p/f.yaml\n"));
+        }
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        let denied = match entry {
+            Key => "p/f.yaml",
+            Prefix => "p/",
+        };
+        *double
+            .unlisted
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = vec![denied, "n/f.yaml"];
+        if !holds {
+            double.put("sets/x.yaml", &x);
+        }
+        rig.schedule.tick();
+        rig.passes(2).await;
+        let got = rig.status.readiness();
+        let sources = format!("{:?}", rig.status.report().place.incomplete);
+        let judged = [denied, "n/f.yaml"]
+            .iter()
+            .all(|part| sources.contains(&format!("\"c0/{part}\"")));
+        if got != Readiness::Ready(want) || !judged {
+            failed.push(format!("{cell:?}: {got:?}, {sources}"));
+        }
+        rig.stopped().await;
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Entry {
+    Key,
+    Prefix,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum In {
+    Flags,
+    Segments,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum At {
+    First,
+    Later,
 }
 
 /// A segments key that another flag set read, or that a failed build parsed, was not read for a flag set that holds

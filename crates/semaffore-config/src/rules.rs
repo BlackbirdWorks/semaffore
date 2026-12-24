@@ -12,6 +12,7 @@ use crate::bootstrap::{
 };
 use crate::error::ConfigError;
 use crate::scalar::ByteSize;
+use crate::shown_key;
 
 /// The fewest and most attempts of an AWS client (`retry.maxAttempts`, `min=1,max=20`).
 pub(crate) const MIN_ATTEMPTS: i64 = 1;
@@ -642,7 +643,7 @@ fn metrics(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
 /// exporter takes usage records only.
 fn exporters(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
     for (name, exporter) in &boot.exporters {
-        let path = format!("exporters.{name}");
+        let path = format!("exporters.{}", shown_key(name));
         if exporter.connection.as_deref().is_none_or(str::is_empty) {
             errs.push(invalid(
                 format!("{path}.connection"),
@@ -845,7 +846,7 @@ impl Bootstrap {
     /// The sections that are checked by value, after the typed read.
     pub(crate) fn validate_sections(&self, errs: &mut Vec<ConfigError>) {
         for (name, connection) in &self.connections {
-            connection.check(name, errs);
+            connection.check(&shown_key(name), errs);
         }
         if let Some(flags) = &self.flags {
             default_flag_set(flags, errs);
