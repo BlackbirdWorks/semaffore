@@ -1382,7 +1382,8 @@ struct Guarded<S> {
     /// or when it fires early, not with each request.
     deadline: tokio::time::Instant,
     timer: Pin<Box<Sleep>>,
-    /// Whether the connection speaks HTTP/2, once known: from ALPN on TLS, from the first four bytes otherwise. There
+    /// Whether the connection speaks HTTP/2, once known: from ALPN on TLS; otherwise from the whole preface, and never
+    /// where HTTP/2 over cleartext is off. There
     /// no read deadline holds: the idle limit is [`idle_h2`], which frames do not renew.
     h2: Option<bool>,
     sniffed: Vec<u8>,
@@ -1391,11 +1392,13 @@ struct Guarded<S> {
     write: Option<Deadline>,
 }
 
-/// The first bytes of the HTTP/2 connection preface.
-const H2_PREFACE_START: &[u8] = b"PRI ";
+/// The HTTP/2 connection preface: what `hyper` asks for before it speaks HTTP/2 over cleartext.
+const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
 impl<S> Guarded<S> {
     fn new(inner: S, requests: Arc<Requests>, limits: Limits, h2: Option<bool>) -> Self {
+        // a cleartext listener with HTTP/2 off speaks HTTP/1.1, whatever the client sends
+        let h2 = h2.or_else(|| (!limits.h2c).then_some(false));
         if h2 == Some(true) {
             requests.speaks_h2();
         } else {
@@ -1436,14 +1439,14 @@ impl<S> Guarded<S> {
         false
     }
 
-    /// Decides HTTP/2 from the bytes seen, once four of them are in or one differs from the preface.
+    /// Decides HTTP/2 from the bytes seen, once the whole preface is in or one byte differs from it.
     fn sniff(&mut self, got: &[u8]) {
         self.sniffed.extend_from_slice(got);
-        let seen = self.sniffed.len().min(H2_PREFACE_START.len());
+        let seen = self.sniffed.len().min(H2_PREFACE.len());
         let head = self.sniffed.get(..seen).unwrap_or_default();
-        if !H2_PREFACE_START.starts_with(head) {
+        if !H2_PREFACE.starts_with(head) {
             self.h2 = Some(false);
-        } else if seen == H2_PREFACE_START.len() {
+        } else if seen == H2_PREFACE.len() {
             self.h2 = Some(true);
             self.requests.read_from.store(0, Ordering::Release);
             self.requests.speaks_h2();

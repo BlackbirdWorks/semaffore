@@ -821,13 +821,11 @@ mod rows {
                 .acquire(Transport::WebSocket, Caller::Unscoped)
                 .expect("open"),
         ];
-        assert!(
-            limiter
-                .acquire(Transport::WebSocket, Caller::Unscoped)
-                .is_err()
-        );
+        let full = limiter.acquire(Transport::WebSocket, Caller::Unscoped);
+        assert_eq!(full.err(), Some(Reason::Cap));
         limiter.end_all();
-        assert!(limiter.acquire(Transport::Sse, Caller::Unscoped).is_err());
+        let draining = limiter.acquire(Transport::Sse, Caller::Unscoped);
+        assert_eq!(draining.err(), Some(Reason::Draining));
         let want = Stats {
             open: PerTransport {
                 sse: 1,

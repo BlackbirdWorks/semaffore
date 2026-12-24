@@ -607,7 +607,7 @@ mod rows {
             Transport::WebSocket,
             semaffore_stream::limiter::Caller::Anonymous,
         );
-        assert!(refused.is_err());
+        assert_eq!(refused.err(), Some(semaffore_stream::limiter::Reason::Cap));
         let shown = serde_json::json!({
             "max": 1,
             "maxPerKey": 2,

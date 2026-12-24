@@ -546,6 +546,36 @@ mod rows {
         server.end().await;
     }
 
+    /// Only the whole preface of HTTP/2 is HTTP/2: a request whose method is `PRI` is served as HTTP/1.1, and the write
+    /// limit holds on for what the connection asks next.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_with_the_method_pri_keeps_the_write_limit_over_http1() {
+        for h2c in [false, true] {
+            let (dropped, cut) = oneshot::channel();
+            let ends = Ends::default();
+            *ends.dropped.lock().unwrap() = Some(dropped);
+            let server = start_narrow(&ends, Limits::api(h2c, DEFAULT_DRAIN).with_streams());
+            let mut client = narrow(server.address).await;
+            client
+                .write_all(b"PRI / HTTP/1.1\r\nHost: x\r\n\r\n")
+                .await
+                .expect("write");
+            let answer = read_until(&mut client, "\r\n\r\n").await;
+            assert!(answer.starts_with("HTTP/1.1 404 "), "h2c {h2c}: {answer}");
+            let began = tokio::time::Instant::now();
+            send(&mut client, "/flood").await;
+            // the client takes nothing of the answer
+            let held = tokio::time::timeout(SHORT_WRITE, cut).await;
+            let held = held
+                .unwrap_or_else(|_| panic!("h2c {h2c}: the answer is not cut"))
+                .expect("the body is dropped")
+                .duration_since(began);
+            assert!(held <= STREAM_WRITE_TIMEOUT, "h2c {h2c}: {held:?}");
+            drop(client);
+            server.end().await;
+        }
+    }
+
     /// With no send window a frame that the stream has cannot leave: it is under the limit of one write all the same.
     #[tokio::test(start_paused = true)]
     async fn a_stream_with_no_send_window_is_cut_at_the_limit_of_one_write() {
