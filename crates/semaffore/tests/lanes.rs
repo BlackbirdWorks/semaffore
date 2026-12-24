@@ -6159,6 +6159,34 @@ async fn read_again(rig: &Rig, double: &Double) {
     double.listed(next.saturating_add(1)).await;
 }
 
+/// What the first read comes to after the start bound; when it has ended already, a further read that goes as it did.
+async fn late_outcome(rig: &Rig, a: &Double, first: Read) {
+    let before = rig.status.passes();
+    match first {
+        Read::Answers | Read::Fails | Read::Panics => read_again(rig, a).await,
+        Read::Abandoned => {
+            let next = a.lists().saturating_add(1);
+            rig.schedule.tick();
+            a.listed(next).await;
+            rig.bound.tick();
+            // the read after the abandoned one hangs too: the lane is past the merge of that one
+            rig.schedule.tick();
+            a.listed(next.saturating_add(1)).await;
+        }
+        Read::Hangs | Read::HangsThenErrors | Read::HangsThenAnswers => {
+            match first {
+                Read::Hangs => rig.bound.tick(),
+                Read::HangsThenErrors => {
+                    a.fail.store(true, Ordering::SeqCst);
+                    a.gate.add_permits(1);
+                }
+                _ => a.gate.add_permits(1),
+            }
+            rig.passes(before.saturating_add(1)).await;
+        }
+    }
+}
+
 /// Drive one history and give what was seen at its five moments.
 async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> {
     let (a, cache) = if restored {
@@ -6207,30 +6235,7 @@ async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> 
     start_bound_falls(&rig.status);
     seen.push(seen_272(&rig));
 
-    let before = rig.status.passes();
-    match first {
-        Read::Answers | Read::Fails | Read::Panics => read_again(&rig, &a).await,
-        Read::Abandoned => {
-            let next = a.lists().saturating_add(1);
-            rig.schedule.tick();
-            a.listed(next).await;
-            rig.bound.tick();
-            // the read after the abandoned one hangs too: the lane is past the merge of that one
-            rig.schedule.tick();
-            a.listed(next.saturating_add(1)).await;
-        }
-        Read::Hangs | Read::HangsThenErrors | Read::HangsThenAnswers => {
-            match first {
-                Read::Hangs => rig.bound.tick(),
-                Read::HangsThenErrors => {
-                    a.fail.store(true, Ordering::SeqCst);
-                    a.gate.add_permits(1);
-                }
-                _ => a.gate.add_permits(1),
-            }
-            rig.passes(before.saturating_add(1)).await;
-        }
-    }
+    late_outcome(&rig, &a, first).await;
     seen.push(seen_272(&rig));
 
     for fault in [&a.fail, &a.panics, &a.hang, &a.gated] {
