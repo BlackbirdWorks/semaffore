@@ -904,6 +904,38 @@ pub struct Collisions {
     pub disabled_admin_keys: usize,
 }
 
+/// semaphore `startCutDetail`: the cause of a place whose first read the start bound cut.
+const START_CUT: &str = "the read took longer than the start deadline allowed";
+
+/// Why a place of `flagSets.sources` has not been read (semaphore `IncompleteSource`, as `startCauses` gives it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartCause {
+    /// Connection and prefix (or key), as configured.
+    pub source: String,
+    /// The closed code of the failure.
+    pub reason: &'static str,
+    /// What more is said of it: only of a read that the bound cut.
+    pub detail: &'static str,
+}
+
+impl StartCause {
+    /// The cause of a place that has told none: the read that the bound cut.
+    ///
+    /// ```
+    /// use semaffore_core::state::StartCause;
+    ///
+    /// assert_eq!(StartCause::cut("s/a.yaml".to_owned()).reason, "timeout");
+    /// ```
+    #[must_use]
+    pub const fn cut(source: String) -> Self {
+        Self {
+            source,
+            reason: "timeout",
+            detail: START_CUT,
+        }
+    }
+}
+
 /// Readiness facts, written by the loader and the shutdown, read by the probes.
 #[derive(Debug)]
 pub struct Status {
@@ -911,6 +943,7 @@ pub struct Status {
     /// The unread places only wait for their first look: none has failed.
     only_waiting: AtomicBool,
     start_timed_out: AtomicBool,
+    start_causes: ArcSwap<Vec<StartCause>>,
     first_pass: AtomicBool,
     unread: AtomicBool,
     degraded: AtomicBool,
@@ -984,6 +1017,7 @@ impl Default for Status {
             bootstrapped: AtomicBool::new(false),
             only_waiting: AtomicBool::new(false),
             start_timed_out: AtomicBool::new(false),
+            start_causes: ArcSwap::default(),
             first_pass: AtomicBool::new(false),
             unread: AtomicBool::new(false),
             degraded: AtomicBool::new(false),
@@ -1187,6 +1221,23 @@ impl Status {
     #[must_use]
     pub fn start_timed_out(&self) -> bool {
         self.start_timed_out.load(Ordering::Acquire)
+    }
+
+    /// The places of `flagSets.sources` that the first pull has not read, each with its cause, as the last merge saw
+    /// them.
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// assert!(Status::new().start_causes().is_empty());
+    /// ```
+    #[must_use]
+    pub fn start_causes(&self) -> Arc<Vec<StartCause>> {
+        self.start_causes.load_full()
+    }
+
+    pub(crate) fn publish_start_causes(&self, causes: Vec<StartCause>) {
+        self.start_causes.store(Arc::new(causes));
     }
 
     /// Record one pass: what stayed unread, whether it is degraded and whether nothing is served.
