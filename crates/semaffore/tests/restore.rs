@@ -2096,6 +2096,12 @@ async fn a_build_that_is_not_served_keeps_the_saved_copy_of_a_restored_flag_set(
 /// The key of the flag set file, base64.
 const SET_KEY: &str = "c2V0LWtleQ==";
 
+fn set_key() -> String {
+    let key = String::from_utf8(BASE64.decode(SET_KEY).unwrap_or_default()).unwrap_or_default();
+    assert!(!key.is_empty(), "the key decodes");
+    key
+}
+
 /// One way the flag files fail when the flag set file turns public.
 type Fail = fn(&Bucket);
 
@@ -2106,7 +2112,7 @@ const SECRET_SEGMENT: &str =
 
 /// A keyed flag set file with `secret-flag` in one of its two flag files, the text that makes it public, and the key.
 fn keyed_files() -> (Arc<Bucket>, Cache, String, String) {
-    let key = String::from_utf8(BASE64.decode(SET_KEY).unwrap()).unwrap();
+    let key = set_key();
     let body = "flags:\n  - prefix: p/\nsegments:\n  - key: s.yaml\n";
     let files = Arc::new(Bucket::default());
     for (name, text) in [
@@ -2220,7 +2226,7 @@ async fn a_flag_set_file_turned_public_never_serves_what_was_read_under_its_keys
     }
     assert_eq!(leaks, Vec::<String>::new());
     assert!(!logs.text().contains(SET_KEY), "no key in the log");
-    let key = String::from_utf8(BASE64.decode(SET_KEY).unwrap()).unwrap();
+    let key = set_key();
     assert!(!logs.text().contains(&key), "no key in the log");
 }
 
