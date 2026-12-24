@@ -16,6 +16,7 @@ use crate::reload;
 use crate::wire::{Parts, WireError, check_roots, from_bootstrap, offline_rules, with_cache};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides, Tracing};
 use semaffore_core::flush::Flusher;
+use semaffore_core::inprocess::Builds;
 use semaffore_core::loader::{Loader, LoaderConfig, ReloadedPlaces};
 use semaffore_core::poll::{
     Awaited, CHECK_BOUND, Checked, MetaWatch, PollSettings, Polling, Spread, StartFailed,
@@ -381,12 +382,7 @@ pub async fn run_with(
     checkers.push(checks_end);
     // moved, not borrowed: the sink and its store connection end with the flush task, before the telemetry stage
     let flusher = start_flusher(parts.flusher, &stop);
-    let state = AppState {
-        registry,
-        status: Arc::clone(&status),
-        clock: Arc::new(WallClock),
-        settings: Arc::new(settings),
-    };
+    let (state, builds) = app_state(registry, &status, settings);
     let signals = spawn_signal(&state, parts.drain_delay);
     let mut hard_rx = signals.hard.clone();
     let to = (sources, &stop, &signals, &state);
@@ -412,6 +408,7 @@ pub async fn run_with(
         checkers,
         flusher,
         held,
+        builds,
     };
     finish(
         outcome,
@@ -425,6 +422,22 @@ pub async fn run_with(
         signals.task,
     )
     .await
+}
+
+/// What the handlers share, and the owner of the builds that its requests start.
+fn app_state(
+    registry: Arc<Registry>,
+    status: &Arc<Status>,
+    settings: Settings,
+) -> (AppState, Builds) {
+    let builds = settings.builds.clone();
+    let state = AppState {
+        registry,
+        status: Arc::clone(status),
+        clock: Arc::new(WallClock),
+        settings: Arc::new(settings),
+    };
+    (state, builds)
 }
 
 /// Where the listeners bind and how they speak.
@@ -866,12 +879,17 @@ struct Ended {
     flusher: Option<Flushing>,
     /// The stores whose own tasks end here (a Valkey connection's dial task).
     held: Vec<Arc<dyn Awaited>>,
+    /// The builds of in-process answers that requests started, which may outlive them.
+    builds: Builds,
 }
 
 impl Ended {
     /// Not `async`: the tasks have their owner before the first poll, see [`stop_tasks`].
     fn stop(self, remaining: Duration) -> impl std::future::Future<Output = bool> {
-        let tasks = [self.poller, self.holder]
+        let builds = self.builds;
+        // the listeners are down, so no build is started any more
+        let built = tokio::spawn(async move { builds.ended().await });
+        let tasks = [self.poller, self.holder, built]
             .into_iter()
             .chain(self.watchers)
             .chain(self.checkers)

@@ -30,8 +30,12 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   default), derived from the types, not measured; not counted are the old buffer while one is moved to a larger one and
   what the HTTP layer holds. No exporter exists yet; the copies for one, and the events it is handed, will come on top.
 - The routes that in-process GO Feature Flag providers poll: `GET /v1/flag/change`, and `POST /v1/flag/configuration`
-  with `server.inProcessEvaluation: true` (off by default: it answers 404). A flag that uses a segment, or that holds an
-  integer outside the 32-bit range, is served switched off with the reason in its metadata: evaluate it on the relay.
+  with `server.inProcessEvaluation: true` (off by default: it answers 404). The members of a static segment and of a
+  loaded snapshot segment are written into the rules of the flag, for a flag set with an API key and within the
+  `maxInlined...` bounds; `/readyz` waits for the first load of those snapshot segments, at the latest until
+  `startTimeout`. A flag whose segments cannot be written (a lookup segment, a public flag set, over a bound), or that
+  holds an integer outside the 32-bit range, is served switched off with the reason in its metadata: evaluate it on the
+  relay.
 - GO Feature Flag providers: the Go one is tested in remote mode. The .NET one asks over OFREP only and is tested too.
   The Java and JavaScript server ones were run in remote mode only: their cases, written for in-process mode, fail alike
   here and on semaphore, so they are not tested here. The JavaScript web provider does not work with this relay: it reads

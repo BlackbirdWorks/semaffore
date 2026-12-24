@@ -6,8 +6,11 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::{Future as _, poll_fn};
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::Poll;
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Method, Request, Response, StatusCode, header};
@@ -16,7 +19,7 @@ use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use jiff::Timestamp;
 use semaffore_config::ApiKey;
-use semaffore_core::inprocess::ShownEnrichment;
+use semaffore_core::inprocess::{InProcess, ShownEnrichment};
 use semaffore_core::segments::{
     CallBound, ConnStates, Normalize, SegmentSetup, Store, SystemTicker,
 };
@@ -103,7 +106,12 @@ impl Relay {
                 status: Arc::new(Status::new()),
                 clock: Arc::new(FixedClock::epoch()),
                 settings: Arc::new(Settings {
-                    in_process: in_process.map(Arc::new),
+                    in_process: in_process.map(|enrichment| {
+                        Arc::new(InProcess {
+                            enrichment,
+                            ..InProcess::default()
+                        })
+                    }),
                     ..Settings::default()
                 }),
             },
@@ -633,6 +641,47 @@ fn enrichment(value: &Value) -> ShownEnrichment {
     ShownEnrichment::new(&map).expect("a JSON form")
 }
 
+/// The tag hashes every repeat of a name, as in semaphore, so a long list is not worked out on the request worker. The
+/// runtime has one blocking thread and the test holds it: an answer that waits for it is pending at its first poll.
+#[test]
+fn a_long_list_of_names_is_answered_on_a_blocking_thread() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let relay = Relay::on(PLAIN);
+        let list = |names: usize| json!({ "flags": vec!["f"; names] }).to_string();
+        let short = list(2);
+        let long = list(100_000);
+        let want = relay.configuration(&long, None).await;
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let busy = tokio::task::spawn_blocking(move || held.recv());
+
+        let mut answer = pin!(relay.configuration(&short, None));
+        let first = poll_fn(|cx| Poll::Ready(answer.as_mut().poll(cx))).await;
+        assert!(first.is_ready(), "a short list is answered at once");
+
+        let mut answer = pin!(relay.configuration(&long, None));
+        let first = poll_fn(|cx| Poll::Ready(answer.as_mut().poll(cx))).await;
+        assert!(
+            first.is_pending(),
+            "a long list waits for a blocking thread"
+        );
+        release.send(()).expect("release");
+        let answer = answer.await;
+        busy.await.expect("the held thread").expect("released");
+
+        assert_eq!(answer.status, StatusCode::OK);
+        assert_eq!(answer.body, want.body);
+        assert_eq!(answer.header(header::ETAG), want.header(header::ETAG));
+        // every repeat counts in the tag, and none in the body
+        let once = relay.configuration(r#"{"flags":["f"]}"#, None).await;
+        assert_eq!(answer.body, once.body);
+        assert_ne!(answer.header(header::ETAG), once.header(header::ETAG));
+    });
+}
+
 #[tokio::test]
 async fn the_configured_enrichment_is_shown_and_tagged() {
     let with = |value| Relay::new(set_of(PLAIN, None, true), Some(enrichment(value)));
@@ -783,9 +832,9 @@ async fn a_flag_with_a_segment_is_refused() {
     let lookup = definitions("connection: live, mode: lookup");
     let unserved = definitions("connection: gone");
     let missing = "segments:\n  - {name: one, members: [u]}\n";
-    let rows: [(&str, Option<&str>, bool, &str); 9] = [
-        ("static", Some(&fixed), true, GENERIC),
-        ("snapshot", Some(&snapshot), true, SNAPSHOT),
+    // the segments that are written into the rules are in `inprocess_segments.rs`
+    let rows: [(&str, Option<&str>, bool, &str); 8] = [
+        ("public, snapshot", Some(&snapshot), false, PUBLIC),
         ("lookup", Some(&lookup), true, LOOKUP),
         ("no connection", Some(&unserved), true, SNAPSHOT),
         ("not defined", Some(missing), true, GENERIC),
@@ -822,7 +871,7 @@ async fn the_forms_follow_the_flag_set_across_loads() {
     let same = keyed.clone();
     let mut public = keyed.clone();
     public.api_keys.clear();
-    let shown = ShownEnrichment::default();
+    let shown = InProcess::default();
     let first = Snapshot::new(vec![keyed]);
     let of = |snapshot: &Snapshot| {
         let set = snapshot.sets().next().cloned().expect("one flag set");

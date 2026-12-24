@@ -146,6 +146,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "inlined_rule"
+path = "fuzz_targets/inlined_rule.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "yaml_events"
 path = "fuzz_targets/yaml_events.rs"
 test = false
