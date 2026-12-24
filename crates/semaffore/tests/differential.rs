@@ -60,7 +60,7 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
         &["int/match-float-context"],
         &["body"],
-        "a float against an integer literal: semaphore compares by exact value since 39ac20a1c (#843), so 10.5 gt 10 holds; the pinned Go relay still truncates. Remove when the pin moves to a release that has the change",
+        "a float against an integer literal: semaphore compares by exact value since 39ac20a1c (#843), so 10.5 gt 10 holds; the change is in no release yet, and the pinned v1.15.0 still truncates. Remove when the pin moves to a release that has it",
     ),
 ];
 

@@ -1950,7 +1950,7 @@ fn a_place_over_max_objects_is_not_read_as_in_semaphore() {
 }
 
 /// A flag set with no flag file to serve is not served by the running relay, however good its segments file is
-/// (semaphore answers 401 for its key and `empty`).
+/// (semaphore answers 401 for its key and `degraded`).
 #[test]
 fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing() {
     struct Case {

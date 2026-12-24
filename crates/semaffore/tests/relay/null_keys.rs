@@ -124,7 +124,7 @@ async fn who_reads_a_set_by_the_form_of_its_api_keys() {
         let files = [(FILE, set_file(case.keys)), ("f.yaml", flag())];
         let mut rig = Box::pin(Rig::start(&files, "")).await;
         let want_state = if case.want == NOT_SERVED {
-            "empty"
+            "degraded"
         } else {
             "serving"
         };

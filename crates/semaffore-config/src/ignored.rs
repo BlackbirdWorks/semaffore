@@ -202,4 +202,13 @@ fn settings(file: &Bootstrap, out: &mut Vec<IgnoredKey>) {
             .is_some_and(|m| m.enabled != Some(false)),
         "observability.metrics",
     );
+    let resolver = file.segments.and_then(|s| s.resolver);
+    note(
+        resolver.is_some_and(|r| r.max_overdue.is_some()),
+        "segments.resolver.maxOverdue",
+    );
+    note(
+        resolver.is_some_and(|r| r.shutdown_grace.is_some()),
+        "segments.resolver.shutdownGrace",
+    );
 }

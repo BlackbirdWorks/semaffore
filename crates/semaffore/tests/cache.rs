@@ -652,7 +652,8 @@ fn the_flag_set_of_the_bootstrap_file_is_kept_over_a_restart() {
         std::fs::create_dir(site.path("d")).unwrap();
         std::fs::write(site.path("d/g.yaml"), flag(5)).unwrap();
         let relay = site.start();
-        assert!(relay.readyz_says("serving"), "{}", site.log());
+        // the public flag set file loses its flag key to the `flags` block: an invalid flag set file, so `degraded`
+        assert!(relay.readyz_says("degraded"), "{}", site.log());
         relay.stop();
 
         (case.damage)(&site);
@@ -1027,7 +1028,6 @@ fn a_broken_file_of_a_restored_flag_set_does_not_beat_a_readable_one() {
     )
     .unwrap();
     std::fs::write(site.path("flagsets/a.yaml"), "name: [\n").unwrap();
-    // semaphore, `Readiness.state`: the file that does not parse is listed as invalid
     let answer = ask(&site, "degraded", &key);
     assert!(answer.contains("\"value\":2"), "{answer}");
 }

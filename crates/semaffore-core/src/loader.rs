@@ -1287,7 +1287,8 @@ pub struct Loader {
     served_objects: HashMap<String, Vec<ServedObject>>,
     // the failures of the last pass, by place
     place_failures: Vec<usize>,
-    /// Failures of this pass that were a refused file: told, but not a source in trouble.
+    /// Failures of this pass that are not a source in trouble by themselves: a refused file (its problem says
+    /// `degraded`), or a key that could not be listed and was read.
     refusal_failures: usize,
     // the newest modification time that the store reported among the files of the flag set being built
     build_modified: Option<jiff::Timestamp>,
@@ -1653,6 +1654,7 @@ impl Loader {
                 listing: Listing::Failed,
                 set_files: None,
                 skipped: BTreeSet::new(),
+                twice: BTreeSet::new(),
                 report: PlaceReport::default(),
             });
         }
@@ -2042,6 +2044,50 @@ impl Loader {
                 owner: None,
             },
         );
+    }
+
+    /// An entry of flag files that could not be listed: a key that is read after all is no problem of anything.
+    async fn judge_unlisted_flags(
+        &mut self,
+        owner: &Owner<'_>,
+        connection: &str,
+        entry: &Entry,
+        held: &[ObjectInfo],
+    ) {
+        let part = entry.key.as_deref().or(entry.prefix.as_deref());
+        let id = (connection.to_owned(), part.unwrap_or_default().to_owned());
+        let first = held.first().filter(|_| entry.key.is_some());
+        if self.key_reads(connection, first).await {
+            self.refusal_failures = self.refusal_failures.saturating_add(1);
+        } else {
+            self.note_unlisted_entry(owner, "flags", &id, !held.is_empty());
+        }
+    }
+
+    /// semaphore `locate`: a key that cannot be listed is read instead, and only a read that fails is a problem. False
+    /// with nothing to read.
+    async fn key_reads(&mut self, connection: &str, info: Option<&ObjectInfo>) -> bool {
+        let Some(info) = info else {
+            return false;
+        };
+        let read = self.fetch(connection, info, MAX_OBJECT_BYTES).await;
+        matches!(read, Some(Ok(_)))
+    }
+
+    /// semaphore `resolvePrefix`, `failPrefix`: an entry that cannot be listed is a problem of its flag set file,
+    /// whatever last content stands in (a key: see [`Loader::key_reads`]). It goes to the problems directly: how the
+    /// flag set is built does not depend on it.
+    fn note_unlisted_entry(&mut self, owner: &Owner<'_>, of: &str, id: &ObjectId, kept: bool) {
+        let problem = Problem {
+            kind: ProblemKind::Unreadable,
+            reason: "the store cannot list an entry now".to_owned(),
+            child: false,
+            kept,
+            flag_set: Some(owner.set_name.to_owned()),
+            owner: Some(owner.set_label.to_owned()),
+        };
+        let name = child_label(owner, of, id);
+        self.pass_problems.entry(name).or_insert(problem);
     }
 
     /// A problem of a file that a flag set file names.
@@ -3274,19 +3320,15 @@ impl Loader {
         owner: &Owner<'_>,
         connection: &str,
         key: &str,
-        listed: bool,
+        missed: Option<ProblemKind>,
     ) -> Option<CachedFlags> {
         let file_id = (connection.to_owned(), key.to_owned());
         self.touched.insert(file_id.clone());
         let previous = self.good_flags(owner, &file_id);
-        let problem = if listed {
-            (ProblemKind::Missing, "the object does not exist".to_owned())
-        } else {
-            (
-                ProblemKind::Unreadable,
-                "the object could not be listed".to_owned(),
-            )
-        };
+        let problem = missed.map_or_else(
+            || (ProblemKind::Missing, "the object does not exist".to_owned()),
+            |kind| (kind, "the object could not be listed".to_owned()),
+        );
         self.note_child(owner, Child::flags(&file_id), problem, previous.is_some());
         previous
     }
@@ -3392,35 +3434,33 @@ impl Loader {
             }
             let identity: EntryIdentity =
                 (connection.clone(), entry.key.clone(), entry.prefix.clone());
-            let (objects, listed) = match self
+            let (objects, missed) = match self
                 .list_entry(&connection, entry.key.as_deref(), entry.prefix.as_deref())
                 .await
             {
                 Ok(objects) => {
                     let listing = (identity, objects.clone());
                     self.made.entry_lists.insert(index, listing);
-                    (objects, true)
+                    (objects, None)
                 }
-                Err(SourceError::NotFound) => (Vec::new(), true),
+                Err(SourceError::NotFound) => (Vec::new(), None),
                 Err(err) => {
                     *failures = failures.saturating_add(1);
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
                     let held = self.last_objects(&def.name, index, &identity);
-                    // semaphore: an entry whose last content stands in leaves the flag set `serving`
-                    if !held.is_empty() {
-                        self.refusal_failures = self.refusal_failures.saturating_add(1);
-                    }
+                    self.judge_unlisted_flags(&owner, &connection, entry, &held)
+                        .await;
                     self.build_partial = true;
                     prefixes = prefixes.max(PrefixMiss::of(entry.prefix.as_ref(), &held));
-                    (held, false)
+                    (held, Some(ProblemKind::Unreadable))
                 }
             };
-            all_listed &= listed;
+            all_listed &= missed.is_none();
             if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty()) {
                 // a flag file that the flag set names by its key and the store does not give: it keeps its last good
                 // content (semaphore: `Consumer.serve` falls back for any problem of a file)
-                if let Some(cached) = self.missing_flag_file(&owner, &connection, key, listed) {
+                if let Some(cached) = self.missing_flag_file(&owner, &connection, key, missed) {
                     versions.push(format!("{key}:{}", cached.content.as_str()));
                     parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
                     self.record_flags((connection.clone(), key.to_owned()), cached);
@@ -3754,6 +3794,22 @@ impl Loader {
                     *failures = failures.saturating_add(1);
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
+                    let id = (connection.clone(), part.unwrap_or_default().to_owned());
+                    let read = entry.key.as_ref().and_then(|_| {
+                        let (version, _) = self.segment_files.get(&id)?;
+                        Some(ObjectInfo {
+                            key: id.1.clone(),
+                            version: version.clone(),
+                            size: None,
+                            modified: None,
+                        })
+                    });
+                    if self.key_reads(&connection, read.as_ref()).await {
+                        self.refusal_failures = self.refusal_failures.saturating_add(1);
+                    } else {
+                        let kept = self.held_of(def).is_some();
+                        self.note_unlisted_entry(owner, "segments", &id, kept);
+                    }
                     self.build_partial = true;
                     if let Some(handle) = self.keep_provider(def) {
                         return Some(handle);
@@ -3982,12 +4038,20 @@ impl Loader {
                     .to_owned()
             })
         });
-        if let Some(reason) = reason {
+        // semaphore: a flag set with an entry that could not be listed is an unusable one too
+        let unlisted = self
+            .lacks
+            .unlisted
+            .then(|| "the objects could not be listed".to_owned());
+        let found = reason
+            .map(|reason| (ProblemKind::Invalid, reason))
+            .or_else(|| unlisted.map(|reason| (ProblemKind::Unreadable, reason)));
+        if let Some((kind, reason)) = found {
             let kept = self.held_of(def).is_some();
             self.note(
                 def.label.clone(),
                 Problem {
-                    kind: ProblemKind::Invalid,
+                    kind,
                     reason,
                     child: false,
                     kept,
@@ -4007,9 +4071,9 @@ impl Loader {
     /// Tell the readiness how the pass went.
     fn health(&self, failures: usize) -> (bool, bool) {
         let unread = self.spec_read.iter().any(|read| !read);
-        // what the pass itself says; a file that is not usable or a place that is not listed makes `/readyz`
-        // `degraded` through the report (semaphore, `Readiness.state`)
-        // the lane of the `flags` block has no source: semaphore never calls it degraded
+        // semaphore, `Readiness.state`: here only a source that could not be read or listed counts; an invalid flag set
+        // file is added by the caller
+        // the lane of the `flags` block has no source, so it has no listing to fail
         // nor for a request that only the request limit refused: semaphore says it of a refused listing, never of a
         // refused read
         let limit_only =
@@ -4021,11 +4085,13 @@ impl Loader {
 
     fn report_status(&self, failures: usize, sets: usize) {
         let (unread, degraded) = self.health(failures);
-        // semaphore, `Readiness.state`: a source that could not be listed is degraded before it is empty
+        // semaphore, `Readiness.state`: a source that could not be listed and an invalid flag set file are degraded
+        // before they are empty
+        let invalid = !self.pass_problems.is_empty();
         self.status.pass_done(
             unread,
-            degraded,
-            sets == 0 && self.listing != Listing::Failed,
+            degraded || invalid,
+            sets == 0 && self.listing != Listing::Failed && !invalid,
         );
     }
 
@@ -4650,7 +4716,7 @@ impl Loader {
     fn publish_lane(
         &mut self,
         entries: Vec<LaneEntry>,
-        skipped: BTreeSet<ObjectId>,
+        (skipped, twice): (BTreeSet<ObjectId>, BTreeSet<String>),
         live_sets: &BTreeSet<String>,
         failures: usize,
     ) {
@@ -4673,6 +4739,7 @@ impl Loader {
             report,
             set_files: self.found_set_files.take(),
             skipped,
+            twice,
             entries,
             modified,
             unread,
@@ -4849,11 +4916,17 @@ impl Loader {
         let mut fresh_sets: BTreeSet<String> = BTreeSet::new();
         let mut places: BTreeMap<String, usize> = BTreeMap::new();
         let live_sets = self.note_live(&defs);
-        let mut names: Vec<String> = Vec::new();
+        let mut names: BTreeMap<String, Option<ObjectId>> = BTreeMap::new();
+        let mut twice: BTreeSet<String> = BTreeSet::new();
         let mut entries: Vec<LaneEntry> = Vec::new();
         let mut skipped: BTreeSet<ObjectId> = BTreeSet::new();
         for def in &defs {
-            if names.contains(&def.name) {
+            if let Some(first) = names.get(&def.name) {
+                // semaphore `claims.go` `lose`: another file that names the set is an invalid one; the same file
+                // again, or a restored copy, loses nothing
+                if *first != def.file && !def.cached {
+                    twice.insert(def.name.clone());
+                }
                 // the file was read, or it stands in with what it said before
                 if def.standing == Standing::Current || def.standing == Standing::BadKeys {
                     skipped.extend(def.file.clone());
@@ -4861,7 +4934,7 @@ impl Loader {
                 tracing::warn!("a flag set name is defined twice, the first definition wins");
                 continue;
             }
-            names.push(def.name.clone());
+            names.insert(def.name.clone(), def.file.clone());
             places.insert(def.name.clone(), def.place);
             if only.is_some_and(|place| place != def.place) {
                 // another place: the flag set serves what it served, nothing of it is read
@@ -4889,7 +4962,8 @@ impl Loader {
             entries.iter().filter_map(|e| e.state.clone()).collect()
         } else {
             let claimants = entries.iter().map(|entry| (entry, ()));
-            let (kept, lost) = lanes::resolve(claimants, std::iter::empty());
+            let (kept, mut lost) = lanes::resolve(claimants, std::iter::empty());
+            lost.append(&mut twice);
             lanes::tell_lost(lost, &mut self.told_lost);
             self.live = tokens_of(&entries);
             let unkept = kept.iter().filter_map(|(e, ())| e.unkept.as_ref());
@@ -4897,6 +4971,7 @@ impl Loader {
             kept.iter().filter_map(|(e, ())| e.state.clone()).collect()
         };
         self.changed_sets = self.announce(&states);
+        let names: Vec<String> = names.into_keys().collect();
         self.forget_sets(&names);
         if only.is_none() {
             self.forget_untouched();
@@ -4909,7 +4984,7 @@ impl Loader {
         let sets = states.len();
         let failed = self.failed(failures, unlisted);
         if self.lane.is_some() {
-            self.publish_lane(entries, skipped, &live_sets, failures);
+            self.publish_lane(entries, (skipped, twice), &live_sets, failures);
             return PassReport {
                 sets,
                 flags,

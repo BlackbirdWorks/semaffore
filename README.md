@@ -8,7 +8,10 @@ A Rust re-implementation of one use case of the Go feature flag relay
 YAML or Valkey, and answer OpenFeature clients over OFREP.
 
 Status: phase 1. The YAML document model of the bootstrap file, flag set files, flag files and segments files is
-ported and tested against semaphore's own documents. There is no server yet.
+ported and tested against semaphore's own documents, and the relay serves OFREP from them.
+
+Parity baseline: semaphore v1.15.0. CI runs that release and this relay over the same stores and compares their
+answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted differences).
 
 ## Scope
 
@@ -20,7 +23,8 @@ ported and tested against semaphore's own documents. There is no server yet.
   server ones were run in remote mode only: their cases, written for in-process mode, fail alike here and on semaphore,
   so they are not tested here. The JavaScript web provider does not work with this relay: it reads `/v1/allflags`,
   which this relay does not have (it was not run).
-- Valkey usage export, Prometheus metrics, OpenTelemetry tracing on an ops port, hot reload, config sync.
+- Valkey usage export, OpenTelemetry metrics and tracing, counters in `/info` on the ops port, hot reload, config sync.
+  There is no Prometheus endpoint.
 - `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
 
 ## Flag set files
