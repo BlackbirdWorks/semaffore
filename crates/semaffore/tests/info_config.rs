@@ -25,6 +25,7 @@ use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
 use semaffore_http::server::{AppState, Settings, ops_router, router};
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_testhelpers::MemoryStore;
+use semaffore_testhelpers::Steps;
 use semaffore_testhelpers::capture_logs;
 use semaffore_testhelpers::read_json;
 use semaffore_testhelpers::scaled;
@@ -1014,4 +1015,111 @@ async fn a_segment_name_defined_twice_is_told() {
         1,
         "{told}"
     );
+}
+
+fn segments_with(name: &str, member: &str) -> String {
+    format!(
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: {name}, members: [{member}]}}\n"
+    )
+}
+
+// a name that a file starts or stops defining on a reload: list order decides, and each change is told once
+#[tokio::test]
+async fn a_reload_takes_the_first_definition_and_tells_a_conflict_once() {
+    let logs = capture_logs();
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "f.yaml", FLAG_A);
+    write(dir.path(), "x.yaml", &segments_with("other", "a"));
+    write(dir.path(), "y.yaml", &segments_with("beta", "b"));
+    let text = format!(
+        "{}segments: [{{connection: control, key: x.yaml}}, {{connection: control, key: y.yaml}}]\n",
+        set_file(
+            "s",
+            &STANDARD.encode("key-s"),
+            "{connection: control, key: f.yaml}"
+        )
+    );
+    write(dir.path(), "flagsets/s.yaml", &text);
+    let sources: BTreeMap<String, Arc<dyn Source>> = ["control", "flagsets"]
+        .into_iter()
+        .map(|name| {
+            let files: Arc<dyn Source> = Arc::new(FileSource::new(dir.path().to_path_buf()));
+            (name.to_owned(), files)
+        })
+        .collect();
+    let setup = SegmentSetup {
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(SystemTicker::start()),
+        lru: None,
+        max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
+        states: ConnStates::default(),
+        call: CallBound::default(),
+    };
+    let config = LoaderConfig {
+        unusable: BTreeMap::new(),
+        set_sources: vec![source("flagsets", "flagsets/")],
+        default_set: None,
+    };
+    let status = Arc::new(Status::new());
+    let registry = Arc::new(Registry::guarded(Vec::new(), Arc::clone(&status)));
+    let loader = Loader::new(config, sources, Arc::clone(&registry), status).with_segments(setup);
+    let mut steps = Steps::new(loader);
+    // each content has a length of its own, so the file source sees every change
+    for (name, file, text, skipped, lines) in [
+        (
+            "one definition",
+            "x.yaml",
+            segments_with("other", "a"),
+            None,
+            0,
+        ),
+        (
+            "an earlier file starts defining the name: it takes over",
+            "x.yaml",
+            segments_with("beta", "aaaaa"),
+            Some("control/y.yaml"),
+            1,
+        ),
+        (
+            "the skipped file changes: not told again",
+            "y.yaml",
+            segments_with("beta", "bbbbbbb"),
+            Some("control/y.yaml"),
+            1,
+        ),
+        (
+            "the conflict is removed",
+            "y.yaml",
+            segments_with("another", "b"),
+            None,
+            1,
+        ),
+        (
+            "a later file starts defining the name",
+            "y.yaml",
+            segments_with("beta", "bbbbbbbbbbb"),
+            Some("control/y.yaml"),
+            2,
+        ),
+    ] {
+        write(dir.path(), file, &text);
+        steps.pass().await;
+        steps.pass().await;
+        let snapshot = registry.load();
+        let got: Vec<String> = snapshot
+            .sets()
+            .flat_map(|set| set.segments.as_ref().unwrap().0.conflicts().to_vec())
+            .map(|conflict| conflict.skipped)
+            .collect();
+        let want: Vec<String> = skipped.into_iter().map(str::to_owned).collect();
+        assert_eq!(got, want, "{name}");
+        let told = logs.text();
+        assert_eq!(
+            told.matches("a segment name is defined twice").count(),
+            lines,
+            "{name}: {told}"
+        );
+    }
 }
