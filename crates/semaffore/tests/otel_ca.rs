@@ -137,60 +137,73 @@ async fn an_exporter_that_cannot_be_built_is_one_error_and_the_relay_serves() {
     }
 }
 
-#[tokio::test]
-async fn a_setting_that_is_not_supported_is_named_once() {
-    struct Case {
-        name: &'static str,
-        variable: &'static str,
-        value: String,
-        /// What stands in the line after the name of the variable: the value, for a protocol or exporter kind.
-        told: Option<&'static str>,
-    }
-    let plain = |variable: &'static str, value: &str| Case {
+/// One row of [`a_setting_that_is_not_supported_is_named_once`].
+struct UnsupportedCase {
+    name: &'static str,
+    variable: &'static str,
+    value: String,
+    /// What stands in the line after the name of the variable: the value, for a protocol or exporter kind.
+    told: Option<&'static str>,
+    /// The sampler that reads the variable, set beside it.
+    sampler: Option<&'static str>,
+}
+
+fn unsupported_cases(secret: &str) -> Vec<UnsupportedCase> {
+    let plain = |variable: &'static str, value: &str| UnsupportedCase {
         name: variable,
         variable,
         value: value.to_owned(),
         told: None,
+        sampler: None,
     };
-    let kind = |variable: &'static str, value: &'static str| Case {
+    let kind = |variable: &'static str, value: &'static str| UnsupportedCase {
         name: variable,
         variable,
         value: value.to_owned(),
         told: Some(value),
+        sampler: None,
     };
-    let secret = token();
     // a token alone, with nothing that marks it as one
-    let bare = |variable: &'static str| Case {
+    let bare = |variable: &'static str| UnsupportedCase {
         name: variable,
         variable,
         value: token(),
         told: Some("not a known value"),
+        sampler: None,
     };
-    let cases = [
+    let ratio = |name: &'static str, sampler: &'static str, value: String| UnsupportedCase {
+        name,
+        variable: "OTEL_TRACES_SAMPLER_ARG",
+        value,
+        told: None,
+        sampler: Some(sampler),
+    };
+    vec![
         kind("OTEL_EXPORTER_OTLP_PROTOCOL", "grpc"),
         kind("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/json"),
         kind("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "grpc"),
         kind("OTEL_TRACES_EXPORTER", "console"),
         kind("OTEL_METRICS_EXPORTER", "prometheus"),
-        Case {
+        UnsupportedCase {
             name: "a secret pasted into the protocol",
             variable: "OTEL_EXPORTER_OTLP_PROTOCOL",
             value: format!("https://user:{secret}@collector"),
             told: Some("not a known value"),
+            sampler: None,
         },
         bare("OTEL_EXPORTER_OTLP_PROTOCOL"),
         bare("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL"),
         bare("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL"),
         bare("OTEL_TRACES_EXPORTER"),
         bare("OTEL_METRICS_EXPORTER"),
-        plain("OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE", &secret),
-        plain("OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE", &secret),
-        plain("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", &secret),
-        plain("OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE", &secret),
-        plain("OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE", &secret),
-        plain("OTEL_EXPORTER_OTLP_CLIENT_KEY", &secret),
-        plain("OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY", &secret),
-        plain("OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY", &secret),
+        plain("OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE", secret),
+        plain("OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE", secret),
+        plain("OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE", secret),
+        plain("OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE", secret),
+        plain("OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE", secret),
+        plain("OTEL_EXPORTER_OTLP_CLIENT_KEY", secret),
+        plain("OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY", secret),
+        plain("OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY", secret),
         plain("OTEL_EXPORTER_OTLP_INSECURE", "true"),
         plain("OTEL_EXPORTER_OTLP_TRACES_INSECURE", "true"),
         plain("OTEL_EXPORTER_OTLP_METRICS_INSECURE", "true"),
@@ -200,11 +213,31 @@ async fn a_setting_that_is_not_supported_is_named_once() {
         plain("OTEL_METRICS_PRODUCERS", "prometheus"),
         plain("OTEL_TRACES_SAMPLER", "jaeger_remote"),
         plain("OTEL_PROPAGATORS", "tracecontext,jaeger"),
-    ];
+        ratio(
+            "a ratio that is no number",
+            "traceidratio",
+            "abc".to_owned(),
+        ),
+        ratio(
+            "a ratio above 1",
+            "parentbased_traceidratio",
+            "1.5".to_owned(),
+        ),
+        ratio("a token as the ratio", "traceidratio", token()),
+    ]
+}
+
+#[tokio::test]
+async fn a_setting_that_is_not_supported_is_named_once() {
+    let secret = token();
     let dir = workspace();
 
-    for case in cases {
-        let env = vec![(case.variable, case.value.clone())];
+    for case in unsupported_cases(&secret) {
+        let mut env = vec![(case.variable, case.value.clone())];
+        env.extend(
+            case.sampler
+                .map(|name| ("OTEL_TRACES_SAMPLER", name.to_owned())),
+        );
         let logs = started(
             case.name,
             dir.path(),
@@ -238,6 +271,8 @@ async fn supported_settings_are_not_named() {
         ("OTEL_EXPORTER_OTLP_COMPRESSION", "none".to_owned()),
         ("OTEL_EXPORTER_OTLP_INSECURE", "false".to_owned()),
         ("OTEL_TRACES_SAMPLER", "always_off".to_owned()),
+        // this sampler has no ratio, so nothing reads the argument
+        ("OTEL_TRACES_SAMPLER_ARG", "abc".to_owned()),
         ("OTEL_PROPAGATORS", "b3, baggage".to_owned()),
     ];
     let logs = started(

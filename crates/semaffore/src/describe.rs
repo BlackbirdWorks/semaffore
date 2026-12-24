@@ -287,6 +287,18 @@ pub fn warn_unsupported(tracing: Option<&Tracing>, variables: &Variables) {
     if unknown_sampler {
         names.push("OTEL_TRACES_SAMPLER");
     }
+    // a known ratio sampler that does not take the argument runs with the ratio 1
+    let sampler = |argument| {
+        SamplerChoice::resolve(
+            tracing.and_then(|t| t.sampler),
+            variables.get("OTEL_TRACES_SAMPLER"),
+            argument,
+        )
+        .is_some_and(|choice| choice.configured.is_some())
+    };
+    if !sampler(None) && sampler(variables.get("OTEL_TRACES_SAMPLER_ARG")) {
+        names.push("OTEL_TRACES_SAMPLER_ARG");
+    }
     if variables
         .get("OTEL_PROPAGATORS")
         .is_some_and(|spec| !semaffore_otel::supported_propagators(spec))
