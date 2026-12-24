@@ -118,6 +118,8 @@ pub struct ServerStart<'a> {
     pub user_agent: Option<&'a str>,
     /// The HTTP version, as `1.1`.
     pub http_version: &'a str,
+    /// Whether the request came over TLS, which the relay ended (the `url.scheme` is then `https`).
+    pub tls: bool,
     /// The incoming `traceparent`.
     pub traceparent: Option<&'a str>,
     /// The incoming `tracestate`.
@@ -552,23 +554,6 @@ impl Drop for PassSpan {
     fn drop(&mut self) {
         self.clear();
     }
-}
-
-/// Run `work` inside a background root span when a tracer is set; the span ends with `failed` of the outcome.
-pub async fn traced<T, F>(
-    tracer: Option<&SharedTracer>,
-    component: Component,
-    operation: &str,
-    work: F,
-    failed: impl FnOnce(&T) -> bool,
-) -> T
-where
-    F: Future<Output = T>,
-{
-    let span = BackgroundSpan::start(tracer, component, operation, "");
-    let outcome = work.await;
-    span.finish(failed(&outcome));
-    outcome
 }
 
 /// RAII handle for a background root span.

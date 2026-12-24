@@ -1,6 +1,6 @@
 //! The S3 flag source: a [`Source`] over one bucket, on the official AWS SDK.
 //!
-//! Behaviour of semaphore's `s3store`: paged `ListObjectsV2`, the `ETag` as the version stamp, objects over
+//! Behaviour of semaphore's `s3store`: paged `ListObjectsV2`, the `ETag` (the size where there is none) as the version stamp, objects over
 //! [`MAX_OBJECT_BYTES`] refused with a bounded read. No body is kept: the caller reads an object when its listed version
 //! changed, so there is no version to make a `GET` conditional on.
 //!
@@ -12,10 +12,15 @@
 //! Tracing: each operation of a flag source pass is one client span, `S3.ListObjectsV2` or `S3.GetObject`, as the Go SDK
 //! names it, however many attempts it takes. It carries no bucket, key or error text.
 
+use aws_config::SdkConfig;
+use aws_credential_types::provider::error::CredentialsError;
+use aws_credential_types::provider::{ProvideCredentials, future};
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use std::time::SystemTime;
 
 use aws_config::BehaviorVersion;
 use aws_config::retry::RetryConfig;
@@ -77,9 +82,6 @@ pub enum S3BuildError {
     /// `retry.maxAttempts` is outside what the client takes.
     #[error("S3 connection `{0}`: retry.maxAttempts is out of range")]
     Attempts(String),
-    /// The credential provider cannot be built.
-    #[error("S3 connection `{0}`: the credential provider cannot be built")]
-    Provider(String),
 }
 
 /// Request counters, for tests and operators.
@@ -227,9 +229,8 @@ impl S3Source {
             .retry
             .and_then(|r| r.max_backoff)
             .map_or(MAX_BACKOFF, semaffore_config::Duration::get);
-        let region = Region::new(connection.region.clone());
         let base = aws_config::defaults(BehaviorVersion::latest())
-            .region(region.clone())
+            .region(Region::new(connection.region.clone()))
             .timeout_config(timeouts(connection, attempts))
             .retry_config(
                 if adaptive(connection) {
@@ -242,7 +243,7 @@ impl S3Source {
             )
             .load()
             .await;
-        let mut builder = aws_sdk_s3::config::Builder::from(&base)
+        let mut builder = aws_sdk_s3::config::Builder::from(&client_config(&base, None))
             .force_path_style(connection.path_style)
             .request_checksum_calculation(match connection.request_checksum_calculation {
                 Some(ChecksumMode::WhenRequired) => RequestChecksumCalculation::WhenRequired,
@@ -259,7 +260,7 @@ impl S3Source {
         if let Some(endpoint) = connection.endpoint.as_deref().filter(|e| !e.is_empty()) {
             builder = builder.endpoint_url(endpoint);
         }
-        if let Some(provider) = Self::provider(name, connection, &base, &region, var).await? {
+        if let Some(provider) = Self::provider(name, connection, &base, var).await? {
             builder = builder.credentials_provider(provider);
         }
         let stats = Arc::new(S3Stats::default());
@@ -295,8 +296,7 @@ impl S3Source {
     async fn provider(
         name: &str,
         connection: &S3Connection,
-        base: &aws_config::SdkConfig,
-        region: &Region,
+        base: &SdkConfig,
         var: &Lookup,
     ) -> Result<Option<aws_sdk_s3::config::SharedCredentialsProvider>, S3BuildError> {
         let incomplete = || S3BuildError::Credentials(name.to_owned());
@@ -331,19 +331,14 @@ impl S3Source {
                     .session_name
                     .clone()
                     .unwrap_or_else(|| "semaffore".to_owned());
-                let config = aws_config::provider_config::ProviderConfig::default()
-                    .with_region(Some(region.clone()));
-                let provider =
-                    aws_config::web_identity_token::WebIdentityTokenCredentialsProvider::builder()
-                        .static_configuration(aws_config::web_identity_token::StaticConfiguration {
-                            web_identity_token_file: file.into(),
-                            role_arn: role,
-                            session_name: session,
-                        })
-                        .configure(&config)
-                        .build();
+                let config = client_config(base, block.sts_endpoint.as_deref());
                 Ok(Some(aws_sdk_s3::config::SharedCredentialsProvider::new(
-                    provider,
+                    WebIdentity {
+                        sts: aws_sdk_sts::Client::new(&config),
+                        role,
+                        token_file: file.into(),
+                        session,
+                    },
                 )))
             }
             CredentialsKind::AssumeRole => {
@@ -355,7 +350,7 @@ impl S3Source {
                             .clone()
                             .unwrap_or_else(|| "semaffore".to_owned()),
                     )
-                    .configure(base);
+                    .configure(&client_config(base, block.sts_endpoint.as_deref()));
                 if let Some(id) =
                     Self::secret(name, "externalId", block.external_id.as_ref(), var).await?
                 {
@@ -491,14 +486,15 @@ impl S3Source {
 
 /// The entry of one object of a listing.
 fn entry_of(content: &aws_sdk_s3::types::Object) -> Option<ObjectInfo> {
+    let size = content.size().and_then(|size| u64::try_from(size).ok());
     Some(ObjectInfo {
         key: content.key()?.to_owned(),
-        version: etag_of(content.e_tag().unwrap_or_default()),
-        size: content.size().and_then(|size| u64::try_from(size).ok()),
+        version: version_of(content.e_tag(), size),
+        size,
         modified: content.last_modified().and_then(|at| {
             // whole seconds, as every request of S3 can give it (`storekit.WholeSecond`)
             let seconds = u64::try_from(at.secs()).ok()?;
-            std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(seconds))
+            std::time::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
         }),
     })
 }
@@ -561,6 +557,8 @@ fn listing_error<E: ProvideErrorMetadata>(err: &S3Error<E>) -> SourceError {
 fn kind<E, R>(err: &SdkError<E, R>) -> SourceError {
     SourceError::failed(match err {
         SdkError::TimeoutError(_) => "timeout",
+        // the read timeout and the attempt timeout have the same length: the first ends as a failed dispatch
+        SdkError::DispatchFailure(failure) if failure.is_timeout() => "timeout",
         SdkError::DispatchFailure(_) => "connect",
         SdkError::ConstructionFailure(_) => "request",
         SdkError::ResponseError(_) => "response",
@@ -572,8 +570,79 @@ fn status_of<E>(err: &SdkError<E, aws_sdk_s3::config::http::HttpResponse>) -> Op
     err.raw_response().map(|r| r.status().as_u16())
 }
 
-fn etag_of(raw: &str) -> Version {
-    Version::new(raw.trim().trim_matches('"'))
+/// `base` without the endpoints of the process environment and the shared files, which semaphore never gives its
+/// clients: the service of a client is the one of the region, or `endpoint`.
+fn client_config(base: &SdkConfig, endpoint: Option<&str>) -> SdkConfig {
+    let mut builder = base.to_builder();
+    builder.set_endpoint_url(endpoint.filter(|e| !e.is_empty()).map(str::to_owned));
+    builder.set_service_config(None::<NoServiceConfig>);
+    builder.build()
+}
+
+/// The type of the absent service configuration.
+#[derive(Debug)]
+struct NoServiceConfig;
+
+impl aws_types::service_config::LoadServiceConfig for NoServiceConfig {
+    fn load_config(&self, _: aws_types::service_config::ServiceConfigKey<'_>) -> Option<String> {
+        None
+    }
+}
+
+/// The web identity provider of the SDK reads its endpoint from the environment and takes no other, so this one
+/// asks the token service through a client of this relay's settings.
+#[derive(Debug)]
+struct WebIdentity {
+    sts: aws_sdk_sts::Client,
+    role: String,
+    token_file: PathBuf,
+    session: String,
+}
+
+impl WebIdentity {
+    async fn assume(&self) -> Result<Credentials, CredentialsError> {
+        let token = tokio::fs::read_to_string(&self.token_file)
+            .await
+            .map_err(CredentialsError::provider_error)?;
+        let issued = self
+            .sts
+            .assume_role_with_web_identity()
+            .role_arn(&self.role)
+            .role_session_name(&self.session)
+            .web_identity_token(token)
+            .send()
+            .await
+            .map_err(CredentialsError::provider_error)?
+            .credentials
+            .ok_or_else(|| CredentialsError::unhandled("the answer has no credentials"))?;
+        let expiry =
+            SystemTime::try_from(issued.expiration).map_err(CredentialsError::unhandled)?;
+        Ok(Credentials::new(
+            issued.access_key_id,
+            issued.secret_access_key,
+            Some(issued.session_token),
+            Some(expiry),
+            "semaffore",
+        ))
+    }
+}
+
+impl ProvideCredentials for WebIdentity {
+    fn provide_credentials<'a>(&'a self) -> future::ProvideCredentials<'a>
+    where
+        Self: 'a,
+    {
+        future::ProvideCredentials::new(self.assume())
+    }
+}
+
+/// The `ETag` without its quotes. A store that sends none is told apart by the size, as in semaphore's marker
+/// (`ETag/size`), so a listing and a read of the same bytes agree.
+fn version_of(etag: Option<&str>, size: Option<u64>) -> Version {
+    match etag.map(|raw| raw.trim().trim_matches('"')) {
+        Some(etag) if !etag.is_empty() => Version::new(etag),
+        _ => Version::new(size.map_or_else(String::new, |size| format!("/{size}"))),
+    }
 }
 
 impl Source for S3Source {
@@ -657,10 +726,7 @@ impl Source for S3Source {
             {
                 return Err(SourceError::TooLarge);
             }
-            let version = output
-                .e_tag()
-                .map(etag_of)
-                .ok_or_else(|| SourceError::failed("no ETag"))?;
+            let etag = output.e_tag().map(str::to_owned);
             let mut body: Vec<u8> = Vec::new();
             while let Some(chunk) = output
                 .body
@@ -675,6 +741,7 @@ impl Source for S3Source {
                 }
                 body.extend_from_slice(&chunk);
             }
+            let version = version_of(etag.as_deref(), u64::try_from(body.len()).ok());
             Ok(Object {
                 key: key.to_owned(),
                 version,

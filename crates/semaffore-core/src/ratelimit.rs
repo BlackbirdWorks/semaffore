@@ -125,14 +125,6 @@ pub struct Limited<S> {
 }
 
 impl<S: Source> Limited<S> {
-    /// `inner` behind `per_second` requests per second.
-    pub fn new(inner: S, per_second: u32, clock: impl Elapsed + 'static) -> Self {
-        Self {
-            inner,
-            limit: Arc::new(Limit::new(per_second, Arc::new(clock))),
-        }
-    }
-
     /// `inner` behind a limit that the caller keeps, to read its count while the source is in use.
     pub const fn behind(inner: S, limit: Arc<Limit>) -> Self {
         Self { inner, limit }

@@ -122,11 +122,6 @@ pub struct Query {
 }
 
 impl Query {
-    /// The names of the segments the query uses, in order, with repeats.
-    pub fn segment_names(&self) -> impl Iterator<Item = &str> {
-        self.terms.iter().map(|term| term.name.as_str())
-    }
-
     /// True when the query has `segment()` terms.
     #[must_use]
     pub const fn has_segments(&self) -> bool {

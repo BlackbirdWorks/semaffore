@@ -73,73 +73,74 @@ impl Match {
     }
 }
 
-/// What a lookup tells of a question that was put to it, besides the membership.
+/// The health of a segment lookup, and of the lookups of an evaluation (semaphore `segment.Status`). The greater one
+/// stands when several are joined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
+pub enum SegmentStatus {
+    /// Nothing was looked up: a missing or non-identifier subject, or a segment nobody defines.
+    #[default]
+    None,
+    /// The lookup was answered.
+    Healthy,
+    /// It was answered from a set that is older than it should be (the last refresh failed, or none worked for three
+    /// intervals): the answer is used and the status says so (`StatusStale`).
+    Stale,
+    /// It could not be answered (a failed call, a snapshot not loaded): the failure policy of the segment applied.
+    StoreError,
+    /// The segment is one whose definition the connections cannot serve.
+    NotConfigured,
+}
+
+impl SegmentStatus {
+    /// The text of `semaphore_segmentStatus`, for a status that is reported (not healthy).
+    #[must_use]
+    pub const fn reported(self) -> Option<&'static str> {
+        match self {
+            Self::Stale => Some("STALE"),
+            Self::StoreError => Some("STORE_ERROR"),
+            Self::NotConfigured => Some("NOT_CONFIGURED"),
+            Self::None | Self::Healthy => None,
+        }
+    }
+}
+
+/// What a lookup answers: the membership, and how it was had.
 ///
 /// # Examples
 ///
 /// ```
-/// use semaffore_rules::SegmentReport;
+/// use semaffore_rules::{NoSegments, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus};
 ///
-/// let report = SegmentReport {
-///     stale: true,
-///     ..SegmentReport::default()
+/// let want = SegmentAnswer {
+///     state: SegmentState::Unknown,
+///     status: SegmentStatus::Healthy,
 /// };
-/// assert!(!report.failed && !report.unconfigured);
+/// assert_eq!(NoSegments.answer("beta", None), want);
 /// ```
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SegmentReport {
-    /// As [`SegmentLookup::failed`].
-    pub failed: bool,
-    /// As [`SegmentLookup::stale`].
-    pub stale: bool,
-    /// As [`SegmentLookup::unconfigured`].
-    pub unconfigured: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SegmentAnswer {
+    /// The membership.
+    pub state: SegmentState,
+    /// The health of the lookup.
+    pub status: SegmentStatus,
 }
 
 /// Answers the membership terms. `subject` is the value of the attribute the term names, `None` when it is missing.
 pub trait SegmentLookup {
-    /// Is the subject a member of the segment?
-    fn state(&self, segment: &str, subject: Option<&Value>) -> SegmentState;
-
-    /// Could the answer for this question not be had from a healthy store (a failed call, a snapshot not loaded)?
-    /// It makes the evaluation report a store error, as semaphore's `segmentStatus`.
-    fn failed(&self, _segment: &str, _subject: Option<&Value>) -> bool {
-        false
-    }
-
-    /// Is the segment one whose definition was rejected (semaphore `StatusNotConfigured`)?
-    fn unconfigured(&self, _segment: &str, _subject: Option<&Value>) -> bool {
-        false
-    }
-
-    /// Was the answer to this question given from a set that is older than it should be (semaphore `StatusStale`)?
-    fn stale(&self, _segment: &str, _subject: Option<&Value>) -> bool {
-        false
-    }
-
-    /// Was this question put to the store (or the static members)? A missing or non-identifier subject, and a segment
-    /// nobody defines, are answered without a lookup and leave the evaluation without a segment status, as in
-    /// semaphore.
-    fn asked(&self, _segment: &str, _subject: Option<&Value>) -> bool {
-        true
-    }
-
-    /// [`Self::asked`], [`Self::failed`], [`Self::stale`] and [`Self::unconfigured`] in one call; `None` when the
-    /// question was not asked. A lookup that finds its answer by searching overrides it, so that it searches once.
+    /// Is the subject a member of the segment, and how is that known?
     ///
     /// # Examples
     ///
     /// ```
-    /// use semaffore_rules::{NoSegments, SegmentLookup, SegmentReport};
+    /// use semaffore_rules::{NoSegments, SegmentLookup, SegmentState};
     ///
-    /// assert_eq!(NoSegments.report("beta", None), Some(SegmentReport::default()));
+    /// assert_eq!(NoSegments.answer("beta", None).state, SegmentState::Unknown);
     /// ```
-    fn report(&self, segment: &str, subject: Option<&Value>) -> Option<SegmentReport> {
-        self.asked(segment, subject).then(|| SegmentReport {
-            failed: self.failed(segment, subject),
-            stale: self.stale(segment, subject),
-            unconfigured: self.unconfigured(segment, subject),
-        })
+    fn answer(&self, segment: &str, subject: Option<&Value>) -> SegmentAnswer;
+
+    /// The membership alone.
+    fn state(&self, segment: &str, subject: Option<&Value>) -> SegmentState {
+        self.answer(segment, subject).state
     }
 }
 
@@ -148,8 +149,11 @@ pub trait SegmentLookup {
 pub struct NoSegments;
 
 impl SegmentLookup for NoSegments {
-    fn state(&self, _segment: &str, _subject: Option<&Value>) -> SegmentState {
-        SegmentState::Unknown
+    fn answer(&self, _segment: &str, _subject: Option<&Value>) -> SegmentAnswer {
+        SegmentAnswer {
+            state: SegmentState::Unknown,
+            status: SegmentStatus::Healthy,
+        }
     }
 }
 

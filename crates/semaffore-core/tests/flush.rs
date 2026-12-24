@@ -27,7 +27,12 @@ fn flusher(
     sink: &Arc<MemoryUsageSink>,
     settings: FlushSettings,
 ) -> Flusher {
-    Flusher::new("usage", Arc::clone(ledger), sink.clone(), settings)
+    Flusher::new(
+        "usage",
+        Arc::clone(ledger),
+        Arc::<MemoryUsageSink>::clone(sink),
+        settings,
+    )
 }
 
 fn total(sink: &MemoryUsageSink, set: &str, flag: &str) -> i64 {
@@ -329,6 +334,71 @@ async fn a_chunk_that_cannot_be_settled_waits_for_the_next_flush() {
     assert_eq!(flusher.owed_count(), 0);
 }
 
+/// Go `settleEarlier` on a later flush: a chunk that was not applied goes again, once; one whose marker may have expired
+/// is never sent again and is counted as dropped.
+#[tokio::test]
+async fn a_parked_chunk_is_resent_or_given_up_as_the_store_answers_at_the_next_flush() {
+    #[derive(Debug, PartialEq)]
+    struct Want {
+        written: i64,
+        dropped: i64,
+        owed: i64,
+        sends: usize,
+    }
+    struct Row {
+        name: &'static str,
+        settlement: Settlement,
+        want: Want,
+    }
+    let rows = [
+        Row {
+            name: "not applied",
+            settlement: Settlement::NotApplied,
+            want: Want {
+                written: 1,
+                dropped: 0,
+                owed: 0,
+                sends: 1,
+            },
+        },
+        Row {
+            name: "expired",
+            settlement: Settlement::Expired,
+            want: Want {
+                written: 0,
+                dropped: 1,
+                owed: 0,
+                sends: 0,
+            },
+        },
+    ];
+    for row in rows {
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Arc::new(MemoryUsageSink::new());
+        let waiter = Arc::new(ManualWaiter::new());
+        let flusher = flusher(&ledger, &sink, quick_retry());
+        count(&ledger, "s", "a", 100);
+        // the answer is lost and nothing was applied
+        sink.script([Err(UsageError::Lost(AttemptId(1)))]);
+        sink.settlements([Settlement::Unknown; 2]);
+        waiter.tick();
+        waiter.tick();
+        flusher.flush(&*waiter).await;
+        assert_eq!(flusher.owed_count(), 1, "{}: parked", row.name);
+        sink.settlements([row.settlement]);
+        flusher.flush(&*waiter).await;
+        // a further flush sends nothing again
+        flusher.flush(&*waiter).await;
+        let got = Want {
+            written: total(&sink, "s", "a"),
+            dropped: flusher.stats().dropped(),
+            owed: flusher.owed_count(),
+            sends: sink.batches().len(),
+        };
+        assert_eq!(got, row.want, "{}", row.name);
+    }
+}
+
 /// Go keeps one record for each drain, each with its own time (`kvusage` events), so an outage written later lands in
 /// the hours it happened in.
 #[tokio::test]
@@ -362,7 +432,7 @@ async fn the_bound_drops_the_oldest_records_and_not_the_same_flags() {
     let sink = Arc::new(MemoryUsageSink::new());
     let waiter = ManualWaiter::new();
     let settings = FlushSettings {
-        max_in_memory: 4,
+        max_queued: Some(4),
         ..FlushSettings::default()
     };
     let flusher = flusher(&ledger, &sink, settings);
@@ -460,6 +530,68 @@ async fn a_lost_chunk_dropped_when_the_retries_are_over_leaves_no_open_attempt()
     assert_eq!(flusher.owed_count(), 0);
 }
 
+/// The default bound is the Go relay's: four times `maxEventInMemory`, at least 50,000 records.
+#[tokio::test]
+async fn owed_records_are_bounded_as_the_queue_of_the_go_relay() {
+    struct Case {
+        name: &'static str,
+        max_in_memory: usize,
+        records: usize,
+        want_dropped: i64,
+    }
+    let cases = [
+        Case {
+            name: "under the floor",
+            max_in_memory: 1,
+            records: 2,
+            want_dropped: 0,
+        },
+        Case {
+            name: "one over the floor",
+            max_in_memory: 1,
+            records: 50_001,
+            want_dropped: 1,
+        },
+        Case {
+            name: "over four times the setting",
+            max_in_memory: 12_501,
+            records: 50_005,
+            want_dropped: 1,
+        },
+    ];
+    for case in cases {
+        let Case {
+            max_in_memory,
+            records,
+            ..
+        } = case;
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Arc::new(MemoryUsageSink::new());
+        let settings = FlushSettings {
+            max_in_memory,
+            ..FlushSettings::default()
+        };
+        let flusher = flusher(&ledger, &sink, settings);
+        sink.script([Err(UsageError::ReadOnly); 6]);
+        // one record for each flag and each drain: a few flags, many drains, so the ledger stays small
+        let flags: Vec<String> = (0..records.min(10_001)).map(|n| n.to_string()).collect();
+        let mut left = records;
+        while left > 0 {
+            for flag in flags.iter().take(left) {
+                count(&ledger, "s", flag, 100);
+            }
+            left = left.saturating_sub(flags.len());
+            flusher.flush(&ManualWaiter::new()).await;
+        }
+        assert_eq!(
+            flusher.stats().dropped(),
+            case.want_dropped,
+            "{}",
+            case.name
+        );
+    }
+}
+
 /// The "oldest dropped" warning is told once for each episode over the bound; the counter keeps counting; it is told
 /// again after the owed records were strictly under the bound.
 #[tokio::test]
@@ -469,7 +601,7 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     let sink = Arc::new(MemoryUsageSink::new());
     let waiter = ManualWaiter::new();
     let settings = FlushSettings {
-        max_in_memory: 1,
+        max_queued: Some(1),
         ..FlushSettings::default()
     };
     let flusher = flusher(&ledger, &sink, settings);
@@ -480,10 +612,11 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     count(&ledger, "s", "c", 200);
     flusher.flush(&waiter).await;
     assert_eq!(flusher.stats().dropped(), 2, "the counter keeps counting");
-    assert_eq!(log.lines_with("maxEventInMemory"), 1, "told once");
+    assert_eq!(log.lines_with("bound=1"), 1, "the bound that holds");
+    assert_eq!(log.lines_with("more records are owed"), 1, "told once");
     // the store takes the one record that is owed: the bound holds again
     flusher.flush(&waiter).await;
-    assert_eq!(log.lines_with("maxEventInMemory"), 1);
+    assert_eq!(log.lines_with("more records are owed"), 1);
     // an idle flush leaves the owed records strictly under the bound: the warning is armed again
     flusher.flush(&waiter).await;
     // a new episode is told again
@@ -492,22 +625,27 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     count(&ledger, "s", "b", 300);
     flusher.flush(&waiter).await;
     assert_eq!(flusher.stats().dropped(), 3);
-    assert_eq!(log.lines_with("maxEventInMemory"), 2, "told again");
+    assert_eq!(log.lines_with("more records are owed"), 2, "told again");
     // an episode that ends at exactly the bound is not over: going over again is the same episode, told once
     // (one test, as the subscriber of a thread and the cached interest of the callsite must not be set twice)
     let ledger = Arc::new(UsageLedger::new());
     let sink = Arc::new(MemoryUsageSink::new());
     let settings = FlushSettings {
-        max_in_memory: 1,
+        max_queued: Some(1),
         ..FlushSettings::default()
     };
-    let edge = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), settings);
+    let edge = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<MemoryUsageSink>::clone(&sink),
+        settings,
+    );
     sink.script([Err(UsageError::ReadOnly); 2]);
     count(&ledger, "s", "a", 100);
     count(&ledger, "s", "b", 100);
     edge.flush(&waiter).await;
     assert_eq!(
-        log.lines_with("maxEventInMemory"),
+        log.lines_with("more records are owed"),
         3,
         "its own episode: told once"
     );
@@ -519,7 +657,7 @@ async fn the_bound_warning_is_told_once_for_each_episode() {
     edge.flush(&waiter).await;
     assert_eq!(edge.stats().dropped(), 3);
     assert_eq!(
-        log.lines_with("maxEventInMemory"),
+        log.lines_with("more records are owed"),
         3,
         "still told once: the episode did not end"
     );
@@ -635,7 +773,12 @@ async fn a_parked_chunk_stays_owed_when_its_settlement_is_cut() {
         let ledger = Arc::new(UsageLedger::new());
         let sink = Arc::new(LostAnswer::default());
         let waiter = Arc::new(ManualWaiter::new());
-        let flusher = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), quick_retry());
+        let flusher = Flusher::new(
+            "usage",
+            Arc::clone(&ledger),
+            Arc::<LostAnswer>::clone(&sink),
+            quick_retry(),
+        );
         count(&ledger, "s", "a", 100);
         waiter.tick();
         waiter.tick();
@@ -677,7 +820,12 @@ async fn a_final_flush_whose_window_a_settlement_takes_still_owes_what_the_ledge
         let ledger = Arc::new(UsageLedger::new());
         let sink = Arc::new(LostAnswer::default());
         let waiter = ManualWaiter::new();
-        let flusher = Flusher::new("usage", Arc::clone(&ledger), sink.clone(), quick_retry());
+        let flusher = Flusher::new(
+            "usage",
+            Arc::clone(&ledger),
+            Arc::<LostAnswer>::clone(&sink),
+            quick_retry(),
+        );
         count(&ledger, "s", "a", 100);
         waiter.tick();
         waiter.tick();
@@ -772,7 +920,7 @@ async fn queued_counts_each_record_that_is_still_owed_once() {
         let flusher = Arc::new(Flusher::new(
             "usage",
             Arc::clone(&ledger),
-            sink.clone(),
+            Arc::<Gated>::clone(&sink),
             quick_retry(),
         ));
         // "held" is sent after the sets that must be settled before the state is read
@@ -864,7 +1012,7 @@ async fn queued_holds_every_record_of_a_flush_that_starts() {
     ));
     let watch = Arc::new(Watch::default());
     watch.flusher.set(Arc::downgrade(&flusher)).unwrap();
-    flusher.set_tracer(watch.clone());
+    flusher.set_tracer(Arc::<Watch>::clone(&watch));
     for flag in ["a", "b", "c"] {
         count(&ledger, "tenant", flag, 10);
     }

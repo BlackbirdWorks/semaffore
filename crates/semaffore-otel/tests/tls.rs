@@ -19,7 +19,10 @@ struct Log(Arc<Mutex<Vec<u8>>>);
 #[cfg(test)]
 impl Write for Log {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(buf);
         Ok(buf.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -90,7 +93,9 @@ fn collector(authority: Authority) -> (SocketAddr, mpsc::Receiver<String>) {
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(tcp) = stream else { return };
-            let Ok(connection) = rustls::ServerConnection::new(config.clone()) else {
+            let Ok(connection) =
+                rustls::ServerConnection::new(Arc::<rustls::ServerConfig>::clone(&config))
+            else {
                 return;
             };
             let mut tls = rustls::StreamOwned::new(connection, tcp);
@@ -150,6 +155,7 @@ fn one_span(tracer: &OtelTracer) {
         client: None,
         user_agent: None,
         http_version: "1.1",
+        tls: false,
         traceparent: None,
         tracestate: None,
     });

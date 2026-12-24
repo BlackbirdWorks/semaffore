@@ -150,6 +150,8 @@ pub struct Credentials {
     pub external_id: Option<Secret>,
     /// Token file of a web identity.
     pub token_file: Option<String>,
+    /// The token service of `assumeRole` and `webIdentity`, in place of the one of the region.
+    pub sts_endpoint: Option<String>,
     /// Static access key id.
     pub access_key_id: Option<Secret>,
     /// Static secret access key.
@@ -1036,16 +1038,17 @@ fn served_exporters<'de, D: serde::Deserializer<'de>>(
 }
 
 impl Bootstrap {
-    /// Read and validate a bootstrap file.
+    /// Read and validate a bootstrap file, with the command line flags and variables applied over it (semaphore
+    /// `bootstrap.Parse`): a value from there that is refused names its source in the error.
     ///
     /// # Errors
     /// [`ConfigError::NotSupported`] for a setting the relay cannot run without, a YAML error for a syntax, unknown key
-    /// or type problem, [`ConfigError::Invalid`] for a broken rule.
+    /// or type problem, [`ConfigError::Invalid`] for a broken rule or an overridden value that is not allowed.
     ///
     /// # Examples
     ///
     /// ```
-    /// use semaffore_config::Bootstrap;
+    /// use semaffore_config::{Bootstrap, Overrides};
     ///
     /// let yaml = "
     /// version: 2
@@ -1055,19 +1058,10 @@ impl Bootstrap {
     ///   sources:
     ///     - {connection: control, prefix: flagsets/}
     /// ";
-    /// let bootstrap = Bootstrap::from_yaml(yaml)?;
+    /// let bootstrap = Bootstrap::from_yaml_with(yaml, &Overrides::default())?;
     /// assert!(bootstrap.connections.contains_key("control"));
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
-    pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        Self::from_yaml_with(text, &Overrides::default())
-    }
-
-    /// Read and validate a bootstrap file, with the command line flags and variables applied over it (semaphore
-    /// `bootstrap.Parse`): a value from there that is refused names its source in the error.
-    ///
-    /// # Errors
-    /// As [`Bootstrap::from_yaml`]; an overridden value that is not allowed is [`ConfigError::Invalid`].
     pub fn from_yaml_with(text: &str, overrides: &Overrides) -> Result<Self, ConfigError> {
         let empty = || ConfigError::invalid("version", "version 2 required");
         // a connection that cannot be served is told before the typed reading, which may refuse the file for something

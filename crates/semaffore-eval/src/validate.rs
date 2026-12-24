@@ -123,49 +123,25 @@ const PERCENTAGE_MULTIPLIER: f64 = 1000.0;
 const U32_MAX: f64 = 4_294_967_295.0;
 const MAX_PROGRESSIVE_PERCENTAGE: f64 = 100.0;
 
-/// Validate every flag of a file; the findings are sorted by flag key, then in the order of semaphore's checks.
+/// Validate every flag of a file, as the loader does; the findings are sorted by flag key, then in the order of
+/// semaphore's checks.
+///
+/// The checks of the flag model and the checks of `flagspec.ValidateFlags` on the scheduled steps of each flag, which
+/// the flag model does not make.
 ///
 /// # Examples
 ///
 /// ```
 /// use semaffore_config::Flags;
-/// use semaffore_eval::{FindingKind, validate_flags};
+/// use semaffore_eval::{FindingKind, validate_flag_file};
 ///
-/// let valid = Flags::from_yaml("f: {variations: {a: 1}, defaultRule: {variation: a}}")?;
-/// assert!(validate_flags(&valid).is_empty());
+/// let valid = Flags::from_yaml_noting("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
+/// assert!(validate_flag_file(&valid).is_empty());
 ///
-/// let missing_default = Flags::from_yaml("f: {variations: {a: 1}}")?;
-/// let findings = validate_flags(&missing_default);
+/// let missing_default = Flags::from_yaml_noting("f: {variations: {a: 1}}")?.0;
+/// let findings = validate_flag_file(&missing_default);
 /// assert_eq!(findings.len(), 1);
 /// assert_eq!(findings[0].kind, FindingKind::MissingDefaultRule);
-/// # Ok::<(), semaffore_config::ConfigError>(())
-/// ```
-#[must_use]
-pub fn validate_flags(flags: &Flags) -> Vec<FlagFinding> {
-    let mut out = Vec::new();
-    for (key, flag) in &flags.0 {
-        for (path, kind) in validate_flag(flag) {
-            out.push(FlagFinding {
-                flag: key.clone(),
-                path,
-                kind,
-            });
-        }
-    }
-    out
-}
-
-/// What the loader runs on a flag file.
-///
-/// The checks of the flag model ([`validate_flags`]) and the checks of `flagspec.ValidateFlags` on the scheduled steps
-/// of each flag, which the flag model does not make.
-///
-/// ```
-/// use semaffore_config::Flags;
-/// use semaffore_eval::validate_flag_file;
-///
-/// let flags = Flags::from_yaml("f: {variations: {a: 1}, defaultRule: {variation: a}}")?;
-/// assert!(validate_flag_file(&flags).is_empty());
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
 #[must_use]

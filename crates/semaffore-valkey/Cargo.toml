@@ -11,30 +11,30 @@ license.workspace = true
 # the official Valkey client, pinned: a 0.x crate
 valkey-glide = "=0.10.0"
 futures = "0.3"
-arc-swap = "1"
+arc-swap.workspace = true
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
 jiff.workspace = true
 thiserror.workspace = true
-tokio = { version = "1", features = ["fs", "macros", "time", "sync", "net"] }
+tokio = { workspace = true, features = ["fs", "macros", "time", "sync", "net"] }
 # the relay's own dial, to tell why a connection cannot be made (the versions GLIDE already locks)
-rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-native-certs = "0.8"
-base64 = "0.23"
+base64.workspace = true
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
-tracing = "0.1"
+tracing.workspace = true
 
 [features]
 # Tests that start real Valkey servers in Docker (`task test-emulator`).
 emulator = []
 
 [dev-dependencies]
-rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+rcgen.workspace = true
 semaffore-rules = { path = "../semaffore-rules" }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 serde_json.workspace = true
 tempfile = "3"
-tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time", "test-util"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time", "test-util"] }
 
 [lints]
 workspace = true

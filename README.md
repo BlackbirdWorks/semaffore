@@ -15,6 +15,11 @@ ported and tested against semaphore's own documents. There is no server yet.
 - YAML configuration only; the same files that semaphore loads load unchanged.
 - Flag sources: S3. Segments: static, YAML, Valkey (lookup and snapshot).
 - Client API: OFREP only (single and bulk evaluation, API keys, flag sets, ETag, probes).
+- GO Feature Flag providers: the Go one needs remote mode, because its default, in-process mode reads routes this relay
+  does not have; it is tested in that mode. The .NET one asks over OFREP only and is tested too. The Java and JavaScript
+  server ones were run in remote mode only: their cases, written for in-process mode, fail alike here and on semaphore,
+  so they are not tested here. The JavaScript web provider does not work with this relay: it reads `/v1/allflags`,
+  which this relay does not have (it was not run).
 - Valkey usage export, Prometheus metrics, OpenTelemetry tracing on an ops port, hot reload, config sync.
 - `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
 
@@ -24,6 +29,15 @@ ported and tested against semaphore's own documents. There is no server yet.
 - A bootstrap key that semaphore knows and semaffore does not implement is ignored, and one warning at the start names
   it. The start is refused when the relay cannot run without the setting: flags or usage counts through a connection of
   a type with no adapter, Sentinel, a unix socket, `tls.serverName`, an S3 `caBundleFile`.
+
+## Known differences
+
+- An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
+  `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
+- A `trim-lower` segment id is lowercased with the Unicode tables of the Rust toolchain: 20 recently added letters are
+  lowercased here and left as they are by semaphore, so an id with one of them is looked up under another key. The
+  case-insensitive string operators of targeting queries use the same mapping, so a value with one of these letters can
+  match here and not in semaphore.
 
 ## Build, test, lint
 
@@ -117,16 +131,13 @@ The claude-review workflow posts one review comment on the owner's pull requests
     version tag, the moving tags (`vX.Y`, `vX`, `latest`), and the release is made public last, so a public release
     always has its image tags.
   - Remove leftover staging images by hand (a failed cleanup, a cancelled run): `gh api --paginate /orgs/BlackbirdWorks/packages/container/semaffore/versions |
-    .github/ci-scripts/staging-versions.sh` prints the ids of the package versions whose tags are all `staging-*`, then
+    toolkit release staging-versions` prints the ids of the package versions whose tags are all `staging-*`, then
     `gh api -X DELETE /orgs/BlackbirdWorks/packages/container/semaffore/versions/<id>` for each. A released image keeps
     its `staging-*` tag: GHCR deletes whole package versions, there is no call that removes a single tag, and the
-    version also holds `vX.Y.Z`, so the script never selects it. That tag is harmless: it is not a version and no
+    version also holds `vX.Y.Z`, so the command never selects it. That tag is harmless: it is not a version and no
     tool resolves it.
 - Pre-releases publish the image under `vX.Y.Z-rc.N` only and are marked as pre-releases on GitHub.
-- Every pull request runs the tests of the release scripts (`.github/ci-scripts/test-release-scripts.sh`, in the CI
-  job `actionlint`: version plan, tag creation on rerun, moving image tags never backwards). CI does not build the
-  release: a dry run of the release workflow does. `task release-check` checks the configuration,
-  `task release-snapshot` builds a snapshot into `dist/`.
+- Every pull request runs `.github/ci-scripts/test-release-scripts.sh` (in the CI job `actionlint`) for the repo-specific release scripts (`import-binary.sh`, `pgo-train.sh`), while shared release helper logic (version plan, tag creation on rerun, moving image tags never backwards) is tested in `BlackbirdWorks/toolkit`. CI does not build the release: a dry run of the release workflow does. `task release-check` checks the configuration, `task release-snapshot` builds a snapshot into `dist/`.
 
 ## Rules
 

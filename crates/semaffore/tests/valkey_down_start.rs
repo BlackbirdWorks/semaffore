@@ -3,15 +3,18 @@
 //! semaphore does with `startup: skip`, the default.
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use semaffore::wire::from_bootstrap;
-use semaffore_config::Bootstrap;
+use from_bootstrap::from_bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, router, serve};
-use semaffore_testhelpers::{FixedClock, free_port};
+use semaffore_http::server::{AppState, router};
+use semaffore_testhelpers::serve;
+use semaffore_testhelpers::{FixedClock, free_port, scaled};
 use tokio::net::TcpListener;
 
 const FLAGS: &str = "gated:\n  variations: {a: A, b: B}\n  targeting:\n    - {name: in-beta, query: 'userId in segment(\"beta\")', variation: a}\n  defaultRule: {name: default, variation: b}\n";
@@ -19,6 +22,12 @@ const FLAGS: &str = "gated:\n  variations: {a: A, b: B}\n  targeting:\n    - {na
 /// The longest the start and the first answer may take. The connect, I/O and lookup timeouts of the store below are all
 /// longer, so a start or an answer that waited for the dial or for any of these timeouts fails.
 const BOUND: Duration = Duration::from_secs(30);
+
+/// [`BOUND`] for a sanitized build, kept below the 60 s of the store timeouts (the longest `timeouts.io` takes), or a
+/// start that waited for one of them would pass.
+fn bound() -> Duration {
+    scaled(BOUND).min(Duration::from_secs(50))
+}
 
 #[tokio::test]
 async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first_answer() {
@@ -46,13 +55,13 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
     );
     let began = Instant::now();
     let parts = Box::pin(from_bootstrap(
-        &Bootstrap::from_yaml(&yaml).unwrap(),
+        &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
         &|_| None,
     ))
     .await
     .unwrap();
     assert!(
-        began.elapsed() < BOUND,
+        began.elapsed() < bound(),
         "the wiring took {:?}",
         began.elapsed()
     );
@@ -68,7 +77,7 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
     let began = Instant::now();
     loader.pass().await;
     assert!(
-        began.elapsed() < BOUND,
+        began.elapsed() < bound(),
         "the pass took {:?}",
         began.elapsed()
     );
@@ -89,7 +98,7 @@ async fn a_store_that_refuses_at_the_start_holds_neither_the_start_nor_the_first
     let probe = http.get(format!("{base}/readyz")).send().await.unwrap();
     assert_eq!(probe.status(), 200, "the relay is not ready");
     let answer = tokio::time::timeout(
-        BOUND,
+        bound(),
         http.post(format!("{base}/ofrep/v1/evaluate/flags/gated"))
             .header("Content-Type", "application/json")
             .body(r#"{"context":{"userId":"alice"}}"#)

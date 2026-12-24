@@ -6,19 +6,22 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use semaffore_config::SegmentsDocument;
 use semaffore_core::poll::{Class, TimerWaiter};
 use semaffore_core::segments::{
     Breaker, BreakerState, BreakerTuning, CallBound, Command, ConnStates, Outcome, Reply,
     SegmentSetup, Store, StoreError,
 };
 use semaffore_core::source::BoxFuture;
+use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::ManualTicker;
 
 use BreakerState::{Closed, HalfOpen, Open};
 use Outcome::{Failure, Neutral, Success};
+
+/// No span: the calls of these rows are not traced.
+static OFF: Trace = Trace::off();
 
 const COOLDOWN: Duration = Duration::from_secs(10);
 /// One lookup segment with no cache, so every evaluation asks.
@@ -177,7 +180,10 @@ async fn of_many_tasks_at_the_half_open_moment_exactly_one_probes() {
         let start = Arc::new(tokio::sync::Barrier::new(TASKS));
         let mut tasks = tokio::task::JoinSet::new();
         for _ in 0..TASKS {
-            let (breaker, start) = (breaker.clone(), start.clone());
+            let (breaker, start) = (
+                Arc::<Breaker>::clone(&breaker),
+                Arc::<tokio::sync::Barrier>::clone(&start),
+            );
             tasks.spawn(async move {
                 start.wait().await;
                 breaker.allow(COOLDOWN)
@@ -298,24 +304,27 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
     for case in cases {
         let clock = Arc::new(ManualTicker::default());
         let store = Arc::new(Switched::default());
-        let dynamic: Arc<dyn Store> = store.clone();
+        let dynamic: Arc<dyn Store> = Arc::<Switched>::clone(&store);
         let setup = SegmentSetup {
             stores: BTreeMap::from([("c".to_owned(), dynamic)]),
             prefixes: BTreeMap::new(),
-            clock: clock.clone(),
+            clock: Arc::<ManualTicker>::clone(&clock),
             lru: None,
             max_id: 0,
             states: ConnStates::default(),
             call: CallBound::new(None, Arc::new(TimerWaiter)).with_breaker(case.tuning),
         };
-        let parsed = SegmentsDocument::from_yaml(DOCUMENT).unwrap();
+        let parsed = semaffore_testhelpers::segments_document(
+            &semaffore_testhelpers::segments_file(DOCUMENT),
+        )
+        .unwrap();
         let segments = setup.build(&parsed.segments);
         let mut now = 0;
         for (at, step) in case.steps.into_iter().enumerate() {
             clock.advance(Duration::from_secs(step.at.saturating_sub(now)));
             now = step.at;
             store.down.store(step.down, Ordering::SeqCst);
-            let got = segments.prefetch(&[("s", "bob")]).await;
+            let got = segments.prefetch_traced(&[("s", "bob")], &OFF).await;
             let answer = got.state("s", Some(&serde_json::json!("bob")));
             assert_eq!(
                 (
@@ -335,30 +344,34 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
 async fn a_probe_that_nobody_waits_for_leaves_the_next_call_to_probe() {
     let clock = Arc::new(ManualTicker::default());
     let store = Arc::new(Switched::default());
-    let dynamic: Arc<dyn Store> = store.clone();
+    let dynamic: Arc<dyn Store> = Arc::<Switched>::clone(&store);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
         prefixes: BTreeMap::new(),
-        clock: clock.clone(),
+        clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
         states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter))
             .with_breaker(Some(BreakerTuning::new(Some(1), Some(COOLDOWN)))),
     };
-    let segments = setup.build(&SegmentsDocument::from_yaml(DOCUMENT).unwrap().segments);
+    let segments = setup.build(
+        &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(DOCUMENT))
+            .unwrap()
+            .segments,
+    );
     store.down.store(true, Ordering::SeqCst);
-    segments.prefetch(&[("s", "bob")]).await;
+    segments.prefetch_traced(&[("s", "bob")], &OFF).await;
     clock.advance(COOLDOWN);
     store.down.store(false, Ordering::SeqCst);
     store.hang.store(true, Ordering::SeqCst);
     tokio::select! {
         biased;
-        _ = segments.prefetch(&[("s", "bob")]) => {}
+        _ = segments.prefetch_traced(&[("s", "bob")], &OFF) => {}
         () = std::future::ready(()) => {}
     }
     store.hang.store(false, Ordering::SeqCst);
-    let got = segments.prefetch(&[("s", "bob")]).await;
+    let got = segments.prefetch_traced(&[("s", "bob")], &OFF).await;
     assert_eq!(
         (
             got.state("s", Some(&serde_json::json!("bob"))),
@@ -432,7 +445,7 @@ fn a_revived_breaker_probes_at_once_and_once() {
 async fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
     let clock = Arc::new(ManualTicker::default());
     let store = Arc::new(Switched::default());
-    let dynamic: Arc<dyn Store> = store.clone();
+    let dynamic: Arc<dyn Store> = Arc::<Switched>::clone(&store);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
         prefixes: BTreeMap::new(),
@@ -443,9 +456,13 @@ async fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
         call: CallBound::new(None, Arc::new(TimerWaiter))
             .with_breaker(Some(BreakerTuning::new(Some(5), Some(COOLDOWN * 30)))),
     };
-    let segments = setup.build(&SegmentsDocument::from_yaml(DOCUMENT).unwrap().segments);
+    let segments = setup.build(
+        &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(DOCUMENT))
+            .unwrap()
+            .segments,
+    );
     let ask = async || {
-        let got = segments.prefetch(&[("s", "bob")]).await;
+        let got = segments.prefetch_traced(&[("s", "bob")], &OFF).await;
         (
             got.state("s", Some(&serde_json::json!("bob"))),
             store.calls.load(Ordering::SeqCst),

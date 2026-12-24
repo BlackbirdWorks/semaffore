@@ -7,16 +7,19 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use semaffore_config::SegmentsDocument;
 use semaffore_core::poll::{Class, TimerWaiter};
 use semaffore_core::segments::{
     CallBound, Command, ConnStates, Prefetched, Reply, SegmentSetup, Segments, Store, StoreError,
 };
 use semaffore_core::source::BoxFuture;
+use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::ManualTicker;
 use tokio::sync::Semaphore;
+
+/// No span: the calls of these rows are not traced.
+static OFF: Trace = Trace::off();
 
 const DOCUMENT: &str =
     "segments:\n  - {name: s, connection: c, mode: lookup, onError: member, lru: {hold: false}}\n";
@@ -75,7 +78,7 @@ fn store() -> Arc<Gated> {
 
 fn gated() -> (Arc<Gated>, Segments) {
     let store = store();
-    let dynamic: Arc<dyn Store> = store.clone();
+    let dynamic: Arc<dyn Store> = Arc::<Gated>::clone(&store);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
         prefixes: BTreeMap::new(),
@@ -85,8 +88,9 @@ fn gated() -> (Arc<Gated>, Segments) {
         states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
     };
-    let definitions = SegmentsDocument::from_yaml(DOCUMENT)
-        .map_or_else(|_| Vec::new(), |document| document.segments);
+    let definitions =
+        semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(DOCUMENT))
+            .map_or_else(|_| Vec::new(), |document| document.segments);
     let segments = setup.build(&definitions);
     (store, segments)
 }
@@ -151,8 +155,8 @@ async fn concurrent_lookups_of_one_id_share_the_call() {
         store.down.store(case.down, Ordering::SeqCst);
         let first_ids = [("s", "alice")];
         let second_ids = [("s", case.second)];
-        let mut first = pin!(segments.prefetch(&first_ids));
-        let mut second = pin!(segments.prefetch(&second_ids));
+        let mut first = pin!(segments.prefetch_traced(&first_ids, &OFF));
+        let mut second = pin!(segments.prefetch_traced(&second_ids, &OFF));
         start(first.as_mut()).await;
         start(second.as_mut()).await;
         store.gate.add_permits(2);
@@ -173,9 +177,9 @@ async fn concurrent_lookups_of_one_id_share_the_call() {
 async fn a_waiter_takes_over_a_call_whose_evaluation_went_away() {
     let (store, segments) = gated();
     let ids = [("s", "alice")];
-    let mut second = pin!(segments.prefetch(&ids));
+    let mut second = pin!(segments.prefetch_traced(&ids, &OFF));
     {
-        let mut first = pin!(segments.prefetch(&ids));
+        let mut first = pin!(segments.prefetch_traced(&ids, &OFF));
         start(first.as_mut()).await;
         start(second.as_mut()).await;
     }
@@ -227,7 +231,7 @@ impl Store for HalfAnswering {
 #[tokio::test]
 async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_segment() {
     let gate = Arc::new(HalfAnswering(Semaphore::new(0)));
-    let dynamic: Arc<dyn Store> = gate.clone();
+    let dynamic: Arc<dyn Store> = Arc::<HalfAnswering>::clone(&gate);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
         prefixes: BTreeMap::new(),
@@ -239,7 +243,8 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
     };
     let yaml = "segments:\n  - {name: s, connection: c, mode: lookup, lru: {enabled: false, hold: false}}\n  - {name: t, connection: c, mode: lookup, onError: member, lru: {enabled: false, hold: false}}\n";
     let definitions =
-        SegmentsDocument::from_yaml(yaml).map_or_else(|_| Vec::new(), |document| document.segments);
+        semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
+            .map_or_else(|_| Vec::new(), |document| document.segments);
     let segments = setup.build(&definitions);
     let ids = [("s", "u"), ("t", "u")];
     let states = |got: &Prefetched| {
@@ -247,8 +252,8 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
         (got.state("s", Some(&id)), got.state("t", Some(&id)))
     };
 
-    let mut first = pin!(segments.prefetch(&ids));
-    let mut second = pin!(segments.prefetch(&ids));
+    let mut first = pin!(segments.prefetch_traced(&ids, &OFF));
+    let mut second = pin!(segments.prefetch_traced(&ids, &OFF));
     start(first.as_mut()).await;
     start(second.as_mut()).await;
     gate.0.add_permits(100);
@@ -257,10 +262,10 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
 
     // past the five failures that open a breaker by default
     for n in 0..8 {
-        let got = segments.prefetch(&ids).await;
+        let got = segments.prefetch_traced(&ids, &OFF).await;
         assert_eq!(states(&got), (Member, Member), "evaluation {n}");
     }
-    let got = segments.prefetch(&[("s", "u")]).await;
+    let got = segments.prefetch_traced(&[("s", "u")], &OFF).await;
     assert_eq!(
         (got.tally().failed, got.tally().store_calls),
         (false, 1),
@@ -273,7 +278,7 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
 #[tokio::test]
 async fn a_hung_store_does_not_delay_a_waiter_on_a_healthy_one() {
     let (hung, healthy) = (store(), store());
-    let dynamic = |store: &Arc<Gated>| -> Arc<dyn Store> { store.clone() };
+    let dynamic = |store: &Arc<Gated>| -> Arc<dyn Store> { Arc::<Gated>::clone(store) };
     let setup = SegmentSetup {
         stores: BTreeMap::from([
             ("hung".to_owned(), dynamic(&hung)),
@@ -288,12 +293,13 @@ async fn a_hung_store_does_not_delay_a_waiter_on_a_healthy_one() {
     };
     let yaml = "segments:\n  - {name: a, connection: hung, mode: lookup, lru: {hold: false}}\n  - {name: b, connection: healthy, mode: lookup, lru: {hold: false}}\n";
     let definitions =
-        SegmentsDocument::from_yaml(yaml).map_or_else(|_| Vec::new(), |document| document.segments);
+        semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
+            .map_or_else(|_| Vec::new(), |document| document.segments);
     let segments = setup.build(&definitions);
     let ids = [("a", "alice"), ("b", "alice")];
     let healthy_ids = [("b", "alice")];
-    let mut first = pin!(segments.prefetch(&ids));
-    let mut second = pin!(segments.prefetch(&healthy_ids));
+    let mut first = pin!(segments.prefetch_traced(&ids, &OFF));
+    let mut second = pin!(segments.prefetch_traced(&healthy_ids, &OFF));
     start(first.as_mut()).await;
     start(second.as_mut()).await;
     let calls = |store: &Gated| store.calls.load(Ordering::SeqCst);

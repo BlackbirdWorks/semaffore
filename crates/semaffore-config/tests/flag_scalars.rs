@@ -1,6 +1,6 @@
 //! Plain scalars of a variation read as `gopkg.in/yaml.v3` reads them (rows run through semaphore's reader).
 
-use semaffore_config::{ConfigError, Flags};
+use semaffore_config::ConfigError;
 use yaml_serde::Value;
 
 enum Want {
@@ -13,7 +13,7 @@ enum Want {
 fn read(input: &str) -> Result<Value, ConfigError> {
     let text =
         format!("f:\n  variations: {{a: {input}}}\n  defaultRule: {{name: d, variation: a}}\n");
-    let flags = Flags::from_yaml(&text)?;
+    let flags = semaffore_testhelpers::flags(&text)?;
     Ok(flags
         .0
         .get("f")
@@ -101,7 +101,7 @@ fn variation_scalars_resolve_as_yaml_v3_does() {
 #[test]
 fn nested_and_scheduled_variations_resolve_too() {
     let text = "f:\n  variations: {a: [1_000, \"010\"], b: {k: 010}}\n  defaultRule: {name: d, variation: a}\n  scheduledRollout:\n    - date: 2030-01-01T00:00:00Z\n      variations: {a: 1_0}\n";
-    let flags = Flags::from_yaml(text).expect("reads");
+    let flags = semaffore_testhelpers::flags(text).expect("reads");
     let flag = flags.0.get("f").expect("flag");
     let variations = flag.variations().expect("variations");
     assert_eq!(
@@ -153,7 +153,7 @@ fn a_question_mark_in_a_plain_flow_scalar_is_refused_as_yaml_v3_refuses_it() {
             "f:\n  variations:\n    a: {}\n  defaultRule:\n    variation: a\n",
             case.value
         );
-        let got = Flags::from_yaml(&text);
+        let got = semaffore_testhelpers::flags(&text);
         if case.refused {
             assert!(
                 matches!(got, Err(ConfigError::Yaml(_))),

@@ -31,7 +31,6 @@ fn exercise(text: String, context: Map<String, Value>) {
                     let _ = query.subjects(&ctx);
                 }
             }
-            assert_eq!(query.segment_names().count(), query.segment_names().count());
         }
     });
 }
@@ -227,9 +226,43 @@ fn the_go_corpus_and_the_go_rows_never_panic() {
         exercise(text.clone(), Map::new());
         // every cut natively, a few under Miri
         for cut in (0..=text.len().min(300)).step_by(if cfg!(miri) { 97 } else { 1 }) {
-            if text.is_char_boundary(cut) {
-                exercise(text[..cut].to_owned(), Map::new());
+            if let Some(head) = text.get(..cut) {
+                exercise(head.to_owned(), Map::new());
             }
         }
     }
+}
+
+/// Every seed of the `rule_expression` fuzz target, read as the target reads it (the text before the first NUL), is a
+/// rule that the parser accepts, so a run starts past it. The one that is refused is named with its reason.
+#[test]
+#[cfg_attr(miri, ignore = "reads a directory, which Miri isolation refuses")]
+fn the_text_seeds_of_the_fuzz_target_parse() {
+    // the Go corpus entry of `FuzzNewEvaluator` as written: a text that the parser must refuse without a panic
+    const REFUSED: &str = "go_new_evaluator";
+    let dir = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fuzz/corpus/rule_expression"
+    );
+    let go = gofuzz::bytes(include_str!("fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e"));
+    let mut seen = 0;
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().into_string().unwrap();
+        // libFuzzer names what a local run finds by its SHA-1: not a seed of the repository
+        if name.len() == 40 && name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            continue;
+        }
+        let data = std::fs::read(entry.path()).unwrap();
+        let head = data.split(|b| *b == 0).next().unwrap_or_default();
+        let parsed = Query::parse(&String::from_utf8_lossy(head)).map(|_| ());
+        if name == REFUSED {
+            assert_eq!(go, [data], "{name} is the Go entry");
+            assert!(parsed.is_err(), "{name}");
+        } else {
+            assert_eq!(parsed, Ok(()), "{name}");
+        }
+        seen += 1;
+    }
+    assert_eq!(seen, 5, "a new seed is read by this row: update the count");
 }

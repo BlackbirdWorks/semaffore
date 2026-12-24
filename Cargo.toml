@@ -27,6 +27,21 @@ publish = false
 license = "MIT"
 
 [workspace.dependencies]
+# default features off where a crate picks its own: each crate names its features
+tokio = { version = "1", default-features = false }
+tracing = "0.1"
+reqwest = { version = "0.13", default-features = false }
+rustls = { version = "0.23", default-features = false }
+axum = { version = "0.8", default-features = false }
+arc-swap = "1"
+sha2 = "0.11"
+# one pin for the OpenTelemetry crates, so an upgrade misses none
+opentelemetry = { version = "=0.33.1", default-features = false }
+opentelemetry_sdk = { version = "=0.33.1", default-features = false }
+opentelemetry-otlp = { version = "=0.33.1", default-features = false }
+opentelemetry-http = { version = "=0.33.1", default-features = false }
+opentelemetry-propagator-b3 = "=0.33.1"
+opentelemetry-semantic-conventions = "=0.33.1"
 jiff = { version = "1", default-features = false, features = ["std"] }
 serde = { version = "1", features = ["derive"] }
 yaml_serde = "0.10"
@@ -38,6 +53,8 @@ thiserror = "2"
 # the segment answer cache: constant time hit and eviction (it is already in the tree through the AWS SDK)
 lru = "0.19"
 base64 = "0.23"
+# test certificates only
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
 # dev-dependency only: the property tests of the parsers of outside input (AGENTS.md "Fuzz and property tests"); no default
 # features, so no fork or timeout support and no extra crates
 proptest = { version = "1", default-features = false, features = ["std"] }
@@ -48,6 +65,7 @@ unsafe_code = "forbid"
 missing_docs = "deny"
 unreachable_pub = "deny"
 unused_crate_dependencies = "deny"
+unused_qualifications = "deny"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }
@@ -67,6 +85,16 @@ print_stdout = "deny"
 print_stderr = "deny"
 as_conversions = "deny"
 arithmetic_side_effects = "deny"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+mem_forget = "deny"
+rc_mutex = "deny"
+unwrap_in_result = "deny"
+unused_result_ok = "deny"
+large_futures = "deny"
+large_stack_frames = "deny"
+string_slice = "deny"
+clone_on_ref_ptr = "deny"
 
 # Release binaries carry no debug symbols; build and registry paths are remapped by the release build (.goreleaser.yaml).
 # Whole-program optimisation: most of a request is library code (HTTP parsing, routing, runtime). Unwinding stays, the

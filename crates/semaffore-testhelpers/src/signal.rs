@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use crate::{scaled, slow_factor};
 
 /// How long a thread of the process may take to park in `epoll_wait`, before [`scaled`].
-const BOUND: Duration = Duration::from_secs(20);
+const BOUND: Duration = Duration::from_secs(60);
 
 /// The id `kill` is given for the process `pid`: the process, except in a sanitized build (`SEMAFFORE_TEST_SLOW`).
 /// `None` when no thread of a sanitized process waits in `epoll_wait` within the bound.

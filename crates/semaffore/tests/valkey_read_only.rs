@@ -4,16 +4,19 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
 use std::process::Command as Process;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore::wire::from_bootstrap;
-use semaffore_config::Bootstrap;
+use from_bootstrap::from_bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::segments::default_key;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, router, serve};
+use semaffore_http::server::{AppState, router};
+use semaffore_testhelpers::serve;
 use semaffore_testhelpers::{FixedClock, wait_until};
 use tokio::net::TcpListener;
 
@@ -38,8 +41,11 @@ impl Server {
         let port = free_port();
         let name = format!("semaffore-ro-{}-{tag}", std::process::id());
         let port_text = port.to_string();
+        let owner = semaffore_testhelpers::containers::owned();
         let mut args = vec![
             "run",
+            "--label",
+            &owner,
             "--rm",
             "-d",
             "--network",
@@ -123,7 +129,7 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
         dir.path().display(),
         replica.port
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
         .await
         .unwrap();
@@ -207,7 +213,7 @@ async fn lookup_state(port: u16) -> (AppState, tempfile::TempDir) {
         port
     );
     let parts = Box::pin(from_bootstrap(
-        &Bootstrap::from_yaml(&yaml).unwrap(),
+        &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
         &|_| None,
     ))
     .await
@@ -262,7 +268,7 @@ async fn the_real_valkey_adapter_has_its_client_span_under_the_lookup_span() {
         },
         exporter.clone(),
     ));
-    let shared: SharedTracer = tracer.clone();
+    let shared: SharedTracer = Arc::<OtelTracer>::clone(&tracer);
     let app = Traced::new(router(state), shared);
     // a member the LRU has not seen asks the store again
     for (path, user, lookups_parent) in [

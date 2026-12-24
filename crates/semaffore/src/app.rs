@@ -13,13 +13,13 @@ use tokio::task::JoinSet;
 use crate::describe;
 
 use crate::reload;
-use crate::wire::{Parts, WireError, check_roots, from_bootstrap_traced, with_cache};
+use crate::wire::{Parts, WireError, check_roots, from_bootstrap, with_cache};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{
     Awaited, CHECK_BOUND, Checked, MetaWatch, PollSettings, Polling, Spread, StartFailed,
-    StartGate, Tally, TimerWaiter, Waiter, run_after_connections_refreshable, run_check_counted,
+    StartGate, Tally, TimerWaiter, Waiter, run_after_connections_refreshable, run_check,
     run_holder_traced, run_meta_watch,
 };
 use semaffore_core::ratelimit::{Elapsed, Monotonic};
@@ -53,7 +53,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 pub enum RunError {
     /// The bootstrap file could not be read.
     #[error("reading the bootstrap file: {0}")]
-    Read(#[from] std::io::Error),
+    Read(#[from] io::Error),
     /// The bootstrap file is not valid.
     #[error("bootstrap file: {0}")]
     Config(#[from] ConfigError),
@@ -68,7 +68,7 @@ pub enum RunError {
         /// Its address.
         address: String,
         /// The I/O error.
-        source: std::io::Error,
+        source: io::Error,
     },
     /// The flag sources were not all read inside `startTimeout`: the start ends with this, as semaphore's does
     /// (`Core.failStart` wraps `ErrStartFailed` around `flagdata.StartError`).
@@ -221,20 +221,6 @@ fn timed_places(count: usize, interval: Duration) -> (Places, Arc<dyn Elapsed>) 
     (Places::new(count, interval, &clock, &waiter), clock)
 }
 
-/// [`run_with`] with no flag and no variable over the file.
-///
-/// # Errors
-/// As [`run_with`].
-pub async fn run(config: &Path, var: Arc<Lookup>) -> Result<(), RunError> {
-    Box::pin(run_with(
-        config,
-        &Overrides::default(),
-        &Variables::default(),
-        var,
-    ))
-    .await
-}
-
 /// The registry and the probe facts that the tasks share.
 fn shared_state(parts: &Parts) -> (Arc<Registry>, Arc<Status>) {
     let status = Arc::new(Status::new());
@@ -296,13 +282,7 @@ async fn wired(
 ) -> Result<(Telemetry, Parts), RunError> {
     let version = format!("v{VERSION}");
     let telemetry = Telemetry::start(bootstrap, &version, variables).await?;
-    match Box::pin(from_bootstrap_traced(
-        bootstrap,
-        var,
-        telemetry.tracer.as_ref(),
-    ))
-    .await
-    {
+    match Box::pin(from_bootstrap(bootstrap, var, telemetry.tracer.as_ref())).await {
         Ok(parts) => Ok((telemetry, parts)),
         Err(error) => {
             // the exporters hold a blocking client: they end off the runtime, and send what the dials traced
@@ -414,11 +394,11 @@ pub async fn run_with(
         Arc::clone(&status),
         signals.signalled.clone(),
         parts.start_timeout,
+        &TimerWaiter,
     );
     let gate = start_failure(failed_rx, signals.signalled);
-    let both = serve_listeners(listeners, state, signals.drained, telemetry.tracer.clone());
     let outcome = tokio::select! {
-        result = both => result,
+        result = serve_listeners(listeners, state, signals.drained, telemetry.tracer.clone()) => result,
         ended = first_start_end(gate, watchdog) => ended,
         _ = hard_rx.wait_for(|hard| *hard) => Err(RunError::HardStop),
     };
@@ -438,7 +418,7 @@ pub async fn run_with(
             ended,
             telemetry,
             bound: parts.shutdown_timeout,
-            drained_at: signals.drained_at.clone(),
+            drained_at: Arc::<OnceLock<tokio::time::Instant>>::clone(&signals.drained_at),
         },
         hard_rx,
         signals.task,
@@ -488,7 +468,7 @@ fn trace_flusher(flusher: Option<&Arc<Flusher>>, telemetry: &Telemetry) {
 }
 
 /// The stores with a start-up check: the shutdown closes the tasks they own.
-fn held_stores(parts: &crate::wire::Parts) -> Vec<Arc<dyn Awaited>> {
+fn held_stores(parts: &Parts) -> Vec<Arc<dyn Awaited>> {
     parts
         .waits
         .iter()
@@ -694,7 +674,7 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
 /// The reload task: every SIGHUP reads the bootstrap file again (semaphore `relay.reload`). Once a stop signal came,
 /// a SIGHUP is neither read nor logged, as in semaphore.
 fn spawn_reload(
-    hangup: std::io::Result<tokio::signal::unix::Signal>,
+    hangup: io::Result<tokio::signal::unix::Signal>,
     (config, overrides, running, var): (&Path, &Overrides, Bootstrap, Arc<Lookup>),
     (sources, stop, signals, state): (
         watch::Sender<Vec<SetSource>>,
@@ -1025,7 +1005,7 @@ fn spawn_checkers(
     checks: Vec<(String, Arc<dyn Awaited>)>,
     stop: &watch::Sender<bool>,
     tally: &Arc<Tally>,
-) -> Vec<tokio::task::JoinHandle<()>> {
+) -> Vec<JoinHandle<()>> {
     checks
         .into_iter()
         .map(|(name, store)| {
@@ -1040,7 +1020,7 @@ fn spawn_checkers(
                     store: store.as_ref(),
                     bound,
                 };
-                run_check_counted(checked, &TimerWaiter, stopped, &tally).await;
+                run_check(checked, &TimerWaiter, stopped, &tally).await;
             })
         })
         .collect()
@@ -1051,35 +1031,65 @@ fn spawn_checkers(
 /// It covers only the first read of the flag sources (semaphore `flagdata` `Consumer`): it never reports a connection.
 /// The wait for the connections owns its own deadline (`Gate`): while it waits, the connection that does not answer
 /// ends the start at its own bound with its own text, so this deadline does not fall before it.
-async fn start_watchdog(
+///
+/// # Errors
+/// [`RunError::StartTimeout`] when the deadline fell and a flag source was still unread, and no stop was asked.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use std::time::Duration;
+///
+/// use semaffore::app::start_watchdog;
+/// use semaffore_core::poll::TimerWaiter;
+/// use semaffore_core::state::Status;
+///
+/// let (_stop, signal) = tokio::sync::watch::channel(false);
+/// let watchdog = start_watchdog(Arc::new(Status::new()), signal, Duration::from_secs(30), &TimerWaiter);
+/// drop(watchdog);
+/// ```
+pub async fn start_watchdog(
     status: Arc<Status>,
     mut signal_rx: watch::Receiver<bool>,
     deadline: Duration,
+    waiter: &dyn Waiter,
 ) -> Result<(), RunError> {
+    // subscribed before the first look, so no pass is missed
+    let mut passes = status.subscribe();
     let read = async {
         while !status.flag_sources_read() {
-            tokio::time::sleep(Duration::from_millis(200)).await;
+            if passes.changed().await.is_err() {
+                return std::future::pending().await;
+            }
         }
     };
-    let gate_done = async {
+    let expired = async {
+        waiter.wait(deadline).await;
         while status.is_waiting() {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            waiter.wait(Duration::from_millis(20)).await;
         }
     };
     tokio::select! {
-        () = read => std::future::pending::<Result<(), RunError>>().await,
-        () = async {
-            tokio::time::sleep(deadline).await;
-            gate_done.await;
-        } => {
-            // semaphore `Consumer.noteTimeout`: the one line of the bound
-            tracing::error!(
-                "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
-            );
-            Err(RunError::StartTimeout)
+        // a stop wins over the deadline (semaphore: a run that ends is a stop, not a start timeout); the deadline wins
+        // over the read: with both ready, the check below decides, and its row runs it every time
+        biased;
+        _ = signal_rx.changed() => {}
+        () = expired => {
+            // a source read just as the deadline fell made the start
+            if !status.flag_sources_read() {
+                // semaphore `Consumer.noteTimeout`: the one line of the bound
+                // the bound in force, so that an operator sees which value ended the start
+                tracing::error!(
+                    startTimeout = ?deadline,
+                    "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
+                );
+                return Err(RunError::StartTimeout);
+            }
         }
-        _ = signal_rx.changed() => std::future::pending::<Result<(), RunError>>().await,
+        () = read => {}
     }
+    std::future::pending().await
 }
 
 /// Bind a listener; the error names the role and the address.
@@ -1426,7 +1436,9 @@ impl Telemetry {
         let tracing = bootstrap.observability.tracing.as_ref();
         let traces_on = semaffore_otel::enabled(tracing, variables);
         let metrics_on = semaffore_otel::metrics_enabled(tracing, variables);
+        let info = describe::of_bootstrap(bootstrap, variables);
         if !traces_on && !metrics_on {
+            describe::log_start(&info, tracing, variables);
             return Ok(Self {
                 tracer: None,
                 otel: None,
@@ -1439,14 +1451,6 @@ impl Telemetry {
         // the exporters hold a blocking HTTP client: it is built (and, on a failed build, dropped) off the runtime
         let handle = tokio::runtime::Handle::current();
         let built = tokio::task::spawn_blocking(move || {
-            let otel = if traces_on {
-                Some(Arc::new(
-                    OtelTracer::otlp(&settings)
-                        .map_err(|error| WireError::Telemetry(error.to_string()))?,
-                ))
-            } else {
-                None
-            };
             let metrics = if metrics_on {
                 Some(
                     RuntimeMetrics::otlp(&settings, &handle)
@@ -1455,11 +1459,23 @@ impl Telemetry {
             } else {
                 None
             };
+            let otel = if traces_on {
+                let tracer = OtelTracer::otlp(&settings)
+                    .map_err(|error| WireError::Telemetry(error.to_string()))?;
+                // the request duration is recorded by the server span, so only a traced relay has it, as semaphore
+                Some(Arc::new(match &metrics {
+                    Some(metrics) => tracer.with_meter_provider(&metrics.meter_provider()),
+                    None => tracer,
+                }))
+            } else {
+                None
+            };
             Ok::<_, WireError>((otel, metrics))
         })
         .await
         .map_err(|_| WireError::Telemetry("building the exporters did not finish".to_owned()))?;
         let (otel, metrics) = built?;
+        describe::log_start(&info, tracing, variables);
         let tracer: Option<SharedTracer> = otel.clone().map(|otel| {
             let shared: SharedTracer = otel;
             shared

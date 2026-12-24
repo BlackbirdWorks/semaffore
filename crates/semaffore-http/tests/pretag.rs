@@ -10,7 +10,7 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use jiff::Timestamp;
-use semaffore_config::{ApiKey, Flags};
+use semaffore_config::ApiKey;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Segments};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
@@ -85,7 +85,7 @@ impl Clock for StepClock {
 }
 
 fn set(name: &str, keys: &[&str], yaml: &str, members: &str) -> FlagSetState {
-    let flags = Flags::from_yaml(yaml).map_or_default(|flags| flags.0);
+    let flags = semaffore_testhelpers::flags(yaml).map_or_default(|flags| flags.0);
     assert!(!flags.is_empty(), "the flag file of the test is read");
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
@@ -98,7 +98,7 @@ fn set(name: &str, keys: &[&str], yaml: &str, members: &str) -> FlagSetState {
     let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
     segments.add_store("v", Arc::new(MemoryStore::new()));
     segments.add_static("beta", [members.to_owned()]);
-    FlagSetState::new(
+    semaffore_testhelpers::flag_set(
         name.to_owned(),
         keys.iter().map(|&k| ApiKey::from(key(k))).collect(),
         (flags, queries),
@@ -139,7 +139,7 @@ fn relay_with(yaml: &str, size: usize) -> Relay {
         state: AppState {
             registry,
             status: Arc::new(Status::new()),
-            clock: clock.clone(),
+            clock: Arc::<StepClock>::clone(&clock),
             settings: Arc::new(settings),
         },
         memo,

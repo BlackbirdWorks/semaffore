@@ -419,6 +419,7 @@ struct ServerMetric {
     method: String,
     route: Option<String>,
     http_version: String,
+    tls: bool,
 }
 
 impl ServerMetric {
@@ -430,16 +431,14 @@ impl ServerMetric {
             .as_secs_f64();
         let mut attrs = Vec::with_capacity(6);
         attrs.push(KeyValue::new("http.request.method", self.method));
-        attrs.push(KeyValue::new("url.scheme", "http"));
+        attrs.push(KeyValue::new("url.scheme", scheme(self.tls)));
+        attrs.push(KeyValue::new("network.protocol.name", "http"));
         attrs.push(KeyValue::new("network.protocol.version", self.http_version));
         if let Some(route) = self.route {
             attrs.push(KeyValue::new("http.route", route));
         }
         if let Some(code) = status {
             attrs.push(KeyValue::new("http.response.status_code", i64::from(code)));
-            if code >= 500 || !(100..600).contains(&code) {
-                attrs.push(KeyValue::new("error.type", code.to_string()));
-            }
         }
         self.histogram.record(elapsed, &attrs);
     }
@@ -663,12 +662,19 @@ fn host_port(host: &str) -> (String, Option<i64>) {
     }
 }
 
+/// The `url.scheme` of a request.
+const fn scheme(tls: bool) -> &'static str {
+    if tls { "https" } else { "http" }
+}
+
 fn server_attributes(start: &ServerStart<'_>) -> Vec<KeyValue> {
     let mut attrs = Vec::with_capacity(14);
     let (host, port) = host_port(start.host);
     attrs.push(KeyValue::new("server.address", host));
-    attrs.push(KeyValue::new("url.scheme", "http"));
-    if let Some(port) = port.filter(|p| *p != 80) {
+    attrs.push(KeyValue::new("url.scheme", scheme(start.tls)));
+    // the default port of the scheme is left out
+    let default_port = if start.tls { 443 } else { 80 };
+    if let Some(port) = port.filter(|p| *p > 0 && *p != default_port) {
         attrs.push(KeyValue::new("server.port", port));
     }
     method_attributes(start.method, &mut attrs);
@@ -751,12 +757,13 @@ impl Tracer for OtelTracer {
             },
             route: start.route.map(str::to_owned),
             http_version: start.http_version.to_owned(),
+            tls: start.tls,
         });
         // child spans started from this request span use the relay scope (`semaphore`), matching Go
         OtelSpan::boxed(&self.tracer, span, server_metric)
     }
 
-    fn dial(&self, name: &'static str) -> Option<Box<dyn semaffore_core::trace::Span>> {
+    fn dial(&self, name: &'static str) -> Option<Box<dyn Span>> {
         let builder = self.tracer.span_builder(name).with_kind(SpanKind::Client);
         // a new root: a dial is never the work of the request that may run now
         let span = self.tracer.build_with_context(builder, &Context::new());

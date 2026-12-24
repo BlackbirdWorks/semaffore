@@ -1,7 +1,7 @@
 //! The sync settings of the flag sources: the bounds of `flagSets` and `server.configSync.minInterval`, and the rules
 //! of the sources, as semaphore's validation has them (`validate_refs.go`, `server_settings.go`).
 
-use semaffore_config::{Bootstrap, ConfigError};
+use semaffore_config::ConfigError;
 
 fn document(flag_sets: &str, server: &str) -> String {
     format!(
@@ -69,7 +69,7 @@ fn rows() {
         ),
     ];
     for (name, flag_sets, server, refused) in rows {
-        let outcome = Bootstrap::from_yaml(&document(&flag_sets, server));
+        let outcome = semaffore_testhelpers::bootstrap(&document(&flag_sets, server));
         match (refused, outcome) {
             (None, Ok(_)) => {}
             (Some(path), Err(ConfigError::Invalid { path: got, .. })) => {
@@ -97,7 +97,7 @@ fn messages() {
             valkey(
                 &format!(
                     "    - connection: cache\n      key: {}.yaml\n",
-                    &limit[..1019]
+                    limit.get(..1019).unwrap()
                 ),
                 "  hideBanner: true",
             ),
@@ -169,7 +169,9 @@ fn messages() {
         ),
     ];
     for (name, text, want) in rows {
-        let got = Bootstrap::from_yaml(&text).err().map(|e| e.to_string());
+        let got = semaffore_testhelpers::bootstrap(&text)
+            .err()
+            .map(|e| e.to_string());
         assert_eq!(got.unwrap_or_default(), want.join("\n"), "{name}");
     }
 }

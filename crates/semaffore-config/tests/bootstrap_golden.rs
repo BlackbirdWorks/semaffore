@@ -1,7 +1,7 @@
 //! Differential against semaphore's bootstrap loader: every row of `golden/bootstrap_rows.jsonl` is a document and what
 //! `bootstrap.Parse` (plus the flag source check of `Load`) said about it. Regenerate with `tools/golden/bootstrap`.
 
-use semaffore_config::{Bootstrap, ConfigError};
+use semaffore_config::ConfigError;
 use yaml_serde::Value;
 
 const BASE: &str = include_str!("golden/bootstrap_base.json");
@@ -149,7 +149,7 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
         let go_accepts = row["go"].as_str() == Some("accept");
         let doc = document(&base, &row).unwrap();
         let mut keys = Vec::new();
-        let (rust_accepts, out_of_scope) = match Bootstrap::from_yaml(&doc) {
+        let (rust_accepts, out_of_scope) = match semaffore_testhelpers::bootstrap(&doc) {
             Ok(_) => (true, false),
             Err(e) => (false, class(&e, &mut keys)),
         };

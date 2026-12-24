@@ -3,21 +3,24 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::process::Command as Process;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use semaffore_config::{Bootstrap, Connection, SegmentsDocument};
+use semaffore_config::Connection;
 use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted, RetrySettings};
 use semaffore_core::poll::{Check, Class, Waiter};
 use semaffore_core::segments::{BreakerTuning, ProbePlan, ProbeSegment, SnapshotProbe, StoreError};
 use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker, default_key};
 use semaffore_core::source::BoxFuture;
+use semaffore_core::trace::Trace;
 use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
+use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{capture_logs, conformance, install_logs};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
@@ -171,7 +174,17 @@ impl Server {
         let count = STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = format!("semaffore-vk-{}-{count}-{tag}", std::process::id());
         let port_text = port.to_string();
-        let mut args = vec!["run", "-d", "--network", "host", "--name", &name];
+        let owner = semaffore_testhelpers::containers::owned();
+        let mut args = vec![
+            "run",
+            "--label",
+            &owner,
+            "-d",
+            "--network",
+            "host",
+            "--name",
+            &name,
+        ];
         args.extend_from_slice(docker_args);
         args.extend_from_slice(&[IMAGE, "valkey-server", "--bind", "127.0.0.1", "--port"]);
         let tls = server_args.contains(&"--tls-port");
@@ -246,7 +259,7 @@ async fn connect(addresses: &[String], extra: &str, options: &GlideOptions) -> A
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{list}], retry: {{attempts: 1}}, lookupTimeout: 2s{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
@@ -275,15 +288,19 @@ fn segments(store: Arc<ValkeyStore>, yaml: &str) -> Segments {
         lru: None,
         max_id: 0,
     };
-    setup.build(&SegmentsDocument::from_yaml(yaml).unwrap().segments)
+    setup.build(
+        &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
+            .unwrap()
+            .segments,
+    )
 }
 
 async fn state(segments: &Segments, name: &str, id: &str) -> (SegmentState, bool) {
-    let got = segments.prefetch(&[(name, id)]).await;
+    let got = segments.prefetch_traced(&[(name, id)], &Trace::off()).await;
     let subject = Value::String(id.to_owned());
     (
         got.state(name, Some(&subject)),
-        got.failed(name, Some(&subject)),
+        got.answer(name, Some(&subject)).status == SegmentStatus::StoreError,
     )
 }
 
@@ -431,7 +448,10 @@ async fn one_round_trip_for_three_mixed_segments_and_the_server_agrees() {
     let before = (server.calls("smismember"), server.calls("exists"));
     let tx_before = (server.calls("multi"), server.calls("exec"));
     let got = segments
-        .prefetch(&[("s", "alice"), ("k", "alice"), ("gone", "alice")])
+        .prefetch_traced(
+            &[("s", "alice"), ("k", "alice"), ("gone", "alice")],
+            &Trace::off(),
+        )
         .await;
     let subject = Value::String("alice".to_owned());
     assert_eq!(got.state("s", Some(&subject)), SegmentState::Member);
@@ -461,7 +481,9 @@ async fn atomic_false_sends_no_transaction() {
     ]);
     let segments = segments(server.store_with(", atomic: false").await, DEFS);
     let before = (server.calls("multi"), server.calls("exec"));
-    let got = segments.prefetch(&[("s", "alice")]).await;
+    let got = segments
+        .prefetch_traced(&[("s", "alice")], &Trace::off())
+        .await;
     let subject = Value::String("alice".to_owned());
     assert_eq!(got.state("s", Some(&subject)), SegmentState::Member);
     let after = (server.calls("multi"), server.calls("exec"));
@@ -549,7 +571,7 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
     )
     .await;
     assert!(store.wait_up(Duration::from_secs(20)).await);
-    let segments = segments(store.clone(), DEFS);
+    let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
     let replica_before = replica.calls("smismember");
     assert_eq!(
         state(&segments, "s", "alice").await,
@@ -567,7 +589,8 @@ async fn replica_reads_are_served_by_the_replica_and_writes_reach_the_primary() 
     // finding: GLIDE 0.10 sends a batch to the primary even with a replica read strategy
     let _ = replica.calls("smismember") - replica_before;
     // a write goes to the primary (never READONLY) and reaches the replica
-    assert_eq!(store.command(&["SADD", &key, "dora"]).await, Ok(()));
+    let add = ["SADD", &key, "dora"].map(str::to_owned).to_vec();
+    assert_eq!(store.transaction(&[add]).await, Ok(vec![None]));
     wait_replicated(&primary, 10_000).await;
     assert_eq!(replica.cli(&["SISMEMBER", &key, "dora"]), "1");
 }
@@ -668,7 +691,9 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
         store.declare(&ProbePlan::of(&plain));
         assert_eq!(store.probe().await, Check::Passed, "{atomic}");
         let segments = segments(Arc::clone(&store), &defs);
-        let got = segments.prefetch(&names.map(|n| (n, "alice"))).await;
+        let got = segments
+            .prefetch_traced(&names.map(|n| (n, "alice")), &Trace::off())
+            .await;
         let subject = Value::String("alice".to_owned());
         for name in names {
             assert_eq!(
@@ -676,7 +701,10 @@ async fn cluster_keys_in_different_slots_are_answered_in_one_call() {
                 SegmentState::Member,
                 "{name} {atomic}"
             );
-            assert!(!got.failed(name, Some(&subject)), "{name} {atomic}");
+            assert!(
+                got.answer(name, Some(&subject)).status != SegmentStatus::StoreError,
+                "{name} {atomic}"
+            );
         }
         assert_eq!(segments.stats().round_trips, 1);
     }
@@ -751,7 +779,7 @@ async fn a_failed_slot_group_leaves_only_its_own_lookups_unknown() {
         )
         .await;
         let segments = segments(store, &defs(unknown));
-        let got = segments.prefetch(&wanted).await;
+        let got = segments.prefetch_traced(&wanted, &Trace::off()).await;
         for (segment, id) in &wanted {
             let subject = Value::String((*id).to_owned());
             let want = if unknown.contains(segment) {
@@ -765,7 +793,7 @@ async fn a_failed_slot_group_leaves_only_its_own_lookups_unknown() {
             assert_eq!(
                 (
                     got.state(segment, Some(&subject)),
-                    got.failed(segment, Some(&subject))
+                    got.answer(segment, Some(&subject)).status == SegmentStatus::StoreError
                 ),
                 want,
                 "{name}: {segment}"
@@ -982,7 +1010,7 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     primary.cli(&["SET", "snap-version", "1"]);
     wait_replicated(&primary, 10_000).await;
     let store = read_only(&replica).await;
-    let segments = segments(store.clone(), DEFS);
+    let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
     // lookup, both layouts
     for (name, id, want) in [
         ("s", "alice", SegmentState::Member),
@@ -1022,7 +1050,10 @@ async fn a_replica_only_endpoint_serves_lookups_snapshots_and_one_round_trip() {
     );
     let trips = segments.stats().round_trips;
     let got = segments
-        .prefetch(&[("s", "carol"), ("k", "carol"), ("gone", "carol")])
+        .prefetch_traced(
+            &[("s", "carol"), ("k", "carol"), ("gone", "carol")],
+            &Trace::off(),
+        )
         .await;
     let subject = Value::String("carol".to_owned());
     assert_eq!(got.state("s", Some(&subject)), SegmentState::NotMember);
@@ -1057,12 +1088,10 @@ async fn a_write_to_a_replica_is_the_typed_read_only_error_counted_and_not_retri
     assert!(store.wait_up(Duration::from_secs(20)).await);
     let before = replica.calls("sadd");
     for _ in 0..3 {
-        assert_eq!(
-            store
-                .command(&["SADD", "semaphore:segment:s", "dora"])
-                .await,
-            Err(StoreError::ReadOnly)
-        );
+        let add = ["SADD", "semaphore:segment:s", "dora"]
+            .map(str::to_owned)
+            .to_vec();
+        assert_eq!(store.transaction(&[add]).await, Err(WriteError::ReadOnly));
     }
     // the client counted each refusal; a refused write is no call in the server stats and changes nothing
     assert_eq!(store.read_only_refusals(), 3);
@@ -1157,7 +1186,7 @@ async fn a_store_that_comes_up_later_as_a_replica_only_endpoint_is_served_with_n
         &GlideOptions::default(),
     )
     .await;
-    let segments = segments(store.clone(), DEFS);
+    let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
     let (_, failed) = state(&segments, "err-unknown", "alice").await;
     assert!(failed, "down at the start");
     let main_port = main.port.to_string();
@@ -1273,7 +1302,7 @@ async fn a_replica_only_address_is_found_by_the_error_and_connects_read_only() {
         store.wait_read_only(scaled(Duration::from_secs(30))).await,
         "the endpoint was not found read-only"
     );
-    let segments = segments(store.clone(), DEFS);
+    let segments = segments(Arc::<ValkeyStore>::clone(&store), DEFS);
     assert_eq!(
         state(&segments, "s", "alice").await,
         (SegmentState::Member, false)
@@ -1462,7 +1491,12 @@ async fn counts_owed_over_three_hours_land_in_three_hour_buckets() {
         },
         ..FlushSettings::default()
     };
-    let flusher = Flusher::new("usage", Arc::clone(&ledger), gate.clone(), settings);
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<Gate>::clone(&gate),
+        settings,
+    );
     // 21:30:00, 22:30:00 and 23:30:00 of 2099-12-31
     for (at, uses) in [
         (4_102_435_800_i64, 2),
@@ -1792,13 +1826,16 @@ async fn one_segment_answers_an_error() {
         ]);
         let segments = segments(server.store_with(extra).await, YAML);
         let got = segments
-            .prefetch(&[("s", "alice"), ("w", "alice"), ("w", "zed")])
+            .prefetch_traced(
+                &[("s", "alice"), ("w", "alice"), ("w", "zed")],
+                &Trace::off(),
+            )
             .await;
         let has = |name: &str, id: &str| {
             let subject = Value::String(id.to_owned());
             (
                 got.state(name, Some(&subject)),
-                got.failed(name, Some(&subject)),
+                got.answer(name, Some(&subject)).status == SegmentStatus::StoreError,
             )
         };
         let want = [
@@ -1828,7 +1865,7 @@ async fn the_key_check_of_a_set_fails() {
     server.cli(&["ACL", "SETUSER", "default", "-exists"]);
     let segments = segments(server.store_with(", atomic: false").await, YAML);
     let got = segments
-        .prefetch(&[("gone", "alice"), ("gone", "zed")])
+        .prefetch_traced(&[("gone", "alice"), ("gone", "zed")], &Trace::off())
         .await;
     for (id, want) in [
         ("alice", (SegmentState::Member, false)),
@@ -1838,7 +1875,7 @@ async fn the_key_check_of_a_set_fails() {
         assert_eq!(
             (
                 got.state("gone", Some(&subject)),
-                got.failed("gone", Some(&subject))
+                got.answer("gone", Some(&subject)).status == SegmentStatus::StoreError
             ),
             want,
             "{id}"
@@ -2357,10 +2394,7 @@ async fn the_start_check_classes_of_real_errors() {
             .await
             .unwrap_or(Check::Failed(Class::Other, "the probe hung"));
         if got != Check::Failed(want, "") {
-            let raw = store.ping_error().await;
-            bad.push(format!(
-                "{name}: want {want:?}, got {got:?}, raw error {raw:?}"
-            ));
+            bad.push(format!("{name}: want {want:?}, got {got:?}"));
         }
     }
     // the ACL denial of a probe command
@@ -2394,9 +2428,9 @@ async fn the_start_check_of_a_store_that_is_down_is_refused_and_cured_by_waiting
 
 /// One tick of the watcher of the connection `v` at `at` seconds of its own time (a step of more than the default
 /// version interval): the groups that are due are read, a snapshot whose version changed is pulled.
-async fn tick(segments: &semaffore_core::segments::Segments, at: u64) -> usize {
+async fn tick(segments: &Segments, at: u64) -> usize {
     let due = segments.watch_due("v", Duration::from_secs(at), &mut |_| Duration::ZERO);
-    segments.watch_pass("v", due).await
+    watch_pass(segments, "v", due, None).await
 }
 
 thread_local! {
@@ -2405,7 +2439,7 @@ thread_local! {
 }
 
 /// One tick of the watcher, six seconds after the last one of this test.
-async fn tick_next(segments: &semaffore_core::segments::Segments) -> usize {
+async fn tick_next(segments: &Segments) -> usize {
     let at = WATCH_AT.get().saturating_add(6);
     WATCH_AT.set(at);
     tick(segments, at).await
@@ -2413,7 +2447,7 @@ async fn tick_next(segments: &semaffore_core::segments::Segments) -> usize {
 
 /// One watcher tick and one flag pass, as the relay runs them (the watcher pulls what is due, the flag pass loads what
 /// never loaded).
-async fn pass(segments: &semaffore_core::segments::Segments) -> usize {
+async fn pass(segments: &Segments) -> usize {
     segments
         .follow_meta()
         .await
@@ -2576,7 +2610,7 @@ async fn a_node_that_is_down_fails_only_its_own_lookups() {
     }
     servers.get(1).unwrap().signal("stop");
     for (atomic, segments) in &stores {
-        let got = segments.prefetch(&wanted).await;
+        let got = segments.prefetch_traced(&wanted, &Trace::off()).await;
         for (segment, id) in &wanted {
             let subject = Value::String((*id).to_owned());
             let want = if on_victim.iter().any(|n| n == segment) {
@@ -2587,7 +2621,7 @@ async fn a_node_that_is_down_fails_only_its_own_lookups() {
             assert_eq!(
                 (
                     got.state(segment, Some(&subject)),
-                    got.failed(segment, Some(&subject))
+                    got.answer(segment, Some(&subject)).status == SegmentStatus::StoreError
                 ),
                 want,
                 "{atomic}: {segment}"
@@ -2648,7 +2682,7 @@ async fn a_slot_that_moved_is_answered_by_its_new_primary() {
     }
     for (atomic, segments) in &stores {
         for round in 0..2 {
-            let got = segments.prefetch(&wanted).await;
+            let got = segments.prefetch_traced(&wanted, &Trace::off()).await;
             for (segment, id) in &wanted {
                 let subject = Value::String((*id).to_owned());
                 assert_eq!(
@@ -2670,9 +2704,9 @@ async fn healthy_stay_answered(
     only_healthy: &[(&str, &str)],
 ) {
     for round in 0..2 {
-        let got = segments.prefetch(all).await;
+        let got = segments.prefetch_traced(all, &Trace::off()).await;
         let asked = Instant::now();
-        let after = segments.prefetch(only_healthy).await;
+        let after = segments.prefetch_traced(only_healthy, &Trace::off()).await;
         let took = asked.elapsed();
         assert!(
             took < Duration::from_secs(1),
@@ -2758,7 +2792,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
     }
     servers.get(1).unwrap().signal("pause");
     for (atomic, segments) in &stores {
-        let got = segments.prefetch(&only_healthy).await;
+        let got = segments.prefetch_traced(&only_healthy, &Trace::off()).await;
         for (segment, id) in &only_healthy {
             let subject = Value::String((*id).to_owned());
             assert_eq!(
@@ -2767,7 +2801,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
                 "{atomic}: healthy only: {segment}"
             );
         }
-        let got = segments.prefetch(&all).await;
+        let got = segments.prefetch_traced(&all, &Trace::off()).await;
         for (segment, id) in &all {
             let subject = Value::String((*id).to_owned());
             let want = if hung.iter().any(|n| n == segment) {
@@ -2778,7 +2812,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
             assert_eq!(
                 (
                     got.state(segment, Some(&subject)),
-                    got.failed(segment, Some(&subject))
+                    got.answer(segment, Some(&subject)).status == SegmentStatus::StoreError
                 ),
                 want,
                 "{atomic}: mixed: {segment}"
@@ -2842,7 +2876,7 @@ async fn a_node_hung_at_the_first_connect_holds_only_itself() {
         .chain(&healthy)
         .map(|n| (n.as_str(), "alice"))
         .collect();
-    let got = segments.prefetch(&all).await;
+    let got = segments.prefetch_traced(&all, &Trace::off()).await;
     for (segment, id) in &all {
         let subject = Value::String((*id).to_owned());
         let want = if *segment == hung {
@@ -2870,7 +2904,7 @@ async fn connect_timed(
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [{list}], lookupTimeout: {lookup}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
@@ -3058,7 +3092,9 @@ async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() 
         "300ms",
         ", timeouts: {connect: 500ms}",
         &GlideOptions {
-            retry_waiter: Some(semaffore_valkey::RetryWaiter(waiter.clone())),
+            retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::<WatchedWaiter>::clone(
+                &waiter,
+            ))),
             ..GlideOptions::default()
         },
     )
@@ -3295,7 +3331,7 @@ async fn closing_the_store_ends_the_dial_task() {
         "300ms",
         ", timeouts: {connect: 300ms}",
         &GlideOptions {
-            retry_waiter: Some(semaffore_valkey::RetryWaiter(waiter.clone())),
+            retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::<Parked>::clone(&waiter))),
             ..GlideOptions::default()
         },
     )
@@ -3371,7 +3407,9 @@ async fn a_dial_that_panicked_is_dialled_again_only_after_the_retry_wait() {
         "300ms",
         ", timeouts: {connect: 300ms}",
         &GlideOptions {
-            retry_waiter: Some(semaffore_valkey::RetryWaiter(waiter.clone())),
+            retry_waiter: Some(semaffore_valkey::RetryWaiter(Arc::<PanicThenHold>::clone(
+                &waiter,
+            ))),
             ..GlideOptions::default()
         },
     )
@@ -3477,6 +3515,69 @@ async fn a_lost_connection_is_read_again_until_the_deadline() {
     );
 }
 
+/// The retry of the connection (semaphore `StoreRetry.NetworkRetry`): a `retry` block turns it on unless it says
+/// `attempts: 0`; the count never bounds it. Each row makes its connection to a server of its own, loses the server and
+/// counts the sends of the next read, made at once.
+#[tokio::test]
+async fn the_retry_block_turns_the_read_retry_on_unless_attempts_is_zero() {
+    struct Row {
+        name: &'static str,
+        extra: &'static str,
+        retried: bool,
+    }
+    let row = |name, extra, retried| Row {
+        name,
+        extra,
+        retried,
+    };
+    let rows = [
+        row("no retry block", "", false),
+        row("an empty block", ", retry: {}", true),
+        row("attempts 0", ", retry: {attempts: 0}", false),
+        row("attempts 1", ", retry: {attempts: 1}", true),
+        row("attempts 10", ", retry: {attempts: 10}", true),
+        row("a backoff only", ", retry: {backoff: 10ms}", true),
+    ];
+    for row in rows {
+        let server = Server::start("retry-block").await;
+        let yaml = format!(
+            "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"{}\"], lookupTimeout: 2s, atomic: false{}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n",
+            server.address(),
+            row.extra
+        );
+        let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
+        let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
+            panic!("{}: no valkey connection", row.name);
+        };
+        let store = Arc::new(
+            ValkeyStore::connect_with("v", conn, &GlideOptions::default(), &|_| None)
+                .await
+                .unwrap(),
+        );
+        let segments = segments(Arc::clone(&store), ONE_SET);
+        assert_eq!(
+            state(&segments, "s", "alice").await,
+            (SegmentState::NotMember, false),
+            "{}",
+            row.name
+        );
+        drop(server);
+        let before = store.lookup_sends();
+        assert_eq!(
+            state(&segments, "s", "bob").await,
+            (SegmentState::Unknown, true),
+            "{}",
+            row.name
+        );
+        let sends = store.lookup_sends().saturating_sub(before);
+        if row.retried {
+            assert!(sends > 1, "{}: {sends} sends", row.name);
+        } else {
+            assert_eq!(sends, 1, "{}: sends", row.name);
+        }
+    }
+}
+
 /// A primary with every slot and its replica: the relay reads from the primary only, so a replica that accepts and never
 /// answers when the relay connects holds neither the connect nor a lookup (semaphore answers the same).
 #[tokio::test]
@@ -3554,7 +3655,9 @@ async fn a_replica_that_hangs_at_the_start_leaves_the_lookup_to_the_primary() {
         store,
         "segments:\n  - {name: seg, connection: v, mode: lookup, onError: unknown, lru: {enabled: false}}\n",
     );
-    let got = segments.prefetch(&[("seg", "alice")]).await;
+    let got = segments
+        .prefetch_traced(&[("seg", "alice")], &Trace::off())
+        .await;
     let subject = Value::String("alice".to_owned());
     assert_eq!(got.state("seg", Some(&subject)), SegmentState::Member);
     replica.signal("unpause");
@@ -3635,7 +3738,7 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
     )
     .await;
     assert!(store.wait_connected(scaled(Duration::from_secs(30))).await);
-    let dynamic: Arc<dyn Store> = store.clone();
+    let dynamic: Arc<dyn Store> = Arc::<ValkeyStore>::clone(&store);
     let cooldown = Duration::from_secs(3600);
     let setup = SegmentSetup {
         states: semaffore_core::segments::ConnStates::default(),
@@ -3651,7 +3754,11 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
         max_id: 0,
     };
     let defs = "segments:\n  - {name: s, connection: v, mode: lookup, lru: {enabled: false}}\n";
-    let segments = setup.build(&SegmentsDocument::from_yaml(defs).unwrap().segments);
+    let segments = setup.build(
+        &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(defs))
+            .unwrap()
+            .segments,
+    );
     let member = (SegmentState::Member, false);
     assert_eq!(state(&segments, "s", "alice").await, member);
 
@@ -3668,4 +3775,35 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
     .await;
     assert!(reconnected, "the store never told its reconnect");
     assert_eq!(state(&segments, "s", "alice").await, member);
+}
+
+/// The background reads of a store that goes away say the store is unavailable, never an empty answer: semaphore
+/// keeps what it holds on such an error.
+#[tokio::test]
+async fn metadata_and_version_reads_of_a_store_that_goes_away_are_unavailable() {
+    let server = Server::start("reads-away").await;
+    server.cli(&["SET", "ver", "1"]);
+    let proxy = Cut::start(server.port).await;
+    let store = connect(
+        &[format!("127.0.0.1:{}", proxy.port)],
+        ", timeouts: {connect: 60s, io: 5s}",
+        &GlideOptions::default(),
+    )
+    .await;
+    assert!(store.wait_connected(scaled(Duration::from_secs(30))).await);
+    let keys = vec![meta_key_of("a")];
+    let versions = vec!["ver".to_owned()];
+    assert!(store.version("ver").await.unwrap().is_some(), "before");
+    assert_eq!(store.metadata(&keys).await.unwrap().len(), 1, "before");
+
+    proxy.down.send_replace(true);
+    let rows = [
+        ("version", store.version("ver").await.err()),
+        ("metadata", store.metadata(&keys).await.err()),
+        ("watch", store.watch(&versions, &keys).await.err()),
+        ("size", store.size("ver").await.err()),
+    ];
+    for (name, got) in rows {
+        assert_eq!(got, Some(StoreError::Unavailable), "{name}");
+    }
 }

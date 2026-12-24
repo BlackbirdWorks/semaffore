@@ -7,11 +7,12 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use semaffore_rules::jsonlogic::{
-    MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS, Usage,
+    MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS, MAX_WEIGHT_PER_BYTE,
+    Usage, WEIGHT_SLACK,
 };
 use semaffore_rules::{
-    EvalContext, EvalError, JsonLogic, JsonLogicError, Match, ParseError, Query, SegmentLookup,
-    SegmentState,
+    EvalContext, EvalError, JsonLogic, JsonLogicError, Limit, Match, ParseError, Query,
+    SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus,
 };
 use serde_json::{Map, Value, json};
 
@@ -302,8 +303,8 @@ impl Members {
     }
 }
 
-impl SegmentLookup for Members {
-    fn state(&self, segment: &str, subject: Option<&Value>) -> SegmentState {
+impl Members {
+    fn membership(&self, segment: &str, subject: Option<&Value>) -> SegmentState {
         let Some(id) = subject.and_then(Value::as_str) else {
             return SegmentState::NotMember;
         };
@@ -312,6 +313,15 @@ impl SegmentLookup for Members {
             SegmentState::Member
         } else {
             SegmentState::NotMember
+        }
+    }
+}
+
+impl SegmentLookup for Members {
+    fn answer(&self, segment: &str, subject: Option<&Value>) -> SegmentAnswer {
+        SegmentAnswer {
+            state: self.membership(segment, subject),
+            status: SegmentStatus::Healthy,
         }
     }
 }
@@ -551,14 +561,14 @@ fn work_is_bounded_with_a_typed_error() {
     assert_eq!(Query::parse(&one).unwrap().matches(&ctx), Ok(true));
     assert_eq!(
         Query::parse(&two).unwrap().matches(&ctx),
-        Err(semaffore_rules::EvalError::JsonLogicLimit)
+        Err(EvalError::JsonLogicLimit)
     );
     // a text that doubles on every step stops at the byte cap
     let doubling = r#"{"reduce":[[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25],
         {"cat":[{"var":"accumulator"},{"var":"accumulator"}]},"x"]}"#;
     assert_eq!(
         Query::parse(doubling).unwrap().matches(&ctx),
-        Err(semaffore_rules::EvalError::JsonLogicLimit)
+        Err(EvalError::JsonLogicLimit)
     );
 }
 
@@ -587,15 +597,12 @@ fn a_document_past_the_reader_limit_says_so() {
     ));
 }
 
-fn counted(doc: &str, attrs: &Value) -> (Result<Match, semaffore_rules::EvalError>, Usage) {
+fn counted(doc: &str, attrs: &Value) -> (Result<Match, EvalError>, Usage) {
     let attrs = attributes(attrs);
     let ctx = EvalContext::new(&attrs, "k", false);
     // a document that does not compile is an error that no row expects
     JsonLogic::compile(doc).map_or(
-        (
-            Err(semaffore_rules::EvalError::JsonLogic),
-            Usage { steps: 0, bytes: 0 },
-        ),
+        (Err(EvalError::JsonLogic), Usage { steps: 0, bytes: 0 }),
         |(compiled, _)| compiled.evaluate_counted(&ctx, &mut |_| Ok(Match::No)),
     )
 }
@@ -709,11 +716,7 @@ fn hostile_shapes_end_in_the_limit_after_bounded_work() {
     ];
     for (name, doc) in &rows {
         let (result, usage) = counted(doc, &json!({}));
-        assert_eq!(
-            result,
-            Err(semaffore_rules::EvalError::JsonLogicLimit),
-            "{name}"
-        );
+        assert_eq!(result, Err(EvalError::JsonLogicLimit), "{name}");
         assert!(usage.steps <= MAX_STEPS, "{name}: {usage:?}");
         assert!(usage.bytes <= MAX_PRODUCED_BYTES, "{name}: {usage:?}");
     }
@@ -732,7 +735,7 @@ fn produced_bytes_stay_under_the_cap_and_a_real_rule_costs_little() {
         many("7", 20_000)
     );
     let (result, usage) = counted(&doc, &json!({}));
-    assert_eq!(result, Err(semaffore_rules::EvalError::JsonLogicLimit));
+    assert_eq!(result, Err(EvalError::JsonLogicLimit));
     assert!(usage.bytes <= MAX_PRODUCED_BYTES, "{usage:?}");
     // an ordinary rule
     let (result, usage) = counted(
@@ -762,4 +765,176 @@ fn the_document_has_its_own_bounds() {
     // a long list of plain values is one node
     let list = format!(r#"{{"in":[1,[{}]]}}"#, many("1", 100_000));
     assert!(JsonLogic::compile(&list).is_ok());
+}
+
+/// `wraps` computed variable names around a long literal: each name is an `all` whose rule is the variable before it.
+fn nested_names(wraps: usize) -> String {
+    let zeros = vec!["0"; 1000].join(",");
+    let mut rule = format!(r#"{{"cat":[[{zeros}]]}}"#);
+    for _ in 0..wraps {
+        rule = format!(r#"{{"var":{{"all":[[1],{rule}]}}}}"#);
+    }
+    rule
+}
+
+#[test]
+fn nested_computed_names_compile_to_a_tree_as_large_as_the_text() {
+    // 20 wraps are within the depth limit and, with a copy per operator, would be about a million literals
+    for wraps in [3, 6, 9, 12, 20] {
+        let (logic, _) = JsonLogic::compile(&nested_names(wraps)).unwrap();
+        let nodes = logic.nodes();
+        assert!(nodes <= 5 * wraps + 10, "{wraps} wraps: {nodes} nodes");
+
+        let attributes = Map::new();
+        let context = EvalContext::new(&attributes, "user", false);
+        let (got, used) = logic.evaluate_counted(&context, &mut |_| Ok(Match::No));
+        assert!(used.steps < MAX_STEPS / 2, "{wraps} wraps: {used:?}");
+        // a computed name that the library cannot read: the `all` around the first name answers no name
+        assert_eq!(got, Err(EvalError::JsonLogic), "{wraps} wraps");
+    }
+}
+
+#[test]
+fn references_to_variables_count_against_the_node_limit() {
+    // variables that can fail, each referred to by every one of the 20 operators around them
+    let wrapped = |count: usize| {
+        let variables = vec![r#"{"var":{"cat":["a"]}}"#; count].join(",");
+        let mut rule = format!(r#"{{"or":[{variables}]}}"#);
+        for _ in 0..20 {
+            rule = format!(r#"{{"some":[[1],{rule}]}}"#);
+        }
+        rule
+    };
+    let nodes = JsonLogic::compile(&wrapped(100)).unwrap().0.nodes();
+    assert!((2000..=MAX_JSONLOGIC_NODES).contains(&nodes), "{nodes}");
+
+    // 600 variables are about 2 000 nodes of text and 12 000 references
+    let got = JsonLogic::compile(&wrapped(600)).map(|(logic, _)| logic.nodes());
+    assert!(
+        matches!(&got, Err(JsonLogicError::Limit(error)) if error.max == MAX_JSONLOGIC_NODES),
+        "{got:?}"
+    );
+}
+
+/// The weight of what is compiled, without the text kept beside it.
+fn compiled_weight(text: &str) -> usize {
+    // a document that does not compile is heavier than any row allows
+    JsonLogic::compile(text).map_or(usize::MAX, |(logic, _)| {
+        logic.weight().saturating_sub(text.len())
+    })
+}
+
+/// A list of 1 000 zeros as the subject of `map`, wrapped `wraps` times; `wrap` writes one level around the one below.
+fn wrapped_list(wraps: usize, wrap: impl Fn(&str) -> String) -> String {
+    let zeros = vec!["0"; 1000].join(",");
+    (0..wraps).fold(format!(r#"{{"map":[[{zeros}],1]}}"#), |rule, _| wrap(&rule))
+}
+
+#[test]
+fn a_compiled_rule_keeps_the_data_of_a_written_list_once() {
+    for wraps in [3, 6, 9, 20] {
+        let rows = [
+            (
+                "a list that holds only the level below",
+                wrapped_list(wraps, |rule| format!(r#"{{"map":[[{rule}],1]}}"#)),
+            ),
+            (
+                "a var beside each inner operator",
+                wrapped_list(wraps, |rule| {
+                    format!(r#"{{"map":[[{rule},{{"var":"a"}}],1]}}"#)
+                }),
+            ),
+        ];
+        for (name, text) in rows {
+            let weight = compiled_weight(&text);
+            assert!(
+                (1000..=text.len()).contains(&weight),
+                "{name}, {wraps} wraps: {weight} for {} bytes",
+                text.len()
+            );
+        }
+        // computed names, the shape that once doubled per level
+        let text = nested_names(wraps);
+        let weight = compiled_weight(&text);
+        assert!(weight <= text.len(), "names, {wraps} wraps: {weight}");
+    }
+}
+
+#[test]
+fn a_large_plain_list_weighs_about_its_size() {
+    let text = format!(r#"{{"in":[1,[{}]]}}"#, many("1", 100_000));
+    let weight = compiled_weight(&text);
+    assert!((100_000..100_010).contains(&weight), "{weight}");
+
+    let text = format!(r#"{{"map":[[{}],1]}}"#, many("1", 100_000));
+    let weight = compiled_weight(&text);
+    assert!((100_000..100_010).contains(&weight), "{weight}");
+
+    // a name that is a number is kept written out, longer than the text: still a rule
+    assert!(JsonLogic::compile(r#"{"var":1e300}"#).is_ok());
+}
+
+#[test]
+fn a_rule_that_keeps_much_more_than_its_text_is_refused() {
+    // the default of a `var` in a written list is kept compiled, beside the list itself: once more at each level
+    let defaults = |wraps| {
+        wrapped_list(wraps, |rule| {
+            format!(r#"{{"map":[[{{"var":["a",{rule}]}}],1]}}"#)
+        })
+    };
+    let text = defaults(2);
+    let weight = compiled_weight(&text);
+    assert!((3000..3200).contains(&weight), "{weight}");
+
+    for wraps in [9, 12] {
+        let text = defaults(wraps);
+        let max = text.len() * MAX_WEIGHT_PER_BYTE + WEIGHT_SLACK;
+        let got = JsonLogic::compile(&text).map(|(logic, _)| logic.weight());
+        assert!(
+            matches!(&got, Err(JsonLogicError::Limit(error))
+                if error.limit == Limit::Weight && error.max == max),
+            "{wraps} wraps: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn rules_that_differ_only_in_an_operand_outside_the_tree_are_not_equal() {
+    // the third operand of `map` is dropped from the tree but still bound by the `some` around it
+    let rule = |name: &str| {
+        format!(r#"{{"some":[[1],{{"or":[true,{{"map":[[1],1,{{"var":{name}}}]}}]}}]}}"#)
+    };
+    let compile = |text: &str| JsonLogic::compile(text).unwrap().0;
+    let (boolean, null) = (compile(&rule("true")), compile(&rule("null")));
+    assert_eq!(boolean.nodes(), null.nodes());
+    assert_ne!(boolean, null);
+    assert_eq!(boolean, compile(&rule("true")));
+}
+
+#[test]
+fn an_object_put_in_a_written_list_is_charged() {
+    let doc = r#"{"some":[[1],{"some":[[{"var":"a"}],{"==":[1,1]}]}]}"#;
+    let used = |value: Value| {
+        let (result, usage) = counted(doc, &json!({ "a": value }));
+        assert_eq!(result, Ok(Match::Yes));
+        usage.bytes
+    };
+    // the empty object that stands for the data is built by the evaluator: one slot more than a scalar
+    assert_eq!(used(json!({"x": 1})), used(json!("s")) + 32);
+    assert_eq!(used(json!([1])), used(json!("s")) + 32);
+}
+
+#[test]
+fn the_copy_of_a_computed_name_is_charged() {
+    let rows = [
+        ("looked up", r#"{"var":{"var":"n"}}"#),
+        (
+            "bound before the first element",
+            r#"{"some":[[1],{"or":[true,{"var":{"var":"n"}}]}]}"#,
+        ),
+    ];
+    for (name, doc) in rows {
+        let used = |length: usize| counted(doc, &json!({"n": "x".repeat(length)})).1.bytes;
+        assert_eq!(used(1001), used(1) + 1000, "{name}");
+    }
 }

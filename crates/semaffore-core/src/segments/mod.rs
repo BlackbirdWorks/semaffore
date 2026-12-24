@@ -1,7 +1,7 @@
 //! Segment membership: static sets, dynamic `snapshot` and dynamic `lookup` segments (port of semaphore's
 //! `modules/core/segment`, `resolver` and `valkeysegment`).
 //!
-//! One evaluation is one store round trip: [`Segments::prefetch`] takes every `(segment, id)` pair that the rules of a
+//! One evaluation is one store round trip: [`Segments::prefetch_traced`] takes every `(segment, id)` pair that the rules of a
 //! flag need, answers what it can from memory (static sets, snapshots, cache hits), sends all the misses of all
 //! segments of one connection in ONE call, and returns a [`Prefetched`] that the rules engine reads synchronously.
 
@@ -23,8 +23,9 @@ use std::time::Duration;
 use arc_swap::ArcSwap;
 use futures_util::future::join_all;
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
+use semaffore_rules::fold;
 use semaffore_rules::{
-    EvalContext, SegmentLookup, SegmentReport, SegmentState, SegmentTerm, subject_of,
+    EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm, subject_of,
 };
 use serde_json::Value;
 
@@ -99,22 +100,33 @@ pub fn meta_key(prefix: &str, name: &str) -> String {
     format!("{prefix}{{{name}}}:meta")
 }
 
-/// The id as it is cached and looked up. `None` is an id that has no key (invalid UTF-8 is impossible in a Rust
-/// string, so only an empty id after trimming); `Err` is a key longer than `max` bytes.
+/// The id as it is cached and looked up (semaphore `resolver.KeyWithin`): `trim-lower` trims the Unicode white space
+/// and lower-cases rune by rune, see [`fold`].
 ///
 /// # Errors
 /// [`TooLong`] when the normalised id is over `max` bytes (`max` 0 means no limit).
 pub fn normalize_id(norm: Normalize, id: &str, max: usize) -> Result<String, TooLong> {
-    let out = match norm {
+    let over = |len: usize| max > 0 && len > max;
+    match norm {
         // checked first: an id over the limit comes from the request and is not copied
-        Normalize::None if max > 0 && id.len() > max => return Err(TooLong),
-        Normalize::None => id.to_owned(),
-        Normalize::TrimLower => id.trim().to_lowercase(),
-    };
-    if max > 0 && out.len() > max {
-        return Err(TooLong);
+        Normalize::None if over(id.len()) => Err(TooLong),
+        Normalize::None => Ok(id.to_owned()),
+        Normalize::TrimLower => {
+            let trimmed = id.trim();
+            // lowercasing changes the length both ways, so the lowercased length is counted before the copy
+            let mut len = 0_usize;
+            let too_long = max > 0
+                && trimmed.chars().map(fold::lower_char).any(|c| {
+                    len = len.saturating_add(c.len_utf8());
+                    over(len)
+                });
+            if too_long {
+                Err(TooLong)
+            } else {
+                Ok(fold::lower(trimmed))
+            }
+        }
     }
-    Ok(out)
 }
 
 /// An id longer than the limit: it is not a member and is never sent to the store.
@@ -436,7 +448,7 @@ struct SnapshotSegment {
     overdue: AtomicBool,
     /// The last answer of the store was that it has no such set.
     missing: AtomicBool,
-    /// The file whose definition this is (`checked_by_file`).
+    /// The file whose definition this is (`checked_by_object`).
     file: Option<FileId>,
 }
 
@@ -458,7 +470,7 @@ pub struct Segments {
     states: ConnStates,
     /// The bound of one lookup call.
     call: CallBound,
-    /// The checks of the segments files read here, one for each file and connection (`checked_by_file`); empty for
+    /// The checks of the segments files read here, one for each file and connection (`checked_by_object`); empty for
     /// segments that no file made, which check each connection for themselves.
     checks: Vec<StoreCheck>,
     /// The check of each connection of segments that no file made; only the watcher reads it.
@@ -503,7 +515,7 @@ pub(crate) enum PassLine {
 impl PassLine {
     /// Write the line of `connection`: a warning, or detail while the connection is down (its state line tells that),
     /// except for a set that the store answered about, which is always a warning.
-    pub(crate) fn write(&self, connection: &str, down: bool) {
+    fn write(&self, connection: &str, down: bool) {
         macro_rules! line {
             ($detail:expr, $($rest:tt)*) => {
                 if $detail {
@@ -544,11 +556,55 @@ impl PassLine {
 /// What makes a segments file the same file wherever it is named: its connection and key, and the digest of its content
 /// (semaphore `flagdata.objectName`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) enum FileId {
-    /// A file that a source gave.
-    Object(Arc<((String, String), Option<ContentDigest>)>),
-    /// A document that came with no name: the document itself, by address.
-    Document(usize),
+pub struct FileId(Arc<((String, String), Option<ContentDigest>)>);
+
+impl FileId {
+    /// The file `key` of `connection` that holds `body`.
+    ///
+    /// ```
+    /// use semaffore_core::segments::FileId;
+    ///
+    /// let file = FileId::new("audiences", "beta.yaml", b"segments: []");
+    /// assert_eq!(file, FileId::new("audiences", "beta.yaml", b"segments: []"));
+    /// assert_ne!(file, FileId::new("audiences", "beta.yaml", b"segments: [ ]"));
+    /// ```
+    #[must_use]
+    pub fn new(connection: &str, key: &str, body: &[u8]) -> Self {
+        let digest = Some(ContentDigest::of(body));
+        Self::digested((connection.to_owned(), key.to_owned()), digest)
+    }
+
+    /// The file at `object`, with the digest the loader has of it, if any.
+    pub(crate) fn digested(object: (String, String), digest: Option<ContentDigest>) -> Self {
+        Self(Arc::new((object, digest)))
+    }
+}
+
+/// The lines a pass has to tell, kept until it is over and then written at once.
+///
+/// ```
+/// use semaffore_core::segments::PassLines;
+///
+/// // nothing was read, so nothing is written
+/// PassLines::default().write("audiences", false);
+/// ```
+#[derive(Debug, Default)]
+pub struct PassLines(pub(crate) Vec<PassLine>);
+
+impl PassLines {
+    /// Write the lines of `connection`: a warning each, or detail while the connection is down (its state line tells
+    /// that), except for a set that the store answered about, which is always a warning.
+    pub fn write(&self, connection: &str, down: bool) {
+        for line in &self.0 {
+            line.write(connection, down);
+        }
+    }
+
+    /// Whether there is nothing to tell.
+    #[must_use]
+    pub(crate) const fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
 }
 
 /// One check of the store of a connection (semaphore `segBinding.probe`).
@@ -602,14 +658,14 @@ pub struct Prefetched {
 /// Answers by id, then by segment name, so a lookup borrows both and an id, which comes from the request, is held once
 /// however many segments are asked about it.
 #[derive(Debug, Default)]
-struct Answers(HashMap<String, HashMap<String, Answer>>);
+struct Answers(HashMap<String, HashMap<String, SegmentAnswer>>);
 
 impl Answers {
-    fn get(&self, segment: &str, id: &str) -> Option<&Answer> {
+    fn get(&self, segment: &str, id: &str) -> Option<&SegmentAnswer> {
         self.0.get(id)?.get(segment)
     }
 
-    fn insert(&mut self, segment: &str, id: &str, answer: Answer) {
+    fn insert(&mut self, segment: &str, id: &str, answer: SegmentAnswer) {
         if let Some(segments) = self.0.get_mut(id) {
             segments.insert(segment.to_owned(), answer);
         } else {
@@ -624,7 +680,7 @@ impl Answers {
         }
     }
 
-    fn values(&self) -> impl Iterator<Item = &Answer> {
+    fn values(&self) -> impl Iterator<Item = &SegmentAnswer> {
         self.0.values().flat_map(HashMap::values)
     }
 }
@@ -682,31 +738,28 @@ impl Prefetched {
     }
 }
 
-/// One answer: the state, and whether it comes from a store that could not answer (semaphore `StatusStoreError`).
-#[derive(Debug, Clone, Copy)]
-struct Answer {
-    state: SegmentState,
-    failed: bool,
-    /// The answer comes from a set that is older than it should be (semaphore `StatusStale`).
-    stale: bool,
-    /// The definition was rejected (semaphore `StatusNotConfigured`).
-    unconfigured: bool,
+const fn healthy(state: SegmentState) -> SegmentAnswer {
+    SegmentAnswer {
+        state,
+        status: SegmentStatus::Healthy,
+    }
 }
 
-impl Answer {
-    const fn healthy(state: SegmentState) -> Self {
-        Self {
-            state,
-            failed: false,
-            stale: false,
-            unconfigured: false,
-        }
+/// The answer after a call to the store: its state, or a store error when it could not answer.
+const fn after_call(state: SegmentState, failed: bool) -> SegmentAnswer {
+    SegmentAnswer {
+        state,
+        status: if failed {
+            SegmentStatus::StoreError
+        } else {
+            SegmentStatus::Healthy
+        },
     }
 }
 
 impl Prefetched {
     /// The answer of a pair; a rule asks several times for each, so nothing is allocated.
-    fn answer(&self, segment: &str, subject: Option<&Value>) -> Option<&Answer> {
+    fn held(&self, segment: &str, subject: Option<&Value>) -> Option<&SegmentAnswer> {
         let id = id_of(subject?)?;
         self.answers.get(segment, &id)
     }
@@ -714,36 +767,13 @@ impl Prefetched {
 
 impl SegmentLookup for Prefetched {
     /// An attribute that is no identifier, and a pair that was not asked (a segment nobody defines), is not a member.
-    fn state(&self, segment: &str, subject: Option<&Value>) -> SegmentState {
-        self.answer(segment, subject)
-            .map_or(SegmentState::NotMember, |answer| answer.state)
-    }
-
-    fn asked(&self, segment: &str, subject: Option<&Value>) -> bool {
-        self.answer(segment, subject).is_some()
-    }
-
-    fn failed(&self, segment: &str, subject: Option<&Value>) -> bool {
-        self.answer(segment, subject)
-            .is_some_and(|answer| answer.failed)
-    }
-
-    fn unconfigured(&self, segment: &str, subject: Option<&Value>) -> bool {
-        self.answer(segment, subject)
-            .is_some_and(|answer| answer.unconfigured)
-    }
-
-    fn stale(&self, segment: &str, subject: Option<&Value>) -> bool {
-        self.answer(segment, subject)
-            .is_some_and(|answer| answer.stale)
-    }
-
-    fn report(&self, segment: &str, subject: Option<&Value>) -> Option<SegmentReport> {
-        self.answer(segment, subject).map(|answer| SegmentReport {
-            failed: answer.failed,
-            stale: answer.stale,
-            unconfigured: answer.unconfigured,
-        })
+    fn answer(&self, segment: &str, subject: Option<&Value>) -> SegmentAnswer {
+        self.held(segment, subject)
+            .copied()
+            .unwrap_or(SegmentAnswer {
+                state: SegmentState::NotMember,
+                status: SegmentStatus::None,
+            })
     }
 }
 
@@ -877,9 +907,11 @@ impl Segments {
     /// Has a store that these segments need no outcome of its first dial yet?
     #[must_use]
     pub fn awaiting_first_dial(&self) -> bool {
-        self.plans()
-            .keys()
-            .any(|connection| self.stores.get(*connection).is_some_and(|s| s.dialing()))
+        self.plans().keys().any(|connection| {
+            self.stores
+                .get(*connection)
+                .is_some_and(|s| s.dial_state() == DialState::Connecting)
+        })
     }
 
     /// Give a connection its store.
@@ -967,7 +999,16 @@ impl Segments {
     }
 
     /// The checks of `connection`: those of the files read here, else one for these segments.
-    fn checks_of(&self, connection: &str) -> Vec<StoreCheck> {
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_core::segments::{Segments, SystemTicker};
+    ///
+    /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+    /// assert!(segments.checks_of("audiences").is_empty());
+    /// ```
+    #[must_use]
+    pub fn checks_of(&self, connection: &str) -> Vec<StoreCheck> {
         if !self.checks.is_empty() {
             return self
                 .checks
@@ -1033,14 +1074,11 @@ impl Segments {
             .collect()
     }
 
-    /// Asks the store of `connection` for what the segments here need, unless that passed before. Returns the failures
-    /// that were not returned last time.
-    pub async fn probe_store(&self, connection: &str) -> Vec<InitError> {
-        self.probe_store_traced(connection, None).await
-    }
-
-    /// [`Segments::probe_store`] under a `segments store check` root span when the store is asked (semaphore
-    /// `segBinding.probe`).
+    /// Asks the store of `connection` what `checks` need, unless that passed before. `checks` are of this connection:
+    /// those of [`Segments::watch_probe`], which are due, or all of [`Segments::checks_of`].
+    ///
+    /// Returns the failures that were not returned last time. A `segments store check` root span covers it when the
+    /// store is asked (semaphore `segBinding.probe`).
     ///
     /// ```
     /// use std::sync::Arc;
@@ -1048,20 +1086,11 @@ impl Segments {
     ///
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
-    /// assert!(segments.probe_store_traced("audiences", None).await.is_empty());
+    /// let checks = segments.checks_of("audiences");
+    /// assert!(segments.ask_store("audiences", checks, None).await.is_empty());
     /// # });
     /// ```
-    pub async fn probe_store_traced(
-        &self,
-        connection: &str,
-        tracer: Option<&SharedTracer>,
-    ) -> Vec<InitError> {
-        self.ask_store(connection, self.checks_of(connection), tracer)
-            .await
-    }
-
-    /// Runs `checks` of `connection`, the ones [`Segments::watch_probe`] gave.
-    pub(crate) async fn ask_store(
+    pub async fn ask_store(
         &self,
         connection: &str,
         checks: Vec<StoreCheck>,
@@ -1205,18 +1234,10 @@ impl Segments {
             || self.snapshots.contains_key(name)
     }
 
-    /// Answer the memberships a flag's rules can need for one evaluation: the attribute of each term is the id, the
-    /// terms of segments that nobody defines are left out (they match nobody). Call it once for a flag, or once for
-    /// all the flags of a bulk request.
-    pub async fn prefetch_terms<'a>(
-        &self,
-        terms: impl IntoIterator<Item = &'a SegmentTerm>,
-        ctx: &EvalContext<'_>,
-    ) -> Prefetched {
-        self.prefetch_terms_traced(terms, ctx, &Trace::off()).await
-    }
-
-    /// [`Segments::prefetch_terms`] with the spans of the lookups as children of `trace`.
+    /// Answer the memberships a flag's rules can need for one evaluation.
+    ///
+    /// The attribute of each term is the id, the terms of segments that nobody defines are left out (they match nobody). Call it once for a flag, or once for
+    /// all the flags of a bulk request. The spans of the lookups are children of `trace`.
     pub async fn prefetch_terms_traced<'a>(
         &self,
         terms: impl IntoIterator<Item = &'a SegmentTerm>,
@@ -1247,14 +1268,6 @@ impl Segments {
             }
         }
         self.prefetch_traced(&wanted, trace).await
-    }
-
-    /// Is every snapshot loaded at least once?
-    #[must_use]
-    pub fn snapshots_ready(&self) -> bool {
-        self.snapshots
-            .values()
-            .all(|snap| snap.loaded.load(Ordering::Acquire))
     }
 
     /// The first load of the snapshot segments that hold nothing yet. A failure is tried again at the next pass (and by
@@ -1315,7 +1328,7 @@ impl Segments {
     }
 
     /// The first load of a snapshot segment (`Holder.Refresh` of a holder that holds nothing): its version is read, then
-    /// the set. Every later refresh is the watcher's ([`Segments::watch_pass`]).
+    /// the set. Every later refresh is the watcher's ([`Segments::watch_pass_lines`]).
     async fn refresh_one(&self, name: &str, snap: &SnapshotSegment) -> Result<(), StoreError> {
         if snap.loaded.load(Ordering::Acquire) {
             return Ok(());
@@ -1368,14 +1381,10 @@ impl Segments {
         Ok(())
     }
 
-    /// Answer every wanted `(segment, id)` pair. All cache misses of all lookup segments of one connection go out as
-    /// ONE round trip; an evaluation whose pairs are all answered from memory makes no call.
-    pub async fn prefetch(&self, wanted: &[(&str, &str)]) -> Prefetched {
-        self.prefetch_traced(wanted, &Trace::off()).await
-    }
-
-    /// [`Segments::prefetch`] inside a `segmentLookups` span, a child of `trace` (Go `View.Fetch`), with one client
-    /// span for each call to a store below it. No span when nothing is asked.
+    /// Answer the memberships of `(segment, id)` pairs. All cache misses of all lookup segments of one connection go out
+    /// as ONE round trip; an evaluation whose pairs are all answered from memory makes no call.
+    ///
+    /// Inside a `segmentLookups` span, a child of `trace` (Go `View.Fetch`), with one client span for each call to a store below it. No span when nothing is asked.
     pub async fn prefetch_traced(&self, wanted: &[(&str, &str)], trace: &Trace) -> Prefetched {
         if wanted.is_empty() || !trace.is_on() {
             return self.prefetch_in(wanted, &Trace::off()).await;
@@ -1425,11 +1434,11 @@ impl Segments {
                 } else {
                     SegmentState::NotMember
                 };
-                out.answers.insert(name, raw, Answer::healthy(state));
+                out.answers.insert(name, raw, healthy(state));
             } else if self.rejected.contains_key(name) {
-                let answer = Answer {
-                    unconfigured: true,
-                    ..Answer::healthy(SegmentState::NotMember)
+                let answer = SegmentAnswer {
+                    state: SegmentState::NotMember,
+                    status: SegmentStatus::NotConfigured,
                 };
                 out.answers.insert(name, raw, answer);
             } else if let Some(snap) = self.snapshots.get(name) {
@@ -1439,12 +1448,12 @@ impl Segments {
                 match self.cached_or_miss(name, seg, raw, now) {
                     Ok(Settled::Cached(state)) => {
                         out.tally.hits = out.tally.hits.saturating_add(1);
-                        out.answers.insert(name, raw, Answer::healthy(state));
+                        out.answers.insert(name, raw, healthy(state));
                     }
                     // an id over the limit is answered, not looked up and not cached: neither a hit nor a miss
                     Ok(Settled::TooLong) => {
                         out.answers
-                            .insert(name, raw, Answer::healthy(SegmentState::NotMember));
+                            .insert(name, raw, healthy(SegmentState::NotMember));
                     }
                     Err(miss) => misses.push(miss),
                 }
@@ -1487,8 +1496,7 @@ impl Segments {
                     if let Some(state) = cached {
                         out.tally.hits = out.tally.hits.saturating_add(1);
                         lead.publish(Told::answered(state));
-                        out.answers
-                            .insert(&miss.segment, miss.raw, Answer::healthy(state));
+                        out.answers.insert(&miss.segment, miss.raw, healthy(state));
                         continue;
                     }
                     out.tally.misses = out.tally.misses.saturating_add(1);
@@ -1540,18 +1548,15 @@ impl Segments {
             out.answers.insert(
                 &miss.segment,
                 miss.raw,
-                Answer {
-                    failed: told.failed,
-                    ..Answer::healthy(resolve(seg.spec.on_error, told.state))
-                },
+                after_call(resolve(seg.spec.on_error, told.state), told.failed),
             );
         }
         left
     }
 
-    fn snapshot_state(&self, snap: &SnapshotSegment, raw: &str) -> Answer {
+    fn snapshot_state(&self, snap: &SnapshotSegment, raw: &str) -> SegmentAnswer {
         let Ok(id) = normalize_id(snap.spec.normalize, raw, self.max_id) else {
-            return Answer::healthy(SegmentState::NotMember);
+            return healthy(SegmentState::NotMember);
         };
         let held = snap.members.load();
         let state = match &**held {
@@ -1566,11 +1571,15 @@ impl Segments {
             && (!snap.loaded.load(Ordering::Acquire) || snap.failing.load(Ordering::Acquire));
         let old = !failed
             && (snap.failing.load(Ordering::Acquire) || snap.overdue.load(Ordering::Acquire));
-        Answer {
+        SegmentAnswer {
             state: resolve(snap.spec.on_error, state),
-            failed,
-            stale: old,
-            unconfigured: false,
+            status: if failed {
+                SegmentStatus::StoreError
+            } else if old {
+                SegmentStatus::Stale
+            } else {
+                SegmentStatus::Healthy
+            },
         }
     }
 
@@ -1617,61 +1626,6 @@ impl Segments {
         // only the set that was seen: a refresh may have held a fresh one since
         seg.held.compare_and_swap(&*guard, Arc::new(None));
         None
-    }
-
-    /// When the next held set is due to be read, as an offset of the clock; `None` when no segment holds its set.
-    #[must_use]
-    pub fn held_wait(&self) -> Option<Duration> {
-        let now = self.clock.elapsed();
-        self.lookups
-            .values()
-            .filter(|seg| seg.holds())
-            .map(|seg| lock(&seg.hold_due).map_or(Duration::ZERO, |due| due.saturating_sub(now)))
-            .min()
-    }
-
-    /// One step of the holder: every lookup segment that may hold its set and is due reads it whole (a count first)
-    /// and holds it when it fits in `max_entries`; a read that fails keeps the old set until it is a ttl old.
-    /// Returns how many segments failed.
-    pub async fn refresh_held(&self) -> usize {
-        let mut failed = 0_usize;
-        for seg in self.lookups.values().filter(|seg| seg.holds()) {
-            let now = self.clock.elapsed();
-            if lock(&seg.hold_due).is_some_and(|due| now < due) {
-                continue;
-            }
-            let epoch = seg.epoch.load(Ordering::Acquire);
-            let read = self.read_whole(seg).await;
-            // checked and applied under the lock of `hold_due`, where `follow` starts a new generation: a version
-            // change while the set was read means what was read is older than the change; it is dropped and the set
-            // is read again at the next step (`follow` cleared the due time)
-            let mut due = lock(&seg.hold_due);
-            if seg.epoch.load(Ordering::Acquire) != epoch {
-                continue;
-            }
-            *due = Some(now.saturating_add(seg.hold_period()));
-            match read {
-                Err(_) => {
-                    failed = failed.saturating_add(1);
-                    let expired = (**seg.held.load())
-                        .as_ref()
-                        .is_some_and(|held| now.saturating_sub(held.read_at) >= seg.spec.ttl);
-                    if expired {
-                        seg.held.store(Arc::new(None));
-                    }
-                }
-                Ok(None) => seg.held.store(Arc::new(None)),
-                Ok(Some(members)) => {
-                    seg.cache.clear();
-                    seg.held.store(Arc::new(Some(HeldSet {
-                        members,
-                        read_at: now,
-                    })));
-                }
-            }
-            drop(due);
-        }
-        failed
     }
 
     /// The set when it exists (or its absence means an empty set) and fits; `None` when it is not to be held now.
@@ -1846,12 +1800,7 @@ impl Segments {
             out.answers.insert(
                 &miss.segment,
                 miss.raw,
-                Answer {
-                    state: resolve(seg.spec.on_error, state),
-                    failed,
-                    stale: false,
-                    unconfigured: false,
-                },
+                after_call(resolve(seg.spec.on_error, state), failed),
             );
         }
         out
@@ -1920,10 +1869,7 @@ impl Segments {
             out.answers.insert(
                 &miss.segment,
                 miss.raw,
-                Answer {
-                    failed: true,
-                    ..Answer::healthy(resolve(seg.spec.on_error, SegmentState::Unknown))
-                },
+                after_call(resolve(seg.spec.on_error, SegmentState::Unknown), true),
             );
         }
         (admitted, permits)

@@ -9,7 +9,6 @@ license.workspace = true
 
 [dependencies]
 jiff.workspace = true
-base64.workspace = true
 getrandom = "0.4"
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
@@ -20,10 +19,13 @@ semaffore-otel = { path = "../semaffore-otel" }
 semaffore-s3 = { path = "../semaffore-s3" }
 semaffore-valkey = { path = "../semaffore-valkey" }
 thiserror.workspace = true
-tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+http = "1"
+tokio = { workspace = true, features = ["fs", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-tracing = "0.1"
+tracing.workspace = true
 serde_json.workspace = true
+# the endpoint that `/info` and the start line show; already in the tree through the S3 client
+url = "2"
 # the dual-stack wildcard socket (`IPV6_V6ONLY` off), which std and tokio can not set; already in the tree through tokio
 socket2 = "0.6"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "registry", "std"] }
@@ -33,18 +35,25 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 emulator = []
 
 [dev-dependencies]
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-opentelemetry = { version = "=0.33.1", default-features = false, features = ["trace"] }
-opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "testing"] }
+base64.workspace = true
+axum = { workspace = true, features = ["http1", "tokio"] }
+# the answers against the pinned OFREP document (`provider_scenarios.rs`)
+jsonschema = { version = "0.60", default-features = false }
+yaml_serde.workspace = true
+opentelemetry = { workspace = true, features = ["trace"] }
+opentelemetry_sdk = { workspace = true, features = ["trace", "testing"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "http-1x", "rt-tokio"] }
-reqwest = { version = "0.13", default-features = false }
+reqwest.workspace = true
 serde.workspace = true
 semaffore-rules = { path = "../semaffore-rules" }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
-sha2 = "0.11"
+rcgen.workspace = true
+rustls = { workspace = true, features = ["aws_lc_rs", "std", "tls12"] }
+sha2.workspace = true
 tempfile = "3"
-tokio = { version = "1", features = ["io-util", "process", "test-util"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio = { workspace = true, features = ["io-util", "process", "test-util"] }
 
 [lints]
 workspace = true

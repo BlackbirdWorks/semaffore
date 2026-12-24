@@ -3,9 +3,13 @@
 //! The rig lives in the root module, private, so that the test modules below see it without any `pub`.
 
 #[cfg(test)]
+mod client_date;
+#[cfg(test)]
 mod configsync;
 #[cfg(test)]
 mod enrichment;
+#[path = "../common/from_bootstrap.rs"]
+pub mod from_bootstrap;
 #[cfg(test)]
 mod golden;
 #[cfg(test)]
@@ -45,12 +49,12 @@ use std::sync::{Arc, Mutex, Once};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use semaffore::wire::from_bootstrap;
-use semaffore_config::Bootstrap;
+use from_bootstrap::from_bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, router, serve};
+use semaffore_http::server::{AppState, router};
 use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::serve;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -111,7 +115,7 @@ impl Rig {
             "version: 2\nconnections:\n  control: {{type: file, path: {}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n{extra}",
             dir.path().display()
         );
-        let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+        let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
             .await
             .unwrap();

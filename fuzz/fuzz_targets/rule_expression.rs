@@ -2,7 +2,7 @@
 
 //! Fuzz target for `semaffore_rules::Query` and `JsonLogic` parsing and evaluation.
 
-use arbitrary::Arbitrary;
+use arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
 use semaffore_rules::jsonlogic::is_json_logic;
 use semaffore_rules::{EvalContext, JsonLogic, Match, NoSegments, Query};
@@ -10,9 +10,10 @@ use serde_json::{Map, Value};
 
 const MAX_QUERY_LEN: usize = 4096;
 
+/// What the rule runs against. The rule itself is not part of it: it is the text before the first NUL of the input, so a
+/// seed file holds a rule as written and reaches the parsers unchanged.
 #[derive(Arbitrary, Debug)]
 struct Input {
-    query: String,
     targeting_key: String,
     anonymous: bool,
     a_str: String,
@@ -20,17 +21,24 @@ struct Input {
     c_bool: bool,
 }
 
-fuzz_target!(|input: Input| {
-    if input.query.len() > MAX_QUERY_LEN {
+fuzz_target!(|data: &[u8]| {
+    let mut parts = data.splitn(2, |byte| *byte == 0);
+    let text = String::from_utf8_lossy(parts.next().unwrap_or_default());
+    let text = text.as_ref();
+    if text.len() > MAX_QUERY_LEN {
         return;
     }
+    let mut rest = Unstructured::new(parts.next().unwrap_or_default());
+    let Ok(input) = Input::arbitrary(&mut rest) else {
+        return;
+    };
     let mut map = Map::new();
     map.insert("a".to_owned(), Value::String(input.a_str));
     map.insert("b".to_owned(), Value::from(input.b_int));
     map.insert("c".to_owned(), Value::Bool(input.c_bool));
     let ctx = EvalContext::new(&map, &input.targeting_key, input.anonymous);
 
-    for parsed in [Query::parse(&input.query), Query::parse_rule(&input.query)] {
+    for parsed in [Query::parse(text), Query::parse_rule(text)] {
         let Ok(query) = parsed else {
             continue;
         };
@@ -39,11 +47,10 @@ fuzz_target!(|input: Input| {
         assert_eq!(first, second);
         let _ = query.matches(&ctx);
         let _ = query.subjects(&ctx);
-        assert_eq!(query.segment_names().count(), query.segment_names().count());
     }
 
-    let _ = is_json_logic(&input.query);
-    if let Ok((logic, _terms)) = JsonLogic::compile(&input.query) {
+    let _ = is_json_logic(text);
+    if let Ok((logic, _terms)) = JsonLogic::compile(text) {
         let first = logic.evaluate(&ctx, &mut |_| Ok(Match::No));
         let second = logic.evaluate(&ctx, &mut |_| Ok(Match::No));
         assert_eq!(first, second);

@@ -22,7 +22,7 @@ use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::supervisor::LaneCount;
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, capture_logs, wait_until};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, capture_logs, scaled, wait_until};
 use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
 
@@ -79,7 +79,7 @@ impl Drop for HeldDrop<'_> {
             .let_go
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .recv_timeout(GUARD);
+            .recv_timeout(scaled(GUARD));
     }
 }
 
@@ -127,7 +127,7 @@ impl Double {
 
     async fn listed(&self, count: u64) {
         let mut seen = self.lists.subscribe();
-        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= count))
+        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= count))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "the count was not reached");
@@ -146,7 +146,7 @@ impl Double {
                 .let_go
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .recv_timeout(GUARD);
+                .recv_timeout(scaled(GUARD));
         }
         if self.hang.load(Ordering::SeqCst) {
             let _held = self
@@ -169,7 +169,7 @@ impl Double {
 
     async fn dropping(&self) {
         let mut seen = self.dropping.subscribe();
-        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= 1))
+        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= 1))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "the hung listing was never dropped");
@@ -177,7 +177,7 @@ impl Double {
 
     async fn parked(&self) {
         let mut seen = self.parked.subscribe();
-        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= 1))
+        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= 1))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "the listing never blocked its thread");
@@ -390,7 +390,7 @@ impl Rig {
 
     async fn passes(&self, count: u64) {
         let mut seen = self.status.subscribe();
-        let reached = tokio::time::timeout(GUARD, seen.wait_for(|n| *n >= count))
+        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= count))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "the count was not reached");
@@ -443,7 +443,7 @@ impl Rig {
 
     async fn stopped(self) {
         self.stop.send_replace(true);
-        let joined = tokio::time::timeout(GUARD, self.task).await;
+        let joined = tokio::time::timeout(scaled(GUARD), self.task).await;
         assert!(
             matches!(joined, Ok(Ok(()))),
             "every lane is joined at the stop"
@@ -746,7 +746,7 @@ async fn an_asked_pass_wakes_its_own_place_only_and_starves_nobody() {
     rig.passes(2).await;
     let gate = rig.places.get(0).unwrap().clone();
     for asked in 1..=3 {
-        tokio::time::timeout(GUARD, gate.refresh())
+        tokio::time::timeout(scaled(GUARD), gate.refresh_for(None))
             .await
             .unwrap()
             .unwrap();
@@ -776,7 +776,7 @@ async fn an_asked_pass_looks_again_for_a_missing_file() {
     assert_eq!(asked(), 1, "inside the wait");
     let gate = rig.places.get(0).unwrap().clone();
     // the pass has a failure or not: only that it ran counts here
-    let ran = tokio::time::timeout(GUARD, gate.refresh()).await;
+    let ran = tokio::time::timeout(scaled(GUARD), gate.refresh_for(None)).await;
     assert!(ran.is_ok(), "the asked pass ended");
     assert_eq!(asked(), 2, "asked for, so looked for again");
     rig.stopped().await;
@@ -826,7 +826,7 @@ async fn shutdown_returns_when_a_lane_is_stuck_on_a_blocked_thread() {
     b.listed(1).await;
     rig.stop.send_replace(true);
     // ticks are not lost: the waits of the stop (the bound, then the second bound) take them whenever they ask
-    let returned = tokio::time::timeout(GUARD, async {
+    let returned = tokio::time::timeout(scaled(GUARD), async {
         while !rig.task.is_finished() {
             rig.bound.tick();
             tokio::task::yield_now().await;
@@ -851,7 +851,7 @@ async fn shutdown_joins_a_lane_whose_thread_is_freed_after_the_stop() {
     b.listed(1).await;
     rig.stop.send_replace(true);
     a.let_go();
-    let joined = tokio::time::timeout(GUARD, rig.task).await;
+    let joined = tokio::time::timeout(scaled(GUARD), rig.task).await;
     assert!(matches!(joined, Ok(Ok(()))), "run_lanes returns");
 }
 
@@ -929,7 +929,7 @@ async fn a_changed_source_list_replaces_the_lanes_of_the_places_that_changed() {
             })
             .collect();
         rig.sources.send_replace(next);
-        let reached = tokio::time::timeout(GUARD, async {
+        let reached = tokio::time::timeout(scaled(GUARD), async {
             while (rig.serves("x"), rig.serves("y")) != case.want
                 || (rig.count.started(), rig.count.live()) != case.lanes
             {
@@ -1157,25 +1157,26 @@ async fn a_source_list_followed_around_the_stop() {
         let doubles = [Arc::clone(&a), Arc::clone(&b), Arc::clone(&c)];
         let rig = Rig::start_cached(&doubles, &[0, 1, 2], Some(cache));
         rig.passes(3).await;
-        let saved = tokio::time::timeout(GUARD, names.subscribe().wait_for(|n| n.len() == 3))
-            .await
-            .is_ok_and(|waited| waited.is_ok());
+        let saved =
+            tokio::time::timeout(scaled(GUARD), names.subscribe().wait_for(|n| n.len() == 3))
+                .await
+                .is_ok_and(|waited| waited.is_ok());
         assert!(saved, "{}: the first save", case.name);
         b.hang.store(true, Ordering::SeqCst);
         c.hang.store(true, Ordering::SeqCst);
         c.hold_drop.store(true, Ordering::SeqCst);
         let gate = rig.places.get(1).unwrap();
-        let check = tokio::spawn(async move { gate.refresh().await });
+        let check = tokio::spawn(async move { gate.refresh_for(None).await });
         b.parked().await;
         // an asked pass wakes the lane of its place only; a tick of the schedule goes to whichever lane waits. Its
         // answer is not waited for: the blocked thread below may hold the task that would get it
         let gate = rig.places.get(2).unwrap();
-        tokio::spawn(async move { gate.refresh().await });
+        tokio::spawn(async move { gate.refresh_for(None).await });
         c.parked().await;
 
         rig.sources.send_replace(vec![source_of(0)]);
         c.dropping().await;
-        let answer = tokio::time::timeout(GUARD, check).await;
+        let answer = tokio::time::timeout(scaled(GUARD), check).await;
         assert!(
             matches!(answer, Ok(Ok(Ok(())))),
             "{}: {answer:?}",
@@ -1189,9 +1190,10 @@ async fn a_source_list_followed_around_the_stop() {
             c.let_go();
         } else {
             c.let_go();
-            let followed = tokio::time::timeout(GUARD, names.subscribe().wait_for(|n| n == &["a"]))
-                .await
-                .is_ok_and(|waited| waited.is_ok());
+            let followed =
+                tokio::time::timeout(scaled(GUARD), names.subscribe().wait_for(|n| n == &["a"]))
+                    .await
+                    .is_ok_and(|waited| waited.is_ok());
             assert!(followed, "{}: the removal is saved", case.name);
         }
         rig.stopped().await;
@@ -1580,7 +1582,7 @@ async fn a_dropped_file_is_not_handed_over_by_a_flag_set_that_failed_whole() {
 }
 
 /// What was taken over stands in the way of no other flag set file: one that defines the same name is built as any new
-/// one, also without the segments that cannot be listed.
+/// one: it serves nothing while its segments cannot be listed (semaphore `resolveLoc`).
 #[tokio::test(flavor = "multi_thread")]
 async fn a_taken_over_flag_set_does_not_hold_back_another_file_of_its_name() {
     let double = Double::new(SET, ONE);
@@ -1596,6 +1598,15 @@ async fn a_taken_over_flag_set_does_not_hold_back_another_file_of_its_name() {
     let before = rig.status.passes();
     rig.respell();
     rig.passes(before.saturating_add(2)).await;
+    assert_eq!(rig.serves("x"), None, "never without its segments");
+    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    let before = rig.status.passes();
+    rig.sources.send_replace(vec![SetSource {
+        connection: "c0".to_owned(),
+        prefix: Some("sets/".to_owned()),
+        key: None,
+    }]);
+    rig.passes(before.saturating_add(2)).await;
     assert_eq!(rig.serves("x"), Some(2), "the earlier file is served");
     rig.stopped().await;
 }
@@ -1610,6 +1621,42 @@ fn keyed(name: &str) -> String {
         "name: {name}\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
         decoded(SERVED_KEY)
     )
+}
+
+/// A flag set that was taken over and is kept unread by a bound hands its content on to the next place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_over_flag_set_kept_unread_hands_its_content_on() {
+    const BOTH: &str = "name: x\nflags:\n  - key: f.yaml\n  - key: g.yaml\n";
+    let double = Double::new(BOTH, ONE);
+    double.put("g.yaml", &ONE.replace("one", "other"));
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    assert_eq!(rig.serves("x"), Some(2), "served");
+    double.put("sets/x.yaml", "name: x\nflags:\n  - key: /f.yaml\n");
+    for prefix in ["sets", "sets/"] {
+        let before = rig.status.passes();
+        rig.sources.send_replace(vec![SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some(prefix.to_owned()),
+            key: None,
+        }]);
+        rig.passes(before.saturating_add(2)).await;
+        assert_eq!(rig.serves("x"), Some(2), "kept at {prefix}");
+    }
+    double
+        .unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push("f.yaml");
+    double.put(
+        "g.yaml",
+        &TWO.replace("one", "three").replace("two", "four"),
+    );
+    double.put("sets/x.yaml", BOTH);
+    rig.tick_until("the new content of g", || rig.serves("x") != Some(2))
+        .await;
+    assert_eq!(rig.serves("x"), Some(3), "and the handed-on content of f");
+    rig.stopped().await;
 }
 
 /// What was taken over yields its claims while the new place cannot use its flag set file (semaphore `assignClaims`,
@@ -1909,31 +1956,46 @@ async fn a_taken_over_segments_file_stays_listed() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_build_that_is_not_served_keeps_the_segments_file_listed() {
     const SEGMENTED: &str = "name: x\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n";
-    let double = Double::new(SEGMENTED, ONE);
-    double.put("seg/s.yaml", SEGMENTS);
-    let rig = Rig::start(&[Arc::clone(&double)]);
-    rig.passes(1).await;
-    let listed = || {
-        rig.status
-            .report()
-            .place
-            .objects
-            .iter()
-            .map(|object| (object.kind.word(), object.key.clone()))
-            .collect::<Vec<_>>()
-    };
-    let before = listed();
-    assert!(
-        before.iter().any(|(kind, _)| *kind == "segments"),
-        "{before:?}"
-    );
-    double.put("sets/x.yaml", "name: x\nflags:\n  - key: gone.yaml\n");
-    rig.schedule.tick();
-    rig.passes(2).await;
-    double.put("sets/x.yaml", SEGMENTED);
-    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
-    rig.schedule.tick();
-    rig.passes(3).await;
-    assert_eq!(listed(), before, "the listing fails");
-    rig.stopped().await;
+    struct Case {
+        name: &'static str,
+        // the edit that drops the segments file
+        edit: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "the flags are not usable",
+            edit: "name: x\nflags:\n  - key: gone.yaml\n",
+        },
+        Case {
+            name: "the API keys are not valid",
+            edit: "name: x\napiKeys: ['']\nflags:\n  - key: f.yaml\n",
+        },
+    ];
+    for case in cases {
+        let double = Double::new(SEGMENTED, ONE);
+        double.put("seg/s.yaml", SEGMENTS);
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        let listed = || {
+            rig.status
+                .report()
+                .place
+                .objects
+                .iter()
+                .map(|object| (object.kind.word(), object.key.clone()))
+                .filter(|(kind, _)| *kind == "segments")
+                .collect::<Vec<_>>()
+        };
+        let before = listed();
+        assert_eq!(before.len(), 1, "{}: first load", case.name);
+        double.put("sets/x.yaml", case.edit);
+        rig.schedule.tick();
+        rig.passes(2).await;
+        double.put("sets/x.yaml", SEGMENTED);
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
+        rig.schedule.tick();
+        rig.passes(3).await;
+        assert_eq!(listed(), before, "{}: the listing fails", case.name);
+        rig.stopped().await;
+    }
 }

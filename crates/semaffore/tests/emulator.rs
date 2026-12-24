@@ -3,6 +3,10 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
+use semaffore_testhelpers::limited;
 use std::collections::BTreeMap;
 use std::process::Command;
 use std::sync::Arc;
@@ -12,14 +16,15 @@ use std::time::Duration;
 use aws_sdk_s3::Client;
 use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
 use aws_sdk_s3::primitives::ByteStream;
-use semaffore::wire::from_bootstrap;
+use from_bootstrap::from_bootstrap;
 use semaffore_config::{Bootstrap, Connection};
 use semaffore_core::loader::Loader;
-use semaffore_core::ratelimit::{Elapsed, Limit, Limited};
+use semaffore_core::ratelimit::{Elapsed, Limit};
 use semaffore_core::source::{Source, SourceError};
 use semaffore_core::state::{Readiness, Registry, Status};
-use semaffore_http::server::{AppState, router, serve};
+use semaffore_http::server::{AppState, router};
 use semaffore_s3::{S3Source, S3Stats};
+use semaffore_testhelpers::serve;
 use semaffore_testhelpers::{FixedClock, wait_until};
 use tokio::io::AsyncReadExt;
 use tokio::net::{TcpListener, TcpStream};
@@ -64,6 +69,8 @@ impl Emulator {
         let name = format!("semaffore-gs-{}-{tag}", std::process::id());
         let id = docker(&[
             "run",
+            "--label",
+            &semaffore_testhelpers::containers::owned(),
             "--rm",
             "-d",
             "-p",
@@ -180,7 +187,7 @@ fn bootstrap_with_sources(
     let yaml = format!(
         "version: 2\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"{endpoint}\", pathStyle: true, bucket: {bucket}, credentials: {{type: static, accessKeyId: {{fromFile: {credentials}}}, secretAccessKey: {{fromFile: {credentials}}}}}{connection_extra}}}\nflagSets:\n  jitter: 0\n  sources: [{sources}]\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
     );
-    Bootstrap::from_yaml(&yaml).unwrap()
+    semaffore_testhelpers::bootstrap(&yaml).unwrap()
 }
 
 /// A file with the emulator's word, for the static credentials (the secret is read from a file).
@@ -606,7 +613,7 @@ async fn the_request_limit_allows_its_rate_under_an_injected_clock() {
     let source = source_for(&emulator.endpoint, "bucket-limit", "").await;
     let stats = source.stats();
     let now = Arc::new(std::sync::Mutex::new(Duration::ZERO));
-    let limited = Limited::new(source, 3, Stepped(Arc::clone(&now)));
+    let limited = limited(source, 3, Stepped(Arc::clone(&now)));
     // 8 polls at one instant: the burst of one second's worth (3) goes out, the rest is refused
     for _ in 0..8 {
         let _ = limited.list("sets/").await;
@@ -808,7 +815,10 @@ struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
 
 impl std::io::Write for Log {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(buf);
         Ok(buf.len())
     }
 
@@ -859,14 +869,21 @@ async fn a_denied_pass_logs_no_credential_material() {
         String::from_utf8_lossy(&log.0.lock().unwrap()),
         denied.status.readiness()
     );
-    for part in [&secret[..], &secret[..8], &secret[8..], &secret[4..12]] {
+    for part in [
+        secret.as_str(),
+        secret.get(..8).unwrap(),
+        secret.get(8..).unwrap(),
+        secret.get(4..12).unwrap(),
+    ] {
         assert!(
             !text.contains(part),
             "credential fragment of {} bytes in: {}",
             part.len(),
             text.lines()
                 .find(|l| l.contains(part))
-                .and_then(|l| l.find(part).map(|i| l[i.saturating_sub(120)..i].to_owned()))
+                .and_then(|l| l
+                    .find(part)
+                    .map(|i| l.get(i.saturating_sub(120)..i).unwrap().to_owned()))
                 .unwrap_or_default()
         );
     }
@@ -994,7 +1011,7 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
         .await
         .with_limit(Arc::new(Limit::new(5, Arc::new(Stepped(Arc::clone(&now))))));
     let stats = source.stats();
-    let shared: Arc<dyn semaffore_core::source::Source> = Arc::new(source);
+    let shared: Arc<dyn Source> = Arc::new(source);
     let mut loader = Loader::new(
         semaffore_core::loader::LoaderConfig {
             unusable: BTreeMap::default(),
@@ -1005,7 +1022,7 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
             }],
             default_set: None,
         },
-        std::collections::BTreeMap::from([("s3".to_owned(), shared)]),
+        BTreeMap::from([("s3".to_owned(), shared)]),
         Arc::new(Registry::new()),
         Arc::new(Status::new()),
     );

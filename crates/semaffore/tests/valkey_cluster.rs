@@ -5,19 +5,22 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
 use std::fmt::Write as _;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine;
-use semaffore::wire::from_bootstrap;
-use semaffore_config::Bootstrap;
+use from_bootstrap::from_bootstrap;
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::Loader;
 use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, router, serve};
+use semaffore_http::server::{AppState, router};
+use semaffore_testhelpers::serve;
 use semaffore_testhelpers::{FixedClock, free_port, wait_until};
 use semaffore_valkey::slot_of;
 use tokio::net::TcpListener;
@@ -78,8 +81,11 @@ impl Server {
     async fn start(cluster: bool) -> Self {
         for _ in 0..3 {
             let (port, bus) = (free_port().to_string(), free_port().to_string());
+            let owner = semaffore_testhelpers::containers::owned();
             let mut args = vec![
                 "run",
+                "--label",
+                &owner,
                 "-d",
                 "--network",
                 "host",
@@ -286,7 +292,7 @@ impl Relay {
             dir.path().display()
         );
         let parts = Box::pin(from_bootstrap(
-            &Bootstrap::from_yaml(&yaml).unwrap(),
+            &semaffore_testhelpers::bootstrap(&yaml).unwrap(),
             &|_| None,
         ))
         .await

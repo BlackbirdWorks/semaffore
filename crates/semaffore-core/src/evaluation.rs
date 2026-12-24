@@ -7,7 +7,9 @@
 use std::sync::Arc;
 
 use semaffore_eval::{Clock, Context, EvalInputs, Outcome, evaluate};
-use semaffore_rules::{EvalContext, SegmentLookup, SegmentState, SegmentTerm};
+use semaffore_rules::{
+    EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm,
+};
 
 use crate::segments::{Prefetched, Segments, Tally, segment_id};
 use crate::state::{FlagSetState, SegmentsHandle};
@@ -19,16 +21,15 @@ use serde_json::Value;
 struct Unprovided;
 
 impl SegmentLookup for Unprovided {
-    fn state(&self, _segment: &str, _subject: Option<&Value>) -> SegmentState {
-        SegmentState::NotMember
-    }
-
-    fn unconfigured(&self, _segment: &str, subject: Option<&Value>) -> bool {
-        subject.and_then(segment_id).is_some()
-    }
-
-    fn asked(&self, _segment: &str, subject: Option<&Value>) -> bool {
-        subject.and_then(segment_id).is_some()
+    fn answer(&self, _segment: &str, subject: Option<&Value>) -> SegmentAnswer {
+        SegmentAnswer {
+            state: SegmentState::NotMember,
+            status: if subject.and_then(segment_id).is_some() {
+                SegmentStatus::NotConfigured
+            } else {
+                SegmentStatus::None
+            },
+        }
     }
 }
 
@@ -134,18 +135,10 @@ impl Batches {
     }
 }
 
-/// Evaluates one flag of a set; `None` when the set has no such flag. One segment prefetch for the flag.
-pub async fn evaluate_one<'a>(
-    set: &'a FlagSetState,
-    key: &str,
-    ctx: &Context,
-    clock: &(dyn Clock + Send + Sync),
-) -> Option<Outcome<'a>> {
-    evaluate_one_in(set, key, ctx, clock, &mut Child::default()).await
-}
-
-/// [`evaluate_one`] under the span of the evaluation: the segment lookups are its children and it gets the counts of
-/// the cache and the store.
+/// Evaluates one flag of a set; `None` when the set has no such flag.
+///
+/// One segment prefetch for the flag. Under the span of the evaluation the segment lookups are its children and it gets
+/// the counts of the cache and the store.
 pub async fn evaluate_one_in<'a>(
     set: &'a FlagSetState,
     key: &str,
@@ -166,17 +159,8 @@ pub async fn evaluate_one_in<'a>(
 }
 
 /// Evaluates the flags of a set (every flag when `wanted` is empty, else the wanted ones that exist), in key order.
-/// ONE segment prefetch serves all of them.
-pub async fn evaluate_many<'a>(
-    set: &'a FlagSetState,
-    wanted: &std::collections::BTreeSet<String>,
-    ctx: &Context,
-    clock: &(dyn Clock + Send + Sync),
-) -> Vec<(&'a str, Outcome<'a>)> {
-    evaluate_many_in(set, wanted, ctx, clock, &mut Child::default()).await
-}
-
-/// [`evaluate_many`] under the span of the bulk evaluation.
+///
+/// ONE segment prefetch serves all of them, under the span of the bulk evaluation.
 pub async fn evaluate_many_in<'a>(
     set: &'a FlagSetState,
     wanted: &std::collections::BTreeSet<String>,
@@ -184,10 +168,11 @@ pub async fn evaluate_many_in<'a>(
     clock: &(dyn Clock + Send + Sync),
     span: &mut Child,
 ) -> Vec<(&'a str, Outcome<'a>)> {
+    // a list is walked itself, not the whole flag set; both are ordered by key
     let chosen = || {
-        set.flags
-            .iter()
-            .filter(|(key, _)| wanted.is_empty() || wanted.contains(*key))
+        let all = wanted.is_empty().then(|| set.flags.iter());
+        let listed = wanted.iter().filter_map(|key| set.flags.get_key_value(key));
+        all.into_iter().flatten().chain(listed)
     };
     let keys = chosen().map(|(key, _)| key.as_str());
     let batches = Batches::gather(set, (!wanted.is_empty()).then_some(keys), ctx, span).await;

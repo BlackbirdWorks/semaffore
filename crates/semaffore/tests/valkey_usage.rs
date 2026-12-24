@@ -4,20 +4,23 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::Command as Process;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use semaffore::wire::from_bootstrap;
-use semaffore_config::Bootstrap;
+use from_bootstrap::from_bootstrap;
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::Loader;
 use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, router, serve};
+use semaffore_http::server::{AppState, router};
+use semaffore_testhelpers::serve;
 use semaffore_testhelpers::{
     FixedClock, ManualWaiter, capture_logs, install_logs, signal_target, wait_until,
 };
@@ -73,11 +76,14 @@ impl Server {
         // ahead of the logger of the Valkey client, which would take the place of the capture
         install_logs();
         let port = free_port();
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("semaffore-us-{}-{n}-{tag}", std::process::id());
         let port_text = port.to_string();
+        let owner = semaffore_testhelpers::containers::owned();
         let mut args = vec![
             "run",
+            "--label",
+            &owner,
             "--rm",
             "-d",
             "--network",
@@ -195,12 +201,12 @@ impl Relay {
             std::fs::create_dir_all(target.parent().unwrap()).unwrap();
             std::fs::write(target, text).unwrap();
         }
-        let api_port = semaffore_testhelpers::free_port();
+        let api_port = free_port();
         let yaml = format!(
             "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  w: {{type: valkey, addresses: [\"127.0.0.1:{exporter_port}\"], timeouts: {{io: 5s}}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nexporters:\n  usage: {{kind: valkey, connection: w, eventType: usage}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
             dir.path().display()
         );
-        let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+        let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
         let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
             .await
             .unwrap();

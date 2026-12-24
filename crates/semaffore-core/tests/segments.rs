@@ -1,6 +1,7 @@
 //! Segment membership against an in-memory store double: both layouts, the round trip count, the cache, onError,
 //! missing keys and snapshots.
 
+use semaffore_testhelpers::watch_pass;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,7 +9,9 @@ use semaffore_config::{Layout, MissingKey, SegmentOnError};
 use semaffore_core::segments::{
     LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion, default_key,
 };
+use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentState::{self, Member, NotMember, Unknown};
+use semaffore_rules::SegmentStatus;
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
 fn spec(layout: Layout, name: &str, missing: MissingKey, on_error: SegmentOnError) -> LookupSpec {
@@ -32,13 +35,13 @@ fn spec(layout: Layout, name: &str, missing: MissingKey, on_error: SegmentOnErro
 
 fn rig(store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
     let clock = Arc::new(ManualTicker::default());
-    let mut segments = Segments::new(clock.clone(), 0);
-    segments.add_store("v", store.clone());
+    let mut segments = Segments::new(Arc::<ManualTicker>::clone(&clock), 0);
+    segments.add_store("v", Arc::<MemoryStore>::clone(store));
     (segments, clock)
 }
 
 async fn ask(segments: &Segments, name: &str, id: &str) -> SegmentState {
-    let got = segments.prefetch(&[(name, id)]).await;
+    let got = segments.prefetch_traced(&[(name, id)], &Trace::off()).await;
     semaffore_rules::SegmentLookup::state(
         &got,
         name,
@@ -228,7 +231,7 @@ async fn one_round_trip_for_one_three_and_ten_segments_mixed_layouts() {
             wanted.push(name);
         }
         let pairs: Vec<(&str, &str)> = wanted.iter().map(|name| (name.as_str(), "alice")).collect();
-        let got = segments.prefetch(&pairs).await;
+        let got = segments.prefetch_traced(&pairs, &Trace::off()).await;
         for name in &wanted {
             let state = semaffore_rules::SegmentLookup::state(
                 &got,
@@ -240,7 +243,7 @@ async fn one_round_trip_for_one_three_and_ten_segments_mixed_layouts() {
         assert_eq!(store.calls(), 1, "{count} segments");
         assert_eq!(segments.stats().round_trips, 1);
         // all hits now: no call
-        let _ = segments.prefetch(&pairs).await;
+        let _ = segments.prefetch_traced(&pairs, &Trace::off()).await;
         assert_eq!(store.calls(), 1, "{count} segments, all hits");
     }
 }
@@ -287,10 +290,8 @@ async fn static_snapshot_normalisation_and_undefined() {
             interval: semaffore_core::segments::DEFAULT_VERSION_INTERVAL,
         },
     );
-    assert!(!segments.snapshots_ready());
     assert_eq!(ask(&segments, "snap", "alice").await, Unknown); // not loaded yet: onError
     assert_eq!(segments.refresh().await, 0);
-    assert!(segments.snapshots_ready());
     assert_eq!(ask(&segments, "snap", "alice").await, Member);
     // same version: no reload; new members without a version bump are not seen
     store.put_set("semaphore:segment:{s}", &["alice", "dora"]);
@@ -300,9 +301,7 @@ async fn static_snapshot_normalisation_and_undefined() {
     // a version bump reloads
     store.put_version("ver", "2");
     assert_eq!(
-        segments
-            .watch_pass("v", semaffore_core::segments::Due::ALL)
-            .await,
+        watch_pass(&segments, "v", semaffore_core::segments::Due::ALL, None).await,
         0
     );
     assert_eq!(segments.stats().snapshot_loads, 2);
@@ -311,9 +310,7 @@ async fn static_snapshot_normalisation_and_undefined() {
     store.set_down(true);
     store.put_version("ver", "3");
     assert_eq!(
-        segments
-            .watch_pass("v", semaffore_core::segments::Due::ALL)
-            .await,
+        watch_pass(&segments, "v", semaffore_core::segments::Due::ALL, None).await,
         1
     ); // the read fails: one segment unread, the set stays
     assert_eq!(ask(&segments, "snap", "dora").await, Member);
@@ -325,7 +322,7 @@ async fn static_snapshot_normalisation_and_undefined() {
 async fn an_id_over_the_limit_is_neither_a_hit_nor_a_miss() {
     let store = populated();
     let mut segments = Segments::new(Arc::new(ManualTicker::default()), 8);
-    segments.add_store("v", store.clone());
+    segments.add_store("v", Arc::<MemoryStore>::clone(&store));
     segments.add_lookup(
         "s",
         spec(
@@ -335,7 +332,9 @@ async fn an_id_over_the_limit_is_neither_a_hit_nor_a_miss() {
             SegmentOnError::Unknown,
         ),
     );
-    let got = segments.prefetch(&[("s", "far-too-long-an-id")]).await;
+    let got = segments
+        .prefetch_traced(&[("s", "far-too-long-an-id")], &Trace::off())
+        .await;
     let tally = got.tally();
     assert_eq!(
         (tally.hits, tally.misses, tally.store_calls),
@@ -412,7 +411,9 @@ async fn a_partial_failure_is_a_failed_call_in_the_tally() {
                 ),
             );
         }
-        let got = segments.prefetch(&[("s", "alice"), ("t", "alice")]).await;
+        let got = segments
+            .prefetch_traced(&[("s", "alice"), ("t", "alice")], &Trace::off())
+            .await;
         let subject = serde_json::Value::String("alice".to_owned());
         let have = [
             semaffore_rules::SegmentLookup::state(&got, "s", Some(&subject)),
@@ -448,11 +449,12 @@ async fn a_missing_set_is_a_failed_answer_only_when_its_call_failed() {
             );
         }
         let got = segments
-            .prefetch(&[("gone", "alice"), ("t", "alice")])
+            .prefetch_traced(&[("gone", "alice"), ("t", "alice")], &Trace::off())
             .await;
         let subject = serde_json::Value::String("alice".to_owned());
         assert_eq!(
-            semaffore_rules::SegmentLookup::failed(&got, "gone", Some(&subject)),
+            semaffore_rules::SegmentLookup::answer(&got, "gone", Some(&subject)).status
+                == SegmentStatus::StoreError,
             want_failed,
             "{name}"
         );

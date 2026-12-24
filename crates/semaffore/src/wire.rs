@@ -302,7 +302,7 @@ async fn build_valkey(
         store: Some(BuiltStore {
             read_only: store.read_only_endpoint(),
             prefix: valkey.key_prefix.clone(),
-            awaited: store.clone(),
+            awaited: Arc::<ValkeyStore>::clone(&store),
             store,
             wait,
         }),
@@ -330,31 +330,26 @@ pub async fn check_roots(bootstrap: &Bootstrap) -> Result<(), WireError> {
 
 /// Make the parts of a relay from a bootstrap file.
 ///
+/// `tracer` is the tracer of the `valkey.dial` spans: the dials start here, so the tracer must be here too.
+///
 /// # Errors
+///
 /// [`WireError`] for a connection that cannot be built.
-pub async fn from_bootstrap(bootstrap: &Bootstrap, var: &Lookup) -> Result<Parts, WireError> {
-    Box::pin(from_bootstrap_traced(bootstrap, var, None)).await
-}
-
-/// [`from_bootstrap`] with the tracer of the `valkey.dial` spans: the dials start here, so the tracer must be here too.
-///
-/// # Errors
-///
-/// As [`from_bootstrap`].
 ///
 /// ```
-/// use semaffore::wire::from_bootstrap_traced;
+/// use semaffore::wire::from_bootstrap;
 /// use semaffore_config::Bootstrap;
 ///
 /// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-/// let bootstrap = Bootstrap::from_yaml(
+/// let bootstrap = Bootstrap::from_yaml_with(
 ///     "version: 2\nconnections:\n  one: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: src/}\n",
+///     &Default::default(),
 /// )
 /// .unwrap();
-/// assert!(from_bootstrap_traced(&bootstrap, &|_| None, None).await.is_ok());
+/// assert!(from_bootstrap(&bootstrap, &|_| None, None).await.is_ok());
 /// # });
 /// ```
-pub async fn from_bootstrap_traced(
+pub async fn from_bootstrap(
     bootstrap: &Bootstrap,
     var: &Lookup,
     tracer: Option<&SharedTracer>,
@@ -982,7 +977,6 @@ fn pem_secret(
     key: &'static str,
     var: &Lookup,
 ) -> Result<Vec<u8>, WireError> {
-    use base64::Engine;
     let fail = |why: String| WireError::TlsSecret { index, key, why };
     let (name, encoded) = match (&secret.from_env, &secret.from_env_b64) {
         (Some(name), _) => (name, false),
@@ -991,11 +985,9 @@ fn pem_secret(
     };
     let value = var(name).ok_or_else(|| fail(format!("environment variable {name} is not set")))?;
     let text = if encoded {
-        let raw = base64::engine::general_purpose::STANDARD
-            .decode(value.trim())
-            .map_err(|_| fail(format!("environment variable {name} is not valid base64")))?;
-        String::from_utf8(raw)
-            .map_err(|_| fail(format!("environment variable {name} is not valid base64")))?
+        // semaphore `decodeBase64`: either alphabet, padded or not, white space anywhere (`base64` wraps its lines)
+        semaffore_core::secret::decode_base64(&value)
+            .ok_or_else(|| fail(format!("environment variable {name} is not valid base64")))?
     } else {
         value
     };

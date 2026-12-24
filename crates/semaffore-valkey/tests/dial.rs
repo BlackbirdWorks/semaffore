@@ -82,7 +82,10 @@ async fn the_bundle_is_trusted_in_addition_to_the_system_roots() {
     let bundle = private.cert.pem().into_bytes();
     let (via_public, task_a) = tls_server(public).await;
     let (via_private, task_b) = tls_server(private).await;
-    let both = Roots::new(system.clone(), Some(bundle.clone()));
+    let both = Roots::new(
+        Arc::<[CertificateDer<'_>]>::clone(&system),
+        Some(bundle.clone()),
+    );
     for address in [via_public, via_private] {
         let dial = dial_of(address, Some(both.clone()));
         assert_eq!(class_at(&dial, address).await, None, "{address}");
@@ -153,17 +156,22 @@ fn a_server_reply_text_cannot_steer_the_class() {
 /// `tls.serverName` is refused instead of being ignored.
 #[tokio::test]
 async fn a_tls_server_name_is_refused_while_the_client_cannot_take_it() {
-    use semaffore_config::{Bootstrap, Connection};
+    use semaffore_config::Connection;
     use semaffore_valkey::{ValkeyBuildError, ValkeyStore};
     let yaml = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:6379\"], tls: {enable: true, serverName: cache.example.internal}}\n  fs: {type: file, path: flags}\nflags: {sources: [{connection: fs, key: a.json}]}\n";
-    let bootstrap = Bootstrap::from_yaml(yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(yaml).unwrap();
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
-    let err = ValkeyStore::connect("v", conn, &|_| None)
-        .await
-        .err()
-        .unwrap();
+    let err = ValkeyStore::connect_with(
+        "v",
+        conn,
+        &semaffore_valkey::GlideOptions::default(),
+        &|_| None,
+    )
+    .await
+    .err()
+    .unwrap();
     assert!(
         matches!(err, ValkeyBuildError::NotSupported(_, what) if what.starts_with("tls.serverName")),
         "{err}"

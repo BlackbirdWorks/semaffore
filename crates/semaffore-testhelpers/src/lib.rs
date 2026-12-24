@@ -2,6 +2,7 @@
 
 mod body;
 pub mod conformance;
+pub mod containers;
 mod delay_proxy;
 pub mod gofuzz;
 mod logs;
@@ -15,13 +16,34 @@ mod wait;
 
 pub use body::read_json;
 pub use delay_proxy::DelayProxy;
-pub use logs::{LogCapture, capture_logs, install_logs};
+pub use logs::{LogCapture, capture_all_logs, capture_logs, install_logs};
 pub use port::free_port;
 pub use sample::sample;
 pub use signal::signal_target;
 pub use slow::{scaled, slow_factor, slow_factor_from};
 pub use spread::spread_lines;
 pub use wait::wait_until;
+
+/// The places, among the first 64, with a pass that a call asked for and the poll loop has not begun.
+///
+/// ```
+/// use std::sync::Arc;
+/// use std::time::Duration;
+/// use semaffore_core::poll::{TimerWaiter, Waiter};
+/// use semaffore_core::ratelimit::{Elapsed, Monotonic};
+/// use semaffore_core::refresh::Places;
+///
+/// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+/// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+/// let places = Places::new(2, Duration::from_secs(1), &clock, &waiter);
+/// assert!(semaffore_testhelpers::asked_places(&places).is_empty());
+/// ```
+#[must_use]
+pub fn asked_places(places: &Places) -> Vec<usize> {
+    (0..64)
+        .filter(|place| places.get(*place).is_some_and(|gate| gate.is_asked()))
+        .collect()
+}
 
 /// One entry for the `connections:` section: a file connection that a flag source can name.
 pub const FLAG_CONNECTION: &str = "  fs: {type: file, path: .}\n";
@@ -31,18 +53,33 @@ pub const FLAG_SECTION: &str = "flags: {sources: [{connection: fs, key: a.json}]
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use axum::extract::Request;
+use axum::response::Response;
 use jiff::Timestamp;
+use semaffore_config::{ApiKey, Bootstrap, ConfigError, Flag, Flags, Overrides, SegmentsDocument};
 use semaffore_core::poll::Waiter;
 use semaffore_core::ratelimit::Elapsed;
+use semaffore_core::ratelimit::{Limit, Limited};
+use semaffore_core::refresh::Places;
+use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::segments::{
     Command, InitError, MetaRead, ProbePlan, Reply, SpanNames, Store, StoreError, Ticker, WatchRead,
 };
+use semaffore_core::segments::{Due, FileId, PassLines, SegmentSetup, Segments};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
+use semaffore_core::state::{FlagMap, FlagSetState};
+use semaffore_core::trace::SharedTracer;
 use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
 use semaffore_eval::Clock;
+use semaffore_eval::{PreparedFlag, Queries};
+use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+use tokio::net::TcpListener;
+use tower::Service;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -66,6 +103,7 @@ pub struct MemoryStore {
     commands: Mutex<Vec<Command>>,
     inits: Mutex<VecDeque<Option<Result<(), InitError>>>>,
     init_plans: Mutex<Vec<ProbePlan>>,
+    declared: Mutex<Vec<ProbePlan>>,
     has_check: AtomicBool,
     meta_denied: AtomicBool,
     hangs: AtomicBool,
@@ -93,6 +131,18 @@ impl MemoryStore {
     #[must_use]
     pub fn init_plans(&self) -> Vec<ProbePlan> {
         lock(&self.init_plans).clone()
+    }
+
+    /// Every plan the store was told ([`Store::declare`]), in order.
+    ///
+    /// ```
+    /// use semaffore_testhelpers::MemoryStore;
+    ///
+    /// assert!(MemoryStore::new().declared_plans().is_empty());
+    /// ```
+    #[must_use]
+    pub fn declared_plans(&self) -> Vec<ProbePlan> {
+        lock(&self.declared).clone()
     }
 
     /// Puts a set with its members.
@@ -180,6 +230,10 @@ impl MemoryStore {
 }
 
 impl Store for MemoryStore {
+    fn declare(&self, plan: &ProbePlan) {
+        lock(&self.declared).push(plan.clone());
+    }
+
     fn kind(&self) -> &'static str {
         "valkey"
     }
@@ -390,12 +444,12 @@ impl Source for FailingSource {
 #[derive(Default)]
 pub struct MemoryUsageSink {
     batches: Mutex<Vec<Vec<UsageRecord>>>,
-    script: Mutex<std::collections::VecDeque<Result<(), UsageError>>>,
+    script: Mutex<VecDeque<Result<(), UsageError>>>,
     /// The answers of `settle`, in order; `NotApplied` when empty.
-    settlements: Mutex<std::collections::VecDeque<Settlement>>,
+    settlements: Mutex<VecDeque<Settlement>>,
     /// The batches that were applied although the answer was lost (`Lost` in the script applies when it is listed
     /// here by `applied_on_loss`).
-    applied_on_loss: std::sync::atomic::AtomicBool,
+    applied_on_loss: AtomicBool,
     settled: AtomicU64,
     abandoned: AtomicU64,
 }
@@ -419,8 +473,7 @@ impl MemoryUsageSink {
 
     /// A scripted `Lost` answer applies the batch, as a transaction whose answer was lost on the way back.
     pub fn apply_when_lost(&self) {
-        self.applied_on_loss
-            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.applied_on_loss.store(true, Ordering::SeqCst);
     }
 
     /// How many times `settle` was asked.
@@ -443,8 +496,8 @@ impl MemoryUsageSink {
 
     /// The sum of the counts of the batches the sink took, by flag set and flag.
     #[must_use]
-    pub fn totals(&self) -> std::collections::BTreeMap<(String, String), i64> {
-        let mut out = std::collections::BTreeMap::new();
+    pub fn totals(&self) -> BTreeMap<(String, String), i64> {
+        let mut out = BTreeMap::new();
         for record in lock(&self.batches).iter().flatten() {
             let total = out
                 .entry((record.flag_set.clone(), record.flag.clone()))
@@ -467,9 +520,7 @@ impl UsageSink for MemoryUsageSink {
     ) -> BoxFuture<'a, Result<(), UsageError>> {
         let answer = lock(&self.script).pop_front().unwrap_or(Ok(()));
         let lost_and_applied = matches!(answer, Err(UsageError::Lost(_)))
-            && self
-                .applied_on_loss
-                .load(std::sync::atomic::Ordering::SeqCst);
+            && self.applied_on_loss.load(Ordering::SeqCst);
         if answer.is_ok() || lost_and_applied {
             lock(&self.batches).push(records.to_vec());
         }
@@ -554,9 +605,9 @@ pub struct Passes {
 impl Passes {
     /// The call for `run_meta_watch`: `true` when a pass starts, `false` when it ends.
     #[must_use]
-    pub fn hook(self: &std::sync::Arc<Self>) -> std::sync::Arc<dyn Fn(bool) + Send + Sync> {
-        let passes = std::sync::Arc::clone(self);
-        std::sync::Arc::new(move |running| {
+    pub fn hook(self: &Arc<Self>) -> Arc<dyn Fn(bool) + Send + Sync> {
+        let passes = Arc::clone(self);
+        Arc::new(move |running| {
             let counter = if running {
                 &passes.started
             } else {
@@ -589,3 +640,259 @@ pub const GOPHERSTACK_IMAGE: &str = "ghcr.io/blackbirdworks/gopherstack@sha256:2
 /// To refresh: `docker buildx imagetools inspect ghcr.io/blackbirdworks/semaphore:<tag>`, then change this constant
 /// and the digest in the `differential` job of the workflow (a test compares the two).
 pub const GO_RELAY_IMAGE: &str = "ghcr.io/blackbirdworks/semaphore@sha256:fed623ef20b7f6035ac4ed5622d87407623bbc1bb510fb45d03605a9acbdc69d";
+
+/// A full tick of the watcher of `connection` for what is `due`, with its lines written at once, as for a connection
+/// that is up. Returns how many segments could not be read.
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::segments::{Due, Segments, SystemTicker};
+///
+/// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+/// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+/// assert_eq!(semaffore_testhelpers::watch_pass(&segments, "a", Due::ALL, None).await, 0);
+/// # });
+/// ```
+pub async fn watch_pass(
+    segments: &Segments,
+    connection: &str,
+    due: Due,
+    tracer: Option<&SharedTracer>,
+) -> usize {
+    let mut lines = PassLines::default();
+    let unread = segments
+        .watch_pass_lines(connection, due, tracer, &mut lines)
+        .await;
+    lines.write(connection, false);
+    unread
+}
+
+/// One step of the holder of `segments`. Returns how many segments failed, on every connection together.
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::segments::{Segments, SystemTicker};
+///
+/// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+/// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+/// assert_eq!(semaffore_testhelpers::refresh_held(&segments, None).await, 0);
+/// # });
+/// ```
+pub async fn refresh_held(segments: &Segments, tracer: Option<&SharedTracer>) -> usize {
+    segments
+        .refresh_held_by_connection(tracer)
+        .await
+        .into_iter()
+        .map(|(_, failed)| failed)
+        .sum()
+}
+
+/// Every check of the store of `connection`, due or not. Returns the failures that were not returned last time.
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::segments::{Segments, SystemTicker};
+///
+/// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
+/// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+/// assert!(semaffore_testhelpers::probe_store(&segments, "a", None).await.is_empty());
+/// # });
+/// ```
+pub async fn probe_store(
+    segments: &Segments,
+    connection: &str,
+    tracer: Option<&SharedTracer>,
+) -> Vec<InitError> {
+    let checks = segments.checks_of(connection);
+    segments.ask_store(connection, checks, tracer).await
+}
+
+/// [`Segments::checked_by_object`] for documents that came with no object: each document is a file of its own.
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, SystemTicker};
+///
+/// let setup = SegmentSetup {
+///     states: ConnStates::default(),
+///     call: CallBound::default(),
+///     stores: Default::default(),
+///     prefixes: Default::default(),
+///     clock: Arc::new(SystemTicker::start()),
+///     lru: None,
+///     max_id: 0,
+/// };
+/// let segments = semaffore_testhelpers::checked_by_file(setup.build(&[]), &setup, []);
+/// assert!(!segments.needs_probe("a"));
+/// ```
+#[must_use]
+pub fn checked_by_file<'a>(
+    segments: Segments,
+    setup: &SegmentSetup,
+    files: impl IntoIterator<Item = &'a Arc<SegmentsDocument>>,
+) -> Segments {
+    let files: Vec<_> = files
+        .into_iter()
+        .map(|file| {
+            let address = Arc::as_ptr(file).addr().to_string();
+            let id = FileId::new(&address, "", &[]);
+            (id, Arc::clone(file))
+        })
+        .collect();
+    segments.checked_by_object(setup, &files)
+}
+
+/// `inner` behind `per_second` requests per second.
+///
+/// ```
+/// use semaffore_core::ratelimit::Monotonic;
+///
+/// let limited = semaffore_testhelpers::limited(
+///     semaffore_testhelpers::FailingSource::default(),
+///     1,
+///     Monotonic::start(),
+/// );
+/// assert_eq!(limited.refused(), 0);
+/// ```
+#[must_use]
+pub fn limited<S: Source>(inner: S, per_second: u32, clock: impl Elapsed + 'static) -> Limited<S> {
+    let limit = Arc::new(Limit::new(per_second, Arc::new(clock)));
+    Limited::behind(inner, limit)
+}
+
+/// A pass of the place `place` begins; nothing for a place that is not there.
+///
+/// ```
+/// use std::sync::Arc;
+/// use std::time::Duration;
+/// use semaffore_core::poll::{TimerWaiter, Waiter};
+/// use semaffore_core::ratelimit::{Elapsed, Monotonic};
+/// use semaffore_core::refresh::Places;
+///
+/// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
+/// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+/// let places = Places::new(1, Duration::from_secs(1), &clock, &waiter);
+/// semaffore_testhelpers::begin_place(&places, 0);
+/// semaffore_testhelpers::end_place(&places, 0, &[0]);
+/// ```
+pub fn begin_place(places: &Places, place: usize) {
+    if let Some(refresher) = places.get(place) {
+        refresher.begin();
+    }
+}
+
+/// A pass of the place `place` ended, with the failures of every place by its number.
+pub fn end_place(places: &Places, place: usize, failures: &[usize]) {
+    if let Some(refresher) = places.get(place) {
+        refresher.end(failures.get(place).copied().unwrap_or(0) == 0);
+    }
+}
+
+/// `body`, a `segments:` block, as a segments file the relay reads: with `apiVersion` and `kind`.
+///
+/// ```
+/// let file = semaffore_testhelpers::segments_file("segments: []\n");
+/// assert!(semaffore_config::SegmentsDocument::from_yaml_noting(&file).is_ok());
+/// ```
+#[must_use]
+pub fn segments_file(body: &str) -> String {
+    format!("apiVersion: semaphore/v1\nkind: Segments\n{body}")
+}
+
+/// A bootstrap file read as the relay reads it, with no command line flag and no variable applied over it.
+///
+/// ```
+/// assert!(semaffore_testhelpers::bootstrap("version: 1").is_err());
+/// ```
+///
+/// # Errors
+/// As [`Bootstrap::from_yaml_with`].
+pub fn bootstrap(text: &str) -> Result<Bootstrap, ConfigError> {
+    Bootstrap::from_yaml_with(text, &Overrides::default())
+}
+
+/// The flags of a flag file, read as the relay reads it.
+///
+/// ```
+/// let flags = semaffore_testhelpers::flags("f: {variations: {a: 1}}");
+/// assert!(flags.is_ok_and(|flags| flags.0.contains_key("f")));
+/// ```
+///
+/// # Errors
+/// As [`Flags::from_yaml_noting`].
+pub fn flags(text: &str) -> Result<Flags, ConfigError> {
+    Flags::from_yaml_noting(text).map(|(flags, _)| flags)
+}
+
+/// A segments document, read and checked as the relay reads it: the header must be there.
+///
+/// ```
+/// assert!(semaffore_testhelpers::segments_document("segments: []").is_err());
+/// ```
+///
+/// # Errors
+/// As [`SegmentsDocument::from_yaml_noting`].
+pub fn segments_document(text: &str) -> Result<SegmentsDocument, ConfigError> {
+    SegmentsDocument::from_yaml_noting(text).map(|(document, _)| document)
+}
+
+/// A flag set as one load makes it: no segments yet, and a rule failure log of its own, counting into `counter`.
+///
+/// ```
+/// use std::collections::BTreeMap;
+///
+/// let set = semaffore_testhelpers::flag_set(
+///     "a".to_owned(),
+///     Vec::new(),
+///     (BTreeMap::new(), Default::default()),
+///     "v1".to_owned(),
+///     Default::default(),
+/// );
+/// assert_eq!(set.name, "a");
+/// ```
+#[must_use]
+pub fn flag_set(
+    name: String,
+    api_keys: Vec<ApiKey>,
+    (flags, queries): (BTreeMap<String, Flag>, Queries),
+    version: String,
+    counter: Arc<AtomicU64>,
+) -> FlagSetState {
+    let failures = Arc::new(RuleFailureLog::new(counter));
+    let flags: FlagMap = flags
+        .into_iter()
+        .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries))))
+        .collect();
+    FlagSetState::shared(
+        name,
+        api_keys,
+        (Arc::new(flags), Arc::new(queries)),
+        version,
+        failures,
+    )
+}
+
+/// The service in cleartext HTTP/1.1 with the limits the relay gives a main listener that sets none.
+///
+/// ```
+/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+/// let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+/// let served = semaffore_testhelpers::serve(listener, axum::Router::new(), async {}).await;
+/// assert!(served.is_ok());
+/// # });
+/// ```
+///
+/// # Errors
+/// The I/O error of the listener.
+pub async fn serve<S>(
+    listener: TcpListener,
+    service: S,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()>
+where
+    S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
+    S::Future: Send,
+{
+    let limits = Limits::api(false, DEFAULT_DRAIN);
+    serve_any(listener, service, None, limits, shutdown).await
+}

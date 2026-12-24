@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use arc_swap::ArcSwap;
 use jiff::Timestamp;
-use semaffore_config::{ApiKey, Flag, UnknownKeys, constant_time_eq};
+use semaffore_config::{ApiKey, UnknownKeys, constant_time_eq};
 use semaffore_eval::{PreparedFlag, Queries};
 use semaffore_rules::SegmentTerm;
 
@@ -120,30 +120,6 @@ impl PartialEq for SegmentsHandle {
 }
 
 impl FlagSetState {
-    /// A flag set as one load makes it: no segments yet (see [`Self::with_segments`]), and a rule failure log of its
-    /// own, counting into `counter`.
-    #[must_use]
-    pub fn new(
-        name: String,
-        api_keys: Vec<ApiKey>,
-        (flags, queries): (BTreeMap<String, Flag>, Queries),
-        version: String,
-        counter: Arc<AtomicU64>,
-    ) -> Self {
-        let failures = Arc::new(RuleFailureLog::new(counter));
-        let flags: FlagMap = flags
-            .into_iter()
-            .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries))))
-            .collect();
-        Self::shared(
-            name,
-            api_keys,
-            (Arc::new(flags), Arc::new(queries)),
-            version,
-            failures,
-        )
-    }
-
     /// A flag set over flags and queries that other flag sets or generations share, with the rule failure log of the
     /// relay.
     #[must_use]
@@ -234,18 +210,19 @@ impl FlagSetState {
     /// ```
     /// use std::sync::Arc;
     ///
+    /// use semaffore_core::rulefail::RuleFailureLog;
     /// use semaffore_core::state::{FlagSetState, Registry, Snapshot};
     /// use semaffore_core::usage::UsageLedger;
     ///
     /// let registry = Registry::new();
     /// registry.count_into(Arc::new(UsageLedger::new()));
     /// let set = || {
-    ///     FlagSetState::new(
+    ///     FlagSetState::shared(
     ///         "a".to_owned(),
     ///         Vec::new(),
     ///         Default::default(),
     ///         "1".to_owned(),
-    ///         Default::default(),
+    ///         Arc::new(RuleFailureLog::new(Default::default())),
     ///     )
     /// };
     /// assert!(set().counters().is_none());
@@ -283,12 +260,21 @@ impl FlagSetState {
     }
 }
 
+/// A flag set key of the lookup table.
+#[derive(Debug, Clone)]
+struct KeyEntry {
+    key: ApiKey,
+    set: Arc<FlagSetState>,
+    /// The key is an admin key too, so it grants nothing (semaphore `deriveRouting`). Marked at publication.
+    admin: bool,
+}
+
 /// Everything the requests read, as of one load.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
     sets: BTreeMap<String, Arc<FlagSetState>>,
     /// Keyed by a randomly seeded hash of the key; the match inside a bucket is constant time (semaphore `keyindex`).
-    by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>>,
+    by_key: HashMap<u64, Vec<KeyEntry>>,
     /// The bytes of the longest key of `by_key`: a longer one is refused without being hashed, as in Go.
     longest_key: usize,
     hasher: RandomState,
@@ -296,7 +282,7 @@ pub struct Snapshot {
     /// The flag sets `public` was made from, in the order they were merged.
     keyless: Vec<Arc<FlagSetState>>,
     admin: Arc<Vec<ApiKey>>,
-    modified: BTreeMap<String, jiff::Timestamp>,
+    modified: BTreeMap<String, Timestamp>,
 }
 
 impl Snapshot {
@@ -322,7 +308,7 @@ impl Snapshot {
     pub fn after(previous: &Self, sets: Vec<FlagSetState>) -> Self {
         let mut named = BTreeMap::new();
         let hasher = RandomState::new();
-        let mut by_key: HashMap<u64, Vec<(ApiKey, Arc<FlagSetState>)>> = HashMap::new();
+        let mut by_key: HashMap<u64, Vec<KeyEntry>> = HashMap::new();
         let mut keyless: Vec<Arc<FlagSetState>> = Vec::new();
         let mut longest_key = 0_usize;
         // the public flag set tells its failures into the log of the flag sets it is made of
@@ -341,8 +327,12 @@ impl Snapshot {
             for key in &set.api_keys {
                 longest_key = longest_key.max(key.expose().len());
                 let bucket = by_key.entry(hasher.hash_one(key.expose())).or_default();
-                if !bucket.iter().any(|(known, _)| known == key) {
-                    bucket.push((key.clone(), Arc::clone(&set)));
+                if !bucket.iter().any(|known| known.key == *key) {
+                    bucket.push(KeyEntry {
+                        key: key.clone(),
+                        set: Arc::clone(&set),
+                        admin: false,
+                    });
                 }
             }
             named.entry(set.name.clone()).or_insert(set);
@@ -454,20 +444,20 @@ impl Snapshot {
 
     /// The time each flag set last changed, as this relay saw it (`/info` `flagsets`).
     #[must_use]
-    pub fn with_modified(mut self, modified: BTreeMap<String, jiff::Timestamp>) -> Self {
+    pub fn with_modified(mut self, modified: BTreeMap<String, Timestamp>) -> Self {
         self.modified = modified;
         self
     }
 
     /// When each flag set last changed, by flag set name.
     #[must_use]
-    pub const fn modified(&self) -> &BTreeMap<String, jiff::Timestamp> {
+    pub const fn modified(&self) -> &BTreeMap<String, Timestamp> {
         &self.modified
     }
 
     /// Give every flag set of this snapshot its usage counters; `before` is the snapshot it follows.
     fn attach_counters(&self, ledger: &UsageLedger, before: &Self) {
-        let routed = self.by_key.values().flatten().map(|(_, set)| set);
+        let routed = self.by_key.values().flatten().map(|entry| &entry.set);
         for set in self.sets.values().chain(routed).chain(&self.keyless) {
             set.attach_counters(ledger, before.sets.get(&set.name).map(AsRef::as_ref));
         }
@@ -476,27 +466,28 @@ impl Snapshot {
         }
     }
 
-    /// The flag set of an API key.
+    /// The flag set of an API key. An admin key is answered as an unknown one: this relay has no admin route.
     #[must_use]
     pub fn resolve(&self, key: &str) -> Option<Arc<FlagSetState>> {
         if key.len() > self.longest_key {
             return None;
         }
-        // semaphore `deriveRouting`: a key that is also an admin key grants nothing
-        if self.is_admin(key) {
-            return None;
-        }
         self.by_key
             .get(&self.hasher.hash_one(key))?
             .iter()
-            .find(|(known, _)| constant_time_eq(known.expose(), key))
-            .map(|(_, set)| Arc::clone(set))
+            .find(|known| constant_time_eq(known.key.expose(), key))
+            .filter(|known| !known.admin)
+            .map(|known| Arc::clone(&known.set))
     }
 
-    fn is_admin(&self, key: &str) -> bool {
-        self.admin
-            .iter()
-            .any(|admin| constant_time_eq(admin.expose(), key))
+    /// Take the admin keys of a publication. The flag set keys among them are marked here, so that a request makes one
+    /// lookup and never reads the admin keys: its time cannot tell their number or lengths.
+    fn guard(&mut self, admin: Arc<Vec<ApiKey>>) {
+        let held: HashSet<&str> = admin.iter().map(ApiKey::expose).collect();
+        for entry in self.by_key.values_mut().flatten() {
+            entry.admin = held.contains(entry.key.expose());
+        }
+        self.admin = admin;
     }
 
     /// The flag sets that lost a key to the admin keys, and how many admin keys are disabled.
@@ -525,12 +516,6 @@ impl Snapshot {
     #[must_use]
     pub fn public(&self) -> Option<Arc<FlagSetState>> {
         self.public.clone()
-    }
-
-    /// Number of flag sets.
-    #[must_use]
-    pub fn set_count(&self) -> usize {
-        self.sets.len()
     }
 
     /// The flag sets by name.
@@ -665,6 +650,7 @@ impl Registry {
     /// ```
     /// use std::sync::Arc;
     ///
+    /// use semaffore_core::rulefail::RuleFailureLog;
     /// use semaffore_core::state::{FlagSetState, Registry, Snapshot};
     /// use semaffore_core::usage::UsageLedger;
     ///
@@ -674,7 +660,8 @@ impl Registry {
     /// registry.count_into(Arc::clone(&second));
     /// let (name, version) = ("a".to_owned(), "1".to_owned());
     /// let content = Default::default();
-    /// let set = FlagSetState::new(name, Vec::new(), content, version, Arc::default());
+    /// let failures = Arc::new(RuleFailureLog::new(Default::default()));
+    /// let set = FlagSetState::shared(name, Vec::new(), content, version, failures);
     /// registry.store(Snapshot::new(vec![set]));
     /// // the flag set, and the public set made of it
     /// assert_eq!(first.registrations(), 2);
@@ -719,13 +706,11 @@ impl Registry {
     }
 
     fn writer(&self) -> MutexGuard<'_, Writer> {
-        self.writer
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.writer.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn publish(&self, writer: &mut Writer, mut snapshot: Snapshot) {
-        snapshot.admin = Arc::clone(&writer.admin);
+        snapshot.guard(Arc::clone(&writer.admin));
         self.tell_collisions(&mut writer.told, &snapshot);
         if let Some(ledger) = &writer.usage {
             snapshot.attach_counters(ledger, &self.load());

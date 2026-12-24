@@ -16,11 +16,12 @@ use tokio::net::TcpListener;
 use tokio::sync::Barrier;
 
 /// Answers one request per step, then closes the connection.
-async fn server(steps: Vec<(u16, &'static str)>) -> String {
+async fn server<B: AsRef<str> + Send + 'static>(steps: Vec<(u16, B)>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(async move {
         for (status, body) in steps {
+            let body = body.as_ref();
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
             let mut chunk = [0; 1024];
@@ -46,7 +47,8 @@ async fn source(endpoint: &str, secret_file: &str) -> S3Source {
          accessKeyId: {{fromFile: {secret_file}}}\n      secretAccessKey: {{fromFile: {secret_file}}}\n\
          flags:\n  apiKeys: []\n  sources:\n    - {{connection: store, key: hidden.json}}\n"
     );
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap =
+        Bootstrap::from_yaml_with(&yaml, &semaffore_config::Overrides::default()).unwrap();
     let Some(Connection::S3(s3)) = bootstrap.connections.get("store") else {
         panic!("no S3 connection");
     };
@@ -133,7 +135,7 @@ async fn each_operation_of_a_pass_is_one_client_span() {
         let exporter = InMemorySpanExporter::default();
         let otel = tracer(&exporter);
         let pass = PassTrace::default();
-        let shared: SharedTracer = otel.clone();
+        let shared: SharedTracer = Arc::<OtelTracer>::clone(&otel);
         let followed = pass.follow(shared);
         let store = source(&server(case.steps).await, secret_file)
             .await
@@ -235,10 +237,10 @@ async fn an_error_answer_is_a_refusal_a_miss_or_a_failure() {
     let secret_file = concat!(env!("CARGO_TARGET_TMPDIR"), "/s3-errors-credential");
     std::fs::write(secret_file, "test").unwrap();
     for case in cases {
-        let body = format!("<Error><Code>{}</Code></Error>", case.code).leak();
+        let body = format!("<Error><Code>{}</Code></Error>", case.code);
         for (call, want) in [(Call::Read, case.read), (Call::List, case.list)] {
             // one answer for each attempt of the SDK
-            let steps = vec![(case.status, &*body); 3];
+            let steps = vec![(case.status, body.clone()); 3];
             let store = source(&server(steps).await, secret_file).await;
             let got = match call {
                 Call::Read => store.read("hidden-key").await.err(),
@@ -271,9 +273,13 @@ async fn two_passes_at_once_keep_their_own_calls() {
     );
     let turn = Arc::new(Barrier::new(2));
 
-    let (tracer_a, store_a, turn_a) = (followed.clone(), store.clone(), turn.clone());
+    let (tracer_a, store_a, turn_a) = (
+        Arc::<dyn semaffore_core::trace::Tracer>::clone(&followed),
+        Arc::<S3Source>::clone(&store),
+        Arc::<Barrier>::clone(&turn),
+    );
     // the exporter forgets its spans when the tracer is dropped, so one handle stays until they are read
-    let tracer_b = followed.clone();
+    let tracer_b = Arc::<dyn semaffore_core::trace::Tracer>::clone(&followed);
     let lists = tokio::spawn(async move {
         let mut root = tracer_a.background(Component::FlagSource, "a");
         turn_a.wait().await; // both passes are open

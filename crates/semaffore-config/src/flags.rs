@@ -165,7 +165,7 @@ impl Flag {
     /// ```
     /// use semaffore_config::Flags;
     ///
-    /// let flags = Flags::from_yaml("f: {variations: {a: 1}}")?;
+    /// let flags = Flags::from_yaml_noting("f: {variations: {a: 1}}")?.0;
     /// let variations = flags.0.get("f").and_then(|flag| flag.variations());
     /// assert!(variations.is_some_and(|all| all.contains_key("a")));
     /// # Ok::<(), semaffore_config::ConfigError>(())
@@ -182,7 +182,7 @@ impl Flag {
     /// ```
     /// use semaffore_config::Flags;
     ///
-    /// let flags = Flags::from_yaml("f: {variations: {a: 1}}\ng: {variations: {b: 2}}")?;
+    /// let flags = Flags::from_yaml_noting("f: {variations: {a: 1}}\ng: {variations: {b: 2}}")?.0;
     /// let mut flag = flags.0["f"].clone();
     /// if let Some(changed) = flags.0["g"].variations() {
     ///     flag.overlay_variations(changed);
@@ -268,25 +268,7 @@ impl From<BTreeMap<String, Value>> for Variations {
 pub struct Flags(pub BTreeMap<String, Flag>);
 
 impl Flags {
-    /// Read a YAML flag file.
-    ///
-    /// # Errors
-    /// A YAML error when the text does not fit the model.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_config::Flags;
-    ///
-    /// let flags = Flags::from_yaml("f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n")?;
-    /// assert!(flags.0.contains_key("f"));
-    /// # Ok::<(), semaffore_config::ConfigError>(())
-    /// ```
-    pub fn from_yaml(text: &str) -> Result<Self, ConfigError> {
-        Self::from_yaml_noting(text).map(|(flags, _)| flags)
-    }
-
-    /// As [`Flags::from_yaml`], with the keys that no flag field knows ([`UnknownKeys`]: their number and the first
+    /// Read a YAML flag file, and tell the keys that no flag field knows ([`UnknownKeys`]: their number and the first
     /// paths, as `flag.targeting[0].key`, never a value). Such a key is not an error: the file is served without it.
     ///
     /// # Errors

@@ -218,7 +218,7 @@ impl<'de> Deserialize<'de> for StrictText {
 /// The deserializer's error for a value of another type.
 pub fn null_default<'de, T, D>(deserializer: D) -> Result<T, D::Error>
 where
-    T: serde::Deserialize<'de> + Default,
+    T: Deserialize<'de> + Default,
     D: Deserializer<'de>,
 {
     Option::<T>::deserialize(deserializer).map(Option::unwrap_or_default)
@@ -290,9 +290,12 @@ pub(crate) fn credentials(base: &str, cred: &Credentials, errs: &mut Vec<ConfigE
             &["accessKeyId", "secretAccessKey", "sessionToken"],
             &["accessKeyId", "secretAccessKey"],
         ),
-        CredentialsKind::AssumeRole => (&["roleArn", "sessionName", "externalId"], &["roleArn"]),
+        CredentialsKind::AssumeRole => (
+            &["roleArn", "sessionName", "externalId", "stsEndpoint"],
+            &["roleArn"],
+        ),
         CredentialsKind::WebIdentity => (
-            &["roleArn", "tokenFile", "sessionName"],
+            &["roleArn", "tokenFile", "sessionName", "stsEndpoint"],
             &["roleArn", "tokenFile"],
         ),
     };
@@ -312,6 +315,7 @@ pub(crate) fn credentials(base: &str, cred: &Credentials, errs: &mut Vec<ConfigE
         ("roleArn", cred.role_arn.as_deref()),
         ("sessionName", cred.session_name.as_deref()),
         ("tokenFile", cred.token_file.as_deref()),
+        ("stsEndpoint", cred.sts_endpoint.as_deref()),
     ];
     for (key, secret) in secrets {
         if secret.is_some() && !allowed.contains(&key) {
@@ -329,6 +333,11 @@ pub(crate) fn credentials(base: &str, cred: &Credentials, errs: &mut Vec<ConfigE
             ));
         }
     }
+    http_url(
+        &format!("{base}.stsEndpoint"),
+        cred.sts_endpoint.as_deref().unwrap_or(""),
+        errs,
+    );
     for key in required {
         let set = secrets
             .iter()
@@ -469,7 +478,8 @@ fn flag_entries(path: &str, entries: &[FlagEntry], toml: bool, errs: &mut Vec<Co
 fn flag_key_extension(key: &str, toml: bool) -> bool {
     let ext = key
         .rfind('.')
-        .map_or(String::new(), |dot| key[dot..].to_ascii_lowercase());
+        .and_then(|dot| key.get(dot..))
+        .map_or_else(String::new, str::to_ascii_lowercase);
     match ext.as_str() {
         ".yaml" | ".yml" | ".json" => true,
         ".toml" => toml,

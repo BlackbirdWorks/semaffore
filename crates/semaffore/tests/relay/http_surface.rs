@@ -2,10 +2,10 @@
 //!
 //! Expectations follow semaphore `internal/relay/api` (`browserPolicy`, `cors_test.go`, `testdata/fixtures/open`).
 
+use crate::from_bootstrap::from_bootstrap;
 use reqwest::Method;
-use semaffore::wire::from_bootstrap;
-use semaffore_config::Bootstrap;
-use semaffore_http::server::{ops_router, serve};
+use semaffore_http::server::ops_router;
+use semaffore_testhelpers::serve;
 use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION};
 use tokio::net::TcpListener;
 
@@ -483,7 +483,7 @@ async fn listeners_and_keys_are_refused_with_a_clear_message() {
         ),
     ];
     for (name, yaml, want) in rows {
-        let outcome = match Bootstrap::from_yaml(&yaml) {
+        let outcome = match semaffore_testhelpers::bootstrap(&yaml) {
             Err(error) => error.to_string(),
             Ok(bootstrap) => from_bootstrap(&bootstrap, &|_| None)
                 .await
@@ -496,7 +496,7 @@ async fn listeners_and_keys_are_refused_with_a_clear_message() {
     let ok = format!(
         "{base}    - {{name: a, address: \"127.0.0.1:{api_port}\"}}\n    - {{name: o, role: ops, address: \"127.0.0.1:{ops_port}\"}}\n"
     );
-    let parts = from_bootstrap(&Bootstrap::from_yaml(&ok).unwrap(), &|_| None)
+    let parts = from_bootstrap(&semaffore_testhelpers::bootstrap(&ok).unwrap(), &|_| None)
         .await
         .unwrap();
     assert_eq!(
@@ -504,7 +504,7 @@ async fn listeners_and_keys_are_refused_with_a_clear_message() {
         Some(format!("127.0.0.1:{ops_port}").as_str())
     );
     let none = from_bootstrap(
-        &Bootstrap::from_yaml(&format!(
+        &semaffore_testhelpers::bootstrap(&format!(
             "version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}"
         ))
         .unwrap(),

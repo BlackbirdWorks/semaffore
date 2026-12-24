@@ -92,7 +92,8 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
    both a concurrent `DashMap`, which locks its shards inside, and the bulk tag memo (`semaffore-http/src/pretag.rs`,
    a bounded LRU behind sharded locks).
    With tracing on, the `Mutex` of a round of that check (`refresh.rs`) is excepted too: held only to hand over its
-   links, never across a wait.
+   links, never across a wait. One more is the `Mutex` of the log budget of failed rules (`rulefail.rs`): a request takes
+   it only when a rule failed to evaluate, never across a wait.
    Check: grep for `Mutex`/`RwLock` in `crates/*/src`.
 7. Async discipline: no lock across `.await`; no blocking call on the runtime (file and DNS I/O through `tokio::fs` or
    `spawn_blocking`); every spawned task has an owner that awaits or cancels it; bounded channels only; a timeout on every
@@ -253,7 +254,7 @@ meet the rule yet and new and changed code must.
 (`-D warnings` on the command line, never `#![deny(warnings)]` in source). Run what CI runs. `task ci` runs the first six
 commands below (the last two of them as `task test-emulator`), `cargo deny`, and the secrets, release-build and
 workflow checks. It does not run the `valkey_*` target line, the differential test or the release-script test: run
-those yourself when your change touches what they cover:
+those yourself when your change touches what they cover (shared release helper logic is tested in `BlackbirdWorks/toolkit`):
 
 ```sh
 cargo fmt --all --check
@@ -265,7 +266,7 @@ cargo test --locked -p semaffore-valkey --features emulator --test valkey
 cargo test --locked -p semaffore --features emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
 cargo test --locked -p semaffore --features emulator --test differential      # Docker: pinned Go relay image
 cargo deny --locked check
-.github/ci-scripts/test-release-scripts.sh
+bash .github/ci-scripts/test-release-scripts.sh
 ```
 
 - No compiler warning, no commented-out code, no debug output, no secret in the diff.

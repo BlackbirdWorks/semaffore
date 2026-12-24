@@ -12,10 +12,11 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use semaffore_testhelpers::{free_port, signal_target};
+use semaffore_testhelpers::{free_port, scaled, signal_target};
 
-const BOUND: Duration = Duration::from_secs(20);
-const SOCKET: Duration = Duration::from_secs(2);
+/// The longest a test waits for something that has to happen, before the factor of a sanitized build
+/// (`SEMAFFORE_TEST_SLOW`) is applied: a guard against a hang, never a pause or a measure of the relay.
+const GUARD: Duration = Duration::from_secs(60);
 
 fn flag(value: u8) -> String {
     format!("f:\n  variations: {{a: {value}}}\n  defaultRule: {{variation: a}}\n")
@@ -114,11 +115,12 @@ impl Relay {
     }
 
     fn request_with(&self, head: &str, header: &str, body: &str) -> Option<String> {
-        // bounded, so that `until` looks at its bound again when the relay holds the connection
+        // guarded, so that a relay that holds the connection fails the test and does not hang it
         let address = SocketAddr::from(([127, 0, 0, 1], self.port));
-        let mut stream = TcpStream::connect_timeout(&address, SOCKET).ok()?;
-        stream.set_read_timeout(Some(SOCKET)).ok()?;
-        stream.set_write_timeout(Some(SOCKET)).ok()?;
+        let guard = scaled(GUARD);
+        let mut stream = TcpStream::connect_timeout(&address, guard).ok()?;
+        stream.set_read_timeout(Some(guard)).ok()?;
+        stream.set_write_timeout(Some(guard)).ok()?;
         let length = body.len();
         write!(
             stream,
@@ -178,11 +180,12 @@ impl Drop for Relay {
 
 fn until(mut done: impl FnMut() -> bool) -> bool {
     let began = Instant::now();
-    while began.elapsed() < BOUND {
+    let guard = scaled(GUARD);
+    while began.elapsed() < guard {
         if done() {
             return true;
         }
-        // synchronous bounded poll for external child-process OS state (/readyz, exit, snapshot/log files)
+        // synchronous guarded poll for external child-process OS state (/readyz, exit, snapshot/log files)
         std::thread::sleep(Duration::from_millis(20));
     }
     false

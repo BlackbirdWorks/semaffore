@@ -10,9 +10,8 @@ pub mod queries;
 pub mod schedule;
 pub mod validate;
 
-pub use engine::{
-    Clock, Context, ErrorCode, EvalInputs, Outcome, Reason, RuleFailure, SegmentStatus, evaluate,
-};
+pub use engine::{Clock, Context, ErrorCode, EvalInputs, Outcome, Reason, RuleFailure, evaluate};
 pub use prepared::PreparedFlag;
 pub use queries::Queries;
-pub use validate::{FindingKind, FlagFinding, validate_flag_file, validate_flags};
+pub use semaffore_rules::SegmentStatus;
+pub use validate::{FindingKind, FlagFinding, validate_flag_file};

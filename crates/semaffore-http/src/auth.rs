@@ -9,9 +9,9 @@
 
 use std::sync::Arc;
 
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::{Extensions, HeaderMap, HeaderValue, header};
 
-use semaffore_core::state::{FlagSetState, Snapshot};
+use semaffore_core::state::{FlagSetState, Registry, Snapshot};
 
 const X_API_KEY: &str = "x-api-key";
 const BEARER: &str = "Bearer ";
@@ -30,14 +30,23 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// The `message` of the 401 body.
+    /// The whole 401 body, as the JSON encoder of the Go relay writes it (semaphore `refusedKey` and its siblings):
+    /// a constant, so that a refused request serialises nothing.
+    ///
+    /// ```
+    /// use semaffore_http::auth::Refusal;
+    ///
+    /// assert_eq!(Refusal::Key.body(), "{\"message\":\"Unauthorized\"}\n");
+    /// ```
     #[must_use]
-    pub const fn message(self) -> &'static str {
+    pub const fn body(self) -> &'static str {
         match self {
-            Self::Missing => "missing value in request header",
-            Self::Invalid => "invalid value in request header",
-            Self::Key => "Unauthorized",
-            Self::Bearer => "authenticating the API key: code=401, message=invalid key",
+            Self::Missing => "{\"message\":\"missing value in request header\"}\n",
+            Self::Invalid => "{\"message\":\"invalid value in request header\"}\n",
+            Self::Key => "{\"message\":\"Unauthorized\"}\n",
+            Self::Bearer => {
+                "{\"message\":\"authenticating the API key: code=401, message=invalid key\"}\n"
+            }
         }
     }
 }
@@ -97,8 +106,30 @@ pub fn authenticate(
     Err(Refusal::Invalid)
 }
 
-/// Whether the request carries a credential in a header.
-#[must_use]
-pub fn carries_credential(headers: &HeaderMap) -> bool {
-    headers.contains_key(X_API_KEY) || headers.contains_key(header::AUTHORIZATION)
+/// An accepted request: the flag set of its key and the snapshot it was found in.
+///
+/// The check ahead of the router puts it in the extensions of that one request and the handler takes it out, so that
+/// the key is looked up once. The type is private to this crate: only [`authenticate`] makes one.
+#[derive(Clone)]
+pub(crate) struct Admitted {
+    pub(crate) snapshot: Arc<Snapshot>,
+    pub(crate) set: Option<Arc<FlagSetState>>,
+}
+
+impl Admitted {
+    pub(crate) fn check(snapshot: Arc<Snapshot>, headers: &HeaderMap) -> Result<Self, Refusal> {
+        let set = authenticate(&snapshot, headers)?;
+        Ok(Self { snapshot, set })
+    }
+
+    /// What the check ahead of the router found; a request that did not pass there is checked here.
+    pub(crate) fn of(
+        extensions: &mut Extensions,
+        headers: &HeaderMap,
+        registry: &Registry,
+    ) -> Result<Self, Refusal> {
+        extensions
+            .remove::<Self>()
+            .map_or_else(|| Self::check(registry.load(), headers), Ok)
+    }
 }

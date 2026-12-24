@@ -9,11 +9,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use semaffore_config::Flags;
-use semaffore_core::evaluation::{evaluate_many, evaluate_one};
+use semaffore_core::evaluation::{evaluate_many_in, evaluate_one_in};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::state::FlagSetState;
+use semaffore_core::trace::Child;
 use semaffore_eval::{Clock, Context, PreparedFlag, Queries};
 use semaffore_testhelpers::capture_logs;
 
@@ -64,7 +64,7 @@ fn relay_log(clock: &Arc<Millis>) -> Arc<RuleFailureLog> {
 
 /// One load of a flag set, telling into the log of the relay.
 fn load(name: &str, yaml: &str, failures: &Arc<RuleFailureLog>) -> FlagSetState {
-    let flags = Flags::from_yaml(yaml).unwrap().0;
+    let flags = semaffore_testhelpers::flags(yaml).unwrap().0;
     let queries = Queries::for_flags(flags.values());
     let flags: BTreeMap<_, _> = flags.into_iter().collect();
     FlagSetState::shared(
@@ -140,7 +140,9 @@ async fn failing_evaluations_are_counted_and_told_within_the_budget_of_each_seco
         let set = load(case.flag_set, DIRECT_RULES, &failures);
         let before = log.text().len();
         for _ in 0..case.evaluations {
-            let got = evaluate_one(&set, "f", &context(), &Fixed).await.unwrap();
+            let got = evaluate_one_in(&set, "f", &context(), &Fixed, &mut Child::default())
+                .await
+                .unwrap();
             assert_eq!(got.variation, "on", "{}", case.name);
         }
         let told = log.text().split_off(before);
@@ -192,7 +194,9 @@ async fn a_failing_rule_of_a_scheduled_step_is_told() {
     let failures = relay_log(&Arc::default());
     let set = load("main", STEP_RULES, &failures);
     for _ in 0..2 {
-        evaluate_one(&set, "f", &context(), &Fixed).await.unwrap();
+        evaluate_one_in(&set, "f", &context(), &Fixed, &mut Child::default())
+            .await
+            .unwrap();
     }
     assert_eq!(
         failures.counter().load(Ordering::Relaxed),
@@ -227,7 +231,14 @@ b:
 "#;
     let set = load("main", yaml, &failures);
     for _ in 0..2 {
-        evaluate_many(&set, &std::collections::BTreeSet::new(), &context(), &Fixed).await;
+        evaluate_many_in(
+            &set,
+            &std::collections::BTreeSet::new(),
+            &context(),
+            &Fixed,
+            &mut Child::default(),
+        )
+        .await;
     }
     assert_eq!(
         failures.counter().load(Ordering::Relaxed),
@@ -241,4 +252,27 @@ b:
         5,
         "{told}"
     );
+}
+
+#[tokio::test]
+async fn a_flag_list_answers_the_named_flags_that_exist_in_key_order() {
+    let flag = "variations: {on: true, off: false}\n  defaultRule: {variation: on}";
+    let yaml = format!("a:\n  {flag}\nb:\n  {flag}\nc:\n  {flag}\n");
+    let set = load("main", &yaml, &relay_log(&Arc::default()));
+    let cases: [(&str, &[&str], &[&str]); 4] = [
+        ("no list", &[], &["a", "b", "c"]),
+        ("unordered", &["c", "a"], &["a", "c"]),
+        ("unknown names", &["d", "b", "0"], &["b"]),
+        ("nothing known", &["d"], &[]),
+    ];
+    for (name, list, want) in cases {
+        let wanted = list.iter().map(|&key| key.to_owned()).collect();
+        let got: Vec<&str> =
+            evaluate_many_in(&set, &wanted, &context(), &Fixed, &mut Child::default())
+                .await
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect();
+        assert_eq!(got, want, "{name}");
+    }
 }

@@ -7,8 +7,8 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, header};
 use criterion::{Criterion, criterion_group, criterion_main};
-use semaffore_config::{ApiKey, Flags};
-use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
+use semaffore_config::ApiKey;
+use semaffore_core::state::{Registry, Snapshot, Status};
 use semaffore_eval::Queries;
 use semaffore_http::server::{AppState, Settings, router};
 use semaffore_testhelpers::FixedClock;
@@ -32,14 +32,14 @@ fn must<T, E: Debug>(result: Result<T, E>) -> T {
 
 /// The relay state; with `keyed` the flag set has one API key, built at run time.
 fn state(keyed: bool) -> AppState {
-    let flags = must(Flags::from_yaml(FLAGS)).0;
+    let flags = must(semaffore_testhelpers::flags(FLAGS)).0;
     let queries = Queries::for_flags(flags.values());
     let api_keys = if keyed {
         vec![ApiKey::from("k".repeat(24))]
     } else {
         Vec::new()
     };
-    let set = FlagSetState::new(
+    let set = semaffore_testhelpers::flag_set(
         "bench".to_owned(),
         api_keys,
         (flags, queries),

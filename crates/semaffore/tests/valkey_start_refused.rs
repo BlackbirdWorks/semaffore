@@ -1,19 +1,23 @@
-//! The start check through the real wiring (`app::run`, `from_bootstrap`) against a Valkey whose user may not run
+//! The start check through the real wiring (`app::run_with`, `from_bootstrap`) against a Valkey whose user may not run
 //! `MULTI`. Feature `emulator`; the container is started by the test, bounded by `PING` loops, and removed on drop.
 //! Semaphore `connectcheck` and `segBinding.probe`: a connection that writes `startup` is checked by its dial and the
 //! commands are checked after the start; with no `startup` the check is the first of those, and only reports.
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/from_bootstrap.rs"]
+pub mod from_bootstrap;
+#[path = "common/run_relay.rs"]
+pub mod run_relay;
+
+use run_relay::run_relay;
 use std::path::Path;
 use std::process::Command as Process;
 use std::time::Duration;
 
 use base64::Engine as _;
 
-use semaffore::app::run;
-use semaffore::wire::from_bootstrap;
-use semaffore_config::Bootstrap;
+use from_bootstrap::from_bootstrap;
 use semaffore_core::poll::{Check, Class};
 use semaffore_testhelpers::{LogCapture, capture_logs, wait_until};
 
@@ -40,6 +44,8 @@ impl Server {
         let port_text = port.to_string();
         let id = docker(&[
             "run",
+            "--label",
+            &semaffore_testhelpers::containers::owned(),
             "--rm",
             "-d",
             "--network",
@@ -58,27 +64,38 @@ impl Server {
         let ready = wait_until(
             Duration::from_millis(100),
             Duration::from_secs(60),
-            async || server.cli(&["PING"]) == "PONG",
+            async || server.cli(&["PING"]).await == "PONG",
         )
         .await;
         assert!(ready, "valkey not ready in 60 s");
         // the default user, so the connection needs no credentials
-        server.cli(&["ACL", "SETUSER", "default", "-multi", "-exec"]);
+        server
+            .cli(&["ACL", "SETUSER", "default", "-multi", "-exec"])
+            .await;
         server
     }
 
-    fn cli(&self, args: &[&str]) -> String {
-        let port = self.port.to_string();
-        let mut all = vec!["exec", &self.id, "valkey-cli", "-p", &port];
-        all.extend_from_slice(args);
-        docker(&all)
+    /// Off the runtime: the relay of a row runs on the same one thread, and a blocking `docker exec` there stops it, so
+    /// its dials and checks miss their bounds on a loaded machine.
+    async fn cli(&self, args: &[&str]) -> String {
+        let all: Vec<String> = ["exec", &self.id, "valkey-cli", "-p", &self.port.to_string()]
+            .iter()
+            .chain(args)
+            .map(|arg| (*arg).to_owned())
+            .collect();
+        tokio::task::spawn_blocking(move || {
+            docker(&all.iter().map(String::as_str).collect::<Vec<_>>())
+        })
+        .await
+        .unwrap()
     }
 }
 
 impl Server {
     /// How many commands the server refused so far (`rejected_calls` of `INFO commandstats`).
-    fn refused(&self) -> u64 {
+    async fn refused(&self) -> u64 {
         self.cli(&["INFO", "commandstats"])
+            .await
             .lines()
             .filter_map(|line| line.split("rejected_calls=").nth(1))
             .filter_map(|rest| rest.split(',').next()?.parse::<u64>().ok())
@@ -114,9 +131,9 @@ fn write_flag_set(dir: &Path) {
 }
 
 fn bootstrap(dir: &Path, port: u16, settings: &str) -> String {
-    let api_port = semaffore_testhelpers::free_port();
+    let api_port = free_port();
     format!(
-        "version: 2\nstartTimeout: 3s\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"]{settings}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
+        "version: 2\nconnections:\n  control: {{type: file, path: {}}}\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"]{settings}}}\nflagSets:\n  jitter: 0\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n",
         dir.display()
     )
 }
@@ -139,8 +156,20 @@ async fn started(server: &Server, new: &(impl Fn() -> String + Sync)) -> bool {
             new().contains("connections checked")
                 && server
                     .cli(&["INFO", "commandstats"])
+                    .await
                     .contains("cmdstat_smismember:")
         },
+    )
+    .await
+}
+
+/// Waits for three more refused sends.
+async fn asked_again(server: &Server) -> bool {
+    let asked = server.refused().await.saturating_add(3);
+    wait_until(
+        Duration::from_millis(100),
+        Duration::from_secs(20),
+        async || server.refused().await >= asked,
     )
     .await
 }
@@ -153,7 +182,7 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
         "ACL", "SETUSER", "reader", "on", &grant, "~*", "&*", "+@all",
     ];
     acl.extend_from_slice(case.rules);
-    assert_eq!(server.cli(&acl), "OK", "{}", case.name);
+    assert_eq!(server.cli(&acl).await, "OK", "{}", case.name);
     let dir = tempfile::tempdir().unwrap();
     write_flag_set(dir.path());
     let secret = dir.path().join("password");
@@ -179,17 +208,10 @@ async fn refused_case(case: &Refused, password: &str, log: &LogCapture) {
         )
         .await;
         // the check is asked again each second: three more refused sends tell nothing more
-        let asked = server.refused().saturating_add(3);
-        let again = wait_until(
-            Duration::from_millis(100),
-            Duration::from_secs(20),
-            async || server.refused() >= asked,
-        )
-        .await;
-        told && again
+        told && asked_again(&server).await
     };
     tokio::select! {
-        ended = Box::pin(run(&file, std::sync::Arc::new(|_: &str| None))) => panic!("{}: the relay ended: {ended:?}", case.name),
+        ended = Box::pin(run_relay(&file, std::sync::Arc::new(|_: &str| None))) => panic!("{}: the relay ended: {ended:?}", case.name),
         told = told => assert!(told, "{}: {}", case.name, new()),
     }
     let text = new();
@@ -290,7 +312,7 @@ async fn skip_starts_the_relay_and_the_check_logs_the_refusal_once() {
     write_flag_set(dir.path());
     let log = capture_logs();
     let yaml = bootstrap(dir.path(), server.port, ", atomic: true");
-    let bootstrap = Bootstrap::from_yaml(&yaml).unwrap();
+    let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     let parts = Box::pin(from_bootstrap(&bootstrap, &|_| None))
         .await
         .unwrap();
@@ -302,12 +324,20 @@ async fn skip_starts_the_relay_and_the_check_logs_the_refusal_once() {
     // the relay itself runs on: the whole run does not end while the check only reports
     let file = dir.path().join("relay.yaml");
     std::fs::write(&file, &yaml).unwrap();
-    let ended = tokio::time::timeout(
-        Duration::from_secs(5),
-        Box::pin(run(&file, std::sync::Arc::new(|_: &str| None))),
-    )
-    .await;
-    assert!(ended.is_err(), "the relay started and keeps running");
+    let told = async {
+        let told = wait_until(
+            Duration::from_millis(20),
+            Duration::from_secs(20),
+            async || log.lines_with("connection check failed") > 0,
+        )
+        .await;
+        // later refusals add no line
+        told && asked_again(&server).await
+    };
+    tokio::select! {
+        ended = Box::pin(run_relay(&file, std::sync::Arc::new(|_: &str| None))) => panic!("the relay ended: {ended:?}"),
+        told = told => assert!(told, "{}", log.text()),
+    }
     assert_eq!(
         log.lines_with("connection check failed"),
         1,

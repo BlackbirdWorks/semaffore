@@ -15,8 +15,9 @@ use std::time::Duration;
 use semaffore_core::poll::{PollSettings, Polling, Spread, Waiter, run_refreshable};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
-use semaffore_http::server::{router, serve};
+use semaffore_http::server::router;
 use semaffore_testhelpers::ManualWaiter;
+use semaffore_testhelpers::serve;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
@@ -83,10 +84,10 @@ impl Sync {
         let slots = Arc::new(ManualWaiter::new());
         let bound = Arc::new(ManualWaiter::new());
         let clock = Arc::new(TestClock::default());
-        let clock_port: Arc<dyn Elapsed> = clock.clone();
-        let interval_port: Arc<dyn Waiter> = interval.clone();
-        let bound_port: Arc<dyn Waiter> = bound.clone();
-        let slots_port: Arc<dyn Waiter> = slots.clone();
+        let clock_port: Arc<dyn Elapsed> = Arc::<TestClock>::clone(&clock);
+        let interval_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&interval);
+        let bound_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&bound);
+        let slots_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&slots);
         let places = Arc::new(Places::new(
             loader.places(),
             SECOND,
@@ -99,7 +100,7 @@ impl Sync {
             Arc::clone(&places),
             WAIT,
             (bound_port, slots_port),
-            clock_port.clone(),
+            Arc::<dyn Elapsed>::clone(&clock_port),
             SECOND,
         )));
         let state = AppState {
@@ -109,7 +110,7 @@ impl Sync {
         let (stop, stopped) = watch::channel(false);
         let mut tasks = Vec::new();
         if poll {
-            let waiter: Arc<dyn Waiter> = schedule.clone();
+            let waiter: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&schedule);
             let places = Arc::clone(&places);
             tasks.push(tokio::spawn(async move {
                 let polling = Polling {

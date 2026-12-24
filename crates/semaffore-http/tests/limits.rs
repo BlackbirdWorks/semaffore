@@ -128,11 +128,11 @@ mod rows {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_body_that_is_not_finished_in_the_read_time_cuts_the_connection_with_no_status() {
+    async fn a_body_that_is_not_finished_in_the_read_time_is_answered_400_and_closed() {
         let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
         client
-            .write_all(b"GET /stuck HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc")
+            .write_all(b"POST /sink HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc")
             .await
             .expect("write");
         assert!(
@@ -145,7 +145,7 @@ mod rows {
         let seen = tokio::time::timeout(Duration::from_secs(2), until_closed(&mut client))
             .await
             .expect("closed at the read limit");
-        assert!(seen.is_empty(), "no status: {seen:?}");
+        answered_400_and_closed(&seen);
         drop(server.stop);
         server.task.await.expect("ends");
     }
@@ -248,9 +248,50 @@ mod rows {
         let seen = tokio::time::timeout(Duration::from_secs(4), until_closed(&mut client))
             .await
             .expect("closed at the whole-request limit, not 30 seconds after the headers");
-        assert!(seen.is_empty(), "no status: {seen:?}");
+        answered_400_and_closed(&seen);
         drop(server.stop);
         server.task.await.expect("ends");
+    }
+
+    /// Over HTTP/2 the stream gets the 400 and the connection serves on, as the Go `http2` server.
+    #[tokio::test(start_paused = true)]
+    async fn an_h2_body_that_is_late_is_answered_400_and_the_connection_stays() {
+        let server = start(Limits::api(true, DEFAULT_DRAIN)).await;
+        let began = tokio::time::Instant::now();
+        let (send, connection) = h2::client::Builder::new()
+            .handshake::<_, axum::body::Bytes>(prompt(server.address).await)
+            .await
+            .expect("handshake");
+        let connection = tokio::spawn(connection);
+        let request = axum::http::Request::post("http://x/sink")
+            .body(())
+            .expect("request");
+        let mut send = send.ready().await.expect("ready");
+        let (response, mut body) = send.send_request(request, false).expect("send");
+        body.send_data(axum::body::Bytes::from_static(b"abc"), false)
+            .expect("data");
+        let response = response.await.expect("an answer, not a reset");
+        assert_eq!(response.status(), 400);
+        assert!(began.elapsed() >= READ_TIMEOUT, "not before the limit");
+        let request = axum::http::Request::get("http://x/ok")
+            .body(())
+            .expect("request");
+        let (response, _) = send
+            .ready()
+            .await
+            .expect("ready")
+            .send_request(request, true)
+            .expect("send");
+        assert_eq!(response.await.expect("still served").status(), 200);
+        connection.abort();
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
+    fn answered_400_and_closed(seen: &[u8]) {
+        let seen = String::from_utf8_lossy(seen);
+        assert!(seen.starts_with("HTTP/1.1 400 "), "{seen}");
+        assert!(seen.contains("\r\nconnection: close\r\n"), "{seen}");
     }
 
     #[tokio::test(start_paused = true)]
@@ -598,6 +639,192 @@ mod rows {
         }
         assert_eq!(reached.load(Ordering::Relaxed), 2);
         let _ = server.stop.send(());
+        server.task.await.expect("ends");
+    }
+
+    /// The answer of `/words`.
+    const WORDS: &str = "a body of forty bytes, sent bit by bit.";
+
+    fn words() -> Router {
+        Router::new().route("/words", get(|| async { WORDS }))
+    }
+
+    type H2Connection = tokio::task::JoinHandle<Result<(), h2::Error>>;
+
+    /// A client whose small writes leave at once: one held back for an acknowledgement is invisible to the paused
+    /// clock, which then jumps past it.
+    async fn prompt(address: SocketAddr) -> TcpStream {
+        let stream = connect(address).await;
+        stream.set_nodelay(true).expect("nodelay");
+        stream
+    }
+
+    /// An HTTP/2 client that gives the server `window` bytes of each stream, and only what it releases after that.
+    async fn h2_get(address: SocketAddr, window: u32) -> (h2::RecvStream, H2Connection) {
+        let (send, connection) = h2::client::Builder::new()
+            .initial_window_size(window)
+            .handshake::<_, axum::body::Bytes>(prompt(address).await)
+            .await
+            .expect("handshake");
+        let connection = tokio::spawn(connection);
+        let request = axum::http::Request::get("http://x/words")
+            .body(())
+            .expect("request");
+        let (response, _) = send
+            .ready()
+            .await
+            .expect("ready")
+            .send_request(request, true)
+            .expect("send");
+        let body = response.await.expect("head").into_body();
+        (body, connection)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_h2_answer_that_gets_no_window_is_reset_at_the_write_time_and_frees_the_connection()
+    {
+        struct Case {
+            name: &'static str,
+            window: u32,
+        }
+        let cases = [
+            Case {
+                name: "no window at all",
+                window: 0,
+            },
+            Case {
+                name: "a window smaller than the answer",
+                window: 5,
+            },
+        ];
+        for case in cases {
+            let server = start_with(words(), Limits::api(true, DEFAULT_DRAIN)).await;
+            let began = tokio::time::Instant::now();
+            let (mut body, connection) = h2_get(server.address, case.window).await;
+            let mut got = 0;
+            let error = loop {
+                match body.data().await {
+                    Some(Ok(data)) => got += data.len(),
+                    Some(Err(error)) => break error,
+                    None => panic!("{}: the answer ended whole", case.name),
+                }
+            };
+            assert_eq!(
+                (error.is_reset(), error.reason()),
+                (true, Some(h2::Reason::CANCEL)),
+                "{}: the stream alone is reset",
+                case.name
+            );
+            assert!(
+                got <= usize::try_from(case.window).expect("small"),
+                "{}",
+                case.name
+            );
+            assert!(began.elapsed() >= WRITE_TIMEOUT, "{}", case.name);
+            // no request is open any more, so the idle limit closes the connection
+            connection
+                .await
+                .expect("task")
+                .unwrap_or_else(|error| panic!("{}: {error}", case.name));
+            assert!(
+                began.elapsed() >= WRITE_TIMEOUT + IDLE_TIMEOUT,
+                "{}",
+                case.name
+            );
+            drop(server.stop);
+            server.task.await.expect("ends");
+        }
+    }
+
+    /// The handler moves the paused clock on before it waits, so the limit inside the stream cannot take its deadline
+    /// from the time it is first polled: the stream task would then end it first, and `h2` would send `CANCEL`.
+    #[tokio::test(start_paused = true)]
+    async fn an_h2_handler_still_running_at_the_write_time_is_reset_with_internal_error() {
+        let router = Router::new().route(
+            "/slow",
+            get(|| async {
+                tokio::time::advance(Duration::from_secs(1)).await;
+                pending::<&'static str>().await
+            }),
+        );
+        let server = start_with(router, Limits::api(true, DEFAULT_DRAIN)).await;
+        let began = tokio::time::Instant::now();
+        let (send, connection) = h2::client::Builder::new()
+            .handshake::<_, axum::body::Bytes>(prompt(server.address).await)
+            .await
+            .expect("handshake");
+        let connection = tokio::spawn(connection);
+        let request = axum::http::Request::get("http://x/slow")
+            .body(())
+            .expect("request");
+        let (response, _) = send
+            .ready()
+            .await
+            .expect("ready")
+            .send_request(request, true)
+            .expect("send");
+        let error = response.await.expect_err("no answer");
+        assert_eq!(
+            (error.is_reset(), error.reason()),
+            (true, Some(h2::Reason::INTERNAL_ERROR))
+        );
+        assert!(began.elapsed() >= WRITE_TIMEOUT, "not before the limit");
+        connection.abort();
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_h2_client_that_keeps_giving_window_gets_the_whole_answer() {
+        let server = start_with(words(), Limits::api(true, DEFAULT_DRAIN)).await;
+        let began = tokio::time::Instant::now();
+        let (mut body, connection) = h2_get(server.address, 5).await;
+        let mut got = Vec::new();
+        while let Some(data) = body.data().await {
+            let data = data.expect("not cut");
+            got.extend_from_slice(&data);
+            // the paused clock: the client takes its time, inside the write limit
+            tokio::time::advance(Duration::from_secs(4)).await;
+            body.flow_control()
+                .release_capacity(data.len())
+                .expect("window");
+        }
+        assert_eq!(got, WORDS.as_bytes());
+        assert!(began.elapsed() >= Duration::from_secs(28), "it was slow");
+        connection.abort();
+        drop(server.stop);
+        server.task.await.expect("ends");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_h2_peer_that_stays_after_the_idle_goaway_is_closed_a_second_later() {
+        let idle = Duration::from_secs(7);
+        let server = start(Limits {
+            idle,
+            ..Limits::api(true, DEFAULT_DRAIN)
+        })
+        .await;
+        let began = tokio::time::Instant::now();
+        let mut client = connect(server.address).await;
+        // the preface and an empty SETTINGS frame; the peer answers no ping and never closes
+        client
+            .write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\x00\x00\x00\x04\x00\x00\x00\x00\x00")
+            .await
+            .expect("write");
+        let seen = until_closed(&mut client).await;
+        let closed = began.elapsed();
+        let mut rest = seen.as_slice();
+        let mut kinds = Vec::new();
+        while let Some(&[a, b, c, kind]) = rest.first_chunk::<4>() {
+            let length = usize::try_from(u32::from_be_bytes([0, a, b, c])).expect("length");
+            kinds.push(kind);
+            rest = rest.get(length + 9..).unwrap_or_default();
+        }
+        assert!(kinds.contains(&GOAWAY), "{kinds:?}");
+        assert!(closed >= idle + Duration::from_secs(1), "{closed:?}");
+        // virtual time: without the forced close only the ping timeout, far later, would end it
+        assert!(closed < idle + Duration::from_secs(10), "{closed:?}");
+        drop(server.stop);
         server.task.await.expect("ends");
     }
 

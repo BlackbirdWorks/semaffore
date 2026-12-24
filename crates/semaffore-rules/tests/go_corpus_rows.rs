@@ -1,15 +1,20 @@
 //! Every rule string of semaphore's rules tests (`tools/golden/rows`), evaluated by the Go parser against a fixed set of
 //! contexts. A rule that Go refuses must be refused here; a rule that Go evaluates must give the same answer.
 
-use semaffore_rules::{EvalContext, Match, Query, SegmentLookup, SegmentState};
+use semaffore_rules::{
+    EvalContext, Match, Query, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus,
+};
 use serde_json::{Map, Value};
 
 /// Every `segment()` term has the same membership.
 struct Uniform(SegmentState);
 
 impl SegmentLookup for Uniform {
-    fn state(&self, _segment: &str, _subject: Option<&Value>) -> SegmentState {
-        self.0
+    fn answer(&self, _segment: &str, _subject: Option<&Value>) -> SegmentAnswer {
+        SegmentAnswer {
+            state: self.0,
+            status: SegmentStatus::Healthy,
+        }
     }
 }
 

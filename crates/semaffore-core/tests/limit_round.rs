@@ -1,13 +1,14 @@
 //! A request limit cuts a pass: the next one goes on with what the round has, so R requests take ceil(R / limit)
 //! passes (semaphore `polling`: `partialList`, `carry`). The clock is the test's.
 
+use semaffore_testhelpers::limited;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::ratelimit::{Elapsed, Limited};
+use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::round::Round;
 use semaffore_core::secret::decode_base64;
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
@@ -47,7 +48,12 @@ impl Files {
     }
 
     fn refuses(&self, what: &str) -> Result<(), SourceError> {
-        if self.denied.lock().unwrap().contains(what) {
+        if self
+            .denied
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(what)
+        {
             return Err(SourceError::Denied);
         }
         Ok(())
@@ -140,7 +146,7 @@ fn rig_of(limit: u32, sets: usize) -> Rig {
         );
     }
     let clock = Arc::new(AtomicU64::new(0));
-    let source = Limited::new(
+    let source = limited(
         Shared(Arc::clone(&files)),
         limit,
         TestClock(Arc::clone(&clock)),
@@ -656,7 +662,7 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
             }],
             default_set: None,
         };
-        let source: Arc<dyn Source> = Arc::new(Shared(files.clone()));
+        let source: Arc<dyn Source> = Arc::new(Shared(Arc::<Files>::clone(&files)));
         let mut loader = Loader::new(
             config,
             BTreeMap::from([("flags".to_owned(), source)]),
@@ -734,7 +740,7 @@ async fn first_pass_of(limit: u32, entries: &[&str]) -> (usize, Readiness) {
         );
     }
     let clock = Arc::new(AtomicU64::new(0));
-    let source = Limited::new(Refusing(Shared(files)), limit, TestClock(clock));
+    let source = limited(Refusing(Shared(files)), limit, TestClock(clock));
     let config = LoaderConfig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
@@ -867,4 +873,25 @@ async fn a_round_with_more_refused_requests_than_the_limit_ends() {
         assert_ne!(rig.passes_until_listed(4).await, 0, "{}", case.name);
         assert_ne!(rig.versions_of("g")[1], before[1], "{}", case.name);
     }
+}
+
+/// A paged listing over the limit is refused without a request, and says that no page was answered.
+#[tokio::test]
+async fn a_paged_listing_over_the_request_limit_is_refused_with_no_page() {
+    let files = Arc::new(Files::default());
+    let source = limited(
+        Shared(Arc::clone(&files)),
+        1,
+        TestClock(Arc::new(AtomicU64::new(0))),
+    );
+    let (first, _) = source.list_paged("flagsets/").await;
+    assert!(first.is_ok(), "within the limit: {first:?}");
+    let (second, paged) = source.list_paged("flagsets/").await;
+    assert!(
+        matches!(second, Err(SourceError::Throttled)),
+        "over the limit: {second:?}"
+    );
+    assert!(!paged, "over the limit: no page was answered");
+    assert_eq!(files.requests.load(Ordering::SeqCst), 1, "over the limit");
+    assert_eq!(source.refused(), 1, "over the limit");
 }

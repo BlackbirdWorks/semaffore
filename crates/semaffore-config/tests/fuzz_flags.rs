@@ -1,11 +1,11 @@
-//! Property tests of the flag file reader (`Flags::from_yaml`, the entry point of a flag file; `FuzzParseConfig` in
+//! Property tests of the flag file reader (`semaffore_testhelpers::flags`, the entry point of a flag file; `FuzzParseConfig` in
 //! semaphore): arbitrary bytes and generated YAML with anchors, aliases and merges: no panic, no hang. A crash found by
 //! a run becomes a row of `REGRESSIONS`.
 
 use std::time::Duration;
 
 use proptest::prelude::*;
-use semaffore_config::{ConfigError, Flags};
+use semaffore_config::ConfigError;
 use semaffore_testhelpers::gofuzz;
 use serde_json::Value;
 
@@ -17,8 +17,8 @@ const REGRESSIONS: &[(&str, &str)] = &[];
 
 fn read(text: String) -> bool {
     gofuzz::bounded(LIMIT, STACK, move || {
-        let first = Flags::from_yaml(&text);
-        let second = Flags::from_yaml(&text);
+        let first = semaffore_testhelpers::flags(&text);
+        let second = semaffore_testhelpers::flags(&text);
         assert_eq!(first.is_ok(), second.is_ok(), "unstable for {text:?}");
         first.is_ok()
     })
@@ -139,7 +139,7 @@ fn an_alias_explosion_is_expanded_up_to_a_bound() {
         let text = explosive(levels, fan);
         assert_eq!(read(text.clone()), accepted, "{levels} levels of {fan}");
         if !accepted {
-            let refusal = Flags::from_yaml(&text);
+            let refusal = semaffore_testhelpers::flags(&text);
             assert!(
                 matches!(&refusal, Err(ConfigError::Invalid { reason, .. }) if reason == "the document is too deep or too large"),
                 "{levels} levels of {fan}: {refusal:?}"

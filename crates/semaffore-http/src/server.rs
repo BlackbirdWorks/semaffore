@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
-use std::future::Future;
+use std::future::{Future, Ready, ready};
 use std::panic::AssertUnwindSafe;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -15,12 +15,14 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Version, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{MethodRouter, get, post};
 use futures_util::FutureExt;
+use futures_util::future::Either;
 use semaffore_eval::Clock;
 use serde::Serialize;
 use tower_service::Service;
 
+use crate::auth::{Admitted, Refusal};
 use crate::config_info::{ConfigInfo, config_info};
 use crate::cors;
 use crate::ofrep;
@@ -182,15 +184,17 @@ const VERSION_HEADERS: [HeaderName; 2] = [
     HeaderName::from_static("x-gofeatureflag-version"),
 ];
 
-/// What the header layer of the main port reads on every answer, built once.
+/// What the main port reads before the router and on every answer, built once.
 struct Shared {
     version: Option<HeaderValue>,
+    /// Set by [`router`]: the keys that a request of an evaluation route is checked against before it is routed.
+    registry: Option<Arc<Registry>>,
 }
 
 /// What the main port got from the inner service for one request.
 enum Routed<F> {
-    /// A preflight: answered here, the inner service is not called.
-    Skipped,
+    /// An answer made here, the inner service is not called: a preflight or a refused key.
+    Answered(Response),
     /// The inner service panicked while it was called.
     Panicked,
     /// The future of the inner service.
@@ -218,9 +222,64 @@ fn panic_response() -> Response {
 }
 
 impl Shared {
+    /// The key check of a request of an evaluation route, made here, ahead of the router, because a caller without a
+    /// key may send any number of these: routing one builds path parameters and clones the route and the state for a
+    /// handler that only says no. What an accepted request's check found goes with that request to its handler.
+    fn admit(&self, request: &mut Request) -> Result<(), Refusal> {
+        let Some(registry) = self.registry.as_ref() else {
+            return Ok(());
+        };
+        if request.method() != Method::POST || !is_evaluation_path(request.uri().path()) {
+            return Ok(());
+        }
+        let admitted = Admitted::check(registry.load(), request.headers())?;
+        request.extensions_mut().insert(admitted);
+        Ok(())
+    }
+
+    /// The headers of every answer of the main port, put on `response`.
+    fn finish(
+        &self,
+        response: &mut Response,
+        cors: &cors::Request,
+        health: bool,
+        unread_body: bool,
+    ) {
+        let refused = response.status() == StatusCode::UNAUTHORIZED;
+        let headers = response.headers_mut();
+        // semaphore `CloseUnreadBody`: a 401 does not read the body, so the connection is closed, not drained
+        if refused && unread_body {
+            headers.insert(header::CONNECTION, CLOSE);
+        }
+        // axum adds `Allow` to a wrong-method answer; semaphore answers 404 there and sends none
+        headers.remove(header::ALLOW);
+        headers.insert(header::X_CONTENT_TYPE_OPTIONS, NO_SNIFF);
+        if let Some(version) = &self.version {
+            for name in VERSION_HEADERS {
+                headers.insert(name, version.clone());
+            }
+        }
+        // `Vary: Origin` is on every answer of the policy, with or without an `Origin` (a cache must not serve the
+        // answer made without a grant to a page that sent one); the probes need no key, so they vary on it alone
+        if health {
+            headers.insert(header::VARY, VARY_ORIGIN);
+        } else {
+            headers.insert(header::VARY, VARY);
+            // semaphore's authentication is always on (`AuthenticationEnabled` of its flag set adapter is true),
+            // so no answer of a keyed route may be kept by a shared cache, whatever the flag sets are
+            headers.insert(header::CACHE_CONTROL, PRIVATE);
+        }
+        match cors {
+            cors::Request::Simple => cors::grant(headers),
+            cors::Request::Preflight(_) => cors::vary_preflight(headers),
+            cors::Request::None => {}
+        }
+    }
+
     fn of(state: &AppState) -> Self {
         let settings = &state.settings;
         Self {
+            registry: None,
             version: settings
                 .version_header
                 .then(|| HeaderValue::from_str(&settings.version).ok())
@@ -268,13 +327,17 @@ where
 {
     type Response = Response;
     type Error = Infallible;
-    type Future = Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>;
+    /// An answer made here is ready at once and nothing is boxed for it; a routed request is boxed.
+    type Future = Either<
+        Ready<Result<Response, Infallible>>,
+        Pin<Box<dyn Future<Output = Result<Response, Infallible>> + Send>>,
+    >;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, request: Request) -> Self::Future {
+    fn call(&mut self, mut request: Request) -> Self::Future {
         let health = HEALTH_PATHS.contains(&request.uri().path());
         // CORS (semaphore `browserPolicy`): a request without `Origin` costs one header lookup and nothing else
         let cors = cors::of(request.headers(), request.method());
@@ -283,56 +346,39 @@ where
         // the panic catch of the main port (semaphore's recovery middleware): a handler that panics, while it is called or
         // while its future runs, becomes a 500 under the headers below and the process keeps serving
         let routed = match &cors {
-            cors::Request::Preflight(_) => Routed::Skipped,
+            cors::Request::Preflight(answer) => Routed::Answered(answer.respond()),
             cors::Request::None | cors::Request::Simple => {
-                std::panic::catch_unwind(AssertUnwindSafe(|| self.inner.call(request)))
-                    .map_or(Routed::Panicked, Routed::Future)
+                std::panic::catch_unwind(AssertUnwindSafe(|| {
+                    match self.shared.admit(&mut request) {
+                        Ok(()) => Routed::Future(self.inner.call(request)),
+                        Err(refusal) => Routed::Answered(ofrep::refused(refusal)),
+                    }
+                }))
+                .unwrap_or(Routed::Panicked)
             }
         };
+        let future = match routed {
+            Routed::Answered(mut response) => {
+                self.shared
+                    .finish(&mut response, &cors, health, unread_body);
+                return Either::Left(ready(Ok(response)));
+            }
+            Routed::Panicked => None,
+            Routed::Future(future) => Some(future),
+        };
         let shared = Arc::clone(&self.shared);
-        Box::pin(async move {
-            let mut response = match (&cors, routed) {
-                (cors::Request::Preflight(answer), _) => answer.respond(),
-                (_, Routed::Future(routed)) => {
-                    match AssertUnwindSafe(routed).catch_unwind().await {
-                        Ok(Ok(response)) => response,
-                        Ok(Err(never)) => match never {},
-                        Err(_) => panic_response(),
-                    }
-                }
-                (_, Routed::Skipped | Routed::Panicked) => panic_response(),
+        Either::Right(Box::pin(async move {
+            let mut response = match future {
+                Some(future) => match AssertUnwindSafe(future).catch_unwind().await {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(never)) => match never {},
+                    Err(_) => panic_response(),
+                },
+                None => panic_response(),
             };
-            let refused = response.status() == StatusCode::UNAUTHORIZED;
-            let headers = response.headers_mut();
-            // semaphore `CloseUnreadBody`: a 401 does not read the body, so the connection is closed, not drained
-            if refused && unread_body {
-                headers.insert(header::CONNECTION, CLOSE);
-            }
-            // axum adds `Allow` to a wrong-method answer; semaphore answers 404 there and sends none
-            headers.remove(header::ALLOW);
-            headers.insert(header::X_CONTENT_TYPE_OPTIONS, NO_SNIFF);
-            if let Some(version) = &shared.version {
-                for name in VERSION_HEADERS {
-                    headers.insert(name, version.clone());
-                }
-            }
-            // `Vary: Origin` is on every answer of the policy, with or without an `Origin` (a cache must not serve the
-            // answer made without a grant to a page that sent one); the probes need no key, so they vary on it alone
-            if health {
-                headers.insert(header::VARY, VARY_ORIGIN);
-            } else {
-                headers.insert(header::VARY, VARY);
-                // semaphore's authentication is always on (`AuthenticationEnabled` of its flag set adapter is true),
-                // so no answer of a keyed route may be kept by a shared cache, whatever the flag sets are
-                headers.insert(header::CACHE_CONTROL, PRIVATE);
-            }
-            match cors {
-                cors::Request::Simple => cors::grant(headers),
-                cors::Request::Preflight(_) => cors::vary_preflight(headers),
-                cors::Request::None => {}
-            }
+            shared.finish(&mut response, &cors, health, unread_body);
             Ok(response)
-        })
+        }))
     }
 }
 
@@ -469,6 +515,77 @@ pub const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
 /// The route template of the bulk evaluation.
 pub const EVALUATE_BULK: &str = "/ofrep/v1/evaluate/flags";
 
+/// Whether `path` is one of [`EVALUATE_BULK`] and [`EVALUATE_ONE`], as the router matches them. Every evaluation pays
+/// this check, so it does not walk the templates as [`route_template`] does.
+fn is_evaluation_path(path: &str) -> bool {
+    path.strip_prefix(EVALUATE_BULK).is_some_and(|rest| {
+        rest.is_empty()
+            || rest
+                .strip_prefix('/')
+                .is_some_and(|key| !key.is_empty() && !key.contains('/'))
+    })
+}
+
+/// A route of the main port. [`router`] serves the routes of [`MainRoute::ALL`] and no other.
+///
+/// ```
+/// use semaffore_http::server::{EVALUATE_BULK, MainRoute};
+///
+/// assert_eq!(MainRoute::EvaluateBulk.path(), EVALUATE_BULK);
+/// assert!(MainRoute::ALL.contains(&MainRoute::EvaluateBulk));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MainRoute {
+    /// The evaluation of one flag.
+    EvaluateOne,
+    /// The evaluation of the flags of a flag set.
+    EvaluateBulk,
+    /// The health answer.
+    Health,
+    /// The liveness probe.
+    Livez,
+    /// The readiness probe.
+    Readyz,
+    /// The startup probe.
+    Startupz,
+}
+
+impl MainRoute {
+    /// Every route of the main port.
+    pub const ALL: [Self; 6] = [
+        Self::EvaluateOne,
+        Self::EvaluateBulk,
+        Self::Health,
+        Self::Livez,
+        Self::Readyz,
+        Self::Startupz,
+    ];
+
+    /// The path the router matches.
+    #[must_use]
+    pub const fn path(self) -> &'static str {
+        match self {
+            Self::EvaluateOne => EVALUATE_ONE,
+            Self::EvaluateBulk => EVALUATE_BULK,
+            Self::Health => "/health",
+            Self::Livez => "/livez",
+            Self::Readyz => "/readyz",
+            Self::Startupz => "/startupz",
+        }
+    }
+
+    fn handler(self) -> MethodRouter<AppState> {
+        match self {
+            Self::EvaluateOne => post(ofrep::evaluate_one),
+            Self::EvaluateBulk => post(ofrep::evaluate_bulk),
+            Self::Health => get(health),
+            Self::Livez => get(livez),
+            Self::Readyz => get(readyz),
+            Self::Startupz => get(startupz),
+        }
+    }
+}
+
 /// The route template that answers a method and a path (none: the fallback answers).
 #[must_use]
 pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
@@ -498,14 +615,15 @@ pub fn router(state: AppState) -> MainService<Router> {
     if let Some(ledger) = &state.settings.usage {
         state.registry.count_into(Arc::clone(ledger));
     }
-    let shared = Arc::new(Shared::of(&state));
-    let routes = Router::new()
-        .route(EVALUATE_ONE, post(ofrep::evaluate_one).fallback(fallback))
-        .route(EVALUATE_BULK, post(ofrep::evaluate_bulk).fallback(fallback))
-        .route("/health", get(health).fallback(fallback))
-        .route("/livez", get(livez).fallback(fallback))
-        .route("/readyz", get(readyz).fallback(fallback))
-        .route("/startupz", get(startupz).fallback(fallback))
+    let shared = Arc::new(Shared {
+        registry: Some(Arc::clone(&state.registry)),
+        ..Shared::of(&state)
+    });
+    let routes = MainRoute::ALL
+        .into_iter()
+        .fold(Router::new(), |routes, route| {
+            routes.route(route.path(), route.handler().fallback(fallback))
+        })
         .fallback(fallback)
         .with_state(state);
     MainService {
@@ -641,5 +759,3 @@ pub fn ops_service(routes: Router, state: AppState) -> Router {
         .layer(middleware::from_fn(ops_panic_catch))
         .layer(middleware::from_fn_with_state(state, ops_headers_layer))
 }
-
-pub use crate::listen::serve;

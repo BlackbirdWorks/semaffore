@@ -7,10 +7,11 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use semaffore_config::{Flags, Layout, MissingKey, SegmentOnError};
-use semaffore_core::evaluation::evaluate_many;
+use semaffore_config::{Layout, MissingKey, SegmentOnError};
+use semaffore_core::evaluation::evaluate_many_in;
 use semaffore_core::segments::{LookupSpec, Normalize, Segments, default_key};
-use semaffore_core::state::{FlagSetState, SegmentsHandle, Snapshot};
+use semaffore_core::state::{SegmentsHandle, Snapshot};
+use semaffore_core::trace::Child;
 use semaffore_eval::{Clock, Context, Queries};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
@@ -38,7 +39,7 @@ struct Case<'a> {
 fn published() -> (Snapshot, Arc<Segments>) {
     let store = Arc::new(MemoryStore::new());
     let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
-    segments.add_store("v", store.clone());
+    segments.add_store("v", Arc::<MemoryStore>::clone(&store));
     let mut yaml = String::new();
     for at in 0..COUNT {
         let name = format!("s{at:03}");
@@ -68,14 +69,14 @@ fn published() -> (Snapshot, Arc<Segments>) {
             "f{at:03}:\n  variations: {{on: true, off: false}}\n  targeting:\n    - {{query: 'targetingKey in segment(\"{name}\")', variation: on}}\n  defaultRule: {{variation: off}}"
         );
     }
-    let flags = Flags::from_yaml(&yaml).map_or_default(|flags| flags.0);
+    let flags = semaffore_testhelpers::flags(&yaml).map_or_default(|flags| flags.0);
     let queries = Queries::for_flags(flags.values());
     let terms: BTreeMap<_, _> = flags
         .iter()
         .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
         .collect();
     let segments = Arc::new(segments);
-    let set = FlagSetState::new(
+    let set = semaffore_testhelpers::flag_set(
         "a".to_owned(),
         Vec::new(),
         (flags, queries),
@@ -124,7 +125,8 @@ async fn a_bulk_over_300_segments_asks_each_once_in_one_round_trip() {
             key: case.key.to_owned(),
             ..Context::default()
         };
-        let answers = evaluate_many(&set, case.wanted, &context, &Fixed).await;
+        let answers =
+            evaluate_many_in(&set, case.wanted, &context, &Fixed, &mut Child::default()).await;
         assert_eq!(answers.len(), case.answered, "{}", case.name);
         for (at, (flag, outcome)) in answers.iter().enumerate() {
             let member = case.members_commands > 0 && at % 2 == 0;

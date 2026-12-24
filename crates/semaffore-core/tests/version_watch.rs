@@ -10,13 +10,14 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use semaffore_config::SegmentsDocument;
 use semaffore_core::poll::{MetaWatch, run_meta_watch};
 use semaffore_core::segments::{ConnStates, MetaRead, SdkMeta, SegmentSetup, Segments, Store};
-use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot};
+use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
+use semaffore_core::trace::Trace;
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
+use semaffore_rules::SegmentStatus;
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs};
 use tokio::sync::watch;
 
@@ -33,7 +34,7 @@ const SLOW: &str = "segments:\n  - {name: w, connection: a, mode: lookup, lru: {
 const MIXED: &str = "segments:\n  - {name: fast, connection: a, mode: snapshot, version: {key: fast-ver, interval: 1s}}\n  - {name: slow, connection: a, mode: lookup, version: {key: slow-ver, interval: 10s}}\n";
 
 fn setup(store: &Arc<MemoryStore>) -> SegmentSetup {
-    let shared: Arc<dyn Store> = store.clone();
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
     SegmentSetup {
         states: ConnStates::default(),
         call: semaffore_core::segments::CallBound::default(),
@@ -47,11 +48,12 @@ fn setup(store: &Arc<MemoryStore>) -> SegmentSetup {
 
 /// Publish one flag set that uses the segments of `yaml`; the first read is the one the loader makes at build.
 async fn publish(registry: &Registry, setup: &SegmentSetup, yaml: &str) -> Arc<Segments> {
-    let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+    let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
+        .unwrap();
     let built = setup.build(&doc.segments);
     built.follow_meta().await;
     let handle = SegmentsHandle(Arc::new(built));
-    let set = FlagSetState::new(
+    let set = semaffore_testhelpers::flag_set(
         "set".to_owned(),
         Vec::new(),
         (BTreeMap::new(), Queries::default()),
@@ -65,7 +67,7 @@ async fn publish(registry: &Registry, setup: &SegmentSetup, yaml: &str) -> Arc<S
 
 /// Publish the same segments again, as the flag pass does at every pass (it stores a snapshot whether or not a set changed).
 fn republish(registry: &Registry, segments: &Arc<Segments>) {
-    let set = FlagSetState::new(
+    let set = semaffore_testhelpers::flag_set(
         "set".to_owned(),
         Vec::new(),
         (BTreeMap::new(), Queries::default()),
@@ -96,7 +98,7 @@ fn reads_of(store: &MemoryStore, key: &str) -> usize {
 }
 
 async fn ask(segments: &Segments, name: &str, id: &str) -> SegmentState {
-    let got = segments.prefetch(&[(name, id)]).await;
+    let got = segments.prefetch_traced(&[(name, id)], &Trace::off()).await;
     got.state(name, Some(&serde_json::Value::String(id.to_owned())))
 }
 
@@ -268,7 +270,10 @@ async fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
     let handles: Vec<SegmentsHandle> = [FAST, SLOW]
         .iter()
         .map(|yaml| {
-            let doc = SegmentsDocument::from_yaml(yaml).unwrap();
+            let doc = semaffore_testhelpers::segments_document(
+                &semaffore_testhelpers::segments_file(yaml),
+            )
+            .unwrap();
             SegmentsHandle(Arc::new(setup.build(&doc.segments)))
         })
         .collect();
@@ -276,7 +281,7 @@ async fn two_flag_sets_on_one_connection_each_read_on_their_own_schedule() {
         .iter()
         .enumerate()
         .map(|(at, handle)| {
-            FlagSetState::new(
+            semaffore_testhelpers::flag_set(
                 format!("set{at}"),
                 Vec::new(),
                 (BTreeMap::new(), Queries::default()),
@@ -462,8 +467,13 @@ async fn a_set_whose_refresh_fails_answers_stale_until_a_refresh_works() {
     let stale = |segments: Arc<Segments>| {
         let alice = alice.clone();
         async move {
-            let got = segments.prefetch(&[("s", "alice")]).await;
-            (got.state("s", Some(&alice)), got.stale("s", Some(&alice)))
+            let got = segments
+                .prefetch_traced(&[("s", "alice")], &Trace::off())
+                .await;
+            (
+                got.state("s", Some(&alice)),
+                got.answer("s", Some(&alice)).status == SegmentStatus::Stale,
+            )
         }
     };
     assert_eq!(stale(Arc::clone(&segments)).await, (Member, false));

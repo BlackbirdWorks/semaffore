@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use opentelemetry::Key;
 use opentelemetry::propagation::TextMapPropagator;
 use semaffore_otel::{
-    Variables, build_propagator, build_resource, header_names, parse_headers,
-    parse_resource_attributes, propagator_fields,
+    Variables, build_propagator, build_resource, parse_headers, parse_resource_attributes,
+    propagator_fields,
 };
 
 fn vars(pairs: &[(&str, &str)]) -> Variables {
@@ -61,9 +61,6 @@ fn parser_regressions() {
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect();
         assert_eq!(got, want, "{}", case.name);
-        let got_names = header_names(&vars(&[("OTEL_EXPORTER_OTLP_HEADERS", case.raw)]));
-        let want_names: Vec<String> = want.keys().cloned().collect();
-        assert_eq!(got_names, want_names, "{}: header_names", case.name);
     }
 
     let attr_cases = [
@@ -125,9 +122,6 @@ fn check_headers(raw: &str) -> Result<(), proptest::test_runner::TestCaseError> 
         proptest::prop_assert!(!key.is_empty());
         proptest::prop_assert_eq!(key.as_str(), key.trim());
     }
-    let names = header_names(&vars(&[("OTEL_EXPORTER_OTLP_HEADERS", raw)]));
-    let expected: Vec<String> = first.keys().cloned().collect();
-    proptest::prop_assert_eq!(names, expected);
     Ok(())
 }
 
