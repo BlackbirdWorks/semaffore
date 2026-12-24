@@ -2839,6 +2839,7 @@ dependencies = [
  "semaffore-config",
  "semaffore-eval",
  "semaffore-rules",
+ "serde",
  "serde_json",
  "sha1 0.11.0",
  "sha2",
@@ -2943,6 +2944,7 @@ dependencies = [
 name = "semaffore-rules"
 version = "0.1.0"
 dependencies = [
+ "icu_properties",
  "serde_json",
  "thiserror 2.0.21",
 ]

@@ -18,6 +18,7 @@ use semaffore_rules::SegmentTerm;
 
 use crate::cache::SetRecord;
 use crate::flush::Flusher;
+use crate::inprocess::InProcessForms;
 use crate::loader::Refusal;
 use crate::pretag::PreTags;
 use crate::report::ContentDigest;
@@ -62,6 +63,8 @@ pub struct FlagSetState {
     pub record: Option<Arc<SetRecord>>,
     /// What [`Self::pre_tag`] computed for this flag set.
     pub(crate) pre_tags: PreTags,
+    /// What the in-process providers read, made by the first of their requests.
+    pub(crate) forms: InProcessForms,
     /// Set when the flag set is published by a registry that counts usage.
     counters: Counted,
     /// What a bulk over the whole set asks the segments, made when the flag set goes into a snapshot.
@@ -143,6 +146,7 @@ impl FlagSetState {
             failures,
             record: None,
             pre_tags: PreTags::default(),
+            forms: InProcessForms::default(),
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
         }
@@ -319,6 +323,10 @@ impl Snapshot {
             let held = previous.sets.get(&set.name);
             if let Some(held) = held.filter(|held| held.same_content(&set)) {
                 set.pre_tags = held.pre_tags.share();
+                // a flag set that got its first key, or lost its last one, tells other reasons
+                if held.api_keys.is_empty() == set.api_keys.is_empty() {
+                    set.forms = held.forms.share();
+                }
             }
             let set = Arc::new(set);
             if set.api_keys.is_empty() {
@@ -342,6 +350,7 @@ impl Snapshot {
             (Some(kept), _) => Some(Arc::new(FlagSetState {
                 failures,
                 pre_tags: kept.pre_tags.share(),
+                forms: kept.forms.share(),
                 ..kept.clone()
             })),
             (None, [only]) => Some(Arc::new(Self::public_of_one(only, failures))),
@@ -395,6 +404,7 @@ impl Snapshot {
             failures,
             record: None,
             pre_tags: PreTags::default(),
+            forms: InProcessForms::default(),
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
         }
@@ -437,6 +447,7 @@ impl Snapshot {
             failures,
             record: None,
             pre_tags: PreTags::default(),
+            forms: InProcessForms::default(),
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
         }
