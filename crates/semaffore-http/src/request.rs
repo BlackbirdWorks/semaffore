@@ -1,4 +1,4 @@
-//! The body of an OFREP evaluation request, read as semaphore reads it: `encoding/json` (v2) with `jsonkit.Unmarshal`
+//! The body of an OFREP evaluation request and of a flag configuration request, read as semaphore reads it: `encoding/json` (v2) with `jsonkit.Unmarshal`
 //! into `{ "context": map[string]any }`.
 //!
 //! What that decoder does, and this one with it:
@@ -28,11 +28,33 @@ pub struct BodyError;
 /// [`BodyError`] when the body is not JSON, is not an object or `null`, has a context that is not an object or
 /// `null`, or repeats a member with a value of another kind than the one before.
 pub fn decode_context(body: &[u8]) -> Result<Option<Map<String, Value>>, BodyError> {
+    decode(body, Top)
+}
+
+/// The flags a flag configuration request lists (`{"flags":["a"]}`); empty when the body is `null`, has no list or has
+/// a `null` one, which asks for every flag. A repeated list replaces the one before.
+///
+/// # Errors
+/// [`BodyError`] when the body is not JSON, is not an object or `null`, or has a list that is not a list of texts.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_http::request::{BodyError, decode_flag_list};
+///
+/// assert_eq!(decode_flag_list(br#"{"flags":["b","a"]}"#), Ok(vec!["b".to_owned(), "a".to_owned()]));
+/// assert_eq!(decode_flag_list(br#"{"flags":3}"#), Err(BodyError));
+/// ```
+pub fn decode_flag_list(body: &[u8]) -> Result<Vec<String>, BodyError> {
+    decode(body, FlagList)
+}
+
+fn decode<T>(body: &[u8], shape: impl for<'de> Visitor<'de, Value = T>) -> Result<T, BodyError> {
     let text = utf8_lossy_per_byte(body);
     let text = mend_surrogates(&text);
     let mut deserializer = serde_json::Deserializer::from_str(&text);
     let request = (&mut deserializer)
-        .deserialize_any(Top)
+        .deserialize_any(shape)
         .map_err(|_| BodyError)?;
     deserializer.end().map_err(|_| BodyError)?;
     Ok(request)
@@ -135,7 +157,7 @@ impl<'de> Visitor<'de> for Top {
     fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
         let mut context = Value::Null;
         while let Some(name) = access.next_key::<String>()? {
-            if !is_context(&name) {
+            if !is_member(&name, "context") {
                 access.next_value::<IgnoredAny>()?;
                 continue;
             }
@@ -151,12 +173,45 @@ impl<'de> Visitor<'de> for Top {
     }
 }
 
+/// The body of a flag configuration request: an object or `null`.
+struct FlagList;
+
+impl<'de> Visitor<'de> for FlagList {
+    type Value = Vec<String>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("an object or null")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> {
+        Ok(Vec::new())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+        let mut flags = Vec::new();
+        while let Some(name) = access.next_key::<String>()? {
+            if is_member(&name, "flags") {
+                // a `null` in the list is an empty text, as Go reads it
+                flags = access
+                    .next_value::<Option<Vec<Option<String>>>>()?
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(Option::unwrap_or_default)
+                    .collect();
+            } else {
+                access.next_value::<IgnoredAny>()?;
+            }
+        }
+        Ok(flags)
+    }
+}
+
 /// `encoding/json` v2 with `MatchCaseInsensitiveNames`: case is ignored, and so are `_` and `-`.
-fn is_context(name: &str) -> bool {
+fn is_member(name: &str, member: &str) -> bool {
     name.bytes()
         .filter(|b| !matches!(b, b'_' | b'-'))
         .map(|b| b.to_ascii_lowercase())
-        .eq(b"context".iter().copied())
+        .eq(member.bytes())
 }
 
 /// Reads a JSON value into a slot that may hold one already, as v2 reads into the `any` of a map that has the member.

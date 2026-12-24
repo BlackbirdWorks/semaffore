@@ -93,6 +93,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "flag_list_json"
+path = "fuzz_targets/flag_list_json.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "config_sync_query"
 path = "fuzz_targets/config_sync_query.rs"
 test = false

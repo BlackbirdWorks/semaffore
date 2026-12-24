@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use axum::Extension;
-use axum::body::{Body, to_bytes};
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
@@ -30,7 +30,7 @@ use semaffore_core::evaluation;
 use semaffore_core::state::{FlagSetState, Snapshot};
 use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
 
-const JSON: &str = "application/json";
+pub(crate) const JSON: &str = "application/json";
 const CACHEABLE: &str = "semaphore_cacheable";
 const LEGACY_CACHEABLE: &str = "gofeatureflag_cacheable";
 const RULE_NAME: &str = "evaluatedRuleName";
@@ -170,8 +170,8 @@ struct CommonError {
 }
 
 #[derive(Serialize)]
-struct Message {
-    message: &'static str,
+pub(crate) struct Message {
+    pub(crate) message: &'static str,
 }
 
 pub(crate) fn json_body(status: StatusCode, value: &impl Serialize) -> Response {
@@ -216,14 +216,14 @@ const fn invalid_context(details: String) -> CommonError {
 }
 
 /// Why a request could not be read.
-enum ReadError {
+pub(crate) enum ReadError {
     Unsupported,
     TooLarge(u64),
     Bad,
 }
 
 impl ReadError {
-    fn details(&self) -> String {
+    pub(crate) fn details(&self) -> String {
         match self {
             Self::Unsupported => "code=415, message=Unsupported Media Type".to_owned(),
             Self::TooLarge(limit) => format!("the request body is too large: the limit is {limit}"),
@@ -246,10 +246,7 @@ async fn read_context(
     body: Body,
     limit: u64,
 ) -> Result<Option<Map<String, Value>>, ReadError> {
-    let declared = headers
-        .get(header::CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.parse::<u64>().ok());
+    let declared = declared_length(headers);
     if declared == Some(0) {
         return Ok(None);
     }
@@ -259,8 +256,24 @@ async fn read_context(
     if !is_json(headers) {
         return Err(ReadError::Unsupported);
     }
+    let bytes = read_limited(body, limit).await?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    // a body `null` decodes to an empty request in Go: the context is missing, which is not a bad body
+    crate::request::decode_context(&bytes).map_err(|_| ReadError::Bad)
+}
+
+fn declared_length(headers: &HeaderMap) -> Option<u64> {
+    headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse::<u64>().ok())
+}
+
+async fn read_limited(body: Body, limit: u64) -> Result<Bytes, ReadError> {
     let max = usize::try_from(limit).unwrap_or(usize::MAX);
-    let bytes = to_bytes(body, max).await.map_err(|err| {
+    to_bytes(body, max).await.map_err(|err| {
         let mut source: Option<&(dyn std::error::Error + 'static)> =
             std::error::Error::source(&err);
         while let Some(inner) = source {
@@ -270,12 +283,24 @@ async fn read_context(
             source = inner.source();
         }
         ReadError::Bad
-    })?;
-    if bytes.is_empty() {
-        return Ok(None);
+    })
+}
+
+/// The body of a route that semaphore's API layer reads before the handler does (`BindRawBody`): the size is looked at
+/// first, and an empty body needs no type.
+pub(crate) async fn read_raw(
+    headers: &HeaderMap,
+    body: Body,
+    limit: u64,
+) -> Result<Bytes, ReadError> {
+    if declared_length(headers).is_some_and(|declared| declared > limit) {
+        return Err(ReadError::TooLarge(limit));
     }
-    // a body `null` decodes to an empty request in Go: the context is missing, which is not a bad body
-    crate::request::decode_context(&bytes).map_err(|_| ReadError::Bad)
+    let bytes = read_limited(body, limit).await?;
+    if !bytes.is_empty() && !is_json(headers) {
+        return Err(ReadError::Unsupported);
+    }
+    Ok(bytes)
 }
 
 /// Go reads every request number as a float64, at any depth, so an integer beyond 2^53 is rounded; a whole number

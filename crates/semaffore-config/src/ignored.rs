@@ -97,7 +97,6 @@ const UNREAD_PATHS: &[&str] = &[
     "server.streams",
     "server.ofrepEventStream",
     "server.validateFlags",
-    "server.inProcessEvaluation",
     "server.ops.pprof.enabled",
 ];
 

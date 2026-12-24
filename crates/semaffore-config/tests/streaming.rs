@@ -359,14 +359,7 @@ fn the_keys_are_still_named_as_not_applied() {
         .expect("a good file");
     let mut keys: Vec<String> = file.ignored.iter().map(ToString::to_string).collect();
     keys.sort_unstable();
-    assert_eq!(
-        keys,
-        [
-            "server.inProcessEvaluation",
-            "server.ofrepEventStream",
-            "server.streams",
-        ]
-    );
+    assert_eq!(keys, ["server.ofrepEventStream", "server.streams",]);
     let stream = file.server.ofrep_event_stream;
     assert_eq!(
         (stream.base_url(), stream.inactivity_delay_sec()),

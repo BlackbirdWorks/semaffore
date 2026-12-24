@@ -22,11 +22,13 @@ ported and tested against semaphore's own documents. There is no server yet.
   evaluated. With OpenTelemetry metrics on, `semaffore.collector.events` counts the events by `outcome`.
   The collector bodies being read hold at most `maxBodySize` bytes per flag set and four times that in all; a body
   that does not fit is answered 503 `Service Unavailable`. Bodies are decoded at most `maxBodySize` bytes at a time.
-- GO Feature Flag providers: the Go one needs remote mode, because its default, in-process mode reads routes this relay
-  does not have; it is tested in that mode. The .NET one asks over OFREP only and is tested too. The Java and JavaScript
-  server ones were run in remote mode only: their cases, written for in-process mode, fail alike here and on semaphore,
-  so they are not tested here. The JavaScript web provider does not work with this relay: it reads `/v1/allflags`,
-  which this relay does not have (it was not run).
+- The routes that in-process GO Feature Flag providers poll: `GET /v1/flag/change`, and `POST /v1/flag/configuration`
+  with `server.inProcessEvaluation: true` (off by default: it answers 404). A flag that uses a segment, or that holds an
+  integer outside the 32-bit range, is served switched off with the reason in its metadata: evaluate it on the relay.
+- GO Feature Flag providers: the Go one is tested in remote mode. The .NET one asks over OFREP only and is tested too.
+  The Java and JavaScript server ones were run in remote mode only: their cases, written for in-process mode, fail alike
+  here and on semaphore, so they are not tested here. The JavaScript web provider does not work with this relay: it reads
+  `/v1/allflags`, which this relay does not have (it was not run).
 - Valkey usage export, Prometheus metrics, OpenTelemetry tracing on an ops port, hot reload, config sync.
 - `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
 
