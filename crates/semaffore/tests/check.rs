@@ -440,7 +440,7 @@ fn name_cases() -> Vec<Case> {
             files: two((&keyed, FLAG), (&keyed, &other)),
             code: 1,
             err: &[
-                "error: control/flagsets/b.yaml: the API key [REDACTED] is claimed by control/flagsets/a.yaml, which comes first by its object key",
+                "error: control/flagsets/b.yaml: an API key is claimed by control/flagsets/a.yaml, which comes first by its object key",
             ],
         },
         Case {

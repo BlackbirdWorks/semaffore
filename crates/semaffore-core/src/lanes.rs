@@ -591,8 +591,8 @@ fn start_places(slots: &Slots) -> StartPlaces {
         .iter()
         .zip(&slots.outs)
         .find_map(|((key, _), out)| match key {
-            LaneKey::Default(block) if holds_start(key, out.as_ref()) => Some((block, out)),
-            _ => None,
+            LaneKey::Default(block) => holds_start(key, out.as_ref()).then_some((block, out)),
+            LaneKey::Source(_) => None,
         });
     let block_restored = block
         .and_then(|(_, out)| out.as_ref())
@@ -1390,12 +1390,13 @@ impl Gather {
                     })
             }));
         self.status.pass_done(unread, degraded, empty && !invalid);
-        // against a read of every place only; a place that failed later keeps what it read last
-        if slots
-            .outs
-            .iter()
-            .all(|slot| slot.as_ref().is_some_and(|out| !out.unread))
-        {
+        // against a read of every place only; a place that failed later keeps what it read last. The `flags` block
+        // that the start bound cut is not waited for: it is unread until a read works, which may be never
+        let cut = slots.cut.is_some();
+        if slots.order.iter().zip(&slots.outs).all(|((key, _), slot)| {
+            cut && matches!(key, LaneKey::Default(_))
+                || slot.as_ref().is_some_and(|out| !out.unread)
+        }) {
             // the start is over: a restored public set is named again at the next change, as any other
             slots.told_restored.clear();
             Self::tell_unknown(slots);

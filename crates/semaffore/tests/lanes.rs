@@ -6419,6 +6419,33 @@ async fn every_state_of_the_flags_block_is_as_semaphore_has_it() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A `flags` block that the start bound cut, and whose read keeps failing, is `degraded` and no more: the unknown
+/// fields of the flag set sources are still told.
+#[tokio::test]
+async fn a_cut_flags_block_does_not_hold_back_the_unknown_fields_of_the_sources() {
+    let logs = capture_logs();
+    let block = Double::new(SET, ONE);
+    block.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
+    block.hang.store(true, Ordering::SeqCst);
+    let source = Double::new(SET, &format!("{ONE}  nope: 1\n"));
+    let rig = Rig::start_from(
+        &[Arc::clone(&block), source],
+        &[1],
+        None,
+        Some(block_of_one_file()),
+    );
+    rig.status.bootstrapped();
+    block.parked().await;
+    rig.passes(1).await;
+    assert!(!start_bound_falls(&rig.status));
+    let before = rig.status.passes();
+    rig.schedule.tick();
+    rig.passes(before.saturating_add(1)).await;
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(logs.lines_with("unknown fields in flag files"), 1);
+    rig.stopped().await;
+}
+
 /// Where [`block_with_segments`] keeps its segments file.
 const SEGMENTS_FILE: &str = "segs/s.yaml";
 

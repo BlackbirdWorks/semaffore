@@ -1990,7 +1990,6 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
             .unwrap();
         let info: Value = serde_json::from_str(&info).unwrap();
         let sources = &info["config"]["flagSources"];
-        println!("{who}: {sources}");
         answers.push((
             status,
             body,

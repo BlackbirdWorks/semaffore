@@ -321,6 +321,8 @@ struct BoundLines(
     Arc<Mutex<Vec<(tokio::time::Instant, String)>>>,
     /// The `sources` of those lines.
     Arc<Mutex<Vec<String>>>,
+    /// The `causes` of those lines.
+    Arc<Mutex<Vec<String>>>,
 );
 
 impl<S: Subscriber> Layer<S> for BoundLines {
@@ -336,6 +338,9 @@ impl Visit for BoundLines {
     fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
         if field.name() == "sources" {
             self.1.lock().unwrap().push(format!("{value:?}"));
+        }
+        if field.name() == "causes" {
+            self.2.lock().unwrap().push(format!("{value:?}"));
         }
         if field.name() == "startTimeout" {
             let line = (tokio::time::Instant::now(), format!("{value:?}"));
@@ -408,6 +413,49 @@ async fn the_line_of_the_start_bound_names_the_source_that_never_answered() {
     .await;
     assert!(matches!(result, Err(RunError::StartTimeout)), "{result:?}");
     assert_eq!(*lines.1.lock().unwrap(), [r#"["s/sets/"]"#]);
+    // a list of objects, as semaphore logs it
+    assert_eq!(
+        *lines.2.lock().unwrap(),
+        [
+            r#"[{"source":"s/sets/","reason":"timeout","detail":"the read took longer than the start deadline allowed"}]"#
+        ]
+    );
+}
+
+/// semaphore `maxWaiting`: the line of the bound lists the causes of 10 sources and no more.
+#[tokio::test(start_paused = true)]
+async fn the_line_of_the_start_bound_lists_at_most_10_causes() {
+    let lines = BoundLines::default();
+    let _capture =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let sources: Vec<String> = (10..22)
+        .map(|i| format!("{{connection: s, prefix: p{i}/}}"))
+        .collect();
+    let silent = Silent::naming(
+        &format!("127.0.0.1:{}", semaffore_testhelpers::free_port()),
+        CONFIGURED,
+        &format!("flagSets: {{sources: [{}]}}", sources.join(", ")),
+    );
+    let result = Box::pin(run_with(
+        &silent.config(),
+        &Overrides::default(),
+        &Variables::default(),
+        Arc::new(|name: &str| match name {
+            "AK" => Some(ACCESS_KEY.to_owned()),
+            "SK" => Some(SECRET_KEY.to_owned()),
+            _ => None,
+        }),
+    ))
+    .await;
+    assert!(matches!(result, Err(RunError::StartTimeout)), "{result:?}");
+    let causes = lines.2.lock().unwrap().clone();
+    let [causes] = causes.as_slice() else {
+        panic!("one line of the bound: {causes:?}");
+    };
+    let causes: Vec<serde_json::Value> = serde_json::from_str(causes).unwrap();
+    let named: Vec<&str> = causes.iter().filter_map(|c| c["source"].as_str()).collect();
+    let want: Vec<String> = (10..20).map(|i| format!("s/p{i}/")).collect();
+    assert_eq!(named, want);
 }
 
 /// semaphore `Consumer.expire`: the `flags` block is in no never-read list, so a block whose read never answers does not

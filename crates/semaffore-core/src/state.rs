@@ -1038,9 +1038,22 @@ pub struct Collisions {
 }
 
 /// semaphore `startCutDetail`: what is said of a read that the start bound cut.
+///
+/// ```
+/// use semaffore_core::state::{START_CUT, StartCause};
+///
+/// assert_eq!(StartCause::cut("s/a.yaml".to_owned()).detail, START_CUT);
+/// ```
 pub const START_CUT: &str = "the read took longer than the start deadline allowed";
 
 /// What the first pull still waits for, as the last merge saw it.
+///
+/// ```
+/// use semaffore_core::state::StartPlaces;
+///
+/// let places = StartPlaces::default();
+/// assert!(places.never_read.is_empty() && places.block_waiting.is_none());
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StartPlaces {
     /// The places of `flagSets.sources` that were never read, by their configured names (semaphore
@@ -1066,7 +1079,7 @@ impl std::fmt::Debug for BoundHook {
 }
 
 /// Why a place of `flagSets.sources` has not been read (semaphore `IncompleteSource`, as `startCauses` gives it).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct StartCause {
     /// Connection and prefix (or key), as configured.
     pub source: String,
@@ -1436,6 +1449,15 @@ impl Status {
     }
 
     /// Whether [`Status::end_first_pull_at_bound`] was called.
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// let status = Status::new();
+    /// assert!(!status.ended_at_bound());
+    /// status.end_first_pull_at_bound();
+    /// assert!(status.ended_at_bound());
+    /// ```
     #[must_use]
     pub fn ended_at_bound(&self) -> bool {
         self.ended_at_bound.load(Ordering::Acquire)

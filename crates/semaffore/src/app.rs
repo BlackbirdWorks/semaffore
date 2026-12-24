@@ -1079,10 +1079,13 @@ fn end_at_bound(status: &Status, deadline: Duration) -> Result<(), RunError> {
         places => {
             // semaphore `Consumer.noteTimeout`: the one line of the bound, with the bound in force, so that an
             // operator sees which value ended the start, and the sources by their configured names
+            // semaphore logs a list of objects; a field of this log holds no list, so it is their JSON text
+            let causes = places.map_or(&[][..], |places| &places.causes);
+            let causes = serde_json::to_string(causes).unwrap_or_default();
             tracing::error!(
                 startTimeout = ?deadline,
                 sources = ?places.map_or(&[][..], |places| &places.never_read),
-                causes = ?places.map_or(&[][..], |places| &places.causes),
+                causes = %causes,
                 "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
             );
             Err(RunError::StartTimeout)
