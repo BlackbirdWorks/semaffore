@@ -40,8 +40,9 @@ flag file or a segments document, 1 MiB for a set file, 8 MiB for a rule. `rule_
 so that it meets the size limit of a JSON Logic rule. The targets with a grammar get few bytes: 4 KiB for
 `jsonlogic_structured` and `query_structured`, 512 bytes for `jsonlogic_differential`, 16 bytes for `jsonlogic_recorded`.
 
-The weekly time is 10 minutes for `jsonlogic_differential` (not measured), the four document targets and `rule_expression`, which were still finding new coverage
-after 5 minutes. `rule_compile`, `jsonlogic_structured` and `query_structured` get the same 10 minutes, as the largest
+The weekly time is 10 minutes for the four document targets and `rule_expression`, which were still finding new coverage
+after 5 minutes. `jsonlogic_differential` has 10 minutes because it was still finding new inputs at the end of 5 minutes.
+`rule_compile`, `jsonlogic_structured` and `query_structured` get the same 10 minutes, as the largest
 input spaces of the rules engine; how long they keep finding coverage is not measured yet. It is 5 minutes for
 `eval_context_json`, `if_none_match`, `jsonlogic_recorded` and `otel_parsers`, 1 minute for
 `config_sync_query` and 30 seconds for `percentage_rollout`: those two found no more in 5 minutes than in 10 seconds.
