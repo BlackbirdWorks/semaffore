@@ -167,6 +167,13 @@ server:
   it. The start is refused when the relay cannot run without the setting: flags or usage counts through a connection of
   a type with no adapter, Sentinel, a unix socket, `tls.serverName`, an S3 `caBundleFile`.
 
+## Memory allocator
+
+The relay binary uses [mimalloc](https://github.com/microsoft/mimalloc) as its global allocator (CPU and memory against
+the system allocator are measured: see the pull request that added it). The start log names it (`memory allocator`, field `allocator`).
+Its `secure` mode (guard pages, randomised and encoded free lists against heap exploits, at some cost in speed that was
+not measured here) is off. A build under Miri or a sanitizer keeps the system allocator. The libraries choose none.
+
 ## Shutdown time
 
 From the first stop signal the relay ends, at the latest, after

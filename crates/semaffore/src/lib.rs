@@ -1,5 +1,8 @@
 //! The run of the `semaffore` relay binary.
 
+// the allocator is the binary's choice
+use mimalloc as _;
+
 pub mod app;
 pub mod check;
 pub mod describe;
