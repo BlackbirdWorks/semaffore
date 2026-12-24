@@ -1222,7 +1222,8 @@ pub struct Usage {
     /// [`MAX_JSON_DEPTH`] times the nodes of the rule and the steps together.
     pub evaluated: usize,
     /// Bytes of the texts, lists and objects that were made, measured where each is made and not charged by it. At most
-    /// twice `bytes`, and [`BYTES_PER_STEP`] for each step and each expression evaluated.
+    /// twice `bytes`, and [`BYTES_PER_STEP`] for each step and each expression evaluated. An object made while
+    /// evaluating is measured only in a build with debug assertions (tests, fuzz targets), as that takes a walk of it.
     pub built: usize,
 }
 
@@ -1569,7 +1570,10 @@ impl<'a> Val<'a> {
     }
 
     fn made_doc(value: Value, budget: &Budget) -> Self {
-        add(&budget.built, json_weight(&value, usize::MAX));
+        // only for `Usage::built`: a request does not pay for the walk
+        if cfg!(debug_assertions) {
+            add(&budget.built, json_weight(&value, usize::MAX));
+        }
         Self::Json(Doc::Made(Rc::new(value)))
     }
 
@@ -2359,10 +2363,12 @@ impl SubjectSrc {
             Self::Nil => Subject::Nil,
             Self::Raw { items, vars } => {
                 env.budget.slots(items.len())?;
-                Subject::List(match vars {
+                let list: Vec<Val<'a>> = match vars {
                     Some(vars) if env.binders.is_some() => rewritten(items, vars, env)?,
                     _ => items.iter().map(Val::from_json).collect(),
-                })
+                };
+                env.budget.made::<Val<'a>>(list.len());
+                Subject::List(list)
             }
             Self::Expr(expr) => {
                 // a variable that the data around an operator answered is a constant to the library: a list is

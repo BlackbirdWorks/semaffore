@@ -22,6 +22,7 @@ semaffore-eval = { path = "../crates/semaffore-eval" }
 semaffore-http = { path = "../crates/semaffore-http" }
 semaffore-otel = { path = "../crates/semaffore-otel" }
 semaffore-rules = { path = "../crates/semaffore-rules" }
+semaffore-valkey = { path = "../crates/semaffore-valkey" }
 # build HTTP requests for the bulk route header fuzz target
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 # collect response bodies in the bulk route header fuzz target
@@ -110,6 +111,20 @@ bench = false
 [[bin]]
 name = "otel_parsers"
 path = "fuzz_targets/otel_parsers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "valkey_reply"
+path = "fuzz_targets/valkey_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "segment_keys"
+path = "fuzz_targets/segment_keys.rs"
 test = false
 doc = false
 bench = false

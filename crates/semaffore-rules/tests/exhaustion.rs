@@ -245,11 +245,16 @@ fn any_operator_over_a_large_context_ends_in_its_budget() {
                         json!({operator: [v, v, v]}),
                         json!({operator: [v, {"cat": v}, 0]}),
                     ] {
-                        let (_, usage) = counted(&rule, context);
+                        let (logic, _) = JsonLogic::compile(&rule.to_string()).unwrap();
+                        let (result, usage) = counted(&rule, context);
                         assert!(
-                            usage.steps <= MAX_STEPS && usage.bytes <= MAX_PRODUCED_BYTES,
-                            "{operator} of {name}: {usage:?}"
+                            matches!(
+                                result,
+                                Ok(_) | Err(EvalError::JsonLogic | EvalError::JsonLogicLimit)
+                            ),
+                            "{operator} of {name}: {result:?}"
                         );
+                        jsonlogic::assert_in_budget(&logic, usage);
                     }
                 }
             }
@@ -257,6 +262,31 @@ fn any_operator_over_a_large_context_ends_in_its_budget() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+/// An operator that reads a text is charged more for a longer one.
+#[test]
+fn an_operator_that_reads_a_text_is_charged_by_its_length() {
+    const LONG: usize = 1 << 16;
+    let v = json!({"var": "v"});
+    let rows = [
+        ("==", json!([v, v])),
+        ("<", json!([v, v])),
+        ("in", json!([v, v])),
+        ("+", json!([v, 1])),
+        ("-", json!([v, 1])),
+        ("cat", json!([v])),
+        ("substr", json!([v, 1])),
+    ];
+    for (operator, operands) in rows {
+        let rule = json!({ operator: operands });
+        let steps = |length: usize| counted(&rule, &json!({ "v": "7".repeat(length) })).1.steps;
+        let more = steps(LONG) - steps(BYTES_PER_STEP);
+        assert!(
+            more >= (LONG - BYTES_PER_STEP) / BYTES_PER_STEP,
+            "{operator}: {more}"
+        );
+    }
 }
 
 /// A rule at the nesting limit, on the stack of a worker thread.

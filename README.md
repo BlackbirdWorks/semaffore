@@ -37,7 +37,9 @@ ported and tested against semaphore's own documents. There is no server yet.
 
 ## Limits of a targeting rule
 
-One rule or one request cannot make the relay use time or memory out of proportion.
+The text of a rule is limited in both forms. The work and memory of an evaluation have a budget for JSON Logic only.
+The query language has none: its work grows with the number of terms times the size of the context, and nothing but the
+limit of the rule text and of the request body bounds it (many `co` terms on one large attribute each scan it).
 
 | limit | query language | JSON Logic |
 |---|---|---|

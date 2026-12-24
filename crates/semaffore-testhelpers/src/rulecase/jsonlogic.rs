@@ -3,6 +3,7 @@
 use std::cell::RefCell;
 
 use arbitrary::{Result, Unstructured};
+use semaffore_rules::jsonlogic::Usage;
 use semaffore_rules::jsonlogic::{
     BYTES_PER_STEP, MAX_JSON_DEPTH, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS,
     MAX_WEIGHT_PER_BYTE, WEIGHT_SLACK,
@@ -77,6 +78,27 @@ pub struct Case {
     pub rule: Value,
     /// The attributes of the evaluation context.
     pub context: Map<String, Value>,
+}
+
+/// The work done and the memory made by one evaluation of `logic` are inside a stated multiple of what was charged.
+///
+/// # Panics
+/// When they are not: something was done that was not charged.
+pub fn assert_in_budget(logic: &JsonLogic, usage: Usage) {
+    assert!(usage.steps <= MAX_STEPS, "{usage:?}");
+    assert!(usage.bytes <= MAX_PRODUCED_BYTES, "{usage:?}");
+    let evaluated = logic
+        .nodes()
+        .saturating_add(usage.steps)
+        .saturating_mul(MAX_JSON_DEPTH);
+    assert!(usage.evaluated <= evaluated, "work not charged: {usage:?}");
+    let built = usage.bytes.saturating_mul(2).saturating_add(
+        usage
+            .steps
+            .saturating_add(usage.evaluated)
+            .saturating_mul(BYTES_PER_STEP),
+    );
+    assert!(usage.built <= built, "memory not charged: {usage:?}");
 }
 
 /// `{name: operand}`.
@@ -225,20 +247,7 @@ impl Case {
                 assert_eq!(result, answer, "an error of a lookup is the answer");
             }
 
-            assert!(usage.steps <= MAX_STEPS, "{usage:?}");
-            assert!(usage.bytes <= MAX_PRODUCED_BYTES, "{usage:?}");
-            let evaluated = logic
-                .nodes()
-                .saturating_add(usage.steps)
-                .saturating_mul(MAX_JSON_DEPTH);
-            assert!(usage.evaluated <= evaluated, "work not charged: {usage:?}");
-            let built = usage.bytes.saturating_mul(2).saturating_add(
-                usage
-                    .steps
-                    .saturating_add(usage.evaluated)
-                    .saturating_mul(BYTES_PER_STEP),
-            );
-            assert!(usage.built <= built, "memory not charged: {usage:?}");
+            assert_in_budget(&logic, usage);
             if terms.is_empty() {
                 break;
             }
