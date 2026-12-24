@@ -5,10 +5,9 @@
 use arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
 use semaffore_rules::jsonlogic::is_json_logic;
+use semaffore_rules::limits::MAX_QUERY_BYTES;
 use semaffore_rules::{EvalContext, JsonLogic, Match, NoSegments, Query};
 use serde_json::{Map, Value};
-
-const MAX_QUERY_LEN: usize = 4096;
 
 /// What the rule runs against. The rule itself is not part of it: it is the text before the first NUL of the input, so a
 /// seed file holds a rule as written and reaches the parsers unchanged.
@@ -26,7 +25,7 @@ fuzz_target!(|data: &[u8]| {
     let mut parts = data.splitn(2, |byte| *byte == 0);
     let text = String::from_utf8_lossy(parts.next().unwrap_or_default());
     let text = text.as_ref();
-    if text.len() > MAX_QUERY_LEN {
+    if text.len() > MAX_QUERY_BYTES {
         return;
     }
     let mut rest = Unstructured::new(parts.next().unwrap_or_default());

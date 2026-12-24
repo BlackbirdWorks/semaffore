@@ -1,0 +1,2 @@
+c71_d1: {variations: {a: 0}, defaultRule: {variation: a}, zz: &k a}
+c71_f: {variations: {*k : 1}, defaultRule: {variation: a}}
