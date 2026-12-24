@@ -24,7 +24,7 @@ mod rows {
         CertRegistry, CertSource, Identity, PairFault, Redacted, SelfSignedSpec, TlsError,
         TlsSettings,
     };
-    use semaffore_testhelpers::ManualWaiter;
+    use semaffore_testhelpers::{ManualWaiter, wait_until};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::{Notify, oneshot};
@@ -1039,14 +1039,25 @@ mod rows {
         tokio::time::timeout(BOUND, gate.entered.notified())
             .await
             .expect("the handler is entered");
-        let Running { stop, task, .. } = running;
+        let Running {
+            stop,
+            task,
+            address,
+            ..
+        } = running;
         let _ = stop.expect("stop").send(());
-        let mut task = task;
-        // the listener does not end while the request is open
-        assert!(
-            tokio::time::timeout(Duration::from_millis(200), &mut task)
+        // a refused connect tells that the listener has seen the stop: it closes its socket and, in the same step, goes
+        // on to wait for the open request, or ends
+        let refused = wait_until(Duration::from_millis(5), BOUND, async || {
+            TcpStream::connect(address)
                 .await
-                .is_err(),
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::ConnectionRefused)
+        })
+        .await;
+        assert!(refused, "the listener takes connections after the stop");
+        assert!(!request.is_finished(), "the open request was cut");
+        assert!(
+            !task.is_finished(),
             "the listener ended with a request open"
         );
         gate.release.notify_one();

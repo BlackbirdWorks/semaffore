@@ -1,0 +1,169 @@
+//! The routes that the in-process providers poll: port of semaphore `internal/relay/handler/semaphore`
+//! (`flag_change.go`, `flag_configuration.go`).
+//!
+//! `GET /v1/flag/change` is always there; `POST /v1/flag/configuration` only with `server.inProcessEvaluation`.
+
+use std::sync::Arc;
+
+use axum::Extension;
+use axum::body::{Body, Bytes};
+use axum::extract::{Request, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use jiff::Timestamp;
+use jiff::fmt::rfc2822;
+use semaffore_core::trace::{Attr, SpanKind, Trace};
+use serde::Serialize;
+
+use crate::auth::Admitted;
+use crate::configsync::modified_of;
+use crate::ofrep::{JSON, Message, ReadError, json_body, matches_tag, read_raw, refused};
+use crate::request::decode_flag_list;
+use crate::server::AppState;
+
+/// The largest body of a flag configuration request (semaphore `helper.MaxBodyBytes`).
+const MAX_BODY_BYTES: u64 = 1 << 20;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigurationError {
+    error_code: &'static str,
+    error_details: String,
+}
+
+/// The 304 answer: the tag and nothing else.
+fn not_modified(tag: &str) -> Response {
+    let mut response = StatusCode::NOT_MODIFIED.into_response();
+    set_tag(&mut response, tag);
+    response
+}
+
+/// The 200 answer of a body that the flag set keeps.
+fn stored(body: Arc<[u8]>, tag: &str) -> Response {
+    let mut response = Response::new(Body::from(Bytes::from_owner(body)));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
+    set_tag(&mut response, tag);
+    response
+}
+
+fn set_tag(response: &mut Response, tag: &str) {
+    if let Ok(tag) = HeaderValue::from_str(tag) {
+        response.headers_mut().insert(header::ETAG, tag);
+    }
+}
+
+fn internal_error() -> Response {
+    json_body(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        &Message {
+            message: "Internal Server Error",
+        },
+    )
+}
+
+/// `GET /v1/flag/change`: a hash of every flag of the flag set, and one of them all.
+pub async fn flag_change(State(state): State<AppState>, request: Request) -> Response {
+    let (mut parts, _) = request.into_parts();
+    let admitted = match Admitted::of(&mut parts.extensions, &parts.headers, &state.registry) {
+        Ok(admitted) => admitted,
+        Err(refusal) => return refused(refusal),
+    };
+    let change = admitted.set.as_deref().map(|set| set.flag_change());
+    let Some(Ok(change)) = change else {
+        return internal_error();
+    };
+    if matches_tag(&parts.headers, change.tag.as_bytes()) {
+        return not_modified(&change.tag);
+    }
+    stored(Arc::clone(&change.body), &change.tag)
+}
+
+/// The flags a request lists, none for every flag; or the answer of a body that says no such thing.
+async fn wanted(headers: &HeaderMap, body: Body) -> Result<Vec<String>, Response> {
+    let invalid = |error: &ReadError| {
+        json_body(
+            StatusCode::BAD_REQUEST,
+            &ConfigurationError {
+                error_code: "INVALID_REQUEST",
+                error_details: format!("impossible to read request body: {}", error.details()),
+            },
+        )
+    };
+    let bytes = match read_raw(headers, body, MAX_BODY_BYTES).await {
+        Ok(bytes) if bytes.is_empty() => return Ok(Vec::new()),
+        Ok(bytes) => bytes,
+        Err(ReadError::TooLarge(_)) => {
+            return Err(json_body(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &Message {
+                    message: "Request Entity Too Large",
+                },
+            ));
+        }
+        Err(error @ (ReadError::Unsupported | ReadError::Bad)) => return Err(invalid(&error)),
+    };
+    decode_flag_list(&bytes).map_err(|_| invalid(&ReadError::Bad))
+}
+
+/// The value of `Last-Modified`.
+fn http_date(at: Timestamp) -> Option<HeaderValue> {
+    let text = rfc2822::DateTimePrinter::new()
+        .timestamp_to_rfc9110_string(&at)
+        .ok()?;
+    HeaderValue::from_str(&text).ok()
+}
+
+/// `POST /v1/flag/configuration`: the flags that the request lists, in full.
+pub async fn flag_configuration(
+    State(state): State<AppState>,
+    trace: Option<Extension<Trace>>,
+    request: Request,
+) -> Response {
+    let (mut parts, body) = request.into_parts();
+    // a caller with no key is refused with its body unread
+    if let Err(refusal) = Admitted::of(&mut parts.extensions, &parts.headers, &state.registry) {
+        return refused(refusal);
+    }
+    let mut span = trace
+        .map_or_else(Trace::off, |Extension(trace)| trace)
+        .child("flagConfiguration", SpanKind::Internal);
+    let wanted = match wanted(&parts.headers, body).await {
+        Ok(wanted) => wanted,
+        Err(answer) => return answer,
+    };
+    // looked up again after the body, which can take long to arrive: a reload may have taken the key away (semaphore
+    // looks it up there)
+    let admitted = match Admitted::check(state.registry.load(), &parts.headers) {
+        Ok(admitted) => admitted,
+        Err(refusal) => return refused(refusal),
+    };
+    let (Some(set), Some(shown)) = (&admitted.set, &state.settings.in_process) else {
+        return internal_error();
+    };
+    let Ok(configuration) = set.flag_configuration(shown) else {
+        return json_body(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            &ConfigurationError {
+                error_code: "RETRIEVING_FLAGS_ERROR",
+                error_details: "impossible to encode the flag configuration".to_owned(),
+            },
+        );
+    };
+    let tag = configuration.tag(&wanted);
+    let mut response = if matches_tag(&parts.headers, tag.as_bytes()) {
+        not_modified(&tag)
+    } else {
+        let (body, listed) = configuration.body(&wanted);
+        span.set(
+            "flagConfiguration.configurationSize",
+            Attr::Int(i64::try_from(listed).unwrap_or(i64::MAX)),
+        );
+        stored(body, &tag)
+    };
+    if let Some(date) = modified_of(&admitted.snapshot, set).and_then(http_date) {
+        response.headers_mut().insert(header::LAST_MODIFIED, date);
+    }
+    response
+}

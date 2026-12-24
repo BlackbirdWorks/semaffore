@@ -43,6 +43,16 @@ const IGNORED_HEADERS: &[(&str, &str)] = &[
 /// (JSON equal but the bytes differ: key order, number text). Every listed case must differ in exactly these categories.
 const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
+        &["inprocess/snapshot-segment"],
+        &["headers", "body"],
+        "Go writes the members of a static or loaded snapshot segment into the rules of the flag (`inlineOutcomeOf`) and tags that form; semaffore refuses every flag with a segment until #224",
+    ),
+    (
+        &["inprocess/change-of-snapshot-segment"],
+        &["headers", "body"],
+        "with in-process evaluation on, Go mixes the loaded members of a snapshot segment into the hash of the flag (`captureSnapshots`); semaffore hashes the definition alone until #224",
+    ),
+    (
         &["scope/goff-allflags"],
         &["status", "body"],
         "intended: GO Feature Flag native routes (/v1/allflags and the like) are out of scope, semaffore answers 404",
@@ -227,7 +237,7 @@ fn single_file_key(index: usize) -> String {
 // them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
     format!(
-        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
+        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  inProcessEvaluation: true\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
     )
 }
 
@@ -803,6 +813,7 @@ fn corpus() -> Vec<Case> {
         );
     }
     v.extend(wire_cases(&k, one, bulk));
+    v.extend(in_process_cases(&k));
     // a flag key that is not UTF-8: authentication first, then one U+FFFD per bad byte
     let bad = format!("{one}a%ff%e2%82");
     let context = r#"{"context":{"targetingKey":"u1"}}"#;
@@ -933,6 +944,61 @@ fn wire_cases(k: &str, one: &str, bulk: &str) -> Vec<Case> {
             .json(CTX)
             .inm(Inm::Fresh),
     );
+    v
+}
+
+/// The routes that the in-process providers poll.
+fn in_process_cases(k: &str) -> Vec<Case> {
+    const CHANGE: &str = "/v1/flag/change";
+    const CONFIG: &str = "/v1/flag/configuration";
+    // the flag set of the last single file: it is served, and none of its flags uses a segment
+    let plain = single_file_key(SINGLE_FILE_SETS.len().saturating_sub(1));
+    let config = |name: &str, body: &str| case(name, "POST", CONFIG).key(k).json(body);
+    let over = format!("{{}}{}", " ".repeat(1 << 20));
+    let mut v = vec![
+        case("inprocess/change", "GET", CHANGE).key(&plain),
+        case("inprocess/change-head", "HEAD", CHANGE).key(&plain),
+        case("inprocess/change-of-snapshot-segment", "GET", CHANGE).key(k),
+        case("inprocess/change-post", "POST", CHANGE).key(k),
+        case("inprocess/change-no-key", "GET", CHANGE),
+        case("inprocess/every-flag", "POST", CONFIG)
+            .key(&plain)
+            .json("{}"),
+        config("inprocess/snapshot-segment", r#"{"flags":["snap-flag"]}"#),
+        config("inprocess/lookup-segment", r#"{"flags":["look-flag"]}"#),
+        config(
+            "inprocess/list",
+            r#"{"flags":["json-flag","bool-flag","nope","bool-flag","escape-flag","float-list-flag"]}"#,
+        ),
+        config("inprocess/unknown-only", r#"{"flags":["nope"]}"#),
+        config("inprocess/list-of-another-type", r#"{"flags":3}"#),
+        config("inprocess/bad-body", "{"),
+        config("inprocess/over-the-limit", &over),
+        case("inprocess/content-type", "POST", CONFIG)
+            .key(k)
+            .raw(Some("text/plain"), "{}"),
+        case("inprocess/no-key", "POST", CONFIG).json("{}"),
+        case("inprocess/get", "GET", CONFIG).key(k),
+    ];
+    for (name, inm) in [
+        ("fresh", Inm::Fresh),
+        ("weak", Inm::Around("W/", "")),
+        ("star", Inm::Star),
+        ("wrong", Inm::Wrong),
+    ] {
+        v.push(
+            case(&format!("inprocess/change-tag-{name}"), "GET", CHANGE)
+                .key(&plain)
+                .inm(inm),
+        );
+        v.push(
+            config(
+                &format!("inprocess/tag-{name}"),
+                r#"{"flags":["bool-flag"]}"#,
+            )
+            .inm(inm),
+        );
+    }
     v
 }
 
@@ -1398,5 +1464,82 @@ async fn the_go_relay_and_semaffore_answer_alike() {
             std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default();
         let tail: Vec<&str> = relay_log.lines().rev().take(10).collect();
         panic!("{unexpected}\nsemaffore log tail: {tail:?}");
+    }
+}
+
+/// Bad settings of streams, in-process evaluation and the collector: the Go relay refuses each file, and semaffore
+/// refuses it at the same paths with the same texts.
+#[tokio::test]
+async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
+    const HEAD: &str = "version: 2\nconnections:\n  c: {type: file, path: /cfg}\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n";
+    let files = [
+        "  streams: {maxConnections: -1, reconnectMin: 20s, allowedOrigins: [\"https://a.example.com/\", \"nope\"]}\n  ofrepEventStream: {inactivityDelaySec: -1}\n  collector: {maxEvents: -1}\n  inProcessEvaluation: {maxInlinedSegmentSize: {ids: 0, bytes: 2MiB}, maxInlinedFlagBytes: 5MiB, maxInlinedFlagSetBytes: 65MiB}\n",
+        "  streams: {sse: false, maxConnectionsPerKey: -1, maxAnonymousConnections: -1, reconnectMax: 11m}\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
+        "  ofrepEventStream: {baseUrl: \"ftp://flags.example.com\"}\n",
+        "  ofrepEventStream: {baseUrl: \"https://flags.example.com/?a=b\"}\n",
+        "  inProcessEvaluation: yes please\n",
+    ];
+    if !image_present(GO_RELAY_IMAGE) {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+        );
+        eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
+        return;
+    }
+    for server in files {
+        let text = format!("{HEAD}{server}");
+        let dir = tempfile::tempdir().unwrap();
+        // the Go image runs as a non-root user: it must be able to read the file
+        std::fs::set_permissions(
+            dir.path(),
+            std::os::unix::fs::PermissionsExt::from_mode(0o755),
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("bootstrap.yaml"), &text).unwrap();
+        let mut rig = Rig::default();
+        let id = docker(&[
+            "run",
+            "--label",
+            &semaffore_testhelpers::containers::owned(),
+            "-d",
+            "-v",
+            &format!("{}:/cfg:ro", dir.path().display()),
+            GO_RELAY_IMAGE,
+            "--config",
+            "/cfg/bootstrap.yaml",
+        ]);
+        assert!(!id.is_empty(), "the Go relay container did not start");
+        rig.containers.push(id.clone());
+        let stopped = || async { docker(&["inspect", "-f", "{{.State.Running}}", &id]) == "false" };
+        wait_for("the refusal of the Go relay", || server.to_owned(), stopped).await;
+        let out = Command::new("docker").args(["logs", &id]).output().unwrap();
+        let log = [out.stdout, out.stderr].concat();
+        let go = String::from_utf8_lossy(&log)
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find_map(|line| line["error"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| panic!("the Go relay gave no error for {server}"));
+        // semaphore adds the line and the class of the error, which are not part of the text
+        let mut go: Vec<String> = go
+            .lines()
+            .map(|line| {
+                let (path, rest) = line.split_once(" (line ").unwrap_or((line, ""));
+                let reason = rest
+                    .split_once("): invalid value: ")
+                    .map_or("", |(_, reason)| reason);
+                format!("{path}: {reason}")
+            })
+            .collect();
+        let refused = semaffore_testhelpers::bootstrap(&text).expect_err(server);
+        // the log of the Go relay hides what looks like a URL, also in this fixed text
+        let mut ours: Vec<String> = refused
+            .to_string()
+            .lines()
+            .map(|line| line.replace("scheme://host[:port", "[REDACTED]"))
+            .collect();
+        go.sort_unstable();
+        ours.sort_unstable();
+        assert_eq!(ours, go, "{server}");
     }
 }

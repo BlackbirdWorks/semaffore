@@ -8,9 +8,11 @@ pub mod ast;
 pub mod context;
 pub mod eval;
 pub mod fold;
+mod graphic;
 pub mod jsonlogic;
 pub mod limits;
 pub mod num;
+pub mod numbers;
 pub mod parse;
 pub mod trim;
 pub mod version;
@@ -21,7 +23,9 @@ pub use eval::{
     EvalError, Match, NoSegments, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus,
     subject_of,
 };
+pub use graphic::{is_graphic, is_printed};
 pub use jsonlogic::{JsonLogic, JsonLogicError};
 pub use limits::{Limit, LimitError};
+pub use numbers::number_literals;
 pub use parse::ParseError;
 pub use trim::str_trim;
