@@ -1,0 +1,7 @@
+version: 2
+connections:
+  c: {type: file, path: /x}
+flagSets:
+  sources: [{connection: c}]
+exporters:
+  e: {kind: kafka, kafka: {topic: t, addresses: ["h:9092"]}}

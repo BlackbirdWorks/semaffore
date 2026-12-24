@@ -1,0 +1,11 @@
+apiVersion: semaphore/v1
+kind: FlagSet
+flagSets:
+  - name: checkout
+    sources:
+      - checkout-flags
+    apiKeys:
+      - key-checkout-one
+  - name: no-keys-yet
+    sources:
+      - checkout-flags

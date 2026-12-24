@@ -1,0 +1,6 @@
+version: 2
+connections:
+  db: {type: postgresql, uri: {fromEnv: U}}
+flags:
+  sources:
+    - {connection: db, key: 'flags.json'}
