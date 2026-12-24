@@ -1,6 +1,7 @@
 //! What a restart does with the flag sets of the cache directory (semaphore `Consumer.Seed` and `Consumer.ghosts`),
 //! over a source double and a cache double. A run is one poll loop: it looks at every place once and stops.
 
+use futures_util::FutureExt as _;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -45,6 +46,8 @@ type Failure = fn() -> SourceError;
 #[derive(Default)]
 struct Bucket {
     files: Mutex<BTreeMap<String, String>>,
+    /// The listing markers that do not follow the content, by key.
+    markers: Mutex<BTreeMap<&'static str, &'static str>>,
     down: Mutex<Vec<&'static str>>,
     fails: Mutex<BTreeMap<&'static str, Failure>>,
     /// The second set source is on a connection of its own that can never be listed and has nothing saved.
@@ -67,6 +70,14 @@ struct Bucket {
     listed: watch::Sender<usize>,
 }
 
+impl Bucket {
+    /// The marker of a file: its content, unless the row keeps it over a write.
+    fn marker(&self, key: &str, text: &str) -> Version {
+        let kept = lock(&self.markers).get(key).copied();
+        Version::new(kept.unwrap_or(text))
+    }
+}
+
 impl Source for Bucket {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
@@ -85,7 +96,7 @@ impl Source for Bucket {
                 .filter(|(key, _)| key.starts_with(prefix))
                 .map(|(key, text)| ObjectInfo {
                     key: key.clone(),
-                    version: Version::new(text.clone()),
+                    version: self.marker(key, text),
                     size: u64::try_from(text.len()).ok(),
                     modified: None,
                 })
@@ -104,7 +115,7 @@ impl Source for Bucket {
                 .ok_or(SourceError::NotFound)?;
             Ok(Object {
                 key: key.to_owned(),
-                version: Version::new(text.clone()),
+                version: self.marker(key, &text),
                 body: if self.utf16.load(Ordering::Relaxed) {
                     "\u{feff}"
                         .encode_utf16()
@@ -2602,6 +2613,144 @@ async fn a_public_file_that_took_a_name_keeps_its_content_without_the_keyed_segm
         leaks.extend(keyed_members(&registry, pass).await);
     }
     assert_eq!(leaks, Vec::<String>::new());
+}
+
+/// What happens to a file that a keyed flag set read, in the pass in which its definition becomes public while the
+/// listing marker of the file is the same.
+#[derive(Clone, Copy)]
+enum Unchanged {
+    /// The store refuses the read now.
+    Refused,
+    /// The content changed, the marker did not.
+    Rewritten,
+    /// The file cannot be listed.
+    Unlisted,
+}
+
+const UNCHANGED: [(&str, Unchanged); 3] = [
+    ("the read is refused", Unchanged::Refused),
+    ("the content changed", Unchanged::Rewritten),
+    ("the listing fails", Unchanged::Unlisted),
+];
+
+/// `listing` is the prefix or key that the flag set file names for the file at `key`.
+fn then(
+    files: &Bucket,
+    (listing, key): (&'static str, &'static str),
+    what: Unchanged,
+    rewritten: &str,
+) {
+    match what {
+        Unchanged::Refused => {
+            lock(&files.fails).insert(key, || SourceError::Denied);
+        }
+        Unchanged::Rewritten => put(files, key, rewritten),
+        Unchanged::Unlisted => lock(&files.down).push(listing),
+    }
+}
+
+/// The bytes that the loader keeps between passes are those of the keys they were read under: a public definition reads
+/// the file itself, whatever its marker says.
+#[tokio::test]
+async fn a_public_definition_never_takes_a_kept_flag_file_of_a_keyed_one() {
+    for (name, what) in UNCHANGED {
+        let (files, cache, open, _) = keyed_files();
+        lock(&files.markers).insert("p/a.yaml", "same");
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (relay, _) = loader(&files, &cache, "", &registry, &status);
+        let mut steps = semaffore_testhelpers::Steps::new(relay);
+        steps.pass().await;
+        then(&files, ("p/", "p/a.yaml"), what, OTHER);
+        put(&files, "one/a.yaml", &open);
+        for pass in ["first", "second"] {
+            steps.pass().await;
+            let public = registry.load().public();
+            let leaked = public.is_some_and(|set| set.flags.contains_key("secret-flag"));
+            assert!(!leaked, "{name}, {pass}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_public_definition_never_takes_a_kept_segments_file_of_a_keyed_one() {
+    for (name, what) in UNCHANGED {
+        let (files, _) = named_files();
+        lock(&files.markers).insert("s.yaml", "same");
+        let cache = Cache::default();
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (relay, _) = loader(&files, &cache, "", &registry, &status);
+        let mut steps = semaffore_testhelpers::Steps::new(relay);
+        steps.pass().await;
+        let nobody = SECRET_SEGMENT.replace("[u]", "[nobody]");
+        then(&files, ("s.yaml", "s.yaml"), what, &nobody);
+        put(
+            &files,
+            "one/a.yaml",
+            "name: n\npublic: true\nflags:\n  - key: z.yaml\nsegments:\n  - key: s.yaml\n",
+        );
+        for pass in ["first", "second"] {
+            steps.pass().await;
+            let leaks = keyed_members(&registry, pass).await;
+            assert_eq!(leaks, Vec::<String>::new(), "{name}");
+        }
+    }
+}
+
+/// A parse that outlives its abandoned pass is of the bytes that pass read: it answers only for those bytes, never for
+/// a later read of a file whose marker is the same.
+#[tokio::test]
+async fn a_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read() {
+    let (files, cache, open, _) = keyed_files();
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (relay, _) = loader(&files, &cache, "", &registry, &status);
+    let mut steps = semaffore_testhelpers::Steps::new(relay);
+    steps.pass().await;
+    lock(&files.markers).insert("p/a.yaml", "same");
+    // large, so that its parse still runs after the first poll of the pass
+    let large: String = (0..20_000)
+        .map(|i| SECRET.replace("secret-flag", &format!("secret-flag-{i}")))
+        .collect();
+    put(&files, "p/a.yaml", &format!("{SECRET}{large}"));
+    // the keyed pass ends while the file is parsed
+    assert!(steps.pass().now_or_never().is_none(), "the pass is cut");
+    // bytes that no parse is held of
+    put(&files, "p/a.yaml", &OTHER.replace("other", "fresh"));
+    put(&files, "one/a.yaml", &open);
+    steps.pass().await;
+    let public = registry.load().public();
+    let leaked = public.is_some_and(|set| set.flags.contains_key("secret-flag"));
+    assert!(!leaked, "the keyed content is not served");
+}
+
+#[tokio::test]
+async fn a_segments_parse_of_an_abandoned_keyed_pass_never_answers_a_public_read() {
+    let (files, _) = named_files();
+    let cache = Cache::default();
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (relay, _) = loader(&files, &cache, "", &registry, &status);
+    let mut steps = semaffore_testhelpers::Steps::new(relay);
+    steps.pass().await;
+    lock(&files.markers).insert("s.yaml", "same");
+    let many: String = (0..20_000).map(|i| format!("m{i}, ")).collect();
+    put(
+        &files,
+        "s.yaml",
+        &SECRET_SEGMENT.replace("[u]", &format!("[{many}u]")),
+    );
+    assert!(steps.pass().now_or_never().is_none(), "the pass is cut");
+    put(&files, "s.yaml", &SECRET_SEGMENT.replace("[u]", "[nobody]"));
+    put(
+        &files,
+        "one/a.yaml",
+        "name: n\npublic: true\nflags:\n  - key: z.yaml\nsegments:\n  - key: s.yaml\n",
+    );
+    steps.pass().await;
+    let leaks = keyed_members(&registry, "after the cut").await;
+    assert_eq!(leaks, Vec::<String>::new());
+    assert!(
+        registry.load().public().is_some(),
+        "the public set is served"
+    );
 }
 
 /// The other direction drops nothing: what was read without keys is served behind them.

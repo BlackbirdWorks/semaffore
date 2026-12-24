@@ -128,8 +128,10 @@ pub struct PassReport {
 /// A place that could not be listed: the name of its connection and the reason.
 type ListingFailure = (String, String);
 type ObjectId = (String, String);
-/// The object and the version of its content that a parse reads.
-type ParseOf = (ObjectId, Version);
+/// What a parse reads: the object, its listed version and its bytes. The version alone does not say the bytes (a write
+/// can leave it), and a parse that outlived an abandoned pass must never answer for a later read of other bytes, which
+/// may be that of a public definition after a keyed one.
+type ParseOf = (ObjectId, Version, ContentDigest);
 /// The parse of one kind of document: the object it read, given back with the result.
 type Parsing<T> = Offload<ParseOf, (Object, Result<T, Refusal>)>;
 /// The file and the reason that `/info` lists a problem under: semaphore names the flag set file, and for one of its
@@ -2648,7 +2650,11 @@ impl Loader {
                 return previous;
             }
         };
-        let parse_of = (id.clone(), object.version.clone());
+        let parse_of = (
+            id.clone(),
+            object.version.clone(),
+            ContentDigest::of(&object.body),
+        );
         let key = info.key.clone();
         let (object, parsed) = self
             .segments_parsing
@@ -3120,7 +3126,11 @@ impl Loader {
                 return previous;
             }
         };
-        let parse_of = (id.clone(), object.version.clone());
+        let parse_of = (
+            id.clone(),
+            object.version.clone(),
+            ContentDigest::of(&object.body),
+        );
         let key = info.key.clone();
         let (object, (parsed, claims_only)) = self
             .set_parsing
@@ -3366,7 +3376,7 @@ impl Loader {
         if yaml && let Some(held) = self.registry.parses().find(&digest) {
             return (object, held);
         }
-        let parse_of = (id.clone(), object.version.clone());
+        let parse_of = (id.clone(), object.version.clone(), digest.clone());
         let key = id.1.clone();
         let refused = Arc::clone(&self.refused_span_headers);
         let now = self.prepare_from();
