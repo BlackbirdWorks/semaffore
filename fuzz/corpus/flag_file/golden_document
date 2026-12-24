@@ -1,0 +1,4 @@
+f:
+  variations: &a {a: 1}
+  defaultRule: {variation: a}
+...

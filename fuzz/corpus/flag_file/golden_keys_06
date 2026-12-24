@@ -1,0 +1,2 @@
+c65_f: &v {variations: {a: 4}, defaultRule: {variation: a}}
+c65_g: *v
