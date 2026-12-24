@@ -2100,6 +2100,10 @@ struct Side {
     ops: u16,
 }
 
+/// The places of a bootstrap file: the `flags` block alone, or one flag set source alone.
+const THE_BLOCK: &str = "flags: {sources: [{connection: s, key: flags.yaml}]}\n";
+const ONE_SOURCE: &str = "flagSets: {sources: [{connection: s, prefix: sets/}]}\n";
+
 const BLOCK_FLAGS: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
 
 impl Behind {
@@ -2157,7 +2161,7 @@ impl Behind {
         }
     }
 
-    /// The bootstrap file of a relay with a `flags` block alone, and the relay itself, not started.
+    /// The bootstrap file of a relay with these `settings`, its places among them, and the relay itself, not started.
     fn side(&mut self, dir: &std::path::Path, go: bool, settings: &str) -> Side {
         let (api, ops) = (free_port(), free_port());
         let name = if go { "go" } else { "semaffore" };
@@ -2168,7 +2172,7 @@ impl Behind {
         };
         std::fs::create_dir(dir.join(format!("{name}-cache"))).unwrap();
         let text = format!(
-            "version: 2\n{settings}cacheDir: {cache}\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\nflags: {{sources: [{{connection: s, key: flags.yaml}}]}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n",
+            "version: 2\n{settings}cacheDir: {cache}\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n",
             self.proxy.port()
         );
         std::fs::write(dir.join(format!("{name}.yaml")), text).unwrap();
@@ -2405,7 +2409,7 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
         let mut answers = Vec::new();
         for go in [true, false] {
             let dir = shared_dir();
-            let side = behind.side(dir.path(), go, "startTimeout: 10s\n");
+            let side = behind.side(dir.path(), go, &format!("startTimeout: 10s\n{THE_BLOCK}"));
             answers.push(under_fault(&mut behind, &side, &case).await);
         }
         assert_eq!(answers[1], answers[0], "{}", case.name);
@@ -2432,7 +2436,11 @@ async fn both_relays_count_a_read_past_its_bound_and_apply_its_late_answer() {
         behind.proxy.set(Fault::None);
         put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
         let dir = shared_dir();
-        let side = behind.side(dir.path(), go, "flagSets: {pollInterval: 5s, jitter: 0}\n");
+        let side = behind.side(
+            dir.path(),
+            go,
+            &format!("flagSets: {{pollInterval: 5s, jitter: 0}}\n{THE_BLOCK}"),
+        );
         behind.run(&side);
         behind
             .until(&side, "the first run", |s| s["flagSets"] == 1)
@@ -2456,6 +2464,54 @@ async fn both_relays_count_a_read_past_its_bound_and_apply_its_late_answer() {
         let late = behind.seen(&side, FIELDS).await;
         behind.halt(&side);
         answers.push([slow, late]);
+    }
+    assert_eq!(answers[1], answers[0]);
+}
+
+/// Issue #278: a flag set source restored from `cacheDir` whose first pass fails is ready at once, long before the
+/// start bound.
+#[tokio::test]
+async fn both_relays_are_ready_at_once_with_a_restored_source_whose_first_pass_fails() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    put(
+        &behind.admin,
+        "sets/s.yaml",
+        "name: s\npublic: true\nflags:\n  - key: flags.yaml\n",
+    )
+    .await;
+    let mut answers = Vec::new();
+    for go in [true, false] {
+        behind.proxy.set(Fault::None);
+        let dir = shared_dir();
+        // a bound that no wait of this test reaches: ready before it is ready at once
+        let side = behind.side(dir.path(), go, &format!("startTimeout: 10m\n{ONE_SOURCE}"));
+        behind.run(&side);
+        behind
+            .until(&side, "the first run", |s| s["flagSets"] == 1)
+            .await;
+        behind.halt(&side);
+        behind.proxy.set(Fault::Refuse("/diff"));
+        behind.run(&side);
+        let url = format!("http://127.0.0.1:{}/readyz", side.api);
+        wait_for("ready", String::new, async || {
+            behind
+                .http
+                .get(&url)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+        })
+        .await;
+        answers.push(
+            behind
+                .seen(&side, &["restoredUnconfirmed", "startTimedOut"])
+                .await,
+        );
+        behind.halt(&side);
     }
     assert_eq!(answers[1], answers[0]);
 }
