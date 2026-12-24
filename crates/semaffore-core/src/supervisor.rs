@@ -439,11 +439,14 @@ impl Supervisor {
             matches!(&entry.key, Some(LaneKey::Default(running)) if !running.api_keys.is_empty());
         if keyed && default.is_some_and(|default| default.api_keys.is_empty()) {
             // the key of the entry stays, so `follow` takes the lane for one that is gone
-            self.gather.redefine(None);
+            let _ = self.gather.redefine(None);
             return;
         }
         // before the lane is told: an answer it makes for the new definition finds its place
-        self.gather.redefine(default);
+        if !self.gather.redefine(default) {
+            // no key is left for what is held: as above, `follow` starts a lane that holds nothing
+            return;
+        }
         if wanted.is_some() {
             entry.key = wanted;
             entry.definition.send_replace(default.cloned());

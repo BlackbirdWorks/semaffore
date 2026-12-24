@@ -3316,6 +3316,139 @@ async fn the_keys_of_a_reloaded_default_set_do_not_wait_for_its_store() {
     }
 }
 
+/// The flags that the first, the second and the third key reach, none for a refused one, and whether no key does.
+type Reach = ([Option<usize>; 3], bool);
+
+struct MoveCase {
+    name: &'static str,
+    before: &'static [&'static str],
+    /// The reloads made while the store hangs: the keys and the flag files of the block.
+    reloads: &'static [(&'static [&'static str], &'static str, Reach)],
+    /// Until a pass of the last block has read its file, after failed passes too.
+    pending: Reach,
+    /// After that pass.
+    read: Reach,
+}
+
+/// The reloads that change the flag files of the `flags` block, and one that does not.
+fn move_cases() -> Vec<MoveCase> {
+    vec![
+        MoveCase {
+            name: "the only key replaced: nothing is served",
+            before: &[SERVED_KEY],
+            reloads: &[(&[OTHER_KEY], "set2/", ([None, None, None], false))],
+            pending: ([None, None, None], false),
+            read: ([None, Some(2), None], false),
+        },
+        MoveCase {
+            name: "a key that stays reads the old file, a new one is refused",
+            before: &[SERVED_KEY, OTHER_KEY],
+            reloads: &[(
+                &[OTHER_KEY, THIRD_KEY],
+                "set2/",
+                ([None, Some(1), None], false),
+            )],
+            pending: ([None, Some(1), None], false),
+            read: ([None, Some(2), Some(2)], false),
+        },
+        MoveCase {
+            name: "a second reload of the keys alone adds no reader of the old file",
+            before: &[SERVED_KEY, OTHER_KEY],
+            reloads: &[
+                (
+                    &[SERVED_KEY, OTHER_KEY],
+                    "set2/",
+                    ([Some(1), Some(1), None], false),
+                ),
+                (
+                    &[OTHER_KEY, THIRD_KEY],
+                    "set2/",
+                    ([None, Some(1), None], false),
+                ),
+            ],
+            pending: ([None, Some(1), None], false),
+            read: ([None, Some(2), Some(2)], false),
+        },
+        MoveCase {
+            name: "the keys alone changed: the new key reads what is held",
+            before: &[SERVED_KEY, OTHER_KEY],
+            reloads: &[(
+                &[OTHER_KEY, THIRD_KEY],
+                "sets/",
+                ([None, Some(1), Some(1)], false),
+            )],
+            pending: ([None, Some(1), Some(1)], false),
+            read: ([None, Some(1), Some(1)], false),
+        },
+    ]
+}
+
+/// What was read from the flag files of the block before a reload changed it is not served to a key that the reload
+/// added, until a pass has read the new files.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_added_with_a_new_flag_file_waits_for_that_file() {
+    for case in move_cases() {
+        let double = Double::new(ONE, ONE);
+        double.put("set2/x.yaml", TWO);
+        let rig = Rig::start_with(&[Arc::clone(&double)], &[]);
+        let reach = || {
+            let snapshot = rig.registry.load();
+            (
+                [SERVED_KEY, OTHER_KEY, THIRD_KEY]
+                    .map(|key| snapshot.resolve(&decoded(key)).map(|set| set.flags.len())),
+                snapshot.public().is_some(),
+            )
+        };
+        let reaches = async |step: &str, want: Reach| {
+            let reached = tokio::time::timeout(scaled(GUARD), async {
+                while reach() != want {
+                    tokio::task::yield_now().await;
+                }
+            });
+            assert!(
+                reached.await.is_ok(),
+                "{}, {step}: {:?}",
+                case.name,
+                reach()
+            );
+        };
+        rig.sources
+            .0
+            .send_replace(one_place(case.before, None, Some("sets/")));
+        let first = case.before.len();
+        let start = [Some(1), (first > 1).then_some(1), None];
+        reaches("start", (start, false)).await;
+
+        double.hang.store(true, Ordering::SeqCst);
+        rig.schedule.tick();
+        double.parked().await;
+        for (keys, file, at_once) in case.reloads {
+            rig.sources
+                .0
+                .send_replace(one_place(keys, None, Some(file)));
+            reaches("at once", *at_once).await;
+        }
+        // a lane that holds nothing was started in place of the hung one; else the hung pass fails first
+        if case.pending != ([None, None, None], false) {
+            rig.bound.tick();
+        }
+        let mut seen = double.parked.subscribe();
+        let waited = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= 2));
+        assert!(
+            waited.await.is_ok_and(|seen| seen.is_ok()),
+            "{}: no new pass",
+            case.name
+        );
+        let before = rig.status.passes();
+        rig.bound.tick();
+        rig.passes(before.saturating_add(1)).await;
+        assert_eq!(reach(), case.pending, "{}: a failed pass", case.name);
+        double.hang.store(false, Ordering::SeqCst);
+        rig.tick_until(case.name, || reach() == case.read).await;
+        rig.stopped().await;
+    }
+}
+
 /// A pass that reads the flags for the old block and ends after the reload publishes nothing, and what it read does not
 /// stand in for the pass of the new block when that one fails.
 #[tokio::test(flavor = "multi_thread")]

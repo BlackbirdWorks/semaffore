@@ -37,13 +37,19 @@ ported and tested against semaphore's own documents. There is no server yet.
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
 - On SIGHUP, API keys changed in the `flags` block apply at once; semaphore applies them when the next pass has ended. A
-  removed key is refused also while a store hangs, and an added key gets the content held until then, also when the same
-  reload changed `flags.sources` or `flags.segments`.
+  removed key is refused also while a store hangs. When only the keys changed, an added key gets the content held, at
+  once.
+- When the same SIGHUP also changed `flags.sources` or `flags.segments`, what was read from the old files is served only
+  to keys that were there before and after, until a pass under the new block has read the files. A key that is new is
+  refused until then. With no key on both sides the flag set is refused until that pass.
 - A SIGHUP that removes every API key of the `flags` block drops the flag set at once and serves it again, without a
   key, only with what a pass reads under the new block; until then it is refused. semaphore serves the old state until
   that pass ends, and then publicly the last good version when the new block cannot be read.
-- A `cacheDir` copy of the flag set of the `flags` block that was saved under API keys is not served when the block has
-  none.
+- A `cacheDir` copy of the flag set of the `flags` block that was saved under API keys is not restored when the block
+  has no keys.
+- A SIGHUP that arrives while flag sets are still being restored from `cacheDir` at the start is applied when the restore
+  ends: it waits no longer than the pass timeout (the larger of five minutes and five polling intervals) before the
+  restore stops waiting for segment stores and finishes. Until then the keys of the start stay in force.
 
 ## Build, test, lint
 
