@@ -107,3 +107,16 @@ is only read:
 
 Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`. `cargo test -p semaffore-config --test
 flag_json` compares the bytes.
+
+## Segment ids
+
+`segment_ids/` (its own module, pinned to a semaphore version) calls `resolver.KeyWithin` and records `ids.jsonl` (raw
+id, `normalize`, `maxIdBytes`, the key or the refusal `tooLong` or `empty`) and `code_points.jsonl` (under `trimLower`,
+each Unicode code point whose key as an id is not itself; the test takes the rest as unchanged). The first line of each
+file names the semaphore version the rows came from. Usage, from `tools/golden/segment_ids`:
+
+    GOWORK=off go run . ../../../crates/semaffore/tests/fixtures/segment_ids
+
+To move to another semaphore commit: `go get github.com/blackbirdworks/semaphore@<commit>`, then run it again.
+`cargo test -p semaffore --test segment_normalize` asserts every row: the named rows from a bootstrap file, by the id the
+store is asked for.

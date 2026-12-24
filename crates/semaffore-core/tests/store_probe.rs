@@ -38,6 +38,7 @@ fn setup(states: &ConnStates, store: &Arc<MemoryStore>) -> SegmentSetup {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     }
 }
 

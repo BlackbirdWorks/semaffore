@@ -89,6 +89,7 @@ async fn run(
         lru: None,
         states: semaffore_core::segments::ConnStates::default(),
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     });
     prepared.loader.pass().await;
     let exporter = InMemorySpanExporter::default();
@@ -508,6 +509,7 @@ async fn readyz_waits_for_the_first_dial_of_the_segment_stores_in_use() {
             lru: None,
             states: semaffore_core::segments::ConnStates::default(),
             max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
         });
         prepared.loader.pass().await;
         let clock = Arc::new(ManualTicker::default());

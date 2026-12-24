@@ -46,6 +46,7 @@ async fn rig(store: &Arc<MemoryStore>) -> Rig {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     });
     prepared.loader.pass().await;
     prepared.serve().await
@@ -212,6 +213,7 @@ async fn undefined_segments_are_reported_once_and_the_rule_matches_nobody() {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     });
     let sink = crate::capture();
     prepared.loader.pass().await;
@@ -257,6 +259,7 @@ async fn a_rejected_dynamic_definition_is_told_without_its_name() {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     });
     let sink = crate::capture();
     prepared.loader.pass().await;
