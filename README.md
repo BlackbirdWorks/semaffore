@@ -86,6 +86,31 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
+- On SIGHUP, API keys changed in the `flags` block apply at once; semaphore applies them when the next pass has ended. A
+  removed key is refused also while a store hangs. When only the keys changed, an added key gets the content held, at
+  once, unless an earlier SIGHUP that changed `flags.sources` or `flags.segments` still waits for its pass (next point):
+  then the added key is refused until that pass.
+- When the same SIGHUP also changed `flags.sources` or `flags.segments`, what was read from the old files is served only
+  to keys that were there before and after, until one pass under the new block has read all of its files. A key that is
+  new is refused until then. A pass that could not list or read one of the files, or that the request limit held back,
+  does not count, so a file that stays unreadable or invalid keeps the new key refused; the log names it. This rule keeps
+  old content from new keys. With no key on both sides nothing old is kept: the flag set starts as at a start of the
+  relay, refused until its first pass, which serves what it could read, also when that is not every file.
+- A SIGHUP that removes every API key of the `flags` block drops the flag set at once and serves it again, without a
+  key, only with what a pass reads under the new block; until then it is refused. semaphore serves the old state until
+  that pass ends, and then publicly the last good version when the new block cannot be read.
+- A `cacheDir` copy of the flag set of the `flags` block that was saved under API keys is not restored when the block
+  has no keys.
+- A `cacheDir` copy of the flag set of the `flags` block is restored only when the block names the same `sources` and
+  `segments` as when it was read; otherwise the log says so and the set starts as without a copy. A copy written by a
+  build that did not record this is not restored either. A copy saved while content read under other ones may have
+  stood in (a file of the new block not yet listed or read) records none, so it is not restored: after a restart the set
+  starts as without a copy until a pass reads it. The settings of the connections are not compared. semaphore restores
+  the copy without this check.
+- A SIGHUP that arrives while flag sets are still being restored from `cacheDir` at the start is applied when the restore
+  ends. Once the restore has run for the pass timeout (the larger of five minutes and five polling intervals), it stops
+  waiting for segment stores; reading the copy and parsing its files are not bounded by that time. Until the restore ends
+  the keys of the start stay in force.
 - A connection of HTTP/2 that has carried a change stream, open or ended, is closed when its socket takes nothing for
   the 10 s of one write, the other requests on it with it; semaphore resets the stream.
 - An event of the data collector nested deeper than about 125 levels refuses the request with 400: the limit of the

@@ -88,6 +88,8 @@ fn record(name: &str, flags: &[Vec<u8>], segments: &[Vec<u8>]) -> Arc<SetRecord>
         body: Arc::from(body.as_slice()),
         modified: None,
     };
+    // any record may hold one; it is to read back
+    let definition = (!segments.is_empty()).then(|| format!("{name}-definition"));
     let flags = flags.iter().enumerate().map(|o| object(false, o));
     let segments = segments.iter().enumerate().map(|o| object(true, o));
     let file = format!("sets/{name}.yaml");
@@ -98,6 +100,7 @@ fn record(name: &str, flags: &[Vec<u8>], segments: &[Vec<u8>]) -> Arc<SetRecord>
         api_keys: Vec::new(),
         objects: flags.chain(segments).collect(),
         modified: None,
+        definition,
     })
 }
 
