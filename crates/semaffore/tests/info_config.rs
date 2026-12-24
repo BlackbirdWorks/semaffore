@@ -1208,3 +1208,126 @@ async fn a_file_that_defines_a_name_twice_is_served_and_told() {
         relay.stop().await;
     }
 }
+
+/// The relay's loader over the files of a folder, a step at a time.
+fn steps_over(dir: &Path) -> (Steps, Arc<Registry>) {
+    let sources: BTreeMap<String, Arc<dyn Source>> = ["control", "flagsets"]
+        .into_iter()
+        .map(|name| {
+            let files: Arc<dyn Source> = Arc::new(FileSource::new(dir.to_path_buf()));
+            (name.to_owned(), files)
+        })
+        .collect();
+    let config = LoaderConfig {
+        unusable: BTreeMap::new(),
+        set_sources: vec![source("flagsets", "flagsets/")],
+        default_set: None,
+    };
+    let status = Arc::new(Status::new());
+    let registry = Arc::new(Registry::guarded(Vec::new(), Arc::clone(&status)));
+    let loader = Loader::new(config, sources, Arc::clone(&registry), status);
+    (Steps::new(loader.with_segments(no_stores())), registry)
+}
+
+fn listed(segments: &str) -> String {
+    let flags = "{connection: control, key: f.yaml}";
+    let set = set_file("s", &STANDARD.encode("key-s"), flags);
+    format!("{set}{segments}")
+}
+
+// a flag set, or its `segments` list, that goes and comes back is told of its conflict again
+#[tokio::test]
+async fn a_conflict_of_a_flag_set_that_comes_back_is_told_again() {
+    let with = listed("segments: [{connection: control, key: x.yaml}]\n");
+    // each content has a length of its own, so the file source sees every change
+    for (name, gone) in [
+        ("the segments list", Some(listed(""))),
+        ("the flag set", None),
+    ] {
+        let logs = capture_logs();
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "f.yaml", FLAG_A);
+        write(dir.path(), "x.yaml", &beta(&["u", "v"]));
+        write(dir.path(), "flagsets/s.yaml", &with);
+        let (mut steps, _registry) = steps_over(dir.path());
+        steps.pass().await;
+        match gone {
+            Some(text) => write(dir.path(), "flagsets/s.yaml", &text),
+            None => std::fs::remove_file(dir.path().join("flagsets/s.yaml")).unwrap(),
+        }
+        steps.pass().await;
+        steps.pass().await;
+        write(dir.path(), "flagsets/s.yaml", &with);
+        steps.pass().await;
+        steps.pass().await;
+        let told = logs.text();
+        assert_eq!(
+            told.matches("a segment name is defined twice").count(),
+            2,
+            "{name}: {told}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn files_under_a_prefix_define_in_the_order_of_their_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "f.yaml", FLAG_A);
+    write(dir.path(), "seg/b.yaml", &segments_with("beta", "b"));
+    write(dir.path(), "seg/a.yaml", &segments_with("beta", "a"));
+    let text = listed("segments: [{connection: control, prefix: seg/}]\n");
+    write(dir.path(), "flagsets/s.yaml", &text);
+    let (mut steps, registry) = steps_over(dir.path());
+    steps.pass().await;
+    let snapshot = registry.load();
+    let got: Vec<(String, String)> = snapshot
+        .sets()
+        .flat_map(|set| set.segments.as_ref().unwrap().0.conflicts().to_vec())
+        .map(|conflict| (conflict.kept, conflict.skipped))
+        .collect();
+    let want = (
+        "control/seg/a.yaml".to_owned(),
+        "control/seg/b.yaml".to_owned(),
+    );
+    assert_eq!(got, [want]);
+}
+
+// `/info` and the log name 20 conflicts of a flag set; the count, and one more line, say how many there are besides
+#[tokio::test]
+async fn the_conflicts_that_are_named_are_bounded_and_the_rest_counted() {
+    let logs = capture_logs();
+    let defined: Vec<String> = (10..35)
+        .flat_map(|at| [format!("s{at}"), format!("s{at}")])
+        .map(|name| format!("  - {{name: {name}, members: [u]}}\n"))
+        .collect();
+    let relay = Relay::start(Setup {
+        segments: Some(format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n{}",
+            defined.concat()
+        )),
+        two: false,
+        limit: None,
+        admin: Vec::new(),
+    })
+    .await;
+    relay.pass().await;
+    let segments = relay.config().await["flagSets"][0]["segments"].clone();
+    let named = segments["conflicts"].as_array().unwrap();
+    assert_eq!(
+        (named.len(), &named[19]["name"], &segments["conflictCount"]),
+        (20, &serde_json::json!("s29"), &serde_json::json!(25))
+    );
+    let told = logs.text();
+    assert_eq!(told.matches("a segment name is defined twice").count(), 20);
+    assert_eq!(
+        told.matches("more segment names are defined twice than this log names")
+            .count(),
+        1,
+        "{told}"
+    );
+    assert!(
+        told.contains("not_listed=5") || told.contains("\"not_listed\":5"),
+        "{told}"
+    );
+    relay.stop().await;
+}

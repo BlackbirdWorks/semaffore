@@ -477,6 +477,9 @@ pub struct Segments {
     /// file (semaphore keeps one state for each segments object): the background work is theirs, and the maps above
     /// hold their segments. Empty for segments that no file made, and in a binding itself.
     units: Vec<Arc<Self>>,
+    /// These segments are such a binding: it holds every definition of its file, and works only on those that a flag
+    /// set holds too ([`Segments::used_lookups`], [`Segments::used_snapshots`]).
+    shared: bool,
     /// The definitions of its files that are not loaded ([`Segments::conflicts`]).
     conflicts: Vec<SegmentConflict>,
     /// The first read of the metadata of this binding was made.
@@ -499,6 +502,34 @@ pub struct Segments {
     checks: Vec<StoreCheck>,
     /// The check of each connection of segments that no file made; only the watcher reads it.
     probes: Mutex<HashMap<String, Arc<Mutex<Probe>>>>,
+}
+
+impl Drop for Segments {
+    /// The segments of a flag set that goes: what no other flag set holds of its bindings is forgotten.
+    fn drop(&mut self) {
+        if self.units.is_empty() {
+            return;
+        }
+        let _one_at_a_time = self.states.adopting();
+        for unit in &self.units {
+            // the binding holds one, these segments the other
+            for (name, seg) in &self.lookups {
+                let ours = unit.lookups.get(name).is_some_and(|u| Arc::ptr_eq(u, seg));
+                if ours && Arc::strong_count(seg) == 2 {
+                    unit.forget(name);
+                }
+            }
+            for (name, snap) in &self.snapshots {
+                let ours = unit
+                    .snapshots
+                    .get(name)
+                    .is_some_and(|u| Arc::ptr_eq(u, snap));
+                if ours && Arc::strong_count(snap) == 2 {
+                    unit.forget(name);
+                }
+            }
+        }
+    }
 }
 
 /// What the in-process providers are told of a segment definition.
@@ -953,6 +984,7 @@ impl Segments {
             lookups: HashMap::new(),
             snapshots: HashMap::new(),
             units: Vec::new(),
+            shared: false,
             conflicts: Vec::new(),
             followed_first: AtomicBool::new(false),
             stores: HashMap::new(),
@@ -1016,6 +1048,65 @@ impl Segments {
         }
     }
 
+    /// The lookup segments the background work is for: in a binding of a file, those that a flag set holds. A
+    /// definition that every flag set skips, for an earlier one of its name, costs no store command and holds nothing.
+    fn used_lookups(&self) -> impl Iterator<Item = (&String, &Arc<LookupSegment>)> {
+        self.lookups
+            .iter()
+            .filter(|(_, seg)| !self.shared || Arc::strong_count(seg) > 1)
+    }
+
+    /// The snapshot segments, as [`Segments::used_lookups`].
+    fn used_snapshots(&self) -> impl Iterator<Item = (&String, &Arc<SnapshotSegment>)> {
+        self.snapshots
+            .iter()
+            .filter(|(_, snap)| !self.shared || Arc::strong_count(snap) > 1)
+    }
+
+    /// Forget all that was read for the segment `name` of this binding, which no flag set holds: a flag set that
+    /// takes it later loads it, and its store is checked for it.
+    fn forget(&self, name: &str) {
+        let mut connection = None;
+        if let Some(seg) = self.lookups.get(name) {
+            connection = Some(seg.spec.connection.as_str());
+            *lock(&seg.followed) = None;
+            let mut due = lock(&seg.hold_due);
+            seg.epoch.fetch_add(1, Ordering::AcqRel);
+            seg.cache.clear();
+            seg.held.store(Arc::new(None));
+            *due = None;
+        }
+        if let Some(snap) = self.snapshots.get(name) {
+            connection = Some(snap.spec.connection.as_str());
+            snap.members.store(Arc::new(None));
+            *lock(&snap.seen_version) = None;
+            for flag in [
+                &snap.loaded,
+                &snap.failing,
+                &snap.broken,
+                &snap.overdue,
+                &snap.missing,
+            ] {
+                flag.store(false, Ordering::Release);
+            }
+        }
+        let Some(connection) = connection else {
+            return;
+        };
+        {
+            let mut table = lock(&self.meta);
+            table.seen.remove(name);
+            table.failed.remove(name);
+        }
+        if let Some(watch) = lock(&self.watch).get_mut(connection) {
+            watch.last_ok.remove(name);
+        }
+        for check in self.checks.iter().filter(|c| c.connection == connection) {
+            *lock(&check.probe) = Probe::default();
+        }
+        self.followed_first.store(false, Ordering::Release);
+    }
+
     /// Set the bound of one lookup call (semaphore `segments.resolver.callTimeout`).
     pub fn set_call_bound(&mut self, call: CallBound) {
         self.call = call;
@@ -1049,7 +1140,7 @@ impl Segments {
     /// The commands the segments here need, for each connection.
     fn plans(&self) -> HashMap<&str, ProbePlan> {
         let mut by_connection: HashMap<&str, Vec<ProbeSegment>> = HashMap::new();
-        for (name, lookup) in &self.lookups {
+        for (name, lookup) in self.used_lookups() {
             by_connection
                 .entry(lookup.spec.connection.as_str())
                 .or_default()
@@ -1063,7 +1154,7 @@ impl Segments {
                     meta_key: lookup.spec.meta_key.clone(),
                 });
         }
-        for (name, snap) in &self.snapshots {
+        for (name, snap) in self.used_snapshots() {
             by_connection
                 .entry(snap.spec.connection.as_str())
                 .or_default()
@@ -1096,20 +1187,19 @@ impl Segments {
         {
             return false;
         }
-        if !self.checks.is_empty() {
-            return self
-                .checks
-                .iter()
-                .any(|check| check.connection == connection && !lock(&check.probe).passed);
-        }
         let used = self
-            .lookups
-            .values()
-            .any(|s| s.spec.connection == connection)
+            .used_lookups()
+            .any(|(_, s)| s.spec.connection == connection)
             || self
-                .snapshots
-                .values()
-                .any(|s| s.spec.connection == connection);
+                .used_snapshots()
+                .any(|(_, s)| s.spec.connection == connection);
+        if !self.checks.is_empty() {
+            return used
+                && self
+                    .checks
+                    .iter()
+                    .any(|check| check.connection == connection && !lock(&check.probe).passed);
+        }
         used && !lock(&self.probes)
             .get(connection)
             .is_some_and(|probe| lock(probe).passed)
@@ -1127,12 +1217,20 @@ impl Segments {
     #[must_use]
     pub fn checks_of(&self, connection: &str) -> Vec<StoreCheck> {
         if !self.checks.is_empty() {
-            return self
+            let mut checks: Vec<StoreCheck> = self
                 .checks
                 .iter()
                 .filter(|check| check.connection == connection)
                 .cloned()
                 .collect();
+            // a binding asks for what is used now, not for what its file defines
+            if self.shared {
+                match self.plans().remove(connection) {
+                    Some(plan) => checks.iter_mut().for_each(|c| c.plan = plan.clone()),
+                    None => checks.clear(),
+                }
+            }
+            return checks;
         }
         let Some(plan) = self.plans().remove(connection) else {
             return Vec::new();
@@ -1151,15 +1249,10 @@ impl Segments {
     #[must_use]
     pub fn health(&self, connection: &str) -> (bool, usize, usize) {
         let lookups = self
-            .lookups
-            .values()
-            .any(|seg| seg.spec.connection == connection)
-            && self
-                .lookups
-                .values()
-                .any(|seg| seg.spec.connection == connection && seg.state.is_failing());
+            .used_lookups()
+            .any(|(_, seg)| seg.spec.connection == connection && seg.state.is_failing());
         let (mut failing, mut total) = (0_usize, 0_usize);
-        for snap in self.snapshots.values() {
+        for (_, snap) in self.used_snapshots() {
             if snap.spec.connection != connection {
                 continue;
             }
@@ -1422,7 +1515,7 @@ impl Segments {
 
     async fn refresh_own(&self) -> usize {
         let mut failed = 0_usize;
-        for (name, snap) in &self.snapshots {
+        for (name, snap) in self.used_snapshots() {
             if self.refresh_one(name, snap).await.is_err() {
                 failed = failed.saturating_add(1);
             }
@@ -1434,8 +1527,15 @@ impl Segments {
     /// for a segment with no metadata (written by hand, a declared version, or the read is denied).
     #[must_use]
     pub fn meta_of(&self, name: &str) -> Option<MetaStatus> {
+        // of the binding whose definition these segments took, not of one that was skipped
+        let takes = |unit: &&Arc<Self>| {
+            let lookup = self.lookups.get(name).zip(unit.lookups.get(name));
+            let snapshot = self.snapshots.get(name).zip(unit.snapshots.get(name));
+            lookup.is_some_and(|(own, of)| Arc::ptr_eq(own, of))
+                || snapshot.is_some_and(|(own, of)| Arc::ptr_eq(own, of))
+        };
         self.own_meta_of(name)
-            .or_else(|| self.units.iter().find_map(|unit| unit.own_meta_of(name)))
+            .or_else(|| self.units.iter().find(takes)?.own_meta_of(name))
     }
 
     fn own_meta_of(&self, name: &str) -> Option<MetaStatus> {

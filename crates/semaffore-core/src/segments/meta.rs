@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use super::{
@@ -181,6 +181,8 @@ pub struct ConnStates {
     conns: Arc<Mutex<HashMap<String, Arc<ConnState>>>>,
     /// The binding of each segments file that a flag set still holds.
     units: Arc<Mutex<HashMap<FileId, Weak<Segments>>>>,
+    /// See [`ConnStates::adopting`].
+    holders: Arc<Mutex<()>>,
 }
 
 impl ConnStates {
@@ -199,6 +201,11 @@ impl ConnStates {
         let unit = Arc::new(make());
         units.insert(file.clone(), Arc::downgrade(&unit));
         unit
+    }
+
+    /// Held while a flag set takes or leaves segments of a binding, so that who holds what does not change beneath it.
+    pub(super) fn adopting(&self) -> MutexGuard<'_, ()> {
+        lock(&self.holders)
     }
 
     /// The state of a connection, made on first use.
@@ -275,7 +282,7 @@ pub(super) struct Watch {
     /// When the first poll is due (the first tick plus the spread).
     first: Duration,
     /// `lastOK`: when each snapshot set was last refreshed (or first seen failing), for the overdue rule.
-    last_ok: HashMap<String, Duration>,
+    pub(super) last_ok: HashMap<String, Duration>,
     /// `snapNext`: when the snapshot segments are refreshed again.
     snap_next: Duration,
     /// `lookupNext`: when the lookup segments are read again.
@@ -357,8 +364,8 @@ impl Segments {
     #[must_use]
     pub fn watch_plan(&self, connection: &str) -> Plan {
         let snapshots = self
-            .snapshots
-            .values()
+            .used_snapshots()
+            .map(|(_, snap)| snap)
             .filter(|snap| snap.spec.connection == connection)
             .map(|snap| match &snap.spec.version {
                 SnapshotVersion::Key(_) => snap.spec.interval,
@@ -366,8 +373,8 @@ impl Segments {
             })
             .min();
         let lookups = self
-            .lookups
-            .values()
+            .used_lookups()
+            .map(|(_, seg)| seg)
             .filter(|seg| seg.spec.connection == connection)
             .filter_map(|seg| {
                 if seg.spec.version_key.is_some() {
@@ -384,10 +391,9 @@ impl Segments {
     #[must_use]
     pub fn meta_connections(&self) -> Vec<String> {
         let mut names: Vec<String> = self
-            .snapshots
-            .values()
-            .map(|s| &s.spec.connection)
-            .chain(self.lookups.values().map(|s| &s.spec.connection))
+            .used_snapshots()
+            .map(|(_, s)| &s.spec.connection)
+            .chain(self.used_lookups().map(|(_, s)| &s.spec.connection))
             .filter(|connection| self.watch_plan(connection) != Plan::default())
             .cloned()
             .collect();
@@ -430,6 +436,8 @@ impl Segments {
         let Some(watch) = watches.get_mut(connection) else {
             return none;
         };
+        // a flag set may take or leave a segment of this binding between two ticks
+        watch.plan = self.watch_plan(connection);
         watch.now = now;
         if now < watch.first {
             return none;
@@ -437,7 +445,7 @@ impl Segments {
         let mut due = none;
         if let Some(every) = watch.plan.snapshots {
             let unloaded = now >= watch.retry_next
-                && self.snapshots.values().any(|snap| {
+                && self.used_snapshots().any(|(_, snap)| {
                     snap.spec.connection == connection && !snap.loaded.load(Ordering::Acquire)
                 });
             if now >= watch.snap_next || unloaded {
@@ -491,7 +499,7 @@ impl Segments {
         let Some(every) = watch.plan.snapshots else {
             return;
         };
-        for (name, snap) in &self.snapshots {
+        for (name, snap) in self.used_snapshots() {
             if snap.spec.connection != connection {
                 continue;
             }
@@ -529,7 +537,7 @@ impl Segments {
     fn watch_wants(&self, connection: &str, due: Due, versions: bool) -> Wants {
         let mut wants = Wants::default();
         if due.snapshots {
-            for (name, snap) in &self.snapshots {
+            for (name, snap) in self.used_snapshots() {
                 if snap.spec.connection != connection {
                     continue;
                 }
@@ -546,7 +554,7 @@ impl Segments {
             }
         }
         if due.lookups {
-            for (name, seg) in &self.lookups {
+            for (name, seg) in self.used_lookups() {
                 if seg.spec.connection != connection {
                     continue;
                 }
@@ -1093,8 +1101,8 @@ impl Segments {
     ) -> Vec<(String, usize)> {
         let now = self.clock.elapsed();
         let mut connections: Vec<String> = self
-            .lookups
-            .values()
+            .used_lookups()
+            .map(|(_, seg)| seg)
             .filter(|seg| seg.holds() && !lock(&seg.hold_due).is_some_and(|due| now < due))
             .map(|seg| seg.spec.connection.clone())
             .collect();
@@ -1105,8 +1113,8 @@ impl Segments {
             let span = segment_span(tracer, "hold refresh", &connection);
             let mut conn_failed = 0_usize;
             for seg in self
-                .lookups
-                .values()
+                .used_lookups()
+                .map(|(_, seg)| seg)
                 .filter(|seg| seg.holds() && seg.spec.connection == connection)
             {
                 let step_now = self.clock.elapsed();

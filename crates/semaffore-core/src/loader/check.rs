@@ -11,8 +11,8 @@ use semaffore_config::{
 use semaffore_eval::{FindingKind, validate_flag_file};
 
 use super::{
-    FileKind, Loader, ObjectId, Problem, ProblemKind, REJECTED_DEFINITIONS, UNDEFINED_SEGMENT,
-    told_as,
+    DEFINED_TWICE, FileKind, Loader, ObjectId, Problem, ProblemKind, REJECTED_DEFINITIONS,
+    UNDEFINED_SEGMENT, told_as,
 };
 
 /// How bad a [`Finding`] is.
@@ -183,6 +183,17 @@ impl Loader {
                 set,
                 format!("flag {flag}, segment {segment}: {UNDEFINED_SEGMENT}"),
             ));
+        }
+        for (set, conflicts) in &self.told_conflicts {
+            found.extend(conflicts.iter().map(|c| {
+                Finding::warning(
+                    set,
+                    format!(
+                        "segment {}, kept {}, skipped {}: {DEFINED_TWICE}",
+                        c.name, c.kept, c.skipped
+                    ),
+                )
+            }));
         }
         for (set, rejected) in &self.told_rejected {
             found.insert(Finding::warning(

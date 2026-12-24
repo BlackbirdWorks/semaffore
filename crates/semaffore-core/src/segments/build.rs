@@ -175,39 +175,61 @@ impl Segments {
         files: &[(FileId, Arc<SegmentsDocument>)],
     ) -> Self {
         let mut units: HashMap<&FileId, Arc<Self>> = HashMap::new();
+        let mut units_in_order = Vec::new();
         for (id, file) in files {
             if units.contains_key(id) {
                 continue;
             }
             let unit = self.states.unit(id, || setup.unit(id, file));
-            self.checks.extend(unit.checks.iter().cloned());
+            units_in_order.push((id, Arc::clone(&unit)));
             self.units.push(Arc::clone(&unit));
             units.insert(id, unit);
         }
         self.conflicts = conflicts(files);
+        let one_at_a_time = self.states.adopting();
         // the file whose definition stands, for each name
         let standing: HashMap<&str, &FileId> = files
             .iter()
             .rev()
             .flat_map(|(id, file)| file.segments.iter().map(move |d| (d.name.as_str(), id)))
             .collect();
+        // the files and connections whose store these segments use
+        let mut used: HashSet<(&FileId, String)> = HashSet::new();
         for (name, id) in standing {
             let Some(unit) = units.get(id) else {
                 continue;
             };
             if let (Some(own), Some(shared)) = (self.lookups.get_mut(name), unit.lookups.get(name))
             {
+                // no flag set holds it: nothing read before stands
+                if Arc::strong_count(shared) == 1 {
+                    unit.forget(name);
+                }
+                used.insert((id, shared.spec.connection.clone()));
                 *own = Arc::clone(shared);
             }
             if let (Some(own), Some(shared)) =
                 (self.snapshots.get_mut(name), unit.snapshots.get(name))
             {
+                if Arc::strong_count(shared) == 1 {
+                    unit.forget(name);
+                }
+                used.insert((id, shared.spec.connection.clone()));
                 *own = Arc::clone(shared);
             }
             if let (Some(own), Some(shared)) = (self.statics.get_mut(name), unit.statics.get(name))
             {
                 *own = Arc::clone(shared);
             }
+        }
+        drop(one_at_a_time);
+        for (id, unit) in units_in_order {
+            let checks = unit.checks.iter();
+            self.checks.extend(
+                checks
+                    .filter(|check| used.contains(&(id, check.connection.clone())))
+                    .cloned(),
+            );
         }
         self
     }
@@ -273,6 +295,7 @@ impl SegmentSetup {
                 file: Some(id.clone()),
             })
             .collect();
+        unit.shared = true;
         unit
     }
 

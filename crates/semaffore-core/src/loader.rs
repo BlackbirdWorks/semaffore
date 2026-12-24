@@ -1771,13 +1771,15 @@ impl Loader {
             };
             let record = &record;
             // the lanes of a connection share one build: its segments are built, and read from the store, once
-            if !built.built.contains_key(&record.id) {
+            let first = !built.built.contains_key(&record.id);
+            if first {
                 let rebuilt = self.rebuild(record, built).await;
                 built.built.insert(record.id.clone(), rebuilt);
             }
             let Some(rebuilt) = built.built.get(&record.id).and_then(Option::as_ref) else {
                 continue;
             };
+            self.tell_restored(&record.name, rebuilt, first);
             let date = record
                 .objects
                 .iter()
@@ -1850,6 +1852,21 @@ impl Loader {
             });
         }
         restored
+    }
+
+    /// The sources may give nothing for a long time: the conflicts of a restored flag set are told at once, by the
+    /// lane that built it (`first`); the other lanes of its connection take them as told.
+    fn tell_restored(&mut self, set: &str, rebuilt: &Rebuilt, first: bool) {
+        let Some(handle) = &rebuilt.state.segments else {
+            return;
+        };
+        let conflicts = handle.0.conflicts();
+        if first {
+            self.tell_conflicts(set, conflicts);
+        } else if !conflicts.is_empty() {
+            let told = conflicts.to_vec();
+            self.told_conflicts.insert(set.to_owned(), told);
+        }
     }
 
     /// Make what a removed place served what this lane served last: a file that cannot be read yet, or that the
@@ -4089,12 +4106,13 @@ impl Loader {
     /// One line for each definition that is skipped, when it was not skipped at the last build. Names and files only.
     fn tell_conflicts(&mut self, set: &str, conflicts: &[SegmentConflict]) {
         let told = self.told_conflicts.remove(set).unwrap_or_default();
-        for conflict in conflicts
-            .iter()
-            .filter(|c| !told.contains(c))
-            .take(MAX_PROBLEMS)
-        {
+        let mut new = conflicts.iter().filter(|c| !told.contains(c));
+        for conflict in new.by_ref().take(MAX_PROBLEMS) {
             tracing::warn!(flag_set = %set, segment = %conflict.name, kept = %conflict.kept, skipped = %conflict.skipped, "{DEFINED_TWICE}");
+        }
+        let not_listed = new.count();
+        if not_listed > 0 {
+            tracing::warn!(flag_set = %set, not_listed, "more segment names are defined twice than this log names");
         }
         if !conflicts.is_empty() {
             self.told_conflicts
@@ -4701,6 +4719,7 @@ impl Loader {
         self.served_files.retain(|name, _| stays(name));
         self.good.retain(|name, _| stays(name));
         self.declared.retain(|name, _| stays(name));
+        self.told_conflicts.retain(|name, _| stays(name));
         self.segment_ids
             .retain(|name, _| names.contains_key(name) || revoked.contains(name));
         self.built_segments.retain(|name, _| stays(name));
@@ -4960,6 +4979,7 @@ impl Loader {
         if drop_segments {
             self.built_segments.remove(set);
             self.declared.remove(set);
+            self.told_conflicts.remove(set);
         }
         if let Some(lists) = self.entry_objects.get_mut(set) {
             lists.retain(|index, _| *index < entries);

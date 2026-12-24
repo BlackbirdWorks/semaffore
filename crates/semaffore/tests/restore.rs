@@ -921,7 +921,25 @@ async fn a_restore_keeps_the_first_definition_of_a_name() {
             .to_owned(),
     );
     run(&files, &cache, "").await;
+    // once when the sources answer after the restore
+    let logs = capture_logs();
+    restart_providers(&files, &cache).await;
+    assert_eq!(
+        logs.lines_with("a segment name is defined twice"),
+        1,
+        "{}",
+        logs.text()
+    );
+    // with nothing listed, the restore alone tells of the conflict
+    lock(&files.down).extend(["one/", "seg/"]);
+    let logs = capture_logs();
     let (restored, _) = restart_providers(&files, &cache).await;
+    assert_eq!(
+        logs.lines_with("a segment name is defined twice"),
+        1,
+        "{}",
+        logs.text()
+    );
     let restored = restored.expect("a restored provider").0;
     let mut members = Vec::new();
     for id in ["u1", "u2"] {

@@ -55,8 +55,10 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   same file as a flag set with API keys reuses the members already in memory. The state goes when no flag set lists the
   file any more.
 - A segment name belongs to a flag set. When the listed files define it twice, the first definition stands, in the order
-  of the `segments` list, of the keys under a prefix and of each file; the later one is not loaded. One `warn` line names
-  the flag set, the segment, the file kept and the file skipped, once per change, and the flag set keeps its state.
+  of the `segments` list, of the keys under a prefix and of each file; the later one is not loaded. It costs no store
+  command and nothing of it is read from a store, unless another flag set that lists the file keeps it. A `warn` line names the flag set,
+  the segment, the file kept and the file skipped, once per change (at most 20 lines and one with the number of the
+  others), and the flag set keeps its state. `semaffore check` warns of it in the same words.
 - `/info`: `config.flagSets[].segments.conflicts` (`name`, `kept`, `skipped`, at most 20) and `conflictCount`, both left
   out without a conflict; `config.segmentBindings.heldMembers`, the members held in memory with a shared set counted
   once (left out at zero).
