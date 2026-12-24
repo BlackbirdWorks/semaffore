@@ -98,8 +98,15 @@ jobs:
         with:
           shared-key: instrumented
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Add the llvm tools of the pinned toolchain
+        run: rustup component add llvm-tools-preview
+      # into the cargo bin folder: cargo looks there first, also before a copy the cache restored
       - name: Install cargo-llvm-cov
-        run: .github/ci-scripts/install-llvm-cov.sh
+        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        with:
+          manifest: .github/tools.yaml
+          tools: cargo-llvm-cov
+          dest: /home/runner/.cargo/bin
       - name: Test (golden, corpus, replay)
         run: .github/ci-scripts/coverage.sh test "$RUNNER_TEMP/lcov.info"
       # the instrumented run has no doc tests (they need nightly there), so they run here
@@ -132,8 +139,15 @@ jobs:
         with:
           shared-key: instrumented
           save-if: false
+      - name: Add the llvm tools of the pinned toolchain
+        run: rustup component add llvm-tools-preview
+      # into the cargo bin folder: cargo looks there first, also before a copy the cache restored
       - name: Install cargo-llvm-cov
-        run: .github/ci-scripts/install-llvm-cov.sh
+        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        with:
+          manifest: .github/tools.yaml
+          tools: cargo-llvm-cov
+          dest: /home/runner/.cargo/bin
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -187,8 +201,15 @@ jobs:
         with:
           shared-key: instrumented
           save-if: false
+      - name: Add the llvm tools of the pinned toolchain
+        run: rustup component add llvm-tools-preview
+      # into the cargo bin folder: cargo looks there first, also before a copy the cache restored
       - name: Install cargo-llvm-cov
-        run: .github/ci-scripts/install-llvm-cov.sh
+        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        with:
+          manifest: .github/tools.yaml
+          tools: cargo-llvm-cov
+          dest: /home/runner/.cargo/bin
       - name: Pull the images
         run: |
           # gopherstack 1.10.4 and valkey 9.1, by digest
@@ -223,8 +244,15 @@ jobs:
         with:
           shared-key: instrumented
           save-if: false
+      - name: Add the llvm tools of the pinned toolchain
+        run: rustup component add llvm-tools-preview
+      # into the cargo bin folder: cargo looks there first, also before a copy the cache restored
       - name: Install cargo-llvm-cov
-        run: .github/ci-scripts/install-llvm-cov.sh
+        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        with:
+          manifest: .github/tools.yaml
+          tools: cargo-llvm-cov
+          dest: /home/runner/.cargo/bin
       # the tests build tools/sdkwriter, the Go SDK that writes their segments
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -254,9 +282,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    env:
-      CARGO_DENY_VERSION: "0.22.3"
-      CARGO_DENY_SHA256: "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -265,17 +290,16 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Install cargo-deny
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/deny.tgz" \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
-          echo "${CARGO_DENY_SHA256}  $RUNNER_TEMP/deny.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/deny.tgz" -C "$RUNNER_TEMP" --strip-components=1 --wildcards '*/cargo-deny'
+        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        with:
+          manifest: .github/tools.yaml
+          tools: cargo-deny
       - name: Check advisories, bans, licenses and sources
-        run: '"$RUNNER_TEMP/cargo-deny" --locked check'
+        run: cargo-deny --locked check
       # fuzz/ is a workspace of its own with its own lock file. No licence check there: libfuzzer-sys is partly NCSA,
       # which the policy does not allow, and the fuzz binaries are not distributed.
       - name: Check advisories, bans and sources of the fuzz workspace
-        run: '"$RUNNER_TEMP/cargo-deny" --manifest-path fuzz/Cargo.toml --locked check advisories bans sources'
+        run: cargo-deny --manifest-path fuzz/Cargo.toml --locked check advisories bans sources
 
   # Secret scan of every commit of the pull request (the whole history on a push to main). Pinned release binary with checksum. Local equivalent: task secrets-check.
   secrets:
@@ -285,8 +309,6 @@ jobs:
     permissions:
       contents: read
     env:
-      GITLEAKS_VERSION: "8.30.1"
-      GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
       EVENT: ${{ github.event_name }}
       BASE: ${{ github.base_ref }}
     steps:
@@ -296,17 +318,16 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install gitleaks
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        with:
+          manifest: .github/tools.yaml
+          tools: gitleaks
       - name: Scan the commits
         run: |
           if [ "$EVENT" = "pull_request" ]; then
-            "$RUNNER_TEMP/gitleaks" git . --no-banner --redact --log-opts="origin/${BASE}..HEAD"
+            gitleaks git . --no-banner --redact --log-opts="origin/${BASE}..HEAD"
           else
-            "$RUNNER_TEMP/gitleaks" git . --no-banner --redact
+            gitleaks git . --no-banner --redact
           fi
 
   build:
@@ -336,22 +357,18 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-    env:
-      ACTIONLINT_VERSION: "1.7.12"
-      ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install actionlint
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/actionlint.tgz" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
+        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        with:
+          manifest: .github/tools.yaml
+          tools: actionlint
       - name: Lint the workflows
-        run: '"$RUNNER_TEMP/actionlint" -color'
+        run: actionlint -color
       - name: Test the repo-specific scripts (import-binary, pgo-train, check-sbom)
         run: bash .github/ci-scripts/test-release-scripts.sh
 
@@ -362,22 +379,18 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-    env:
-      ZIZMOR_VERSION: "1.33.1"
-      ZIZMOR_SHA256: "3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install zizmor
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/zizmor.tgz" \
-            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${ZIZMOR_SHA256}  $RUNNER_TEMP/zizmor.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/zizmor.tgz" -C "$RUNNER_TEMP" zizmor
+        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        with:
+          manifest: .github/tools.yaml
+          tools: zizmor
       - name: Audit the workflows
-        run: '"$RUNNER_TEMP/zizmor" --offline --no-progress .github'
+        run: zizmor --offline --no-progress .github
       - name: Install toolkit
         uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
       - name: Require 64-hex SHA-256 pins on BlackbirdWorks/toolkit actions
@@ -391,8 +404,6 @@ jobs:
       contents: read
     env:
       RUSTUP_TOOLCHAIN: nightly
-      CARGO_FUZZ_VERSION: "0.13.2"
-      CARGO_FUZZ_SHA256: "b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -409,11 +420,10 @@ jobs:
       - name: Check fuzz formatting
         run: cargo +nightly fmt --manifest-path fuzz/Cargo.toml --all --check
       - name: Install cargo-fuzz
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/cargo-fuzz.tgz" \
-            "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${CARGO_FUZZ_VERSION}/cargo-fuzz-${CARGO_FUZZ_VERSION}-x86_64-unknown-linux-musl.tar.gz"
-          echo "${CARGO_FUZZ_SHA256}  $RUNNER_TEMP/cargo-fuzz.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/cargo-fuzz.tgz" -C "$RUNNER_TEMP" cargo-fuzz
+        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        with:
+          manifest: .github/tools.yaml
+          tools: cargo-fuzz
       # what the weekly run kept (fuzz-weekly.yaml); read only here
       - name: Restore the kept corpus
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -427,7 +437,7 @@ jobs:
         uses: BlackbirdWorks/toolkit/actions/setup@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
       - name: Run fuzz smoke
         run: >-
-          toolkit fuzz run --lang rust --cargo-fuzz "$RUNNER_TEMP/cargo-fuzz" --config fuzz/targets.yaml
+          toolkit fuzz run --lang rust --config fuzz/targets.yaml
           --keep-dir fuzz/kept --seconds 10
       - name: Upload crashing inputs
         if: failure()

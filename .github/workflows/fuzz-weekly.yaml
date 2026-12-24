@@ -58,8 +58,6 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       RUSTUP_TOOLCHAIN: nightly
-      CARGO_FUZZ_VERSION: "0.13.2"
-      CARGO_FUZZ_SHA256: "b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c"
       FUZZ_TARGET: ${{ matrix.target }}
       FUZZ_TIME: ${{ inputs.fuzztime }}
     steps:
@@ -77,11 +75,10 @@ jobs:
           shared-key: fuzz-weekly
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-fuzz
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/cargo-fuzz.tgz" \
-            "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${CARGO_FUZZ_VERSION}/cargo-fuzz-${CARGO_FUZZ_VERSION}-x86_64-unknown-linux-musl.tar.gz"
-          echo "${CARGO_FUZZ_SHA256}  $RUNNER_TEMP/cargo-fuzz.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/cargo-fuzz.tgz" -C "$RUNNER_TEMP" cargo-fuzz
+        uses: BlackbirdWorks/toolkit/actions/tool-install@d4f56e9a9b711a280206f179e52ee004a2b70fb47c5289dab34cec65dd7ae6da # v0.2.0
+        with:
+          manifest: .github/tools.yaml
+          tools: cargo-fuzz
       # the corpus of the earlier runs; none on the first run, or when the cache was evicted
       - name: Restore the kept corpus
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -96,7 +93,7 @@ jobs:
       # an empty time takes the target's own one from fuzz/targets.yaml; another one must be from 10s to 30m
       - name: Run fuzz target
         run: >-
-          toolkit fuzz run --lang rust --cargo-fuzz "$RUNNER_TEMP/cargo-fuzz" --config fuzz/targets.yaml
+          toolkit fuzz run --lang rust --config fuzz/targets.yaml
           --target "$FUZZ_TARGET" --keep-dir fuzz/kept --minimise --max-kept-bytes 8MiB
           --min-seconds 10s --max-seconds 30m --seconds "$FUZZ_TIME"
       - name: Upload crashing inputs
