@@ -1,4 +1,4 @@
-//! JSON Logic queries, a port of the behaviour of semaphore: the library `diegoholiveira/jsonlogic` v3.12.1 as
+//! JSON Logic queries, a port of the behaviour of semaphore: the library `diegoholiveira/jsonlogic` v3.12.2 as
 //! semaphore applies it (`flagdef/rule.go`, `query_jsonlogic_cache.go`, `segment_jsonlogic.go`).
 //!
 //! The document is compiled once, when the flags are loaded, into a typed tree ([`JsonLogic`]). Evaluating it reads
@@ -1668,7 +1668,7 @@ impl<'a> Val<'a> {
     fn is_true(&self) -> bool {
         match self {
             Self::Bool(b) => *b,
-            Self::Num(n) => !float_eq(*n, 0.0),
+            Self::Num(n) => !n.is_nan() && !float_eq(*n, 0.0),
             Self::Str(s) => !s.is_empty(),
             Self::Json(json) => match &**json {
                 Value::Array(list) => !list.is_empty(),
@@ -1708,12 +1708,27 @@ impl<'a> Val<'a> {
         }
     }
 
-    /// The library's `toJSString`, for `in` on a string.
+    /// The library's `toText`, for `cat` and `substr`: `toJSString`, but `null` is the empty text.
+    fn to_text(&self, budget: &Budget) -> Result<Cow<'_, str>, EvalError> {
+        match self {
+            Self::Null => Ok(Cow::Borrowed("")),
+            Self::Str(s) => Ok(Cow::Borrowed(s.as_str())),
+            Self::Bool(_) | Self::Num(_) | Self::Json(_) | Self::List(_) | Self::Data => {
+                self.js_string(budget).map(Cow::Owned)
+            }
+        }
+    }
+
+    /// The library's `toJSString`.
     fn js_string(&self, budget: &Budget) -> Result<String, EvalError> {
         match self {
             Self::Null => Ok("null".to_owned()),
             Self::Bool(b) => Ok(b.to_string()),
-            Self::Num(n) => Ok(format_number(*n)),
+            Self::Num(n) => {
+                let text = format_number(*n);
+                budget.produce(text.len())?;
+                Ok(text)
+            }
             Self::Str(s) => {
                 budget.produce(s.len())?;
                 Ok(s.to_string())
@@ -1732,6 +1747,14 @@ impl<'a> Val<'a> {
                         item.js_string(budget)?
                     });
                 }
+                // the whole text is copied again at every level of nesting: charged before it is built
+                let commas = parts.len().saturating_sub(1);
+                budget.produce(
+                    parts
+                        .iter()
+                        .map(String::len)
+                        .fold(commas, usize::saturating_add),
+                )?;
                 Ok(parts.join(","))
             }
         }
@@ -1763,6 +1786,14 @@ fn less(a: &Val<'_>, b: &Val<'_>) -> bool {
         return y.as_bytes() > x.as_bytes();
     }
     b.number().partial_cmp(&a.number()) == Some(Ordering::Greater)
+}
+
+/// `lessOrEqual` of the library: not `less || equals`, so `null <= 0` holds while `null == 0` does not.
+fn less_or_equal(a: &Val<'_>, b: &Val<'_>) -> bool {
+    if let (Val::Str(x), Val::Str(y)) = (a, b) {
+        return x.as_str() <= y.as_str();
+    }
+    a.number() <= b.number()
 }
 
 /// `hardEquals` of the library (`===`).
@@ -1878,9 +1909,9 @@ fn compare(op: Cmp, left: &Val<'_>, right: &Val<'_>, budget: &Budget) -> Result<
         Cmp::StrictEq => hard_equals(left, right),
         Cmp::StrictNe => !hard_equals(left, right),
         Cmp::Lt => less(left, right),
-        Cmp::Le => less(left, right) || equals(left, right),
+        Cmp::Le => less_or_equal(left, right),
         Cmp::Gt => less(right, left),
-        Cmp::Ge => less(right, left) || equals(right, left),
+        Cmp::Ge => less_or_equal(right, left),
         Cmp::In => contained(left, right, budget)?,
     })
 }
@@ -2536,26 +2567,7 @@ impl Op {
             Self::Min => Self::fold(FoldOp::Min, args),
             Self::Max => Self::fold(FoldOp::Max, args),
             Self::Abs => Self::fold(FoldOp::Abs, args),
-            Self::Cat => match args {
-                Evaluated::One(Val::Str(text)) => Ok(Val::Str(text)),
-                Evaluated::One(
-                    Val::Null
-                    | Val::Bool(_)
-                    | Val::Num(_)
-                    | Val::Json(_)
-                    | Val::List(_)
-                    | Val::Data,
-                ) => Err(EvalError::JsonLogic),
-                Evaluated::List(list) => {
-                    let mut out = String::new();
-                    for item in &list {
-                        let text = item.text()?;
-                        env.budget.produce(text.len())?;
-                        out.push_str(&text);
-                    }
-                    Ok(Val::made_text(out))
-                }
-            },
+            Self::Cat => Self::cat(args, env),
             Self::Missing => Self::missing(args, env),
             Self::MissingSome => Self::missing_some(args, env),
             Self::ContainsAll => Self::contains(ContainsMode::All, args, env.budget),
@@ -2565,6 +2577,27 @@ impl Op {
             Self::Substr => Self::substr(args, env),
             Self::Set => Self::set(args, env),
         }
+    }
+
+    /// `cat`: the texts of an array's elements, or the text of one value that is not an array.
+    fn cat<'a>(args: Evaluated<'a>, env: &Env<'_, 'a>) -> Result<Val<'a>, EvalError> {
+        let list = match args {
+            Evaluated::List(list) => list,
+            Evaluated::One(Val::Str(text)) => return Ok(Val::Str(text)),
+            // never an array: `Args::eval` gives an array as the list
+            Evaluated::One(value) => {
+                let text = value.to_text(env.budget)?;
+                env.budget.produce(text.len())?;
+                return Ok(Val::made_text(text.into_owned()));
+            }
+        };
+        let mut out = String::new();
+        for item in &list {
+            let text = item.to_text(env.budget)?;
+            env.budget.produce(text.len())?;
+            out.push_str(&text);
+        }
+        Ok(Val::made_text(out))
     }
 
     /// `merge`: the arguments, one level flattened; one value that is not a list is a list of that value.
@@ -2595,7 +2628,7 @@ impl Op {
         let (Some(text), Some(start)) = (list.first(), list.get(1)) else {
             return Err(EvalError::JsonLogic);
         };
-        let text = text.text()?;
+        let text = text.to_text(env.budget)?;
         env.budget.work(text.len())?;
         let runes: Vec<char> = text.chars().collect();
         let length = int_to_float(i64::try_from(runes.len()).unwrap_or(i64::MAX));

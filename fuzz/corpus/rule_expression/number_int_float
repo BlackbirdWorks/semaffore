@@ -1,0 +1,1 @@
+b ge 5.5 and not (b lt -0.0) and b in [5,6]
