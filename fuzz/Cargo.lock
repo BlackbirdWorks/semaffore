@@ -1775,15 +1775,19 @@ dependencies = [
  "http-body-util",
  "jiff",
  "libfuzzer-sys",
+ "percent-encoding",
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
  "semaffore-http",
  "semaffore-otel",
  "semaffore-rules",
+ "semaffore-yaml",
+ "serde",
  "serde_json",
  "tokio",
  "tower",
+ "yaml_serde",
 ]
 
 [[package]]

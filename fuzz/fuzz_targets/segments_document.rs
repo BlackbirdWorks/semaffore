@@ -2,6 +2,9 @@
 
 //! Fuzz target for `semaffore_config::SegmentsDocument::from_yaml_noting`.
 
+#[path = "../shared/marker.rs"]
+mod marker;
+
 use libfuzzer_sys::fuzz_target;
 use semaffore_config::SegmentsDocument;
 use semaffore_core::source::MAX_OBJECT_BYTES;
@@ -17,4 +20,7 @@ fuzz_target!(|data: &[u8]| {
     let first = SegmentsDocument::from_yaml_noting(text);
     let second = SegmentsDocument::from_yaml_noting(text);
     assert_eq!(first.is_ok(), second.is_ok());
+    if let Some(marked) = marker::Marked::of(text) {
+        marked.check(&SegmentsDocument::from_yaml_noting(&marked.text));
+    }
 });

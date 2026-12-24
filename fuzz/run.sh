@@ -23,12 +23,12 @@ run_target() {
   # max_len: 64 KiB for documents and bodies (the default request body limit), 4 KiB for values the size of a
   # query, a header or a variable. default_seconds: the weekly time, short where longer runs found nothing new.
   case $target in
-    bootstrap_yaml | flag_file | set_file | segments_document) max_len=65536 default_seconds=600 ;;
+    bootstrap_yaml | flag_file | set_file | segments_document | yaml_events) max_len=65536 default_seconds=600 ;;
     rule_expression) max_len=65536 default_seconds=600 ;;
-    eval_context_json) max_len=65536 default_seconds=300 ;;
+    eval_context_json | evaluation_request) max_len=65536 default_seconds=300 ;;
     if_none_match | otel_parsers) max_len=4096 default_seconds=300 ;;
-    config_sync_query) max_len=4096 default_seconds=60 ;;
-    percentage_rollout) max_len=4096 default_seconds=30 ;;
+    config_sync_query | dates_durations) max_len=4096 default_seconds=60 ;;
+    percentage_rollout | progressive_rollout) max_len=4096 default_seconds=30 ;;
     *) max_len=65536 default_seconds=300 ;;
   esac
   seconds=${seconds:-$default_seconds}

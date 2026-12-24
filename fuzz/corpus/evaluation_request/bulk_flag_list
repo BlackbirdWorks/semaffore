@@ -1,0 +1,5 @@
+/ofrep/v1/evaluate/flags
+content-type: application/json
+x-api-key: first
+
+{"context":{"targetingKey":"a","semaphore":{"flagList":["static","ramp","none"]}}}
