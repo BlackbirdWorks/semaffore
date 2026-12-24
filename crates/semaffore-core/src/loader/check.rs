@@ -4,11 +4,14 @@
 use std::collections::BTreeSet;
 
 use semaffore_config::{
-    ConfigError, Flags, SegmentsDocument, SetFile, UnknownKeys, check_span_header,
+    ConfigError, Flags, SegmentsDocument, SetFile, UnknownKeys, check_span_header, require_yaml,
 };
 use semaffore_eval::{FindingKind, validate_flag_file};
 
-use super::{FileKind, Loader, ObjectId, Problem, ProblemKind};
+use super::{
+    FileKind, Loader, ObjectId, Problem, ProblemKind, REJECTED_DEFINITIONS, UNDEFINED_SEGMENT,
+    told_as,
+};
 
 /// How bad a [`Finding`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -56,7 +59,7 @@ fn unknown(file: &str, keys: &UnknownKeys) -> impl Iterator<Item = Finding> {
 
 impl Loader {
     /// One pass, as the relay makes it, and everything it found: every fault of each refused file, the files that are
-    /// missing or unreadable, the flag sets that lose a name, API key or public flag key, and the keys that are ignored.
+    /// missing or unreadable, the segments that are not served, the flag sets that lose a name, API key or public flag key, and the keys that are ignored.
     ///
     /// # Examples
     ///
@@ -89,6 +92,19 @@ impl Loader {
             found.insert(Finding::warning(
                 "bootstrap",
                 "no flag set file was found under flagSets.sources",
+            ));
+        }
+        // what the pass warned of the segments, in the same words
+        for (set, flag, segment) in &self.warned_undefined {
+            found.insert(Finding::warning(
+                set,
+                format!("flag {flag}, segment {segment}: {UNDEFINED_SEGMENT}"),
+            ));
+        }
+        for (set, rejected) in &self.told_rejected {
+            found.insert(Finding::warning(
+                set,
+                format!("{REJECTED_DEFINITIONS} (rejected: {rejected})"),
             ));
         }
         // as `/info` lists them under `invalid`
@@ -127,7 +143,8 @@ impl Loader {
             .as_ref()
             .filter(|(of, _)| *of != FileKind::Connection);
         let Some((of, id)) = object else {
-            return vec![Finding::problem(name, problem.reason.clone())];
+            let (file, reason) = told_as(name, problem);
+            return vec![Finding::problem(file, reason)];
         };
         // a flag set file is told exactly as `/info` tells it: its name there and the reason of the pass. What the
         // reader has to say of a text that does not decode is told as well
@@ -147,7 +164,12 @@ impl Loader {
             .and_then(|owner| owner.split_once('/'))
             .map_or_else(String::new, |(_, key)| format!(" (named by {key})"));
         let mut faults = Vec::new();
+        // a file that is not named as YAML is refused for that, whatever it holds
         if problem.kind == ProblemKind::Invalid
+            && let Err(error) = require_yaml(&id.1)
+        {
+            faults.push(error.to_string());
+        } else if problem.kind == ProblemKind::Invalid
             && let Some(text) = self.text_of(id).await
         {
             match of {

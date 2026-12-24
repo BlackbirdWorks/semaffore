@@ -1049,11 +1049,19 @@ impl ValkeyStore {
     /// [`ValkeyBuildError`] for settings that cannot be used.
     ///
     /// ```
-    /// use semaffore_config::ValkeyConnection;
+    /// use semaffore_config::{Bootstrap, Connection};
     /// use semaffore_valkey::{GlideOptions, ValkeyBuildError, ValkeyStore};
     ///
-    /// let refused = ValkeyStore::rules("one", &ValkeyConnection::default(), &GlideOptions::default());
-    /// assert!(matches!(refused, Err(ValkeyBuildError::NoAddress(_))));
+    /// let bootstrap = Bootstrap::from_yaml_with(
+    ///     "version: 2\nconnections:\n  one: {type: file, path: .}\n  two: {type: valkey, addresses: [localhost:1], tls: {enable: true, serverName: x}}\nflags: {sources: [{connection: one, key: a.yaml}]}\n",
+    ///     &Default::default(),
+    /// )?;
+    /// let Some(Connection::Valkey(connection)) = bootstrap.connections.get("two") else {
+    ///     return Err("no valkey connection".into());
+    /// };
+    /// let refused = ValkeyStore::rules("two", connection, &GlideOptions::default());
+    /// assert!(matches!(refused, Err(ValkeyBuildError::NotSupported(..))));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn rules(
         name: &str,

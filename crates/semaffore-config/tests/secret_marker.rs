@@ -1,7 +1,7 @@
 //! A secret written into the bootstrap file, in its place or in a wrong shape, shows in nothing the reading tells: no
 //! error, no `Debug` of an accepted document, no name of an ignored key.
 
-use semaffore_config::{Flags, SegmentsDocument};
+use semaffore_config::{Flags, SegmentsDocument, SetFile};
 
 /// A plain word that stands for a secret.
 const MARKER: &str = "zqmarkerqz";
@@ -430,18 +430,46 @@ fn a_glued_key_is_told_up_to_its_colon() {
         ),
         Err(error) => error.to_string(),
     };
+    let set_file = |yaml: &str| match SetFile::from_yaml(yaml) {
+        Ok(_) => "read".to_owned(),
+        Err(error) => error.to_string(),
+    };
     let cases = [
         Case {
             name: "an unknown field",
             told: bootstrap,
             yaml: "version: 2\nflags: {password:{M}}\n",
-            want: "unknown field `password`",
+            want: "unknown field, expected one of",
         },
         Case {
             name: "a control character and a long name",
             told: bootstrap,
-            yaml: "version: 2\nflags: {\"a\\tbcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd{M}\": x}\n",
-            want: "unknown field `abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd`",
+            yaml: "version: 2\n\"a\\tbcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd{M}\": x\n",
+            want: "unknown field (name not shown), expected one of",
+        },
+        Case {
+            name: "a key pasted beside the API keys of the flags block",
+            told: bootstrap,
+            yaml: "version: 2\nflags:\n  apiKeys:\n  {M}:\n",
+            want: "flags: unknown field, expected one of",
+        },
+        Case {
+            name: "a key pasted beside the API keys of a flag set file",
+            told: set_file,
+            yaml: "public: false\napiKeys:\n{M}:\n",
+            want: "unknown field, expected one of",
+        },
+        Case {
+            name: "a pasted text that is no identifier",
+            told: bootstrap,
+            yaml: "version: 2\n\"{M} {M}\": x\n",
+            want: "unknown field (name not shown), expected one of",
+        },
+        Case {
+            name: "a plain mistyped name",
+            told: bootstrap,
+            yaml: "version: 2\nstartTimout: 1s\n",
+            want: "unknown field `startTimout`, expected one of",
         },
         Case {
             name: "an ignored key",

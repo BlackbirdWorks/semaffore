@@ -202,11 +202,19 @@ impl S3Source {
     /// [`S3BuildError`] for a setting that cannot be used.
     ///
     /// ```
-    /// use semaffore_config::S3Connection;
+    /// use semaffore_config::{Bootstrap, Connection};
     /// use semaffore_s3::{S3BuildError, S3Source};
     ///
-    /// let refused = S3Source::rules("one", &S3Connection::default());
-    /// assert!(matches!(refused, Err(S3BuildError::NoBucket(_))));
+    /// let bootstrap = Bootstrap::from_yaml_with(
+    ///     "version: 2\nconnections:\n  one: {type: s3, region: r, bucket: b, client: {retryMode: legacy}}\nflags: {sources: [{connection: one, key: a.yaml}]}\n",
+    ///     &Default::default(),
+    /// )?;
+    /// let Some(Connection::S3(connection)) = bootstrap.connections.get("one") else {
+    ///     return Err("no s3 connection".into());
+    /// };
+    /// let refused = S3Source::rules("one", connection);
+    /// assert!(matches!(refused, Err(S3BuildError::RetryMode(_))));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn rules(name: &str, connection: &S3Connection) -> Result<(), S3BuildError> {
         Self::settings(name, connection).map(|_| ())

@@ -133,6 +133,24 @@ type ObjectId = (String, String);
 type ParseOf = (ObjectId, Version);
 /// The parse of one kind of document: the object it read, given back with the result.
 type Parsing<T> = Offload<ParseOf, (Object, Result<T, Refusal>)>;
+/// The file and the reason that `/info` lists a problem under: semaphore names the flag set file, and for one of its
+/// files says which one in the reason.
+fn told_as<'a>(name: &'a str, problem: &'a Problem) -> (&'a str, String) {
+    let file = problem.owner.as_deref().unwrap_or(name);
+    let part = name
+        .strip_prefix(file)
+        .and_then(|rest| rest.strip_prefix(" / "));
+    let reason = part.map_or_else(
+        || problem.reason.clone(),
+        |part| format!("{part}: {}", problem.reason),
+    );
+    (file, reason)
+}
+
+// what the pass warns of the segments of a flag set it serves; `check` says the same words
+const UNDEFINED_SEGMENT: &str = "the rule uses a segment that is not defined: it matches nobody";
+const REJECTED_DEFINITIONS: &str = "dynamic segment definitions rejected: the connections cannot serve them, the others are applied";
+
 /// The flags of a file, its unknown keys, its queries, and how many flags the engine rejected.
 type FlagsParsed = (Flags, UnknownKeys, Queries, usize);
 /// The connection, key and prefix of a flag source entry.
@@ -1288,6 +1306,8 @@ pub struct Loader {
     segment_ids: HashMap<String, BTreeSet<ObjectId>>,
     // undefined segments that a warning was logged for: (flag set, flag, segment)
     warned_undefined: BTreeSet<(String, String, String)>,
+    // the flag sets that were last told to have rejected definitions, with how many
+    told_rejected: BTreeMap<String, usize>,
     // flag set and connection that an error was logged for
     told_unusable: BTreeSet<(String, String)>,
     // the problems of the pass that is running by the name of the file, and the keys of the ones that were told (a
@@ -1489,6 +1509,7 @@ impl Loader {
             built_segments: HashMap::new(),
             segment_ids: HashMap::new(),
             warned_undefined: BTreeSet::new(),
+            told_rejected: BTreeMap::new(),
             told_unusable: BTreeSet::new(),
             pass_problems: BTreeMap::new(),
             problem_events: 0,
@@ -3779,7 +3800,7 @@ impl Loader {
         for (flag, segment) in std::mem::take(&mut self.made.undefined) {
             let found = (set.to_owned(), flag, segment);
             if self.warned_undefined.insert(found.clone()) {
-                tracing::warn!(flag_set = %set, flag = %found.1, segment = %found.2, "the rule uses a segment that is not defined: it matches nobody");
+                tracing::warn!(flag_set = %set, flag = %found.1, segment = %found.2, "{UNDEFINED_SEGMENT}");
             }
         }
         let Some((files, rejected, handle)) = self.made.provider.take() else {
@@ -3790,7 +3811,8 @@ impl Loader {
         }
         if rejected > 0 {
             // no segment name: it is user data
-            tracing::warn!(flag_set = %set, rejected, "dynamic segment definitions rejected: the connections cannot serve them, the others are applied");
+            tracing::warn!(flag_set = %set, rejected, "{REJECTED_DEFINITIONS}");
+            self.told_rejected.insert(set.to_owned(), rejected);
         }
         handle.0.declare_uses();
         self.declared.insert(set.to_owned(), files);
@@ -5047,17 +5069,9 @@ impl Loader {
 
     /// What is wrong with the files of this place.
     fn place_report(&self) -> PlaceReport {
-        // semaphore names the flag set file, and for one of its files says which one in the reason
         let mut invalid: BTreeMap<&str, InvalidFile> = BTreeMap::new();
         for (name, problem) in &self.pass_problems {
-            let file = problem.owner.as_deref().unwrap_or(name);
-            let part = name
-                .strip_prefix(file)
-                .and_then(|rest| rest.strip_prefix(" / "));
-            let reason = part.map_or_else(
-                || problem.reason.clone(),
-                |part| format!("{part}: {}", problem.reason),
-            );
+            let (file, reason) = told_as(name, problem);
             invalid.entry(file).or_insert_with(|| InvalidFile {
                 file: file.to_owned(),
                 reason,

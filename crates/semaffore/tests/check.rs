@@ -15,17 +15,26 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use semaffore::app;
-use semaffore::wire::from_bootstrap;
+use semaffore::wire::{from_bootstrap, offline_rules};
 use semaffore_config::{Bootstrap, Overrides};
 use semaffore_core::loader::Loader;
+use semaffore_core::poll::{Schedule, Spread, TimerWaiter, Waiter, run_lanes};
 use semaffore_core::state::{Registry, Status};
 use semaffore_otel::Variables;
+use semaffore_testhelpers::scaled;
+use tokio::sync::watch;
 
 const BOOTSTRAP: &str = "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
 const PUBLIC: &str = "public: true\n";
 const FLAG: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
 /// `marker-key-zq81`
 const MARKER_B64: &str = "bWFya2VyLWtleS16cTgx";
+/// The words the start logs, which a check must say too.
+const UNDEFINED_SEGMENT: &str = "the rule uses a segment that is not defined: it matches nobody";
+const REJECTED_DEFINITIONS: &str = "dynamic segment definitions rejected: the connections cannot serve them, the others are applied";
+/// A flag whose rule names the segment `beta`.
+const RULED: &str = "f:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {query: 'targetingKey in segment(\"beta\")', variation: b}\n  defaultRule: {variation: a}\n";
+const GUARD: Duration = Duration::from_secs(20);
 
 fn marker() -> String {
     let bytes = base64::engine::general_purpose::STANDARD
@@ -65,28 +74,54 @@ fn run_with_variables(args: &[&str], variables: &[(&str, &str)]) -> Ran {
     }
 }
 
-/// Whether the loader of the relay, wired from the bootstrap file, serves every flag set file with no problem.
-async fn relay_accepts(bootstrap: &str, set_files: usize) -> (bool, Vec<String>) {
+/// Whether the relay, its parts wired from the bootstrap file and its lanes run as the start runs them, serves every
+/// flag set file with no problem; then each problem as `/info` lists it, and what it logged.
+async fn relay_accepts(bootstrap: &str, set_files: usize) -> (bool, Vec<String>, String) {
+    let logs = semaffore_testhelpers::capture_logs();
     let bootstrap = Bootstrap::from_yaml_with(bootstrap, &Overrides::default()).unwrap();
     let parts = from_bootstrap(&bootstrap, &|_| None, None).await.unwrap();
     let status = Arc::new(Status::new());
     let registry = Arc::new(Registry::guarded(Vec::new(), Arc::clone(&status)));
-    let mut loader = Loader::new(
+    let loader = Loader::new(
         parts.loader,
         parts.sources,
         Arc::clone(&registry),
         Arc::clone(&status),
     )
-    .with_segments(parts.segment_setup);
-    let report = loader.pass().await;
+    .with_segments(parts.segment_setup)
+    .with_max_objects(parts.max_objects)
+    .with_refused_span_headers(&parts.refused_span_headers);
+    let (stop, stopped) = watch::channel(false);
+    let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+    let schedule = Schedule {
+        settings: parts.poll,
+        waits: (Arc::clone(&waiter), waiter),
+        spread: Spread::new(1),
+    };
+    let running = tokio::spawn(run_lanes(loader, schedule, stopped, None, None));
+    let mut passes = status.subscribe();
+    tokio::time::timeout(scaled(GUARD), passes.wait_for(|passes| *passes >= 1))
+        .await
+        .unwrap()
+        .unwrap();
     let invalid = status.report().place.invalid.clone();
-    let accepts = invalid.is_empty() && report.sets == set_files;
+    let accepts = invalid.is_empty() && registry.load().sets().count() == set_files;
+    stop.send_replace(true);
+    running.await.unwrap();
     // each as `/info` lists it
     let lines = invalid
         .iter()
         .map(|file| format!("error: {}: {}", file.file, file.reason))
         .collect();
-    (accepts, lines)
+    (accepts, lines, logs.text())
+}
+
+/// The flags or segments object that a line of `/info` blames for a refused flag set.
+fn object_of(line: &str) -> Option<&str> {
+    let (_, rest) = line
+        .split_once(": flags control/")
+        .or_else(|| line.split_once(": segments control/"))?;
+    rest.split_once(": ").map(|(key, _)| key)
 }
 
 struct Case {
@@ -151,7 +186,10 @@ fn file_cases() -> Vec<Case> {
             name: "a flag set file with an unknown key",
             files: vec![("flagsets/a.yaml", "colour: red\n".to_owned())],
             code: 1,
-            err: &["error: control/flagsets/a.yaml: ", "unknown field `colour`"],
+            err: &[
+                "error: control/flagsets/a.yaml: ",
+                "unknown field, expected one of",
+            ],
         },
         Case {
             name: "a value where a list of keys belongs is not shown",
@@ -177,12 +215,6 @@ fn file_cases() -> Vec<Case> {
             ],
             code: 1,
             err: &["error: segments/a.yaml: "],
-        },
-        Case {
-            name: "an empty flag file",
-            files: one(""),
-            code: 1,
-            err: &["error: flags/a.yaml: the object is empty"],
         },
         Case {
             name: "a flag file that is not there",
@@ -280,6 +312,79 @@ fn terminal_cases() -> Vec<Case> {
     }]
 }
 
+/// A file refused for what it is, and a key where a field name belongs.
+fn refusal_cases() -> Vec<Case> {
+    vec![
+        Case {
+            name: "an empty flag file",
+            files: one(""),
+            code: 1,
+            err: &["error: flags/a.yaml: the object is empty"],
+        },
+        Case {
+            name: "a flag file that is not named as YAML",
+            files: vec![
+                ("flagsets/a.yaml", set(PUBLIC, "flags/a.json")),
+                ("flags/a.json", "f:\n  variations: {a: 1}\n".to_owned()),
+            ],
+            code: 1,
+            err: &[
+                "error: flags/a.json: flags/a.json (only YAML is read): not supported by semaffore",
+            ],
+        },
+        Case {
+            name: "a key pasted as a field name beside the API keys is not shown",
+            files: vec![(
+                "flagsets/a.yaml",
+                format!("public: false\napiKeys:\n{}:\n", marker()),
+            )],
+            code: 1,
+            err: &[
+                "error: control/flagsets/a.yaml: ",
+                "unknown field, expected one of",
+            ],
+        },
+    ]
+}
+
+/// Segments that the relay would not serve, each said in the words of the start.
+fn segment_cases() -> Vec<Case> {
+    let segmented = |segments: &str| {
+        vec![
+            (
+                "flagsets/a.yaml",
+                format!(
+                    "{}segments:\n  - key: segments/a.yaml\n",
+                    set(PUBLIC, "flags/a.yaml")
+                ),
+            ),
+            ("flags/a.yaml", RULED.to_owned()),
+            (
+                "segments/a.yaml",
+                format!("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n{segments}"),
+            ),
+        ]
+    };
+    vec![
+        Case {
+            name: "a rule that uses a segment nobody defines",
+            files: one(RULED),
+            code: 0,
+            err: &[
+                "warning: a: flag f, segment beta: the rule uses a segment that is not defined: it matches nobody",
+            ],
+        },
+        Case {
+            name: "a definition of a connection that is not there",
+            files: segmented("  - {name: beta, connection: typo, mode: lookup}\n"),
+            code: 0,
+            err: &[
+                "warning: a: dynamic segment definitions rejected: the connections cannot serve them, the others are applied (rejected: 1)",
+            ],
+        },
+    ]
+}
+
 /// The names of the flag set files, and two of them that claim one name, API key or public flag key.
 fn name_cases() -> Vec<Case> {
     let keyed = format!("apiKeys: [{}]\n", marker());
@@ -330,13 +435,15 @@ fn name_cases() -> Vec<Case> {
     ]
 }
 
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
     for case in file_cases()
         .into_iter()
         .chain(key_setting_cases())
         .chain(name_cases())
         .chain(terminal_cases())
+        .chain(segment_cases())
+        .chain(refusal_cases())
     {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in &case.files {
@@ -372,10 +479,27 @@ async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
             .filter(|(name, _)| name.starts_with("flagsets/"))
             .count();
         let at_root = BOOTSTRAP.replace("path: .", &format!("path: {root}"));
-        let (accepts, invalid) = Box::pin(relay_accepts(&at_root, sets)).await;
+        let (accepts, invalid, logged) = Box::pin(relay_accepts(&at_root, sets)).await;
         assert_eq!(accepts, case.code == 0, "{}: the relay", case.name);
         for line in invalid.iter().filter(|line| line.contains("/flagsets/")) {
-            assert!(ran.err.contains(line), "{}: {line}: {}", case.name, ran.err);
+            // a set refused for one of its objects is listed under its own name; a check names the object, with
+            // every fault of it
+            let told =
+                object_of(line).map_or_else(|| line.clone(), |key| format!("error: {key}: "));
+            assert!(
+                ran.err.contains(&told),
+                "{}: {line}: {}",
+                case.name,
+                ran.err
+            );
+        }
+        for words in [UNDEFINED_SEGMENT, REJECTED_DEFINITIONS] {
+            assert_eq!(
+                ran.err.contains(words),
+                logged.contains(words),
+                "{}: {words}: {logged}",
+                case.name
+            );
         }
     }
 }
@@ -395,6 +519,12 @@ fn check_of_the_bootstrap_file_and_the_arguments() {
             bootstrap: "version: 2\nconnections:\n  one: {type: s3, bucket: b, region: eu-west-1, credentials: {type: static, accessKeyId: {fromEnv: NOT_SET}, secretAccessKey: {fromEnv: NOT_SET_EITHER}}}\nflagSets:\n  sources:\n    - {connection: one, prefix: flagsets/}\n".to_owned(),
             code: 0,
             err: "",
+        },
+        Row {
+            name: "a key pasted beside the API keys of the flags block is not shown",
+            bootstrap: format!("version: 2\nflags:\n  apiKeys:\n  {marker}:\n"),
+            code: 1,
+            err: "flags: unknown field, expected one of",
         },
         Row {
             name: "a value that does not fit is not shown",
@@ -683,4 +813,62 @@ fn check_takes_a_path_that_is_not_utf8() {
     };
     assert_eq!(relay(&[OsStr::new("check"), file.as_os_str()]), Some(0));
     assert_eq!(relay(&[file.as_os_str()]), Some(2));
+}
+
+/// The certificate that is served is the only one generated, so its fingerprint is the only one in the log.
+#[tokio::test]
+async fn the_start_logs_the_fingerprint_of_the_served_certificate_once() {
+    let logs = semaffore_testhelpers::capture_logs();
+    let text = format!(
+        "{BOOTSTRAP}server:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:1\", tls: {{}}}}\n"
+    );
+    let bootstrap = Bootstrap::from_yaml_with(&text, &Overrides::default()).unwrap();
+    // the two calls of the start
+    offline_rules(&bootstrap).await.unwrap();
+    from_bootstrap(&bootstrap, &|_| None, None).await.unwrap();
+    assert_eq!(logs.lines_with("fingerprint_sha256"), 1, "{}", logs.text());
+
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "bootstrap.yaml", &text);
+    let ran = run(&[dir.path().join("bootstrap.yaml").to_str().unwrap()]);
+    assert_eq!(ran.code, Some(0), "{}", ran.err);
+    assert!(!format!("{}{}", ran.out, ran.err).contains("fingerprint"));
+}
+
+/// A definition on a connection that semaphore serves and this relay has no adapter for.
+#[tokio::test]
+async fn check_and_the_relay_refuse_a_definition_of_a_connection_with_no_adapter() {
+    let dir = tempfile::tempdir().unwrap();
+    let files = [
+        (
+            "flagsets/a.yaml",
+            format!(
+                "{}segments:\n  - key: segments/a.yaml\n",
+                set(PUBLIC, "flags/a.yaml")
+            ),
+        ),
+        ("flags/a.yaml", RULED.to_owned()),
+        (
+            "segments/a.yaml",
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: dyn, mode: lookup}\n"
+                .to_owned(),
+        ),
+    ];
+    for (name, text) in &files {
+        write(dir.path(), name, text);
+    }
+    let root = dir.path().display().to_string();
+    let bootstrap = BOOTSTRAP.replace(
+        "flagSets:",
+        "  dyn: {type: dynamodb, table: t, region: r}\nflagSets:",
+    );
+    write(dir.path(), "bootstrap.yaml", &bootstrap);
+    let ran = run(&[dir.path().join("bootstrap.yaml").to_str().unwrap(), &root]);
+    let at_root = bootstrap.replace("path: .", &format!("path: {root}"));
+    let (accepts, invalid, _) = Box::pin(relay_accepts(&at_root, 1)).await;
+    assert_eq!((ran.code, accepts), (Some(1), false), "{}", ran.err);
+    assert_eq!(invalid.len(), 1, "{invalid:?}");
+    for line in invalid {
+        assert!(ran.err.contains(&line), "{line}: {}", ran.err);
+    }
 }

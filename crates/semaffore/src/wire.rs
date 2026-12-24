@@ -353,14 +353,20 @@ pub async fn offline_rules(bootstrap: &Bootstrap) -> Result<(), WireError> {
         }
     }
     let address = api_address(bootstrap)?;
-    let settings = settings_of(bootstrap, None)?;
+    // for its refusals only
+    settings_of(bootstrap, None)?;
     let ops = ops_address(bootstrap)?;
-    // a generated certificate needs nothing from outside; one of files or secrets is loaded by the start only
+    // a generated certificate needs nothing from outside; one of files or secrets is loaded by the start only. None
+    // is made here: the start logs the fingerprint of each one it makes, and makes only the one it serves
     for (role, address) in [(Role::Api, Some(address)), (Role::Ops, ops)] {
         if let Some(address) = address
-            && listener_of(bootstrap, role).is_some_and(|(_, l)| generates(l))
+            && let Some((index, listener)) = listener_of(bootstrap, role)
+            && generates(listener)
+            && let Some(block) = tls_block(listener)
+            && let CertSource::SelfSigned(spec) =
+                cert_source(&block, index, &address, &|_| None).await?
         {
-            listener_identity(bootstrap, role, &address, &settings, &|_| None).await?;
+            spec.check()?;
         }
     }
     Ok(())
@@ -1061,6 +1067,22 @@ fn listener_of(bootstrap: &Bootstrap, role: Role) -> Option<(usize, &Listener)> 
 
 /// The certificate of the listener of `role` when it serves TLS: it has a `tls` block or the protocol `h2`
 /// (`corehttp.usesTLS`). Without files or secrets the certificate is generated.
+/// The TLS settings of a listener, none for one that serves no TLS: `h2` alone asks for TLS with a generated
+/// certificate.
+fn tls_block(listener: &Listener) -> Option<Tls> {
+    if listener.tls.is_none() && !listener.protocols.contains(&Protocol::H2) {
+        return None;
+    }
+    Some(listener.tls.clone().unwrap_or(Tls {
+        self_signed: None,
+        cert_file: None,
+        key_file: None,
+        min_version: None,
+        cert: None,
+        key: None,
+    }))
+}
+
 async fn listener_identity(
     bootstrap: &Bootstrap,
     role: Role,
@@ -1071,17 +1093,9 @@ async fn listener_identity(
     let Some((index, listener)) = listener_of(bootstrap, role) else {
         return Ok(None);
     };
-    if listener.tls.is_none() && !listener.protocols.contains(&Protocol::H2) {
+    let Some(block) = tls_block(listener) else {
         return Ok(None);
-    }
-    let block = listener.tls.clone().unwrap_or(Tls {
-        self_signed: None,
-        cert_file: None,
-        key_file: None,
-        min_version: None,
-        cert: None,
-        key: None,
-    });
+    };
     let name = match role {
         Role::Api => "api",
         Role::Ops => "ops",
