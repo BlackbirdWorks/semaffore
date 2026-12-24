@@ -4402,9 +4402,8 @@ impl Loader {
     /// ([`Loader::take_out`]), which decides the claims, publishes and tells the readiness. Whoever drops the pass at a
     /// bound sets `abandoned` first, for the span.
     ///
-    /// Call it on the lanes of [`Loader::into_lanes`]. On a loader that is not a lane the pass reads and returns its
-    /// report, but has no [`Loader::lane_key`] to publish under, so nothing is served, and [`Loader::keep`] does
-    /// nothing: what it built stays waiting.
+    /// Call it on the lanes of [`Loader::into_lanes`]. A loader that is not a lane has no [`Loader::lane_key`] to
+    /// publish under: it reads nothing, holds nothing and returns an empty report.
     ///
     /// ```
     /// use std::collections::BTreeMap;
@@ -4441,6 +4440,10 @@ impl Loader {
     /// assert_eq!(status.readiness(), Readiness::NotReady("flag-source-unread"));
     /// ```
     pub async fn marked_pass(&mut self, abandoned: &AtomicBool) -> PassReport {
+        // a build is held until the lane keeps it: without a lane it would be held for good
+        if self.lane.is_none() {
+            return PassReport::default();
+        }
         let causes = std::mem::take(&mut self.causes);
         let mut span = BackgroundSpan::start_linked(
             self.tracer.as_ref(),

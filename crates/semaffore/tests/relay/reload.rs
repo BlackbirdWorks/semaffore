@@ -12,7 +12,7 @@ use crate::{capture, decode};
 use jiff::Timestamp;
 use semaffore_core::evaluation::evaluate_one_in;
 use semaffore_core::lanes::LaneKey;
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+use semaffore_core::loader::{Loader, LoaderConfig, LoaderStats, PassReport, SetSource};
 use semaffore_core::poll::{
     Awaited, CHECK_RETRY_EVERY, Check, Class, PollSettings, Polling, Spread, StartGate, Waiter,
     run_after_connections_refreshable,
@@ -1520,12 +1520,14 @@ async fn a_build_that_is_not_served_keeps_the_segment_provider() {
             ),
         );
         mem.put("f.yaml", &flag_file(2));
-        mem.put("cut.yaml", BROKEN);
+        // valid, so a pass that reads it serves another value
+        mem.put("cut.yaml", &flag_file(2));
         *mem.throttled.lock().unwrap() = case.throttled.map(str::to_owned);
         rig.loader.pass().await;
         assert_eq!(value(&rig, "f").await, Some(1), "{}: refused", case.name);
         if mem.throttled.lock().unwrap().take().is_some() {
             // the round of a cut pass keeps its listings: a pass that reads the rest ends it, so the next one lists anew
+            mem.put("cut.yaml", BROKEN);
             rig.loader.pass().await;
             assert_eq!(value(&rig, "f").await, Some(1), "{}: read", case.name);
         }
@@ -1917,12 +1919,14 @@ async fn a_cut_build_keeps_the_served_segments_file() {
     rig.loader.pass().await;
     mem.put("sets/s.yaml", &SET.replace("f.yaml", "cut.yaml"));
     mem.put("f.yaml", &flag_file(2));
-    mem.put("cut.yaml", BROKEN);
+    // valid, so a pass that reads it serves another value
+    mem.put("cut.yaml", &flag_file(2));
     *mem.throttled.lock().unwrap() = Some("cut.yaml".to_owned());
     rig.loader.pass().await;
     assert_eq!(value(&rig, "f").await, Some(1), "cut");
     *mem.throttled.lock().unwrap() = None;
     // the round of the cut pass keeps its listings: a pass that reads the rest ends it, so the next one lists anew
+    mem.put("cut.yaml", BROKEN);
     rig.loader.pass().await;
     assert_eq!(value(&rig, "f").await, Some(1), "the rest is refused");
     mem.put("sets/s.yaml", SEGMENTS_SET);
@@ -2098,6 +2102,52 @@ async fn the_listing_of_a_removed_entry_is_not_held() {
     mem.put("sets/s.yaml", &format!("{ENTRY_SET}a/\n"));
     rig.loader.pass().await;
     assert_eq!(held(&rig), (1, 0, 1), "one entry");
+}
+
+/// Every lane reads the one registry: a parse that the lanes share is counted once.
+#[tokio::test]
+async fn the_stats_of_the_lanes_count_a_shared_parse_once() {
+    let mem = Arc::new(Mem::default());
+    mem.put("f.yaml", &flag_file(1));
+    mem.put("one/s.yaml", &SET.replace("reload-key", "one-key"));
+    mem.put(
+        "two/s.yaml",
+        &SET.replace("name: s", "name: t")
+            .replace("reload-key", "two-key"),
+    );
+    let source: Arc<dyn Source> = Arc::<Mem>::clone(&mem);
+    let spec = |prefix: &str| SetSource {
+        connection: "mem".to_owned(),
+        prefix: Some(prefix.to_owned()),
+        key: None,
+    };
+    let cfg = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![spec("one/"), spec("two/")],
+        default_set: None,
+    };
+    let mut steps = semaffore_testhelpers::Steps::new(Loader::new(
+        cfg,
+        BTreeMap::from([("mem".to_owned(), source)]),
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    ));
+    assert_eq!(steps.pass().await.sets, 2);
+    assert_eq!(steps.stats().flag_parses_held, 1);
+}
+
+/// A loader that is not a lane has nowhere to publish: its pass reads nothing and holds nothing.
+#[tokio::test]
+async fn a_pass_of_a_loader_that_is_not_a_lane_holds_nothing() {
+    let mem = Arc::new(Mem::default());
+    mem.put("f.yaml", &flag_file(1));
+    mem.put("sets/s.yaml", SET);
+    let mut loader = rig_over(&mem).loader.into_loader();
+    for _ in 0..2 {
+        let report = loader.marked_pass(&AtomicBool::new(false)).await;
+        assert_eq!(report, PassReport::default());
+    }
+    assert_eq!(loader.stats(), LoaderStats::default());
 }
 
 /// Lanes share their sources: a place is forgotten only when no lane names it any more.

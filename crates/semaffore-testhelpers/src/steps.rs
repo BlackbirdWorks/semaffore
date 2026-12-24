@@ -112,12 +112,16 @@ impl Steps {
     /// What the lanes counted, together.
     #[must_use]
     pub fn stats(&self) -> LoaderStats {
-        let mut sum = LoaderStats::default();
+        // every lane reads the one registry: its parses are counted once, not once a lane
+        let mut sum = LoaderStats {
+            flag_parses_held: self.loader.stats().flag_parses_held,
+            ..LoaderStats::default()
+        };
         for lane in &self.lanes {
             let LoaderStats {
                 queries_parsed,
                 documents_parsed,
-                flag_parses_held,
+                flag_parses_held: _,
                 set_files_held,
                 segment_providers_held,
                 entry_lists_held,
@@ -126,7 +130,6 @@ impl Steps {
             for (total, count) in [
                 (&mut sum.queries_parsed, queries_parsed),
                 (&mut sum.documents_parsed, documents_parsed),
-                (&mut sum.flag_parses_held, flag_parses_held),
                 (&mut sum.set_files_held, set_files_held),
                 (&mut sum.segment_providers_held, segment_providers_held),
                 (&mut sum.entry_lists_held, entry_lists_held),
