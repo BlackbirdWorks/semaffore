@@ -1,5 +1,7 @@
 //! The few numeric conversions of the evaluator, each behind one named function.
 
+use std::cmp::Ordering;
+
 /// An integer as a float (Go `float64(int)`).
 #[must_use]
 #[expect(
@@ -16,7 +18,7 @@ pub const fn int_to_float(value: i64) -> f64 {
 #[expect(
     clippy::as_conversions,
     clippy::cast_possible_truncation,
-    reason = "Go converts float64 to int by truncation in toInt; the range is checked first"
+    reason = "Go converts float64 to int by truncation; the range is checked first"
 )]
 pub fn float_to_int(value: f64) -> Option<i64> {
     // 2^63 as a float; the upper bound is exclusive
@@ -26,6 +28,31 @@ pub fn float_to_int(value: f64) -> Option<i64> {
     } else {
         None
     }
+}
+
+/// A float against an integer by exact value (semaphore's `cmpFloatInt64`), `None` for NaN.
+///
+/// Neither side is converted to the type of the other: a fraction, a value beyond the range of `i64` and an integer
+/// above 2^53 all keep their place.
+///
+/// ```
+/// use std::cmp::Ordering;
+///
+/// use semaffore_rules::num::cmp_float_int;
+///
+/// assert_eq!(cmp_float_int(5.5, 5), Some(Ordering::Greater));
+/// assert_eq!(cmp_float_int(1e30, i64::MAX), Some(Ordering::Greater));
+/// ```
+#[must_use]
+pub fn cmp_float_int(float: f64, int: i64) -> Option<Ordering> {
+    if float.is_nan() {
+        return None;
+    }
+    // out of range only here: below -2^63 or from 2^63 up
+    let Some(whole) = float_to_int(float) else {
+        return float.partial_cmp(&0.0);
+    };
+    Some(whole.cmp(&int).then(float.partial_cmp(&float.trunc())?))
 }
 
 /// True when the float has no fractional part.

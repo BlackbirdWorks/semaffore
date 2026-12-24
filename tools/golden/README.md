@@ -20,6 +20,17 @@ in-memory provider fed from `members.json` (healthy client for `seg-*` flags, a 
 `rows/main.go` also writes the rules with `segment(`: every term takes one membership (`states`), and `want` is
 yes/no/unknown/error. `cargo test -p semaffore-relay --test golden_segments` and `-p semaffore-rules --test go_corpus_rows`.
 
+The rows of `go_corpus_rows.json` were last recorded at semaphore `2ec9cb502`.
+
+## Number comparisons
+
+`numbers/main.go` compares context numbers with number literals, the context read as the relay reads a request body.
+Usage, at semaphore `2ec9cb502` for the rows in the tree:
+
+    cd <semaphore> && GOWORK=off go run <semaffore>/tools/golden/numbers/main.go > <semaffore>/crates/semaffore-rules/tests/go_number_rows.json
+
+`cargo test -p semaffore-rules --test go_number_rows` asserts every row.
+
 ## Rule text with line breaks
 
 `text/main.go` runs rule texts with line breaks through `evalcore.StrTrim` and the parser and prints the one-line form,
@@ -84,7 +95,7 @@ base64. Usage:
 
 ## Generated JSON Logic expressions
 
-`jsonlogic/main.go` answers, with the JSON Logic library that semaphore uses, the cases that
+`jsonlogic/main.go` answers, with the JSON Logic library that semaphore uses (v3.12.2 in its go.mod), the cases that
 `crates/semaffore-rules/tests/jsonlogic_generated.rs` generates from a fixed seed. After a change of the generator, run
 the test once (it writes `jsonlogic_inputs.jsonl` into the target's `tmp` directory and names it), then, into
 `crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl`:
@@ -92,6 +103,9 @@ the test once (it writes `jsonlogic_inputs.jsonl` into the target's `tmp` direct
     cd <semaphore> && GOWORK=off go run <semaffore>/tools/golden/jsonlogic/main.go < <inputs> > <rows>
 
 A larger count or another seed, recorded the same way, searches for new differences.
+
+The rows in the tree, and the answers in `jsonlogic_corpus.json`, were recorded at semaphore `2ec9cb502` with
+`github.com/diegoholiveira/jsonlogic/v3` v3.12.2.
 
 ## Segment ids
 

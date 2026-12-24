@@ -12,6 +12,10 @@ use semaffore_testhelpers::gofuzz;
 const LIMIT: Duration = Duration::from_secs(20);
 const STACK: usize = 2 * 1024 * 1024;
 
+/// The longest run of openers tried: the input cap of the fuzz targets' engine (fuzz/run.sh).
+const NESTING_BYTES: usize = 64 * 1024;
+const OPENERS: [&str; 4] = ["[", "{a: ", "- ", "? "];
+
 /// Documents that crashed or hung a run, by name.
 const REGRESSIONS: &[(&str, &str)] = &[];
 
@@ -145,9 +149,8 @@ proptest! {
     }
 
     #[test]
-    // the same depths as the flag file: the YAML scanner is quadratic in unclosed flow nesting
-    fn a_nesting_of_any_depth_is_bounded(depth in 0usize..if cfg!(miri) { 64 } else { 1500 }, open in prop::sample::select(vec!["[", "{a: ", "- ", "? "])) {
-        read(format!("flags: {}", open.repeat(depth)));
+    fn a_nesting_of_any_depth_is_bounded(len in 0usize..if cfg!(miri) { 256 } else { NESTING_BYTES }, open in prop::sample::select(OPENERS.to_vec())) {
+        read(format!("flags: {}", nested(open, len)));
     }
 
     #[test]
@@ -188,6 +191,18 @@ proptest! {
             _ => Err("apiVersion".to_owned()),
         };
         prop_assert_eq!(read, want);
+    }
+}
+
+fn nested(open: &str, len: usize) -> String {
+    open.chars().cycle().take(len).collect()
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "too large for Miri")]
+fn a_nesting_of_the_longest_length_is_bounded() {
+    for open in OPENERS {
+        read(format!("flags: {}", nested(open, NESTING_BYTES)));
     }
 }
 
