@@ -122,6 +122,19 @@ is only read:
 Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`; `v1.15.0` records the same rows. `cargo test -p semaffore-config --test
 flag_json` compares the bytes.
 
+## Change feed
+
+`change_feed/record_test.go` builds the files of `crates/semaffore/tests/fixtures/change_feed/steps.json` one step after
+the other, as the relay of semaphore does, and writes `rows.json` beside it: the configuration tags and the changes of
+each step. It reads what the package does not export, so copy it into `internal/relay/flagruntime` of a scratch copy of
+the semaphore tree and run it there:
+
+    STEPS=<fixtures>/steps.json ROWS=<fixtures>/rows.json GOWORK=off \
+        go test -count=1 -run TestRecordChangeFeed ./internal/relay/flagruntime
+
+Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`. `cargo test -p semaffore --test relay
+changes` compares the rows.
+
 ## Segment ids
 
 `segment_ids/` (its own module, pinned to a semaphore version) calls `resolver.KeyWithin` and records `ids.jsonl` (raw

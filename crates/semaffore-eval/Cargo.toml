@@ -8,6 +8,8 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+# the 64-bit FNV-1a that semaphore names a flag configuration with
+fnv = "1"
 jiff.workspace = true
 semaffore-config = { path = "../semaffore-config" }
 semaffore-rules = { path = "../semaffore-rules" }

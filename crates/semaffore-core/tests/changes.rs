@@ -1,0 +1,334 @@
+//! The queues of the change feed: the rows of semaphore `corehttp/streams_test.go` and `streams_pending_test.go`, and
+//! a property of the merged difference.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use proptest::prelude::*;
+use semaffore_config::ApiKey;
+use semaffore_core::changes::{Change, ChangeFeed, ChangeLane, Transport};
+use semaffore_core::rulefail::RuleFailureLog;
+use semaffore_core::state::{FlagMap, FlagSetState, PUBLIC_NAME, Registry, Snapshot};
+use semaffore_eval::{PreparedFlag, Queries};
+use semaffore_testhelpers::proptest_config;
+
+const ONE: &str = "{version: '1'}";
+const TWO: &str = "{version: '2'}";
+const THREE: &str = "{version: '3'}";
+const SPANNED: &str = "{version: '1', spanAttributes: {requestHeaders: [x-a]}}";
+
+/// The flags of a flag set: `(key, flag)`, the flag as YAML.
+type Table<'a> = &'a [(&'a str, &'a str)];
+
+#[cfg(test)]
+fn flag(text: &str) -> Arc<PreparedFlag> {
+    let mut flags = semaffore_testhelpers::flags(&format!("k: {text}"))
+        .unwrap()
+        .0;
+    let flag = flags.remove("k").unwrap();
+    Arc::new(PreparedFlag::new(flag, &Queries::default()))
+}
+
+/// A registry that tells a feed, with a flag set `a` that is served all the time.
+struct Rig {
+    registry: Registry,
+    feed: Arc<ChangeFeed>,
+    failures: Arc<RuleFailureLog>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let rig = Self {
+            registry: Registry::new(),
+            feed: Arc::new(ChangeFeed::new()),
+            failures: Arc::default(),
+        };
+        rig.registry
+            .tell_changes(Arc::<ChangeFeed>::clone(&rig.feed));
+        rig
+    }
+
+    /// Serve these flag sets and no other; the name of a public one starts with `public`.
+    fn serve(&self, sets: &[(&str, Table<'_>)]) {
+        let sets = sets
+            .iter()
+            .map(|(name, flags)| {
+                let flags: FlagMap = flags
+                    .iter()
+                    .map(|(key, text)| ((*key).to_owned(), flag(text)))
+                    .collect();
+                let keys = if name.starts_with("public") {
+                    Vec::new()
+                } else {
+                    vec![ApiKey::from((*name).to_owned())]
+                };
+                FlagSetState::shared(
+                    (*name).to_owned(),
+                    keys,
+                    (Arc::new(flags), Arc::default()),
+                    "1".to_owned(),
+                    Arc::clone(&self.failures),
+                )
+            })
+            .collect();
+        let previous = self.registry.load();
+        self.registry.store(Snapshot::after(&previous, sets));
+    }
+}
+
+/// The version of each flag of a change: `added:k=2`, `updated:k=1>3`, `deleted:k=1`.
+fn effect(change: &Change) -> Vec<String> {
+    let version = |flag: &PreparedFlag| flag.version.clone().unwrap_or_default();
+    let difference = &change.difference;
+    let added = difference
+        .added
+        .iter()
+        .map(|(key, told)| format!("added:{key}={}", version(&told.flag)));
+    let deleted = difference
+        .deleted
+        .iter()
+        .map(|(key, told)| format!("deleted:{key}={}", version(&told.flag)));
+    let updated = difference.updated.iter().map(|(key, update)| {
+        let (before, after) = (version(&update.before.flag), version(&update.after.flag));
+        format!("updated:{key}={before}>{after}")
+    });
+    added.chain(deleted).chain(updated).collect()
+}
+
+async fn drain(lane: &mut ChangeLane) -> Vec<(String, Vec<String>)> {
+    let mut all = Vec::new();
+    while lane.waiting() > 0 {
+        let Some(change) = lane.next().await else {
+            break;
+        };
+        all.push((change.flag_set.clone(), effect(&change)));
+    }
+    all
+}
+
+/// `TestStreams_MergeKeepsTheNetEffect`, `TestStreams_UndoneChangeStillTellsSSE` and
+/// `TestStreams_RelayOnlyChangeIsNotTold`.
+#[tokio::test]
+async fn waiting_changes_merge_to_their_net_effect() {
+    struct Case {
+        name: &'static str,
+        steps: &'static [Table<'static>],
+        want: &'static [&'static str],
+        sse: bool,
+    }
+    let cases = [
+        Case {
+            name: "added then updated",
+            steps: &[&[], &[("k", ONE)], &[("k", TWO)]],
+            want: &["added:k=2"],
+            sse: true,
+        },
+        Case {
+            name: "updated twice",
+            steps: &[&[("k", ONE)], &[("k", TWO)], &[("k", THREE)]],
+            want: &["updated:k=1>3"],
+            sse: true,
+        },
+        Case {
+            name: "updated then deleted",
+            steps: &[&[("k", ONE)], &[("k", TWO)], &[]],
+            want: &["deleted:k=1"],
+            sse: true,
+        },
+        Case {
+            name: "deleted then added",
+            steps: &[&[("k", ONE)], &[], &[("k", TWO)]],
+            want: &["updated:k=1>2"],
+            sse: true,
+        },
+        Case {
+            name: "added then deleted: undone",
+            steps: &[&[], &[("k", ONE)], &[]],
+            want: &[],
+            sse: true,
+        },
+        Case {
+            name: "updated and back: undone",
+            steps: &[&[("k", ONE)], &[("k", TWO)], &[("k", ONE)]],
+            want: &[],
+            sse: true,
+        },
+        Case {
+            name: "span attributes alone",
+            steps: &[&[("k", ONE)], &[("k", SPANNED)]],
+            want: &[],
+            sse: false,
+        },
+        Case {
+            name: "span attributes and another flag",
+            steps: &[&[("k", ONE), ("m", ONE)], &[("k", SPANNED), ("m", TWO)]],
+            want: &["updated:m=1>2"],
+            sse: true,
+        },
+        Case {
+            name: "span attributes, then a change that is seen",
+            steps: &[&[("k", ONE)], &[("k", SPANNED)], &[("k", TWO)]],
+            want: &["updated:k=1>2"],
+            sse: true,
+        },
+    ];
+    for case in cases {
+        let rig = Rig::new();
+        rig.serve(&[("x", case.steps[0])]);
+        let mut sse = rig.feed.subscribe(Transport::Sse);
+        let mut socket = rig.feed.subscribe(Transport::WebSocket);
+        for step in &case.steps[1..] {
+            rig.serve(&[("x", step)]);
+        }
+        rig.serve(&[
+            ("marker", &[("m", ONE)]),
+            ("x", case.steps[case.steps.len() - 1]),
+        ]);
+        let mut want: Vec<(String, Vec<String>)> = Vec::new();
+        if !case.want.is_empty() {
+            let flags = case.want.iter().map(|text| (*text).to_owned()).collect();
+            want.push(("x".to_owned(), flags));
+        }
+        want.push(("marker".to_owned(), vec!["added:m=1".to_owned()]));
+        assert_eq!(drain(&mut socket).await, want, "{}", case.name);
+        let told: Vec<String> = drain(&mut sse)
+            .await
+            .into_iter()
+            .map(|(set, _)| set)
+            .collect();
+        let want: &[&str] = if case.sse {
+            &["x", "marker"]
+        } else {
+            &["marker"]
+        };
+        assert_eq!(told, want, "{}", case.name);
+    }
+}
+
+/// `TestStreams_ManyFlagSetsWaitWithoutLoss` and `TestStreams_EveryFlagSetIsToldItsNewestState`.
+#[tokio::test]
+async fn every_flag_set_waits_once_and_is_told_its_newest_state() {
+    const SETS: usize = 200;
+    let rig = Rig::new();
+    let mut lane = rig.feed.subscribe(Transport::WebSocket);
+    let names: Vec<String> = (0..SETS).map(|at| format!("set-{at:04}")).collect();
+    let all = |text: fn(usize) -> &'static str| {
+        let tables: Vec<[(&str, &str); 1]> = (0..SETS).map(|at| [("k", text(at))]).collect();
+        let sets: Vec<(&str, Table<'_>)> = names
+            .iter()
+            .zip(&tables)
+            .map(|(name, table)| (name.as_str(), table.as_slice()))
+            .collect();
+        rig.serve(&sets);
+        rig.registry.load().number()
+    };
+    let first = all(|_| ONE);
+    let second = all(|at| if at % 2 == 0 { ONE } else { TWO });
+    assert!(second > first);
+    assert_eq!(lane.waiting(), SETS);
+    for (at, name) in names.iter().enumerate() {
+        let change = lane.next().await.unwrap();
+        let (flags, number) = if at % 2 == 0 {
+            ("added:k=1", first)
+        } else {
+            ("added:k=2", second)
+        };
+        assert_eq!(change.flag_set, *name, "in the order they began to wait");
+        assert_eq!(effect(&change), [flags], "{name}");
+        assert_eq!(change.identity.number, number, "{name}");
+    }
+    assert_eq!(lane.waiting(), 0);
+}
+
+/// `TestStreams_QueuedPublicChangesDieWithTheWithdrawal`.
+#[tokio::test]
+async fn waiting_public_changes_die_with_the_withdrawal() {
+    let rig = Rig::new();
+    let mut lane = rig.feed.subscribe(Transport::Sse);
+    rig.serve(&[("other", &[("g", ONE)]), ("public-1", &[("old", ONE)])]);
+    rig.serve(&[("other", &[("g", ONE)])]);
+    rig.serve(&[("other", &[("g", ONE)]), ("public-2", &[("new", ONE)])]);
+    let told: Vec<(String, Vec<String>)> = drain(&mut lane)
+        .await
+        .into_iter()
+        .filter(|(name, _)| !name.starts_with("public-"))
+        .collect();
+    let want = [("other", "added:g=1"), (PUBLIC_NAME, "added:new=1")]
+        .map(|(name, flag)| (name.to_owned(), vec![flag.to_owned()]));
+    assert_eq!(told, want);
+}
+
+#[tokio::test]
+async fn nothing_is_compared_while_nobody_listens() {
+    let rig = Rig::new();
+    let compared = || rig.registry.publications().differences;
+    rig.serve(&[("x", &[("k", ONE)])]);
+    assert_eq!(compared(), 0, "no lane yet");
+    let lane = rig.feed.subscribe(Transport::Sse);
+    rig.serve(&[("x", &[("k", TWO)])]);
+    assert_eq!((compared(), lane.waiting()), (1, 1));
+    drop(lane);
+    rig.serve(&[("x", &[("k", ONE)])]);
+    assert_eq!(compared(), 1, "the lane is gone");
+}
+
+#[tokio::test]
+async fn a_reader_that_waits_is_woken_by_a_change_and_by_the_end() {
+    let rig = Rig::new();
+    let mut lane = rig.feed.subscribe(Transport::WebSocket);
+    let (change, ()) = tokio::join!(biased; lane.next(), async {
+        rig.serve(&[("x", &[("k", ONE)])]);
+    });
+    assert_eq!(effect(&change.unwrap()), ["added:k=1"]);
+    let (end, ()) = tokio::join!(biased; lane.next(), async { rig.feed.close() });
+    assert_eq!(end, None);
+    assert_eq!(
+        rig.feed.subscribe(Transport::Sse).next().await,
+        None,
+        "a lane of a closed feed ends at once"
+    );
+}
+
+proptest! {
+    #![proptest_config(proptest_config!(64))]
+
+    /// The merged difference, applied to the first state, gives the last one.
+    #[test]
+    fn a_merged_difference_leads_from_the_first_state_to_the_last(
+        states in prop::collection::vec(prop::collection::btree_map("[a-d]", 1_u8..4, 0..4), 2..7),
+    ) {
+        let rig = Rig::new();
+        let serve = |state: &BTreeMap<String, u8>, marker: Table<'_>| {
+            let texts: Vec<String> = state.values().map(|v| format!("{{version: '{v}'}}")).collect();
+            let table: Vec<(&str, &str)> =
+                state.keys().map(String::as_str).zip(texts.iter().map(String::as_str)).collect();
+            rig.serve(&[("marker", marker), ("x", &table)]);
+        };
+        let (first, later) = states.split_first().unwrap();
+        serve(first, &[]);
+        let mut lane = rig.feed.subscribe(Transport::WebSocket);
+        for state in later {
+            serve(state, &[]);
+        }
+        let last = states.last().unwrap();
+        // `x` waits before the marker, or has nothing to tell
+        serve(last, &[("m", ONE)]);
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let change = runtime.block_on(lane.next()).unwrap();
+        let mut reached = first.clone();
+        if change.flag_set == "x" {
+            let version = |flag: &PreparedFlag| flag.version.as_deref().unwrap().parse::<u8>().unwrap();
+            for (key, told) in &change.difference.deleted {
+                prop_assert_eq!(reached.remove(key), Some(version(&told.flag)));
+            }
+            for (key, told) in &change.difference.added {
+                prop_assert_eq!(reached.insert(key.clone(), version(&told.flag)), None);
+            }
+            for (key, update) in &change.difference.updated {
+                let before = reached.insert(key.clone(), version(&update.after.flag));
+                prop_assert_eq!(before, Some(version(&update.before.flag)));
+            }
+        }
+        prop_assert_eq!(&reached, last);
+    }
+}

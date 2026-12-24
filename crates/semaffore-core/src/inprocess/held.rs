@@ -123,6 +123,14 @@ impl Held {
             .get(name)
     }
 
+    /// No set at all: what defines the segments, without their loaded members.
+    pub(super) const fn none() -> Self {
+        Self {
+            limits: None,
+            groups: Vec::new(),
+        }
+    }
+
     /// The set of a snapshot segment; none for another segment.
     pub(super) fn members(&self, segments: &Arc<Segments>, name: &str) -> Option<&HeldMembers> {
         self.find(segments, name).map(|set| set.members.as_ref())

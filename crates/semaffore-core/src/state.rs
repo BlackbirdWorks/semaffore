@@ -18,6 +18,7 @@ use semaffore_eval::{PreparedFlag, Queries};
 use semaffore_rules::SegmentTerm;
 
 use crate::cache::SetRecord;
+use crate::changes::{ChangeSink, ConfigIdentity, ContentSum, ContentTag, tell};
 use crate::flush::Flusher;
 use crate::inprocess::{Awaited, InProcessForms};
 use crate::loader::Refusal;
@@ -72,6 +73,8 @@ pub struct FlagSetState {
     whole_terms: WholeTerms,
     /// What the readiness looks at with in-process evaluation on, made when the flag set goes into a snapshot.
     pub(crate) awaited: Awaited,
+    /// What the configuration tag is made of, made by the first one that asks.
+    pub(crate) content: ContentSum,
 }
 
 /// The distinct `segment()` terms of the flags that each [`Segments`] serves.
@@ -153,6 +156,7 @@ impl FlagSetState {
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
             awaited: Awaited::default(),
+            content: ContentSum::default(),
         }
     }
 
@@ -290,6 +294,8 @@ struct KeyEntry {
 /// Everything the requests read, as of one load.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
+    /// Which publication of the registry this is; 0 for a snapshot that was not published.
+    number: u64,
     sets: BTreeMap<String, Arc<FlagSetState>>,
     /// Keyed by a randomly seeded hash of the key; the match inside a bucket is constant time (semaphore `keyindex`).
     by_key: HashMap<u64, Vec<KeyEntry>>,
@@ -438,6 +444,7 @@ impl Snapshot {
             set.prepare_awaited();
         }
         Self {
+            number: 0,
             sets: named,
             by_key,
             longest_key,
@@ -485,6 +492,7 @@ impl Snapshot {
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
             awaited: Awaited::default(),
+            content: ContentSum::default(),
         }
     }
 
@@ -529,6 +537,7 @@ impl Snapshot {
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
             awaited: Awaited::default(),
+            content: ContentSum::default(),
         }
     }
 
@@ -543,6 +552,92 @@ impl Snapshot {
     #[must_use]
     pub const fn modified(&self) -> &BTreeMap<String, Timestamp> {
         &self.modified
+    }
+
+    /// The number of this snapshot: each publication of a [`Registry`] has a greater one than those before it, and it is
+    /// local to the process (semaphore `Runtime.Snapshot`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::state::{Registry, Snapshot};
+    ///
+    /// let registry = Registry::new();
+    /// registry.store(Snapshot::default());
+    /// let first = registry.load().number();
+    /// registry.store(Snapshot::default());
+    /// assert!(registry.load().number() > first);
+    /// ```
+    #[must_use]
+    pub const fn number(&self) -> u64 {
+        self.number
+    }
+
+    /// The name of the configuration that this snapshot serves for `set`: one of its flag sets, or its public one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::rulefail::RuleFailureLog;
+    /// use semaffore_core::state::{FlagSetState, Snapshot};
+    ///
+    /// let set = FlagSetState::shared(
+    ///     "a".to_owned(),
+    ///     Vec::new(),
+    ///     Default::default(),
+    ///     "1".to_owned(),
+    ///     Arc::new(RuleFailureLog::new(Default::default())),
+    /// );
+    /// let snapshot = Snapshot::new(vec![set]);
+    /// let public = snapshot.public().expect("a flag set without a key is public");
+    /// assert_eq!(snapshot.identity(&public).tag.to_string(), "0");
+    /// ```
+    #[must_use]
+    pub fn identity(&self, set: &FlagSetState) -> ConfigIdentity {
+        // semaphore merges the keyless flag sets in the order of their names
+        let tag = if set.name == PUBLIC_NAME {
+            ContentTag::merged(self.keyless_by_name())
+        } else {
+            ContentTag::of(set)
+        };
+        ConfigIdentity {
+            number: self.number,
+            tag,
+            modified: self.modified_of(set),
+        }
+    }
+
+    /// When `set` last changed: one of the flag sets of this snapshot, or its public one, which has the newest date of
+    /// those it merges.
+    #[must_use]
+    pub fn modified_of(&self, set: &FlagSetState) -> Option<Timestamp> {
+        if set.name == PUBLIC_NAME {
+            let dates = self
+                .keyless_by_name()
+                .filter_map(|set| self.modified.get(&set.name));
+            return dates.max().copied();
+        }
+        self.modified.get(&set.name).copied()
+    }
+
+    fn keyless_by_name(&self) -> impl Iterator<Item = &Arc<FlagSetState>> {
+        self.sets.values().filter(|set| set.api_keys.is_empty())
+    }
+
+    /// The flag sets by name with the public one, which no flag set can have the name of.
+    pub(crate) fn told_sets(&self) -> impl Iterator<Item = (&str, &Arc<FlagSetState>)> {
+        let named = self.sets.iter().map(|(name, set)| (name.as_str(), set));
+        named.chain(self.public.iter().map(|set| (PUBLIC_NAME, set)))
+    }
+
+    /// The flag set of a name of [`Self::told_sets`].
+    pub(crate) fn told_set(&self, name: &str) -> Option<&Arc<FlagSetState>> {
+        if name == PUBLIC_NAME {
+            return self.public.as_ref();
+        }
+        self.sets.get(name)
     }
 
     /// Give every flag set of this snapshot its usage counters; `before` is the snapshot it follows.
@@ -622,6 +717,8 @@ struct Writer {
     told: (BTreeSet<String>, usize),
     /// Where the answers are counted, when a usage exporter is configured.
     usage: Option<Arc<UsageLedger>>,
+    /// Who is told what each publication changed; without one no difference is computed.
+    sink: Option<Arc<dyn ChangeSink>>,
 }
 
 /// The result of parsing one flag file: what it holds, or why it is refused.
@@ -679,6 +776,9 @@ pub struct Publications {
     pub sets_rebuilt: u64,
     /// Flag sets that kept their state object over a merge.
     pub sets_reused: u64,
+    /// Flag sets whose flags were compared with those served before, to tell a [`ChangeSink`] what changed. It stays
+    /// at 0 while nobody listens.
+    pub differences: u64,
 }
 
 /// The current snapshot, swapped atomically.
@@ -692,6 +792,7 @@ pub struct Registry {
     published: watch::Sender<u64>,
     sets_rebuilt: AtomicU64,
     sets_reused: AtomicU64,
+    differences: AtomicU64,
     status: Option<Arc<Status>>,
     // every publication goes through this lock, so none carries an older admin policy or undoes another one
     writer: Mutex<Writer>,
@@ -706,6 +807,7 @@ impl Default for Registry {
             published: watch::channel(0).0,
             sets_rebuilt: AtomicU64::new(0),
             sets_reused: AtomicU64::new(0),
+            differences: AtomicU64::new(0),
             status: None,
             writer: Mutex::default(),
         }
@@ -728,7 +830,7 @@ impl Registry {
             writer: Mutex::new(Writer {
                 admin: Arc::new(admin),
                 told: (BTreeSet::new(), 0),
-                usage: None,
+                ..Writer::default()
             }),
             ..Self::default()
         }
@@ -780,6 +882,28 @@ impl Registry {
         let running = self.load();
         running.attach_counters(&ledger, &running);
         writer.usage = Some(ledger);
+    }
+
+    /// Tell `sink` what each publication from now on changes. It sees the running snapshot at once, so that it knows
+    /// whether there are public flags. A registry tells one sink: a later one takes its place.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::changes::ChangeFeed;
+    /// use semaffore_core::state::{Registry, Snapshot};
+    ///
+    /// let registry = Registry::new();
+    /// registry.tell_changes(Arc::new(ChangeFeed::new()));
+    /// registry.store(Snapshot::default());
+    /// assert_eq!(registry.publications().differences, 0);
+    /// ```
+    pub fn tell_changes(&self, sink: Arc<dyn ChangeSink>) {
+        let mut writer = self.writer();
+        sink.revalidate(&self.load());
+        writer.sink = Some(sink);
     }
 
     pub(crate) const fn parses(&self) -> &Parses {
@@ -842,6 +966,7 @@ impl Registry {
             snapshots: *self.published.borrow(),
             sets_rebuilt: self.sets_rebuilt.load(Ordering::Relaxed),
             sets_reused: self.sets_reused.load(Ordering::Relaxed),
+            differences: self.differences.load(Ordering::Relaxed),
         }
     }
 
@@ -850,14 +975,22 @@ impl Registry {
     }
 
     fn publish(&self, writer: &mut Writer, mut snapshot: Snapshot) {
+        let previous = self.load();
+        snapshot.number = previous.number.saturating_add(1);
         snapshot.guard(Arc::clone(&writer.admin));
         self.tell_collisions(&mut writer.told, &snapshot);
         if let Some(ledger) = &writer.usage {
-            snapshot.attach_counters(ledger, &self.load());
+            snapshot.attach_counters(ledger, &previous);
         }
-        self.current.store(Arc::new(snapshot));
+        let current = Arc::new(snapshot);
+        self.current.store(Arc::clone(&current));
         self.published
             .send_modify(|count| *count = count.saturating_add(1));
+        // still under the lock of the writers, so the changes are told in the order they were published
+        if let Some(sink) = &writer.sink {
+            let compared = tell(sink.as_ref(), &previous, &current);
+            self.differences.fetch_add(compared, Ordering::Relaxed);
+        }
     }
 
     /// One error when a collision is new (semaphore `logCollisions`): flag set names and a count, never a key.
