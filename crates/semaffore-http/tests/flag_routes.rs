@@ -373,11 +373,13 @@ async fn both_routes_ask_for_the_key_of_the_flag_set() {
     }
 }
 
+/// A body: its name, its bytes and the list it holds, none for one that is refused.
+type Row<'a> = (&'a str, &'a [u8], Option<&'a [&'a str]>);
+
 /// The rows of `flag_configuration_request` in `internal/jsoncompat/testdata/fixtures/input.txt`, and a few more.
 #[test]
 fn the_list_is_read_as_semaphore_reads_it() {
     let deep = format!("{{\"flags\":{}{}}}", "[".repeat(1500), "]".repeat(1500));
-    type Row<'a> = (&'a str, &'a [u8], Option<&'a [&'a str]>);
     let rows: &[Row<'_>] = &[
         ("valid", br#"{"flags":["a","b"]}"#, Some(&["a", "b"])),
         ("first upper", br#"{"Flags":["a","b"]}"#, Some(&["a", "b"])),

@@ -947,7 +947,7 @@ fn in_process_cases(k: &str) -> Vec<Case> {
     const CHANGE: &str = "/v1/flag/change";
     const CONFIG: &str = "/v1/flag/configuration";
     // the flag set of the last single file: it is served, and none of its flags uses a segment
-    let plain = single_file_key(SINGLE_FILE_SETS.len() - 1);
+    let plain = single_file_key(SINGLE_FILE_SETS.len().saturating_sub(1));
     let config = |name: &str, body: &str| case(name, "POST", CONFIG).key(k).json(body);
     let over = format!("{{}}{}", " ".repeat(1 << 20));
     let mut v = vec![
