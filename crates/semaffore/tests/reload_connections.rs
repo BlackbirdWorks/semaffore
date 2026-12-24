@@ -57,3 +57,62 @@ async fn a_reload_that_names_a_new_connection_is_refused() {
         }
     }
 }
+
+/// semaphore `pendingRestart`: the settings of streams, in-process evaluation and the collector wait for a restart.
+/// The defaults written out are no change.
+#[tokio::test]
+async fn a_changed_stream_setting_waits_for_a_restart() {
+    let cases: [(&str, &str, &[&str]); 8] = [
+        (
+            "defaults written out",
+            "  streams: {maxConnections: 10000, reconnectMin: 1s, reconnectMax: 15s}\n  collector: {}\n  inProcessEvaluation: false\n",
+            &[],
+        ),
+        ("an empty object is off", "  inProcessEvaluation: {}\n", &[]),
+        (
+            "streams",
+            "  streams: {websocket: false}\n",
+            &["server.streams"],
+        ),
+        (
+            "a cap",
+            "  streams: {maxConnections: 7}\n",
+            &["server.streams"],
+        ),
+        (
+            "event stream",
+            "  ofrepEventStream: {baseUrl: \"https://f.example.com\"}\n",
+            &["server.ofrepEventStream"],
+        ),
+        (
+            "in process",
+            "  inProcessEvaluation: true\n",
+            &["server.inProcessEvaluation"],
+        ),
+        (
+            "bounds",
+            "  inProcessEvaluation: {maxInlinedFlagBytes: 1MiB}\n",
+            &["server.inProcessEvaluation"],
+        ),
+        (
+            "collector",
+            "  collector: {maxEvents: 5}\n",
+            &["server.collector"],
+        ),
+    ];
+    for (name, server, want) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bootstrap.yaml");
+        std::fs::write(&path, format!("{RUNNING}server:\n{server}")).unwrap();
+        let running = semaffore_testhelpers::bootstrap(RUNNING).unwrap();
+        let got = read_again(&path, &Overrides::default(), &running, &|_| None)
+            .await
+            .unwrap();
+        let want = if want.is_empty() {
+            Outcome::Unchanged
+        } else {
+            Outcome::NeedsRestart(want.to_vec())
+        };
+        assert_eq!(got.outcome, want, "{name}");
+    }
+}

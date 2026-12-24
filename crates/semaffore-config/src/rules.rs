@@ -41,7 +41,8 @@ pub(crate) fn invalid(path: impl Into<String>, reason: impl Into<String>) -> Con
     ConfigError::invalid(path, reason)
 }
 
-/// A size written as a YAML string (`"64KiB"`); a bare number is refused (semaphore `ErrInvalidByteSize`).
+/// A size written as a YAML string (`"64KiB"`); a bare number is refused, and so is a size written as non-zero that is
+/// no whole byte (semaphore `ErrInvalidByteSize`).
 ///
 /// # Errors
 /// The deserializer's error for a number, a boolean or a text that is not a size.
@@ -55,7 +56,11 @@ pub fn strict_size<'de, D: Deserializer<'de>>(
             f.write_str("a size written as a string such as \"64KiB\"")
         }
         fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
-            value.parse().map(Some).map_err(E::custom)
+            let size: ByteSize = value.parse().map_err(E::custom)?;
+            if size.bytes() == 0 && value.contains(|c: char| matches!(c, '1'..='9')) {
+                return Err(E::custom("invalid size: the size is below one byte"));
+            }
+            Ok(Some(size))
         }
         fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
             Ok(None)

@@ -46,7 +46,8 @@ tasks:
     cmds:
       # the differential and SDK data tests skip themselves without the image of the Go relay (semaphore v1.13.0, as CI pulls it)
       - docker pull ghcr.io/blackbirdworks/semaphore@sha256:fed623ef20b7f6035ac4ed5622d87407623bbc1bb510fb45d03605a9acbdc69d
-      - cargo llvm-cov --locked --workspace --all-features --lcov --output-path lcov.info
+      - .github/ci-scripts/coverage.sh target/plain.info
+      - python3 .github/ci-scripts/coverage-report.py lcov.info target/plain.info
   test-emulator:
     desc: Tests against the gopherstack and valkey containers (CI job emulator; needs Docker)
     cmds:
@@ -58,11 +59,9 @@ tasks:
     cmds:
       - provider_tests/run.sh
   fuzz-smoke:
-    desc: Short cargo-fuzz smoke run across every target (CI job fuzz; needs nightly, cargo-fuzz, and toolkit)
+    desc: Short cargo-fuzz smoke run across every target (CI job fuzz; needs nightly and cargo-fuzz)
     cmds:
-      - |
-        command -v toolkit >/dev/null 2>&1 || { echo "toolkit is not installed: see https://github.com/BlackbirdWorks/toolkit/releases" >&2; exit 1; }
-        toolkit fuzz run --lang rust --seconds 10
+      - fuzz/run.sh all 10
   bootstrap-coverage:
     desc: Every key the bootstrap reader accepts is written in the differential base document
     cmds:

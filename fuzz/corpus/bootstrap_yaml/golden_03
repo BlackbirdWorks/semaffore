@@ -1,0 +1,9 @@
+version: 2
+connections:
+  g:
+    type: googleStorage
+    bucket: b
+    maxRequestsPerSecond: 7
+flags:
+  sources:
+    - {connection: g, prefix: flags/}

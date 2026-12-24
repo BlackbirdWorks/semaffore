@@ -9,7 +9,7 @@ pub mod config_info;
 pub mod configsync;
 pub mod cors;
 pub mod etag;
-pub mod gojson;
+pub mod flag_routes;
 pub mod listen;
 pub mod ofrep;
 pub mod otel_info;
