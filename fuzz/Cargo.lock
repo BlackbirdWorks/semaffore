@@ -2857,6 +2857,7 @@ dependencies = [
  "semaffore-otel",
  "semaffore-rules",
  "semaffore-valkey",
+ "semver",
  "serde_json",
  "tokio",
  "tower",

@@ -1,0 +1,1 @@
+{"rule": {"reduce": [{"var": "items"}, {"cat": [{"var": "accumulator"}, {"var": "accumulator"}]}, "x"]}, "context": {"items": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]}}
