@@ -6,6 +6,7 @@
 /release/THIRD_PARTY_LICENSES.txt
 /fuzz/target
 /fuzz/artifacts
+/fuzz/kept
 /provider_tests/*/node_modules
 /provider_tests/*/__pycache__
 /provider_tests/ofrep-java-tests/target

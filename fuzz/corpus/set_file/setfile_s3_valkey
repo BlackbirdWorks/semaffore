@@ -1,0 +1,4 @@
+flags:
+  - key: flags/checkout.yaml
+segments:
+  - key: segments/audiences.yaml

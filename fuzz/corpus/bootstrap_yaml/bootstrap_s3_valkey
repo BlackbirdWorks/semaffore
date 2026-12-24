@@ -1,0 +1,19 @@
+version: 2
+# cacheDir: /var/cache/semaphore   # optional: a saved copy that a restart serves at once
+connections:
+  control:
+    type: s3
+    region: eu-west-1
+    bucket: acme-flags
+  audiences:
+    type: valkey
+    addresses: ["valkey.internal:6379"]
+    username: semaphore
+    password: {fromEnv: VALKEY_PASSWORD}
+    tls: {enable: true}
+    timeouts: {connect: 5s, io: 1s}
+    lookupTimeout: 100ms
+flagSets:
+  pollInterval: 30s
+  sources:
+    - {connection: control, prefix: flagsets/}

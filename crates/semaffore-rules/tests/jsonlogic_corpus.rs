@@ -1,7 +1,7 @@
 //! Replay of a corpus recorded from the Go library.
 //!
 //! `jsonlogic_corpus.json` was recorded once from `jsonlogic.ApplyInterface` of `github.com/diegoholiveira/jsonlogic/v3`
-//! at v3.12.1 (the library semaphore uses), by a throwaway Go program that generated the rules and contexts
+//! at v3.12.1, answers recorded again at v3.12.2 (the library semaphore uses), by a throwaway Go program that generated the rules and contexts
 //! deterministically. Each row holds a rule, a context and the outcome as semaphore sees it: the truthiness of the
 //! result (`isJSONLogicTruthy`) or `"error"` where the library fails (a panic it recovers, an unknown operator) or `"invalid"` where `jsonlogic.IsValid` refuses the document, which
 //! the relay does when the flags are loaded (the throwaway program checked `IsValid` first, as the relay does). Rows

@@ -1,0 +1,2 @@
+<<: {c26_g: {variations: {a: 1}, defaultRule: {variation: a}}, c26_g: {variations: {a: 2}, defaultRule: {variation: a}}}
+c26_f: {variations: {a: 1}, defaultRule: {variation: a}}

@@ -11,6 +11,10 @@ use serde_json::Value;
 const LIMIT: Duration = Duration::from_secs(20);
 const STACK: usize = 2 * 1024 * 1024;
 
+/// The longest run of openers tried: the input cap of the fuzz targets' engine (fuzz/run.sh).
+const NESTING_BYTES: usize = 64 * 1024;
+const OPENERS: [&str; 4] = ["[", "{a: ", "- ", "? "];
+
 /// Documents that crashed or hung a run, by name.
 const REGRESSIONS: &[(&str, &str)] = &[];
 
@@ -116,10 +120,23 @@ proptest! {
     }
 
     #[test]
-    // depths up to 1500: the scanner of the YAML parser is quadratic in unclosed flow nesting (40000 openers take 8 s to
-    // 19 s in a debug build); the bound of the test is the one that keeps the run short, the finding is in the pull request
-    fn a_nesting_of_any_depth_is_bounded(depth in 0usize..if cfg!(miri) { 64 } else { 1500 }, open in prop::sample::select(vec!["[", "{a: ", "- ", "? "])) {
-        read(format!("version: 2\nserver: {}", open.repeat(depth)));
+    fn a_nesting_of_any_depth_is_bounded(len in 0usize..if cfg!(miri) { 256 } else { NESTING_BYTES }, open in prop::sample::select(OPENERS.to_vec())) {
+        read(format!("version: 2\nserver: {}", nested(open, len)));
+    }
+}
+
+fn nested(open: &str, len: usize) -> String {
+    open.chars().cycle().take(len).collect()
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "too large for Miri")]
+fn a_nesting_of_the_longest_length_is_bounded() {
+    for open in OPENERS {
+        read(format!(
+            "version: 2\nserver: {}",
+            nested(open, NESTING_BYTES)
+        ));
     }
 }
 

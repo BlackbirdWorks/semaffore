@@ -1,0 +1,17 @@
+apiVersion: semaphore/v1
+kind: Segments
+segments:
+  - name: beta
+    connection: audiences
+    mode: lookup
+    layout: set
+    key: "semaphore:segment:{beta}"
+    missingKey: unknown
+    onError: notMember
+    lru: {ttl: 60s, negativeTtl: 10s}
+  - name: trial
+    connection: audiences
+    mode: lookup
+    layout: keys
+    key: "semaphore:member:trial:"
+    lru: {ttl: 60s, negativeTtl: 10s}
