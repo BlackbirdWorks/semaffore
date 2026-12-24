@@ -193,6 +193,93 @@ fn sampler_of(
     )
 }
 
+/// The `OTEL_*` variables that this relay does not support.
+const UNREAD: [&str; 15] = [
+    "OTEL_EXPORTER_OTLP_TRACES_CERTIFICATE",
+    "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE",
+    "OTEL_EXPORTER_OTLP_CLIENT_CERTIFICATE",
+    "OTEL_EXPORTER_OTLP_TRACES_CLIENT_CERTIFICATE",
+    "OTEL_EXPORTER_OTLP_METRICS_CLIENT_CERTIFICATE",
+    "OTEL_EXPORTER_OTLP_CLIENT_KEY",
+    "OTEL_EXPORTER_OTLP_TRACES_CLIENT_KEY",
+    "OTEL_EXPORTER_OTLP_METRICS_CLIENT_KEY",
+    "OTEL_EXPORTER_OTLP_INSECURE",
+    "OTEL_EXPORTER_OTLP_TRACES_INSECURE",
+    "OTEL_EXPORTER_OTLP_METRICS_INSECURE",
+    "OTEL_EXPORTER_OTLP_COMPRESSION",
+    "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION",
+    "OTEL_EXPORTER_OTLP_METRICS_COMPRESSION",
+    "OTEL_METRICS_PRODUCERS",
+];
+
+/// The protocol and exporter kind variables, each with the values that this relay supports.
+const KINDS: [(&str, &[&str]); 5] = [
+    ("OTEL_EXPORTER_OTLP_PROTOCOL", &["http/protobuf"]),
+    ("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", &["http/protobuf"]),
+    ("OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", &["http/protobuf"]),
+    ("OTEL_TRACES_EXPORTER", &["otlp", "none"]),
+    ("OTEL_METRICS_EXPORTER", &["otlp", "none"]),
+];
+
+/// One `warn` line for each variable or value of the environment that this relay does not support.
+///
+/// A line names the variable. The value is told only for a protocol and an exporter kind, and only when it is a short
+/// plain word, so that an endpoint or a credential put there by mistake is not logged.
+///
+/// ```
+/// use semaffore::describe::warn_unsupported;
+///
+/// warn_unsupported(None, &semaffore_otel::Variables::default());
+/// ```
+pub fn warn_unsupported(tracing: Option<&Tracing>, variables: &Variables) {
+    for (name, supported) in KINDS {
+        if let Some(value) = variables.get(name).filter(|v| !supported.contains(v)) {
+            tracing::warn!(
+                variable = name,
+                value = plain_word(value),
+                "unsupported OpenTelemetry setting"
+            );
+        }
+    }
+    let mut names: Vec<&str> = UNREAD
+        .into_iter()
+        .filter(|name| {
+            // `false` and `none` ask for what this relay does anyway
+            variables.get(name).is_some_and(|value| {
+                !(name.ends_with("INSECURE") && value.eq_ignore_ascii_case("false")
+                    || (name.ends_with("COMPRESSION") || name.ends_with("PRODUCERS"))
+                        && value == "none")
+            })
+        })
+        .collect();
+    // the sampler of the file wins, so its variable is not read then
+    let unknown_sampler = tracing.and_then(|t| t.sampler).is_none()
+        && SamplerChoice::resolve(None, variables.get("OTEL_TRACES_SAMPLER"), Some("1"))
+            .is_some_and(|choice| choice.configured.is_some());
+    if unknown_sampler {
+        names.push("OTEL_TRACES_SAMPLER");
+    }
+    if variables
+        .get("OTEL_PROPAGATORS")
+        .is_some_and(|spec| !semaffore_otel::supported_propagators(spec))
+    {
+        names.push("OTEL_PROPAGATORS");
+    }
+    for name in names {
+        tracing::warn!(variable = name, "unsupported OpenTelemetry setting");
+    }
+}
+
+/// The value of a protocol or an exporter kind as it is told: a short word, or nothing of it.
+fn plain_word(value: &str) -> &str {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/_-.+".contains(c);
+    if value.len() <= 32 && !value.contains("//") && value.chars().all(plain) {
+        value
+    } else {
+        "not shown"
+    }
+}
+
 /// The line at the start that says whether OpenTelemetry is on and how, and a warning when tracing was asked for but no
 /// span can leave (semaphore `OtelService.LogStart`).
 ///

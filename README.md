@@ -23,6 +23,26 @@ ported and tested against semaphore's own documents. There is no server yet.
 - Valkey usage export, Prometheus metrics, OpenTelemetry tracing on an ops port, hot reload, config sync.
 - `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
 
+## OpenTelemetry variables
+
+The relay reads these variables, each only where the bootstrap file does not set the same thing:
+
+- `OTEL_SDK_DISABLED`, `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES`, `OTEL_PROPAGATORS` (`tracecontext`, `baggage`,
+  `b3`, `b3multi`, `none`).
+- `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` (`otlp`, `none`), `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG`.
+- `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_TIMEOUT`, `OTEL_EXPORTER_OTLP_HEADERS`, and the `_TRACES_` and
+  `_METRICS_` form of each.
+- `OTEL_EXPORTER_OTLP_CERTIFICATE`.
+- `OTEL_EXPORTER_OTLP_PROTOCOL` and its `_TRACES_` and `_METRICS_` forms: the relay speaks `http/protobuf` only.
+
+The OpenTelemetry SDK also reads its own batch and metric interval variables (`OTEL_BSP_*`, `OTEL_METRIC_EXPORT_*`).
+
+A variable or value that is not supported is named in one warning at the start: another protocol or exporter kind (the
+relay still sends OTLP over `http/protobuf`), the per-signal certificates, the client certificate and key, the
+compression and insecure settings, `OTEL_METRICS_PRODUCERS`, an unknown sampler or propagator. Telemetry never stops
+the relay: when an exporter cannot be built (for example a CA file that cannot be read), one error line says so and the
+relay serves without it.
+
 ## Non-goals
 
 - JSON and TOML documents, other connection types, other retriever and exporter kinds, notifiers, streams.
