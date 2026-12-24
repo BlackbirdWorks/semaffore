@@ -130,6 +130,19 @@ fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ByteSize>, 
 }
 
 /// The `server.streams` block: the change streams over SSE and WebSocket.
+///
+/// ```
+/// use semaffore_config::{Bootstrap, Overrides};
+///
+/// let file = Bootstrap::from_yaml_with(
+///     "version: 2\nflags: {sources: [{connection: f, key: a.yaml}]}\nconnections: {f: {type: file, path: d}}\nserver:\n  streams: {sse: false, maxConnections: 100}\n",
+///     &Overrides::default(),
+/// )?;
+/// let streams = file.server.streams;
+/// assert!(!streams.sse_on() && streams.websocket_on());
+/// assert_eq!(streams.max_connections_per_key(), Some(50));
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Streams {
@@ -341,6 +354,19 @@ fn valid_host(host: &str) -> bool {
 }
 
 /// The `server.ofrepEventStream` block.
+///
+/// ```
+/// use semaffore_config::{Bootstrap, Overrides};
+///
+/// let file = Bootstrap::from_yaml_with(
+///     "version: 2\nflags: {sources: [{connection: f, key: a.yaml}]}\nconnections: {f: {type: file, path: d}}\nserver:\n  ofrepEventStream: {baseUrl: \"https://flags.example.com\"}\n",
+///     &Overrides::default(),
+/// )?;
+/// let stream = file.server.ofrep_event_stream;
+/// assert_eq!(stream.base_url(), Some("https://flags.example.com"));
+/// assert_eq!(stream.inactivity_delay_sec(), None);
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
 #[derive(Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct EventStream {
@@ -426,6 +452,19 @@ struct InProcessObject {
 }
 
 /// `server.inProcessEvaluation`: a boolean, or an object with the bounds of what is written into the rules.
+///
+/// ```
+/// use semaffore_config::{Bootstrap, Overrides};
+///
+/// let file = Bootstrap::from_yaml_with(
+///     "version: 2\nflags: {sources: [{connection: f, key: a.yaml}]}\nconnections: {f: {type: file, path: d}}\nserver:\n  inProcessEvaluation: true\n",
+///     &Overrides::default(),
+/// )?;
+/// let in_process = file.server.in_process_evaluation;
+/// assert!(in_process.enabled());
+/// assert_eq!(in_process.max_inlined_segment_ids(), 1000);
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InProcess(Form);
 
@@ -575,6 +614,18 @@ impl<'de> Deserialize<'de> for InProcess {
 }
 
 /// The `server.collector` block.
+///
+/// ```
+/// use semaffore_config::{Bootstrap, Overrides};
+///
+/// let file = Bootstrap::from_yaml_with(
+///     "version: 2\nflags: {sources: [{connection: f, key: a.yaml}]}\nconnections: {f: {type: file, path: d}}\nserver:\n  collector: {maxEvents: 5}\n",
+///     &Overrides::default(),
+/// )?;
+/// let collector = file.server.collector;
+/// assert_eq!((collector.max_events(), collector.max_body_size()), (5, 16 * 1024 * 1024));
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Collector {

@@ -33,7 +33,7 @@ http-body-util = "0.1"
 # timestamps for configsync and fixed clock in fuzz targets
 jiff = { version = "1", default-features = false, features = ["std"] }
 # evaluation context maps for rule_expression fuzz target
-serde_json = { version = "1", features = ["float_roundtrip"] }
+serde_json = { version = "1", features = ["float_roundtrip", "unbounded_depth"] }
 # decode the flag key of a request path beside the relay
 percent-encoding = "2"
 # check JSON without building a value

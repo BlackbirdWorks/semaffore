@@ -30,7 +30,11 @@ fuzz_target!(|data: &[u8]| {
         let Ok(written) = gojson::to_vec(flag) else {
             continue;
         };
-        assert!(serde_json::from_slice::<serde_json::Value>(&written).is_ok());
+        // without the nesting limit of the JSON reader: the YAML reader allows more levels than it does
+        let mut reader = serde_json::Deserializer::from_slice(&written);
+        reader.disable_recursion_limit();
+        let mut read = reader.into_iter::<serde_json::Value>();
+        assert!(matches!(read.next(), Some(Ok(_))));
         // the first reading back may change a text once (`-0` reads as the integer 0); after that it is stable
         if let Some(second) = rewrite(&written)
             && let Some(third) = rewrite(&second)
