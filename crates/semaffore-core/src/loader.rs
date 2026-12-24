@@ -687,6 +687,8 @@ impl Drop for OpenPass<'_> {
 struct Telling {
     // the keys of the problems that were told
     told: BTreeSet<String>,
+    // the keys of the problems of entries that could not be listed, as the last partial pass found them
+    unlisted: BTreeSet<String>,
     // problems that one complete pass has seen and no log has told yet: told when the next complete pass finds them
     settling: BTreeSet<String>,
     // the files of flag sets that fall back to their last good content and were told
@@ -725,9 +727,6 @@ impl ProblemKind {
         }
     }
 }
-
-/// What one read of an object gave.
-type Read = Result<Object, SourceError>;
 
 /// Read an object, unless its listing already says it is over the limit: such an object is never requested.
 async fn fetch(source: &dyn Source, info: &ObjectInfo, limit: u64) -> Result<Object, SourceError> {
@@ -1200,7 +1199,7 @@ pub struct Loader {
     lacks: Lacks,
     // an entry of the flag set that is being built could not be listed: the files it names are not all known
     build_partial: bool,
-    // the problems of this pass that are about a prefix that cannot be listed: told also by a partial pass
+    // the problems of this pass that are about an entry that cannot be listed: told also by a partial pass
     unlisted_problems: BTreeSet<String>,
     // the objects that the pass named (the others are forgotten at its end: a file that leaves the flag sets leaves)
     touched: BTreeSet<ObjectId>,
@@ -1256,7 +1255,7 @@ pub struct Loader {
     // the failures of the last pass, by place
     place_failures: Vec<usize>,
     /// Failures of this pass that are not a source in trouble by themselves: a refused file (its problem says
-    /// `degraded`), or the listing of a key, which the read of the key judges.
+    /// `degraded`), or a key that could not be listed and was read.
     refusal_failures: usize,
     // the newest modification time that the store reported among the files of the flag set being built
     build_modified: Option<jiff::Timestamp>,
@@ -2014,49 +2013,44 @@ impl Loader {
         );
     }
 
-    /// What stands for an entry of flag files that could not be listed: the files that were listed last and the
-    /// problem that each one not given has, or, for a key, what was read of it in its place.
-    async fn unlisted_flags(
+    /// An entry of flag files that could not be listed: a key that was listed before and can still be read is no
+    /// problem of anything.
+    async fn judge_unlisted_flags(
         &mut self,
         owner: &Owner<'_>,
         connection: &str,
         entry: &Entry,
-        held: Vec<ObjectInfo>,
-    ) -> ((Vec<ObjectInfo>, Option<ProblemKind>), Option<Read>) {
-        let Some(key) = entry.key.as_deref() else {
-            let part = entry.prefix.as_deref().unwrap_or_default();
-            let id = (connection.to_owned(), part.to_owned());
+        held: &[ObjectInfo],
+    ) {
+        let part = entry.key.as_deref().or(entry.prefix.as_deref());
+        let id = (connection.to_owned(), part.unwrap_or_default().to_owned());
+        let first = held.first().filter(|_| entry.key.is_some());
+        if self.key_reads(connection, first).await {
+            self.refusal_failures = self.refusal_failures.saturating_add(1);
+        } else {
             self.note_unlisted_entry(owner, "flags", &id, !held.is_empty());
-            return ((held, Some(ProblemKind::Unreadable)), None);
-        };
-        // the read judges the key, the listing alone does not
-        self.refusal_failures = self.refusal_failures.saturating_add(1);
-        let (mut info, read) = self.read_unlisted(connection, key).await;
-        // a read has no date: the content that was listed last keeps its own
-        let listed = held.iter().find(|held| held.version == info.version);
-        info.modified = listed.and_then(|held| held.modified);
-        ((vec![info], None), read)
+        }
     }
 
-    /// semaphore `locate`: a key that cannot be listed has no stamp to compare, so it is read, at every pass, and what
-    /// the read gives is judged and served like a listed object. A content that is the one read last is not parsed
-    /// again.
-    async fn read_unlisted(&mut self, connection: &str, key: &str) -> (ObjectInfo, Option<Read>) {
-        let mut info = ObjectInfo {
-            key: key.to_owned(),
-            version: Version::new(""),
-            size: None,
-            modified: None,
+    /// Whether a key that cannot be listed, and was listed before, can still be read: it is read once in a round, to
+    /// judge it only, and what is read is not served. False with nothing listed before.
+    async fn key_reads(&mut self, connection: &str, info: Option<&ObjectInfo>) -> bool {
+        let Some(info) = info else {
+            return false;
         };
-        let read = self.fetch(connection, &info, MAX_OBJECT_BYTES).await;
-        if let Some(Ok(object)) = &read {
-            info.version = object.version.clone();
+        if self.round.read_in_place(connection, &info.key) {
+            return true;
         }
-        (info, read)
+        let read = self.fetch(connection, info, MAX_OBJECT_BYTES).await;
+        let given = matches!(read, Some(Ok(_)));
+        if given {
+            self.round.keep_read_in_place(connection, &info.key);
+        }
+        given
     }
 
     /// semaphore `resolvePrefix`, `failPrefix`: an entry that cannot be listed is a problem of its flag set file,
-    /// whatever last content stands in (a key: see [`Loader::read_unlisted`]). It goes to the problems directly: how the
+    /// whatever last content stands in (a key: see [`Loader::key_reads`]). It goes to the problems directly: how the
     /// flag set is built does not depend on it.
     fn note_unlisted_entry(&mut self, owner: &Owner<'_>, of: &str, id: &ObjectId, kept: bool) {
         let problem = Problem {
@@ -2354,7 +2348,7 @@ impl Loader {
         &mut self,
         owner: &Owner<'_>,
         connection: &str,
-        (info, read): (&ObjectInfo, Option<Read>),
+        info: &ObjectInfo,
         failures: &mut usize,
     ) -> Option<SegmentCopy> {
         let id = (connection.to_owned(), info.key.clone());
@@ -2377,11 +2371,7 @@ impl Loader {
             self.lacks.segments |= !kept;
             return previous;
         }
-        let read = match read {
-            Some(read) => read,
-            None => self.fetch(connection, info, MAX_OBJECT_BYTES).await?,
-        };
-        let object = match read {
+        let object = match self.fetch(connection, info, MAX_OBJECT_BYTES).await? {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
@@ -2895,7 +2885,7 @@ impl Loader {
         &mut self,
         owner: &Owner<'_>,
         connection: &str,
-        (info, read): (&ObjectInfo, Option<Read>),
+        info: &ObjectInfo,
         failures: &mut usize,
     ) -> Option<(CachedFlags, bool)> {
         let id = (connection.to_owned(), info.key.clone());
@@ -2915,11 +2905,7 @@ impl Loader {
             self.note_child(owner, Child::flags(&id), invalid(reason), kept);
             return stand_in;
         }
-        let read = match read {
-            Some(read) => read,
-            None => self.fetch(connection, info, MAX_OBJECT_BYTES).await?,
-        };
-        let object = match read {
+        let object = match self.fetch(connection, info, MAX_OBJECT_BYTES).await? {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
@@ -3379,8 +3365,6 @@ impl Loader {
             }
             let identity: EntryIdentity =
                 (connection.clone(), entry.key.clone(), entry.prefix.clone());
-            // what was read of a key that cannot be listed
-            let mut unlisted_read = None;
             let (objects, missed) = match self
                 .list_entry(&connection, entry.key.as_deref(), entry.prefix.as_deref())
                 .await
@@ -3396,12 +3380,11 @@ impl Loader {
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
                     let held = self.last_objects(&def.name, index, &identity);
+                    self.judge_unlisted_flags(&owner, &connection, entry, &held)
+                        .await;
                     self.build_partial = true;
                     prefixes = prefixes.max(PrefixMiss::of(entry.prefix.as_ref(), &held));
-                    let judged;
-                    (judged, unlisted_read) =
-                        self.unlisted_flags(&owner, &connection, entry, held).await;
-                    judged
+                    (held, Some(ProblemKind::Unreadable))
                 }
             };
             all_listed &= missed.is_none();
@@ -3416,10 +3399,8 @@ impl Loader {
             }
             for info in &objects {
                 self.build_modified = self.build_modified.max(modified_of(info));
-                let read = unlisted_read.take();
-                if let Some((cached, fresh)) = self
-                    .flag_file(&owner, &connection, (info, read), failures)
-                    .await
+                if let Some((cached, fresh)) =
+                    self.flag_file(&owner, &connection, info, failures).await
                 {
                     if fresh {
                         self.build_fresh = self.build_fresh.saturating_add(1);
@@ -3431,7 +3412,11 @@ impl Loader {
             }
         }
         let version = version_of(&versions);
-        self.note_lacks(parts.is_empty(), all_listed, prefixes);
+        self.lacks.flag_file = parts.is_empty() && all_listed;
+        // semaphore `resolvePrefix`: a prefix that cannot be listed is a problem of the whole flag set file, so a set
+        // that holds nothing serves nothing. A file named by its key that is not given is left out, as before
+        self.lacks.unlisted = !all_listed && (parts.is_empty() || prefixes != PrefixMiss::None);
+        self.lacks.prefixes = prefixes;
         // a flag set whose files are all unchanged keeps the flags, queries, terms and rule failure log of the last
         // build: nothing is merged, parsed or copied again (semaphore: a changed object rebuilds only the flag sets
         // that name it), unless a flag has the next scheduled dates to take over from the advanced files
@@ -3464,15 +3449,6 @@ impl Loader {
         .with_segments(terms, segments);
         self.record_set(def, &mut state);
         state
-    }
-
-    /// What the flag files of a build leave the flag set without: `none` of them is there to serve.
-    fn note_lacks(&mut self, none: bool, all_listed: bool, prefixes: PrefixMiss) {
-        self.lacks.flag_file = none && all_listed;
-        // semaphore `resolvePrefix`: a prefix that cannot be listed is a problem of the whole flag set file, so a set
-        // that holds nothing serves nothing. A file named by its key that is not given is left out, as before
-        self.lacks.unlisted = !all_listed && (none || prefixes != PrefixMiss::None);
-        self.lacks.prefixes = prefixes;
     }
 
     /// Does the flag set file list more than it may (semaphore `resolveAll`), or does a prefix of it hold more keys
@@ -3736,7 +3712,6 @@ impl Loader {
                 // refused above: there is nothing to list
                 continue;
             }
-            let mut unlisted_read = None;
             let objects = match self
                 .list_entry(&connection, entry.key.as_deref(), entry.prefix.as_deref())
                 .await
@@ -3747,24 +3722,29 @@ impl Loader {
                     *failures = failures.saturating_add(1);
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
-                    self.build_partial = true;
-                    if let Some(key) = entry.key.as_deref() {
+                    let id = (connection.clone(), part.unwrap_or_default().to_owned());
+                    let read = entry.key.as_ref().and_then(|_| {
+                        let (version, _) = self.segment_files.get(&id)?;
+                        Some(ObjectInfo {
+                            key: id.1.clone(),
+                            version: version.clone(),
+                            size: None,
+                            modified: None,
+                        })
+                    });
+                    if self.key_reads(&connection, read.as_ref()).await {
                         self.refusal_failures = self.refusal_failures.saturating_add(1);
-                        let (info, read) = self.read_unlisted(&connection, key).await;
-                        unlisted_read = read;
-                        vec![info]
                     } else {
-                        let part = entry.prefix.as_deref().unwrap_or_default();
-                        let id = (connection.clone(), part.to_owned());
                         let kept = self.held_of(def).is_some();
                         self.note_unlisted_entry(owner, "segments", &id, kept);
-                        if let Some(handle) = self.keep_provider(def) {
-                            return Some(handle);
-                        }
-                        // semaphore: the set serves its last good version, else nothing; never without these segments
-                        self.lacks.segments = true;
-                        continue;
                     }
+                    self.build_partial = true;
+                    if let Some(handle) = self.keep_provider(def) {
+                        return Some(handle);
+                    }
+                    // semaphore: the set serves its last good version, else nothing; never without these segments
+                    self.lacks.segments = true;
+                    continue;
                 }
             };
             if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty())
@@ -3781,10 +3761,8 @@ impl Loader {
                 self.build_modified = self.build_modified.max(modified_of(info));
                 let id = (connection.clone(), info.key.clone());
                 used.insert(id.clone());
-                let unlisted = unlisted_read.take();
                 if let Some(copy) =
-                    Box::pin(self.segments_file(owner, &connection, (info, unlisted), failures))
-                        .await
+                    Box::pin(self.segments_file(owner, &connection, info, failures)).await
                 {
                     versions.push(segments_key(&id, &copy.version));
                     definitions.extend(copy.doc.segments.iter().cloned());
@@ -3849,6 +3827,8 @@ impl Loader {
             self.tell_unlisted_entries();
             return;
         }
+        // every entry was listed
+        self.telling.unlisted.clear();
         let mut next: BTreeSet<String> = BTreeSet::new();
         let mut settling: BTreeSet<String> = BTreeSet::new();
         let mut fresh: Vec<(String, String)> = Vec::new();
@@ -3952,6 +3932,17 @@ impl Loader {
         if self.round.refused() > 0 && !self.round.hard() {
             return;
         }
+        // an entry that is listed again is forgotten: a complete pass, which also forgets, may not come for long
+        let now: BTreeSet<String> = self
+            .unlisted_problems
+            .iter()
+            .filter_map(|file| Some(self.pass_problems.get(file)?.key(file)))
+            .collect();
+        for key in self.telling.unlisted.difference(&now) {
+            self.telling.told.remove(key);
+            self.telling.settling.remove(key);
+        }
+        self.telling.unlisted = now;
         for file in &self.unlisted_problems {
             let Some(problem) = self.pass_problems.get(file) else {
                 continue;

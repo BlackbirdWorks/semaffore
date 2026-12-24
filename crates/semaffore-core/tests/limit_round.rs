@@ -36,6 +36,8 @@ struct Files {
     bounds: Mutex<Vec<usize>>,
     /// Keys whose read and prefixes whose listing are refused.
     denied: Mutex<BTreeSet<String>>,
+    /// Keys whose listing alone is refused.
+    unlisted: Mutex<BTreeSet<String>>,
     set_listings: AtomicU64,
 }
 
@@ -85,6 +87,9 @@ impl Source for Shared {
         Box::pin(async move {
             self.0.request()?;
             self.0.refuses(prefix)?;
+            if self.0.unlisted.lock().unwrap().contains(prefix) {
+                return Err(SourceError::Denied);
+            }
             if prefix == "flagsets/" {
                 self.0.set_listings.fetch_add(1, Ordering::SeqCst);
             }
@@ -840,8 +845,7 @@ async fn a_round_with_more_refused_requests_than_the_limit_ends() {
         what: Refused,
         refused: usize,
         /// Passes of the first round at one request each, the pass that lists again included: the listing, a set file
-        /// of each flag set, for a refused file one request to list it and one to read it in its place (semaphore
-        /// `locate`), one for a refused folder, two for each good one.
+        /// of each flag set, one request for each refused entry, two for each good one.
         want: u32,
     }
     let cases = [
@@ -849,13 +853,13 @@ async fn a_round_with_more_refused_requests_than_the_limit_ends() {
             name: "two refused flag files",
             what: Refused::Files,
             refused: 2,
-            want: 14,
+            want: 12,
         },
         Case {
             name: "five refused flag files",
             what: Refused::Files,
             refused: 5,
-            want: 23,
+            want: 18,
         },
         Case {
             name: "two refused folder listings",
@@ -1015,5 +1019,83 @@ async fn a_lost_claim_is_degraded_without_lanes() {
             "{}",
             case.name
         );
+    }
+}
+
+/// A key that was listed before and now cannot be listed is read to judge it. With more such keys than requests a
+/// second the round still ends, so the places are listed again and a new flag set file is served.
+#[tokio::test]
+async fn a_round_with_more_unlisted_keys_than_the_limit_ends() {
+    let mut rig = rig_of(2, 1);
+    let keys = ["a.yaml", "b.yaml", "c.yaml"];
+    for (i, key) in keys.iter().enumerate() {
+        rig.files.put(
+            key,
+            &format!("f{i}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
+        );
+    }
+    rig.files.put(
+        "flagsets/s00.yaml",
+        "name: s00\napiKeys: [set-00]\nflags:\n  - key: a.yaml\n  - key: b.yaml\n  - key: c.yaml\n",
+    );
+    let mut loaded = false;
+    for _ in 0..20 {
+        loaded |= rig.pass().await.0 == 1;
+    }
+    assert!(loaded, "loaded while the keys can be listed");
+    rig.files
+        .unlisted
+        .lock()
+        .unwrap()
+        .extend(keys.map(str::to_owned));
+    rig.pass().await;
+    rig.files.put(
+        "flagsets/s01.yaml",
+        "name: s01\napiKeys: [set-01]\nflags:\n  - key: f.yaml\n",
+    );
+    let mut served = 0;
+    for _ in 0..20 {
+        served = rig.pass().await.0;
+    }
+    assert_eq!(served, 2);
+}
+
+/// "Once while it lasts" is per entry: a prefix that recovers and fails again is told again, also while another prefix
+/// keeps every pass partial.
+#[tokio::test]
+async fn a_prefix_that_fails_again_is_told_again() {
+    let log = capture_logs();
+    let mut rig = rig_of(100, 2);
+    for (set, prefix, flag) in [("s00", "p/", "p"), ("s01", "q/", "q")] {
+        rig.files.put(
+            &format!("{prefix}f.yaml"),
+            &format!("{flag}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
+        );
+        rig.files.put(
+            &format!("flagsets/{set}.yaml"),
+            &format!("name: {set}\napiKeys: [key-of-{set}]\nflags:\n  - prefix: {prefix}\n"),
+        );
+    }
+    rig.pass().await;
+    let told = |log: &LogCapture| {
+        log.text()
+            .lines()
+            .filter(|line| line.contains("a flag set file is not usable"))
+            .count()
+    };
+    // whether q/ is refused at the pass, and the lines after it
+    let passes = [(false, 1), (true, 2), (false, 2), (true, 3)];
+    rig.files.denied.lock().unwrap().insert("p/".to_owned());
+    for (refused, want) in passes {
+        {
+            let mut denied = rig.files.denied.lock().unwrap();
+            if refused {
+                denied.insert("q/".to_owned());
+            } else {
+                denied.remove("q/");
+            }
+        }
+        rig.pass().await;
+        assert_eq!(told(&log), want, "{}", log.text());
     }
 }
