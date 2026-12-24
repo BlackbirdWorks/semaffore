@@ -1,0 +1,1 @@
+{"context":{"items":["ab","c"],"list":[{"cat":["a","b"]},"c"],"target":{"cat":["a","b"]}},"rule":{"===":[{"reduce":[{"filter":[{"var":"items"},{"in":[{"var":""},{"var":"list"}]}]},{"cat":[{"var":"accumulator"},"|",{"var":"current"}]},""]},"|c"]}}

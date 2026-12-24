@@ -1,0 +1,1 @@
+{"context":{"a":false,"b":false,"c":false,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":true}},"rule":{"-":[{"filter":[[false],{"all":[["null",0," 2 "],{"cat":"é€"},{"merge":[false,{"var":"accumulator"}]}]},{"var":".x"}]},{"set":[{"var":[null]},false,{"contains_all":[-1,{"var":["",false,false]}]}]}]}}

@@ -1,0 +1,1 @@
+{"context":{"a":1e+21,"b":"1","c":"null","empty":{},"items":[2,false],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":2}},"rule":{"==":[[" 2 ",{"missing_some":[{"?:":["abc",10]},[{"var":"accumulator"},[]]]}],{">=":{"var":"items"}},{"*":[{"all":[[{"var":"a"}],{"%":[false,false]},"b"]},{"contains_all":[1]}]}]}}

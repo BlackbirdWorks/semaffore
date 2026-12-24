@@ -1,0 +1,1 @@
+{"context":{},"rule":"plan eq \"free\" and a in segment(\"x\")"}

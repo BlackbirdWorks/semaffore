@@ -1,0 +1,1 @@
+{"context":{"a":"a","b":0.5,"c":10,"empty":{},"items":[true,-1],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":1e+21}},"rule":{"<=":[[{"contains_none":[{"reduce":[[true,1,"user"],"é€",{"var":"obj"}]},"a"]}],{"filter":[[{"var":["a","a"]}],{"var":["x",{"var":"anonymous"}]},false]}]}}

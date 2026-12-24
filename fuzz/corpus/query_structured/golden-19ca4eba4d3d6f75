@@ -1,0 +1,1 @@
+{"context":{},"rule":"y eq 5 and not (x IN [1.1, 2.2, 3.3])"}

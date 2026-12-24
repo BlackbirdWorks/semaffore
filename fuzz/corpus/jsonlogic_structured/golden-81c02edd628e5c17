@@ -1,0 +1,1 @@
+{"context":{"a":2,"b":null,"c":"user","empty":{},"items":[null,0,1],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"user"}},"rule":{"max":[{"var":["anonymous",1e+21,{"<":[{"contains_none":[true,10]},{"min":"abc"}]}]}]}}

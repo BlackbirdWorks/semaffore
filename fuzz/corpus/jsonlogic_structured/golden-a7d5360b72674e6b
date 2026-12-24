@@ -1,0 +1,1 @@
+{"context":{"a":null,"b":0,"c":"","empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}},"rule":{"some":[[-1,true,true],{"<":[{"if":[{"max":["1",0,null]},{"contains_none":[["abc"],[true,-1,"abc"]]},{"if":["abc",1]}]},-1]}]}}

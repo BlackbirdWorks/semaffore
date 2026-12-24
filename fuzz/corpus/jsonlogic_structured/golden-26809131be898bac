@@ -1,0 +1,1 @@
+{"context":{},"rule":{"===":[{"reduce":[{"and":[{"map":[{"var":"a"},{"*":[{"var":""},2]}]},{"var":["arr"]}]},{"cat":[{"var":"accumulator"},"|",{"var":"current"}]},""]},""]}}

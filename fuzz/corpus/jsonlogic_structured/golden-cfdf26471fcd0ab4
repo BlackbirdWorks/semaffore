@@ -1,0 +1,1 @@
+{"context":{"a":100,"b":"a","c":1e+21,"empty":{},"items":[-1,1e+21],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"b"}},"rule":{"abs":[{">":[[{"map":[{"var":"items.0"},{"var":"a"},{"var":"anonymous"}]},"user"],{"==":[{"+":["b",{"var":"key"}]},{"some":[[null],"true"]}]}]}]}}

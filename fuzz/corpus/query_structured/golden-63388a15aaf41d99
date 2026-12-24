@@ -1,0 +1,1 @@
+{"context":{},"rule":"not (targetingKey in segment(\"s\"))"}

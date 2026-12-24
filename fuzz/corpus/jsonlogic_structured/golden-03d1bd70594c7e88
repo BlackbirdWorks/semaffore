@@ -1,0 +1,1 @@
+{"context":{"a":-1,"b":3,"c":10,"empty":{},"items":[0,100],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":true}},"rule":{"set":[{"reduce":[{"var":"items"},{"all":[[-1,true,-1],{"var":["current",true,{"var":"a"}]}]}]}]}}

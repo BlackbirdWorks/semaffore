@@ -1,0 +1,1 @@
+{"context":{"a":true,"b":100,"c":2,"empty":{},"items":["1.5","abc",true],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"true"}},"rule":{"contains_none":[{"map":[{"var":"named"},{"+":{"reduce":[{"var":"accumulator"},1e+21]}}]}]}}

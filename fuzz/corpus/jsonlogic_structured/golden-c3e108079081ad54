@@ -1,0 +1,1 @@
+{"context":{"a":3,"b":1e+21,"c":0,"empty":{},"items":[true],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":true}},"rule":{"and":[{"reduce":[[{"var":"items.0"}],[[1e+21]],[null]]},{"map":[[-2.5],{"-":[{"in":[["a",0],[0],10]},{"var":null}]}]},{"var":"anonymous"}]}}

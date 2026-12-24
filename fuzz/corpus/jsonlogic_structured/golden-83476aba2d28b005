@@ -1,0 +1,1 @@
+{"context":{"a":null,"b":"b","c":" 2 ","empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":-1}},"rule":{"%":[{"/":[{"contains_none":[{"max":[100,{"var":"obj.x"}]},{"var":["items",-1,true]}]}]},{"var":["c",[{"and":[]},{"or":[[true,-1],{"var":".x"}]}]]}]}}

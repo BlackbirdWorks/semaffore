@@ -1,5 +1,6 @@
 //! The HTTP server of the main port: the OFREP routes, the health and the probes, and the headers every answer carries.
 
+use semaffore_core::rulefail::RuleStats;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, Ready, ready};
@@ -946,6 +947,27 @@ struct Info<'a> {
     streams: Option<streams::StreamInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     connections: Vec<ConnectionsInfo>,
+    /// Not in semaphore: the rules that failed or were costly. Left out while there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rules: Option<RulesInfo>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RulesInfo {
+    failures: u64,
+    over_budget: u64,
+    most_steps: u64,
+    most_nodes: u64,
+}
+
+fn rules_info(stats: RuleStats) -> Option<RulesInfo> {
+    (stats != RuleStats::default()).then_some(RulesInfo {
+        failures: stats.failures,
+        over_budget: stats.over_budget,
+        most_steps: stats.most_steps,
+        most_nodes: stats.most_nodes,
+    })
 }
 
 /// The zero time semaphore sends for `cacheRefresh` when no flag set has loaded.
@@ -969,6 +991,7 @@ async fn info(State(state): State<AppState>) -> Response {
         listeners: state.settings.certificates.snapshot(),
         streams: state.settings.streams.as_deref().map(streams::info),
         connections: state.settings.connections.limited(),
+        rules: rules_info(state.registry.rule_failure_log().stats()),
     };
     let mut bytes = serde_json::to_vec(&body).unwrap_or_default();
     bytes.push(b'\n');

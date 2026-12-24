@@ -1,0 +1,1 @@
+{"context":{"a":10,"arr":[5,15,25,0,10],"b":20,"n":0,"nested":{"list":[]},"s":"text"},"rule":{"if":["10",{"in":[{"if":[{"var":["arr.-1","b"]},0]}]},true,{"var":"key"},{">":[{"var":["missing"]},"ABC",{"abs":"héllo"}]}]}}

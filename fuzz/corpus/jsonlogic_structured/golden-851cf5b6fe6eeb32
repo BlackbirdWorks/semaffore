@@ -1,0 +1,1 @@
+{"context":{"empty":{}},"rule":{"===":[{"all":[[1],{"!!":[{"some":[{"var":"empty"},{"var":""}]}]}]},false]}}

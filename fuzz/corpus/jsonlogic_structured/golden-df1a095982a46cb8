@@ -1,0 +1,1 @@
+{"context":{"a":1e+21,"b":"user","c":3,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":true}},"rule":{"===":[{"contains_all":[{"map":[{"var":"items"},{"var":["anonymous",false]}]},{"var":[".x",-2.5,{"var":"anonymous"}]}]}]}}

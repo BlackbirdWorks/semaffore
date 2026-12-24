@@ -1,0 +1,1 @@
+{"context":{"a":1e+21,"b":10,"c":"a","empty":{},"items":[null],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":""}},"rule":{"max":[{"var":[true]},["é€",1],{"map":[{"var":"obj"},{"contains_any":[{"var":["obj.x",false]},{"var":"obj"}]},{"or":[[],{"reduce":["é€",{"var":"c"},null]}]}]}]}}

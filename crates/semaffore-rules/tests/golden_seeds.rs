@@ -1,0 +1,116 @@
+//! The `golden-*` seeds of the structured fuzz targets are every rule of the golden files, one file for each distinct
+//! rule. This test fails when the two differ; `SEMAFFORE_WRITE_SEEDS=1 cargo test -p semaffore-rules --test golden_seeds`
+//! writes them again.
+
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+/// The golden files of this crate that hold rules: an array of rows, or a row on each line.
+const FILES: &[&str] = &[
+    "go_corpus_rows.json",
+    "go_evaluate_rows.json",
+    "go_number_rows.json",
+    "jsonlogic_corpus.jsonl",
+    "jsonlogic_fuzz_rows.jsonl",
+    "jsonlogic_generated_rows.jsonl",
+    "jsonlogic_known_rows.jsonl",
+    "jsonlogic_rows.json",
+    "rule_text_rows.json",
+];
+
+fn rows(file: &str) -> Vec<Value> {
+    let path = format!("{}/tests/{file}", env!("CARGO_MANIFEST_DIR"));
+    let text = std::fs::read_to_string(path).unwrap();
+    serde_json::from_str(&text).unwrap_or_else(|_| {
+        text.lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    })
+}
+
+fn file_name(rule: &str) -> String {
+    Sha256::digest(rule)
+        .iter()
+        .take(8)
+        .fold("golden-".to_owned(), |mut name, byte| {
+            write!(name, "{byte:02x}").unwrap();
+            name
+        })
+}
+
+/// The seeds of `jsonlogic_structured` and of `query_structured`: file name to content. A rule that is a JSON object is
+/// one of JSON Logic; its context is the one of the first row that has it.
+fn seeds() -> [(&'static str, BTreeMap<String, String>); 2] {
+    let mut logic = BTreeMap::new();
+    let mut query = BTreeMap::new();
+    for row in FILES.iter().flat_map(|file| rows(file)) {
+        let Some(rule) = row.get("rule").or_else(|| row.get("query")) else {
+            continue;
+        };
+        let context = row
+            .get("context")
+            .or_else(|| row.pointer("/evals/0/context"))
+            .filter(|context| context.is_object())
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let document = rule.as_str().map_or_else(
+            || Some(rule.clone()),
+            |text| serde_json::from_str(text).ok().filter(Value::is_object),
+        );
+        let (seeds, rule) = document.map_or_else(
+            || (&mut query, rule.clone()),
+            |document| (&mut logic, document),
+        );
+        let name = file_name(&rule.to_string());
+        seeds
+            .entry(name)
+            .or_insert_with(|| format!("{}\n", json!({ "rule": rule, "context": context })));
+    }
+    [("jsonlogic_structured", logic), ("query_structured", query)]
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "reads files, which Miri isolation refuses")]
+fn the_golden_seeds_are_the_rules_of_the_golden_files() {
+    let write = std::env::var_os("SEMAFFORE_WRITE_SEEDS").is_some();
+    for (target, want) in seeds() {
+        let corpus = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fuzz/corpus")
+            .join(target);
+        let have: BTreeMap<String, String> = std::fs::read_dir(&corpus)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .filter(|name| name.starts_with("golden-"))
+            .map(|name| {
+                let content = std::fs::read_to_string(corpus.join(&name)).unwrap();
+                (name, content)
+            })
+            .collect();
+        if write {
+            for name in have.keys() {
+                std::fs::remove_file(corpus.join(name)).unwrap();
+            }
+            for (name, content) in &want {
+                std::fs::write(corpus.join(name), content).unwrap();
+            }
+        } else {
+            let differ = want
+                .iter()
+                .filter(|(name, content)| have.get(*name) != Some(content))
+                .count();
+            assert!(
+                differ == 0 && have.len() == want.len(),
+                "{target}: {differ} of {} golden seeds are missing or stale, {} on disk; write them again with \
+                 SEMAFFORE_WRITE_SEEDS=1",
+                want.len(),
+                have.len()
+            );
+        }
+    }
+}

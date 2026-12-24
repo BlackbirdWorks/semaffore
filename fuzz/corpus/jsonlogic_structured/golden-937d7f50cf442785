@@ -1,0 +1,1 @@
+{"context":{"a":null,"b":null,"c":null,"empty":{},"items":[null,null,null],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}},"rule":{"map":[{"var":"items"},{"%":[{"==":[{"+":[0.5,{"var":"key"}]},{"cat":[" 2 ",[""," 2 "," 2 "]]}]},{"var":["accumulator",{"reduce":[{"var":"items"},null]}]}]}]}}

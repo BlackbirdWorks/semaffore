@@ -1,0 +1,1 @@
+{"context":{},"rule":"targetingKey in segment(\"a\") and not (email in segment(\"b\")) or (x eq 1 and key in segment(\"c\"))"}

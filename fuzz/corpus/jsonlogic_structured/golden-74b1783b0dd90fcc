@@ -1,0 +1,1 @@
+{"context":{"a":true,"arr":[[1,2],[3],"q",0,""],"b":false,"e":null,"obj":{"x":[1,2]},"s":"a,b"},"rule":{"===":[{"if":[null,{"!":{"if":[0.1,"1"]}},[{"if":["0X1P-2",true,{"var":["n"]}]},{"if":[{"var":"anonymous"},{"var":[".a"]}]}],{"if":[{">=":[{"var":["obj.y.z"]}]},{"!":{"var":"arr.-1"}},{"var":"anonymous"}]},{"+":["0x10"]}]},false]}}

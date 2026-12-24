@@ -1,0 +1,1 @@
+{"context":{"a":false,"b":null,"c":"true","empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":""}},"rule":{"==":[{"cat":[{"in":[{"==":[{"var":"accumulator"},"abc"]},{"cat":[{"var":"obj"},{"var":"a"}]}]},{"var":["obj",["true",""]]}]}]}}

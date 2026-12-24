@@ -1,0 +1,1 @@
+{"context":{},"rule":{"===":[{"reduce":[["a",null,"b"],{"cat":[{"var":"current"},{"var":"accumulator"}]},""]},"ba"]}}

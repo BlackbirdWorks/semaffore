@@ -1,0 +1,1 @@
+{"context":{"a":"","b":null,"c":2,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"b"}},"rule":{"reduce":[[false],{"==":[{"max":["é€",{"reduce":[[],-2.5," 2 "]}]},{"var":["missing",true,{"filter":[["é€",10],{"var":"a"},"abc"]}]}]},{"<":[{"var":"a"},{"cat":[[],{"!!":[1,{"var":".x"}]}]}]}]}}
