@@ -2,6 +2,9 @@
 
 //! Fuzz target for `semaffore_config::SetFile::from_yaml` and `FlagSetDocument::from_yaml`.
 
+#[path = "../shared/marker.rs"]
+mod marker;
+
 use libfuzzer_sys::fuzz_target;
 use semaffore_config::{FlagSetDocument, SetFile};
 use semaffore_core::source::MAX_SET_FILE_BYTES;
@@ -19,4 +22,8 @@ fuzz_target!(|data: &[u8]| {
         FlagSetDocument::from_yaml(text).ok(),
         FlagSetDocument::from_yaml(text).ok()
     );
+    if let Some(marked) = marker::Marked::of(text) {
+        marked.check(&SetFile::from_yaml(&marked.text));
+        marked.check(&FlagSetDocument::from_yaml(&marked.text));
+    }
 });

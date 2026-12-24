@@ -1,0 +1,1 @@
+{"rule": {"<=": [{"var": "balance"}, 0]}, "context": {}}

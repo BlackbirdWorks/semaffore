@@ -1,0 +1,97 @@
+bool-flag:
+  variations:
+    "on": true
+    "off": false
+  targeting:
+    - name: rule<1>&
+      query: key eq "a&b<c>"
+      variation: "on"
+  defaultRule:
+    variation: "off"
+  trackEvents: true
+  metadata:
+    zeta: 1
+    alpha: "<b>&amp;"
+    mid:
+      - 3
+      - ["x", null]
+    empty: {}
+    none: []
+    flt: 1.50
+    big: 12345678901234567890
+obj-flag:
+  variations:
+    a:
+      list: []
+      nothing: null
+      html: "<script>alert('x')&</script>"
+      sep: "line\u2028para\u2029"
+      num: 1e21
+      small: 0.000001
+      zero: 0
+      text: ""
+    b:
+      arr: [1, 2.5, "three", true, null]
+    c:
+      plain: "x"
+  defaultRule:
+    variation: a
+str-flag:
+  variations:
+    html: "<a href=\"x\">&</a>"
+    uni: "caf\u00e9 \U0001F600"
+  defaultRule:
+    percentage:
+      html: 40
+      uni: 60
+  bucketingKey: team
+empty-lists-flag:
+  variations:
+    v: 1
+    w: 2
+  targeting: []
+  defaultRule:
+    variation: v
+  metadata: {}
+  version: ""
+  disable: false
+  trackEvents: false
+disabled-flag:
+  variations:
+    v: 1
+  defaultRule:
+    variation: v
+  disable: true
+scheduled-flag:
+  variations:
+    "on": true
+    "off": false
+  defaultRule:
+    variation: "off"
+  scheduledRollout:
+    - date: 2022-08-01T00:00:00.1+02:00
+      targeting:
+        - name: base
+          query: beta eq "true"
+          percentage:
+            "on": 100
+            "off": 0
+          disable: false
+    - date: 2022-09-01T00:00:00Z
+      defaultRule:
+        variation: "on"
+progressive-flag:
+  variations:
+    "on": true
+    "off": false
+  defaultRule:
+    name: ramp
+    progressiveRollout:
+      initial:
+        variation: "off"
+        percentage: 0
+        date: 2022-01-01T00:00:00Z
+      end:
+        variation: "on"
+        percentage: 100
+        date: 2022-02-01T00:00:00Z

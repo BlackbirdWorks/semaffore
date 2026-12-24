@@ -179,3 +179,9 @@
 {"yaml": "f:\n  variations: {a: 1} # c\u2028  defaultRule: {variation: a}\n", "class": "comment-ls", "want": {"flags": {"f": 1}}}
 {"yaml": "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  metadata:\n    m: { \"k\"\n      :\"v\"}\n", "class": "colon-next-line", "want": "refuse"}
 {"yaml": "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  metadata:\n    m: |\n      x\u2028y\n", "class": "ls-in-block", "want": "refuse"}
+{"yaml": "!!merge x: {c_g: {variations: {a: 1}, defaultRule: {variation: a}}}\nc_f: {variations: {a: 1}, defaultRule: {variation: a}}\n", "class": "merge-tag", "want": "refuse"}
+{"yaml": "c_f: {variations: {!!merge b: {a: 2}, a: 1}, defaultRule: {variation: a}}\n", "class": "merge-tag", "want": "refuse"}
+{"yaml": "c_f: {variations: {a: 1}, defaultRule: {variation: a}, !!merge zz: {disable: true}}\n", "class": "merge-tag", "want": "refuse"}
+{"yaml": "c_f: {variations: {a: 1}, defaultRule: {variation: a}, metadata: {!!merge zz: {m: 1}}}\n", "class": "merge-tag", "want": "refuse"}
+{"yaml": "c_f: {!!merge \"<<\": {variations: {a: 1}}, defaultRule: {variation: a}}\n", "class": "merge-tag", "want": {"flags": {"c_f": 1}}}
+{"yaml": "c_f: {variations: {a: 1}, defaultRule: {variation: a}, zz: {!!merge x: {m: 1}}}\n", "class": "merge-tag", "want": {"flags": {"c_f": 1}}}

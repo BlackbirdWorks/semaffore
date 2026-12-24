@@ -6,6 +6,7 @@ members = [
     "crates/semaffore-rules",
     "crates/semaffore-eval",
     "crates/semaffore-core",
+    "crates/semaffore-stream",
     "crates/semaffore-file",
     "crates/semaffore-s3",
     "crates/semaffore-valkey",

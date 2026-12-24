@@ -275,6 +275,7 @@ fn record(key: String, body: usize) -> Arc<SetRecord> {
             modified: None,
         }],
         modified: None,
+        definition: None,
     })
 }
 

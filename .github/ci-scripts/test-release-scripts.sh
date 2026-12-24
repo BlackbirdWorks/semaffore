@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tests of the repo-specific release scripts (import-binary.sh, check-sbom.sh,
-# install-release-tools.sh and the pgo-*.sh scripts) against scratch data.
+# install-release-tools.sh and the pgo-*.sh scripts) and of coverage-report.py against scratch data.
 # No registry, no network, nothing is published. Run from anywhere: bash .github/ci-scripts/test-release-scripts.sh
 set -euo pipefail
 
@@ -299,6 +299,45 @@ sbom_case "one of two fails" 1 "$work/full.json" "$work/one.json"
 sbom_case "not a document" 1 "$work/broken.json"
 sbom_case "a file that is not there" 1 "$work/none.json"
 sbom_case "no file" 2
+
+# --- coverage-report.py: the crate rows, the total without the test helpers, the files under 90% with their lines ----
+mkdir -p "$work/cov"
+{
+  # nine of ten lines are run: 90% is not under 90%
+  echo 'SF:/w/crates/a/src/full.rs'; for n in 1 2 3 4 5 6 7 8 9; do echo "DA:$n,1"; done; printf 'DA:10,0\nend_of_record\n'
+  # 5 and 8 are one range (no code between them), 12 stands alone, 20-21 end the file
+  printf 'SF:/w/crates/b/src/low.rs\nDA:4,2\nDA:5,0\nDA:8,0\nDA:9,1\nDA:12,0\nDA:13,1\nDA:20,0\nDA:21,0\nend_of_record\n'
+  printf 'SF:/w/crates/semaffore-testhelpers/src/lib.rs\nDA:1,0\nDA:2,1\nend_of_record\n'
+  printf 'SF:/w/fuzz/src/lib.rs\nDA:1,0\nend_of_record\n'
+} > "$work/cov/full.info"
+sed 's/^DA:4,2/DA:4,0/' "$work/cov/full.info" > "$work/cov/plain.info"
+cat > "$work/cov/want" <<'WANT'
+### Line coverage
+
+| Crate | Lines | Covered | Without the emulator tests |
+|---|---|---|---|
+| a | 10 | 90.0% | 90.0% |
+| b | 8 | 37.5% | 25.0% |
+| semaffore-testhelpers (not in the total) | 2 | 50.0% | 50.0% |
+| **total** | 18 | 66.6% | 61.1% |
+
+### Files under 90%
+
+| File | Lines | Covered | Uncovered lines |
+|---|---|---|---|
+| `crates/b/src/low.rs` | 8 | 37.5% | 5-8, 12, 20-21 |
+WANT
+if python3 "$here/coverage-report.py" "$work/cov/full.info" "$work/cov/plain.info" | diff "$work/cov/want" -; then
+  ok "coverage-report: crates, total and the files under 90%"
+else
+  bad "coverage-report: the report differs"
+fi
+: > "$work/cov/empty.info"
+if python3 "$here/coverage-report.py" "$work/cov/empty.info" > /dev/null 2>&1; then
+  bad "coverage-report: a report with no line passes"
+else
+  ok "coverage-report: a report with no line is refused"
+fi
 
 echo "$pass passed, $failed failed"
 [[ "$failed" -eq 0 ]]

@@ -68,7 +68,7 @@ async fn who_reads_a_set_by_the_form_of_its_api_keys() {
         keys,
         want,
         want_state: if want == NOT_SERVED {
-            "empty"
+            "degraded"
         } else {
             "serving"
         },

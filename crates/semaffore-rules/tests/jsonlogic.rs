@@ -602,7 +602,15 @@ fn counted(doc: &str, attrs: &Value) -> (Result<Match, EvalError>, Usage) {
     let ctx = EvalContext::new(&attrs, "k", false);
     // a document that does not compile is an error that no row expects
     JsonLogic::compile(doc).map_or(
-        (Err(EvalError::JsonLogic), Usage { steps: 0, bytes: 0 }),
+        (
+            Err(EvalError::JsonLogic),
+            Usage {
+                steps: 0,
+                bytes: 0,
+                evaluated: 0,
+                built: 0,
+            },
+        ),
         |(compiled, _)| compiled.evaluate_counted(&ctx, &mut |_| Ok(Match::No)),
     )
 }

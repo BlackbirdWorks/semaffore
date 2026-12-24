@@ -174,8 +174,9 @@ jobs:
           cargo test --locked -p semaffore --features emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
 
   # The Go relay (semaphore, pinned image) and this build run over the same S3 emulator bucket and Valkey, get the same
-  # requests, and their answers are compared (crates/semaffore/tests/differential.rs). The image is pulled here, so a
-  # missing image fails the job instead of skipping the test.
+  # requests, and their answers are compared (crates/semaffore/tests/differential.rs); both follow the segments that the
+  # Go SDK writes, and the SDK reads their usage counts (sdk_data.rs). The image is pulled here, so a missing image fails
+  # the job instead of skipping the tests.
   differential:
     name: differential
     runs-on: ubuntu-24.04
@@ -194,14 +195,20 @@ jobs:
         with:
           shared-key: ci
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      # the tests build tools/sdkwriter, the Go SDK that writes their segments
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/sdkwriter/go.mod
+          cache-dependency-path: tools/sdkwriter/go.sum
       - name: Pull the images
         run: |
-          # semaphore v1.13.0, gopherstack 1.10.4 and valkey 9.1, by digest
-          docker pull ghcr.io/blackbirdworks/semaphore@sha256:fed623ef20b7f6035ac4ed5622d87407623bbc1bb510fb45d03605a9acbdc69d
+          # semaphore v1.15.0, gopherstack 1.10.4 and valkey 9.1, by digest
+          docker pull ghcr.io/blackbirdworks/semaphore@sha256:d610110b56daf391af9ac65ae1cd695f08247ae6eee61db6aaa0b9ecc3a40523
           docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Compare the two relays
-        run: cargo test --locked -p semaffore --features emulator --test differential -- --nocapture
+        run: cargo test --locked -p semaffore --features emulator --test differential --test sdk_data -- --nocapture
 
   deny:
     name: deny
@@ -227,6 +234,10 @@ jobs:
           tar -xzf "$RUNNER_TEMP/deny.tgz" -C "$RUNNER_TEMP" --strip-components=1 --wildcards '*/cargo-deny'
       - name: Check advisories, bans, licenses and sources
         run: '"$RUNNER_TEMP/cargo-deny" --locked check'
+      # fuzz/ is a workspace of its own with its own lock file. No licence check there: libfuzzer-sys is partly NCSA,
+      # which the policy does not allow, and the fuzz binaries are not distributed.
+      - name: Check advisories, bans and sources of the fuzz workspace
+        run: '"$RUNNER_TEMP/cargo-deny" --manifest-path fuzz/Cargo.toml --locked check advisories bans sources'
 
   # Secret scan of every commit of the pull request (the whole history on a push to main). Pinned release binary with checksum. Local equivalent: task secrets-check.
   secrets:
@@ -303,7 +314,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
       - name: Lint the workflows
         run: '"$RUNNER_TEMP/actionlint" -color'
-      - name: Test the repo-specific release scripts (import-binary, pgo-train)
+      - name: Test the repo-specific scripts (import-binary, pgo-train, coverage-report)
         run: bash .github/ci-scripts/test-release-scripts.sh
 
   # Workflow security audit; offline, so it needs no token.
@@ -427,8 +438,10 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # A report, not a gate: line coverage of all the tests, the `emulator` ones included, written to the job summary and
-  # sent to Codecov when the CODECOV_TOKEN secret exists. Not part of `ci-ok`. Local equivalent: task coverage.
+  # A report, not a gate: line coverage of all the tests, the `emulator` ones included, and beside it that of the tests
+  # that need no container. The job summary has a row for each crate and the uncovered lines of every file under 90%;
+  # `lcov.info` is kept as an artifact and sent to Codecov when the CODECOV_TOKEN secret exists. Not part of
+  # `ci-ok`. Local equivalent: task coverage.
   coverage:
     name: coverage
     runs-on: ubuntu-24.04
@@ -463,29 +476,33 @@ jobs:
             "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${CARGO_LLVM_COV_VERSION}/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz"
           echo "${CARGO_LLVM_COV_SHA256}  $RUNNER_TEMP/llvm-cov.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/llvm-cov.tgz" -C "$RUNNER_TEMP" cargo-llvm-cov
+      # the tests build tools/sdkwriter, the Go SDK that writes their segments
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/sdkwriter/go.mod
+          cache-dependency-path: tools/sdkwriter/go.sum
       - name: Pull the images
         run: |
-          # semaphore v1.13.0, gopherstack 1.10.4 and valkey 9.1, by digest (as the emulator and differential jobs)
-          docker pull ghcr.io/blackbirdworks/semaphore@sha256:fed623ef20b7f6035ac4ed5622d87407623bbc1bb510fb45d03605a9acbdc69d
+          # semaphore v1.15.0, gopherstack 1.10.4 and valkey 9.1, by digest (as the emulator and differential jobs)
+          docker pull ghcr.io/blackbirdworks/semaphore@sha256:d610110b56daf391af9ac65ae1cd695f08247ae6eee61db6aaa0b9ecc3a40523
           docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
+      # one run of each test: lcov.info has all of them, plain.info those without the emulator tests. Outside the checkout,
+      # or the Codecov action would find and upload that one as well.
       - name: Test with coverage
-        run: '"$RUNNER_TEMP/cargo-llvm-cov" llvm-cov --locked --workspace --all-features --lcov --output-path lcov.info'
+        run: CARGO_LLVM_COV="$RUNNER_TEMP/cargo-llvm-cov" .github/ci-scripts/coverage.sh "$RUNNER_TEMP/plain.info"
       # the numbers are readable here and in the log whether or not Codecov processes the upload
       - name: Write the line coverage to the job summary
-        run: |
-          {
-            echo '### Line coverage'
-            echo '| Crate | Lines | Covered |'
-            echo '|---|---|---|'
-            awk -F: '
-              /^SF:/ { crate = ""; if (match($2, /crates\/[^\/]+/)) crate = substr($2, RSTART + 7, RLENGTH - 7) }
-              /^LF:/ && crate { found[crate] += $2 }
-              /^LH:/ && crate { hit[crate] += $2 }
-              END { for (c in found) printf "| %s | %d | %.1f%% |\n", c, found[c], 100 * hit[c] / found[c] }
-            ' lcov.info | sort
-            awk -F: '/^LF:/ { f += $2 } /^LH:/ { h += $2 } END { printf "| **total** | %d | %.1f%% |\n", f, 100 * h / f }' lcov.info
-          } | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash  # bash -e -o pipefail: a failed report fails the step even though tee follows
+        run: python3 .github/ci-scripts/coverage-report.py lcov.info "$RUNNER_TEMP/plain.info" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Keep lcov.info
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-lcov
+          path: lcov.info
+          if-no-files-found: error
+          retention-days: 14
       - name: Upload coverage to Codecov
         if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}
         uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1

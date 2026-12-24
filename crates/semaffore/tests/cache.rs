@@ -648,7 +648,8 @@ fn the_flag_set_of_the_bootstrap_file_is_kept_over_a_restart() {
         std::fs::create_dir(site.path("d")).unwrap();
         std::fs::write(site.path("d/g.yaml"), flag(5)).unwrap();
         let relay = site.start();
-        assert!(relay.readyz_says("serving"), "{}", site.log());
+        // the public flag set file loses its flag key to the `flags` block: an invalid flag set file, so `degraded`
+        assert!(relay.readyz_says("degraded"), "{}", site.log());
         relay.stop();
 
         (case.damage)(&site);
@@ -847,7 +848,7 @@ fn unreadable_cases() -> [Refusal; 6] {
             more: "flags:\n  sources:\n    - {connection: control, key: d/g.yaml}\n",
             set: "flags:\n  - key: f.yaml\n",
             unreadable: "d/g.yaml",
-            state: "serving",
+            state: "degraded",
             status: "401",
             asks_with_key: false,
             beside: false,
@@ -857,7 +858,7 @@ fn unreadable_cases() -> [Refusal; 6] {
             more: "flags:\n  sources:\n    - {connection: control, prefix: d/}\n",
             set: "flags:\n  - key: f.yaml\n",
             unreadable: "d",
-            state: "serving",
+            state: "degraded",
             status: "401",
             asks_with_key: false,
             beside: false,
@@ -867,7 +868,7 @@ fn unreadable_cases() -> [Refusal; 6] {
             more: "",
             set: "flags:\n  - prefix: d/\n",
             unreadable: "d",
-            state: "empty",
+            state: "degraded",
             status: "401",
             asks_with_key: true,
             beside: false,
@@ -878,7 +879,7 @@ fn unreadable_cases() -> [Refusal; 6] {
             more: "",
             set: "flags:\n  - key: f.yaml\n",
             unreadable: "f.yaml",
-            state: "empty",
+            state: "degraded",
             status: "401",
             asks_with_key: true,
             beside: false,
@@ -888,7 +889,7 @@ fn unreadable_cases() -> [Refusal; 6] {
             more: "",
             set: "flags:\n  - key: f.yaml\n  - key: d/g.yaml\n",
             unreadable: "f.yaml",
-            state: "serving",
+            state: "degraded",
             status: "200",
             asks_with_key: true,
             beside: false,
@@ -898,7 +899,7 @@ fn unreadable_cases() -> [Refusal; 6] {
             more: "",
             set: "flags:\n  - key: f.yaml\n",
             unreadable: "flagsets/s.yaml",
-            state: "serving",
+            state: "degraded",
             status: "401",
             asks_with_key: true,
             beside: true,
@@ -1023,6 +1024,6 @@ fn a_broken_file_of_a_restored_flag_set_does_not_beat_a_readable_one() {
     )
     .unwrap();
     std::fs::write(site.path("flagsets/a.yaml"), "name: [\n").unwrap();
-    let answer = ask(&site, "serving", &key);
+    let answer = ask(&site, "degraded", &key);
     assert!(answer.contains("\"value\":2"), "{answer}");
 }
