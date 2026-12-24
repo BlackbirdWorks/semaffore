@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use semaffore::app::{Bounds, RunError, run_with, tell_bounds};
 use semaffore_config::Overrides;
 use semaffore_otel::Variables;
-use semaffore_testhelpers::{capture_logs, wait_until};
+use semaffore_testhelpers::{capture_logs, install_logs, wait_until};
 use tracing::field::{Field, Visit};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::Layer;
@@ -353,6 +353,8 @@ impl Visit for BoundLines {
 /// is logged at the configured value, neither before it nor at the default, however slow the machine is.
 #[tokio::test(start_paused = true)]
 async fn the_start_bound_fires_at_the_configured_value_and_not_before() {
+    // `run_with` sets the logger of the process when there is none, and the rows that capture need theirs to be it
+    install_logs();
     let lines = BoundLines::default();
     // of this thread only, which is the whole paused runtime; it comes before the global logger of the relay
     let _capture =
@@ -392,6 +394,8 @@ async fn the_start_bound_fires_at_the_configured_value_and_not_before() {
 /// connection and place.
 #[tokio::test(start_paused = true)]
 async fn the_line_of_the_start_bound_names_the_source_that_never_answered() {
+    // `run_with` sets the logger of the process when there is none, and the rows that capture need theirs to be it
+    install_logs();
     let lines = BoundLines::default();
     let _capture =
         tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
@@ -425,6 +429,8 @@ async fn the_line_of_the_start_bound_names_the_source_that_never_answered() {
 /// semaphore `maxWaiting`: the line of the bound lists the causes of 10 sources and no more.
 #[tokio::test(start_paused = true)]
 async fn the_line_of_the_start_bound_lists_at_most_10_causes() {
+    // `run_with` sets the logger of the process when there is none, and the rows that capture need theirs to be it
+    install_logs();
     let lines = BoundLines::default();
     let _capture =
         tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));

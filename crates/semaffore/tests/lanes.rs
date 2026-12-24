@@ -2394,6 +2394,32 @@ async fn a_lost_claim_is_told_once_until_the_clash_goes() {
     }
 }
 
+/// Semaphore `maxProblems`: with more losing files than the bound, the files that were told stay told, and no more
+/// are named while they go on losing.
+#[tokio::test]
+async fn files_told_of_a_lost_claim_keep_their_places_in_the_bound() {
+    const TOLD: &str = "lost a name, API key or public flag key to another file";
+    let logs = capture_logs();
+    let double = Double::new(SET, ONE);
+    for i in 0..20 {
+        double.put(&format!("sets/z{i:02}.yaml"), SET);
+    }
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    assert_eq!(logs.lines_with(TOLD), 20, "the bound");
+    // these come before the told ones in the order of the losers
+    for i in 0..20 {
+        double.put(&format!("sets/y{i:02}.yaml"), SET);
+    }
+    for pass in 2..=4 {
+        rig.schedule.tick();
+        rig.passes(pass).await;
+    }
+    assert_eq!(rig.status.report().place.invalid_count, 40, "all lose");
+    assert_eq!(logs.lines_with(TOLD), 20, "no file beyond the bound");
+    rig.stopped().await;
+}
+
 /// A flag set file that loses its API key in one place does not stop the served flag set of the same name of another
 /// place from being kept as served: its last good content is what stands in (semaphore `choose`, by file).
 #[tokio::test(flavor = "multi_thread")]

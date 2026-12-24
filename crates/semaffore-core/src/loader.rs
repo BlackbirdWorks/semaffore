@@ -3652,8 +3652,9 @@ impl Loader {
     /// Content read under API keys is never served without one. A flag set that holds such content and whose
     /// definition now has no key forgets all it holds: the flags, the segments, and what was parsed of its files, so
     /// that only what is read under the definition of now is served. Until then it is a public flag set that never
-    /// served. A keyed file that does not load now and yields its name to a public one keeps what was read of it: the
-    /// public definition cannot take it.
+    /// served. A keyed file that does not load now and yields its name to a public one that is not served keeps what was
+    /// read of it: the public definition cannot take it. Once the public one is served, the last good content of the name
+    /// is its own.
     fn forget_keyed(&mut self, defs: &[SetDef]) {
         let mut seen = BTreeSet::new();
         for def in defs {

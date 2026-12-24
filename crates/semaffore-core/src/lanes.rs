@@ -430,10 +430,14 @@ fn tell_lost(
         .filter(|file| unread.iter().any(|part| file.starts_with(&part.source)))
         .cloned()
         .collect();
+    // every file that was told and still loses keeps its place, before a new one takes what is left of the bound
+    next.extend(
+        lost.iter()
+            .filter(|(_, file)| told.contains(&file.file))
+            .map(|(_, file)| file.file.clone()),
+    );
     for (name, file) in lost {
-        if told.contains(&file.file) {
-            next.insert(file.file);
-        } else if next.len() < MAX_PROBLEMS && next.insert(file.file.clone()) {
+        if next.len() < MAX_PROBLEMS && next.insert(file.file.clone()) {
             tracing::error!(
                 file = %file.file,
                 reason = %file.reason,

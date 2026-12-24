@@ -21,7 +21,7 @@ use semaffore_core::loader::Loader;
 use semaffore_core::poll::{Schedule, Spread, TimerWaiter, Waiter, run_lanes};
 use semaffore_core::state::{Registry, Status};
 use semaffore_otel::Variables;
-use semaffore_testhelpers::{clear_environment, scaled};
+use semaffore_testhelpers::{clear_environment, install_logs, scaled};
 use tokio::sync::watch;
 
 const BOOTSTRAP: &str = "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
@@ -659,6 +659,8 @@ fn refused() -> Vec<(String, String)> {
 
 /// What the start of the relay says when it refuses the file.
 async fn start_refusal(file: &Path) -> String {
+    // `run_with` sets the logger of the process when there is none, and the rows that capture need theirs to be it
+    install_logs();
     // a bound, so that a file the start takes fails the row and does not serve for ever
     let (overrides, variables) = (Overrides::default(), Variables::default());
     let start = app::run_with(file, &overrides, &variables, Arc::new(|_: &str| None));
