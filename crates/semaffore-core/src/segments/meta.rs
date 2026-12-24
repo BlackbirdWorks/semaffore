@@ -11,11 +11,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use semaffore_config::SegmentsDocument;
-
 use super::{
-    Class, DEFAULT_VERSION_INTERVAL, HeldSet, MetaRead, PassLine, PassLines, SdkMeta, Segments,
-    SnapshotVersion, StoreCheck, StoreError, WatchRead, bump, lock,
+    Class, DEFAULT_VERSION_INTERVAL, FileId, HeldSet, MetaRead, PassLine, PassLines, SdkMeta,
+    Segments, SnapshotVersion, StoreCheck, StoreError, WatchRead, bump, lock,
 };
 use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
 
@@ -181,40 +179,26 @@ impl ConnState {
 #[derive(Debug, Clone, Default)]
 pub struct ConnStates {
     conns: Arc<Mutex<HashMap<String, Arc<ConnState>>>>,
-    /// The store checks of each segments file that is still held.
-    files: Arc<Mutex<Vec<FileChecks>>>,
-}
-
-/// The store checks of one segments file.
-#[derive(Debug)]
-struct FileChecks {
-    file: Weak<SegmentsDocument>,
-    checks: Vec<StoreCheck>,
+    /// The binding of each segments file that a flag set still holds.
+    units: Arc<Mutex<HashMap<FileId, Weak<Segments>>>>,
 }
 
 impl ConnStates {
-    /// The checks of `file`, made by `make` the first time: one set for all the flag sets that hold the same document
-    /// (semaphore binds a segments object once), and a new one for a document that was read again.
-    pub(super) fn file_checks(
-        &self,
-        file: &Arc<SegmentsDocument>,
-        make: impl FnOnce() -> Vec<StoreCheck>,
-    ) -> Vec<StoreCheck> {
-        let mut files = lock(&self.files);
-        // a document nobody holds cannot be asked for again
-        files.retain(|held| held.file.strong_count() > 0);
-        if let Some(held) = files
-            .iter()
-            .find(|held| std::ptr::eq(held.file.as_ptr(), Arc::as_ptr(file)))
-        {
-            return held.checks.clone();
+    /// The binding of `file`, made by `make` the first time: one for all the flag sets that hold this file (semaphore
+    /// `flagdata.objectName`: connection, key and content), for as long as one of them holds it.
+    pub(super) fn unit(&self, file: &FileId, make: impl FnOnce() -> Segments) -> Arc<Segments> {
+        // a file whose content has no checksum cannot be told from another version of it
+        if !file.has_digest() {
+            return Arc::new(make());
         }
-        let checks = make();
-        files.push(FileChecks {
-            file: Arc::downgrade(file),
-            checks: checks.clone(),
-        });
-        checks
+        let mut units = lock(&self.units);
+        units.retain(|_, held| held.strong_count() > 0);
+        if let Some(unit) = units.get(file).and_then(Weak::upgrade) {
+            return unit;
+        }
+        let unit = Arc::new(make());
+        units.insert(file.clone(), Arc::downgrade(&unit));
+        unit
     }
 
     /// The state of a connection, made on first use.
@@ -583,6 +567,21 @@ impl Segments {
     /// The first read of the metadata of the segment writer, as the provider does at load (`probeMeta`): the metadata
     /// only, no version key. Returns how many segments could not be read.
     pub async fn follow_meta(&self) -> usize {
+        if self.units.is_empty() {
+            return self.follow_own_meta().await;
+        }
+        let mut unread = 0_usize;
+        for unit in &self.units {
+            // once for the binding, however many flag sets take it; the watcher reads it from then on
+            if !unit.followed_first.load(Ordering::Acquire) {
+                unread = unread.saturating_add(unit.follow_own_meta().await);
+                unit.followed_first.store(true, Ordering::Release);
+            }
+        }
+        unread
+    }
+
+    async fn follow_own_meta(&self) -> usize {
         let mut unread = 0_usize;
         for connection in self.meta_connections() {
             let mut lines = Vec::new();

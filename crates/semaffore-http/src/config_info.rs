@@ -226,6 +226,9 @@ struct SegmentBindings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     snapshots: Vec<ConnectionSnapshots>,
     live: usize,
+    /// Members held in memory, a set that flag sets share counted once.
+    #[serde(rename = "heldMembers", skip_serializing_if = "is_zero")]
+    held_members: usize,
 }
 
 #[derive(Serialize)]
@@ -309,6 +312,7 @@ fn segment_info(status: &Status, served: &Snapshot) -> SegmentInfo {
         .collect();
     let bindings = (bindings.live() > 0).then(|| SegmentBindings {
         live: bindings.live(),
+        held_members: bindings.held_members(),
         snapshots: bindings
             .snapshots()
             .iter()
@@ -327,6 +331,14 @@ fn segment_info(status: &Status, served: &Snapshot) -> SegmentInfo {
         stores,
         bindings,
     }
+}
+
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+const fn is_zero(count: &usize) -> bool {
+    *count == 0
 }
 
 /// semaphore `maxUnresolvedNames`.

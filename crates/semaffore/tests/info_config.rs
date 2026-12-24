@@ -959,7 +959,7 @@ async fn a_segments_file_is_one_binding_however_many_flag_sets_and_places_name_i
         Case {
             name: "two places name one file",
             sets: &[("flagsets/s", &["x.yaml"]), ("more/t", &["x.yaml"])],
-            want: r#"{"live":1,"snapshots":[{"connection":"v","loaded":1,"stale":0,"missing":0,"neverLoaded":0,"members":3}]}"#,
+            want: r#"{"live":1,"snapshots":[{"connection":"v","loaded":1,"stale":0,"missing":0,"neverLoaded":0,"members":3}],"heldMembers":3}"#,
         },
         Case {
             name: "one set names a file of another and a file more",
@@ -967,7 +967,7 @@ async fn a_segments_file_is_one_binding_however_many_flag_sets_and_places_name_i
                 ("flagsets/s", &["x.yaml"]),
                 ("flagsets/t", &["x.yaml", "y.yaml"]),
             ],
-            want: r#"{"live":2,"snapshots":[{"connection":"v","loaded":2,"stale":0,"missing":0,"neverLoaded":0,"members":5}]}"#,
+            want: r#"{"live":2,"snapshots":[{"connection":"v","loaded":2,"stale":0,"missing":0,"neverLoaded":0,"members":5}],"heldMembers":5}"#,
         },
     ];
     for case in cases {

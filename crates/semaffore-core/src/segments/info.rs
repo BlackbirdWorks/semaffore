@@ -89,6 +89,9 @@ pub struct Bindings {
     live: HashSet<(Option<FileId>, String)>,
     counted: HashSet<(Option<FileId>, String)>,
     snapshots: BTreeMap<String, HeldSets>,
+    /// The member sets already counted, by address: a set that flag sets share is one set.
+    sets: HashSet<usize>,
+    held_members: usize,
 }
 
 impl Bindings {
@@ -100,13 +103,33 @@ impl Bindings {
                 .iter()
                 .map(|check| (check.file.clone(), check.connection.clone())),
         );
+        for seg in segments.lookups.values() {
+            if let Some(held) = (**seg.held.load()).as_ref()
+                && self.sets.insert(std::ptr::from_ref(held).addr())
+            {
+                self.held_members = self.held_members.saturating_add(held.members.len());
+            }
+        }
         for (name, snap) in &segments.snapshots {
+            let members = snap.members.load();
+            if let Some(set) = (**members).as_ref()
+                && self.sets.insert(std::ptr::from_ref(set).addr())
+            {
+                self.held_members = self.held_members.saturating_add(set.len());
+            }
             // the file that defines it, not the files of the flag set: another set may name more of them
             if self.counted.insert((snap.file.clone(), name.clone())) {
                 let into = self.snapshots.entry(snap.spec.connection.clone());
                 snap.count(into.or_default());
             }
         }
+    }
+
+    /// The members held in memory by lookup sets and snapshots, each set in memory counted once however many flag
+    /// sets use it.
+    #[must_use]
+    pub const fn held_members(&self) -> usize {
+        self.held_members
     }
 
     /// The number of bindings in use.
@@ -174,14 +197,14 @@ impl Segments {
     #[must_use]
     pub fn info(&self) -> SegmentStates {
         let lookups = self.lookups.values().map(|seg| {
-            !self.states.of(&seg.spec.connection).lookups_failing()
+            !seg.state.lookups_failing()
                 && seg
                     .breaker
                     .as_ref()
                     .is_none_or(|breaker| breaker.state() != BreakerState::Open)
         });
         let answers: Vec<bool> = lookups
-            .chain(self.snapshots.values().map(SnapshotSegment::healthy))
+            .chain(self.snapshots.values().map(|snap| snap.healthy()))
             .collect();
         let healthy = answers.iter().filter(|healthy| **healthy).count();
         let mut snapshots: Vec<SnapshotState> = self

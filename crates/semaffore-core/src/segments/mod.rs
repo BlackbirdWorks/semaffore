@@ -361,6 +361,8 @@ struct LookupSegment {
     /// The reconnects of the store when the breaker last looked while open.
     recovered: AtomicU64,
     flights: Arc<Flights>,
+    /// The state of its connection, resolved when the segment is built: the request path takes no lock for it.
+    state: Arc<ConnState>,
 }
 
 /// The leave of a breaker for one call. A call that is dropped before its end records nothing about the store, and a
@@ -458,17 +460,25 @@ struct SnapshotSegment {
     missing: AtomicBool,
     /// The file whose definition this is (`checked_by_object`).
     file: Option<FileId>,
+    /// As [`LookupSegment::state`].
+    state: Arc<ConnState>,
 }
 
 /// Every segment of the relay.
 pub struct Segments {
     /// What the segments files say of each segment, by name.
     definitions: HashMap<String, Definition>,
-    statics: HashMap<String, HashSet<String>>,
+    statics: HashMap<String, Arc<HashSet<String>>>,
     // dynamic definitions whose connection serves no segments, with the connection
     rejected: BTreeMap<String, String>,
-    lookups: HashMap<String, LookupSegment>,
-    snapshots: HashMap<String, SnapshotSegment>,
+    lookups: HashMap<String, Arc<LookupSegment>>,
+    snapshots: HashMap<String, Arc<SnapshotSegment>>,
+    /// The bindings of the segments files these segments are made of, shared with every flag set that lists the same
+    /// file (semaphore keeps one state for each segments object): the background work is theirs, and the maps above
+    /// hold their segments. Empty for segments that no file made, and in a binding itself.
+    units: Vec<Arc<Segments>>,
+    /// The first read of the metadata of this binding was made.
+    followed_first: AtomicBool,
     stores: HashMap<String, Arc<dyn Store>>,
     clock: Arc<dyn Ticker>,
     stats: Stats,
@@ -619,6 +629,10 @@ impl FileId {
     /// The file at `object`, with the digest the loader has of it, if any.
     pub(crate) fn digested(object: (String, String), digest: Option<ContentDigest>) -> Self {
         Self(Arc::new((object, digest)))
+    }
+
+    fn has_digest(&self) -> bool {
+        self.0.1.is_some()
     }
 }
 
@@ -857,7 +871,6 @@ fn resolve(on_error: SegmentOnError, state: SegmentState) -> SegmentState {
 
 /// The misses of one connection that its breakers let through, to be asked in one round trip.
 struct Fetch<'a, 'w> {
-    connection: &'a str,
     misses: Vec<Miss<'w>>,
     permits: Vec<Permit<'a>>,
     now: Duration,
@@ -909,6 +922,8 @@ impl Segments {
             rejected: BTreeMap::new(),
             lookups: HashMap::new(),
             snapshots: HashMap::new(),
+            units: Vec::new(),
+            followed_first: AtomicBool::new(false),
             stores: HashMap::new(),
             clock,
             stats: Stats::default(),
@@ -946,12 +961,28 @@ impl Segments {
     /// Define a static segment.
     pub fn add_static(&mut self, name: &str, members: impl IntoIterator<Item = String>) {
         self.statics
-            .insert(name.to_owned(), members.into_iter().collect());
+            .insert(name.to_owned(), Arc::new(members.into_iter().collect()));
     }
 
     /// Share the state of the connections (the denial of the metadata read, its wait) with the other flag sets.
     pub fn set_states(&mut self, states: ConnStates) {
+        for seg in self.lookups.values_mut().filter_map(Arc::get_mut) {
+            seg.state = states.of(&seg.spec.connection);
+        }
+        for snap in self.snapshots.values_mut().filter_map(Arc::get_mut) {
+            snap.state = states.of(&snap.spec.connection);
+        }
         self.states = states;
+    }
+
+    /// The bindings that the background work runs on: those of the segments files, or these segments when no file
+    /// made them. Two flag sets that list one file give the same binding.
+    pub(crate) fn bindings(self: &Arc<Self>) -> &[Arc<Self>] {
+        if self.units.is_empty() {
+            std::slice::from_ref(self)
+        } else {
+            &self.units
+        }
     }
 
     /// Set the bound of one lookup call (semaphore `segments.resolver.callTimeout`).
@@ -1092,7 +1123,10 @@ impl Segments {
             .lookups
             .values()
             .any(|seg| seg.spec.connection == connection)
-            && self.states.of(connection).is_failing();
+            && self
+                .lookups
+                .values()
+                .any(|seg| seg.spec.connection == connection && seg.state.is_failing());
         let (mut failing, mut total) = (0_usize, 0_usize);
         for snap in self.snapshots.values() {
             if snap.spec.connection != connection {
@@ -1230,9 +1264,11 @@ impl Segments {
     /// Define a lookup segment.
     pub fn add_lookup(&mut self, name: &str, spec: LookupSpec) {
         let cache = ShardedLru::new(spec.max_entries, spec.shards);
+        let state = self.states.of(&spec.connection);
         self.lookups.insert(
             name.to_owned(),
-            LookupSegment {
+            Arc::new(LookupSegment {
+                state,
                 breaker: self.call.breaker().map(Breaker::new),
                 recovered: AtomicU64::new(0),
                 // a segment with no cache still coalesces its lookups
@@ -1243,15 +1279,17 @@ impl Segments {
                 hold_due: Mutex::new(None),
                 followed: Mutex::new(None),
                 epoch: AtomicU64::new(0),
-            },
+            }),
         );
     }
 
     /// Define a snapshot segment; it answers by `on_error` until [`Segments::refresh`] has loaded it.
     pub fn add_snapshot(&mut self, name: &str, spec: SnapshotSpec) {
+        let state = self.states.of(&spec.connection);
         self.snapshots.insert(
             name.to_owned(),
-            SnapshotSegment {
+            Arc::new(SnapshotSegment {
+                state,
                 file: None,
                 spec,
                 members: ArcSwap::from_pointee(None),
@@ -1262,14 +1300,20 @@ impl Segments {
                 failing: AtomicBool::new(false),
                 broken: AtomicBool::new(false),
                 overdue: AtomicBool::new(false),
-            },
+            }),
         );
     }
 
     /// The counters.
     #[must_use]
     pub fn stats(&self) -> StatsView {
-        self.stats.view()
+        // lookups are counted here, the background reads by the bindings, which flag sets share
+        self.units.iter().fold(self.stats.view(), |mut sum, unit| {
+            let unit = unit.stats.view();
+            sum.snapshot_loads = sum.snapshot_loads.saturating_add(unit.snapshot_loads);
+            sum.meta_reads = sum.meta_reads.saturating_add(unit.meta_reads);
+            sum
+        })
     }
 
     /// Does it define no segment at all?
@@ -1329,6 +1373,17 @@ impl Segments {
     /// The first load of the snapshot segments that hold nothing yet. A failure is tried again at the next pass (and by
     /// the watcher). Returns how many segments failed.
     pub async fn refresh(&self) -> usize {
+        if self.units.is_empty() {
+            return self.refresh_own().await;
+        }
+        let mut failed = 0_usize;
+        for unit in &self.units {
+            failed = failed.saturating_add(unit.refresh_own().await);
+        }
+        failed
+    }
+
+    async fn refresh_own(&self) -> usize {
         let mut failed = 0_usize;
         for (name, snap) in &self.snapshots {
             if self.refresh_one(name, snap).await.is_err() {
@@ -1342,6 +1397,11 @@ impl Segments {
     /// for a segment with no metadata (written by hand, a declared version, or the read is denied).
     #[must_use]
     pub fn meta_of(&self, name: &str) -> Option<MetaStatus> {
+        self.own_meta_of(name)
+            .or_else(|| self.units.iter().find_map(|unit| unit.own_meta_of(name)))
+    }
+
+    fn own_meta_of(&self, name: &str) -> Option<MetaStatus> {
         let table = lock(&self.meta);
         table.seen.get(name).map(|meta| MetaStatus {
             meta: meta.clone(),
@@ -1355,7 +1415,7 @@ impl Segments {
         // a connection that denies the read keeps no token (semaphore `disableMeta` clears the state of every segment
         // of the provider): the set is read in full, also for a flag set that did not see the denial itself
         if let Some(snap) = self.snapshots.get(name)
-            && self.states.of(&snap.spec.connection).is_off()
+            && snap.state.is_off()
         {
             return Ok(None);
         }
@@ -1413,7 +1473,7 @@ impl Segments {
         };
         let read = store.members(&snap.spec.key).await;
         // a pull tells a failure and no recovery: semaphore writes `recovered` after a lookup
-        let state = self.states.of(&snap.spec.connection);
+        let state = &snap.state;
         match &read {
             Ok(_) => state.record(true),
             Err(error) => state.observe_call(&snap.spec.connection, Err(error.clone())),
@@ -1571,10 +1631,9 @@ impl Segments {
             }
         }
         let mut calls = Vec::new();
-        for (connection, misses) in by_connection {
+        for misses in by_connection.into_values() {
             let (misses, permits) = self.admit(misses, now, out);
             calls.push(self.fetch(Fetch {
-                connection,
                 misses,
                 permits,
                 now,
@@ -1724,11 +1783,12 @@ impl Segments {
     /// The one round trip of a connection, within the bound of a call; `None` when the store gave no reply.
     async fn ask(
         &self,
-        connection: &str,
+        seg: &LookupSegment,
         commands: &[Command],
         tally: &mut Tally,
         trace: &Trace,
     ) -> Option<Vec<Result<Reply, StoreError>>> {
+        let connection = seg.spec.connection.as_str();
         let store = self.stores.get(connection)?;
         if commands.is_empty() {
             return None;
@@ -1744,9 +1804,7 @@ impl Segments {
                 tally.timed_out = true;
                 Err(StoreError::Timeout)
             });
-        self.states
-            .of(connection)
-            .observe_lookup(connection, ended(&reply));
+        seg.state.observe_lookup(connection, ended(&reply));
         // a failed call, or a reply that is an error for any command (semaphore `LookupError` with `Failed > 0`)
         if reply
             .as_ref()
@@ -1772,7 +1830,6 @@ impl Segments {
     async fn fetch(
         &self,
         Fetch {
-            connection,
             misses,
             mut permits,
             now,
@@ -1783,7 +1840,14 @@ impl Segments {
         let misses = misses.as_slice();
         let (commands, slots) = self.plan(misses);
         let mut call = Tally::default();
-        let replies = self.ask(connection, &commands, &mut call, trace).await;
+        // the misses are of one connection: the state of any of their segments is its state
+        let asked = misses
+            .first()
+            .and_then(|miss| self.lookups.get(&miss.segment));
+        let replies = match asked {
+            Some(seg) => self.ask(seg, &commands, &mut call, trace).await,
+            None => None,
+        };
         out.tally.add(call);
         let mut states = vec![SegmentState::Unknown; misses.len()];
         let mut cacheable = vec![false; misses.len()];
