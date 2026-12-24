@@ -276,28 +276,31 @@ async fn read_context(
     crate::request::decode_context(&bytes).map_err(|_| ReadError::Bad)
 }
 
+/// Go reads every request number as a float64, at any depth, so an integer beyond 2^53 is rounded; a whole number
+/// becomes an integer down to [`MAX_CONVERT_DEPTH`] levels (`convertWholeNumbers`). The recursion is bounded by the
+/// JSON reader, which refuses a body of 128 or more levels.
 fn whole_numbers(value: &mut Value, depth: u8) {
     match value {
-        // Go reads every request number as a float64 first: an integer beyond 2^53 is rounded
         Value::Number(n) => {
             if let Some(float) = n.as_f64() {
-                let whole = float_to_int(float).filter(|_| is_integral(float));
+                let whole = float_to_int(float)
+                    .filter(|_| depth <= MAX_CONVERT_DEPTH && is_integral(float));
                 if let Some(read) = whole.map(Number::from).or_else(|| Number::from_f64(float)) {
                     *n = read;
                 }
             }
         }
-        Value::Object(map) if depth < MAX_CONVERT_DEPTH => {
+        Value::Object(map) => {
             for inner in map.values_mut() {
                 whole_numbers(inner, depth.saturating_add(1));
             }
         }
-        Value::Array(list) if depth < MAX_CONVERT_DEPTH => {
+        Value::Array(list) => {
             for inner in list {
                 whole_numbers(inner, depth.saturating_add(1));
             }
         }
-        _ => {}
+        Value::Null | Value::Bool(_) | Value::String(_) => {}
     }
 }
 

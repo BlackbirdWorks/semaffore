@@ -24,6 +24,8 @@ struct Case {
     name: &'static str,
     flag: &'static str,
     number: &'static str,
+    /// How many objects (of one member `a`) the number is in.
+    depth: usize,
     want: bool,
 }
 
@@ -32,15 +34,21 @@ const fn case(name: &'static str, flag: &'static str, number: &'static str, want
         name,
         flag,
         number,
+        depth: 0,
         want,
     }
 }
 
+/// Deeper than the levels in which a whole number becomes an integer.
+const DEEP: usize = 20;
+
 #[tokio::test]
 async fn request_integers_are_rounded_as_in_semaphore() {
-    let flags = semaffore_testhelpers::flags(
-        "below:\n  variations: {on: true, off: false}\n  targeting:\n    - query: 'x eq 9007199254740992'\n      variation: on\n  defaultRule: {variation: off}\nabove:\n  variations: {on: true, off: false}\n  targeting:\n    - query: 'x eq 9007199254740993'\n      variation: on\n  defaultRule: {variation: off}\n",
-    )
+    let path = ".a".repeat(DEEP);
+    let flags = semaffore_testhelpers::flags(&format!(
+        "deep:\n  variations: {{on: true, off: false}}\n  targeting:\n    - query: 'x{path} eq 9007199254740992'\n      variation: on\n  defaultRule: {{variation: off}}\n{}",
+        "below:\n  variations: {on: true, off: false}\n  targeting:\n    - query: 'x eq 9007199254740992'\n      variation: on\n  defaultRule: {variation: off}\nabove:\n  variations: {on: true, off: false}\n  targeting:\n    - query: 'x eq 9007199254740993'\n      variation: on\n  defaultRule: {variation: off}\n"
+    ))
     .expect("flags")
     .0;
     let queries = Queries::for_flags(flags.values());
@@ -67,6 +75,10 @@ async fn request_integers_are_rounded_as_in_semaphore() {
         case("2^53 + 1 is not itself", "above", "9007199254740993", false),
         case("a float text of 2^53", "below", "9007199254740992.0", true),
         case("u64 beyond i64", "below", "18446744073709551615", false),
+        Case {
+            depth: DEEP,
+            ..case("2^53 + 1 nested deep", "deep", "9007199254740993", true)
+        },
     ];
     for case in cases {
         let request = Request::post(format!("/ofrep/v1/evaluate/flags/{}", case.flag))
@@ -74,7 +86,12 @@ async fn request_integers_are_rounded_as_in_semaphore() {
             .header("x-api-key", &key)
             .body(Body::from(format!(
                 r#"{{"context":{{"targetingKey":"user","x":{}}}}}"#,
-                case.number
+                format_args!(
+                    "{}{}{}",
+                    r#"{"a":"#.repeat(case.depth),
+                    case.number,
+                    "}".repeat(case.depth)
+                )
             )))
             .expect("request");
         let response = match app.clone().oneshot(request).await {
