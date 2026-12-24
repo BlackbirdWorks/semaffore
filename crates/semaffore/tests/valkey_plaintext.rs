@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use semaffore::wire::from_bootstrap;
-use semaffore_config::Bootstrap;
+use semaffore_config::{Bootstrap, Overrides};
 use tracing_subscriber::fmt::MakeWriter;
 
 /// The password of the connection, base64.
@@ -104,7 +104,7 @@ async fn a_password_without_tls_is_warned_about_once() {
             root.path().display(),
             case.connection,
         );
-        let bootstrap = Bootstrap::from_yaml_with(&text, &Default::default()).unwrap();
+        let bootstrap = Bootstrap::from_yaml_with(&text, &Overrides::default()).unwrap();
         let built = from_bootstrap(&bootstrap, &var, None).await;
         assert!(built.is_ok(), "{}", case.name);
 
