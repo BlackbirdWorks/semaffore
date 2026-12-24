@@ -552,8 +552,8 @@ async fn a_hanging_place_does_not_delay_the_others() {
     );
     assert_eq!(
         rig.status.readiness(),
-        Readiness::NotReady("flag-source-unread"),
-        "a place never read keeps the relay unready"
+        Readiness::NotReady("waiting-for-flag-sets"),
+        "a place never read keeps the relay unready, and has not failed (semaphore `waitingReason`)"
     );
     rig.stopped().await;
 }

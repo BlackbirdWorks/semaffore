@@ -1,0 +1,267 @@
+//! `config.flagSources` of `/info` and the probes while flag sources are pending: semaphore's fields, filled by the
+//! merge of the places.
+
+#![cfg(test)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::extract::Request;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use http_body_util::BodyExt as _;
+use semaffore_config::ApiKey;
+use semaffore_core::cache::set_id;
+use semaffore_core::lanes::{
+    Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listing, RestoredLane,
+};
+use semaffore_core::loader::SetSource;
+use semaffore_core::report::{IncompleteSource, LoadReport, PlaceReport};
+use semaffore_core::state::{Registry, Status};
+use semaffore_eval::Queries;
+use semaffore_http::server::{AppState, Settings, ops_router};
+use semaffore_testhelpers::FixedClock;
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
+
+const KEY: &str = "aW5mby10ZXN0LWtleS1vbmU=";
+
+fn state() -> AppState {
+    let status = Arc::new(Status::new());
+    status.bootstrapped();
+    AppState {
+        registry: Arc::new(Registry::new()),
+        status,
+        clock: Arc::new(FixedClock::epoch()),
+        settings: Arc::new(Settings::default()),
+    }
+}
+
+async fn get(state: &AppState, path: &str) -> (u16, Value) {
+    let request = Request::get(path).body(Body::empty()).expect("request");
+    let response = ops_router(state.clone())
+        .oneshot(request)
+        .await
+        .expect("answer");
+    let status = response.status().as_u16();
+    let body = response.into_body().collect().await.expect("body");
+    (
+        status,
+        serde_json::from_slice(&body.to_bytes()).expect("json"),
+    )
+}
+
+fn place(prefix: &str) -> LaneKey {
+    LaneKey::Source(SetSource {
+        connection: "s".to_owned(),
+        prefix: Some(prefix.to_owned()),
+        key: None,
+    })
+}
+
+fn gather(state: &AppState, prefixes: &[&str]) -> Gather {
+    let order = prefixes
+        .iter()
+        .enumerate()
+        .map(|(index, prefix)| (place(prefix), index))
+        .collect();
+    Gather::new(
+        Arc::clone(&state.registry),
+        Arc::clone(&state.status),
+        None,
+        order,
+    )
+}
+
+/// The flag set `name` of the file `key`, under the one test key.
+fn entry(name: &str, key: &str) -> LaneEntry {
+    let flags: BTreeMap<_, _> = semaffore_testhelpers::flags(
+        "a:\n  variations: {on: true, off: false}\n  defaultRule: {variation: on}\n",
+    )
+    .expect("flags")
+    .0;
+    let queries = Queries::for_flags(flags.values());
+    let api_key = String::from_utf8(STANDARD.decode(KEY).expect("base64")).expect("utf-8");
+    let mut entry = LaneEntry::claim(name, &[]);
+    entry.state = Some(semaffore_testhelpers::flag_set(
+        name.to_owned(),
+        vec![ApiKey::from(api_key)],
+        (flags, queries),
+        "v".to_owned(),
+        Arc::default(),
+    ));
+    entry.file = Some(("s".to_owned(), key.to_owned()));
+    entry
+}
+
+fn answer(entries: Vec<LaneEntry>) -> LaneOut {
+    LaneOut {
+        entries,
+        modified: BTreeMap::new(),
+        unread: false,
+        degraded: false,
+        incomplete: false,
+        coverage: Coverage::All,
+        listing: Listing::Read,
+        set_files: None,
+        skipped: BTreeSet::new(),
+        twice: BTreeSet::new(),
+        report: PlaceReport::default(),
+    }
+}
+
+#[tokio::test]
+async fn pending_places_are_waited_for_and_the_start_is_complete() {
+    let state = state();
+    let gather = gather(&state, &["a/", "b/"]);
+    let waiting = json!({"ready": false, "reason": "waiting-for-flag-sets"});
+    let started = (200, json!({"ready": true}));
+    // before any place answered
+    let (_, info) = get(&state, "/info").await;
+    assert_eq!(
+        info["config"]["flagSources"]["waitingFor"],
+        json!(["s/a/", "s/b/"])
+    );
+    assert_eq!(get(&state, "/readyz").await, (503, waiting.clone()));
+    assert_eq!(get(&state, "/startupz").await, started);
+    // one place answered, the other has not: it has not failed
+    gather.publish(&place("a/"), answer(vec![entry("one", "a/1.yaml")]));
+    let (_, info) = get(&state, "/info").await;
+    assert_eq!(info["config"]["flagSources"]["waitingFor"], json!(["s/b/"]));
+    assert_eq!(get(&state, "/readyz").await, (503, waiting));
+    // nothing more to serve, so no snapshot: what is waited for and the readiness move all the same
+    let published = state.registry.publications().snapshots;
+    gather.publish(&place("b/"), answer(Vec::new()));
+    assert_eq!(state.registry.publications().snapshots, published);
+    let (_, info) = get(&state, "/info").await;
+    assert_eq!(info["config"]["flagSources"].get("waitingFor"), None);
+    assert_eq!(get(&state, "/readyz").await.0, 200);
+}
+
+#[tokio::test]
+async fn more_than_ten_pending_places_are_counted() {
+    let state = state();
+    let prefixes: Vec<String> = (0..12).map(|n| format!("p{n}/")).collect();
+    let _gather = gather(
+        &state,
+        &prefixes.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let (_, info) = get(&state, "/info").await;
+    let waiting = info["config"]["flagSources"]["waitingFor"]
+        .as_array()
+        .expect("list")
+        .clone();
+    assert_eq!((waiting.len(), &waiting[10]), (11, &json!("and 2 more")));
+}
+
+#[tokio::test]
+async fn a_restored_flag_set_is_unconfirmed_until_its_place_is_read() {
+    let state = state();
+    let gather = gather(&state, &["a/", "b/"]);
+    let saved = entry("saved", "a/saved.yaml");
+    gather.seed(
+        &place("a/"),
+        RestoredLane {
+            out: None,
+            ghosts: vec![Ghost {
+                entry: saved.clone(),
+                modified: None,
+                connection: "s".to_owned(),
+                id: set_id(Some(("s", "a/saved.yaml"))),
+            }],
+        },
+    );
+    let (_, info) = get(&state, "/info").await;
+    assert_eq!(
+        info["config"]["flagSources"]["restoredUnconfirmed"],
+        json!(1)
+    );
+    // the source has what was restored: the pass changes nothing that is served, and still confirms it
+    let published = state.registry.publications().snapshots;
+    gather.publish(&place("a/"), answer(vec![saved]));
+    assert_eq!(state.registry.publications().snapshots, published);
+    let (_, info) = get(&state, "/info").await;
+    assert_eq!(
+        info["config"]["flagSources"].get("restoredUnconfirmed"),
+        None
+    );
+}
+
+#[tokio::test]
+async fn a_claim_that_moves_to_an_earlier_place_during_the_first_pull_is_counted() {
+    let state = state();
+    let gather = gather(&state, &["a/", "b/"]);
+    let later = entry("one", "b/1.yaml");
+    let mut earlier = later.clone();
+    earlier.file = Some(("s".to_owned(), "a/1.yaml".to_owned()));
+    gather.publish(&place("b/"), answer(vec![later]));
+    let (_, info) = get(&state, "/info").await;
+    assert_eq!(info["config"]["flagSources"].get("startClaimMoves"), None);
+    // the same content from another file: no snapshot, and the move is counted
+    let published = state.registry.publications().snapshots;
+    gather.publish(&place("a/"), answer(vec![earlier]));
+    assert_eq!(state.registry.publications().snapshots, published);
+    let (_, info) = get(&state, "/info").await;
+    // the name and the API key
+    assert_eq!(info["config"]["flagSources"]["startClaimMoves"], json!(2));
+}
+
+fn keys(value: &Value) -> BTreeSet<String> {
+    value.as_object().expect("object").keys().cloned().collect()
+}
+
+/// The keys against a copy of semaphore's model (`golden/info_model.json`, the properties of `ConfigInfo` and
+/// `FlagSourceInfo` of its `openapi.json`): a field of semaphore that is left out when empty shows in no recorded
+/// answer.
+#[tokio::test]
+async fn info_has_the_keys_of_the_model_of_semaphore() {
+    let model: BTreeMap<String, BTreeSet<String>> =
+        serde_json::from_str(include_str!("golden/info_model.json")).expect("model");
+    let state = state();
+    state.status.time_out_start();
+    let at = Some(jiff::Timestamp::UNIX_EPOCH);
+    let mut report = LoadReport::default();
+    report.tally.last_pass = at;
+    report.tally.last_failure = at;
+    report.place.incomplete = vec![IncompleteSource {
+        source: "s/a/".to_owned(),
+        code: "unavailable",
+    }];
+    report.place.waiting_for = vec!["s/b/".to_owned()];
+    report.place.restored_unconfirmed = 1;
+    report.place.start_claim_moves = 1;
+    state.status.publish_report(report);
+    let (_, info) = get(&state, "/info").await;
+
+    // not in this relay: a read never outlives its pass, so there is no slow read to count
+    let mut want = model["FlagSourceInfo"].clone();
+    want.remove("slowReads");
+    assert_eq!(keys(&info["config"]["flagSources"]), want);
+
+    // every key of this relay is one of semaphore, and every other key of semaphore is named here
+    let have = keys(&info["config"]);
+    let absent: BTreeSet<String> = model["ConfigInfo"].difference(&have).cloned().collect();
+    assert_eq!(have.difference(&model["ConfigInfo"]).count(), 0);
+    assert_eq!(
+        absent.iter().map(String::as_str).collect::<Vec<_>>(),
+        [
+            // features that this relay does not have
+            "eventAccelerator",
+            "incremental",
+            "kubernetesWatches",
+            // left out while empty
+            "exporters",
+            "lastRejected",
+            "mongodbWatches",
+            "requestLimits",
+            "segmentBindings",
+            "segmentStores",
+            "unknownFields",
+        ]
+        .into_iter()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>()
+    );
+}

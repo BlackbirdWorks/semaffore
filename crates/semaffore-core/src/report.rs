@@ -44,6 +44,7 @@
 //!             source: "other/flagsets/".to_owned(),
 //!             code: "unavailable",
 //!         }],
+//!         ..PlaceReport::default()
 //!     },
 //!     ..LoadReport::default()
 //! });
@@ -249,6 +250,12 @@ pub struct PlaceReport {
     pub invalid_count: usize,
     /// The places that could not be listed.
     pub incomplete: Vec<IncompleteSource>,
+    /// The places whose first look has not ended, at most ten and then how many more (semaphore `waitingOf`).
+    pub waiting_for: Vec<String>,
+    /// The restored flag sets that no place has confirmed yet.
+    pub restored_unconfirmed: usize,
+    /// The claims that moved to the file of an earlier place while the first pull was open.
+    pub start_claim_moves: u64,
 }
 
 /// One flag set as it is served.

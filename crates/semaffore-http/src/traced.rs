@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
+use crate::cleanpath;
 use crate::listen::{BodyRead, OverTls};
 use crate::server::{FLAG_CONFIGURATION, Panicked, route_template};
 use axum::body::{Body, HttpBody};
@@ -207,7 +208,7 @@ where
         let shown_agent = text("user-agent").map(bound);
         let start = ServerStart {
             method: &shown_method,
-            route: route_template(request.method(), path)
+            route: route_template(request.method(), &cleanpath::clean(path))
                 .filter(|route| self.in_process || *route != FLAG_CONFIGURATION),
             path: &shown_path,
             host: &shown_host,
