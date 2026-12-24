@@ -8,6 +8,7 @@ pub mod ast;
 pub mod context;
 pub mod eval;
 pub mod fold;
+mod graphic;
 pub mod inline;
 pub mod jsonlogic;
 pub mod limits;
@@ -23,6 +24,7 @@ pub use eval::{
     EvalError, Match, NoSegments, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus,
     subject_of,
 };
+pub use graphic::{is_graphic, is_printed};
 pub use inline::{InlineError, MemberList, NotWritable, inline_segments, is_writable};
 pub use jsonlogic::{JsonLogic, JsonLogicError};
 pub use limits::{Limit, LimitError};

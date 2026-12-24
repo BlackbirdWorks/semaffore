@@ -14,7 +14,7 @@ use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use jiff::Timestamp;
 use semaffore_config::ApiKey;
-use semaffore_core::inprocess::ShownEnrichment;
+use semaffore_core::inprocess::{InProcess, ShownEnrichment};
 use semaffore_core::segments::{
     CallBound, ConnStates, Normalize, SegmentSetup, Store, SystemTicker,
 };
@@ -99,7 +99,12 @@ impl Relay {
                 status: Arc::new(Status::new()),
                 clock: Arc::new(FixedClock::epoch()),
                 settings: Arc::new(Settings {
-                    in_process: in_process.map(Arc::new),
+                    in_process: in_process.map(|enrichment| {
+                        Arc::new(InProcess {
+                            enrichment,
+                            ..InProcess::default()
+                        })
+                    }),
                     ..Settings::default()
                 }),
             },
@@ -641,6 +646,7 @@ async fn a_flag_with_an_integer_outside_32_bits_is_refused() {
         ("a zero fraction", variation("15000000000.0"), big),
         ("in a list", "f: {variations: {a: {n: [4294967296]}}, defaultRule: {variation: a}}\n".to_owned(), None),
         ("first by name", "f: {variations: {b: 4294967296, a: 4294967296}, defaultRule: {variation: a}}\n".to_owned(), Some("variation \"a\"")),
+        ("a name with a mark", "f: {variations: {\"e\\u0301\": 4294967296}, defaultRule: {variation: \"e\\u0301\"}}\n".to_owned(), Some("variation \"e\u{301}\"")),
         ("a quoted name", "f: {variations: {\"a\\\"\\u00e9\\u0001\\u00a0\": 4294967296}, defaultRule: {variation: \"a\\\"\\u00e9\\u0001\\u00a0\"}}\n".to_owned(), Some("variation \"a\\\"\u{e9}\\x01\\u00a0\"")),
         ("literal at the max", rule("n gt 2147483647"), None),
         ("literal over", rule("n gt 2147483648"), Some("rule 0")),
@@ -688,9 +694,9 @@ async fn a_flag_with_a_segment_is_refused() {
     let lookup = definitions("connection: live, mode: lookup");
     let unserved = definitions("connection: gone");
     let missing = "segments:\n  - {name: one, members: [u]}\n";
-    let rows: [(&str, Option<&str>, bool, &str); 9] = [
-        ("static", Some(&fixed), true, GENERIC),
-        ("snapshot", Some(&snapshot), true, SNAPSHOT),
+    // the segments that are written into the rules are in `inprocess_segments.rs`
+    let rows: [(&str, Option<&str>, bool, &str); 8] = [
+        ("public, snapshot", Some(&snapshot), false, PUBLIC),
         ("lookup", Some(&lookup), true, LOOKUP),
         ("no connection", Some(&unserved), true, SNAPSHOT),
         ("not defined", Some(missing), true, GENERIC),
@@ -727,7 +733,7 @@ async fn the_forms_follow_the_flag_set_across_loads() {
     let same = keyed.clone();
     let mut public = keyed.clone();
     public.api_keys.clear();
-    let shown = ShownEnrichment::default();
+    let shown = InProcess::default();
     let first = Snapshot::new(vec![keyed]);
     let of = |snapshot: &Snapshot| {
         let set = snapshot.sets().next().cloned().expect("one flag set");

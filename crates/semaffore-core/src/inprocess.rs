@@ -17,7 +17,7 @@ use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwapOption;
 use semaffore_config::{Flag, Mode, Rule, ScheduledStep, Variations, gojson};
-use semaffore_rules::number_literals;
+use semaffore_rules::{is_printed, number_literals};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use sha1::{Digest as _, Sha1};
@@ -550,9 +550,7 @@ fn quoted(text: &str) -> String {
                 out.push_str("\\x");
                 out.push_str(&hex(&[u8::try_from(c).unwrap_or_default()]));
             }
-            ' '..='~' => out.push(c),
-            // a mark is printed after another character: alone, Rust would escape it
-            _ if !format!("a{c}").escape_debug().to_string().contains('\\') => out.push(c),
+            _ if is_printed(c) => out.push(c),
             '\u{80}'..='\u{ffff}' => out.extend(format!("\\u{:04x}", u32::from(c)).chars()),
             _ => out.extend(format!("\\U{:08x}", u32::from(c)).chars()),
         }

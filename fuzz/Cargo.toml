@@ -119,6 +119,13 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "inlined_rule"
+path = "fuzz_targets/inlined_rule.rs"
+test = false
+doc = false
+bench = false
+
 # Pin libyaml-rs to the same fork commit as the workspace Cargo.toml (#123).
 [patch.crates-io]
 libyaml-rs = { git = "https://github.com/BlackbirdWorks/libyaml-rs", rev = "4d6873d8e8084547e8c6ac62cd0fe7d7033e99e9" }

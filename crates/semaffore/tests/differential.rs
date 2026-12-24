@@ -43,16 +43,6 @@ const IGNORED_HEADERS: &[(&str, &str)] = &[
 /// (JSON equal but the bytes differ: key order, number text). Every listed case must differ in exactly these categories.
 const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
-        &["inprocess/snapshot-segment"],
-        &["headers", "body"],
-        "Go writes the members of a static or loaded snapshot segment into the rules of the flag (`inlineOutcomeOf`) and tags that form; semaffore refuses every flag with a segment until #224",
-    ),
-    (
-        &["inprocess/change-of-snapshot-segment"],
-        &["headers", "body"],
-        "with in-process evaluation on, Go mixes the loaded members of a snapshot segment into the hash of the flag (`captureSnapshots`); semaffore hashes the definition alone until #224",
-    ),
-    (
         &["scope/goff-allflags"],
         &["status", "body"],
         "intended: GO Feature Flag native routes (/v1/allflags and the like) are out of scope, semaffore answers 404",
@@ -960,6 +950,7 @@ fn in_process_cases(k: &str) -> Vec<Case> {
             .key(&plain)
             .json("{}"),
         config("inprocess/snapshot-segment", r#"{"flags":["snap-flag"]}"#),
+        config("inprocess/every-flag-with-segments", "{}"),
         config("inprocess/lookup-segment", r#"{"flags":["look-flag"]}"#),
         config(
             "inprocess/list",

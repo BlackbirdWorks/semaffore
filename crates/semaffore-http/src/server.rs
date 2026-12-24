@@ -50,6 +50,8 @@ pub struct StoreWait {
     /// The clock and the time of it at which the wait ends; none when there is no wait.
     until: Option<(Arc<dyn Elapsed>, Duration)>,
     over: AtomicBool,
+    /// Whether the log says that the relay waits.
+    told: AtomicBool,
 }
 
 impl std::fmt::Debug for StoreWait {
@@ -68,6 +70,7 @@ impl StoreWait {
         Self {
             until: Some((clock, until)),
             over: AtomicBool::new(false),
+            told: AtomicBool::new(false),
         }
     }
 
@@ -77,6 +80,7 @@ impl StoreWait {
         Self {
             until: None,
             over: AtomicBool::new(true),
+            told: AtomicBool::new(false),
         }
     }
 
@@ -113,6 +117,13 @@ fn awaits_stores(snapshot: &Snapshot) -> bool {
 fn awaits_snapshots(state: &AppState, snapshot: &Snapshot) -> bool {
     state.settings.in_process.as_deref().is_some_and(|on| {
         let awaited: usize = snapshot.sets().map(|set| set.awaited_snapshots(on)).sum();
+        if awaited > 0 && !state.settings.snapshot_wait.told.swap(true, Ordering::AcqRel) {
+            // the count alone, as semaphore writes it
+            tracing::info!(
+                snapshotSegments = awaited,
+                "the relay is not ready until the snapshot segments that in-process clients are served are loaded"
+            );
+        }
         awaited > 0
     })
 }

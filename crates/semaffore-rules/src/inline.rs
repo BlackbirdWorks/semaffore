@@ -3,6 +3,7 @@
 
 use thiserror::Error;
 
+use crate::graphic::is_graphic;
 use crate::parse::{ParseError, int_len, read_rule};
 
 /// What the replacement of a term is wrapped in, so that it keeps its place in `and`, `or` and `not`.
@@ -164,19 +165,8 @@ impl MemberList {
 /// ```
 #[must_use]
 pub fn is_writable(id: &str) -> bool {
-    !id.is_empty() && id.chars().all(is_writable_char) && !is_number(id)
-}
-
-fn is_writable_char(c: char) -> bool {
-    match c {
-        '"' | '\\' | char::REPLACEMENT_CHARACTER => false,
-        ' '..='~' => true,
-        _ if c < '\u{a0}' => false,
-        // the separators of lines and paragraphs are the only white space up here that is no graphic character
-        _ if c.is_whitespace() => !matches!(c, '\u{2028}' | '\u{2029}'),
-        // a mark is graphic after another character: alone, `escape_debug` would escape it
-        _ => !format!("a{c}").escape_debug().to_string().contains('\\'),
-    }
+    let kept = |c: char| is_graphic(c) && !matches!(c, '"' | '\\' | char::REPLACEMENT_CHARACTER);
+    !id.is_empty() && id.chars().all(kept) && !is_number(id)
 }
 
 /// Is `id` spelled as a JSON number, `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`?
