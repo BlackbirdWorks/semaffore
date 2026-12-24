@@ -1365,19 +1365,25 @@ pub fn spawn_flusher(
     // one task, no inner one: an abort of this handle drops the flusher with it
     tokio::spawn(async move {
         let flusher = &task.0;
-        while guarded("usage flusher", flusher.run(&*waiter, stop.clone()))
-            .await
-            .is_none()
-        {
+        loop {
+            // a run that starts after the stop is the last flush alone: one that panics is not tried again
+            let last = *stop.borrow();
+            if guarded("usage flusher", flusher.run(&*waiter, stop.clone()))
+                .await
+                .is_some()
+            {
+                return;
+            }
             flusher.recover();
-            if *stop.borrow() {
+            if last {
                 return;
             }
             let interval = flusher.settings().interval;
+            // a stop ends the pause at once, and the next run drains
             tokio::select! {
-                () = pause("usage flusher", waiter.as_ref(), interval) => {}
-                // the next run sees the stop and drains
+                biased;
                 _ = stop.wait_for(|stopped| *stopped) => {}
+                () = pause("usage flusher", waiter.as_ref(), interval) => {}
             }
         }
     })

@@ -580,14 +580,50 @@ pub async fn run_refreshable(polling: Polling, places: Option<Arc<Places>>) {
 /// How often the holder looks for a held set that is due (semaphore wakes its poll loop every 100 ms).
 pub const HOLD_STEP: Duration = Duration::from_millis(100);
 
-/// One round of the holder.
-async fn hold_round(registry: &Registry, tracer: Option<&crate::trace::SharedTracer>) {
+/// How many rounds a set that panicked is left alone: one that panics every time costs two log lines in 10 s, not
+/// twenty in each second.
+const REST_ROUNDS: u32 = 100;
+
+/// The sets that panicked in a round, with the rounds each still rests.
+#[derive(Default)]
+struct Resting(Vec<(Arc<Segments>, u32)>);
+
+impl Resting {
+    fn round(&mut self) {
+        self.0.retain_mut(|(_, left)| {
+            *left = left.saturating_sub(1);
+            *left > 0
+        });
+    }
+
+    fn holds(&self, set: &Arc<Segments>) -> bool {
+        self.0.iter().any(|(resting, _)| Arc::ptr_eq(resting, set))
+    }
+
+    fn add(&mut self, set: &Arc<Segments>) {
+        self.0.push((Arc::clone(set), REST_ROUNDS));
+    }
+}
+
+/// One round of the holder. Each flag set is guarded on its own.
+async fn hold_round(
+    registry: &Registry,
+    tracer: Option<&crate::trace::SharedTracer>,
+    resting: &mut Resting,
+) {
     let snapshot = registry.load();
     // detail for the connections that are down, as every failure of a pass is (semaphore `reportErrors`)
     let (mut told, mut quiet) = (0_usize, 0_usize);
     for state in snapshot.sets() {
         if let Some(handle) = &state.segments {
-            let failed = handle.0.refresh_held_by_connection(tracer).await;
+            if resting.holds(&handle.0) {
+                continue;
+            }
+            let read = handle.0.refresh_held_by_connection(tracer);
+            let Some(failed) = crate::guard::guarded("segment holder", read).await else {
+                resting.add(&handle.0);
+                continue;
+            };
             for (connection, failed) in failed {
                 if connection_down(&connection, &snapshot) {
                     quiet = quiet.saturating_add(failed);
@@ -619,9 +655,12 @@ pub async fn run_holder_traced(
     mut stop: watch::Receiver<bool>,
     tracer: Option<crate::trace::SharedTracer>,
 ) {
+    let mut resting = Resting::default();
     loop {
-        // the holder keeps nothing across rounds: a set whose read panicked is still due
-        crate::guard::guarded("segment holder", hold_round(&registry, tracer.as_ref())).await;
+        resting.round();
+        // a set whose read panicked is still due, and is read again after its rest
+        let round = hold_round(&registry, tracer.as_ref(), &mut resting);
+        crate::guard::guarded("segment holder", round).await;
         tokio::select! {
             () = waiter.wait(HOLD_STEP) => {}
             _ = stop.changed() => {}
@@ -725,6 +764,7 @@ pub async fn run_meta_watch(
     let mut now = Duration::ZERO;
     let mut running: Option<Running> = None;
     let mut down = false;
+    let mut resting = Resting::default();
     let mut tick = waiter.wait(META_TICK);
     loop {
         let ended = tokio::select! {
@@ -751,10 +791,17 @@ pub async fn run_meta_watch(
         // a tick that panics is left: `now` has moved on, and `running` is set only by a whole tick
         crate::guard::guarded_call("segment watcher", || {
             now = now.saturating_add(META_TICK);
+            resting.round();
             let snapshot = registry.load();
             for state in snapshot.sets() {
-                if let Some(handle) = &state.segments {
-                    handle.0.watch_overdue(&connection, now);
+                if let Some(handle) = &state.segments
+                    && !resting.holds(&handle.0)
+                    && crate::guard::guarded_call("segment watcher", || {
+                        handle.0.watch_overdue(&connection, now);
+                    })
+                    .is_none()
+                {
+                    resting.add(&handle.0);
                 }
             }
             if running.is_none() {
@@ -763,8 +810,17 @@ pub async fn run_meta_watch(
                     let Some(handle) = &state.segments else {
                         continue;
                     };
-                    let due = handle.0.watch_due(&connection, now, &mut jitter);
-                    let checks = handle.0.watch_probe(&connection, now);
+                    if resting.holds(&handle.0) {
+                        continue;
+                    }
+                    let asked = crate::guard::guarded_call("segment watcher", || {
+                        let due = handle.0.watch_due(&connection, now, &mut jitter);
+                        (due, handle.0.watch_probe(&connection, now))
+                    });
+                    let Some((due, checks)) = asked else {
+                        resting.add(&handle.0);
+                        continue;
+                    };
                     if due.snapshots || due.lookups || !checks.is_empty() {
                         work.push((Arc::clone(&handle.0), due, checks));
                     }

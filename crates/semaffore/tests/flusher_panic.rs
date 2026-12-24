@@ -121,3 +121,87 @@ async fn a_flusher_writes_again_after_a_panic() {
     assert!(watched.await.is_ok());
     assert_eq!(flusher.state().state, "stopped");
 }
+
+/// Panics in its first write, after a use was counted meanwhile; takes the next ones.
+struct CountsThenPanics {
+    calls: AtomicU64,
+    ledger: Arc<UsageLedger>,
+    written: Mutex<Vec<String>>,
+}
+
+impl UsageSink for CountsThenPanics {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        _: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        let before = self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if before == 0 {
+                self.ledger
+                    .retain("s", std::iter::once("b"))
+                    .count("b", 101);
+                panic!("the sink double panics on a flush");
+            }
+            let flags = records.iter().map(|record| record.flag.clone());
+            self.written.lock().unwrap().extend(flags);
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_stop_around_a_panic_still_drains_what_is_owed() {
+    struct Case {
+        name: &'static str,
+        /// The stop comes while the flusher pauses after the panic of a ticked flush; else the drain itself panics.
+        in_the_pause: bool,
+    }
+    let cases = [
+        Case {
+            name: "a stop during the pause",
+            in_the_pause: true,
+        },
+        Case {
+            name: "a panic in the drain",
+            in_the_pause: false,
+        },
+    ];
+    for case in cases {
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Arc::new(CountsThenPanics {
+            calls: AtomicU64::new(0),
+            ledger: Arc::clone(&ledger),
+            written: Mutex::default(),
+        });
+        let flusher = Arc::new(Flusher::new(
+            "usage",
+            Arc::clone(&ledger),
+            Arc::<CountsThenPanics>::clone(&sink),
+            FlushSettings::default(),
+        ));
+        let waiter = Arc::new(ManualWaiter::new());
+        let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
+        let (stop, stopped) = watch::channel(false);
+        let flags = ledger.retain("s", std::iter::once("a"));
+        flags.count("a", 100);
+        let watched = spawn_flusher(Arc::clone(&flusher), ticking, stopped);
+        until("the flusher waits", || waiter.waits() >= 1).await;
+        if case.in_the_pause {
+            waiter.tick();
+            until("the flusher pauses", || waiter.waits() >= 2).await;
+        }
+        stop.send_replace(true);
+        until(case.name, || watched.is_finished()).await;
+        assert_eq!(
+            (sink.written.lock().unwrap().clone(), flusher.owed_count()),
+            (vec!["b".to_owned()], 0),
+            "{}",
+            case.name
+        );
+    }
+}

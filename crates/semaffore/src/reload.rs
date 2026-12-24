@@ -7,6 +7,7 @@ use semaffore_core::secret::Lookup;
 use std::path::Path;
 use std::sync::Arc;
 
+use jiff::Timestamp;
 use semaffore_config::{Bootstrap, ConfigError, FlagSets, IgnoredKey, Overrides};
 use semaffore_core::guard::{guarded, guarded_call};
 use semaffore_core::loader::ReloadedPlaces;
@@ -121,9 +122,10 @@ impl Reloader {
     pub async fn reload(&mut self) {
         if guarded("reload", self.read_and_apply()).await.is_none() {
             let target = &self.target;
-            let _ = guarded_call("reload", || {
-                target.status.count_rejected_reload(target.clock.now());
-            });
+            // the rejection is counted also when the clock is what fails
+            let now =
+                guarded_call("reload", || target.clock.now()).unwrap_or(Timestamp::UNIX_EPOCH);
+            target.status.count_rejected_reload(now);
         }
     }
 
@@ -154,10 +156,7 @@ impl Reloader {
         let status = &self.target.status;
         match read {
             Ok(read) => {
-                if read.ignored != self.told_ignored {
-                    crate::unapplied::warn(&read.ignored);
-                    self.told_ignored = read.ignored;
-                }
+                // the two swaps come first and nothing that can fail is between them: the settings change together
                 self.target.registry.set_admin_keys(read.admin_keys);
                 // the lanes follow the places; a file that leaves them as they are wakes nobody
                 let applied = self.target.sources.send_if_modified(|running| {
@@ -165,42 +164,52 @@ impl Reloader {
                     *running = read.places;
                     changed
                 });
-                if applied {
-                    tracing::info!("reload: the flag sources changed and are applied");
-                } else {
-                    // semaphore: a round of the same input is stored as ignored
-                    status.count_ignored_reload(now);
-                }
-                match read.outcome {
-                    Outcome::Unchanged => {
-                        status.set_pending_restart(Vec::new());
-                        self.told.clear();
-                        tracing::info!(
-                            "reload: the bootstrap file was read again, nothing that needs a restart changed"
-                        );
+                // the reload is applied from here on: a panic in telling of it does not make it a rejected one
+                let _ = guarded_call("reload", || {
+                    if read.ignored != self.told_ignored {
+                        crate::unapplied::warn(&read.ignored);
+                        self.told_ignored = read.ignored;
                     }
-                    Outcome::NeedsRestart(settings) => {
-                        status.set_pending_restart(settings.clone());
-                        // once for each change of the list, as semaphore does
-                        if settings != self.told {
-                            tracing::warn!(
-                                settings = %settings.join(","),
-                                "bootstrap settings changed that need a restart; the relay keeps running with the ones it started with"
+                    if applied {
+                        tracing::info!("reload: the flag sources changed and are applied");
+                    } else {
+                        // semaphore: a round of the same input is stored as ignored
+                        status.count_ignored_reload(now);
+                    }
+                    match read.outcome {
+                        Outcome::Unchanged => {
+                            status.set_pending_restart(Vec::new());
+                            self.told.clear();
+                            tracing::info!(
+                                "reload: the bootstrap file was read again, nothing that needs a restart changed"
                             );
-                            self.told = settings;
+                        }
+                        Outcome::NeedsRestart(settings) => {
+                            status.set_pending_restart(settings.clone());
+                            // once for each change of the list, as semaphore does
+                            if settings != self.told {
+                                tracing::warn!(
+                                    settings = %settings.join(","),
+                                    "bootstrap settings changed that need a restart; the relay keeps running with the ones it started with"
+                                );
+                                self.told = settings;
+                            }
                         }
                     }
-                }
+                });
             }
             Err(error) => {
                 // semaphore rejects the round of a file whose admin keys cannot be read, and counts it
                 if matches!(error, RunError::Wire(WireError::AdminKey(_))) {
                     status.count_rejected_reload(now);
                 }
-                tracing::error!(
-                    error = %error.report(),
-                    "the reload of the bootstrap file was refused, the relay keeps its settings"
-                );
+                // counted already: a panic of the line does not count it again
+                let _ = guarded_call("reload", || {
+                    tracing::error!(
+                        error = %error.report(),
+                        "the reload of the bootstrap file was refused, the relay keeps its settings"
+                    );
+                });
             }
         }
     }

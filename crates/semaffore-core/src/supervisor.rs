@@ -110,20 +110,28 @@ async fn bounded_pass(lane: &mut Loader, tools: &mut Tools) -> Ended {
     }
 }
 
-/// Hand the answer of the pass to the supervisor and wait until it is merged. False when the lane stops meanwhile.
-async fn deliver(lane: &mut Loader, tools: &mut Tools) -> bool {
+/// What became of an answer that was handed to the supervisor.
+enum Merge {
+    /// Merged; holds the answer as merged when that is not the one that was sent.
+    Done(Option<Box<LaneOut>>),
+    /// The publication panicked: what is served did not change.
+    Lost,
+    /// The lane stops.
+    Stopped,
+}
+
+/// Hand the answer of the pass to the supervisor and wait until it is merged.
+async fn deliver(lane: &mut Loader, tools: &mut Tools) -> Merge {
     let (Some(key), Some(out)) = (lane.lane_key().cloned(), lane.take_out()) else {
-        return true;
+        return Merge::Done(None);
     };
     tools.answered = true;
     tools.failed_sent = false;
-    let Some(answer) = send_out(key, out, tools).await else {
-        return false;
-    };
-    if let Some(merged) = answer {
-        lane.answered(&merged);
+    let merge = send_out(key, out, tools).await;
+    if let Merge::Done(Some(merged)) = &merge {
+        lane.answered(merged);
     }
-    true
+    merge
 }
 
 /// A pass that panicked or ran past its bound is a failed pass of its place (Go `merged.failed`): the flag sets the
@@ -163,20 +171,20 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
     );
     // what was kept since it was delivered is what the place served, not a build that waits for a merge
     lane.forget_committed(&mut out);
-    send_out(key, out, tools).await.is_some()
+    !matches!(send_out(key, out, tools).await, Merge::Stopped)
 }
 
-/// Send `out` and wait for the merge; none when the lane stops meanwhile.
-async fn send_out(key: LaneKey, out: LaneOut, tools: &mut Tools) -> Option<Option<LaneOut>> {
+/// Send `out` and wait for the merge.
+async fn send_out(key: LaneKey, out: LaneOut, tools: &mut Tools) -> Merge {
     let (merged, wait) = oneshot::channel();
     let sent = Sent { key, out, merged };
     tokio::select! {
-        sent = tools.out.send(sent) => { if sent.is_err() { return None; } }
-        () = halted(&mut tools.stop) => return None,
+        sent = tools.out.send(sent) => { if sent.is_err() { return Merge::Stopped; } }
+        () = halted(&mut tools.stop) => return Merge::Stopped,
     }
     tokio::select! {
-        answer = wait => Some(answer.ok().flatten()),
-        () = halted(&mut tools.stop) => None,
+        answer = wait => answer.map_or(Merge::Lost, |merged| Merge::Done(merged.map(Box::new))),
+        () = halted(&mut tools.stop) => Merge::Stopped,
     }
 }
 
@@ -191,6 +199,20 @@ fn follow_definition(lane: &mut Loader, tools: &mut Tools) {
     };
     tools.failed_sent = false;
     lane.redefine(default);
+}
+
+/// A round that was begun at its place. A panic that unwinds through it ends the round as failed, so the place does
+/// not stay one pass behind.
+struct Begun<'a>(Option<&'a Refresher>);
+
+impl Drop for Begun<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking()
+            && let Some(gate) = self.0
+        {
+            gate.abandon();
+        }
+    }
 }
 
 /// A pass of the lane told to its place. `None` when the lane stopped, else whether the pass had failures.
@@ -208,16 +230,18 @@ async fn gated_pass(
         }
         lane.link_next_pass(causes);
     }
+    let _begun = Begun(gate);
     let failed = match bounded_pass(lane, tools).await {
         Ended::Done(report) => {
-            if !deliver(lane, tools).await {
+            let merge = deliver(lane, tools).await;
+            if matches!(merge, Merge::Stopped) {
                 if let Some(gate) = gate {
                     gate.stop();
                 }
                 return None;
             }
             lane.keep(&tools.gather);
-            report.failures > 0
+            report.failures > 0 || matches!(merge, Merge::Lost)
         }
         Ended::Failed => {
             if !deliver_failure(lane, tools).await {
@@ -536,17 +560,17 @@ impl Supervisor {
                 .running
                 .iter()
                 .find(|entry| entry.key.as_ref() == Some(&key));
-            let place = if let Some(entry) = known {
-                entry.wake.notify_one();
-                entry.place
-            } else {
-                *next = next.saturating_add(1);
-                added.push((key.clone(), *next));
-                if let Some(places) = &self.env.places {
-                    places.add(*next);
-                }
-                Some(*next)
-            };
+            let place = known.map_or_else(
+                || {
+                    *next = next.saturating_add(1);
+                    added.push((key.clone(), *next));
+                    Some(*next)
+                },
+                |entry| {
+                    entry.wake.notify_one();
+                    entry.place
+                },
+            );
             if let Some(place) = place {
                 order.push((key, place));
             }
@@ -556,6 +580,10 @@ impl Supervisor {
             let held = self.gather.held_for(&key);
             let mut lane = template.lane_of(key, place);
             lane.take_held(held);
+            // the gate is made only now: a follow that panicked earlier leaves no gate without a lane
+            if let Some(places) = &self.env.places {
+                places.add(place);
+            }
             self.spawn_lane(lane);
         }
     }

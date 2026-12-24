@@ -953,11 +953,13 @@ async fn queued_counts_each_record_that_is_still_owed_once() {
 struct Watch {
     flusher: OnceLock<Weak<Flusher>>,
     queued: Arc<Mutex<Vec<u64>>>,
+    panics: bool,
 }
 
 struct WatchSpan {
     flusher: Option<Arc<Flusher>>,
     queued: Arc<Mutex<Vec<u64>>>,
+    panics: bool,
 }
 
 impl Tracer for Watch {
@@ -977,6 +979,7 @@ impl Tracer for Watch {
         Box::new(WatchSpan {
             flusher: self.flusher.get().and_then(Weak::upgrade),
             queued: Arc::clone(&self.queued),
+            panics: self.panics,
         })
     }
 }
@@ -989,6 +992,10 @@ impl Span for WatchSpan {
     }
 
     fn set(&mut self, key: &'static str, value: Attr) {
+        assert!(
+            !(self.panics && key == "semaphore.exporter.events" && value != Attr::Int(0)),
+            "the span double panics"
+        );
         if let Some(flusher) = &self.flusher
             && key == "semaphore.exporter.events"
             && value != Attr::Int(0)
@@ -1019,4 +1026,99 @@ async fn queued_holds_every_record_of_a_flush_that_starts() {
     flusher.flush(&ManualWaiter::new()).await;
     assert_eq!(*watch.queued.lock().unwrap(), [3]);
     assert_eq!(flusher.state().queued, 0);
+}
+
+#[tokio::test]
+async fn counts_taken_by_a_flush_that_panics_before_sending_are_counted_as_lost() {
+    let ledger = Arc::new(UsageLedger::new());
+    let flusher = Arc::new(flusher(
+        &ledger,
+        &Arc::new(MemoryUsageSink::new()),
+        FlushSettings::default(),
+    ));
+    flusher.set_tracer(Arc::new(Watch {
+        panics: true,
+        ..Watch::default()
+    }));
+    count(&ledger, "tenant", "a", 10);
+    count(&ledger, "tenant", "b", 10);
+    let flushing = Arc::clone(&flusher);
+    let ended = tokio::spawn(async move { flushing.flush(&ManualWaiter::new()).await }).await;
+    assert!(matches!(ended, Err(error) if error.is_panic()));
+    flusher.recover();
+    assert_eq!(
+        (
+            flusher.stats().dropped(),
+            flusher.state().usage_lost,
+            flusher.owed_count(),
+            flusher.state().queued
+        ),
+        (2, 2, 0, 0)
+    );
+}
+
+/// Loses every answer; its settlement says nothing at first and panics once armed.
+#[derive(Default)]
+struct SettlePanics(AtomicBool);
+
+impl UsageSink for SettlePanics {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        _: &'a [UsageRecord],
+        _: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(async { Err(UsageError::Lost(AttemptId(1))) })
+    }
+
+    fn settle(&self, _: AttemptId) -> BoxFuture<'_, Settlement> {
+        Box::pin(async {
+            assert!(
+                !self.0.load(Ordering::SeqCst),
+                "the settlement double panics"
+            );
+            Settlement::Unknown
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_flush_that_panics_every_time_keeps_no_more_than_the_bound() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(SettlePanics::default());
+    let flusher = Arc::new(Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<SettlePanics>::clone(&sink),
+        FlushSettings {
+            max_queued: Some(2),
+            // no backoff: nothing ticks the waiter of the first flush
+            retry: RetrySettings {
+                max_attempts: 1,
+                ..quick_retry().retry
+            },
+            ..FlushSettings::default()
+        },
+    ));
+    count(&ledger, "tenant", "parked", 1);
+    flusher.flush(&ManualWaiter::new()).await;
+    sink.0.store(true, Ordering::SeqCst);
+    // a stop already asked: the run is one last flush
+    let (_stop, stopped) = watch::channel(true);
+    for (at, flag) in (2..).zip(["a", "b", "c", "d"]) {
+        count(&ledger, "tenant", flag, at);
+        let (running, stopped) = (Arc::clone(&flusher), stopped.clone());
+        let ended =
+            tokio::spawn(async move { running.run(&ManualWaiter::new(), stopped).await }).await;
+        assert!(matches!(ended, Err(error) if error.is_panic()), "{flag}");
+        flusher.recover();
+    }
+    assert_eq!(
+        (flusher.state().queued, flusher.stats().dropped()),
+        (3, 2),
+        "one parked record, two owed, the two oldest dropped"
+    );
 }
