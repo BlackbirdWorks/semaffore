@@ -314,7 +314,7 @@ sed 's/^DA:4,2/DA:4,0/' "$work/cov/full.info" > "$work/cov/plain.info"
 cat > "$work/cov/want" <<'WANT'
 ### Line coverage
 
-| Crate | Lines | Covered | Without the emulator tests |
+| Crate | Lines | Covered | Job `test` alone |
 |---|---|---|---|
 | a | 10 | 90.0% | 90.0% |
 | b | 8 | 37.5% | 25.0% |

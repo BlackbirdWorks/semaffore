@@ -248,7 +248,7 @@ meet the rule yet and new and changed code must.
   `app.rs` waits for each task on a bound). No detached task: from now on, review every `tokio::spawn`.
 - **Zero values:** `Default` only when the default is safe (a default that turns a protection off is not a default).
 - **Features are additive.** The one test feature is `emulator`.
-- **Edition and toolchain:** edition 2024 (`Cargo.toml`), toolchain pinned to 1.100.1 (`rust-toolchain.toml`). The
+- **Edition and toolchain:** edition 2024 (`Cargo.toml`), toolchain pinned to 1.101.0 (`rust-toolchain.toml`). The
   `rust-version` in `Cargo.toml` is the same: the pinned toolchain is the minimum, and both change together.
 - **Public API is documented with runnable examples** that CI tests (`cargo test --doc`). CI runs
   `cargo doc --no-deps --workspace` with `RUSTDOCFLAGS="-D warnings"` (job `doc`, `task doc`). Today many public items

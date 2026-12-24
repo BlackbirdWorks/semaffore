@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use semaffore::environment::{Environment, resolve};
-use semaffore_testhelpers::{free_port, scaled, signal_target};
+use semaffore_testhelpers::{clear_environment, free_port, scaled, signal_target};
 
 /// The bound of every wait, before the factor of a sanitized build (`SEMAFFORE_TEST_SLOW`) is applied.
 const BOUND: Duration = Duration::from_secs(20);
@@ -1681,8 +1681,7 @@ fn a_variable_that_is_not_utf8_is_refused_with_its_name() {
         let site = Site::new(free_port(), "");
         let log = site.dir.path().join("relay.log");
         let file = std::fs::File::create(&log).unwrap();
-        let mut child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
-            .env_clear()
+        let mut child = clear_environment(&mut Command::new(env!("CARGO_BIN_EXE_semaffore")))
             .env("SEMAPHORE_CONFIG", site.config())
             .env(case.variable, std::ffi::OsStr::from_bytes(b"\xff\xfe"))
             .stdout(Stdio::from(file.try_clone().unwrap()))

@@ -49,7 +49,7 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci
+          shared-key: clippy
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Lint
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
@@ -72,7 +72,8 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci
+          # Its own cache: RUSTDOCFLAGS is part of the key, so no other job saves one this job could restore.
+          shared-key: doc
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the docs
         run: cargo doc --locked --no-deps --workspace
@@ -90,13 +91,28 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
+      # The one job that saves the cache of the instrumented build; `emulator`, `differential` and `provider-tests`
+      # restore it. The only features of the workspace (`emulator`) enable no dependency.
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci
+          shared-key: instrumented
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install cargo-llvm-cov
+        run: .github/ci-scripts/install-llvm-cov.sh
       - name: Test (golden, corpus, replay)
-        run: cargo test --locked --workspace
+        run: .github/ci-scripts/coverage.sh test "$RUNNER_TEMP/lcov.info"
+      # the instrumented run has no doc tests (they need nightly there), so they run here
+      - name: Test the examples of the docs
+        run: cargo test --locked --workspace --doc
+      - name: Keep the line coverage for the job `coverage`
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-test
+          path: ${{ runner.temp }}/lcov.info
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
 
   provider-tests:
     name: provider-tests
@@ -114,8 +130,10 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: instrumented
+          save-if: false
+      - name: Install cargo-llvm-cov
+        run: .github/ci-scripts/install-llvm-cov.sh
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -141,9 +159,16 @@ jobs:
         with:
           dotnet-version: "9.0.x"
       - name: Run the provider suites
-        run: provider_tests/run.sh
+        run: .github/ci-scripts/coverage.sh provider-tests "$RUNNER_TEMP/lcov.info"
+      - name: Keep the line coverage for the job `coverage`
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-provider-tests
+          path: ${{ runner.temp }}/lcov.info
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
 
-  # The rows behind the `emulator` feature start their own containers (gopherstack and valkey, both public images).
   emulator:
     name: emulator
     runs-on: ubuntu-24.04
@@ -160,23 +185,26 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: instrumented
+          save-if: false
+      - name: Install cargo-llvm-cov
+        run: .github/ci-scripts/install-llvm-cov.sh
       - name: Pull the images
         run: |
           # gopherstack 1.10.4 and valkey 9.1, by digest
           docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Test against the emulators
-        run: |
-          cargo test --locked -p semaffore --features emulator --test emulator
-          cargo test --locked -p semaffore-valkey --features emulator --test valkey
-          cargo test --locked -p semaffore --features emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
+        run: .github/ci-scripts/coverage.sh emulator "$RUNNER_TEMP/lcov.info"
+      - name: Keep the line coverage for the job `coverage`
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-emulator
+          path: ${{ runner.temp }}/lcov.info
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
 
-  # The Go relay (semaphore, pinned image) and this build run over the same S3 emulator bucket and Valkey, get the same
-  # requests, and their answers are compared (crates/semaffore/tests/differential.rs); both follow the segments that the
-  # Go SDK writes, and the SDK reads their usage counts (sdk_data.rs). The image is pulled here, so a missing image fails
-  # the job instead of skipping the tests.
   differential:
     name: differential
     runs-on: ubuntu-24.04
@@ -193,8 +221,10 @@ jobs:
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: instrumented
+          save-if: false
+      - name: Install cargo-llvm-cov
+        run: .github/ci-scripts/install-llvm-cov.sh
       # the tests build tools/sdkwriter, the Go SDK that writes their segments
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -208,7 +238,15 @@ jobs:
           docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Compare the two relays
-        run: cargo test --locked -p semaffore --features emulator --test differential --test sdk_data -- --nocapture
+        run: .github/ci-scripts/coverage.sh differential "$RUNNER_TEMP/lcov.info"
+      - name: Keep the line coverage for the job `coverage`
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-differential
+          path: ${{ runner.temp }}/lcov.info
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
 
   deny:
     name: deny
@@ -355,38 +393,6 @@ jobs:
             exit 1
           fi
 
-  # A report, not a gate: shared runners are noisy, the real comparison is `bench/compare`. Not part of `ci-ok`.
-  bench:
-    name: bench
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the pinned toolchain
-        run: rustup toolchain install
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: bench
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Run the benchmarks
-        shell: bash  # bash -e -o pipefail: a failed benchmark fails the step even though tee follows
-        run: cargo bench --locked -p semaffore-bench --bench evaluation --bench request -- --warm-up-time 1 --measurement-time 2 | tee "$RUNNER_TEMP/bench.txt"
-      - name: Write the numbers to the job summary
-        run: |
-          {
-            echo '### Evaluation and request benchmarks (report only, shared runner)'
-            echo '```'
-            grep -E 'time:|^[a-z0-9_]+$' "$RUNNER_TEMP/bench.txt"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
   fuzz:
     name: fuzz
     runs-on: ubuntu-24.04
@@ -438,72 +444,52 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Line coverage of all the tests, the `emulator` ones included, and beside it that of the tests
-  # that need no container. The job summary has a row for each crate and the uncovered lines of every file under 90%;
-  # `lcov.info` is kept as an artifact and sent to Codecov when the CODECOV_TOKEN secret exists. Part of
-  # `ci-ok`: the tests and the report must succeed. No percentage is enforced, and the upload cannot fail the job (forks
-  # and Dependabot have no token). Local equivalent: task coverage.
+  # Runs no test. Merges the lcov file of each job that runs tests and fails under the floor of line coverage
+  # (.github/ci-scripts/coverage.sh); the job summary has a row for each crate, beside it the figure of the job `test`
+  # alone, and the uncovered lines of every file under 90%. `lcov.info` is kept and sent to Codecov when the
+  # CODECOV_TOKEN secret exists; the upload cannot fail the job (forks and Dependabot have no token).
   coverage:
     name: coverage
+    needs: [test, emulator, differential, provider-tests]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     permissions:
       contents: read
     env:
-      CARGO_LLVM_COV_VERSION: "0.9.4"
-      CARGO_LLVM_COV_SHA256: "bbb821cd0a04d712d80a667724b86139373fdf534e51cdbf158ece6d90613267"
       HAS_CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN != '' }}
-      # Several tests end a relay process with a signal that leaves it no time to write its profile. In continuous mode
-      # (`%c`, which on Linux needs relocatable counters) the counters live in the profile file as the process runs.
-      RUSTFLAGS: -Cllvm-args=-runtime-counter-relocation
-      LLVM_PROFILE_FILE_NAME: semaffore-%p-%m%c.profraw
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install the pinned toolchain
+      - name: Install lcov
         run: |
-          rustup toolchain install
-          rustup component add llvm-tools-preview
-      - name: Cache cargo
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lcov
+      - name: Fetch the line coverage of the test jobs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          shared-key: coverage
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Install cargo-llvm-cov
+          pattern: coverage-*
+          path: ${{ runner.temp }}/parts
+      # every part by name, so that a missing one fails the step
+      - name: Merge
         run: |
-          curl -sSfL -o "$RUNNER_TEMP/llvm-cov.tgz" \
-            "https://github.com/taiki-e/cargo-llvm-cov/releases/download/v${CARGO_LLVM_COV_VERSION}/cargo-llvm-cov-x86_64-unknown-linux-musl.tar.gz"
-          echo "${CARGO_LLVM_COV_SHA256}  $RUNNER_TEMP/llvm-cov.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/llvm-cov.tgz" -C "$RUNNER_TEMP" cargo-llvm-cov
-      # the tests build tools/sdkwriter, the Go SDK that writes their segments
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: tools/sdkwriter/go.mod
-          cache-dependency-path: tools/sdkwriter/go.sum
-      - name: Pull the images
-        run: |
-          # semaphore v1.15.0, gopherstack 1.10.4 and valkey 9.1, by digest (as the emulator and differential jobs)
-          docker pull ghcr.io/blackbirdworks/semaphore@sha256:d610110b56daf391af9ac65ae1cd695f08247ae6eee61db6aaa0b9ecc3a40523
-          docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
-          docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
-      # one run of each test: lcov.info has all of them, plain.info those without the emulator tests. Outside the checkout,
-      # or the Codecov action would find and upload that one as well.
-      - name: Test with coverage
-        run: CARGO_LLVM_COV="$RUNNER_TEMP/cargo-llvm-cov" .github/ci-scripts/coverage.sh "$RUNNER_TEMP/plain.info"
+          .github/ci-scripts/coverage.sh merge lcov.info "$RUNNER_TEMP"/parts/coverage-{test,emulator,differential,provider-tests}/lcov.info
       # the numbers are readable here and in the log whether or not Codecov processes the upload
       - name: Write the line coverage to the job summary
         shell: bash  # bash -e -o pipefail: a failed report fails the step even though tee follows
-        run: python3 .github/ci-scripts/coverage-report.py lcov.info "$RUNNER_TEMP/plain.info" | tee -a "$GITHUB_STEP_SUMMARY"
+        run: python3 .github/ci-scripts/coverage-report.py lcov.info "$RUNNER_TEMP/parts/coverage-test/lcov.info" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Require 90% of the lines
+        run: .github/ci-scripts/coverage.sh gate lcov.info
       - name: Keep lcov.info
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-lcov
           path: lcov.info
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
       - name: Upload coverage to Codecov
         continue-on-error: true
         if: ${{ !cancelled() && env.HAS_CODECOV_TOKEN == 'true' }}

@@ -40,7 +40,7 @@ retry() {
 
 if [ -z "${RELAY_BIN:-}" ]; then
   cargo build --locked -p semaffore
-  target=$(cargo metadata --locked --no-deps --format-version 1 | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')
+  target=$(cargo metadata --locked --no-deps --format-version 1 | jq -r .target_directory)
   RELAY_BIN=$target/debug/semaffore
 fi
 export RELAY_BIN
