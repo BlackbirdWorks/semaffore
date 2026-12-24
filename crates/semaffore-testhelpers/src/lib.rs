@@ -714,6 +714,9 @@ pub async fn probe_store(
 
 /// [`Segments::checked_by_object`] for documents that came with no object: each document is a file of its own.
 ///
+/// A file is told apart by the address of its document: keep every document alive until the last call that must not
+/// share with it.
+///
 /// ```
 /// use std::sync::Arc;
 /// use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, SystemTicker};
