@@ -363,6 +363,7 @@ fn a_request_is_in_the_exported_request_duration_metric() {
 }
 
 fn request_duration_over(tls: bool) {
+    let case = if tls { "TLS" } else { "cleartext" };
     let collector = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", collector.local_addr().unwrap());
     let (exports, exported) = mpsc::channel();
@@ -402,7 +403,7 @@ fn request_duration_over(tls: bool) {
     let config = site.config();
     let env = [("SEMAPHORE_CONFIG", config.to_str().unwrap())];
     let mut relay = Relay::start(site.dir.path(), &[], &env);
-    assert!(ready(&mut relay, ops), "{}", relay.output());
+    assert!(ready(&mut relay, ops), "{case}: {}", relay.output());
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream.set_read_timeout(Some(scaled(BOUND))).unwrap();
     let request = "POST /ofrep/v1/evaluate/flags/absent HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
@@ -418,7 +419,7 @@ fn request_duration_over(tls: bool) {
     let code: u16 = answer.split(' ').nth(1).unwrap().parse().unwrap();
     // the stop flushes the metrics
     relay.signal("TERM");
-    assert_eq!(relay.code(), Some(0), "{}", relay.output());
+    assert_eq!(relay.code(), Some(0), "{case}: {}", relay.output());
 
     let mut metrics = Vec::new();
     while let Ok(request) = exported.recv_timeout(scaled(BOUND)) {
@@ -431,7 +432,7 @@ fn request_duration_over(tls: bool) {
     }
     assert!(
         holds(&metrics, b"http.server.request.duration"),
-        "no metrics export held the request duration"
+        "{case}: no metrics export held the request duration"
     );
     let want: [(&str, &str); 5] = [
         ("http.request.method", "POST"),
@@ -443,7 +444,7 @@ fn request_duration_over(tls: bool) {
     for (key, value) in want {
         assert!(
             holds(&metrics, &string_attribute(key, value)),
-            "{key}={value} is not in the export"
+            "{case}: {key}={value} is not in the export"
         );
     }
     // `AnyValue { int_value }`, a varint of two bytes for a status
@@ -455,9 +456,12 @@ fn request_duration_over(tls: bool) {
     .concat();
     assert!(
         holds(&metrics, &status),
-        "status {code} is not in the export"
+        "{case}: status {code} is not in the export"
     );
-    assert!(!holds(&metrics, b"error.type"), "Go sets no error.type");
+    assert!(
+        !holds(&metrics, b"error.type"),
+        "{case}: Go sets no error.type"
+    );
     // Go names the server only by a configured name, and the relay configures none
     for absent in [b"server.address".as_slice(), b"server.port"] {
         assert!(!holds(&metrics, absent), "the request names no server");
@@ -2044,3 +2048,301 @@ fn info_shows_a_rejected_reload_as_semaphore_does() {
         );
     }
 }
+
+/// A row of the start line: what is set, and what the log then says.
+struct StartLine {
+    name: &'static str,
+    env: &'static [(&'static str, &'static str)],
+    endpoint: bool,
+    logged: &'static [&'static str],
+    absent: &'static [&'static str],
+    warns: bool,
+}
+
+fn start_lines() -> [StartLine; 6] {
+    [
+        StartLine {
+            name: "traces and metrics",
+            warns: false,
+            env: &[],
+            endpoint: true,
+            logged: &[
+                "\"enabled\":true",
+                "\"service_name\":\"semaffore\"",
+                "\"service_name_source\":\"default\"",
+                "\"propagators\":",
+                "\"traces.exporter\":\"otlp\"",
+                "\"traces.protocol\":\"http/protobuf\"",
+                "\"traces.endpoint\":\"127.0.0.1:1\"",
+                "\"traces.source\":\"bootstrap\"",
+                "\"traces.sampler\":\"parentbased_always_on\"",
+                "\"traces.sampler_source\":\"default\"",
+                "\"metrics.endpoint\":\"127.0.0.1:1\"",
+                "\"trusted_caller\":false",
+            ],
+            absent: &["otlp_header_names", "\"reason\"", "sampler_configured"],
+        },
+        StartLine {
+            name: "traces only",
+            warns: false,
+            env: &[("OTEL_METRICS_EXPORTER", "none")],
+            endpoint: true,
+            logged: &["\"traces.exporter\":\"otlp\"", "\"metrics\":\"off\""],
+            absent: &["metrics.exporter"],
+        },
+        StartLine {
+            name: "off",
+            warns: false,
+            env: &[],
+            endpoint: false,
+            logged: &[
+                "\"enabled\":false",
+                "\"reason\":\"no endpoint or exporter configured\"",
+                "\"trusted_caller\":false",
+            ],
+            absent: &["service_name", "traces", "metrics"],
+        },
+        StartLine {
+            name: "switched off with an endpoint set",
+            warns: true,
+            env: &[("OTEL_SDK_DISABLED", "true")],
+            endpoint: true,
+            logged: &[
+                "\"reason\":\"OTEL_SDK_DISABLED=true\"",
+                "tracing is configured but no span can leave the relay",
+                "an endpoint is set but OTEL_SDK_DISABLED=true: no span is exported",
+            ],
+            absent: &[],
+        },
+        StartLine {
+            name: "a sampler that keeps nothing",
+            warns: true,
+            env: &[("OTEL_TRACES_SAMPLER", "always_off")],
+            endpoint: true,
+            logged: &["the sampler always_off keeps no trace"],
+            absent: &[],
+        },
+        StartLine {
+            name: "header names without their values",
+            warns: false,
+            env: &[(
+                "OTEL_EXPORTER_OTLP_HEADERS",
+                "x-team=@VALUE@,x-auth=@VALUE@",
+            )],
+            endpoint: true,
+            logged: &["\"otlp_header_names\":\"[\\\"x-auth\\\", \\\"x-team\\\"]\""],
+            absent: &["otlp_header_names_left_out"],
+        },
+    ]
+}
+
+/// Rows of the start line whose entries are not header names: what stands before their `=` is a secret.
+fn unnamed_header_lines() -> [StartLine; 3] {
+    [
+        StartLine {
+            name: "a padded token without a header name",
+            warns: false,
+            env: &[("OTEL_EXPORTER_OTLP_HEADERS", "@VALUE@=")],
+            endpoint: true,
+            logged: &["\"otlp_header_names_left_out\":1"],
+            absent: &["otlp_header_names\""],
+        },
+        StartLine {
+            name: "a twice padded token without a header name",
+            warns: false,
+            env: &[("OTEL_EXPORTER_OTLP_HEADERS", "@VALUE@==")],
+            endpoint: true,
+            logged: &["\"otlp_header_names_left_out\":1"],
+            absent: &["otlp_header_names\""],
+        },
+        StartLine {
+            name: "a comma in a value before a padded piece, and a name that is no header name",
+            warns: false,
+            env: &[(
+                "OTEL_EXPORTER_OTLP_HEADERS",
+                "x-auth=abc,@VALUE@==,a/@VALUE@=b",
+            )],
+            endpoint: true,
+            logged: &[
+                "\"otlp_header_names\":\"[\\\"x-auth\\\"]\"",
+                "\"otlp_header_names_left_out\":2",
+            ],
+            absent: &[],
+        },
+    ]
+}
+
+/// Rows of the logged endpoint: host and port, or a fixed text when they can not be told apart from user info.
+fn endpoint_lines() -> [StartLine; 5] {
+    [
+        StartLine {
+            name: "a slash in the password",
+            warns: false,
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://user:12/@VALUE@@127.0.0.1:1",
+            )],
+            endpoint: false,
+            logged: &[
+                "\"traces.endpoint\":\"invalid\"",
+                "\"metrics.endpoint\":\"invalid\"",
+            ],
+            absent: &["user:12"],
+        },
+        StartLine {
+            name: "an at sign in the password",
+            warns: false,
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://user:@VALUE@@@VALUE@@127.0.0.1:1",
+            )],
+            endpoint: false,
+            logged: &[
+                "\"traces.endpoint\":\"127.0.0.1:1\"",
+                "\"metrics.endpoint\":\"127.0.0.1:1\"",
+            ],
+            absent: &[],
+        },
+        StartLine {
+            name: "an endpoint that does not parse",
+            warns: false,
+            env: &[("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:@VALUE@")],
+            endpoint: false,
+            logged: &[
+                "\"traces.endpoint\":\"invalid\"",
+                "\"metrics.endpoint\":\"invalid\"",
+            ],
+            absent: &[],
+        },
+        StartLine {
+            name: "an endpoint with a user and a password",
+            warns: false,
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://user:@VALUE@@127.0.0.1:1/v1",
+            )],
+            endpoint: false,
+            logged: &[
+                "\"traces.endpoint\":\"127.0.0.1:1\"",
+                "\"metrics.endpoint\":\"127.0.0.1:1\"",
+            ],
+            absent: &[],
+        },
+        StartLine {
+            name: "an at sign in a path that dot segments remove",
+            warns: false,
+            env: &[(
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "http://@VALUE@/x@127.0.0.1:1/..",
+            )],
+            endpoint: false,
+            logged: &[
+                "\"traces.endpoint\":\"invalid\"",
+                "\"metrics.endpoint\":\"invalid\"",
+            ],
+            absent: &[],
+        },
+    ]
+}
+
+/// The names of the headers are those of the signals that are on.
+fn signal_header_lines() -> [StartLine; 3] {
+    [
+        StartLine {
+            name: "metrics headers next to traces headers",
+            warns: false,
+            env: &[
+                ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-trace=@VALUE@"),
+                ("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "x-metric=@VALUE@"),
+            ],
+            endpoint: true,
+            logged: &["\"otlp_header_names\":\"[\\\"x-metric\\\", \\\"x-trace\\\"]\""],
+            absent: &["otlp_header_names_left_out"],
+        },
+        StartLine {
+            name: "metrics off names no metrics header",
+            warns: false,
+            env: &[
+                ("OTEL_METRICS_EXPORTER", "none"),
+                ("OTEL_EXPORTER_OTLP_HEADERS", "x-all=@VALUE@"),
+                ("OTEL_EXPORTER_OTLP_METRICS_HEADERS", "x-metric=@VALUE@"),
+            ],
+            endpoint: true,
+            logged: &["\"otlp_header_names\":\"[\\\"x-all\\\"]\""],
+            absent: &["x-metric"],
+        },
+        StartLine {
+            name: "traces off names no traces header",
+            warns: false,
+            env: &[
+                ("OTEL_TRACES_EXPORTER", "none"),
+                ("OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-trace=@VALUE@"),
+                ("OTEL_EXPORTER_OTLP_HEADERS", "x-all=@VALUE@"),
+            ],
+            endpoint: true,
+            logged: &["\"otlp_header_names\":\"[\\\"x-all\\\"]\""],
+            absent: &["x-trace"],
+        },
+    ]
+}
+
+/// The one line at the start that says what telemetry is on (Go `LogStart`): the names of the OTLP headers, never a
+/// value.
+#[test]
+fn the_start_says_what_telemetry_is_on() {
+    let value = String::from_utf8(
+        base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            HEADER_VALUE_BASE64,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let cases = start_lines()
+        .into_iter()
+        .chain(unnamed_header_lines())
+        .chain(endpoint_lines())
+        .chain(signal_header_lines());
+    for case in cases {
+        let port = free_port();
+        let site = Site::new(port, &shutdown("0s"));
+        if case.endpoint {
+            let written = site.bootstrap(port, &shutdown("0s"));
+            site.write(&format!(
+                "{written}observability:\n  tracing: {{otlpEndpoint: \"http://127.0.0.1:1\"}}\n"
+            ));
+        }
+        let config = site.config();
+        let env: Vec<(&str, String)> = case
+            .env
+            .iter()
+            .map(|(name, text)| (*name, text.replace("@VALUE@", &value)))
+            .chain([("SEMAPHORE_CONFIG", config.to_str().unwrap().to_owned())])
+            .collect();
+        let env: Vec<(&str, &str)> = env.iter().map(|(n, v)| (*n, v.as_str())).collect();
+        let mut relay = Relay::start(site.dir.path(), &[], &env);
+        assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
+        let output = relay.output();
+        let line = output
+            .lines()
+            .find(|line| line.contains("\"message\":\"OpenTelemetry\""))
+            .unwrap_or_else(|| panic!("{}: no start line in {output}", case.name));
+        assert!(line.contains("\"level\":\"INFO\""), "{}: {line}", case.name);
+        for text in case.logged {
+            assert!(output.contains(text), "{}: {text} in {output}", case.name);
+        }
+        for text in case.absent {
+            assert!(!line.contains(text), "{}: {text} in {line}", case.name);
+        }
+        assert_eq!(
+            output.contains("no span can leave"),
+            case.warns,
+            "{}: {output}",
+            case.name
+        );
+        assert!(!output.contains(&value), "{}: {output}", case.name);
+    }
+}
+
+/// A header value of the start line row.
+const HEADER_VALUE_BASE64: &str = "Y29sbGVjdG9yLXRva2Vu";

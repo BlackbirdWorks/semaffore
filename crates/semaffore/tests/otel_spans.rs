@@ -17,13 +17,17 @@ use axum::http::{Request, StatusCode};
 use axum::routing::{any, post};
 use base64::Engine;
 use opentelemetry::trace::{SpanKind, Status};
+use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
+use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use semaffore_core::segments::{Command, MetaRead, Reply, StoreError};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, SourceError};
 use semaffore_core::state::Registry;
 use semaffore_core::trace::{Component, SharedTracer, SpanEnd};
+use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
 use semaffore_http::traced::Traced;
-use semaffore_otel::{OtelTracer, Settings};
+use semaffore_otel::{OtelTracer, Settings, Variables};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
 const TRACE: &str = "4bf92f3577b34da6a3ce929d0e0e4736";
@@ -38,7 +42,7 @@ fn settings(trusted: bool, skip: &[&str]) -> Settings {
         trusted_caller: trusted,
         version: "test".to_owned(),
         ca_pem: None,
-        variables: semaffore_otel::Variables::default(),
+        variables: Variables::default(),
     }
 }
 
@@ -438,7 +442,7 @@ async fn body_sizes_protocol_version_and_bounded_fields_as_the_go_relay_records(
     let request = Request::builder()
         .method("POST")
         .uri("/echo")
-        .version(axum::http::Version::HTTP_2)
+        .version(http::Version::HTTP_2)
         .header("host", "relay.local")
         .body(Body::from("twelve bytes"))
         .unwrap();
@@ -1414,4 +1418,105 @@ async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_t
         })
         .collect();
     assert_eq!(got, [vec![], vec![checks[1].span_context.span_id()]]);
+}
+
+/// A request that meets a time limit has a status in the duration metric, as in semaphore: the 400 it is answered with
+/// when its body did not arrive, else the 200 the writer of semaphore starts with. A request that is dropped without an
+/// answer has the 400 when its body was not read to the end.
+#[tokio::test(start_paused = true)]
+async fn a_cut_request_has_a_status_in_the_duration_metric() {
+    struct Case {
+        name: &'static str,
+        request: &'static str,
+        answer: &'static str,
+        want: (u64, &'static str),
+    }
+    let cases = [
+        Case {
+            name: "the body does not arrive within the read limit",
+            request: "POST /stuck HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc",
+            answer: "HTTP/1.1 400 Bad Request",
+            want: (1, "400"),
+        },
+        Case {
+            name: "the answer is not written within the write limit",
+            request: "POST /stuck HTTP/1.1\r\nHost: x\r\nContent-Length: 3\r\n\r\nabc",
+            answer: "",
+            want: (1, "200"),
+        },
+        Case {
+            name: "cut before the body was read, with no answer",
+            request: "POST /unread HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc",
+            answer: "",
+            want: (1, "400"),
+        },
+    ];
+    for case in cases {
+        let metrics = InMemoryMetricExporter::default();
+        let provider = SdkMeterProvider::builder()
+            .with_reader(PeriodicReader::builder(metrics.clone()).build())
+            .build();
+        let tracer = OtelTracer::with_simple_exporter(
+            &Settings::from_bootstrap(None, "v1", Variables::default()),
+            InMemorySpanExporter::default(),
+        )
+        .with_meter_provider(&provider);
+        let shared: SharedTracer = Arc::new(tracer);
+        let routes = Router::new()
+            .route(
+                "/stuck",
+                post(|_body: axum::body::Bytes| async { std::future::pending::<()>().await }),
+            )
+            .route(
+                "/unread",
+                post(|| async { std::future::pending::<()>().await }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tokio::spawn(serve_any(
+            listener,
+            Traced::new(routes, shared),
+            None,
+            Limits::api(false, DEFAULT_DRAIN),
+            async {
+                let _ = stopped.await;
+            },
+        ));
+        let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
+        client.write_all(case.request.as_bytes()).await.unwrap();
+        let mut answer = Vec::new();
+        let _ = client.read_to_end(&mut answer).await;
+        let answer = String::from_utf8_lossy(&answer);
+        assert_eq!(
+            answer.split("\r\n").next(),
+            Some(case.answer),
+            "{}",
+            case.name
+        );
+        drop(stop);
+        server.await.unwrap().unwrap();
+
+        provider.force_flush().unwrap();
+        let mut got = Vec::new();
+        for batch in metrics.get_finished_metrics().unwrap() {
+            for scope in batch.scope_metrics() {
+                for metric in scope.metrics() {
+                    let AggregatedMetrics::F64(MetricData::Histogram(histogram)) = metric.data()
+                    else {
+                        panic!("{}: not a histogram", case.name);
+                    };
+                    for point in histogram.data_points() {
+                        let status = point
+                            .attributes()
+                            .find(|kv| kv.key.as_str() == "http.response.status_code")
+                            .map(|kv| kv.value.to_string());
+                        got.push((point.count(), status));
+                    }
+                }
+            }
+        }
+        let want = (case.want.0, Some(case.want.1.to_owned()));
+        assert_eq!(got, vec![want], "{}", case.name);
+    }
 }

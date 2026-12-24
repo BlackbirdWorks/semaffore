@@ -1,5 +1,5 @@
-//! Runtime metrics over OTLP: process memory, CPU, threads and the tokio runtime. No application metrics, no
-//! Prometheus (Go `OtelService.InitMetrics` starts the Go runtime metrics the same way).
+//! Metrics over OTLP: process memory, CPU, threads and the tokio runtime, and the meter provider on which the tracer
+//! records `http.server.request.duration` when traces are on too. No Prometheus (Go `OtelService.InitMetrics`).
 
 use std::time::Duration;
 

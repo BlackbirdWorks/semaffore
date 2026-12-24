@@ -1436,7 +1436,9 @@ impl Telemetry {
         let tracing = bootstrap.observability.tracing.as_ref();
         let traces_on = semaffore_otel::enabled(tracing, variables);
         let metrics_on = semaffore_otel::metrics_enabled(tracing, variables);
+        let info = describe::of_bootstrap(bootstrap, variables);
         if !traces_on && !metrics_on {
+            describe::log_start(&info, tracing, variables);
             return Ok(Self {
                 tracer: None,
                 otel: None,
@@ -1473,6 +1475,7 @@ impl Telemetry {
         .await
         .map_err(|_| WireError::Telemetry("building the exporters did not finish".to_owned()))?;
         let (otel, metrics) = built?;
+        describe::log_start(&info, tracing, variables);
         let tracer: Option<SharedTracer> = otel.clone().map(|otel| {
             let shared: SharedTracer = otel;
             shared
