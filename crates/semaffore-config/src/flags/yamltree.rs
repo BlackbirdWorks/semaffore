@@ -622,6 +622,22 @@ impl Tree {
         })
     }
 
+    /// The line of each key of the root mapping.
+    pub(super) fn root_lines(&self) -> BTreeMap<String, usize> {
+        let Some(root) = self.root else {
+            return BTreeMap::new();
+        };
+        self.walking.set(true);
+        let entries = self
+            .entries(root, Keys::Strings, 0, false)
+            .unwrap_or_default();
+        self.walking.set(false);
+        entries
+            .into_iter()
+            .map(|(name, _, _, key)| (name.to_owned(), self.place(key).0))
+            .collect()
+    }
+
     fn place(&self, id: Id) -> (usize, usize) {
         self.places.get(id).copied().unwrap_or(TAG_AT)
     }

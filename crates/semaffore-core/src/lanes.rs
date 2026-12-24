@@ -176,14 +176,20 @@ const MSG_LOST_CLAIM: &str =
 /// What the flag sets that are served have claimed.
 #[derive(Default)]
 struct Claims<'a> {
-    keys: Vec<&'a ApiKey>,
-    public_flags: BTreeSet<&'a str>,
+    keys: Vec<(&'a ApiKey, &'a str)>,
+    public_flags: BTreeMap<&'a str, &'a str>,
+}
+
+/// What a flag set lost its claim to, and the flag set that holds it. No key.
+pub(crate) enum Lost {
+    ApiKey { holder: String },
+    PublicFlag { flag: String, holder: String },
 }
 
 impl<'a> Claims<'a> {
     /// semaphore `assignClaims`: the claims of a flag set are taken all together. One that names an API key, or (with
     /// no keys) a public flag key, of an earlier flag set is not served at all and claims none.
-    fn take(&mut self, entry: &'a LaneEntry) -> bool {
+    fn take(&mut self, entry: &'a LaneEntry) -> Result<(), Lost> {
         let keys = entry
             .state
             .as_ref()
@@ -194,14 +200,28 @@ impl<'a> Claims<'a> {
             .filter(|_| keys.is_empty())
             .flat_map(|state| state.flags.keys().map(String::as_str))
             .collect();
-        if keys.iter().any(|key| self.keys.contains(&key))
-            || public.iter().any(|flag| self.public_flags.contains(flag))
+        if let Some((_, holder)) = keys
+            .iter()
+            .find_map(|key| self.keys.iter().find(|(held, _)| *held == key))
         {
-            return false;
+            return Err(Lost::ApiKey {
+                holder: (*holder).to_owned(),
+            });
         }
-        self.keys.extend(keys);
-        self.public_flags.extend(public);
-        true
+        if let Some((flag, holder)) = public
+            .iter()
+            .find_map(|flag| self.public_flags.get_key_value(flag))
+        {
+            return Err(Lost::PublicFlag {
+                flag: (*flag).to_owned(),
+                holder: (*holder).to_owned(),
+            });
+        }
+        let name = entry.name.as_str();
+        self.keys.extend(keys.iter().map(|key| (key, name)));
+        self.public_flags
+            .extend(public.into_iter().map(|flag| (flag, name)));
+        Ok(())
     }
 }
 
@@ -224,7 +244,7 @@ type Merged = (
 pub(crate) fn resolve<'a, T>(
     placed: impl Iterator<Item = (&'a LaneEntry, T)>,
     unconfirmed: impl Iterator<Item = (&'a LaneEntry, T)>,
-) -> (Placed<'a, T>, BTreeSet<String>) {
+) -> (Placed<'a, T>, BTreeMap<String, Lost>) {
     let mut entries: Vec<(u8, &LaneEntry, T)> = placed
         .map(|(entry, with)| (u8::from(entry.yields), entry, with))
         .collect();
@@ -232,7 +252,7 @@ pub(crate) fn resolve<'a, T>(
     let mut names: BTreeSet<&str> = BTreeSet::new();
     let mut claims = Claims::default();
     let mut stands = vec![false; entries.len()];
-    let mut lost = BTreeSet::new();
+    let mut lost = BTreeMap::new();
     for turn in 0..=2 {
         for ((of, entry, _), stands) in entries.iter().zip(&mut stands) {
             if *of != turn {
@@ -242,8 +262,8 @@ pub(crate) fn resolve<'a, T>(
                 tracing::warn!("a flag set name is defined twice, the first definition wins");
                 continue;
             }
-            if !claims.take(entry) {
-                lost.insert(entry.name.clone());
+            if let Err(claim) = claims.take(entry) {
+                lost.insert(entry.name.clone(), claim);
                 continue;
             }
             names.insert(entry.name.as_str());
@@ -862,7 +882,7 @@ impl Gather {
                 empty,
             ),
             where_is,
-            (lost, served),
+            (lost.into_keys().collect(), served),
             stood,
         )
     }

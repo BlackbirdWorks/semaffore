@@ -39,6 +39,28 @@ ported and tested against semaphore's own documents. There is no server yet.
   case-insensitive string operators of targeting queries use the same mapping, so a value with one of these letters can
   match here and not in semaphore.
 
+## Checking files before upload
+
+`semaffore check <bootstrap.yaml> [folder]` reads the files with the code the relay reads them with. The folder is laid
+out as the bucket or directory of the flag connections: each of them is read from it. Without a folder only the
+bootstrap file is checked. No connection is dialled, no secret reference is resolved and nothing is written.
+
+```shell
+$ semaffore check bootstrap.yaml ./bucket
+error: flags/checkout.yaml: line 1: new-cart.defaultRule: missing default rule (named by flagsets/checkout.yaml)
+warning: flags/search.yaml: unknown key ranking.colour is ignored
+```
+
+It tells every problem of every flag set file and of the files they name, the flag set files that lose a name, API key
+or public flag key to another one, and, as warnings, the keys that are ignored. The `SEMAPHORE_*` overrides apply as at
+a start. A start can still fail for what a check does not look at: secrets, certificates and the stores.
+
+| exit code | meaning |
+|---|---|
+| 0 | nothing is wrong; there may be warnings |
+| 1 | at least one problem |
+| 2 | wrong arguments |
+
 ## Build, test, lint
 
 Uses [Task](https://taskfile.dev). Set `CARGO_TARGET_DIR` to build outside the repository.

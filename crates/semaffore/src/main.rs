@@ -1,4 +1,5 @@
 //! `SEMAPHORE_CONFIG=<bootstrap.yaml> semaffore`: the relay, configured by the file and the variables of semaphore.
+//! `semaffore check <bootstrap.yaml> [folder]`: the same readers over local files.
 
 use std::io::Write;
 use std::process::ExitCode;
@@ -8,6 +9,7 @@ use semaffore::app;
 use semaffore::environment::{Environment, resolve};
 
 // used by the library of this package
+use clap as _;
 use jiff as _;
 use semaffore_config as _;
 use semaffore_eval as _;
@@ -19,10 +21,11 @@ use tracing_subscriber as _;
 const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
 
 fn main() -> ExitCode {
-    // the one argument: the release checks run `--version`
+    // `check`, or the one argument of the release checks, `--version`
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [] => {}
+        [first, ..] if first == "check" => return semaffore::check::command(args),
         [only] if only == "--version" => {
             let _ = writeln!(
                 std::io::stdout(),

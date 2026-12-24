@@ -15,6 +15,7 @@
 //! - what is wrong is told by `Loader::tell_problems`: once while it lasts, after a second complete pass for content
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
+pub mod check;
 mod offload;
 mod prefetch;
 
@@ -139,6 +140,8 @@ struct Problem {
     flag_set: Option<String>,
     /// The label of the flag set file that names the file (a child only).
     owner: Option<String>,
+    /// The kind of the file and its identity, for [`Loader::check`] to read it again.
+    object: Option<(&'static str, ObjectId)>,
 }
 
 impl Problem {
@@ -325,7 +328,7 @@ const fn invalid(reason: String) -> (ProblemKind, String) {
 
 /// A file that a flag set file names: what it holds, for its label, and the object.
 struct Child<'a> {
-    of: &'a str,
+    of: &'static str,
     id: &'a ObjectId,
 }
 
@@ -1260,6 +1263,10 @@ pub struct Loader {
     reload: Option<watch::Receiver<Vec<SetSource>>>,
     /// The flag sets that were told to have lost a claim (only a loader with no lane decides claims itself).
     told_lost: BTreeSet<String>,
+    /// The flag sets of the last pass that another file's claim or name left out, for [`Loader::check`].
+    clashes: Vec<(Option<ObjectId>, String)>,
+    /// The problems of the files of a flag set that failed as a whole, which the log does not tell one by one.
+    collapsed: BTreeMap<String, Vec<(String, Problem)>>,
 }
 
 impl std::fmt::Debug for Loader {
@@ -1412,6 +1419,8 @@ impl Loader {
             outbox: None,
             reload: None,
             told_lost: BTreeSet::new(),
+            clashes: Vec::new(),
+            collapsed: BTreeMap::new(),
         }
     }
 
@@ -1999,6 +2008,7 @@ impl Loader {
                 kept,
                 flag_set: None,
                 owner: None,
+                object: Some(("set", id.clone())),
             },
         );
     }
@@ -2020,6 +2030,7 @@ impl Loader {
                 kept,
                 flag_set: Some(owner.set_name.to_owned()),
                 owner: Some(owner.set_label.to_owned()),
+                object: Some((of, id.clone())),
             },
         );
     }
@@ -3406,6 +3417,7 @@ impl Loader {
             kept: self.held_of(def).is_some(),
             flag_set: Some(def.name.clone()),
             owner: Some(def.label.clone()),
+            object: None,
         };
         self.note(def.label.clone(), problem);
         true
@@ -3443,6 +3455,7 @@ impl Loader {
                     kept: self.held_of(def).is_some(),
                     flag_set: Some(owner.set_name.to_owned()),
                     owner: Some(owner.set_label.to_owned()),
+                    object: None,
                 };
                 self.note(child_label(owner, kind, &id), problem);
                 return true;
@@ -3881,6 +3894,13 @@ impl Loader {
                 let name = file.strip_prefix(&prefix).unwrap_or(file);
                 format!("{name}: {}", problem.reason)
             });
+        let dropped = self
+            .pass_problems
+            .iter()
+            .filter(|(file, _)| file.starts_with(&prefix))
+            .map(|(file, problem)| (file.clone(), problem.clone()))
+            .collect::<Vec<_>>();
+        self.collapsed.insert(def.label.clone(), dropped);
         self.pass_problems
             .retain(|file, _| !file.starts_with(&prefix));
         let reason = first.or_else(|| {
@@ -3900,6 +3920,7 @@ impl Loader {
                     kept,
                     flag_set: Some(def.name.clone()),
                     owner: None,
+                    object: None,
                 },
             );
         }
@@ -4737,6 +4758,8 @@ impl Loader {
         self.found_set_files = None;
         self.incomplete = false;
         self.round.begin(only);
+        self.clashes.clear();
+        self.collapsed.clear();
         let defs = Box::pin(self.discover(&mut failures, only)).await;
         let unlisted = self.nothing_listed();
         if let Some(report) = self.keep_published(failures).await {
@@ -4752,6 +4775,11 @@ impl Loader {
         let mut skipped: BTreeSet<ObjectId> = BTreeSet::new();
         for def in &defs {
             if names.contains(&def.name) {
+                let first = defs.iter().find(|first| first.name == def.name);
+                self.clashes.push((
+                    def.file.clone(),
+                    check::name_taken(&def.name, first.and_then(|first| first.file.as_ref())),
+                ));
                 // the file was read, or it stands in with what it said before
                 if def.standing == Standing::Current || def.standing == Standing::BadKeys {
                     skipped.extend(def.file.clone());
@@ -4780,7 +4808,8 @@ impl Loader {
         } else {
             let claimants = entries.iter().map(|entry| (entry, ()));
             let (kept, lost) = lanes::resolve(claimants, std::iter::empty());
-            lanes::tell_lost(lost, &mut self.told_lost);
+            self.clashes.extend(check::lost_claims(&lost, &entries));
+            lanes::tell_lost(lost.into_keys().collect(), &mut self.told_lost);
             self.live = tokens_of(&entries);
             let unkept = kept.iter().filter_map(|(e, ())| e.unkept.as_ref());
             self.commit_stood(unkept.map(|unkept| unkept.token).collect());

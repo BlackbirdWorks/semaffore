@@ -197,7 +197,7 @@ fn request_limit(name: &str, configured: Option<i64>) -> Option<RequestLimit> {
 
 /// What the adapter of one connection gives the relay; a part it cannot give is absent.
 #[derive(Default)]
-struct Built {
+pub(crate) struct Built {
     /// Where flag and segments files are read.
     source: Option<Arc<dyn Source>>,
     /// Where segment lookups are made.
@@ -242,7 +242,7 @@ async fn build(
 }
 
 /// A `file` connection: a source, behind its request limit when it has one.
-fn build_file(name: &str, file: &FileConnection) -> Result<Built, WireError> {
+pub(crate) fn build_file(name: &str, file: &FileConnection) -> Result<Built, WireError> {
     let path = file
         .path
         .clone()
@@ -449,7 +449,7 @@ pub async fn from_bootstrap(
 }
 
 /// How many flag set files a place may hold (`flagSets.maxObjects`).
-fn max_objects(bootstrap: &Bootstrap) -> Option<usize> {
+pub(crate) fn max_objects(bootstrap: &Bootstrap) -> Option<usize> {
     let max = bootstrap.flag_sets.as_ref()?.max_objects?;
     usize::try_from(max).ok()
 }
@@ -481,7 +481,7 @@ pub fn with_cache(loader: Loader, dir: Option<String>) -> Loader {
 }
 
 /// The flag sets and the default set the loader reads.
-fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
+pub(crate) fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
     let set_sources = set_sources(bootstrap);
     let default_set = bootstrap.flags.as_ref().map(|flags| DefaultSet {
         segments: flags
@@ -545,7 +545,7 @@ fn store_wait(bootstrap: &Bootstrap) -> StoreWait {
 }
 
 /// `observability.tracing.spanAttributes`, empty when unset.
-fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
+pub(crate) fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
     let lists = bootstrap
         .observability
         .tracing
@@ -741,7 +741,7 @@ fn bucket(
 }
 
 /// The ops listener (semaphore `corehttp` listener settings: at most one with the role `ops`).
-fn ops_address(bootstrap: &Bootstrap) -> Result<Option<String>, WireError> {
+pub(crate) fn ops_address(bootstrap: &Bootstrap) -> Result<Option<String>, WireError> {
     let mut ops = bootstrap
         .server
         .listeners
@@ -761,7 +761,7 @@ fn ops_address(bootstrap: &Bootstrap) -> Result<Option<String>, WireError> {
 }
 
 /// The address of the api listener: one is served, so a second is refused and not left unbound.
-fn api_address(bootstrap: &Bootstrap) -> Result<String, WireError> {
+pub(crate) fn api_address(bootstrap: &Bootstrap) -> Result<String, WireError> {
     let mut api = bootstrap
         .server
         .listeners
@@ -776,7 +776,7 @@ fn api_address(bootstrap: &Bootstrap) -> Result<String, WireError> {
         .unwrap_or_else(|| DEFAULT_ADDRESS.to_owned()))
 }
 
-fn segment_setup(
+pub(crate) fn segment_setup(
     bootstrap: &Bootstrap,
     stores: BTreeMap<String, Arc<dyn Store>>,
     prefixes: BTreeMap<String, String>,
@@ -856,7 +856,7 @@ fn segment_options(dial_tracer: Option<DialTracer>) -> (PassTrace, GlideOptions)
     (pass_trace, options)
 }
 
-fn bootstrap_reads_flags_from(bootstrap: &Bootstrap, name: &str) -> bool {
+pub(crate) fn bootstrap_reads_flags_from(bootstrap: &Bootstrap, name: &str) -> bool {
     bootstrap
         .flag_sets
         .iter()
