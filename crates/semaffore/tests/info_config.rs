@@ -157,6 +157,20 @@ struct Setup {
     admin: Vec<ApiKey>,
 }
 
+/// Segments with no store: static segments alone are served.
+fn no_stores() -> SegmentSetup {
+    SegmentSetup {
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(SystemTicker::start()),
+        lru: None,
+        max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
+        states: ConnStates::default(),
+        call: CallBound::default(),
+    }
+}
+
 impl Relay {
     async fn start(setup: Setup) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -211,16 +225,7 @@ impl Relay {
         let loader = Loader::new(config, sources, Arc::clone(&registry), Arc::clone(&status))
             .with_clock(Arc::<Stepping>::clone(&clock))
             .with_refused_span_headers(&["x-team".to_owned()])
-            .with_segments(SegmentSetup {
-                stores: BTreeMap::new(),
-                prefixes: BTreeMap::new(),
-                clock: Arc::new(SystemTicker::start()),
-                lru: None,
-                max_id: 0,
-                normalize: semaffore_core::segments::Normalize::None,
-                states: ConnStates::default(),
-                call: CallBound::default(),
-            });
+            .with_segments(no_stores());
         let schedule = Arc::new(ManualWaiter::new());
         let (stop, stopped) = watch::channel(false);
         let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
@@ -388,7 +393,7 @@ type Step<'a> = (&'a str, Option<(&'a str, Option<&'a str>)>, &'a str);
 #[tokio::test]
 async fn info_config_is_semaphores_through_the_life_of_a_flag_file() {
     let relay = Relay::start(Setup {
-       segments: None,
+        segments: None,
         two: false,
         limit: None,
         admin: Vec::new(),
@@ -450,7 +455,7 @@ async fn info_config_shows_a_request_limit_and_two_sources_as_semaphore_does() {
     ];
     for (state, two, limit, want) in cases {
         let relay = Relay::start(Setup {
-           segments: None,
+            segments: None,
             two,
             limit,
             admin: Vec::new(),
@@ -464,7 +469,7 @@ async fn info_config_shows_a_request_limit_and_two_sources_as_semaphore_does() {
 #[tokio::test]
 async fn a_listing_that_fails_is_counted_and_told_until_one_works() {
     let relay = Relay::start(Setup {
-       segments: None,
+        segments: None,
         two: false,
         limit: None,
         admin: Vec::new(),
@@ -502,7 +507,7 @@ async fn a_listing_that_fails_is_counted_and_told_until_one_works() {
 #[tokio::test]
 async fn refused_requests_and_cache_saves_are_counted() {
     let relay = Relay::start(Setup {
-       segments: None,
+        segments: None,
         two: false,
         limit: Some(4),
         admin: Vec::new(),
@@ -530,7 +535,7 @@ async fn an_admin_key_collision_is_told_on_the_flag_set_as_semaphore_tells_it() 
     let secret = STANDARD.decode(STANDARD.encode("key-one")).unwrap();
     let admin = ApiKey::from(String::from_utf8(secret).unwrap());
     let relay = Relay::start(Setup {
-       segments: None,
+        segments: None,
         two: true,
         limit: None,
         admin: vec![admin],
@@ -683,7 +688,7 @@ async fn the_reason_of_a_repeated_api_key_holds_no_hash_of_it() {
     // not a subscriber of this thread only: another test can then leave the line of the problem disabled
     let logged = capture_logs();
     let relay = Relay::start(Setup {
-       segments: None,
+        segments: None,
         two: false,
         limit: None,
         admin: Vec::new(),
@@ -725,7 +730,7 @@ async fn a_flag_that_asks_for_a_refused_header_is_rejected_as_semaphore_says_it(
     const ASKS: &str = "asks:\n  variations: {a: true, b: false}\n  defaultRule: {variation: a}\n  \
                         spanAttributes: {requestHeaders: [x-team]}\n";
     let relay = Relay::start(Setup {
-       segments: None,
+        segments: None,
         two: false,
         limit: None,
         admin: Vec::new(),
@@ -782,7 +787,7 @@ async fn a_flag_that_asks_for_a_refused_header_is_rejected_as_semaphore_says_it(
 #[tokio::test(flavor = "multi_thread")]
 async fn last_reload_is_the_latest_event_when_the_clock_moves_back() {
     let relay = Relay::start(Setup {
-       segments: None,
+        segments: None,
         two: false,
         limit: None,
         admin: Vec::new(),
@@ -990,7 +995,7 @@ async fn a_segments_file_is_one_binding_however_many_flag_sets_and_places_name_i
         Case {
             name: "two places name one file",
             sets: &[("flagsets/s", &["x.yaml"]), ("more/t", &["x.yaml"])],
-            want: r#"{"live":1,"snapshots":[{"connection":"v","loaded":1,"stale":0,"missing":0,"neverLoaded":0,"members":3}],"heldMembers":3}"#,
+            want: r#"{"live":1,"snapshots":[{"connection":"v","loaded":1,"stale":0,"missing":0,"neverLoaded":0,"members":3}]}"#,
         },
         Case {
             name: "one set names a file of another and a file more",
@@ -998,12 +1003,21 @@ async fn a_segments_file_is_one_binding_however_many_flag_sets_and_places_name_i
                 ("flagsets/s", &["x.yaml"]),
                 ("flagsets/t", &["x.yaml", "y.yaml"]),
             ],
-            want: r#"{"live":2,"snapshots":[{"connection":"v","loaded":2,"stale":0,"missing":0,"neverLoaded":0,"members":5}],"heldMembers":5}"#,
+            want: r#"{"live":2,"snapshots":[{"connection":"v","loaded":2,"stale":0,"missing":0,"neverLoaded":0,"members":5}]}"#,
         },
     ];
     for case in cases {
         let want: Value = serde_json::from_str(case.want).unwrap();
-        assert_eq!(bindings_of(case.sets).await, want, "{}", case.name);
+        let mut got = bindings_of(case.sets).await;
+        // `heldMembers` is this relay's own (semaphore has no such key): a set that flag sets share counts once
+        let held = got.as_object_mut().unwrap().remove("heldMembers");
+        assert_eq!(
+            held.as_ref(),
+            Some(&want["snapshots"][0]["members"]),
+            "{}",
+            case.name
+        );
+        assert_eq!(got, want, "{}", case.name);
     }
 }
 
@@ -1070,16 +1084,7 @@ async fn a_reload_takes_the_first_definition_and_tells_a_conflict_once() {
             (name.to_owned(), files)
         })
         .collect();
-    let setup = SegmentSetup {
-        stores: BTreeMap::new(),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(SystemTicker::start()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
-        states: ConnStates::default(),
-        call: CallBound::default(),
-    };
+    let setup = no_stores();
     let config = LoaderConfig {
         unusable: BTreeMap::new(),
         set_sources: vec![source("flagsets", "flagsets/")],
@@ -1169,7 +1174,7 @@ async fn a_file_that_defines_a_name_twice_is_served_and_told() {
     ] {
         let logs = capture_logs();
         let relay = Relay::start(Setup {
-           segments: Some(segments),
+            segments: Some(segments),
             two: false,
             limit: None,
             admin: Vec::new(),
