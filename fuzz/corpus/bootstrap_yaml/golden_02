@@ -1,0 +1,8 @@
+version: 2
+connections:
+  r:
+    type: redis
+    addresses: ["cache.example.com:6379"]
+flagSets:
+  sources:
+    - {connection: r}

@@ -1,0 +1,5 @@
+%FOO x
+---
+f:
+  variations: {a: 1}
+  defaultRule: {variation: a}
