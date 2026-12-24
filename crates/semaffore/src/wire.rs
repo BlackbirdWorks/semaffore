@@ -226,11 +226,6 @@ async fn build(
     (pass_trace, options): (&PassTrace, &GlideOptions),
     var: &Lookup,
 ) -> Result<Built, WireError> {
-    if connection.serves().is_some_and(|serves| !serves.flags)
-        && bootstrap_reads_flags_from(bootstrap, name)
-    {
-        return Err(WireError::SourceNotBuilt(name.to_owned()));
-    }
     match connection {
         Connection::File(file) => build_file(name, file),
         Connection::S3(s3) => build_s3(name, s3, pass_trace, var).await,
@@ -314,6 +309,77 @@ async fn build_valkey(
     })
 }
 
+/// The refusals of the start that need nothing from outside the bootstrap file, in the order the start meets them.
+///
+/// Outside are secrets, files of the relay's host, sockets and stores. The start and `semaffore check` both call this,
+/// so a rule added here is asked by both.
+///
+/// # Errors
+///
+/// [`WireError`] with the message of the start.
+///
+/// ```
+/// use semaffore::wire::offline_rules;
+/// use semaffore_config::Bootstrap;
+///
+/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
+/// let bootstrap = Bootstrap::from_yaml_with(
+///     "version: 2\nconnections:\n  one: {type: s3, region: r, bucket: b, client: {retryMode: legacy}}\nflags: {sources: [{connection: one, key: a.json}]}\n",
+///     &Default::default(),
+/// )
+/// .unwrap();
+/// assert!(offline_rules(&bootstrap).await.is_err());
+/// # });
+/// ```
+pub async fn offline_rules(bootstrap: &Bootstrap) -> Result<(), WireError> {
+    if let Some(target) = exporter_target(bootstrap)? {
+        usage_layout(target.name, target.exporter)?;
+        ValkeyStore::rules(target.connection, target.valkey, &GlideOptions::default())?;
+        flush_settings(target.name, target.exporter)?;
+    }
+    for (name, connection) in &bootstrap.connections {
+        if connection.serves().is_some_and(|serves| !serves.flags)
+            && bootstrap_reads_flags_from(bootstrap, name)
+        {
+            return Err(WireError::SourceNotBuilt(name.clone()));
+        }
+        match connection {
+            Connection::File(file) => drop(build_file(name, file)?),
+            Connection::S3(s3) => S3Source::rules(name, s3)?,
+            Connection::Valkey(valkey) => {
+                ValkeyStore::rules(name, valkey, &GlideOptions::default())?;
+            }
+            Connection::Unsupported => {}
+        }
+    }
+    let address = api_address(bootstrap)?;
+    // for its refusals only
+    settings_of(bootstrap, None)?;
+    let ops = ops_address(bootstrap)?;
+    // a generated certificate needs nothing from outside; one of files or secrets is loaded by the start only. None
+    // is made here: the start logs the fingerprint of each one it makes, and makes only the one it serves
+    for (role, address) in [(Role::Api, Some(address)), (Role::Ops, ops)] {
+        if let Some(address) = address
+            && let Some((index, listener)) = listener_of(bootstrap, role)
+            && generates(listener)
+            && let Some(block) = tls_block(listener)
+            && let CertSource::SelfSigned(spec) =
+                cert_source(&block, index, &address, &|_| None, false).await?
+        {
+            spec.check()?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether the certificate of a listener is generated: it names no pair of files and no pair of secrets.
+fn generates(listener: &Listener) -> bool {
+    listener.tls.as_ref().is_none_or(|tls| {
+        let file = |f: &Option<String>| f.as_deref().is_some_and(|f| !f.is_empty());
+        !(file(&tls.cert_file) && file(&tls.key_file)) && (tls.cert.is_none() || tls.key.is_none())
+    })
+}
+
 /// Look at the root of every `file` connection, as the start of the relay does.
 ///
 /// # Errors
@@ -358,6 +424,7 @@ pub async fn from_bootstrap(
     var: &Lookup,
     tracer: Option<&SharedTracer>,
 ) -> Result<Parts, WireError> {
+    offline_rules(bootstrap).await?;
     let dial_tracer = tracer.map(|tracer| DialTracer(Arc::clone(tracer)));
     crate::unapplied::warn(&bootstrap.ignored);
     let usage = usage_exporter(bootstrap, dial_tracer.clone(), var).await?;
@@ -452,7 +519,7 @@ pub async fn from_bootstrap(
 }
 
 /// How many flag set files a place may hold (`flagSets.maxObjects`).
-fn max_objects(bootstrap: &Bootstrap) -> Option<usize> {
+pub(crate) fn max_objects(bootstrap: &Bootstrap) -> Option<usize> {
     let max = bootstrap.flag_sets.as_ref()?.max_objects?;
     usize::try_from(max).ok()
 }
@@ -506,7 +573,7 @@ pub(crate) fn places(bootstrap: &Bootstrap) -> ReloadedPlaces {
 }
 
 /// The flag sets and the default set the loader reads.
-fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
+pub(crate) fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
     let ReloadedPlaces {
         set_sources,
         default_set,
@@ -519,7 +586,7 @@ fn loader_config(bootstrap: &Bootstrap) -> LoaderConfig {
 }
 
 /// The settings of the HTTP surface from the bootstrap file.
-fn settings_of(
+pub(crate) fn settings_of(
     bootstrap: &Bootstrap,
     usage: Option<Arc<UsageLedger>>,
 ) -> Result<Settings, WireError> {
@@ -574,7 +641,7 @@ fn start_wait(bootstrap: &Bootstrap) -> StoreWait {
 }
 
 /// `observability.tracing.spanAttributes`, empty when unset.
-fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
+pub(crate) fn span_entries(bootstrap: &Bootstrap) -> SpanEntries {
     let lists = bootstrap
         .observability
         .tracing
@@ -665,7 +732,33 @@ async fn usage_exporter(
     dial_tracer: Option<DialTracer>,
     var: &Lookup,
 ) -> Result<Option<(Arc<UsageLedger>, Arc<Flusher>)>, WireError> {
-    // one exporter is served, the first by name
+    let Some(ExporterTarget {
+        name,
+        exporter,
+        connection,
+        valkey,
+    }) = exporter_target(bootstrap)?
+    else {
+        return Ok(None);
+    };
+    let target = (connection, valkey);
+    let sink = build_valkey_usage_sink((name, exporter), target, dial_tracer, var).await?;
+    let settings = flush_settings(name, exporter)?;
+    let ledger = Arc::new(UsageLedger::new());
+    let flusher = Arc::new(Flusher::new(name, Arc::clone(&ledger), sink, settings));
+    Ok(Some((ledger, flusher)))
+}
+
+/// The exporter that is served and the connection it writes to.
+struct ExporterTarget<'a> {
+    name: &'a str,
+    exporter: &'a semaffore_config::Exporter,
+    connection: &'a str,
+    valkey: &'a ValkeyConnection,
+}
+
+/// The exporter of the file: one is served, the first by name.
+fn exporter_target(bootstrap: &Bootstrap) -> Result<Option<ExporterTarget<'_>>, WireError> {
     let Some((name, exporter)) = bootstrap.exporters.iter().next() else {
         return Ok(None);
     };
@@ -677,30 +770,26 @@ async fn usage_exporter(
         .connection
         .as_deref()
         .ok_or_else(|| fail("connection is required"))?;
-    let sink = match exporter.kind {
-        ExporterKind::Valkey => match bootstrap.connections.get(connection) {
-            Some(Connection::Valkey(valkey)) => {
-                let target = (connection, valkey);
-                build_valkey_usage_sink((name, exporter), target, dial_tracer, var).await?
-            }
-            Some(Connection::File(_) | Connection::S3(_) | Connection::Unsupported) | None => {
-                return Err(fail("connection must name a valkey connection"));
-            }
-        },
+    let ExporterKind::Valkey = exporter.kind;
+    let valkey = match bootstrap.connections.get(connection) {
+        Some(Connection::Valkey(valkey)) => valkey,
+        Some(Connection::File(_) | Connection::S3(_) | Connection::Unsupported) | None => {
+            return Err(fail("connection must name a valkey connection"));
+        }
     };
-    let settings = flush_settings(name, exporter)?;
-    let ledger = Arc::new(UsageLedger::new());
-    let flusher = Arc::new(Flusher::new(name, Arc::clone(&ledger), sink, settings));
-    Ok(Some((ledger, flusher)))
+    Ok(Some(ExporterTarget {
+        name,
+        exporter,
+        connection,
+        valkey,
+    }))
 }
 
-/// The sink of a `valkey` exporter, on its own client.
-async fn build_valkey_usage_sink(
-    (name, exporter): (&str, &semaffore_config::Exporter),
-    (connection, valkey): (&str, &ValkeyConnection),
-    dial_tracer: Option<DialTracer>,
-    var: &Lookup,
-) -> Result<Arc<dyn UsageSink>, WireError> {
+/// What the buckets of a usage exporter keep and under which keys.
+fn usage_layout(
+    name: &str,
+    exporter: &semaffore_config::Exporter,
+) -> Result<(Retention, Layout), WireError> {
     let defaults = Retention::default();
     let retention = Retention {
         hourly: bucket(
@@ -725,6 +814,17 @@ async fn build_valkey_usage_sink(
     }
     let layout = Layout::new(exporter.key_prefix.as_deref().unwrap_or_default())
         .map_err(|_| WireError::Exporter(name.to_owned(), "keyPrefix must not hold a brace"))?;
+    Ok((retention, layout))
+}
+
+/// The sink of a `valkey` exporter, on its own client.
+async fn build_valkey_usage_sink(
+    (name, exporter): (&str, &semaffore_config::Exporter),
+    (connection, valkey): (&str, &ValkeyConnection),
+    dial_tracer: Option<DialTracer>,
+    var: &Lookup,
+) -> Result<Arc<dyn UsageSink>, WireError> {
+    let (retention, layout) = usage_layout(name, exporter)?;
     // the exporter's own client: the local endpoint of the segments may be read-only while the writes go elsewhere
     let options = GlideOptions {
         default_io_timeout: Some(EXPORTER_TIMEOUT),
@@ -834,7 +934,7 @@ fn api_address(bootstrap: &Bootstrap) -> Result<String, WireError> {
         .unwrap_or_else(|| DEFAULT_ADDRESS.to_owned()))
 }
 
-fn segment_setup(
+pub(crate) fn segment_setup(
     bootstrap: &Bootstrap,
     stores: BTreeMap<String, Arc<dyn Store>>,
     prefixes: BTreeMap<String, String>,
@@ -968,6 +1068,22 @@ fn listener_of(bootstrap: &Bootstrap, role: Role) -> Option<(usize, &Listener)> 
         .find(|(_, l)| l.role.unwrap_or(Role::Api) == role)
 }
 
+/// The TLS settings of a listener, none for one that serves no TLS: `h2` alone asks for TLS with a generated
+/// certificate.
+fn tls_block(listener: &Listener) -> Option<Tls> {
+    if listener.tls.is_none() && !listener.protocols.contains(&Protocol::H2) {
+        return None;
+    }
+    Some(listener.tls.clone().unwrap_or(Tls {
+        self_signed: None,
+        cert_file: None,
+        key_file: None,
+        min_version: None,
+        cert: None,
+        key: None,
+    }))
+}
+
 /// The certificate of the listener of `role` when it serves TLS: it has a `tls` block or the protocol `h2`
 /// (`corehttp.usesTLS`). Without files or secrets the certificate is generated.
 async fn listener_identity(
@@ -980,22 +1096,14 @@ async fn listener_identity(
     let Some((index, listener)) = listener_of(bootstrap, role) else {
         return Ok(None);
     };
-    if listener.tls.is_none() && !listener.protocols.contains(&Protocol::H2) {
+    let Some(block) = tls_block(listener) else {
         return Ok(None);
-    }
-    let block = listener.tls.clone().unwrap_or(Tls {
-        self_signed: None,
-        cert_file: None,
-        key_file: None,
-        min_version: None,
-        cert: None,
-        key: None,
-    });
+    };
     let name = match role {
         Role::Api => "api",
         Role::Ops => "ops",
     };
-    let source = cert_source(&block, index, address, var).await?;
+    let source = cert_source(&block, index, address, var, true).await?;
     let tls = TlsSettings {
         name: name.to_owned(),
         source,
@@ -1016,6 +1124,7 @@ async fn cert_source(
     index: usize,
     address: &str,
     var: &Lookup,
+    of_host: bool,
 ) -> Result<CertSource, WireError> {
     if let (Some(cert_file), Some(key_file)) = (
         block.cert_file.as_deref().filter(|f| !f.is_empty()),
@@ -1038,10 +1147,15 @@ async fn cert_source(
             host.trim_start_matches('[').trim_end_matches(']')
         })
         .to_owned();
-    let hostname = tokio::fs::read_to_string("/proc/sys/kernel/hostname")
-        .await
-        .ok()
-        .map(|name| name.trim().to_owned());
+    // a file of the host: for a certificate that is served, never for the offline rules
+    let hostname = if of_host {
+        tokio::fs::read_to_string("/proc/sys/kernel/hostname")
+            .await
+            .ok()
+            .map(|name| name.trim().to_owned())
+    } else {
+        None
+    };
     Ok(CertSource::SelfSigned(SelfSignedSpec {
         bind_host,
         hosts: block
