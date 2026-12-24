@@ -127,9 +127,10 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 18. Clones are written out (`.clone()`), never hidden in a closure to quiet the borrow checker. Prefer `&str`, `Cow<'_,
     str>` and `Vec::with_capacity` where the need is plain. No object pools for request data. Check: review.
 19. Panics: the HTTP layer catches a handler panic and logs it; every background task catches and logs a panic, so
-    the relay keeps serving. A flag source lane keeps its state and carries on; the usage flusher does not: after its
-    panic is logged, usage counts are no longer written (`app.rs`). Check: `crates/semaffore-http/src/server.rs`,
-    `crates/semaffore-core/src/poll.rs`, `panic_catch.rs`.
+    the relay keeps serving. A flag source lane keeps its state and carries on; the usage flusher is run again after one
+    flush interval, and the counts it had in hand at the panic are counted as dropped and are not sent again
+    (`app.rs`, `flush.rs`). Check: `crates/semaffore-http/src/server.rs`, `crates/semaffore-core/src/poll.rs`,
+    `crates/semaffore-core/src/guard.rs`, `panic_catch.rs`.
 20. Axum: handlers are `async` and return a `Result` with one central error type that renders the response; shared state
     is a state struct, not a global; CPU-bound or blocking work goes through `tokio::task::spawn_blocking`; tower layers
     carry timeouts and panic catching. Check: review.

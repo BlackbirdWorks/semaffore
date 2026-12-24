@@ -11,7 +11,7 @@ use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use jiff::Timestamp;
 use semaffore_config::{ApiKey, UnknownKeys, constant_time_eq};
 use semaffore_eval::{PreparedFlag, Queries};
@@ -1037,6 +1037,32 @@ pub struct Collisions {
     pub disabled_admin_keys: usize,
 }
 
+/// semaphore `startCutDetail`: what is said of a read that the start bound cut.
+pub const START_CUT: &str = "the read took longer than the start deadline allowed";
+
+/// What the first pull still waits for, as the last merge saw it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartPlaces {
+    /// The places of `flagSets.sources` that were never read, by their configured names (semaphore
+    /// `Consumer.neverRead`). One of them at the start bound fails the start; the `flags` block is never one.
+    pub never_read: Vec<String>,
+    /// The `flags` block while its first look runs, as `flags connection/place` (its first entry).
+    pub block_waiting: Option<String>,
+    /// The restored flag sets of the block that are served while it waits (semaphore: `restoredUnconfirmed`).
+    pub block_restored: usize,
+    /// The read of the block that the start bound cut, until the block answers or goes.
+    pub block_cut: Option<String>,
+}
+
+/// What the start bound tells the merge of the places.
+struct BoundHook(Box<dyn Fn() + Send + Sync>);
+
+impl std::fmt::Debug for BoundHook {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BoundHook")
+    }
+}
+
 /// Readiness facts, written by the loader and the shutdown, read by the probes.
 #[derive(Debug)]
 pub struct Status {
@@ -1044,6 +1070,9 @@ pub struct Status {
     /// The unread places only wait for their first look: none has failed.
     only_waiting: AtomicBool,
     start_timed_out: AtomicBool,
+    ended_at_bound: AtomicBool,
+    start_places: ArcSwapOption<StartPlaces>,
+    bound_hook: OnceLock<BoundHook>,
     first_pass: AtomicBool,
     unread: AtomicBool,
     degraded: AtomicBool,
@@ -1117,6 +1146,9 @@ impl Default for Status {
             bootstrapped: AtomicBool::new(false),
             only_waiting: AtomicBool::new(false),
             start_timed_out: AtomicBool::new(false),
+            ended_at_bound: AtomicBool::new(false),
+            start_places: ArcSwapOption::default(),
+            bound_hook: OnceLock::new(),
             first_pass: AtomicBool::new(false),
             unread: AtomicBool::new(false),
             degraded: AtomicBool::new(false),
@@ -1322,6 +1354,62 @@ impl Status {
         self.start_timed_out.load(Ordering::Acquire)
     }
 
+    /// What the first pull still waits for; none before the places are known.
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// assert!(Status::new().start_places().is_none());
+    /// ```
+    #[must_use]
+    pub fn start_places(&self) -> Option<Arc<StartPlaces>> {
+        self.start_places.load_full()
+    }
+
+    pub(crate) fn publish_start_places(&self, places: StartPlaces) {
+        self.start_places.store(Some(Arc::new(places)));
+    }
+
+    /// The start bound left a place unread: `/readyz` says `degraded`.
+    pub(crate) fn degraded_at_bound(&self) {
+        self.degraded.store(true, Ordering::Release);
+    }
+
+    /// Call `hook` when the start bound ends the first pull: one merge of places runs over a status.
+    pub(crate) fn on_bound(&self, hook: impl Fn() + Send + Sync + 'static) {
+        let _ = self.bound_hook.set(BoundHook(Box::new(hook)));
+    }
+
+    /// End the first pull at `startTimeout`, when every flag set source was read and only the `flags` block is left
+    /// (semaphore `Consumer.readyAtBound`): the relay is ready, `degraded`.
+    ///
+    /// ```
+    /// use semaffore_core::state::{Readiness, Status};
+    ///
+    /// let status = Status::new();
+    /// status.end_first_pull_at_bound();
+    /// assert_eq!(status.readiness(), Readiness::Ready("degraded"));
+    /// assert!(status.flag_sources_read() && status.ended_at_bound());
+    /// ```
+    pub fn end_first_pull_at_bound(&self) {
+        // no pass ended: nothing is known to be empty
+        if !self.first_pass.load(Ordering::Acquire) {
+            self.empty.store(false, Ordering::Release);
+        }
+        self.degraded.store(true, Ordering::Release);
+        self.ended_at_bound.store(true, Ordering::Release);
+        if let Some(hook) = self.bound_hook.get() {
+            (hook.0)();
+        }
+        self.passes_tx.send_modify(|_| {});
+    }
+
+    /// Whether [`Status::end_first_pull_at_bound`] was called.
+    #[must_use]
+    pub fn ended_at_bound(&self) -> bool {
+        self.ended_at_bound.load(Ordering::Acquire)
+    }
+
     /// Record one pass: what stayed unread, whether it is degraded and whether nothing is served.
     pub fn pass_done(&self, unread: bool, degraded: bool, empty: bool) {
         self.unread.store(unread, Ordering::Release);
@@ -1371,14 +1459,15 @@ impl Status {
         // (`starting`, `flag-source-unread`); a gated connection is named once the first pull is complete
         // (`firstPullWait`), so a source that fails its first read is not hidden by the wait. The passes run while the
         // wait lasts, so both orders are reached in the running relay
-        if !self.first_pass.load(Ordering::Acquire) {
+        let ended = self.ended_at_bound();
+        if !ended && !self.first_pass.load(Ordering::Acquire) {
             return Readiness::NotReady(if self.bootstrapped.load(Ordering::Acquire) {
                 "waiting-for-flag-sets"
             } else {
                 "starting"
             });
         }
-        if self.unread.load(Ordering::Acquire) {
+        if !ended && self.unread.load(Ordering::Acquire) {
             // semaphore `waitingReason`: a source that only waits for its first look has not failed
             return Readiness::NotReady(if self.only_waiting.load(Ordering::Acquire) {
                 "waiting-for-flag-sets"
@@ -1402,10 +1491,12 @@ impl Status {
         }
     }
 
-    /// Has the first pass read every flag source (the start deadline of the flag sources concerns only this)?
+    /// Is the first pull over: a pass read every flag source, or the start bound ended it (the start deadline of the
+    /// flag sources concerns only this)?
     #[must_use]
     pub fn flag_sources_read(&self) -> bool {
-        self.first_pass.load(Ordering::Acquire) && !self.unread.load(Ordering::Acquire)
+        self.ended_at_bound()
+            || self.first_pass.load(Ordering::Acquire) && !self.unread.load(Ordering::Acquire)
     }
 
     /// `/startupz`: the bootstrap file is applied, whatever the flag sources do (semaphore `Readiness.Started`).

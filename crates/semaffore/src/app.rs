@@ -30,7 +30,7 @@ use semaffore_core::secret::Lookup;
 use semaffore_core::segments::SegmentSetup;
 use semaffore_core::segments::Stores;
 use semaffore_core::source::Source;
-use semaffore_core::state::{Registry, Status};
+use semaffore_core::state::{Registry, START_CUT, Status};
 use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_eval::Clock;
 use semaffore_http::listen::{Counted, Limits, TlsListener, serve_any};
@@ -74,7 +74,7 @@ pub enum RunError {
         /// The I/O error.
         source: io::Error,
     },
-    /// The flag sources were not all read inside `startTimeout`: the start ends with this, as semaphore's does
+    /// A source of `flagSets.sources` was not read inside `startTimeout`: the start ends with this, as semaphore's does
     /// (`Core.failStart` wraps `ErrStartFailed` around `flagdata.StartError`).
     #[error("the start failed: the start timeout is over and a flag source was never read")]
     StartTimeout,
@@ -980,14 +980,52 @@ fn spawn_checkers(
         .collect()
 }
 
-/// The start fails at `startTimeout` when the flag sources were not all read; after that this never resolves.
+/// semaphore `Consumer.expire`: the start bound is over with the first pull still open.
+fn end_at_bound(status: &Status, deadline: Duration) -> Result<(), RunError> {
+    let places = status.start_places();
+    status.time_out_start();
+    match places.as_deref() {
+        // every flag set source was read: the `flags` block is waited for no longer
+        Some(places) if places.never_read.is_empty() => {
+            if let Some(read) = &places.block_waiting {
+                // semaphore cuts the read at the bound and reports the flag set as not usable
+                tracing::warn!(
+                    file = "the flags section of the bootstrap file",
+                    reason = %format_args!("{read}: {START_CUT}"),
+                    keptPrevious = false,
+                    serving = "the flag set is not served until the file is fixed",
+                    flagSet = "default",
+                    "flag data: a flag set file is not usable"
+                );
+            }
+            status.end_first_pull_at_bound();
+            Ok(())
+        }
+        places => {
+            // semaphore `Consumer.noteTimeout`: the one line of the bound, with the bound in force, so that an
+            // operator sees which value ended the start, and the sources by their configured names
+            tracing::error!(
+                startTimeout = ?deadline,
+                sources = ?places.map_or(&[][..], |places| &places.never_read),
+                "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
+            );
+            Err(RunError::StartTimeout)
+        }
+    }
+}
+
+/// The start fails at `startTimeout` when a source of `flagSets.sources` was never read.
+///
+/// A `flags` block that has not answered by then fails nothing: the relay is ready without it. After that this never
+/// resolves.
 ///
 /// It covers only the first read of the flag sources (semaphore `flagdata` `Consumer`): it never reports a connection.
 /// The wait for the connections owns its own deadline (`Gate`): while it waits, the connection that does not answer
 /// ends the start at its own bound with its own text, so this deadline does not fall before it.
 ///
 /// # Errors
-/// [`RunError::StartTimeout`] when the deadline fell and a flag source was still unread, and no stop was asked.
+/// [`RunError::StartTimeout`] when the deadline fell and a flag set source was never read, or no place was looked at,
+/// and no stop was asked.
 ///
 /// # Examples
 ///
@@ -1032,14 +1070,7 @@ pub async fn start_watchdog(
         () = expired => {
             // a source read just as the deadline fell made the start
             if !status.flag_sources_read() {
-                // semaphore `Consumer.noteTimeout`: the one line of the bound
-                // the bound in force, so that an operator sees which value ended the start
-                tracing::error!(
-                    startTimeout = ?deadline,
-                    "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
-                );
-                status.time_out_start();
-                return Err(RunError::StartTimeout);
+                end_at_bound(&status, deadline)?;
             }
         }
         () = read => {}
