@@ -27,12 +27,9 @@ builds:
       - --release
       - --locked
       - -p=semaffore
-    # Reproducible: the binary file time is the commit time (the workflow sets SOURCE_DATE_EPOCH from it), and no build
-    # or registry path stays in the binary: the checkout becomes `.`, the home directory (cargo registry, rustup)
-    # becomes `/home`, the target directory becomes `/target`.
+    # Reproducible: the binary file time is the commit time (the workflow sets SOURCE_DATE_EPOCH from it), and the
+    # release profile keeps build and registry paths out of the binary (`trim-paths` in Cargo.toml).
     mod_timestamp: "{{ .CommitTimestamp }}"
-    env:
-      - RUSTFLAGS=--remap-path-prefix={{ .Env.HOME }}=/home --remap-path-prefix={{ abs "." }}=. --remap-path-prefix={{ abs "target" }}=/target
 
 archives:
   - id: semaffore

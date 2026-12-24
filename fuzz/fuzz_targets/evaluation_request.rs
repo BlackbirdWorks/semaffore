@@ -179,10 +179,10 @@ fn parse(data: &[u8]) -> Option<Input> {
     };
     let mut headers = HeaderMap::new();
     for line in lines.take(MAX_HEADERS) {
-        let at = line.iter().position(|byte| *byte == b':')?;
-        let name = HeaderName::from_bytes(&line[..at]).ok()?;
+        let (name, value) = line.split_once(|byte| *byte == b':')?;
+        let name = HeaderName::from_bytes(name).ok()?;
         // the server takes the blanks around a value away before a handler sees it
-        let value = HeaderValue::from_bytes(line[at + 1..].trim_ascii()).ok()?;
+        let value = HeaderValue::from_bytes(value.trim_ascii()).ok()?;
         headers.append(name, value);
     }
     Some(Input {

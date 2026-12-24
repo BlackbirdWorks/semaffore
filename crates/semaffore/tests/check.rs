@@ -21,7 +21,7 @@ use semaffore_core::loader::Loader;
 use semaffore_core::poll::{Schedule, Spread, TimerWaiter, Waiter, run_lanes};
 use semaffore_core::state::{Registry, Status};
 use semaffore_otel::Variables;
-use semaffore_testhelpers::scaled;
+use semaffore_testhelpers::{clear_environment, scaled};
 use tokio::sync::watch;
 
 const BOOTSTRAP: &str = "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
@@ -68,8 +68,7 @@ fn run(args: &[&str]) -> Ran {
 }
 
 fn run_with_variables(args: &[&str], variables: &[(&str, &str)]) -> Ran {
-    let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
-        .env_clear()
+    let output = clear_environment(&mut Command::new(env!("CARGO_BIN_EXE_semaffore")))
         .envs(variables.iter().copied())
         .arg("check")
         .args(args)
@@ -818,8 +817,7 @@ fn check_takes_a_path_that_is_not_utf8() {
     let file = dir.path().join(OsStr::from_bytes(b"boot\xff.yaml"));
     std::fs::write(&file, BOOTSTRAP).unwrap();
     let relay = |first: &[&OsStr]| {
-        Command::new(env!("CARGO_BIN_EXE_semaffore"))
-            .env_clear()
+        clear_environment(&mut Command::new(env!("CARGO_BIN_EXE_semaffore")))
             .args(first)
             .output()
             .unwrap()
@@ -1219,8 +1217,7 @@ fn a_flag_file_named_as_the_bootstrap_file_cannot_forge_a_line() {
         "bootstrap.yaml",
         "\"a\\nwarning: forged\":\n  variations: {a: 1}\n",
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
-        .env_clear()
+    let output = clear_environment(&mut Command::new(env!("CARGO_BIN_EXE_semaffore")))
         .current_dir(dir.path())
         .args(["check", "bootstrap.yaml", "bucket"])
         .output()

@@ -288,9 +288,9 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
         // by exact value (semaphore's `IntOperation`): 5.5 is not 5, and 1e30 is above every integer
         Literal::Int(want) => match left {
             Operand::Int(have) => from_ordering(op, have.cmp(want)),
-            Operand::Float(have) => cmp_float_int(have, *want).map_or_else(
+            Operand::Float(have) => cmp_float_int(have, *want).map_or(
                 // NaN is unordered, not an error: only `ne` holds
-                || Some(matches!(op, CompareOp::Ne)),
+                Some(matches!(op, CompareOp::Ne)),
                 |ord| from_ordering(op, ord),
             ),
             Operand::Missing | Operand::Bool(_) | Operand::Str(_) | Operand::Other => None,
