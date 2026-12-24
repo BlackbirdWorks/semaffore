@@ -16,6 +16,7 @@ use crate::overrides::Overrides;
 use crate::rules::SourceEntry;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
 use crate::spanattr::{check_header_name, check_span_header};
+use crate::streaming::{Collector, EventStream, InProcess, Streams};
 use crate::{ANY_KEYS, ENRICHMENT};
 
 /// The only schema version of the bootstrap file.
@@ -548,21 +549,21 @@ pub struct ConfigSync {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Server {
-    /// Ignored: no such endpoint here.
+    /// In-process evaluation: read and checked, not served yet.
     #[serde(default)]
-    pub in_process_evaluation: Unread,
-    /// Ignored: no change streams here.
-    #[serde(default)]
-    pub streams: Unread,
-    /// Ignored: no change streams here.
-    #[serde(default)]
-    pub ofrep_event_stream: Unread,
+    pub in_process_evaluation: InProcess,
+    /// Change streams: read and checked, not served yet.
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
+    pub streams: Streams,
+    /// Advertised change stream: read and checked, not served yet.
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
+    pub ofrep_event_stream: EventStream,
     /// Ignored: no such endpoint here.
     #[serde(default)]
     pub validate_flags: Unread,
-    /// Ignored: no such endpoint here.
-    #[serde(default)]
-    pub collector: Unread,
+    /// Data collector: read and checked, not served yet.
+    #[serde(default, deserialize_with = "crate::rules::null_default")]
+    pub collector: Collector,
     /// Unix socket of the api.
     pub unix_socket_path: Option<String>,
     /// Octal mode of the socket (default `0660`).
@@ -1149,6 +1150,7 @@ impl Bootstrap {
         }
         self.validate_sections(&mut errs);
         self.validate_flag_sets(&mut errs);
+        self.server.check_streaming(&mut errs);
         self.validate_config_sync(&mut errs);
         for (index, listener) in self.server.listeners.iter().enumerate() {
             if !valid_name(&listener.name) {

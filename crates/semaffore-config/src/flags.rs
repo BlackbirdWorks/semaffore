@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use yaml_serde::Value;
 
 use crate::Header;
@@ -11,12 +11,13 @@ use crate::date::UtcTime;
 use crate::error::ConfigError;
 use crate::segments::SegmentsDocument;
 mod events;
+mod json;
 mod yamltree;
 
 pub use yamltree::UnknownKeys;
 
 /// What a rule does when its query fails.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum OnError {
     /// Skip the rule.
@@ -26,88 +27,120 @@ pub enum OnError {
 }
 
 /// One end of a progressive rollout.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressiveRolloutStep {
     /// Variation reached.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub variation: Option<String>,
     /// Percentage reached.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub percentage: Option<f64>,
     /// Date reached.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub date: Option<UtcTime>,
 }
 
 /// A rule ramped from an initial to an end step.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgressiveRollout {
     /// Start.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub initial: Option<ProgressiveRolloutStep>,
     /// End.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<ProgressiveRolloutStep>,
 }
 
 /// A targeting rule or the default rule.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Rule {
     /// Name.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// Query in the rule language, kept as text until the parser exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub query: Option<String>,
     /// Fixed variation.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub variation: Option<String>,
     /// Percentages by variation.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub percentage: Option<BTreeMap<String, f64>>,
     /// Progressive rollout.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub progressive_rollout: Option<Box<ProgressiveRollout>>,
     /// Disabled rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub disable: Option<bool>,
     /// Query failure behaviour.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub on_error: Option<OnError>,
 }
 
 /// A time window for an experiment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Experimentation {
     /// Start.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub start: Option<UtcTime>,
     /// End.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<UtcTime>,
 }
 
 /// Fields of a flag changed at a date.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ScheduledStep {
-    /// When it applies.
-    pub date: Option<UtcTime>,
-    /// Track events.
-    pub track_events: Option<bool>,
-    /// Disable.
-    pub disable: Option<bool>,
-    /// Version.
-    pub version: Option<String>,
     /// Variations (flag values, free by nature).
     #[serde(default, deserialize_with = "variations")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub variations: Option<Variations>,
     /// Targeting.
     #[serde(default, deserialize_with = "rules")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub targeting: Option<Vec<Rule>>,
     /// Bucketing key.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bucketing_key: Option<String>,
     /// Default rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_rule: Option<Rule>,
-    /// A step cannot change the span attributes of a flag: one that has the block is refused.
-    pub span_attributes: Option<FlagSpanAttributes>,
     /// Experimentation.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub experimentation: Option<Experimentation>,
+    /// Steps written inside a step: semaphore reads them and writes them back, and no evaluation uses them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_rollout: Option<Vec<Self>>,
+    /// Track events.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_events: Option<bool>,
+    /// Disable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disable: Option<bool>,
+    /// Version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     /// Metadata (user data by nature).
-    #[serde(default, deserialize_with = "metadata_values")]
+    #[serde(
+        default,
+        deserialize_with = "metadata_values",
+        serialize_with = "json::metadata"
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, Value>>,
+    /// A step cannot change the span attributes of a flag: one that has the block is refused.
+    #[serde(skip_serializing)]
+    pub span_attributes: Option<FlagSpanAttributes>,
+    /// When it applies.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<UtcTime>,
 }
 
 /// Span attributes a flag adds.
@@ -124,36 +157,66 @@ pub struct FlagSpanAttributes {
 }
 
 /// One flag.
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+///
+/// It is written as JSON byte for byte as semaphore writes it (with [`crate::gojson`]): the fields are in the order of
+/// semaphore's, and the settings of the relay alone (`converter`, `spanAttributes`) are left out.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_config::{Flags, gojson};
+///
+/// let flags = Flags::from_yaml_noting("f: {disable: true, variations: {b: 2.0, a: 1}}")?.0;
+/// let text = gojson::to_vec(&flags.0["f"])?;
+/// assert_eq!(text, br#"{"variations":{"a":1,"b":2},"disable":true}"#);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct Flag {
-    /// Track events.
-    pub track_events: Option<bool>,
-    /// Disabled flag.
-    pub disable: Option<bool>,
-    /// Version.
-    pub version: Option<String>,
-    /// Converter.
-    pub converter: Option<String>,
     /// Variation values by name (flag values, free by nature).
     #[serde(default, deserialize_with = "variations")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     variations: Option<Variations>,
     /// Targeting rules.
     #[serde(default, deserialize_with = "rules")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub targeting: Option<Vec<Rule>>,
     /// Bucketing key.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub bucketing_key: Option<String>,
     /// Default rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub default_rule: Option<Rule>,
-    /// Scheduled steps.
-    pub scheduled_rollout: Option<Vec<ScheduledStep>>,
     /// Experimentation window.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub experimentation: Option<Experimentation>,
+    /// Scheduled steps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scheduled_rollout: Option<Vec<ScheduledStep>>,
+    /// Track events.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_events: Option<bool>,
+    /// Disabled flag.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub disable: Option<bool>,
+    /// Version.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
     /// Metadata (user data by nature).
-    #[serde(default, deserialize_with = "metadata_values")]
+    #[serde(
+        default,
+        deserialize_with = "metadata_values",
+        serialize_with = "json::metadata"
+    )]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<BTreeMap<String, Value>>,
+    /// Converter.
+    #[serde(skip_serializing)]
+    pub converter: Option<String>,
     /// Span attributes.
+    #[serde(skip_serializing)]
     pub span_attributes: Option<FlagSpanAttributes>,
 }
 
