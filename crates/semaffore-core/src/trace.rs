@@ -105,7 +105,7 @@ pub struct ServerStart<'a> {
     /// The request method as the client wrote it.
     pub method: &'a str,
     /// The route template (`/ofrep/v1/evaluate/flags/{flagKey}`), none when no route matched.
-    pub route: Option<&'a str>,
+    pub route: Option<&'static str>,
     /// The request path, without the query string.
     pub path: &'a str,
     /// The `Host` of the request.
@@ -117,7 +117,7 @@ pub struct ServerStart<'a> {
     /// The `User-Agent`.
     pub user_agent: Option<&'a str>,
     /// The HTTP version, as `1.1`.
-    pub http_version: &'a str,
+    pub http_version: &'static str,
     /// Whether the request came over TLS, which the relay ended (the `url.scheme` is then `https`).
     pub tls: bool,
     /// The incoming `traceparent`.

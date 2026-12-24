@@ -56,18 +56,22 @@ impl Flights {
     /// Join the flight of `id`, or open one. A flight of an older generation of the segment is not joined: its answer
     /// is older than the change.
     pub(super) fn enlist(self: &Arc<Self>, id: &str, epoch: u64) -> Part {
-        let (tx, rx) = watch::channel(None);
-        match self.0.entry(id.to_owned()) {
+        let tx = match self.0.entry(id.to_owned()) {
+            // a caller that joins makes no channel of its own
             Entry::Occupied(flight) if flight.get().0 == epoch => {
                 return Part::Wait(flight.get().1.clone());
             }
             Entry::Occupied(mut flight) => {
+                let (tx, rx) = watch::channel(None);
                 flight.insert((epoch, rx));
+                tx
             }
             Entry::Vacant(free) => {
+                let (tx, rx) = watch::channel(None);
                 free.insert((epoch, rx));
+                tx
             }
-        }
+        };
         Part::Lead(Lead {
             flights: Arc::clone(self),
             id: id.to_owned(),

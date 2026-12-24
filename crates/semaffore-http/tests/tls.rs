@@ -10,16 +10,15 @@ mod rows {
     use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
     use std::time::Duration;
 
+    use axum::Router;
     use axum::extract::ConnectInfo;
     use axum::routing::get;
-    use axum::{Extension, Router};
     use jiff::Timestamp;
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, ServerName};
     use semaffore_eval::Clock;
     use semaffore_http::listen::{
-        Connections, Counted, DEFAULT_DRAIN, Limits, NoDelay, Streamed, TlsListener, serve_any,
-        serve_tls,
+        Connections, Counted, DEFAULT_DRAIN, Limits, Streamed, TlsListener, serve_any, serve_tls,
     };
     use semaffore_http::tls::{
         CertRegistry, CertSource, Identity, PairFault, Redacted, SelfSignedSpec, TlsError,
@@ -446,12 +445,9 @@ mod rows {
         }
     }
 
-    /// The peer port of the connection and whether its socket has `TCP_NODELAY`.
-    async fn socket(
-        ConnectInfo(peer): ConnectInfo<SocketAddr>,
-        no_delay: Option<Extension<NoDelay>>,
-    ) -> String {
-        format!("{} {}", peer.port(), no_delay.is_some())
+    /// The peer port of the connection.
+    async fn socket(ConnectInfo(peer): ConnectInfo<SocketAddr>) -> String {
+        peer.port().to_string()
     }
 
     #[tokio::test]
@@ -500,8 +496,9 @@ mod rows {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             let address = listener.local_addr().expect("address");
             let (stop, stopped) = oneshot::channel::<()>();
+            let connections = Arc::new(Connections::default());
             let task = tokio::spawn(serve_any(
-                listener,
+                Counted::new(listener, Arc::clone(&connections)),
                 Router::new().route("/socket", get(socket)),
                 tls,
                 Limits::api(true, DEFAULT_DRAIN),
@@ -531,7 +528,7 @@ mod rows {
                 answers.push(response.text().await.expect("body"));
             }
             let first = answers.first().cloned().unwrap_or_default();
-            assert!(first.ends_with(" true"), "{}: {first}", case.name);
+            assert_eq!(connections.accepted_without_delay(), 1, "{}", case.name);
             assert_eq!(answers, vec![first; 3], "{}: one connection", case.name);
             drop(client);
             let _ = stop.send(());

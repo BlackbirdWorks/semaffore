@@ -117,7 +117,9 @@ impl Slot {
 #[derive(Debug)]
 pub struct SetCounters {
     flag_set: String,
-    index: HashMap<String, Arc<Slot>>,
+    // keyed by the flag names of the configuration and only searched with the names of a request, so no caller can
+    // fill it with colliding keys: the faster hasher is safe here
+    index: HashMap<String, Arc<Slot>, foldhash::fast::RandomState>,
     /// The answers that held every flag of the set: a drain adds them to the counter of each flag, so that counting a
     /// whole flag set does not depend on its size.
     all: AtomicI64,
@@ -283,7 +285,10 @@ impl UsageLedger {
     ) -> Arc<SetCounters> {
         let mut book = self.book();
         let held_flags = book.slots.entry(flag_set.to_owned()).or_default();
-        let mut index = HashMap::with_capacity(flags.size_hint().0);
+        let mut index = HashMap::with_capacity_and_hasher(
+            flags.size_hint().0,
+            foldhash::fast::RandomState::default(),
+        );
         for flag in flags {
             index.entry(flag.to_owned()).or_insert_with(|| {
                 let held = held_flags.entry(flag.to_owned()).or_default();

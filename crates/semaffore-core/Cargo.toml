@@ -14,6 +14,8 @@ base64.workspace = true
 dashmap = "6"
 # the 64-bit FNV-1a that semaphore names a flag configuration with
 fnv = "1"
+# a faster hasher than SipHash, only for maps whose keys come from configuration (already in the tree through `lru`)
+foldhash = "0.2"
 jiff.workspace = true
 semaffore-config = { path = "../semaffore-config" }
 semaffore-eval = { path = "../semaffore-eval" }
