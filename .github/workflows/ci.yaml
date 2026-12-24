@@ -471,11 +471,10 @@ jobs:
           docker pull ghcr.io/blackbirdworks/semaphore@sha256:fed623ef20b7f6035ac4ed5622d87407623bbc1bb510fb45d03605a9acbdc69d
           docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
+      # one run of each test: lcov.info has all of them, plain.info those without the emulator tests. Outside the checkout,
+      # or the Codecov action would find and upload that one as well.
       - name: Test with coverage
-        run: '"$RUNNER_TEMP/cargo-llvm-cov" llvm-cov --locked --workspace --all-features --lcov --output-path lcov.info'
-      # `emulator` is the only feature. Outside the checkout, or the Codecov action would find and upload it as well.
-      - name: Test with coverage, without the emulator tests
-        run: '"$RUNNER_TEMP/cargo-llvm-cov" llvm-cov --locked --workspace --lcov --output-path "$RUNNER_TEMP/plain.info"'
+        run: CARGO_LLVM_COV="$RUNNER_TEMP/cargo-llvm-cov" .github/ci-scripts/coverage.sh "$RUNNER_TEMP/plain.info"
       # the numbers are readable here and in the log whether or not Codecov processes the upload
       - name: Write the line coverage to the job summary
         shell: bash  # bash -e -o pipefail: a failed report fails the step even though tee follows
