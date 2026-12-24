@@ -300,16 +300,16 @@ Every change is a pull request; the CI check `ci-ok` must be green. Each CI job 
 | `task fmt-check` | fmt |
 | `task lint` | clippy |
 | `task test` | test (golden, corpus, replay) |
-| `task test-emulator` | part of coverage (needs Docker) |
+| `task test-emulator` | emulator (needs Docker) |
 | `task deny` | deny (needs cargo-deny) |
 | `task secrets-check` | secrets (needs gitleaks) |
 | `task build-release` | build |
-| `task coverage` | coverage (needs cargo-llvm-cov and Docker) |
+| `task coverage` | the tests instrumented, and coverage (needs cargo-llvm-cov, lcov 2 and Docker) |
 | `task workflows-check` | actionlint, zizmor |
 | `task release-check` | none (configuration check) |
 | `task release-snapshot` | none (the release workflow's dry run; needs the release tools) |
 | `task bench` | the workflow `bench`: `main`, nightly, label `bench` (a report, never a gate) |
-| `task ci` | all the required ones but coverage, which runs the same tests |
+| `task ci` | all the required ones but the coverage floor (`task coverage`) |
 
 The nightly workflow runs Miri on the pure crates and AddressSanitizer on the workspace.
 The fuzz targets, their seeds and dictionaries, and what to do with a crashing input are in [fuzz/README.md](fuzz/README.md).

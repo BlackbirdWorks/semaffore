@@ -70,7 +70,7 @@ jobs:
           # gopherstack 1.10.4 and valkey 9.1, by digest
           docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
-      # the targets behind the `emulator` feature, as the CI job `coverage` runs them; the containers are not instrumented
+      # the targets behind the `emulator` feature, as the CI job `emulator` runs them; the containers are not instrumented
       - name: Test against the emulators under AddressSanitizer
         run: |
           run() { cargo +nightly test --locked --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu --features emulator "$@"; }
@@ -106,11 +106,45 @@ jobs:
           # gopherstack 1.10.4 and valkey 9.1, by digest
           docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
           docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
-      # the targets behind the `emulator` feature, as the CI job `coverage` runs them; the containers are not instrumented
+      # the targets behind the `emulator` feature, as the CI job `emulator` runs them; the containers are not instrumented
       - name: Test against the emulators under ThreadSanitizer
         run: |
           run() { cargo +nightly test --locked --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu --features emulator "$@"; }
           run -p semaffore --test emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
+          run -p semaffore-valkey --test valkey
+
+  # The tests as built without instrumentation: a pull request runs them only under `cargo llvm-cov` (ci.yaml).
+  plain:
+    name: plain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      # the differential and SDK data tests build tools/sdkwriter
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/sdkwriter/go.mod
+          cache-dependency-path: tools/sdkwriter/go.sum
+      - name: Pull the images of the emulator tests
+        run: |
+          # semaphore v1.15.0, gopherstack 1.10.4 and valkey 9.1, by digest
+          docker pull ghcr.io/blackbirdworks/semaphore@sha256:d610110b56daf391af9ac65ae1cd695f08247ae6eee61db6aaa0b9ecc3a40523
+          docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
+          docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
+      - name: Test
+        run: cargo test --locked --workspace --no-fail-fast
+      - name: Test against the emulators and the Go relay
+        run: |
+          run() { cargo test --locked --no-fail-fast --features emulator "$@"; }
+          run -p semaffore --test emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans --test differential --test sdk_data
           run -p semaffore-valkey --test valkey
 
   # The recorded rows of the data contract with the Go SDK (and of the rules) against semaphore `main`. A difference is a
@@ -137,7 +171,7 @@ jobs:
   # One issue, "Nightly checks failed", is opened or updated when a job above fails. Only this job may write issues.
   notify:
     name: notify
-    needs: [miri, asan, tsan, drift]
+    needs: [miri, asan, tsan, plain, drift]
     if: failure()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

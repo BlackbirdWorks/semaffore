@@ -39,17 +39,20 @@ tasks:
     cmds:
       - cargo test --locked --workspace -j 3
   coverage:
-    desc: Line coverage of all tests into lcov.info (CI job coverage; needs cargo-llvm-cov and Docker)
-    env:
-      RUSTFLAGS: -Cllvm-args=-runtime-counter-relocation
-      LLVM_PROFILE_FILE_NAME: semaffore-%p-%m%c.profraw
+    desc: Line coverage of all tests into lcov.info (the CI test jobs and coverage; needs cargo-llvm-cov, lcov 2 and Docker)
     cmds:
+      - mkdir -p target/coverage
       # the differential and SDK data tests skip themselves without the image of the Go relay (semaphore v1.15.0, as CI pulls it)
       - docker pull ghcr.io/blackbirdworks/semaphore@sha256:d610110b56daf391af9ac65ae1cd695f08247ae6eee61db6aaa0b9ecc3a40523
-      - .github/ci-scripts/coverage.sh target/plain.info
-      - python3 .github/ci-scripts/coverage-report.py lcov.info target/plain.info
+      - .github/ci-scripts/coverage.sh test target/coverage/test.info
+      - .github/ci-scripts/coverage.sh emulator target/coverage/emulator.info
+      - .github/ci-scripts/coverage.sh differential target/coverage/differential.info
+      - .github/ci-scripts/coverage.sh provider-tests target/coverage/provider-tests.info
+      - .github/ci-scripts/coverage.sh merge lcov.info target/coverage/*.info
+      - python3 .github/ci-scripts/coverage-report.py lcov.info target/coverage/test.info
+      - .github/ci-scripts/coverage.sh gate lcov.info
   test-emulator:
-    desc: Tests against the gopherstack and valkey containers (part of CI job coverage; needs Docker)
+    desc: Tests against the gopherstack and valkey containers (CI job emulator; needs Docker)
     cmds:
       - cargo test --locked -p semaffore --features emulator --test emulator -j 3
       - cargo test --locked -p semaffore-valkey --features emulator --test valkey -j 3
@@ -94,7 +97,7 @@ tasks:
     cmds:
       - SOURCE_DATE_EPOCH=$(git log -1 --format=%ct) goreleaser release --snapshot --clean --skip=publish,sign
   ci:
-    desc: Every required check of CI but coverage (task coverage, the same tests), in order
+    desc: Every required check of CI but the coverage floor (task coverage runs the tests instrumented), in order
     cmds:
       - task: fmt-check
       - task: lint

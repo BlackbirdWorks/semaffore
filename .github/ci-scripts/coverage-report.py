@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Line coverage as Markdown: coverage-report.py <lcov file> [<lcov file of the run without the emulator tests>]
+"""Line coverage as Markdown: coverage-report.py <lcov file> [<lcov file of the job `test` alone>]
 
 One row for each crate and the total, then every file under 90% with the lines no test ran. The test helpers have a
 row of their own and are left out of the total and of the list of files. A report: it never fails for a low number.

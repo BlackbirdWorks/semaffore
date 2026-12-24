@@ -1,4 +1,4 @@
-# Coverage is a report here, not a gate.
+# Codecov is a report only: the floor is the CI job `coverage` (.github/ci-scripts/coverage.sh).
 coverage:
   status:
     project:
