@@ -193,8 +193,10 @@ const VERSION_HEADERS: [HeaderName; 2] = [
 /// What the main port reads before the router and on every answer, built once.
 struct Shared {
     version: Option<HeaderValue>,
-    /// Set by [`router`]: the keys that a request of an evaluation route is checked against before it is routed.
+    /// Set by [`MainService::keyed`]: the keys that a request of a keyed route is checked against before it is routed.
     registry: Option<Arc<Registry>>,
+    /// The flag configuration route is there.
+    configuration: bool,
 }
 
 /// What the main port got from the inner service for one request.
@@ -228,14 +230,26 @@ fn panic_response() -> Response {
 }
 
 impl Shared {
-    /// The key check of a request of an evaluation route, made here, ahead of the router, because a caller without a
+    /// Whether the route of this method and path asks for a key. Every evaluation pays this check, so it does not walk
+    /// the templates as [`route_template`] does.
+    fn is_keyed(&self, method: &Method, path: &str) -> bool {
+        match *method {
+            Method::POST => {
+                is_evaluation_path(path) || (self.configuration && path == FLAG_CONFIGURATION)
+            }
+            Method::GET | Method::HEAD => path == FLAG_CHANGE,
+            _ => false,
+        }
+    }
+
+    /// The key check of a request of a keyed route, made here, ahead of the router, because a caller without a
     /// key may send any number of these: routing one builds path parameters and clones the route and the state for a
     /// handler that only says no. What an accepted request's check found goes with that request to its handler.
     fn admit(&self, request: &mut Request) -> Result<(), Refusal> {
         let Some(registry) = self.registry.as_ref() else {
             return Ok(());
         };
-        if request.method() != Method::POST || !is_evaluation_path(request.uri().path()) {
+        if !self.is_keyed(request.method(), request.uri().path()) {
             return Ok(());
         }
         let admitted = Admitted::check(registry.load(), request.headers())?;
@@ -286,6 +300,7 @@ impl Shared {
         let settings = &state.settings;
         Self {
             registry: None,
+            configuration: settings.in_process.is_some(),
             version: settings
                 .version_header
                 .then(|| HeaderValue::from_str(&settings.version).ok())
@@ -312,6 +327,19 @@ impl<S> MainService<S> {
         Self {
             inner,
             shared: Arc::new(Shared::of(state)),
+        }
+    }
+
+    /// As [`MainService::new`], and a request of a keyed route with no accepted key of `state` is refused before it
+    /// reaches `inner`.
+    #[must_use]
+    pub fn keyed(inner: S, state: &AppState) -> Self {
+        Self {
+            inner,
+            shared: Arc::new(Shared {
+                registry: Some(Arc::clone(&state.registry)),
+                ..Shared::of(state)
+            }),
         }
     }
 }
@@ -641,10 +669,7 @@ pub fn router(state: AppState) -> MainService<Router> {
     if let Some(ledger) = &state.settings.usage {
         state.registry.count_into(Arc::clone(ledger));
     }
-    let shared = Arc::new(Shared {
-        registry: Some(Arc::clone(&state.registry)),
-        ..Shared::of(&state)
-    });
+    let keys = state.clone();
     let in_process = state.settings.in_process.is_some();
     let routes = MainRoute::ALL
         .into_iter()
@@ -654,10 +679,7 @@ pub fn router(state: AppState) -> MainService<Router> {
         })
         .fallback(fallback)
         .with_state(state);
-    MainService {
-        inner: routes,
-        shared,
-    }
+    MainService::keyed(routes, &keys)
 }
 
 const REFUSED_CROSS_SITE: &str = "{\"message\":\"Cross-site requests are refused: open this address directly in the browser (not from a link of another site) or call it with curl\"}\n";

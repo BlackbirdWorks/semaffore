@@ -3574,6 +3574,7 @@ dependencies = [
 name = "semaffore-rules"
 version = "0.1.0"
 dependencies = [
+ "icu_properties",
  "proptest",
  "semaffore-testhelpers",
  "serde_json",
