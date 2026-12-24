@@ -35,6 +35,8 @@ fuzz_target!(|data: &[u8]| {
         reader.disable_recursion_limit();
         let mut read = reader.into_iter::<serde_json::Value>();
         assert!(matches!(read.next(), Some(Ok(_))));
+        // and nothing after it
+        assert!(read.next().is_none());
         // the first reading back may change a text once (`-0` reads as the integer 0); after that it is stable
         if let Some(second) = rewrite(&written)
             && let Some(third) = rewrite(&second)

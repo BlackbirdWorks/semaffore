@@ -61,7 +61,8 @@ fn read<T: DeserializeOwned>(tree: &Tree, id: Id) -> Result<(), ReadError> {
 }
 
 fn is_null(tree: &Tree, id: Id) -> bool {
-    matches!(tree.nodes.get(tree.target(id)), Some(Node::Scalar(scalar)) if node_tag(scalar) == "!!null")
+    // the typed reading's own answer, a mapping tagged null among them
+    tree.is_null(tree.target(id))
 }
 
 fn is_text(tree: &Tree, id: Id) -> bool {
@@ -196,18 +197,22 @@ impl Walk {
             let path = format!("server.{key}");
             // the one block with a second shape, a boolean
             if key == "inProcessEvaluation" && pairs(&self.tree, value).is_none() {
-                if InProcess::deserialize(reader(&self.tree, value)).is_ok_and(InProcess::refused) {
-                    // Go hands a scalar to the type's own reader, and names the kind of the type for a list
-                    let list = matches!(
-                        self.tree.nodes.get(self.tree.target(value)),
-                        Some(Node::Seq(..))
-                    );
-                    let reason = if list {
-                        "expected struct"
-                    } else {
-                        "expected a boolean or an object"
-                    };
-                    self.faults.push(ConfigError::invalid(path, reason));
+                // Go hands a scalar to the type's own reader, and names the kind of the type for a list, whatever it holds
+                if matches!(
+                    self.tree.nodes.get(self.tree.target(value)),
+                    Some(Node::Seq(..))
+                ) {
+                    self.faults
+                        .push(ConfigError::invalid(path, "expected struct"));
+                    continue;
+                }
+                match InProcess::deserialize(reader(&self.tree, value)) {
+                    Ok(read) if read.refused() => self.faults.push(ConfigError::invalid(
+                        path,
+                        "expected a boolean or an object",
+                    )),
+                    Ok(_) => {}
+                    Err(error) => self.read_fault(&path, value, error),
                 }
                 continue;
             }
@@ -229,7 +234,7 @@ impl ConfigError {
                 .into_iter()
                 .find(|(key, _)| key_text(&tree, *key).as_deref() == Some("server"))
         });
-        let Some((_, server)) = server else {
+        let Some((_, server)) = server.filter(|(_, server)| !is_null(&tree, *server)) else {
             return Ok(());
         };
         let mut walk = Walk {

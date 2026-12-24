@@ -701,3 +701,31 @@ fn a_base_url_is_judged_by_the_url_library() {
         assert_eq!(refusals(&server), want, "{url}");
     }
 }
+
+// the typed reading takes a mapping tagged null as unset, so the reading of the blocks does too
+#[test]
+fn a_mapping_tagged_null_is_unset_in_every_block() {
+    for server in [
+        "  streams: !!null {banana: 1}",
+        "  inProcessEvaluation: {maxInlinedSegmentSize: !!null {banana: 1}}",
+        "  collector: !!null {banana: 1}",
+    ] {
+        assert_eq!(refusals(server), Vec::<String>::new(), "{server}");
+    }
+    let file = format!(
+        "{}server: !!null {{streams: {{banana: 1}}}}\n",
+        HEAD.trim_end_matches("server:\n")
+    );
+    let got = semaffore_testhelpers::bootstrap(&file)
+        .err()
+        .map(|err| err.to_string());
+    assert_eq!(got, None);
+}
+
+#[test]
+fn a_list_for_in_process_evaluation_is_told_with_the_faults_after_it() {
+    let got = refusals("  inProcessEvaluation: [~]\n  collector: {maxEvents: nope}");
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0], "server.inProcessEvaluation: expected struct");
+    assert!(got[1].contains("server.collector.maxEvents"), "{got:?}");
+}
