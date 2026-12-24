@@ -1052,6 +1052,9 @@ async fn a_segment_name_defined_twice_is_told() {
         1,
         "{told}"
     );
+    // the attributes of semaphore's line
+    let named = "flagSet=s segment=beta kept=control/y.yaml skipped=control/x.yaml";
+    assert!(told.contains(named), "{told}");
 }
 
 fn segments_with(name: &str, member: &str) -> String {

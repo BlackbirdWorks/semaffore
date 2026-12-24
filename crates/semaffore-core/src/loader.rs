@@ -4108,11 +4108,11 @@ impl Loader {
         let told = self.told_conflicts.remove(set).unwrap_or_default();
         let mut new = conflicts.iter().filter(|c| !told.contains(c));
         for conflict in new.by_ref().take(MAX_PROBLEMS) {
-            tracing::warn!(flag_set = %set, segment = %conflict.name, kept = %conflict.kept, skipped = %conflict.skipped, "{DEFINED_TWICE}");
+            tracing::warn!(flagSet = %set, segment = %conflict.name, kept = %conflict.kept, skipped = %conflict.skipped, "{DEFINED_TWICE}");
         }
         let not_listed = new.count();
         if not_listed > 0 {
-            tracing::warn!(flag_set = %set, not_listed, "more segment names are defined twice than this log names");
+            tracing::warn!(flagSet = %set, not_listed, "more segment names are defined twice than this log names");
         }
         if !conflicts.is_empty() {
             self.told_conflicts
