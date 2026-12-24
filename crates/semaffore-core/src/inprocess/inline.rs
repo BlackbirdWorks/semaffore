@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use semaffore_config::{Flag, Rule, ScheduledStep};
 use semaffore_rules::jsonlogic::is_json_logic;
-use semaffore_rules::{InlineError, LimitError, MemberList, ParseError, Query, inline_segments};
+use semaffore_rules::{
+    InlineError, LimitError, MemberList, ParseError, Query, inline_segments, str_trim,
+};
 use thiserror::Error;
 
 use super::held::Held;
@@ -56,21 +58,15 @@ enum Refusal {
         "rewriting the rule: {CANNOT}: the members would take more bytes than the flag may hold: the flag would take more than {0} bytes of ids in its rules"
     )]
     Budget(usize),
-    #[error("rewriting the rule: {0}")]
-    Unreadable(ParseError),
+    /// The parser's own error is left out: a reason never holds what a rule holds.
+    #[error("{CANNOT}: rule {0} is not accepted by the query language")]
+    Unreadable(usize),
+    #[error("{CANNOT}: rule {0} holds a line end in a quoted value")]
+    LineEnd(usize),
     #[error("{CANNOT}: the rewritten rule is over a limit of the query language: {0}")]
     Limit(LimitError),
     #[error("{CANNOT}: the rewritten rule is not accepted by the query language")]
     NotAccepted,
-}
-
-impl From<InlineError<Self>> for Refusal {
-    fn from(error: InlineError<Self>) -> Self {
-        match error {
-            InlineError::Parse(error) => Self::Unreadable(error),
-            InlineError::Refused(refusal) => refusal,
-        }
-    }
 }
 
 /// Writes the segments of the flags of one flag set. The flags come in the order of their keys, so that the bound of
@@ -148,19 +144,32 @@ impl<'a> Inliner<'a> {
     }
 
     fn rules(&mut self, rules: Option<&mut [Rule]>, budget: &mut Budget) -> Result<(), Refusal> {
-        for rule in rules.into_iter().flatten() {
+        for (index, rule) in rules.into_iter().flatten().enumerate() {
             if let Some(query) = rule.query.as_mut().filter(|query| uses_segment(query)) {
-                *query = self.rule(query, budget)?;
+                *query = self.rule(index, query, budget)?;
             }
         }
         Ok(())
     }
 
-    fn rule(&mut self, query: &str, budget: &mut Budget) -> Result<String, Refusal> {
+    fn rule(&mut self, index: usize, query: &str, budget: &mut Budget) -> Result<String, Refusal> {
         if is_json_logic(query) {
             return Err(Refusal::JsonLogic);
         }
-        let out = inline_segments(query, |name, attribute| self.term(name, attribute, budget))?;
+        // the text that is rewritten is the one that the relay compiles, joined on one line: the query grammar does not
+        // read a line end where it needs a space
+        let out = inline_segments(&str_trim(query), |name, attribute| {
+            self.term(name, attribute, budget)
+        })
+        .map_err(|error| match error {
+            InlineError::Parse(_) => Refusal::Unreadable(index),
+            InlineError::Refused(refusal) => refusal,
+        })?;
+        // a provider joins the lines of the text it gets again: a carriage return left in a quoted value would turn into
+        // a space there, which is another value
+        if str_trim(&out) != out {
+            return Err(Refusal::LineEnd(index));
+        }
         // a client must never get a rule that it refuses
         match Query::parse(&out) {
             Ok(_) => Ok(out),

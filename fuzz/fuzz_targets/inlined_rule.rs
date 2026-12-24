@@ -10,17 +10,19 @@ use libfuzzer_sys::fuzz_target;
 use semaffore_core::segments::segment_id;
 use semaffore_rules::{
     EvalContext, MemberList, NoSegments, Query, SegmentAnswer, SegmentLookup, SegmentState,
-    SegmentStatus, inline_segments,
+    SegmentStatus, inline_segments, str_trim,
 };
 use serde_json::{Map, Value};
 
-const RULES: [&str; 6] = [
+const RULES: [&str; 8] = [
     r#"uid in segment("s")"#,
     r#"not (uid in segment("s"))"#,
     r#"plan eq "p" and  uid in segment("s") or not (uid pr)"#,
     r#"targetingKey in segment("s")"#,
     "uid in segment(\"s\") or \nplan eq \"p\"\n",
     "not (uid in \nsegment( \n\"s\" \n)) \r\n",
+    "plan eq \"p\"\nor uid in segment(\"s\")\n",
+    "(\r\n  uid in\r\n  segment(\"s\")\r\n)\r\n",
 ];
 
 /// The value of the attribute.
@@ -89,11 +91,13 @@ fuzz_target!(|input: Input| {
     }
     let ctx = EvalContext::new(&map, &input.key, false);
     for rule in RULES {
-        let written = inline_segments(rule, |_, attribute| Ok::<_, ()>(list.query(attribute)))
-            .expect("a rule of the table");
+        let written = inline_segments(&str_trim(rule), |_, attribute| {
+            Ok::<_, ()>(list.query(attribute))
+        })
+        .expect("a rule of the table");
         let written = Query::parse(&written).expect("a written rule parses");
         assert!(!written.has_segments());
-        let asked = Query::parse(rule).expect("a rule of the table");
+        let asked = Query::parse_rule(rule).expect("a rule of the table");
         assert_eq!(
             written.evaluate(&ctx, &NoSegments),
             asked.evaluate(&ctx, &Members(&input.members)),
