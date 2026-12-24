@@ -1740,6 +1740,7 @@ dependencies = [
  "arc-swap",
  "base64",
  "dashmap",
+ "fnv",
  "futures-util",
  "jiff",
  "lru",
@@ -1758,6 +1759,7 @@ dependencies = [
 name = "semaffore-eval"
 version = "0.1.0"
 dependencies = [
+ "fnv",
  "jiff",
  "semaffore-config",
  "semaffore-rules",

@@ -1,0 +1,630 @@
+//! What a publication changed, told per flag set: port of semaphore `flagruntime/diff.go`, `hash.go` and the queues of
+//! `corehttp/streams.go`.
+//!
+//! The [`Registry`](crate::state::Registry) compares the snapshot it publishes with the one before, by pointer: only a
+//! flag set with another state object is looked at. It hands each change to its [`ChangeSink`], in the order of the
+//! publications and without waiting. [`ChangeFeed`] is the sink that keeps the changes for those who tell the clients:
+//! each [`ChangeLane`] holds one entry per flag set, the net effect of all that waits, so a slow reader costs a bounded
+//! amount of memory and always gets the newest state.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::fmt;
+use std::hash::Hasher as _;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+
+use fnv::FnvHasher;
+use jiff::Timestamp;
+use semaffore_config::{SegmentDefinition, gojson};
+use semaffore_eval::PreparedFlag;
+use tokio::sync::Notify;
+
+use crate::state::{FlagSetState, PUBLIC_NAME, Snapshot};
+
+/// What semaphore mixes the sums of the public flag sets with.
+const PUBLIC_FACTOR: u64 = 0x0000_0100_0000_01b3;
+
+/// The hash of texts, each closed by a byte that no UTF-8 text holds, so that ("ab", "c") is not ("a", "bc").
+fn hash_texts(texts: &[&str]) -> u64 {
+    let mut hasher = FnvHasher::default();
+    for text in texts {
+        mix_text(&mut hasher, text);
+    }
+    hasher.finish()
+}
+
+fn mix_text(hasher: &mut FnvHasher, text: &str) {
+    hasher.write(text.as_bytes());
+    hasher.write(&[0xff]);
+}
+
+/// The hash of a value under its name (semaphore `entryHash`).
+fn hash_entry(name: &str, value: u64) -> u64 {
+    let mut hasher = FnvHasher::default();
+    mix_text(&mut hasher, name);
+    hasher.write(&value.to_le_bytes());
+    hasher.finish()
+}
+
+/// The hash of a segment definition, its members included (semaphore `definitionHashes`).
+pub(crate) fn definition_hash(definition: &SegmentDefinition) -> u64 {
+    // a definition always has a JSON form; the name still tells the segment
+    let text = gojson::to_vec(definition).unwrap_or_else(|_| definition.name.clone().into_bytes());
+    let mut hasher = FnvHasher::default();
+    hasher.write(&text);
+    hasher.finish()
+}
+
+/// The sum of a flag set, made once. A copy of a flag set, which may be changed, has none.
+#[derive(Debug, Default)]
+pub(crate) struct ContentSum(OnceLock<u64>);
+
+impl Clone for ContentSum {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for ContentSum {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl FlagSetState {
+    /// The hash of the flags and of the segments they use, whatever their order (semaphore `FlagSet.Hash`).
+    fn content_sum(&self) -> u64 {
+        *self.content.0.get_or_init(|| {
+            let flags = self.flags.iter().map(|(key, flag)| {
+                // semaphore hashes the checksum of the file and the key of a flag that JSON cannot carry: it may tell a
+                // change that is none, and misses none
+                let content = flag
+                    .content_hash()
+                    .unwrap_or_else(|| hash_texts(&[&self.version, key]));
+                hash_entry(key, content)
+            });
+            let segments = self
+                .terms
+                .keys()
+                .filter_map(|key| Some(hash_entry(key, self.segment_signature(key)?)));
+            flags.chain(segments).fold(0, u64::wrapping_add)
+        })
+    }
+
+    /// The hash of the segments a flag uses: another one when the definition or a written member of one changes. None
+    /// for a flag that uses none and in a flag set without segments (semaphore `flagSignatures`).
+    fn segment_signature(&self, flag: &str) -> Option<u64> {
+        let segments = self.segments_of(flag)?;
+        let mut names: Vec<&str> = self
+            .terms
+            .get(flag)?
+            .iter()
+            .map(|term| term.name.as_str())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        let mut hasher = FnvHasher::default();
+        for name in names {
+            mix_text(&mut hasher, name);
+            hasher.write(&segments.definition(name).unwrap_or(0).to_le_bytes());
+        }
+        Some(hasher.finish())
+    }
+
+    fn told(&self, key: &str, flag: &Arc<PreparedFlag>) -> ToldFlag {
+        ToldFlag {
+            flag: Arc::clone(flag),
+            segments: self
+                .terms
+                .contains_key(key)
+                .then(|| self.segment_signature(key).unwrap_or(0)),
+        }
+    }
+}
+
+/// The tag of the configuration of a flag set, in the text semaphore gives it.
+///
+/// It is the same on every relay that serves the same flags with the same segments, whatever the comments and the order
+/// of their files.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContentTag(u64);
+
+impl ContentTag {
+    pub(crate) fn of(set: &FlagSetState) -> Self {
+        Self(set.content_sum())
+    }
+
+    /// The tag of the public flag set of `sets` (semaphore `mergePublic`).
+    pub(crate) fn merged<'a>(sets: impl Iterator<Item = &'a Arc<FlagSetState>>) -> Self {
+        Self(sets.fold(0, |sum, set| {
+            sum.wrapping_mul(PUBLIC_FACTOR)
+                .wrapping_add(set.content_sum())
+        }))
+    }
+}
+
+impl fmt::Display for ContentTag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::LowerHex::fmt(&self.0, f)
+    }
+}
+
+/// Which configuration a flag set serves (semaphore `ConfigIdentity`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConfigIdentity {
+    /// The number of the snapshot, local to the process: a greater one is newer.
+    pub number: u64,
+    /// The tag of the content, the same on every relay.
+    pub tag: ContentTag,
+    /// When the sources last changed; none when they have no date.
+    pub modified: Option<Timestamp>,
+}
+
+/// One side of the change of a flag.
+#[derive(Debug, Clone)]
+pub struct ToldFlag {
+    /// The flag.
+    pub flag: Arc<PreparedFlag>,
+    /// For a flag that uses segments, the hash of what defines them.
+    segments: Option<u64>,
+}
+
+/// The same flag with the same segments (semaphore `sameFlag`).
+impl PartialEq for ToldFlag {
+    fn eq(&self, other: &Self) -> bool {
+        self.segments.unwrap_or(0) == other.segments.unwrap_or(0)
+            && (Arc::ptr_eq(&self.flag, &other.flag)
+                || self.flag.flag().same_definition(other.flag.flag()))
+    }
+}
+
+/// A flag that is in both states, and differs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Update {
+    /// The flag as it was.
+    pub before: ToldFlag,
+    /// The flag as it is.
+    pub after: ToldFlag,
+}
+
+impl Update {
+    /// Whether a client sees it. As in semaphore, that is always so for a flag that uses segments.
+    fn is_seen(&self) -> bool {
+        self.before.segments.is_some()
+            || self.after.segments.is_some()
+            || !self
+                .before
+                .flag
+                .flag()
+                .same_for_clients(self.after.flag.flag())
+    }
+}
+
+/// The flags that differ between two states of a flag set, by key.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Difference {
+    /// The flags that only the later state has.
+    pub added: BTreeMap<String, ToldFlag>,
+    /// The flags that only the earlier state has.
+    pub deleted: BTreeMap<String, ToldFlag>,
+    /// The flags that both have and that differ.
+    pub updated: BTreeMap<String, Update>,
+}
+
+impl Difference {
+    /// The difference of two flag sets; none is one with no flags. A flag that both hold by the same pointer is not
+    /// looked into.
+    fn between(old: Option<&FlagSetState>, new: Option<&FlagSetState>) -> Self {
+        let mut found = Self::default();
+        for (key, flag, set) in flags_of(new) {
+            let after = set.told(key, flag);
+            let held = old.and_then(|old| Some(old.told(key, old.flags.get(key)?)));
+            found.put(key, (held, Some(after)));
+        }
+        for (key, flag, set) in flags_of(old) {
+            if new.is_none_or(|new| !new.flags.contains_key(key)) {
+                found.deleted.insert(key.clone(), set.told(key, flag));
+            }
+        }
+        found
+    }
+
+    /// Record the net change of a flag: none when it ends as it began.
+    fn put(&mut self, key: &str, sides: (Option<ToldFlag>, Option<ToldFlag>)) {
+        match sides {
+            (None, None) => {}
+            (None, Some(after)) => {
+                self.added.insert(key.to_owned(), after);
+            }
+            (Some(before), None) => {
+                self.deleted.insert(key.to_owned(), before);
+            }
+            (Some(before), Some(after)) => {
+                if before != after {
+                    self.updated
+                        .insert(key.to_owned(), Update { before, after });
+                }
+            }
+        }
+    }
+
+    /// Take the change of a flag out: what it was and what it is, none when it did not change.
+    fn take(&mut self, key: &str) -> Option<(Option<ToldFlag>, Option<ToldFlag>)> {
+        if let Some(Update { before, after }) = self.updated.remove(key) {
+            return Some((Some(before), Some(after)));
+        }
+        if let Some(after) = self.added.remove(key) {
+            return Some((None, Some(after)));
+        }
+        Some((Some(self.deleted.remove(key)?), None))
+    }
+
+    /// Whether no flag differs.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.deleted.is_empty() && self.updated.is_empty()
+    }
+
+    /// Whether a client sees any of it.
+    fn is_seen(&self) -> bool {
+        !self.added.is_empty()
+            || !self.deleted.is_empty()
+            || self.updated.values().any(Update::is_seen)
+    }
+
+    /// The net effect of this difference and of `later`, which starts where this one ends (semaphore `mergeChanges`).
+    fn merge(&mut self, later: Self) {
+        let Self {
+            added,
+            deleted,
+            updated,
+        } = later;
+        let added = added
+            .into_iter()
+            .map(|(key, after)| (key, None, Some(after)));
+        let deleted = deleted
+            .into_iter()
+            .map(|(key, before)| (key, Some(before), None));
+        let updated = updated
+            .into_iter()
+            .map(|(key, update)| (key, Some(update.before), Some(update.after)));
+        for (key, before, after) in added.chain(deleted).chain(updated) {
+            let first = self.take(&key).map_or(before, |(first, _)| first);
+            self.put(&key, (first, after));
+        }
+    }
+}
+
+fn flags_of(
+    set: Option<&FlagSetState>,
+) -> impl Iterator<Item = (&String, &Arc<PreparedFlag>, &FlagSetState)> {
+    set.into_iter()
+        .flat_map(|set| set.flags.iter().map(move |(key, flag)| (key, flag, set)))
+}
+
+/// What changed in one flag set (semaphore `flagruntime.Change`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    /// The name of the flag set, [`PUBLIC_NAME`] for the merged public one.
+    pub flag_set: String,
+    /// The flags that differ.
+    pub difference: Difference,
+    /// The configuration that the change leads to.
+    pub identity: ConfigIdentity,
+    /// The flag set is no longer served: every flag of the difference is deleted.
+    pub removed: bool,
+}
+
+/// Who is told what a publication changed. Both calls are made while the registry holds its writers' lock: neither may
+/// wait, for a client or for anything else, and neither may publish.
+pub trait ChangeSink: fmt::Debug + Send + Sync {
+    /// The snapshot that is served from now on, before any of its changes is offered: an open stream has the rights of
+    /// a new request, so one whose key leads elsewhere is closed and gets none of them.
+    fn revalidate(&self, current: &Snapshot);
+
+    /// Whether anybody wants the changes; while nobody does, none is computed.
+    fn is_listening(&self) -> bool;
+
+    /// One flag set changed. The changes come in the order of the publications, and those of one publication in the
+    /// order of the flag set names, the public one last.
+    fn offer(&self, change: Change);
+}
+
+/// Tell `sink` what `current` changed. The number of the flag sets that were compared flag by flag.
+pub(crate) fn tell(sink: &dyn ChangeSink, previous: &Snapshot, current: &Snapshot) -> u64 {
+    sink.revalidate(current);
+    if !sink.is_listening() {
+        return 0;
+    }
+    let same = |name: &str, set| {
+        let other = previous.told_set(name);
+        other.is_some_and(|other| Arc::ptr_eq(other, set))
+    };
+    let mut names: Vec<(&str, Option<&Arc<FlagSetState>>)> = current
+        .told_sets()
+        .filter(|(name, set)| !same(name, set))
+        .map(|(name, set)| (name, Some(set)))
+        .collect();
+    let gone = previous
+        .told_sets()
+        .filter(|(name, _)| current.told_set(name).is_none())
+        .map(|(name, _)| (name, None));
+    names.extend(gone);
+    names.sort_unstable_by_key(|(name, _)| (*name == PUBLIC_NAME, *name));
+    let mut compared = 0_u64;
+    for (name, now) in names {
+        compared = compared.saturating_add(1);
+        let before = previous.told_set(name).map(AsRef::as_ref);
+        let difference = Difference::between(before, now.map(AsRef::as_ref));
+        // another key or date of the same flags is no change of the flag set
+        if difference.is_empty() {
+            continue;
+        }
+        let identity = now.map_or_else(
+            || ConfigIdentity {
+                number: current.number(),
+                ..ConfigIdentity::default()
+            },
+            |set| current.identity(set),
+        );
+        sink.offer(Change {
+            flag_set: name.to_owned(),
+            difference,
+            identity,
+            removed: now.is_none(),
+        });
+    }
+    compared
+}
+
+/// What the clients of a lane are told, which decides what is worth telling them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Transport {
+    /// Server-sent events: the client is told to fetch again. A change that was undone while it waited is told too, for
+    /// the client may have fetched the flags meanwhile.
+    Sse,
+    /// WebSocket: the message is the difference, so a change that was undone has nothing to say.
+    WebSocket,
+}
+
+/// A change that waits in a lane.
+#[derive(Debug)]
+struct Waiting {
+    change: Change,
+    /// A client could see one of the changes merged into this one.
+    seen: bool,
+}
+
+#[derive(Debug, Default)]
+struct Queue {
+    waiting: HashMap<String, Waiting>,
+    /// The names of `waiting`, the first to wait first.
+    order: VecDeque<String>,
+    merged: u64,
+    closed: bool,
+}
+
+impl Queue {
+    /// The change that waits longest; none when nothing waits, an error when the feed is closed.
+    fn first(&mut self) -> Result<Option<Waiting>, Closed> {
+        if self.closed {
+            return Err(Closed);
+        }
+        let name = self.order.pop_front();
+        Ok(name.and_then(|name| self.waiting.remove(&name)))
+    }
+}
+
+#[derive(Debug)]
+struct Lane {
+    transport: Transport,
+    queue: Mutex<Queue>,
+    wake: Notify,
+}
+
+/// The feed was closed.
+struct Closed;
+
+impl Lane {
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn offer(&self, change: Change) {
+        let seen = change.difference.is_seen();
+        let mut queue = self.queue();
+        if queue.closed {
+            return;
+        }
+        if let Some(waiting) = queue.waiting.get_mut(&change.flag_set) {
+            waiting.seen |= seen;
+            waiting.change.identity = change.identity;
+            waiting.change.removed = change.removed;
+            waiting.change.difference.merge(change.difference);
+            queue.merged = queue.merged.saturating_add(1);
+            return;
+        }
+        if !seen {
+            return;
+        }
+        let name = change.flag_set.clone();
+        queue.order.push_back(name.clone());
+        queue.waiting.insert(name, Waiting { change, seen });
+        drop(queue);
+        self.wake.notify_one();
+    }
+
+    fn discard(&self, name: &str) {
+        let mut queue = self.queue();
+        if queue.waiting.remove(name).is_some() {
+            queue.order.retain(|waiting| waiting != name);
+        }
+    }
+
+    fn close(&self) {
+        *self.queue() = Queue {
+            closed: true,
+            ..Queue::default()
+        };
+        self.wake.notify_one();
+    }
+
+    /// The next change that has something to tell.
+    fn next(&self) -> Result<Option<Change>, Closed> {
+        // the lock is held to take one change, not to look at it
+        let first = || self.queue().first();
+        while let Some(Waiting { mut change, seen }) = first()? {
+            change
+                .difference
+                .updated
+                .retain(|_, update| update.is_seen());
+            let told = match self.transport {
+                Transport::Sse => seen,
+                Transport::WebSocket => !change.difference.is_empty(),
+            };
+            if told {
+                return Ok(Some(change));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// The changes for those who tell the clients, a lane for each of them. See the [module](self).
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use semaffore_core::changes::{ChangeFeed, Transport};
+/// use semaffore_core::state::Registry;
+///
+/// let (registry, feed) = (Registry::new(), Arc::new(ChangeFeed::new()));
+/// registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+/// let lane = feed.subscribe(Transport::Sse);
+/// assert_eq!(lane.waiting(), 0);
+/// ```
+#[derive(Debug, Default)]
+pub struct ChangeFeed(Mutex<Lanes>);
+
+#[derive(Debug, Default)]
+struct Lanes {
+    open: Vec<Weak<Lane>>,
+    /// There are no public flags, so nothing of the public flag set is told.
+    public_closed: bool,
+    closed: bool,
+}
+
+impl ChangeFeed {
+    /// A feed that nobody listens to.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lanes(&self) -> MutexGuard<'_, Lanes> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// A lane that gets the changes from now on, until it is dropped.
+    #[must_use]
+    pub fn subscribe(&self, transport: Transport) -> ChangeLane {
+        let mut lanes = self.lanes();
+        let lane = Arc::new(Lane {
+            transport,
+            queue: Mutex::new(Queue {
+                closed: lanes.closed,
+                ..Queue::default()
+            }),
+            wake: Notify::new(),
+        });
+        lanes.open.retain(|open| open.strong_count() > 0);
+        lanes.open.push(Arc::downgrade(&lane));
+        drop(lanes);
+        ChangeLane(lane)
+    }
+
+    /// End every lane: its reader gets no further change.
+    pub fn close(&self) {
+        let mut lanes = self.lanes();
+        lanes.closed = true;
+        for lane in lanes.open.drain(..).filter_map(|open| open.upgrade()) {
+            lane.close();
+        }
+    }
+}
+
+impl Drop for ChangeFeed {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+impl ChangeSink for ChangeFeed {
+    fn revalidate(&self, current: &Snapshot) {
+        let mut lanes = self.lanes();
+        lanes.public_closed = current.public().is_none();
+        if lanes.public_closed {
+            // nothing from before the withdrawal reaches a client that comes when there are public flags again
+            for lane in lanes.open.iter().filter_map(Weak::upgrade) {
+                lane.discard(PUBLIC_NAME);
+            }
+        }
+    }
+
+    fn is_listening(&self) -> bool {
+        self.lanes().open.iter().any(|open| open.strong_count() > 0)
+    }
+
+    fn offer(&self, change: Change) {
+        let lanes = self.lanes();
+        if lanes.public_closed && change.flag_set == PUBLIC_NAME {
+            return;
+        }
+        for lane in lanes.open.iter().filter_map(Weak::upgrade) {
+            lane.offer(change.clone());
+        }
+    }
+}
+
+/// The changes that wait for one reader: at most one for each flag set, whatever the reader does.
+#[derive(Debug)]
+pub struct ChangeLane(Arc<Lane>);
+
+impl ChangeLane {
+    /// The next change, the flag set that waits longest first: the net effect of all that waited for that flag set,
+    /// with the newest identity. None once the feed is closed. Dropping the future loses nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::changes::{ChangeFeed, Transport};
+    ///
+    /// let mut lane = ChangeFeed::new().subscribe(Transport::WebSocket);
+    /// let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+    /// // the feed is gone
+    /// assert_eq!(runtime.block_on(lane.next()), None);
+    /// # Ok::<(), std::io::Error>(())
+    /// ```
+    pub async fn next(&mut self) -> Option<Change> {
+        loop {
+            match self.0.next() {
+                Ok(Some(change)) => return Some(change),
+                Ok(None) => self.0.wake.notified().await,
+                Err(Closed) => return None,
+            }
+        }
+    }
+
+    /// How many flag sets have a change that waits: never more than there are flag sets.
+    #[must_use]
+    pub fn waiting(&self) -> usize {
+        self.0.queue().order.len()
+    }
+
+    /// How many changes were merged into one that waited, because the reader had not taken it yet.
+    #[must_use]
+    pub fn merged(&self) -> u64 {
+        self.0.queue().merged
+    }
+}

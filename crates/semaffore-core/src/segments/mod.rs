@@ -454,6 +454,8 @@ struct SnapshotSegment {
 
 /// Every segment of the relay.
 pub struct Segments {
+    /// The hash of each definition as it is written, with its members, by name.
+    definitions: HashMap<String, u64>,
     statics: HashMap<String, HashSet<String>>,
     // dynamic definitions whose connection serves no segments, with the connection
     rejected: BTreeMap<String, String>,
@@ -862,6 +864,7 @@ impl Segments {
     #[must_use]
     pub fn new(clock: Arc<dyn Ticker>, max_id: usize) -> Self {
         Self {
+            definitions: HashMap::new(),
             statics: HashMap::new(),
             rejected: BTreeMap::new(),
             lookups: HashMap::new(),
@@ -887,6 +890,11 @@ impl Segments {
     #[must_use]
     pub(crate) fn is_static(&self, name: &str) -> bool {
         self.statics.contains_key(name)
+    }
+
+    /// The hash of what the segments files say of `name`, its members included; none when nothing there defines it.
+    pub(crate) fn definition(&self, name: &str) -> Option<u64> {
+        self.definitions.get(name).copied()
     }
 
     /// Define a static segment.

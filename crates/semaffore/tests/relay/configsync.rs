@@ -15,6 +15,7 @@ use std::time::Duration;
 use semaffore_core::poll::{PollSettings, Polling, Spread, Waiter, run_refreshable};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
+use semaffore_core::state::Registry;
 use semaffore_http::configsync::{Target, behind};
 use semaffore_http::server::{ops_router, router};
 use semaffore_testhelpers::ManualWaiter;
@@ -56,6 +57,7 @@ struct Sync {
     base: String,
     client: reqwest::Client,
     dir: tempfile::TempDir,
+    registry: Arc<Registry>,
     /// The schedule of the poll loop: one wait for each pass that ended.
     schedule: Arc<ManualWaiter>,
     /// The interval of a place.
@@ -76,7 +78,11 @@ impl Sync {
     async fn start(poll: bool) -> Self {
         let files = [("flagsets/s.yaml", SET.to_owned()), ("f.yaml", flag(1))];
         let Prepared {
-            dir, loader, state, ..
+            dir,
+            loader,
+            state,
+            registry,
+            ..
         } = Rig::prepare(&files, "").await;
         let loader = loader.into_loader();
         let schedule = Arc::new(ManualWaiter::new());
@@ -138,6 +144,7 @@ impl Sync {
             base,
             client: reqwest::Client::new(),
             dir,
+            registry,
             schedule,
             interval,
             slots,
@@ -313,6 +320,10 @@ async fn the_tag_of_the_served_configuration_is_not_behind() {
     relay.write(22);
     let (_, value) = relay.bulk("").await;
     assert_eq!(value, Some(1), "an absent field asks for nothing");
+    let served = relay.registry.load();
+    let tag = served.identity(&served.public().unwrap()).tag;
+    let named = relay.bulk(&format!("?flagConfigEtag={tag}")).await;
+    assert_eq!(named, (200, Some(1)), "the served tag asks for nothing");
     let (status, value) = relay
         .bulk("?flagConfigEtag=made-up&flagConfigLastModified=5")
         .await;

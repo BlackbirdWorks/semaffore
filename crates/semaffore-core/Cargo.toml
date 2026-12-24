@@ -12,6 +12,8 @@ lru.workspace = true
 arc-swap.workspace = true
 base64.workspace = true
 dashmap = "6"
+# the 64-bit FNV-1a that semaphore names a flag configuration with
+fnv = "1"
 jiff.workspace = true
 semaffore-config = { path = "../semaffore-config" }
 semaffore-eval = { path = "../semaffore-eval" }
@@ -26,6 +28,7 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 tracing.workspace = true
 
 [dev-dependencies]
+proptest.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "test-util", "time"] }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 tempfile = "3"

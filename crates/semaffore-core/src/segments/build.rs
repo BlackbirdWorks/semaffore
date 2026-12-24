@@ -9,6 +9,7 @@ use semaffore_config::{
     SegmentsDocument,
 };
 
+use crate::changes::definition_hash;
 use crate::poll::{TimerWaiter, Waiter};
 
 use super::lru::DEFAULT_SHARDS;
@@ -218,6 +219,9 @@ impl SegmentSetup {
         let effective: BTreeMap<&str, &SegmentDefinition> =
             definitions.iter().map(|d| (d.name.as_str(), d)).collect();
         for def in effective.into_values() {
+            segments
+                .definitions
+                .insert(def.name.clone(), definition_hash(def));
             self.add(&mut segments, def);
         }
         segments
