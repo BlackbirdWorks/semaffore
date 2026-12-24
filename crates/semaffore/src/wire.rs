@@ -24,7 +24,8 @@ use semaffore_core::source::Source;
 use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_core::usage::{UsageLedger, UsageSink};
 use semaffore_file::{FileSource, StateDir};
-use semaffore_http::server::{Settings, StoreWait};
+use semaffore_http::listen::Connections;
+use semaffore_http::server::{ListenerConnections, Settings, StoreWait};
 use semaffore_http::spanattr::SpanEntries;
 use semaffore_http::tls::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
 use semaffore_s3::{S3BuildError, S3Source};
@@ -523,6 +524,10 @@ fn settings_of(
         usage,
         span_entries: Arc::new(span_entries(bootstrap)),
         store_wait: Arc::new(store_wait(bootstrap)),
+        connections: ListenerConnections {
+            api: connections_of(bootstrap, Role::Api),
+            ops: connections_of(bootstrap, Role::Ops),
+        },
         ..defaults
     })
 }
@@ -889,6 +894,12 @@ async fn identities(
 /// Whether the listener of `role` lists the protocol `h2c`.
 fn speaks_h2c(bootstrap: &Bootstrap, role: Role) -> bool {
     listener_of(bootstrap, role).is_some_and(|(_, l)| l.protocols.contains(&Protocol::H2c))
+}
+
+/// The connections of the listener of `role`, none open yet, with its `maxConnections`.
+fn connections_of(bootstrap: &Bootstrap, role: Role) -> Arc<Connections> {
+    let cap = listener_of(bootstrap, role).and_then(|(_, listener)| listener.connection_cap());
+    Arc::new(Connections::new(cap))
 }
 
 /// The listener of a role, with its position in the file: the api listener is the one without the role `ops`.

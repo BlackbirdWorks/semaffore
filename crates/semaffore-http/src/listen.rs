@@ -116,6 +116,79 @@ impl Limits {
     }
 }
 
+/// The open connections of one listener and the most it takes. The accept loop writes the count, `/info` reads it.
+///
+/// A connection counts from the moment it is accepted, its TLS handshake included, until it is closed. At the limit the
+/// listener accepts none: a new one waits in the kernel queue until another closes.
+///
+/// # Examples
+///
+/// ```
+/// use std::num::NonZeroUsize;
+///
+/// use semaffore_http::listen::Connections;
+///
+/// let connections = Connections::new(NonZeroUsize::new(100));
+/// assert_eq!((connections.open(), connections.max()), (0, NonZeroUsize::new(100)));
+/// assert_eq!(Connections::default().max(), None);
+/// ```
+#[derive(Debug, Default)]
+pub struct Connections {
+    max: Option<NonZeroUsize>,
+    open: AtomicUsize,
+}
+
+impl Connections {
+    /// At most `max` open connections; `None` for no limit.
+    #[must_use]
+    pub const fn new(max: Option<NonZeroUsize>) -> Self {
+        Self {
+            max,
+            open: AtomicUsize::new(0),
+        }
+    }
+
+    /// How many connections are open.
+    #[must_use]
+    pub fn open(&self) -> usize {
+        self.open.load(Ordering::Relaxed)
+    }
+
+    /// The most open connections, when there is a limit.
+    #[must_use]
+    pub const fn max(&self) -> Option<NonZeroUsize> {
+        self.max
+    }
+
+    fn full(&self) -> bool {
+        self.max.is_some_and(|max| self.open() >= max.get())
+    }
+}
+
+/// A bound listener and the count of its connections. A bare [`TcpListener`] converts into one without a limit.
+#[derive(Debug)]
+pub struct Counted {
+    listener: TcpListener,
+    connections: Arc<Connections>,
+}
+
+impl Counted {
+    /// `listener`, whose connections are counted and limited by `connections`.
+    #[must_use]
+    pub const fn new(listener: TcpListener, connections: Arc<Connections>) -> Self {
+        Self {
+            listener,
+            connections,
+        }
+    }
+}
+
+impl From<TcpListener> for Counted {
+    fn from(listener: TcpListener) -> Self {
+        Self::new(listener, Arc::default())
+    }
+}
+
 /// What `net/http` writes to a client that speaks HTTP to a TLS listener.
 const PLAIN_HTTP_ANSWER: &[u8] =
     b"HTTP/1.0 400 Bad Request\r\n\r\nClient sent an HTTP request to an HTTPS server.\n";
@@ -389,7 +462,7 @@ pub async fn speaks_http<S: AsyncRead + Unpin>(stream: &mut S) -> std::io::Resul
 /// # Errors
 /// The I/O error of the listener; a configuration that cannot be built is an [`std::io::ErrorKind::Other`] error.
 pub async fn serve_any<S>(
-    listener: TcpListener,
+    listener: impl Into<Counted>,
     service: S,
     tls: Option<TlsListener>,
     limits: Limits,
@@ -400,7 +473,7 @@ where
     S::Future: Send,
 {
     let Some(tls) = tls else {
-        return accept_loop(listener, service, None, limits, shutdown).await;
+        return accept_loop(listener.into(), service, None, limits, shutdown).await;
     };
     serve_tls(listener, service, tls, limits, shutdown)
         .await
@@ -416,7 +489,7 @@ where
 /// # Errors
 /// [`TlsError`] when the configuration of the listener cannot be built; the I/O error of the listener otherwise.
 pub async fn serve_tls<S>(
-    listener: TcpListener,
+    listener: impl Into<Counted>,
     service: S,
     tls: TlsListener,
     limits: Limits,
@@ -433,7 +506,7 @@ where
         timeout: tls.handshake_timeout,
         failures: Arc::clone(&tls.failures),
     });
-    let serving = accept_loop(listener, service, Some(entry), limits, shutdown);
+    let serving = accept_loop(listener.into(), service, Some(entry), limits, shutdown);
     let fresh = tls.identity.keep_fresh(tls.waiter.as_ref(), tls.interval);
     tokio::select! {
         served = serving => Ok(served?),
@@ -485,7 +558,7 @@ struct Flight {
 }
 
 async fn accept_loop<S>(
-    listener: TcpListener,
+    counted: Counted,
     service: S,
     entry: Option<Arc<Entry>>,
     limits: Limits,
@@ -495,6 +568,10 @@ where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
+    let Counted {
+        listener,
+        connections: count,
+    } = counted;
     let (drain, drained) = watch::channel(false);
     let flight = Arc::new(Flight::default());
     let mut connections = JoinSet::new();
@@ -505,9 +582,14 @@ where
     let mut waiting = None;
     let mut shutdown = pin!(shutdown);
     loop {
+        let open = connections
+            .len()
+            .saturating_add(usize::from(waiting.is_some()));
+        count.open.store(open, Ordering::Relaxed);
         tokio::select! {
             () = &mut shutdown => break,
-            accepted = listener.accept(), if waiting.is_none() => match accepted {
+            // at the limit nothing is accepted until `join_next` below sees a connection end
+            accepted = listener.accept(), if waiting.is_none() && !count.full() => match accepted {
                 Ok((stream, peer)) => {
                     // a socket of both families gives an IPv4 peer as `::ffff:a.b.c.d`; Go names it `a.b.c.d`
                     let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
@@ -552,16 +634,13 @@ where
     }
     drop(listener);
     let _ = drain.send(true);
-    let finished = tokio::time::timeout(limits.drain, async {
-        while connections.join_next().await.is_some() {}
-    })
-    .await;
+    let finished = tokio::time::timeout(limits.drain, all_closed(&mut connections, &count)).await;
     if finished.is_err() {
         // the hard stop: what is left is closed (an h2 peer that ignores the GOAWAY included)
         let aborted = connections.len();
         let cut = flight.requests.load(Ordering::Relaxed);
         connections.abort_all();
-        while connections.join_next().await.is_some() {}
+        all_closed(&mut connections, &count).await;
         if cut > 0 {
             tracing::error!(
                 connections = aborted,
@@ -576,6 +655,16 @@ where
         }
     }
     Ok(())
+}
+
+/// Wait for the end of every connection, and keep the count of those that are left.
+async fn all_closed(connections: &mut JoinSet<()>, count: &Connections) {
+    loop {
+        count.open.store(connections.len(), Ordering::Relaxed);
+        if connections.join_next().await.is_none() {
+            return;
+        }
+    }
 }
 
 async fn connection<S>(

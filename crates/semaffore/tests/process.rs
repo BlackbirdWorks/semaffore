@@ -2346,3 +2346,47 @@ fn the_start_says_what_telemetry_is_on() {
 
 /// A header value of the start line row.
 const HEADER_VALUE_BASE64: &str = "Y29sbGVjdG9yLXRva2Vu";
+
+/// `maxConnections` is a key of this relay alone; without it the answer has no `connections`, as that of semaphore.
+#[test]
+fn info_shows_the_open_connections_of_a_listener_with_a_limit() {
+    let cases = [
+        ("no limit", "", serde_json::Value::Null),
+        (
+            "a limit",
+            ", maxConnections: 2",
+            serde_json::json!([{"name": "api", "open": 1, "max": 2}]),
+        ),
+    ];
+    for (name, key, want) in cases {
+        let (port, ops) = (free_port(), free_port());
+        let site = Site::new(port, "");
+        let text = site.bootstrap(port, "").replace(
+            &format!("address: \"127.0.0.1:{port}\"}}\n"),
+            &format!(
+                "address: \"127.0.0.1:{port}\"{key}}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
+            ),
+        );
+        site.write(&text);
+        let config = site.config();
+        let mut relay = Relay::start(
+            site.dir.path(),
+            &[],
+            &[("SEMAPHORE_CONFIG", config.to_str().unwrap())],
+        );
+        assert!(ready(&mut relay, ops), "{name}: {}", relay.output());
+        let _held = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let connections = || {
+            info(ops).map(|got| {
+                got.get("connections")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null)
+            })
+        };
+        assert!(
+            until(|| connections().as_ref() == Some(&want)),
+            "{name}: got {:?}",
+            connections()
+        );
+    }
+}

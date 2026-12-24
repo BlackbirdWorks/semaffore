@@ -23,6 +23,26 @@ ported and tested against semaphore's own documents. There is no server yet.
 - Valkey usage export, Prometheus metrics, OpenTelemetry tracing on an ops port, hot reload, config sync.
 - `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
 
+## Connection limit
+
+`maxConnections` of a listener is the most connections it holds open at once. It is off by default (unset or `0`).
+
+```yaml
+server:
+  listeners:
+    - name: api
+      address: ":1031"
+      maxConnections: 5000
+```
+
+- At the limit a new connection waits in the queue of the kernel and is served once another closes. It is not refused.
+- An idle kept-alive connection and a TLS handshake in progress count too. A proxy in front holds many connections by
+  design: set the limit well above what it keeps, or its requests wait.
+- The probes on the same listener wait too. Put them on an ops listener without a limit.
+- `GET /info` of the ops listener shows `connections` (`name`, `open`, `max`) for each listener that has a limit.
+- semaphore has no such key, and neither has an older version of this relay: both refuse a file that uses it. Remove the
+  key before you go back.
+
 ## Non-goals
 
 - JSON and TOML documents, other connection types, other retriever and exporter kinds, notifiers, streams.
