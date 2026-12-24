@@ -3486,7 +3486,9 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "constant_time_eq",
+ "fluent-uri",
  "jiff",
+ "percent-encoding",
  "proptest",
  "semaffore-rules",
  "semaffore-testhelpers",

@@ -4,7 +4,6 @@
 //! configuration route on; the start log names the other keys as not applied.
 
 use std::fmt;
-use std::net::Ipv6Addr;
 use std::time;
 
 use semaffore_rules::go_quoted;
@@ -14,7 +13,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::bootstrap::Server;
 use crate::error::ConfigError;
-use crate::rules::{http_url, invalid};
+use crate::rules::{go_host, http_url, invalid};
 use crate::scalar::{ByteSize, DelayOrZero};
 
 const DEFAULT_MAX_STREAMS: i64 = 10_000;
@@ -316,41 +315,15 @@ fn origin_problem(origin: &str) -> Option<String> {
     if rest.contains(['/', '?', '#']) {
         return Some(format!("no path, query or fragment: {FORM}"));
     }
-    if rest.contains(['@', ' ', '\t', '\r', '\n']) || !valid_authority(rest) {
+    if rest.contains(['@', ' ', '\t', '\r', '\n']) || !named_host(rest) {
         return Some(FORM.to_owned());
     }
     None
 }
 
-/// `host[:port]` as Go's `url.Parse` takes it, with a host that is not empty.
-fn valid_authority(authority: &str) -> bool {
-    let valid_port = |port: &str| port.bytes().all(|b| b.is_ascii_digit());
-    if let Some(bracketed) = authority.strip_prefix('[') {
-        let Some((host, after)) = bracketed.split_once(']') else {
-            return false;
-        };
-        let address = host.split_once("%25").map_or(host, |(address, _)| address);
-        return address.parse::<Ipv6Addr>().is_ok()
-            && (after.is_empty() || after.strip_prefix(':').is_some_and(valid_port));
-    }
-    let (host, port) = authority.split_once(':').unwrap_or((authority, ""));
-    !host.is_empty() && valid_port(port) && valid_host(host)
-}
-
-/// A registered name: the ASCII that Go refuses is left out, and an escape stands only for a byte above ASCII.
-fn valid_host(host: &str) -> bool {
-    let mut escapes = host.split('%');
-    let plain = |text: &str| {
-        !text.chars().any(|c| {
-            c.is_ascii_control() || matches!(c, ':' | '[' | '\\' | '^' | '`' | '{' | '|' | '}')
-        })
-    };
-    escapes.next().is_some_and(plain)
-        && escapes.all(|part| {
-            part.split_at_checked(2).is_some_and(|(code, rest)| {
-                u8::from_str_radix(code, 16).is_ok_and(|byte| !byte.is_ascii()) && plain(rest)
-            })
-        })
+/// Whether `host[:port]` is one Go takes, with a host that is not empty.
+fn named_host(authority: &str) -> bool {
+    !authority.starts_with(':') && go_host(authority)
 }
 
 /// The `server.ofrepEventStream` block.

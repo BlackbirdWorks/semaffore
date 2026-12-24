@@ -554,3 +554,27 @@ fn a_size_below_one_byte_is_refused() {
         );
     }
 }
+
+/// The URL is one that `url.Parse` of Go takes, which is not the one of RFC 3986 or of a browser.
+#[test]
+fn a_base_url_is_judged_as_go_parses_it() {
+    const BAD: &str = "server.ofrepEventStream.baseUrl: expected an http or https URL";
+    for (url, want) in [
+        ("http://[::1", Some(BAD)),
+        ("http://[x]", Some(BAD)),
+        ("http://%zz", Some(BAD)),
+        ("http://h/%zz", Some(BAD)),
+        ("http://h a", Some(BAD)),
+        ("http://[::1%25]", Some(BAD)),
+        ("http://[v1.a]", Some(BAD)),
+        ("https://:80", None),
+        ("http://:", None),
+        ("http://h/a b", None),
+        ("http://h%25/é", None),
+        ("http://[fe80::1%25en0]:80", None),
+    ] {
+        let server = format!("  ofrepEventStream: {{baseUrl: \"{url}\"}}");
+        let want: Vec<String> = want.map(str::to_owned).into_iter().collect();
+        assert_eq!(refusals(&server), want, "{url}");
+    }
+}

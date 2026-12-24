@@ -17,6 +17,8 @@ semaffore-rules = { path = "../semaffore-rules" }
 constant_time_eq = "0.6"
 serde.workspace = true
 yaml_serde.workspace = true
+fluent-uri = "0.4"
+percent-encoding = "2"
 thiserror.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 
