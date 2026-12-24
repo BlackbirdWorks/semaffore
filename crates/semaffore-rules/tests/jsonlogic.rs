@@ -1,5 +1,5 @@
 //! JSON Logic queries. Each row names the Go function or test it was read from: the library
-//! `diegoholiveira/jsonlogic` v3.12.1 (functions `equals`, `less`, `hardEquals`, `lookupVar`, `_in`, `negative`, ...),
+//! `diegoholiveira/jsonlogic` v3.12.2 (functions `equals`, `less`, `hardEquals`, `lookupVar`, `_in`, `negative`, ...),
 //! semaphore's `flagdef` tests (`TestJSONLogicArithmeticOnMissingOperands`, `TestSegmentLookupsFollowTheOrderOfTheOperands`,
 //! `TestSegmentJSONLogicOperators`, `TestSegmentRuleWithTooManyTerms`) and `isJSONLogicTruthy`.
 
@@ -613,10 +613,10 @@ fn many(item: &str, count: usize) -> String {
 
 #[test]
 fn a_trailing_var_operand_is_evaluated_before_the_lookup() {
-    // the library parses every value of a var before the lookup (`getVar`: `parseValues`): the cat of `true` fails
+    // the library parses every value of a var before the lookup (`getVar`: `parseValues`): a substr of one operand fails
     let attrs = json!({"x": 1});
     let map = attributes(&attrs);
-    let query = Query::parse(r#"{"var":["x",{"cat":[true]},0]}"#).unwrap();
+    let query = Query::parse(r#"{"var":["x",{"substr":["a"]},0]}"#).unwrap();
     assert_eq!(
         query.matches(&EvalContext::new(&map, "k", false)),
         Err(EvalError::JsonLogic)
@@ -937,4 +937,47 @@ fn the_copy_of_a_computed_name_is_charged() {
         let used = |length: usize| counted(doc, &json!({"n": "x".repeat(length)})).1.bytes;
         assert_eq!(used(1001), used(1) + 1000, "{name}");
     }
+}
+
+/// `count` copies of `item`, wrapped in `wraps` more lists.
+fn nested(item: &Value, count: usize, wraps: usize) -> Value {
+    (0..wraps).fold(Value::Array(vec![item.clone(); count]), |inner, _| {
+        Value::Array(vec![inner])
+    })
+}
+
+#[test]
+fn the_text_of_a_list_is_charged_at_every_level() {
+    let rows = [
+        ("cat", r#"{"cat":[{"var":"v"}]}"#),
+        ("substr", r#"{"substr":[{"var":"v"},0]}"#),
+        ("in", r#"{"in":[{"var":"v"},"x"]}"#),
+    ];
+    let used = |doc: &str, item: Value, wraps: usize| {
+        counted(doc, &json!({"v": nested(&item, 50, wraps)}))
+            .1
+            .bytes
+    };
+    for (name, doc) in rows {
+        // 50 digits and 49 commas, joined once more at each level
+        assert_eq!(
+            used(doc, json!(7), 8),
+            used(doc, json!(7), 0) + 8 * 99,
+            "{name}"
+        );
+    }
+    // a number is charged by its length, as its own text and in the joined one
+    let doc = r#"{"in":[{"var":"v"},"x"]}"#;
+    assert_eq!(
+        used(doc, json!(1_234_567), 0),
+        used(doc, json!(7), 0) + 2 * 50 * 6
+    );
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
+fn a_long_text_joined_at_many_levels_is_over_the_budget() {
+    let attrs = json!({"v": nested(&json!(1e308), 1000, 40)});
+    let (result, usage) = counted(r#"{"cat":[{"var":"v"}]}"#, &attrs);
+    assert_eq!(result, Err(EvalError::JsonLogicLimit), "{usage:?}");
 }
