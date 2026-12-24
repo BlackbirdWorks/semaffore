@@ -759,21 +759,30 @@ async fn collected_events_are_not_counted_as_usage() {
     assert_eq!(relay.ledger.drain(), Vec::new());
 }
 
-/// `TestCollectEvalData_Handle_AuthErrorsReturnUnauthorized`: a key that a reload takes away while the body arrives.
+/// `TestCollectEvalData_Handle_AuthErrorsReturnUnauthorized`: a key that a reload takes away, or makes an admin
+/// key, while the body arrives.
 #[tokio::test]
 async fn a_key_revoked_during_the_body_is_refused() {
     let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
     let unauthorized = "{\"message\":\"Unauthorized\"}\n";
-    for (name, body, want) in [
+    for (name, body, becomes_admin, want) in [
         (
             "a good body",
             list(&[FEATURE]),
+            false,
             (StatusCode::UNAUTHORIZED, unauthorized),
         ),
         (
             "a bad body is told first",
             "{".to_owned(),
+            false,
             (StatusCode::BAD_REQUEST, INVALID),
+        ),
+        (
+            "the key became an admin key",
+            list(&[FEATURE]),
+            true,
+            (StatusCode::UNAUTHORIZED, unauthorized),
         ),
     ] {
         let sink = Recorder::new(u64::MAX, None);
@@ -783,8 +792,14 @@ async fn a_key_revoked_during_the_body_is_refused() {
             vec![ApiKey::from(key.clone())],
         );
         let registry = Arc::clone(&relay.registry);
+        let admin = ApiKey::from(key.clone());
         let stream = futures_util::stream::once(async move {
-            registry.store(Snapshot::new(Vec::new()));
+            if becomes_admin {
+                // the flag set still holds the key
+                registry.set_admin_keys(vec![admin]);
+            } else {
+                registry.store(Snapshot::new(Vec::new()));
+            }
             Ok::<_, std::io::Error>(Bytes::from(body))
         });
         let mut request = post(Body::from_stream(stream));
