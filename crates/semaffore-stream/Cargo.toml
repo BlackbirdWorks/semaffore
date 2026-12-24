@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+crossbeam-skiplist = "0.1"
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
 tokio = { workspace = true, features = ["sync"] }

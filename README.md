@@ -44,6 +44,8 @@ whatever its handler is doing. The 3 s are the stop of OpenTelemetry. A second s
 
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
+- A connection of HTTP/2 with an open change stream is closed when its socket takes nothing for the 10 s of one write,
+  the other requests on it with it; semaphore resets the stream.
 
 ## Build, test, lint
 

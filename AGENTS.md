@@ -94,8 +94,7 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
    a bounded LRU behind sharded locks).
    With tracing on, the `Mutex` of a round of that check (`refresh.rs`) is excepted too: held only to hand over its
    links, never across a wait. One more is the `Mutex` of the log budget of failed rules (`rulefail.rs`): a request takes
-   it only when a rule failed to evaluate, never across a wait. And the `Mutex` of the open change streams
-   (`semaffore-stream/src/limiter.rs`): only opening and closing a stream takes it, no evaluation does.
+   it only when a rule failed to evaluate, never across a wait.
    Check: grep for `Mutex`/`RwLock` in `crates/*/src`.
 7. Async discipline: no lock across `.await`; no blocking call on the runtime (file and DNS I/O through `tokio::fs` or
    `spawn_blocking`); every spawned task has an owner that awaits or cancels it; bounded channels only; a timeout on every

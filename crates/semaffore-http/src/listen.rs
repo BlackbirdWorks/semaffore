@@ -8,11 +8,10 @@ use std::convert::Infallible;
 use std::future::Future;
 use std::net::{Shutdown, SocketAddr};
 use std::num::NonZeroUsize;
-use std::os::fd::AsFd;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
-use std::task::{Context, Poll};
+use std::sync::{Arc, OnceLock, Weak};
+use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
 use axum::extract::{ConnectInfo, Request};
@@ -26,6 +25,7 @@ use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::{Builder, Connection, UpgradeableConnection};
 use semaffore_core::poll::Waiter;
+use socket2::SockRef;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot, watch};
@@ -96,7 +96,10 @@ pub struct Limits {
     pub drain: Duration,
     /// Serve HTTP/2 over cleartext (prior knowledge) next to HTTP/1.1 (`protocols: [h2c]`).
     pub h2c: bool,
-    /// How long one write of an answer marked [`Streamed`] may take; `write` does not hold for such an answer. Set, the
+    /// How long one write of an answer marked [`Streamed`] may take, counted from the moment the stream has something to
+    /// send, with or without a send window; `write` does not hold for such an answer. Over HTTP/1.1 the next frame is
+    /// taken from the body once the one before has left the relay. Over HTTP/2 a connection with an open stream whose
+    /// socket takes nothing for this long is closed. Set, the
     /// listener serves streams: it also hands a connection over to the handler that answers 101 over HTTP/1.1. None: a
     /// mark is not looked at and no connection is handed over.
     pub stream_write: Option<Duration>,
@@ -287,7 +290,83 @@ struct Entry {
     failures: Arc<AtomicU64>,
 }
 
-type Secured = tokio_rustls::server::TlsStream<Prefixed<TcpStream>>;
+type Secured = tokio_rustls::server::TlsStream<Prefixed<Wire>>;
+
+/// The socket of one connection. On a listener that serves streams it is shared, so the listener can close a connection
+/// that a handler took over through a weak handle of the one socket: no second descriptor.
+enum Wire {
+    Owned(TcpStream),
+    Shared(Arc<TcpStream>),
+}
+
+impl Wire {
+    fn new(stream: TcpStream, shared: bool) -> Self {
+        if shared {
+            Self::Shared(Arc::new(stream))
+        } else {
+            Self::Owned(stream)
+        }
+    }
+}
+
+impl AsyncRead for Wire {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let socket = match &mut *self {
+            Self::Owned(stream) => return Pin::new(stream).poll_read(cx, buf),
+            Self::Shared(socket) => socket,
+        };
+        loop {
+            ready!(socket.poll_read_ready(cx))?;
+            match socket.try_read(buf.initialize_unfilled()) {
+                Ok(count) => {
+                    buf.advance(count);
+                    return Poll::Ready(Ok(()));
+                }
+                // the readiness was stale; it is cleared now
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => return Poll::Ready(Err(error)),
+            }
+        }
+    }
+}
+
+impl AsyncWrite for Wire {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let socket = match &mut *self {
+            Self::Owned(stream) => return Pin::new(stream).poll_write(cx, data),
+            Self::Shared(socket) => socket,
+        };
+        loop {
+            ready!(socket.poll_write_ready(cx))?;
+            match socket.try_write(data) {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                written => return Poll::Ready(written),
+            }
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match &mut *self {
+            Self::Owned(stream) => Pin::new(stream).poll_flush(cx),
+            Self::Shared(_) => Poll::Ready(Ok(())),
+        }
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        match &mut *self {
+            Self::Owned(stream) => Pin::new(stream).poll_shutdown(cx),
+            Self::Shared(socket) => Poll::Ready(SockRef::from(&**socket).shutdown(Shutdown::Write)),
+        }
+    }
+}
 
 enum Handshake {
     Done(Box<Secured>),
@@ -295,7 +374,7 @@ enum Handshake {
 }
 
 impl Entry {
-    async fn accept(&self, mut stream: TcpStream, slot: Slot) -> Handshake {
+    async fn accept(&self, mut stream: TcpStream, slot: Slot, shared: bool) -> Handshake {
         let Slot { _place, evicted } = slot;
         let handshake = tokio::time::timeout(self.timeout, async {
             let Ok((http, seen)) = speaks_http(&mut stream).await else {
@@ -306,7 +385,7 @@ impl Entry {
                 let _ = stream.shutdown().await;
                 return Handshake::Failed;
             }
-            let replay = Prefixed::new(seen, stream);
+            let replay = Prefixed::new(seen, Wire::new(stream, shared));
             self.acceptor
                 .accept(replay)
                 .await
@@ -633,6 +712,7 @@ async fn connection<S>(
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
+    let shared = served.limits.stream_write.is_some();
     match entry {
         None => {
             let speaks = if served.limits.h2c {
@@ -641,14 +721,14 @@ async fn connection<S>(
                 Speaks::Http1
             };
             let conn = Conn {
-                stream,
+                stream: Wire::new(stream, shared),
                 peer,
                 h2: None,
             };
             run(speaks, conn, service, served).await;
         }
         Some((entry, slot)) => {
-            let handshake = entry.accept(stream, slot).await;
+            let handshake = entry.accept(stream, slot, shared).await;
             let Handshake::Done(tls) = handshake else {
                 return;
             };
@@ -665,7 +745,8 @@ async fn connection<S>(
 }
 
 /// Runs the HTTP/2 streams of a connection, each under the write limit, as the timer `net/http` arms for a stream.
-/// The limit of the response body is not enough: `hyper` does not poll a body while it waits for a send window.
+/// The limit of the response body is not enough: `hyper` does not poll a body again while a frame of it waits for a
+/// send window.
 /// `hyper` gives no other handle on a stream, and dropping its task makes `h2` reset it, with `CANCEL`.
 #[derive(Debug, Clone, Copy)]
 struct Streams {
@@ -687,7 +768,7 @@ enum StreamClock {
 
 tokio::task_local! {
     /// Set for the tasks of [`Streams`] on a listener that serves streams. The body of the answer tells it of its writes,
-    /// and the task looks at it: `hyper` does not poll a body that waits for a send window.
+    /// and the task looks at it: `hyper` polls a body for a frame first and then waits, without it, for the window.
     static STREAM_CLOCK: Cell<StreamClock>;
 }
 
@@ -940,15 +1021,21 @@ struct Requests {
     h2: AtomicBool,
     /// Told when a request starts or ends, when the connection turns out to be HTTP/2 and when its socket is closed.
     changed: Notify,
+    /// HTTP/1.1: a frame of a stream was taken and has not left the relay; the body gives no other until it has.
+    unflushed: AtomicBool,
+    /// The body that waits for that.
+    flushed: AtomicWaker,
+    /// HTTP/2: the open [`Streamed`] answers.
+    streams: AtomicUsize,
     /// The writer of a connection that was handed over: woken when the listener closes it.
     writer: AtomicWaker,
     /// The listener closed a connection that was handed over.
     cut: AtomicBool,
     /// The socket is closed.
     closed: AtomicBool,
-    /// A second handle of the socket of a connection that was handed over, so the listener can close it whatever its
+    /// The socket of a listener that serves streams, so it can close a connection that was handed over whatever its
     /// handler does.
-    socket: OnceLock<std::net::TcpStream>,
+    socket: OnceLock<Weak<TcpStream>>,
 }
 
 impl Requests {
@@ -962,6 +1049,9 @@ impl Requests {
             reader: AtomicWaker::new(),
             h2: AtomicBool::new(false),
             changed: Notify::new(),
+            unflushed: AtomicBool::new(false),
+            flushed: AtomicWaker::new(),
+            streams: AtomicUsize::new(0),
             writer: AtomicWaker::new(),
             cut: AtomicBool::new(false),
             closed: AtomicBool::new(false),
@@ -996,6 +1086,7 @@ impl Requests {
                 .read
                 .saturating_sub(started.saturating_duration_since(from))
         });
+        self.unflushed.store(false, Ordering::Release);
         let until = limits
             .write
             .map(|limit| started.checked_add(limit).unwrap_or(started));
@@ -1062,10 +1153,10 @@ impl Drop for HandedOver {
         // before the close, so a handler that the close wakes is told the listener ended the connection
         self.connection.cut.store(true, Ordering::Release);
         if !self.connection.closed.load(Ordering::Acquire)
-            && let Some(socket) = self.connection.socket.get()
+            && let Some(socket) = self.connection.socket.get().and_then(Weak::upgrade)
         {
             // a peer that already left is no failure
-            let _ = socket.shutdown(Shutdown::Both);
+            let _ = SockRef::from(&*socket).shutdown(Shutdown::Both);
         }
         self.connection.reader.wake();
         self.connection.writer.wake();
@@ -1124,8 +1215,24 @@ enum BodyLimit {
     Whole(Option<tokio::time::Instant>),
     /// Each write, over HTTP/2; the task of the stream holds the limit.
     EachOverH2(Duration),
-    /// Each write, over HTTP/1.1; the socket holds the limit.
+    /// Each write, over HTTP/1.1; the socket holds the limit, and the body gives one frame at a time.
     EachOverH1,
+}
+
+/// Counts a [`Streamed`] answer of an HTTP/2 connection for as long as its body lives.
+struct OpenStream(Arc<Requests>);
+
+impl OpenStream {
+    fn new(connection: &Arc<Requests>) -> Self {
+        connection.streams.fetch_add(1, Ordering::AcqRel);
+        Self(Arc::clone(connection))
+    }
+}
+
+impl Drop for OpenStream {
+    fn drop(&mut self) {
+        self.0.streams.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// The response body of a request: it holds the request in flight until the last frame has been handed to the
@@ -1141,6 +1248,9 @@ struct Sent {
     until: Option<Deadline>,
     /// HTTP/2 only: the limit of each write of a [`Streamed`] answer.
     each: Option<Duration>,
+    _open: Option<OpenStream>,
+    /// HTTP/1.1 only: the connection of a [`Streamed`] answer, which says when the last frame has left.
+    one_at_a_time: Option<Arc<Requests>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1153,10 +1263,17 @@ enum SentError {
 
 impl Sent {
     fn new(inner: axum::body::Body, enter: Enter, limit: BodyLimit, h2: bool) -> Self {
+        let (mut open, mut one_at_a_time) = (None, None);
         let (until, each) = match limit {
             BodyLimit::Whole(until) => (until, None),
-            BodyLimit::EachOverH2(each) => (None, Some(each)),
-            BodyLimit::EachOverH1 => (None, None),
+            BodyLimit::EachOverH2(each) => {
+                open = Some(OpenStream::new(&enter.connection));
+                (None, Some(each))
+            }
+            BodyLimit::EachOverH1 => {
+                one_at_a_time = Some(Arc::clone(&enter.connection));
+                (None, None)
+            }
         };
         let held = if inner.is_end_stream() {
             None
@@ -1170,6 +1287,8 @@ impl Sent {
             enter: held,
             until: until.map(Deadline::new),
             each,
+            _open: open,
+            one_at_a_time,
         }
     }
 }
@@ -1190,6 +1309,13 @@ impl Body for Sent {
         if let Some(last) = this.last.take() {
             return Poll::Ready(Some(Ok(Frame::data(last))));
         }
+        if let Some(connection) = &this.one_at_a_time {
+            // registered before the look, so a flush between the two is not lost
+            connection.flushed.register(cx.waker());
+            if connection.unflushed.load(Ordering::Acquire) {
+                return Poll::Pending;
+            }
+        }
         if this.each.is_some() {
             // `hyper` comes for the next frame once the last byte of the one before has a window
             set_stream_clock(StreamClock::Quiet);
@@ -1200,6 +1326,11 @@ impl Body for Sent {
         {
             let now = tokio::time::Instant::now();
             set_stream_clock(StreamClock::Writing(now.checked_add(each).unwrap_or(now)));
+        }
+        if let Some(connection) = &this.one_at_a_time
+            && matches!(polled, Poll::Ready(Some(Ok(_))))
+        {
+            connection.unflushed.store(true, Ordering::Release);
         }
         if polled.is_pending()
             && this
@@ -1388,12 +1519,39 @@ impl<S> Guarded<S> {
         cx: &mut Context<'_>,
         polled: Poll<std::io::Result<T>>,
     ) -> Poll<std::io::Result<T>> {
+        if self.h2 == Some(true) {
+            return self.within_stream_socket(cx, polled);
+        }
         if polled.is_pending()
             && self
                 .write
                 .as_mut()
                 .is_some_and(|limit| limit.poll_passed(cx))
         {
+            return Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()));
+        }
+        polled
+    }
+
+    /// HTTP/2: what a stream has sent waits in the connection, past the limit of its task, once the windows let it. So
+    /// while a stream is open the socket has to take something within the limit of one write.
+    fn within_stream_socket<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        polled: Poll<std::io::Result<T>>,
+    ) -> Poll<std::io::Result<T>> {
+        let Some(each) = self.limits.stream_write else {
+            return polled;
+        };
+        if polled.is_ready() || self.requests.streams.load(Ordering::Acquire) == 0 {
+            self.write = None;
+            return polled;
+        }
+        let limit = self.write.get_or_insert_with(|| {
+            let now = tokio::time::Instant::now();
+            Deadline::new(now.checked_add(each).unwrap_or(now))
+        });
+        if limit.poll_passed(cx) {
             return Poll::Ready(Err(std::io::ErrorKind::TimedOut.into()));
         }
         polled
@@ -1450,45 +1608,34 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
     }
 }
 
-/// The TCP socket under a connection.
+/// The shared socket under a connection, on a listener that serves streams.
 trait Socket {
-    fn tcp(&self) -> &TcpStream;
+    fn shared(&self) -> Option<&Arc<TcpStream>>;
 }
 
-impl Socket for TcpStream {
-    fn tcp(&self) -> &TcpStream {
-        self
+impl Socket for Wire {
+    fn shared(&self) -> Option<&Arc<TcpStream>> {
+        match self {
+            Self::Owned(_) => None,
+            Self::Shared(socket) => Some(socket),
+        }
     }
 }
 
 impl Socket for Secured {
-    fn tcp(&self) -> &TcpStream {
-        &self.get_ref().0.inner
+    fn shared(&self) -> Option<&Arc<TcpStream>> {
+        self.get_ref().0.inner.shared()
     }
 }
 
-impl<S: Socket> Guarded<S> {
-    /// Keeps a second handle of the socket once a handler takes the connection over; its answer 101 is written here
-    /// first. Without the handle the listener could not close the connection, so the write fails instead.
-    fn hold_socket(&self) -> std::io::Result<()> {
-        if self.write_seen != HANDED_OVER || self.requests.socket.get().is_some() {
-            return Ok(());
-        }
-        let handle = self.inner.tcp().as_fd().try_clone_to_owned()?;
-        // only the holder of the stream comes here, so nothing was set since the look
-        let _ = self.requests.socket.set(handle.into());
-        Ok(())
-    }
-}
-
-impl<S: AsyncWrite + Socket + Unpin> AsyncWrite for Guarded<S> {
+impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         self.register_writer(cx);
-        if let Err(error) = self.check_write().and_then(|()| self.hold_socket()) {
+        if let Err(error) = self.check_write() {
             return Poll::Ready(Err(error));
         }
         let written = Pin::new(&mut self.inner).poll_write(cx, data);
@@ -1497,7 +1644,7 @@ impl<S: AsyncWrite + Socket + Unpin> AsyncWrite for Guarded<S> {
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         self.register_writer(cx);
-        if let Err(error) = self.check_write().and_then(|()| self.hold_socket()) {
+        if let Err(error) = self.check_write() {
             return Poll::Ready(Err(error));
         }
         let flushed = Pin::new(&mut self.inner).poll_flush(cx);
@@ -1506,6 +1653,9 @@ impl<S: AsyncWrite + Socket + Unpin> AsyncWrite for Guarded<S> {
         {
             // the answer, or the one write of a stream, has left the socket: the limit is met until the next one
             self.write = None;
+            if self.requests.unflushed.swap(false, Ordering::AcqRel) {
+                self.requests.flushed.wake();
+            }
         }
         self.within_write(cx, flushed)
     }
@@ -1628,6 +1778,10 @@ where
     // `h2` is settled only by a TLS handshake
     let tls = h2.is_some();
     let active = Arc::new(Requests::new());
+    if let Some(socket) = stream.shared() {
+        // nothing else sets it
+        let _ = active.socket.set(Arc::downgrade(socket));
+    }
     let io = TokioIo::new(Guarded::new(stream, Arc::clone(&active), limits, h2));
     let requests = Arc::clone(&active);
     let in_flight = Arc::clone(&flight);

@@ -171,6 +171,20 @@ mod rows {
 
     async fn start(ends: &Ends, limits: Limits) -> Running {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        start_on(listener, ends, limits)
+    }
+
+    /// A listener whose sockets hold little that the client has not taken.
+    fn start_narrow(ends: &Ends, limits: Limits) -> Running {
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket.set_send_buffer_size(1 << 14).expect("buffer");
+        socket
+            .bind("127.0.0.1:0".parse().expect("address"))
+            .expect("bind");
+        start_on(socket.listen(8).expect("listen"), ends, limits)
+    }
+
+    fn start_on(listener: TcpListener, ends: &Ends, limits: Limits) -> Running {
         let address = listener.local_addr().expect("address");
         let (stop, stopped) = oneshot::channel::<()>();
         let router = routes(ends);
@@ -499,6 +513,158 @@ mod rows {
             let mut rest = Vec::new();
             let read = tokio::time::timeout(WRITE_TIMEOUT, client.read_to_end(&mut rest)).await;
             assert!(matches!(read, Ok(Ok(0))), "h2c {h2c}: {read:?}");
+        }
+    }
+
+    /// A connection whose client takes little at a time: what it does not read stays with the relay.
+    async fn narrow(address: SocketAddr) -> TcpStream {
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket.set_recv_buffer_size(4096).expect("buffer");
+        socket.connect(address).await.expect("connect")
+    }
+
+    /// Every frame has a limit of its own, so a client that is slow and never stops keeps its stream, however long the
+    /// backlog stays.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_client_that_keeps_reading_keeps_its_stream_over_http1() {
+        let (dropped, mut cut) = oneshot::channel();
+        let ends = Ends::default();
+        *ends.dropped.lock().unwrap() = Some(dropped);
+        let server = start_narrow(&ends, Limits::api(false, DEFAULT_DRAIN).with_streams());
+        let mut client = narrow(server.address).await;
+        send(&mut client, "/flood").await;
+        let mut part = vec![0_u8; 1 << 15];
+        for round in 0..STREAM_WRITE_TIMEOUT.as_secs().saturating_mul(3) {
+            client.read_exact(&mut part).await.expect("still open");
+            tokio::time::sleep(SECOND).await;
+            assert!(cut.try_recv().is_err(), "cut in round {round}");
+        }
+        let began = tokio::time::Instant::now();
+        let held = cut.await.expect("cut once it stops").duration_since(began);
+        assert!(held <= STREAM_WRITE_TIMEOUT, "{held:?}");
+        drop(client);
+        server.end().await;
+    }
+
+    /// With no send window a frame that the stream has cannot leave: it is under the limit of one write all the same.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_with_no_send_window_is_cut_at_the_limit_of_one_write() {
+        for window_of_the_connection_only in [false, true] {
+            let (dropped, cut) = oneshot::channel();
+            let ends = Ends::default();
+            *ends.dropped.lock().unwrap() = Some(dropped);
+            let server = start(&ends, Limits::api(true, DEFAULT_DRAIN).with_streams()).await;
+            let socket = TcpStream::connect(server.address).await.expect("connect");
+            let mut builder = h2::client::Builder::new();
+            if window_of_the_connection_only {
+                // a stream window over the one of the connection, which nothing here gives back
+                builder.initial_window_size(1 << 30);
+            } else {
+                builder.initial_window_size(0);
+            }
+            let (send, connection) = builder
+                .handshake::<_, Bytes>(socket)
+                .await
+                .expect("handshake");
+            tokio::spawn(connection);
+            let request = axum::http::Request::get("http://x/flood")
+                .body(())
+                .expect("request");
+            let began = tokio::time::Instant::now();
+            let mut send = send.ready().await.expect("ready");
+            let (response, _) = send.send_request(request, true).expect("send");
+            let body = response.await.expect("head").into_body();
+            let held = cut
+                .await
+                .expect("the body is dropped")
+                .duration_since(began);
+            let name = window_of_the_connection_only;
+            assert!(held >= STREAM_WRITE_TIMEOUT, "{name}: {held:?}");
+            assert!(held < SHORT_WRITE, "{name}: {held:?}");
+            drop(body);
+            server.end().await;
+        }
+    }
+
+    /// Windows wide open and a socket that takes nothing: what the stream sent waits in the connection, under the same
+    /// limit.
+    #[tokio::test(start_paused = true)]
+    async fn a_quiet_http2_stream_whose_socket_takes_nothing_is_cut_at_the_limit_of_one_write() {
+        let (events, received) = mpsc::channel(1);
+        let (dropped, cut) = oneshot::channel();
+        let ends = Ends::default();
+        *ends.events.lock().unwrap() = Some(received);
+        *ends.dropped.lock().unwrap() = Some(dropped);
+        let server = start_narrow(&ends, Limits::api(true, DEFAULT_DRAIN).with_streams());
+        let (send, mut connection) = h2::client::Builder::new()
+            .initial_window_size(1 << 30)
+            .initial_connection_window_size(1 << 30)
+            .handshake::<_, Bytes>(narrow(server.address).await)
+            .await
+            .expect("handshake");
+        let request = axum::http::Request::get("http://x/events")
+            .body(())
+            .expect("request");
+        let (_head, body) = {
+            let asked = async {
+                let mut send = send.ready().await.expect("ready");
+                let (response, _) = send.send_request(request, true).expect("send");
+                let (head, body) = response.await.expect("head").into_parts();
+                (head, body)
+            };
+            tokio::select! {
+                answered = asked => answered,
+                ended = &mut connection => panic!("closed: {ended:?}"),
+            }
+        };
+        // from here on the connection is not polled: nothing more is read from the socket
+        let began = tokio::time::Instant::now();
+        events
+            .send(Bytes::from(vec![b'x'; 300 * 1024]))
+            .await
+            .expect("open");
+        let held = cut
+            .await
+            .expect("the body is dropped")
+            .duration_since(began);
+        assert!(held >= STREAM_WRITE_TIMEOUT, "{held:?}");
+        assert!(held < SHORT_WRITE, "{held:?}");
+        drop((body, connection, events));
+        server.end().await;
+    }
+
+    /// The descriptors of this process that are the server's side of `client`.
+    fn descriptors_of(client: &TcpStream) -> usize {
+        let port = |address: std::io::Result<SocketAddr>| {
+            format!(":{:04X}", address.expect("address").port())
+        };
+        let (server, own) = (port(client.peer_addr()), port(client.local_addr()));
+        let table = std::fs::read_to_string("/proc/net/tcp").expect("table");
+        let inode = table
+            .lines()
+            .map(|line| line.split_whitespace().collect::<Vec<_>>())
+            .find(|fields| fields[1].ends_with(&server) && fields[2].ends_with(&own))
+            .map(|fields| format!("socket:[{}]", fields[9]))
+            .expect("the socket of the server");
+        std::fs::read_dir("/proc/self/fd")
+            .expect("descriptors")
+            .filter_map(|entry| std::fs::read_link(entry.ok()?.path()).ok())
+            .filter(|link| link.as_os_str() == inode.as_str())
+            .count()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_upgraded_connection_holds_one_descriptor() {
+        for h2c in [false, true] {
+            let server = start(
+                &Ends::default(),
+                Limits::api(h2c, DEFAULT_DRAIN).with_streams(),
+            )
+            .await;
+            let client = upgraded(server.address).await;
+            assert_eq!(descriptors_of(&client), 1, "h2c {h2c}");
+            drop(client);
+            server.end().await;
         }
     }
 

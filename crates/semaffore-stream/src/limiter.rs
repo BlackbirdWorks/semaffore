@@ -1,18 +1,17 @@
 //! The cap on open change streams: port of semaphore `stream.Limiter`.
 //!
 //! A stream takes a [`Slot`] for as long as it is open. The slot is given back when it is dropped, so every way a stream
-//! can end (the client left, a write failed, a handler panicked) releases it. The lock is taken to open a stream, to
-//! close one, and once each by [`Limiter::drain`] and [`Limiter::end_all`] at the shutdown. The counts
-//! ([`Limiter::stats`], [`Limiter::open`]) and a refusal that needs no exact count read atomics alone, no holder waits
-//! on anything, and an evaluation comes nowhere near it.
+//! can end (the client left, a write failed, a handler panicked) releases it. Opening and closing a stream take no
+//! lock: each count is an atomic that is reserved with a compare and swap, so no cap is passed, and the open streams
+//! are in a lock-free map that [`Limiter::drain`] and [`Limiter::end_all`] walk at the shutdown.
 
-use std::collections::HashMap;
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::time::Duration;
 
+use crossbeam_skiplist::SkipMap;
 use semaffore_config::Streams;
 use semaffore_core::poll::{Spread, Waiter};
 use semaffore_core::ratelimit::Elapsed;
@@ -155,13 +154,15 @@ impl fmt::Debug for Caller<'_> {
 }
 
 /// The holder of a slot as the limiter counts it.
-#[derive(Clone, Copy)]
 enum Holder {
     Unscoped,
-    /// The seeded hash of the key.
-    Keyed(u64),
+    /// The seeded hash of the key and the count of its streams.
+    Keyed(u64, Arc<AtomicU64>),
     Anonymous,
 }
+
+/// The count of a key that is leaving the map: whoever finds it takes a new one.
+const RETIRED: u64 = u64::MAX;
 
 /// The limits of the open streams.
 ///
@@ -246,53 +247,6 @@ impl End {
     }
 }
 
-/// The counts of the book as last written under its lock, for readers that take none. Each is exact; they are read one
-/// by one, so together they are not one moment.
-#[derive(Default)]
-struct Gauges {
-    sse: AtomicU64,
-    websocket: AtomicU64,
-    keys: AtomicU64,
-    anonymous: AtomicU64,
-    peak: AtomicU64,
-}
-
-/// The open streams, under one lock: the cap is checked and the slot is taken in one step.
-#[derive(Default)]
-struct Book {
-    slots: HashMap<u64, Arc<End>>,
-    next: u64,
-    /// The open streams of each key by its hash; a key with no stream is not in the map.
-    held: HashMap<u64, u64>,
-    anonymous: u64,
-    open: PerTransport<u64>,
-    peak: u64,
-}
-
-impl Book {
-    fn total(&self) -> u64 {
-        u64::try_from(self.slots.len()).unwrap_or(u64::MAX)
-    }
-
-    fn publish(&self, gauges: &Gauges) {
-        gauges.sse.store(self.open.sse, Ordering::Release);
-        gauges
-            .websocket
-            .store(self.open.websocket, Ordering::Release);
-        let keys = u64::try_from(self.held.len()).unwrap_or(u64::MAX);
-        gauges.keys.store(keys, Ordering::Release);
-        gauges.anonymous.store(self.anonymous, Ordering::Release);
-        gauges.peak.store(self.peak, Ordering::Release);
-    }
-
-    const fn open_of(&mut self, transport: Transport) -> &mut u64 {
-        match transport {
-            Transport::Sse => &mut self.open.sse,
-            Transport::WebSocket => &mut self.open.websocket,
-        }
-    }
-}
-
 /// Caps the open change streams of the relay and tells a refused client when to come back.
 ///
 /// # Examples
@@ -316,10 +270,17 @@ pub struct Limiter {
     clock: Arc<dyn Elapsed>,
     jitter: Jitter,
     hasher: RandomState,
-    book: Mutex<Book>,
-    /// The number of open streams, for a refusal that takes no lock.
+    /// The open streams.
+    slots: SkipMap<u64, Arc<End>>,
+    next: AtomicU64,
+    /// The open streams of each key by its hash; a key with no stream is not in the map.
+    keys: SkipMap<u64, Arc<AtomicU64>>,
+    anonymous: AtomicU64,
+    /// The places of the cap that are taken.
     total: AtomicU64,
-    gauges: Gauges,
+    sse: AtomicU64,
+    websocket: AtomicU64,
+    peak: AtomicU64,
     draining: AtomicBool,
     refused: Counters,
     /// When the last line about refusals was written, in nanoseconds of the clock plus one; zero for never.
@@ -346,19 +307,19 @@ impl Limiter {
             clock,
             jitter,
             hasher: RandomState::new(),
-            book: Mutex::default(),
+            slots: SkipMap::new(),
+            next: AtomicU64::new(0),
+            keys: SkipMap::new(),
+            anonymous: AtomicU64::new(0),
             total: AtomicU64::new(0),
-            gauges: Gauges::default(),
+            sse: AtomicU64::new(0),
+            websocket: AtomicU64::new(0),
+            peak: AtomicU64::new(0),
             draining: AtomicBool::new(false),
             refused: Counters::default(),
             logged: AtomicU64::new(0),
             unlogged: AtomicU64::new(0),
         }
-    }
-
-    /// The book is a set of counts that every step leaves whole, so a panic elsewhere does not spoil it.
-    fn book(&self) -> MutexGuard<'_, Book> {
-        self.book.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Take a slot for a stream. The count is exact: streams that ask together never get more slots than the cap.
@@ -375,55 +336,111 @@ impl Limiter {
     }
 
     fn admit(self: &Arc<Self>, transport: Transport, caller: Caller<'_>) -> Result<Slot, Reason> {
-        // the cheap refusals first: a stale read only sends the stream on to the exact check below
+        // the refusals of the relay come before those of a share
         self.check_open(self.total.load(Ordering::Acquire))?;
-        let holder = match caller {
-            Caller::Unscoped => Holder::Unscoped,
-            Caller::Keyed(key) => Holder::Keyed(self.hasher.hash_one(key)),
-            Caller::Anonymous => Holder::Anonymous,
+        let holder = self.take_share(caller)?;
+        // the place under the cap, in one step with the look at it
+        let total = match self
+            .total
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |total| {
+                self.check_open(total)
+                    .ok()
+                    .map(|()| total.saturating_add(1))
+            }) {
+            Ok(before) => before.saturating_add(1),
+            Err(total) => {
+                self.give_back(&holder);
+                return self.check_open(total).and(Err(Reason::Cap));
+            }
         };
+        self.peak.fetch_max(total, Ordering::AcqRel);
+        self.open_of(transport).fetch_add(1, Ordering::AcqRel);
         let end = Arc::new(End::default());
-        let mut book = self.book();
-        // again under the lock that the drain takes its schedule with: a stream is refused or it is in the schedule
-        self.check_open(book.total())?;
-        match holder {
-            Holder::Unscoped => {}
-            Holder::Keyed(id) => {
-                let held = book.held.get(&id).copied().unwrap_or(0);
-                if self.caps.per_key.is_some_and(|most| held >= most) {
-                    return Err(Reason::KeyCap);
-                }
-                book.held.insert(id, held.saturating_add(1));
-            }
-            Holder::Anonymous => {
-                if self
-                    .caps
-                    .anonymous
-                    .is_some_and(|most| book.anonymous >= most)
-                {
-                    return Err(Reason::AnonymousCap);
-                }
-                book.anonymous = book.anonymous.saturating_add(1);
-            }
-        }
-        let id = book.next;
-        book.next = id.wrapping_add(1);
-        book.slots.insert(id, Arc::clone(&end));
-        let open = book.open_of(transport);
-        *open = open.saturating_add(1);
-        let total = book.total();
-        book.peak = book.peak.max(total);
-        self.total.store(total, Ordering::Release);
-        book.publish(&self.gauges);
-        drop(book);
-        Ok(Slot {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.slots.insert(id, Arc::clone(&end));
+        let slot = Slot {
             limiter: Arc::clone(self),
             id,
             transport,
             holder,
             end,
             released: AtomicBool::new(false),
-        })
+        };
+        // the other half is in `refuse_new`: a drain that started meanwhile finds the stream in the map, or is seen here
+        fence(Ordering::SeqCst);
+        if self.draining.load(Ordering::SeqCst) {
+            return Err(Reason::Draining);
+        }
+        Ok(slot)
+    }
+
+    /// Count the stream against the share of its caller.
+    fn take_share(&self, caller: Caller<'_>) -> Result<Holder, Reason> {
+        match caller {
+            Caller::Unscoped => Ok(Holder::Unscoped),
+            Caller::Keyed(key) => self.take_of_key(self.hasher.hash_one(key)),
+            Caller::Anonymous => self
+                .anonymous
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                    let full = self.caps.anonymous.is_some_and(|most| held >= most);
+                    (!full).then(|| held.saturating_add(1))
+                })
+                .map(|_| Holder::Anonymous)
+                .map_err(|_| Reason::AnonymousCap),
+        }
+    }
+
+    fn take_of_key(&self, id: u64) -> Result<Holder, Reason> {
+        loop {
+            let entry = self.keys.get_or_insert_with(id, Arc::default);
+            let held = entry.value();
+            match held.try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+                let full = self.caps.per_key.is_some_and(|most| held >= most);
+                (held != RETIRED && !full).then(|| held.saturating_add(1))
+            }) {
+                Ok(_) => return Ok(Holder::Keyed(id, Arc::clone(held))),
+                // its last stream has not taken it out yet
+                Err(RETIRED) => {
+                    entry.remove();
+                }
+                Err(_) => {
+                    self.retire(id, held);
+                    return Err(Reason::KeyCap);
+                }
+            }
+        }
+    }
+
+    fn give_back(&self, holder: &Holder) {
+        match holder {
+            Holder::Unscoped => {}
+            Holder::Keyed(id, held) => {
+                held.fetch_sub(1, Ordering::AcqRel);
+                self.retire(*id, held);
+            }
+            Holder::Anonymous => {
+                self.anonymous.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+    }
+
+    /// Take the key out of the map if it holds no stream.
+    fn retire(&self, id: u64, held: &Arc<AtomicU64>) {
+        if held
+            .compare_exchange(0, RETIRED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+            && let Some(entry) = self.keys.get(&id)
+            && Arc::ptr_eq(entry.value(), held)
+        {
+            entry.remove();
+        }
+    }
+
+    const fn open_of(&self, transport: Transport) -> &AtomicU64 {
+        match transport {
+            Transport::Sse => &self.sse,
+            Transport::WebSocket => &self.websocket,
+        }
     }
 
     fn check_open(&self, total: u64) -> Result<(), Reason> {
@@ -524,16 +541,16 @@ impl Limiter {
         let read = |gauge: &AtomicU64| gauge.load(Ordering::Acquire);
         Stats {
             open: PerTransport {
-                sse: read(&self.gauges.sse),
-                websocket: read(&self.gauges.websocket),
+                sse: read(&self.sse),
+                websocket: read(&self.websocket),
             },
             refused: PerTransport {
                 sse: refused(Transport::Sse),
                 websocket: refused(Transport::WebSocket),
             },
-            keys: read(&self.gauges.keys),
-            anonymous: read(&self.gauges.anonymous),
-            peak: read(&self.gauges.peak),
+            keys: u64::try_from(self.keys.len()).unwrap_or(u64::MAX),
+            anonymous: read(&self.anonymous),
+            peak: read(&self.peak),
         }
     }
 
@@ -547,15 +564,14 @@ impl Limiter {
     ///
     /// A dropped call stops the schedule; new streams stay refused.
     pub async fn drain(&self, window: Duration, waiter: &dyn Waiter) {
-        self.draining.store(true, Ordering::Release);
+        self.refuse_new();
         if window.is_zero() {
             return;
         }
         let mut schedule: Vec<(Duration, Arc<End>)> = self
-            .book()
             .slots
-            .values()
-            .map(|end| (window.mul_f64(self.unit()), Arc::clone(end)))
+            .iter()
+            .map(|slot| (window.mul_f64(self.unit()), Arc::clone(slot.value())))
             .collect();
         schedule.sort_by_key(|(at, _)| *at);
         let start = self.clock.elapsed();
@@ -575,11 +591,16 @@ impl Limiter {
 
     /// Refuse new streams and end every open one now. The slots stay taken until their streams have ended.
     pub fn end_all(&self) {
-        self.draining.store(true, Ordering::Release);
-        let open: Vec<Arc<End>> = self.book().slots.values().map(Arc::clone).collect();
-        for end in open {
-            end.tell();
+        self.refuse_new();
+        for slot in &self.slots {
+            slot.value().tell();
         }
+    }
+
+    /// Refuse new streams from now on; a stream that is being admitted sees it, or is in the map for the walk after.
+    fn refuse_new(&self) {
+        self.draining.store(true, Ordering::SeqCst);
+        fence(Ordering::SeqCst);
     }
 }
 
@@ -634,25 +655,14 @@ impl Slot {
         if self.released.swap(true, Ordering::AcqRel) {
             return;
         }
-        let mut book = self.limiter.book();
-        book.slots.remove(&self.id);
-        match self.holder {
-            Holder::Unscoped => {}
-            Holder::Keyed(id) => {
-                let left = book.held.get(&id).map_or(0, |held| held.saturating_sub(1));
-                if left == 0 {
-                    book.held.remove(&id);
-                } else {
-                    book.held.insert(id, left);
-                }
-            }
-            Holder::Anonymous => book.anonymous = book.anonymous.saturating_sub(1),
-        }
-        let open = book.open_of(self.transport);
-        *open = open.saturating_sub(1);
-        self.limiter.total.store(book.total(), Ordering::Release);
-        book.publish(&self.limiter.gauges);
-        drop(book);
+        let limiter = &self.limiter;
+        limiter.slots.remove(&self.id);
+        limiter
+            .open_of(self.transport)
+            .fetch_sub(1, Ordering::AcqRel);
+        limiter.give_back(&self.holder);
+        // last, so a relay with nothing open has given every count back
+        limiter.total.fetch_sub(1, Ordering::AcqRel);
         self.end.tell();
     }
 }

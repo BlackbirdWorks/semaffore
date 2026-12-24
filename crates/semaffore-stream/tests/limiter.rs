@@ -390,6 +390,48 @@ mod rows {
     }
 
     /// `TestSlot_Release`; the end of the scope of a Rust slot is a release too.
+    /// Streams of one key that come and go from many threads: the share is never passed, and a key with no stream
+    /// leaves no count behind.
+    #[test]
+    fn the_share_of_a_key_holds_while_its_streams_come_and_go() {
+        const THREADS: usize = 8;
+        const EACH: usize = 2_000;
+        let caps = Caps {
+            per_key: Some(1),
+            ..Caps::default()
+        };
+        let limiter = Arc::new(Limiter::new(
+            caps,
+            Arc::new(ManualTicker::default()),
+            fixed(0.0),
+        ));
+        let key = decoded(KEY_A);
+        let (held, start) = (AtomicUsize::new(0), Barrier::new(THREADS));
+        std::thread::scope(|scope| {
+            for _ in 0..THREADS {
+                scope.spawn(|| {
+                    start.wait();
+                    for _ in 0..EACH {
+                        match limiter.acquire(Transport::Sse, Caller::Keyed(&key)) {
+                            Ok(slot) => {
+                                assert_eq!(held.fetch_add(1, Ordering::SeqCst), 0, "one share");
+                                held.fetch_sub(1, Ordering::SeqCst);
+                                drop(slot);
+                            }
+                            Err(reason) => assert_eq!(reason, Reason::KeyCap),
+                        }
+                    }
+                });
+            }
+        });
+        let stats = limiter.stats();
+        assert_eq!(
+            (stats.keys, stats.open, stats.peak >= 1),
+            (0, PerTransport::default(), true)
+        );
+        assert!(limiter.acquire(Transport::Sse, Caller::Keyed(&key)).is_ok());
+    }
+
     #[test]
     fn a_released_slot_is_free_once() {
         struct Case {
