@@ -845,7 +845,8 @@ async fn a_client_that_leaves_stops_the_hand_over() {
             release: Condvar::new(),
         });
         let mut relay = relay(None, Limits::default(), Vec::new());
-        let events = Arc::new(EventIntake::new(Arc::clone(&sink) as Arc<dyn EventSink>));
+        let shared: Arc<dyn EventSink> = Arc::<Stopper>::clone(&sink);
+        let events = Arc::new(EventIntake::new(shared));
         let budget = Arc::clone(&relay.budget);
         relay.events = Arc::clone(&events);
         relay.app = router(AppState {

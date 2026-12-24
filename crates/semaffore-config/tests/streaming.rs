@@ -100,12 +100,12 @@ fn a_bad_stream_value_is_refused_with_the_path_and_text_of_semaphore() {
         (
             "cap as text",
             "  streams: {maxConnections: \"5\"}",
-            vec![r#"yaml: server.streams.maxConnections: expected an integer"#.into()],
+            vec![r"yaml: server.streams.maxConnections: expected an integer".into()],
         ),
         (
             "sse as text",
             "  streams: {sse: yes}",
-            vec![r#"yaml: server.streams.sse: expected a boolean"#.into()],
+            vec![r"yaml: server.streams.sse: expected a boolean".into()],
         ),
         (
             "scheme",
@@ -153,7 +153,7 @@ fn a_bad_collector_or_in_process_value_is_refused_with_the_path_and_text_of_sema
         (
             "events as text",
             "  collector: {maxEvents: lots}",
-            vec![r#"yaml: server.collector.maxEvents: expected an integer"#.into()],
+            vec![r"yaml: server.collector.maxEvents: expected an integer".into()],
         ),
         (
             "body as number",
