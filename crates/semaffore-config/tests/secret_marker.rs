@@ -218,6 +218,15 @@ const CASES: &[Case] = &[
         "a password glued to the connection of a source",
         "flagSets: {sources: [{connection: 'password:{M}', key: a.yaml}]}",
     ),
+    Case {
+        name: "a password glued to the name of a connection with no adapter that flags use",
+        connection: "password:{M}: {type: http}",
+        rest: "flagSets: {sources: [{connection: 'password:{M}', key: a.yaml}]}",
+    },
+    top(
+        "a password glued to the name of an exporter that has no valkey connection",
+        "exporters: {password:{M}: {kind: valkey, eventType: usage, connection: fs}}",
+    ),
 ];
 
 #[test]
@@ -242,6 +251,132 @@ fn a_secret_is_told_nowhere() {
         }
     }
     assert!(shown.is_empty(), "{shown:#?}");
+}
+
+/// One entry with a name to judge.
+struct Named {
+    name: &'static str,
+    /// A connection beside the file one; `{L}` is a name of 64 characters.
+    connection: &'static str,
+    rest: &'static str,
+    /// The paths of the refusal; none when the file is read.
+    want: &'static [&'static str],
+}
+
+const NAMED: &[Named] = &[
+    Named {
+        name: "a connection",
+        connection: "Control: {type: file, path: d}",
+        rest: "",
+        want: &["connections.Control"],
+    },
+    Named {
+        name: "a connection with a reserved name",
+        connection: "default: {type: file, path: d}",
+        rest: "",
+        want: &["connections.default"],
+    },
+    Named {
+        name: "a connection with a name too long",
+        connection: "{L}: {type: file, path: d}",
+        rest: "",
+        want: &["connections.a234567890123456789012345678901234567890123456789012345678901234"],
+    },
+    Named {
+        name: "a connection with a number for a name",
+        connection: "1: {type: file, path: d}",
+        rest: "",
+        want: &["connections.1"],
+    },
+    Named {
+        name: "a connection with a control character",
+        connection: "\"a\\tb\": {type: file, path: d}",
+        rest: "",
+        want: &["connections.ab"],
+    },
+    Named {
+        name: "a connection with no adapter that flags use",
+        connection: "a:b: {type: http}",
+        rest: "flagSets: {sources: [{connection: 'a:b', key: a.yaml}]}",
+        want: &["connections.a"],
+    },
+    Named {
+        name: "a connection that breaks another rule too",
+        connection: "a:b: {type: valkey}",
+        rest: "",
+        want: &["connections.a"],
+    },
+    Named {
+        name: "an exporter",
+        connection: "",
+        rest: "exporters: {Usage: {kind: valkey, eventType: usage, connection: fs}}",
+        want: &["exporters.Usage"],
+    },
+    Named {
+        name: "an exporter with a reserved name",
+        connection: "",
+        rest: "exporters: {default: {kind: valkey, eventType: usage, connection: fs}}",
+        want: &["exporters.default"],
+    },
+    Named {
+        name: "an exporter that does not decode",
+        connection: "",
+        rest: "exporters: {a:b: x}",
+        want: &["exporters.a"],
+    },
+    Named {
+        name: "an exporter of a kind with no adapter",
+        connection: "",
+        rest: "exporters: {a:b: {kind: file}}",
+        want: &["exporters.a"],
+    },
+    Named {
+        name: "both, each told",
+        connection: "B: {type: file, path: d}",
+        rest: "exporters: {C: {kind: file}}",
+        want: &["connections.B", "exporters.C"],
+    },
+    Named {
+        name: "the longest name",
+        connection: "a23456789012345678901234567890123456789012345678901234567890-23: {type: file, path: d}",
+        rest: "",
+        want: &[],
+    },
+];
+
+/// `validator.name` (`validate.go`): one rule for the name of a connection and of an exporter, told before anything else
+/// about the entry, so no later text holds a name that breaks it.
+#[test]
+fn a_bad_name_is_refused_before_anything_else_about_its_entry() {
+    let long = "a234567890123456789012345678901234567890123456789012345678901234";
+    for case in NAMED {
+        let beside = if case.connection.is_empty() {
+            String::new()
+        } else {
+            format!(", {}", case.connection.replace("{L}", long))
+        };
+        let yaml = format!("{HEAD}connections: {{{FS}{beside}}}\n{}\n", case.rest);
+        let told = semaffore_testhelpers::bootstrap(&yaml)
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+            .err()
+            .unwrap_or_default();
+        assert_eq!(
+            told.matches("does not match").count() + told.matches("is reserved").count(),
+            case.want.len(),
+            "{}: {told}",
+            case.name
+        );
+        for path in case.want {
+            assert!(told.contains(&format!("{path}: ")), "{}: {told}", case.name);
+        }
+        assert_eq!(
+            told.is_empty(),
+            case.want.is_empty(),
+            "{}: {told}",
+            case.name
+        );
+    }
 }
 
 #[test]

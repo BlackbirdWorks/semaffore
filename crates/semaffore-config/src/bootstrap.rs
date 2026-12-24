@@ -1093,6 +1093,8 @@ impl Bootstrap {
         // semaphore does.
         let tree = ConfigError::read_bootstrap::<AnyKeys>(text);
         if let Ok(Some(AnyKeys(tree))) = &tree {
+            // first: every text told after this holds only names that passed
+            refuse_bad_names(tree)?;
             refuse_unusable(tree)?;
         }
         let mut parsed: Self = ConfigError::read_bootstrap(text)?.ok_or_else(empty)?;
@@ -1135,14 +1137,7 @@ impl Bootstrap {
         }
         let known = |name: &str| self.connections.contains_key(name);
         for (name, connection) in &self.connections {
-            let shown = shown_key(name);
-            if !valid_name(name) {
-                errs.push(ConfigError::invalid(
-                    format!("connections.{shown}"),
-                    "name does not match ^[a-z][a-z0-9-]{0,62}$",
-                ));
-            }
-            connection.check_declared(&shown, &mut errs)?;
+            connection.check_declared(&shown_key(name), &mut errs)?;
         }
         let entries = self
             .flags
@@ -1566,6 +1561,35 @@ fn used_connections(root: &Value) -> Vec<&str> {
         .chain(exporters)
         .filter_map(|entry| IgnoredKey::get(entry, "connection")?.as_str())
         .collect()
+}
+
+/// `validator.name` (`validate.go`): the one rule for the name of a connection and of an exporter, of any type or kind.
+/// A secret written where a name belongs (`password:value`) breaks it, and is told up to its `:`.
+fn refuse_bad_names(root: &Value) -> Result<(), ConfigError> {
+    let mut errs = Vec::new();
+    for block in ["connections", "exporters"] {
+        let mut names: Vec<&str> = IgnoredKey::get(root, block)
+            .and_then(Value::as_mapping)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, _)| name.as_str())
+            .collect();
+        names.sort_unstable();
+        for name in names {
+            let why = if name == "default" {
+                "name \"default\" is reserved"
+            } else if !valid_name(name) {
+                "name does not match ^[a-z][a-z0-9-]{0,62}$"
+            } else {
+                continue;
+            };
+            errs.push(ConfigError::invalid(
+                format!("{block}.{}", shown_key(name)),
+                why,
+            ));
+        }
+    }
+    ConfigError::collect(errs)
 }
 
 // A connection of a type with no adapter cannot be ignored when flags or usage counts need it: the relay would serve
