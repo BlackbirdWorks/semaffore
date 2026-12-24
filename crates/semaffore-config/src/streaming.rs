@@ -32,7 +32,7 @@ const MAX_INLINED_FLAG_BYTES: u64 = 4 * 1024 * 1024;
 const DEFAULT_INLINED_SET_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_INLINED_SET_BYTES: u64 = 64 * 1024 * 1024;
 
-const DEFAULT_COLLECTOR_BYTES: u64 = 1024 * 1024;
+const DEFAULT_COLLECTOR_BYTES: u64 = 16 * 1024 * 1024;
 const DEFAULT_COLLECTOR_EVENTS: u64 = 20_000;
 
 /// The `server.streams` block: the change streams over SSE and WebSocket.
@@ -476,7 +476,7 @@ pub struct Collector {
 }
 
 impl Collector {
-    /// The largest request body of the data collector (default 1MiB, also for zero; semaphore has 16MiB).
+    /// The largest request body of the data collector (default 16MiB, also for zero).
     #[must_use]
     pub fn max_body_size(&self) -> u64 {
         self.max_body_size
