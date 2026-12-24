@@ -18,6 +18,14 @@ pub fn lower_char(c: char) -> char {
     if c == '\u{130}' {
         return 'i';
     }
+    // the toolchain's Unicode tables are newer than those semaphore is built with (17.0): these have no lower case
+    // there, and an id that was changed here would not be the one a Go writer stored
+    if matches!(
+        c,
+        '\u{a7dd}' | '\u{a7e2}' | '\u{ab6c}' | '\u{ab6d}' | '\u{1df40}'..='\u{1df7e}'
+    ) {
+        return c;
+    }
     let mut lower = c.to_lowercase();
     match (lower.next(), lower.next()) {
         (Some(one), None) => one,

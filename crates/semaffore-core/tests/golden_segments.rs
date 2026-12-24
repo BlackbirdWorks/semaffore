@@ -35,6 +35,7 @@ fn segments(members: &BTreeMap<String, Vec<String>>, down: bool) -> Segments {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     };
     let vip = members.get("vip").cloned().unwrap_or_default().join(", ");
     let yaml = format!(
