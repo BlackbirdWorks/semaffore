@@ -39,6 +39,15 @@ struct Silent {
 
 impl Silent {
     fn new(api: &str, start_timeout: &str) -> Self {
+        Self::naming(
+            api,
+            start_timeout,
+            "flags: {sources: [{connection: s, key: a.yaml}]}",
+        )
+    }
+
+    /// `named` is the line of the bootstrap file that names the source.
+    fn naming(api: &str, start_timeout: &str, named: &str) -> Self {
         let endpoint = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = endpoint.local_addr().unwrap().port();
         let dir = tempfile::tempdir().unwrap();
@@ -49,7 +58,7 @@ impl Silent {
         std::fs::write(
             silent.config(),
             format!(
-                "version: 2\nstartTimeout: {start_timeout}\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{port}\", pathStyle: true, bucket: b, credentials: {{type: static, accessKeyId: {{fromEnvB64: AK}}, secretAccessKey: {{fromEnvB64: SK}}}}}}\nflags: {{sources: [{{connection: s, key: a.yaml}}]}}\nserver:\n  listeners:\n    - {{name: api, address: \"{api}\"}}\n"
+                "version: 2\nstartTimeout: {start_timeout}\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{port}\", pathStyle: true, bucket: b, credentials: {{type: static, accessKeyId: {{fromEnvB64: AK}}, secretAccessKey: {{fromEnvB64: SK}}}}}}\n{named}\nserver:\n  listeners:\n    - {{name: api, address: \"{api}\"}}\n"
             ),
         )
         .unwrap();
@@ -61,12 +70,15 @@ impl Silent {
     }
 }
 
+const SET_SOURCE: &str = "flagSets: {sources: [{connection: s, prefix: sets/}]}";
+
 /// The process: exit code, the one line and the value on it.
 #[tokio::test]
 async fn a_flag_source_that_never_answers_fails_the_start_at_the_timeout() {
-    let silent = Silent::new(
+    let silent = Silent::naming(
         &format!("127.0.0.1:{}", semaffore_testhelpers::free_port()),
         CONFIGURED,
+        SET_SOURCE,
     );
     let log = silent.dir.path().join("relay.log");
     let out = File::create(&log).unwrap();
@@ -157,7 +169,11 @@ async fn startupz_answers_200_while_a_source_has_not_ended_its_first_look() {
 
 /// The `startTimeout` value of each line of the bound, with the time at which it was logged.
 #[derive(Clone, Default)]
-struct BoundLines(Arc<Mutex<Vec<(tokio::time::Instant, String)>>>);
+struct BoundLines(
+    Arc<Mutex<Vec<(tokio::time::Instant, String)>>>,
+    /// The `sources` of those lines.
+    Arc<Mutex<Vec<String>>>,
+);
 
 impl<S: Subscriber> Layer<S> for BoundLines {
     fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
@@ -167,6 +183,9 @@ impl<S: Subscriber> Layer<S> for BoundLines {
 
 impl Visit for BoundLines {
     fn record_debug(&mut self, field: &Field, value: &dyn Debug) {
+        if field.name() == "sources" {
+            self.1.lock().unwrap().push(format!("{value:?}"));
+        }
         if field.name() == "startTimeout" {
             let line = (tokio::time::Instant::now(), format!("{value:?}"));
             self.0.lock().unwrap().push(line);
@@ -182,9 +201,10 @@ async fn the_start_bound_fires_at_the_configured_value_and_not_before() {
     // of this thread only, which is the whole paused runtime; it comes before the global logger of the relay
     let _capture =
         tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
-    let silent = Silent::new(
+    let silent = Silent::naming(
         &format!("127.0.0.1:{}", semaffore_testhelpers::free_port()),
         CONFIGURED,
+        SET_SOURCE,
     );
     let started = tokio::time::Instant::now();
     let result = Box::pin(run_with(
@@ -210,4 +230,90 @@ async fn the_start_bound_fires_at_the_configured_value_and_not_before() {
         (BOUND..=BOUND + Duration::from_millis(5)).contains(&after),
         "{after:?}"
     );
+}
+
+/// semaphore `Consumer.noteTimeout`: the line of the bound names each flag set source that was never read, as its
+/// connection and place.
+#[tokio::test(start_paused = true)]
+async fn the_line_of_the_start_bound_names_the_source_that_never_answered() {
+    let lines = BoundLines::default();
+    let _capture =
+        tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
+    let silent = Silent::naming(
+        &format!("127.0.0.1:{}", semaffore_testhelpers::free_port()),
+        CONFIGURED,
+        SET_SOURCE,
+    );
+    let result = Box::pin(run_with(
+        &silent.config(),
+        &Overrides::default(),
+        &Variables::default(),
+        Arc::new(|name: &str| match name {
+            "AK" => Some(ACCESS_KEY.to_owned()),
+            "SK" => Some(SECRET_KEY.to_owned()),
+            _ => None,
+        }),
+    ))
+    .await;
+    assert!(matches!(result, Err(RunError::StartTimeout)), "{result:?}");
+    assert_eq!(*lines.1.lock().unwrap(), [r#"["s/sets/"]"#]);
+}
+
+/// semaphore `Consumer.expire`: the `flags` block is in no never-read list, so a block whose read never answers does not
+/// fail the start. The relay is ready, `degraded`, at the bound; `/info` says that the bound passed and names the block.
+/// Run against semaphore `main`.
+#[tokio::test]
+async fn a_block_that_never_answers_leaves_the_relay_ready_and_degraded_at_the_timeout() {
+    let api = format!("127.0.0.1:{}", semaffore_testhelpers::free_port());
+    let ops = format!("127.0.0.1:{}", semaffore_testhelpers::free_port());
+    let silent = Silent::new(&api, CONFIGURED);
+    let config = std::fs::read_to_string(silent.config()).unwrap();
+    std::fs::write(
+        silent.config(),
+        format!("{config}    - {{name: ops, role: ops, address: \"{ops}\"}}\n"),
+    )
+    .unwrap();
+    let mut relay = Relay(
+        Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .env("SEMAPHORE_CONFIG", silent.config())
+            .env("AK", ACCESS_KEY)
+            .env("SK", SECRET_KEY)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let client = reqwest::Client::new();
+    let mut body = String::new();
+    let mut exited = None;
+    let ended = wait_until(
+        Duration::from_millis(20),
+        Duration::from_secs(120),
+        async || {
+            exited = relay.0.try_wait().unwrap();
+            let Ok(answer) = client.get(format!("http://{api}/readyz")).send().await else {
+                return exited.is_some();
+            };
+            let ready = answer.status() == 200;
+            body = answer.text().await.unwrap_or_default();
+            ready || exited.is_some()
+        },
+    )
+    .await;
+    assert!(ended && exited.is_none(), "{exited:?} {body}");
+    assert_eq!(body, r#"{"state":"degraded","ready":true}"#);
+    for path in ["startupz", "livez"] {
+        let answer = client.get(format!("http://{api}/{path}")).send().await;
+        assert_eq!(answer.unwrap().status(), 200, "{path}");
+    }
+    let info = client.get(format!("http://{ops}/info")).send().await;
+    let info = info.unwrap().text().await.unwrap();
+    for part in [
+        r#""startTimedOut":true"#,
+        r#""invalid":[{"file":"the flags section of the bootstrap file","reason":"flags s/a.yaml: the read took longer than the start deadline allowed","keptPrevious":false}]"#,
+        r#""invalidCount":1"#,
+    ] {
+        assert!(info.contains(part), "{part}: {info}");
+    }
 }

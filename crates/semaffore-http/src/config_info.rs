@@ -6,9 +6,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
+use semaffore_core::loader::MAX_PROBLEMS;
 use semaffore_core::report::{LoadReport, SegmentCounts, SetReport};
 use semaffore_core::segments::{Bindings, DialState, SegmentStates, SnapshotState, VersionSource};
-use semaffore_core::state::{Collisions, IgnoredReloads, SegmentsHandle, Snapshot, Status};
+use semaffore_core::state::{
+    Collisions, IgnoredReloads, START_CUT, SegmentsHandle, Snapshot, Status,
+};
 use serde::Serialize;
 
 /// The object, ready to serialize.
@@ -402,9 +405,47 @@ const fn round(report: &LoadReport) -> Round {
     }
 }
 
-fn flag_sources(report: &LoadReport, start_timed_out: bool) -> FlagSources {
+/// semaphore cuts the read of the `flags` block at the start bound and lists the flag set as not usable until the
+/// block answers.
+fn cut_block(status: &Status) -> Option<Invalid> {
+    let places = status.start_places()?;
+    places.block_cut.as_ref().map(|read| Invalid {
+        file: "the flags section of the bootstrap file".to_owned(),
+        reason: format!("{read}: {START_CUT}"),
+        kept_previous: false,
+    })
+}
+
+/// The restored flag sets that no place has confirmed, those of a `flags` block that still waits included: at the
+/// start bound they are dropped.
+fn restored_unconfirmed(report: &LoadReport, status: &Status) -> usize {
+    let block = status
+        .start_places()
+        .map_or(0, |places| places.block_restored);
+    report.place.restored_unconfirmed.saturating_add(block)
+}
+
+fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
     let tally = &report.tally;
     let first = report.place.incomplete.first();
+    let cut = cut_block(status);
+    let cut_count = usize::from(cut.is_some());
+    let mut invalid: Vec<Invalid> = report
+        .place
+        .invalid
+        .iter()
+        .map(|file| Invalid {
+            file: file.file.clone(),
+            reason: file.reason.clone(),
+            kept_previous: file.kept_previous,
+        })
+        .collect();
+    if let Some(cut) = cut {
+        // semaphore sorts the files by name, the cut read among them, and lists the first ones
+        let at = invalid.partition_point(|file| file.file <= cut.file);
+        invalid.insert(at, cut);
+        invalid.truncate(MAX_PROBLEMS);
+    }
     FlagSources {
         last_pass: tally.last_pass,
         last_error_at: first.and(tally.last_failure),
@@ -428,16 +469,7 @@ fn flag_sources(report: &LoadReport, start_timed_out: bool) -> FlagSources {
                 size: object.size,
             })
             .collect(),
-        invalid: report
-            .place
-            .invalid
-            .iter()
-            .map(|file| Invalid {
-                file: file.file.clone(),
-                reason: file.reason.clone(),
-                kept_previous: file.kept_previous,
-            })
-            .collect(),
+        invalid,
         incomplete_sources: report
             .place
             .incomplete
@@ -449,8 +481,8 @@ fn flag_sources(report: &LoadReport, start_timed_out: bool) -> FlagSources {
             })
             .collect(),
         waiting_for: report.place.waiting_for.clone(),
-        start_timed_out,
-        restored_unconfirmed: Some(report.place.restored_unconfirmed).filter(|count| *count > 0),
+        start_timed_out: status.start_timed_out(),
+        restored_unconfirmed: Some(restored_unconfirmed(report, status)).filter(|count| *count > 0),
         start_claim_moves: Some(report.place.start_claim_moves).filter(|count| *count > 0),
         generation: tally.generation,
         passes: tally.passes,
@@ -465,7 +497,7 @@ fn flag_sources(report: &LoadReport, start_timed_out: bool) -> FlagSources {
             .filter(|object| object.kind.word() == "flags")
             .map(|object| object.flags.saturating_add(object.rejected))
             .sum(),
-        invalid_count: report.place.invalid_count,
+        invalid_count: report.place.invalid_count.saturating_add(cut_count),
     }
 }
 
@@ -580,7 +612,7 @@ pub fn config_info(status: &Status, served: &Snapshot, now: Timestamp) -> Config
         withdrawn.entry(*generation).or_default().push(name);
     }
     ConfigInfo {
-        flag_sources: flag_sources(&report, status.start_timed_out()),
+        flag_sources: flag_sources(&report, status),
         request_limits: status
             .request_limits()
             .iter()
