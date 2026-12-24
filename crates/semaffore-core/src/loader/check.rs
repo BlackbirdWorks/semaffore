@@ -67,6 +67,12 @@ fn without_values(kind: &FindingKind) -> String {
         FindingKind::ProgressiveInitialVariationUnknown(_) => {
             "invalid progressive rollout, initial variation does not exist".to_owned()
         }
+        FindingKind::InvalidPercentage(_) => {
+            "invalid percentage: negative, not finite or above 100".to_owned()
+        }
+        FindingKind::PercentageVariationUnknown(_) => {
+            "invalid percentage: a variation does not exist".to_owned()
+        }
         FindingKind::DuplicatedRuleName(_) => "duplicated rule name".to_owned(),
         FindingKind::PercentageSumTooLarge(_) => {
             "invalid percentages: the sum is too large".to_owned()
@@ -82,8 +88,6 @@ fn without_values(kind: &FindingKind) -> String {
         | FindingKind::MissingQuery
         | FindingKind::InvalidJsonLogic
         | FindingKind::PercentagesEmpty
-        | FindingKind::InvalidPercentage(_)
-        | FindingKind::PercentageVariationUnknown(_)
         | FindingKind::PercentageSumZero
         | FindingKind::ProgressiveStepsRequired
         | FindingKind::ProgressiveDateRequired
@@ -153,7 +157,9 @@ impl Loader {
         }
         let listed = lanes.iter().any(|lane| !lane.set_files.is_empty());
         let unlisted = lanes.iter().any(|lane| !lane.unlisted.is_empty());
-        if !self.cfg.set_sources.is_empty() && !listed && !unlisted {
+        // a set file that is empty or unreadable is in no map of set files, only among the problems of the pass
+        let refused = lanes.iter().any(|lane| !lane.pass_problems.is_empty());
+        if !self.cfg.set_sources.is_empty() && !listed && !unlisted && !refused {
             found.insert(Finding::warning(
                 "bootstrap",
                 "no flag set file was found under flagSets.sources",

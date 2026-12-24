@@ -111,15 +111,18 @@ pub fn command(
             return ExitCode::FAILURE;
         }
     };
-    let findings = runtime.block_on(findings(&arguments, overrides, telemetry));
-    // a refusal of the bootstrap file has one line per fault, and its names hold no control character
-    let bootstrap = arguments.bootstrap.display().to_string();
+    let Told {
+        findings,
+        refused,
+        wrong_arguments,
+    } = runtime.block_on(findings(&arguments, overrides, telemetry));
     for finding in &findings {
         let level = match finding.severity {
             Severity::Problem => "error",
             Severity::Warning => "warning",
         };
-        let text = if finding.file == bootstrap {
+        // a refusal of the bootstrap file has one line per fault, and its names hold no control character
+        let text = if refused {
             finding
                 .text
                 .split('\n')
@@ -134,6 +137,9 @@ pub fn command(
             "{level}: {}: {text}",
             shown(&finding.file)
         );
+    }
+    if wrong_arguments {
+        return ExitCode::from(2);
     }
     if findings
         .iter()
@@ -165,13 +171,22 @@ fn finding(severity: Severity, file: &str, text: String) -> Finding {
     }
 }
 
-async fn findings(
-    arguments: &Arguments,
-    overrides: &Overrides,
-    telemetry: &Variables,
-) -> Vec<Finding> {
+/// What a check has to tell.
+struct Told {
+    findings: Vec<Finding>,
+    /// The only finding is the refusal of the bootstrap file.
+    refused: bool,
+    /// An argument does not fit the file.
+    wrong_arguments: bool,
+}
+
+async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Variables) -> Told {
     let file = arguments.bootstrap.display().to_string();
-    let refused = |error: RunError| vec![finding(Severity::Problem, &file, error.report())];
+    let refused = |error: RunError| Told {
+        findings: vec![finding(Severity::Problem, &file, error.report())],
+        refused: true,
+        wrong_arguments: false,
+    };
     let text = match tokio::fs::read_to_string(&arguments.bootstrap).await {
         Ok(text) => text,
         Err(error) => return refused(error.into()),
@@ -199,12 +214,21 @@ async fn findings(
             .into_iter()
             .map(|text| finding(Severity::Warning, &file, text)),
     );
+    let mut wrong_arguments = false;
     match folders(&bootstrap, arguments) {
         Ok(folders) if folders.is_empty() => {}
         Ok(folders) => found.extend(folder_findings(&file, &bootstrap, &folders).await),
-        Err((severity, text)) => found.push(finding(severity, &file, text)),
+        // the one problem of the folders is a name the file does not declare
+        Err((severity, text)) => {
+            wrong_arguments = severity == Severity::Problem;
+            found.push(finding(severity, &file, text));
+        }
     }
-    found
+    Told {
+        findings: found,
+        refused: false,
+        wrong_arguments,
+    }
 }
 
 /// The folder of each flag connection, none when no folder was given. This alone says which connection a folder stands
@@ -278,6 +302,10 @@ async fn not_checked(bootstrap: &Bootstrap) -> Vec<String> {
         let place = |key: &str| format!("connections.{name}.{key}");
         match connection {
             Connection::S3(s3) => {
+                tell(
+                    format!("connections.{name}"),
+                    "the bucket is not read and no credentials are looked up",
+                );
                 if s3.credentials.as_ref().is_some_and(|block| {
                     block.access_key_id.is_some()
                         || block.secret_access_key.is_some()

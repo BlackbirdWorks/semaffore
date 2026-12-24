@@ -327,13 +327,15 @@ fn refusal_cases() -> Vec<Case> {
         Case {
             name: "a name written as a value is not shown",
             files: one(&format!(
-                "f:\n  variations: {{a: 1}}\n  targeting:\n    - {{name: {marker}, query: 'a eq 1', variation: {marker}}}\n    - {{name: {marker}, query: 'a eq 1', variation: a}}\n  defaultRule:\n    progressiveRollout:\n      initial: {{variation: {marker}, date: 2026-01-01T00:00:00Z}}\n      end: {{variation: {marker}, date: 2026-02-01T00:00:00Z}}\n"
+                "f:\n  variations: {{a: 1}}\n  targeting:\n    - {{name: {marker}, query: 'a eq 1', variation: {marker}}}\n    - {{name: {marker}, query: 'a eq 1', variation: a}}\n  defaultRule:\n    progressiveRollout:\n      initial: {{variation: {marker}, date: 2026-01-01T00:00:00Z}}\n      end: {{variation: {marker}, date: 2026-02-01T00:00:00Z}}\ng:\n  variations: {{a: 1}}\n  defaultRule: {{percentage: {{{marker}: 100}}}}\nh:\n  variations: {{a: 1}}\n  defaultRule: {{percentage: {{{marker}: -1}}}}\n"
             )),
             code: 1,
             err: &[
                 "f.targeting[0]: invalid variation: it does not exist",
                 "f.targeting[1]: duplicated rule name",
                 "f.defaultRule: invalid progressive rollout, end variation does not exist",
+                "g.defaultRule: invalid percentage: a variation does not exist",
+                "h.defaultRule: invalid percentage: negative, not finite or above 100",
             ],
         },
         Case {
@@ -540,6 +542,12 @@ fn check_of_the_bootstrap_file_and_the_arguments() {
             bootstrap: format!("version: 2\nconnections:\n  one: {{type: s3, bucket: b, region: r, endpoint: \"http://u:{marker}@localhost:1\"}}\nflagSets:\n  sources:\n    - {{connection: one, prefix: flagsets/}}\n"),
             code: 1,
             err: "connections.one",
+        },
+        Row {
+            name: "an S3 bucket is not read",
+            bootstrap: "version: 2\nconnections:\n  one: {type: s3, bucket: b, region: r}\nflagSets:\n  sources:\n    - {connection: one, prefix: flagsets/}\n".to_owned(),
+            code: 0,
+            err: "not checked: connections.one: the bucket is not read and no credentials are looked up",
         },
         Row {
             name: "a file connection with no path",
@@ -917,6 +925,15 @@ fn two_connections_with_one_prefix_are_not_read_from_one_folder() {
         &both[1],
     ]);
     assert_eq!(twice.code, Some(2), "a folder given twice: {}", twice.err);
+    let unknown = run(&[&boot, "--connection-folder", &format!("c={a}")]);
+    assert_eq!(unknown.code, Some(2), "no such connection: {}", unknown.err);
+    assert!(
+        unknown
+            .err
+            .contains("--connection-folder names no flag connection"),
+        "{}",
+        unknown.err
+    );
     // the two sets have one name, and the relay would see that too
     let ran = run(&[
         &boot,
@@ -1119,6 +1136,47 @@ fn a_refused_argument_cannot_forge_a_line() {
         ran.err
     );
     assert!(!ran.err.contains('\u{1b}'), "{}", ran.err);
+}
+
+/// A set file that cannot be used was still found: it is not told as missing.
+#[test]
+fn an_empty_set_file_is_not_told_as_no_set_file() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write(dir.path(), "flagsets/a.yaml", "");
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    assert_eq!(ran.code, Some(1), "{}", ran.err);
+    assert!(ran.err.contains("the object is empty"), "{}", ran.err);
+    assert!(!ran.err.contains("no flag set file"), "{}", ran.err);
+}
+
+/// A flag file whose object key is the bootstrap argument as typed forges no line: only the refusal of the
+/// bootstrap file keeps its line breaks.
+#[test]
+fn a_flag_file_named_as_the_bootstrap_file_cannot_forge_a_line() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let bucket = dir.path().join("bucket");
+    write(&bucket, "flagsets/a.yaml", &set(PUBLIC, "bootstrap.yaml"));
+    write(
+        &bucket,
+        "bootstrap.yaml",
+        "\"a\\nwarning: forged\":\n  variations: {a: 1}\n",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+        .env_clear()
+        .current_dir(dir.path())
+        .args(["check", "bootstrap.yaml", "bucket"])
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{err}");
+    assert!(err.contains("a\\nwarning: forged"), "{err}");
+    assert!(
+        err.lines().all(|line| !line.starts_with("warning: forged")),
+        "{err}"
+    );
 }
 
 /// No store is dialled, whatever the start would do with one that is down, and each is told.
