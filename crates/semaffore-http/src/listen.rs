@@ -166,6 +166,7 @@ impl Limits {
 pub struct Connections {
     max: Option<NonZeroUsize>,
     open: AtomicUsize,
+    without_delay: AtomicUsize,
 }
 
 impl Connections {
@@ -175,6 +176,7 @@ impl Connections {
         Self {
             max,
             open: AtomicUsize::new(0),
+            without_delay: AtomicUsize::new(0),
         }
     }
 
@@ -188,6 +190,13 @@ impl Connections {
     #[must_use]
     pub const fn max(&self) -> Option<NonZeroUsize> {
         self.max
+    }
+
+    /// How many of the connections accepted so far have a socket that sends without delay (`TCP_NODELAY`), as every
+    /// one should.
+    #[must_use]
+    pub fn accepted_without_delay(&self) -> usize {
+        self.without_delay.load(Ordering::Relaxed)
     }
 
     fn full(&self) -> bool {
@@ -674,28 +683,13 @@ pub enum ServeError {
     Io(#[from] std::io::Error),
 }
 
-/// In the extensions of each request of a connection whose socket sends without delay (`TCP_NODELAY`).
-///
-/// # Examples
-///
-/// ```
-/// use axum::http::Extensions;
-/// use semaffore_http::listen::NoDelay;
-///
-/// let mut extensions = Extensions::new();
-/// extensions.insert(NoDelay);
-/// assert_eq!(extensions.get::<NoDelay>(), Some(&NoDelay));
-/// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct NoDelay;
-
 /// Set `TCP_NODELAY`, as Go does on every TCP connection: without it the last part of an answer that leaves in several
 /// writes waits for the delayed acknowledgement of the client. What the socket then reports is returned.
-fn send_without_delay(stream: &TcpStream) -> Option<NoDelay> {
+fn send_without_delay(stream: &TcpStream) -> bool {
     if let Err(error) = stream.set_nodelay(true) {
         tracing::debug!(error = %error, "setting TCP_NODELAY failed");
     }
-    stream.nodelay().unwrap_or(false).then_some(NoDelay)
+    stream.nodelay().unwrap_or(false)
 }
 
 /// In the extensions of an answer that is a stream.
@@ -760,8 +754,10 @@ where
                 Ok((stream, peer)) => {
                     // a socket of both families gives an IPv4 peer as `::ffff:a.b.c.d`; Go names it `a.b.c.d`
                     let peer = SocketAddr::new(peer.ip().to_canonical(), peer.port());
-                    let no_delay = send_without_delay(&stream);
-                    waiting = Some((stream, peer, no_delay));
+                    if send_without_delay(&stream) {
+                        count.without_delay.fetch_add(1, Ordering::Relaxed);
+                    }
+                    waiting = Some((stream, peer));
                 }
                 Err(error) => {
                     // a client that gave up before the accept is not the listener's failure; anything else (no
@@ -787,7 +783,7 @@ where
                     evicting = true;
                     continue;
                 };
-                if let Some((stream, peer, no_delay)) = waiting.take() {
+                if let Some((stream, peer)) = waiting.take() {
                     connections.spawn(connection(
                         stream,
                         peer,
@@ -797,7 +793,6 @@ where
                             flight: Arc::clone(&flight),
                             limits,
                             drained: drained.clone(),
-                            no_delay,
                         },
                     ));
                 }
@@ -1865,7 +1860,6 @@ struct Served {
     flight: Arc<Flight>,
     limits: Limits,
     drained: watch::Receiver<bool>,
-    no_delay: Option<NoDelay>,
 }
 
 /// The limit of the body of `response`: a [`Streamed`] one has a limit for each write on a listener that serves
@@ -1906,7 +1900,6 @@ where
         flight,
         limits,
         drained,
-        no_delay,
     } = served;
     // `h2` is settled only by a TLS handshake
     let tls = h2.is_some();
@@ -1935,9 +1928,6 @@ where
             request.extensions_mut().insert(ConnectInfo(peer));
             if tls {
                 request.extensions_mut().insert(OverTls);
-            }
-            if let Some(no_delay) = no_delay {
-                request.extensions_mut().insert(no_delay);
             }
             let call = async {
                 std::future::poll_fn(|cx| service.poll_ready(cx))
