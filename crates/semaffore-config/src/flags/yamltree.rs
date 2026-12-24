@@ -806,8 +806,9 @@ fn note_anchor(anchors: &mut BTreeMap<usize, Id>, anchor: usize, id: Id) {
     }
 }
 
+/// `isMergeKey` of semaphore: the tag alone does not make a merge key, the text must be `<<` too.
 fn is_merge_key(key: &Scalar, tag: &str) -> bool {
-    tag == "!!merge" || (key.tag.is_none() && key.style == ScalarStyle::Plain && key.text == "<<")
+    key.text == "<<" && tag == "!!merge"
 }
 
 /// The deserializer of one node of the tree.

@@ -18,7 +18,7 @@ use base64::Engine as _;
 use sdkwriter::SdkWriter;
 use semaffore_testhelpers::{GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, free_port, wait_until};
 use serde_json::Value;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 const VALKEY_IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
 
@@ -74,7 +74,7 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
         &["int/match-float-context"],
         &["body"],
-        "a float against an integer literal: semaphore compares by exact value since 39ac20a1c (#843), so 10.5 gt 10 holds; the pinned Go relay still truncates. Remove when the pin moves to a release that has the change",
+        "a float against an integer literal: semaphore compares by exact value since 39ac20a1c (#843), so 10.5 gt 10 holds; the change is in no release yet, and the pinned v1.15.0 still truncates. Remove when the pin moves to a release that has it",
     ),
 ];
 
@@ -271,6 +271,8 @@ struct Case {
     inm: Inm,
     /// A header line written to the socket as it is: the client refuses to build a header with a control byte.
     raw_header: Option<&'static [u8]>,
+    /// The body is sent only when the relay asks for it: one that is refused unread is not written to a closed socket.
+    expect_continue: bool,
 }
 
 fn case(name: &str, method: &'static str, path: &str) -> Case {
@@ -282,6 +284,7 @@ fn case(name: &str, method: &'static str, path: &str) -> Case {
         body: None,
         inm: Inm::No,
         raw_header: None,
+        expect_continue: false,
     }
 }
 
@@ -315,6 +318,10 @@ impl Case {
     }
     fn raw_header(mut self, line: &'static [u8]) -> Self {
         self.raw_header = Some(line);
+        self
+    }
+    fn expect_continue(mut self) -> Self {
+        self.expect_continue = true;
         self
     }
     fn inm(mut self, inm: Inm) -> Self {
@@ -977,7 +984,7 @@ fn in_process_cases(k: &str) -> Vec<Case> {
         config("inprocess/unknown-only", r#"{"flags":["nope"]}"#),
         config("inprocess/list-of-another-type", r#"{"flags":3}"#),
         config("inprocess/bad-body", "{"),
-        config("inprocess/over-the-limit", &over),
+        config("inprocess/over-the-limit", &over).expect_continue(),
         case("inprocess/content-type", "POST", CONFIG)
             .key(k)
             .raw(Some("text/plain"), "{}"),
@@ -1071,6 +1078,51 @@ async fn send_raw(base: &str, c: &Case, line: &[u8]) -> Reply {
         .await
         .unwrap()
         .unwrap();
+    parse_answer(&answer)
+}
+
+/// The answer to a request that asks before it sends its body (`Expect: 100-continue`), read off the socket until the
+/// relay closes it. A client that writes a body over the limit at once can find the socket closed before it has read
+/// the refusal.
+async fn send_expecting(base: &str, c: &Case) -> Reply {
+    let address = base.strip_prefix("http://").unwrap();
+    let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let mut stream = tokio::io::BufReader::new(stream);
+    let body = c.body.as_deref().unwrap_or_default();
+    let headers = c
+        .headers
+        .iter()
+        .fold(String::new(), |mut all, (name, value)| {
+            all.extend([name, ": ", value, "\r\n"]);
+            all
+        });
+    let head = format!(
+        "{} {} HTTP/1.1\r\nHost: {address}\r\n{headers}Content-Length: {}\r\nExpect: 100-continue\r\n\
+         Connection: close\r\n\r\n",
+        c.method,
+        c.path,
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut answer = vec![];
+        while !answer.ends_with(b"\r\n\r\n") {
+            assert_ne!(stream.read_until(b'\n', &mut answer).await.unwrap(), 0);
+        }
+        if answer.starts_with(b"HTTP/1.1 100 ") {
+            answer.clear();
+            // the relay may answer before it has read the last byte: what it answers is what is compared
+            let _ = stream.write_all(body).await;
+        }
+        stream.read_to_end(&mut answer).await.unwrap();
+        answer
+    })
+    .await
+    .unwrap();
+    parse_answer(&answer)
+}
+
+fn parse_answer(answer: &[u8]) -> Reply {
     let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
     let (head, body) = answer.split_at(end);
     let head = String::from_utf8_lossy(head);
@@ -1097,6 +1149,9 @@ async fn send_raw(base: &str, c: &Case, line: &[u8]) -> Reply {
 async fn ask(http: &reqwest::Client, base: &str, c: &Case) -> Reply {
     if let Some(line) = c.raw_header {
         return send_raw(base, c, line).await;
+    }
+    if c.expect_continue {
+        return send_expecting(base, c).await;
     }
     let tag = match c.inm {
         Inm::No => None,
