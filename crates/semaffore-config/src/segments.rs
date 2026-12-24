@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
-use serde::Deserialize;
 use serde::de::IntoDeserializer as _;
+use serde::{Deserialize, Serialize};
 
 use crate::error::{ConfigError, ReadFault};
 use crate::scalar::Duration;
@@ -17,7 +17,7 @@ const MAX_NAME_LEN: usize = 64;
 const MAX_KEY_LEN: usize = 512;
 
 /// Mode of a dynamic segment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Mode {
     /// Pull the whole set (default).
@@ -27,7 +27,7 @@ pub enum Mode {
 }
 
 /// Layout in the store.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Layout {
     /// One set.
@@ -37,7 +37,7 @@ pub enum Layout {
 }
 
 /// What a segment that does not exist in the store means.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum MissingKey {
     /// No member (default).
@@ -47,7 +47,7 @@ pub enum MissingKey {
 }
 
 /// What a lookup that could not be answered becomes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum SegmentOnError {
     /// Not a member (default).
@@ -59,42 +59,65 @@ pub enum SegmentOnError {
 }
 
 /// How the version of a dynamic segment is learned.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SegmentVersion {
     /// A version the document carries.
     #[serde(default, deserialize_with = "unless_empty_text")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
     /// A version key in the store.
     #[serde(default, deserialize_with = "unless_empty_text")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     /// Poll period of the key.
     #[serde(default, deserialize_with = "unless_empty_text")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub interval: Option<String>,
 }
 
 /// The cache of one lookup segment. Unlike the rest of the file this block is strict.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SegmentLru {
     /// Cached answers.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub max_entries: Option<i64>,
     /// Locks.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub shards: Option<i64>,
     /// Member time to live.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub ttl: Option<Duration>,
     /// Non-member time to live.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub negative_ttl: Option<Duration>,
     /// Cache on or off (default on).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
     /// Hold the whole set in memory (default on).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub hold: Option<bool>,
 }
 
 /// One segment, static (`members`) or dynamic (`connection`).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+///
+/// It is written as JSON as semaphore writes it (with [`crate::gojson`]): the hash of that text is the identity of the
+/// definition, the same on both relays.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_config::{SegmentsDocument, gojson};
+///
+/// let text = "apiVersion: semaphore/v1\nkind: Segments\nsegments: [{name: beta, members: [u]}]\n";
+/// let (document, _) = SegmentsDocument::from_yaml_noting(text)?;
+/// assert_eq!(gojson::to_vec(&document.segments[0])?, br#"{"name":"beta","members":["u"]}"#);
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SegmentDefinition {
@@ -103,28 +126,37 @@ pub struct SegmentDefinition {
     pub name: String,
     /// Connection of the bootstrap file.
     #[serde(default, deserialize_with = "unless_empty_text")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub connection: Option<String>,
     /// Members of a static segment.
     #[serde(default, deserialize_with = "members")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub members: Option<Vec<String>>,
     /// Mode.
     #[serde(default, deserialize_with = "unless_empty_word")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<Mode>,
     /// Key of the set or prefix of the member keys.
     #[serde(default, deserialize_with = "unless_empty_text")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     /// Layout.
     #[serde(default, deserialize_with = "unless_empty_word")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub layout: Option<Layout>,
     /// Missing key meaning.
     #[serde(default, deserialize_with = "unless_empty_word")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub missing_key: Option<MissingKey>,
     /// Lookup failure meaning.
     #[serde(default, deserialize_with = "unless_empty_word")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub on_error: Option<SegmentOnError>,
     /// Version.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<SegmentVersion>,
     /// Cache.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lru: Option<SegmentLru>,
 }
 

@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
 use crate::listen::{BodyRead, OverTls};
-use crate::server::{Panicked, route_template};
+use crate::server::{FLAG_CONFIGURATION, Panicked, route_template};
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{Version, header};
@@ -156,13 +156,26 @@ impl Drop for Unanswered {
 pub struct Traced<S> {
     inner: S,
     tracer: SharedTracer,
+    in_process: bool,
 }
 
 impl<S> Traced<S> {
     /// Wrap `inner`; every request but the probes and the skipped paths starts a server span on `tracer`.
     #[must_use]
     pub fn new(inner: S, tracer: SharedTracer) -> Self {
-        Self { inner, tracer }
+        Self {
+            inner,
+            tracer,
+            in_process: false,
+        }
+    }
+
+    /// Whether the main service has the flag configuration route ([`crate::server::Settings::in_process`]): without it
+    /// a request of that path has no route, and its span names none.
+    #[must_use]
+    pub const fn in_process(mut self, on: bool) -> Self {
+        self.in_process = on;
+        self
     }
 }
 
@@ -213,7 +226,8 @@ where
         let shown_agent = text("user-agent").map(bound);
         let start = ServerStart {
             method: &shown_method,
-            route: route_template(request.method(), path),
+            route: route_template(request.method(), path)
+                .filter(|route| self.in_process || *route != FLAG_CONFIGURATION),
             path: &shown_path,
             host: &shown_host,
             peer,
