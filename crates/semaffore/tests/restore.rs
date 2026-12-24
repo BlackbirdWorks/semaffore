@@ -1025,6 +1025,70 @@ async fn a_restored_public_flag_set_is_named_once() {
     }
 }
 
+/// A saved flag set `default` that had API keys is not restored once the `flags` block has none: the first pass alone
+/// may serve it without a key. One that was public and still is comes back as before.
+#[tokio::test]
+async fn a_restored_default_flag_set_is_public_only_if_it_was_saved_public() {
+    type Break = fn(&Bucket);
+    struct Case {
+        name: &'static str,
+        saved: Vec<String>,
+        now: Vec<String>,
+        served: &'static [&'static str],
+        public: bool,
+    }
+    let key = String::from_utf8(BASE64.decode("a2V5LWFhYQ==").unwrap()).unwrap();
+    let cases = [
+        Case {
+            name: "every key removed",
+            saved: vec![key.clone()],
+            now: Vec::new(),
+            served: &["a:1"],
+            public: false,
+        },
+        Case {
+            name: "public before and now",
+            saved: Vec::new(),
+            now: Vec::new(),
+            served: &["a:1", "default:1"],
+            public: true,
+        },
+        Case {
+            name: "keys kept",
+            saved: vec![key.clone()],
+            now: vec![key],
+            served: &["a:1", "default:1"],
+            public: false,
+        },
+    ];
+    // no pass of any place ends, or each ends and reads nothing of the block
+    let downs: [(&str, Break); 2] = [
+        ("no pass ends", |files| lock(&files.down).push(PANICS)),
+        ("a pass that reads nothing", |files| {
+            lock(&files.down).push("one/");
+            lock(&files.fails).insert("d/g.yaml", || SourceError::failed("down"));
+        }),
+    ];
+    for case in cases {
+        for (store, take_down) in downs {
+            let (files, cache) = source(false);
+            lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+            lock(&files.default_keys).clone_from(&case.saved);
+            run(&files, &cache, "d/g.yaml").await;
+
+            lock(&files.default_keys).clone_from(&case.now);
+            take_down(&files);
+            for restart in ["first", "second"] {
+                let at = format!("{}, {store}, {restart}", case.name);
+                let looked = look(&files, &cache, "d/g.yaml").await;
+                assert_eq!(looked.served, case.served, "{at}");
+                let public = looked.registry.load().public().is_some();
+                assert_eq!(public, case.public, "{at}: public");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_rotated_key_does_not_come_back_from_the_copy() {
     struct Case {

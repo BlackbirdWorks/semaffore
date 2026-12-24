@@ -37,7 +37,7 @@ const HTTP_DURATION_BOUNDARIES: &[f64] = &[
 ];
 
 /// What the tracer is built from.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Settings {
     /// `observability.tracing.otlpEndpoint`; none: `OTEL_EXPORTER_OTLP_ENDPOINT` applies.
     pub endpoint: Option<String>,
@@ -56,6 +56,32 @@ pub struct Settings {
     pub ca_pem: Option<Vec<u8>>,
     /// The `OTEL_*` variables, read once by the caller: the sampler, the endpoint and the service name come from them.
     pub variables: Variables,
+}
+
+/// The endpoint can carry user information, so only that it is set is shown.
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            endpoint,
+            service_name,
+            sampler,
+            skip_paths,
+            trusted_caller,
+            version,
+            ca_pem,
+            variables,
+        } = self;
+        f.debug_struct("Settings")
+            .field("endpoint", &endpoint.as_ref().map(|_| "<redacted>"))
+            .field("service_name", service_name)
+            .field("sampler", sampler)
+            .field("skip_paths", skip_paths)
+            .field("trusted_caller", trusted_caller)
+            .field("version", version)
+            .field("ca_pem", &ca_pem.as_ref().map(Vec::len))
+            .field("variables", variables)
+            .finish()
+    }
 }
 
 impl Settings {
