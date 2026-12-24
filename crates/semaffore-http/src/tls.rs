@@ -155,6 +155,27 @@ pub struct SelfSignedSpec {
     pub hostname: Option<String>,
 }
 
+impl SelfSignedSpec {
+    /// Whether a certificate can be generated for it, without generating one: nothing is made and nothing is logged.
+    ///
+    /// # Errors
+    /// [`TlsError::Generate`] for a host name that a certificate cannot hold.
+    ///
+    /// ```
+    /// use semaffore_http::tls::SelfSignedSpec;
+    ///
+    /// let spec = SelfSignedSpec {
+    ///     bind_host: String::new(),
+    ///     hosts: vec!["relay.example".to_owned()],
+    ///     hostname: None,
+    /// };
+    /// assert!(spec.check().is_ok());
+    /// ```
+    pub fn check(&self) -> Result<(), TlsError> {
+        ia5_names(names(self).0).map(drop)
+    }
+}
+
 /// The source of the certificate of one listener.
 #[derive(Debug, Clone)]
 pub enum CertSource {
@@ -665,6 +686,15 @@ fn is_dns_name(host: &str) -> bool {
         })
 }
 
+/// The DNS names as a certificate holds them.
+fn ia5_names(dns: Vec<String>) -> Result<Vec<rcgen::string::Ia5String>, TlsError> {
+    dns.into_iter()
+        .map(|name| {
+            rcgen::string::Ia5String::try_from(name).map_err(|_| TlsError::Generate("name"))
+        })
+        .collect()
+}
+
 /// A new self-signed certificate (ECDSA P-256, valid one year from five minutes before `now`).
 fn generate(spec: &SelfSignedSpec, now: Timestamp) -> Result<CertifiedKey, TlsError> {
     let fail = |why: &'static str| TlsError::Generate(why);
@@ -690,8 +720,7 @@ fn generate(spec: &SelfSignedSpec, now: Timestamp) -> Result<CertifiedKey, TlsEr
     params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];
     params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
     params.is_ca = rcgen::IsCa::ExplicitNoCa;
-    for name in dns {
-        let name = rcgen::string::Ia5String::try_from(name).map_err(|_| fail("name"))?;
+    for name in ia5_names(dns)? {
         params.subject_alt_names.push(rcgen::SanType::DnsName(name));
     }
     for ip in ips {

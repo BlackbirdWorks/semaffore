@@ -246,6 +246,38 @@ of failures of the second before it that were left out.
 A step is one element that an operator reads or makes, or 64 bytes of text. `JsonLogic::evaluate_counted` reports the
 steps and bytes of one evaluation, `JsonLogic::nodes` and `JsonLogic::weight` the size of a rule.
 
+## Checking files before upload
+
+`semaffore check <bootstrap.yaml> [folder]` reads the files with the code the relay reads them with. The folder is laid
+out as the bucket or directory of the flag connection. When the file declares several connections that flags can be
+read from, one folder cannot stand for all: give `--connection-folder NAME=FOLDER` for each flag connection instead, or the folder is
+not read and a `not checked:` line says so. Without a folder only the bootstrap file is checked. No connection is dialled, no secret reference is resolved and nothing is written.
+
+```shell
+$ semaffore check bootstrap.yaml ./bucket
+error: flags/checkout.yaml: line 1: new-cart.defaultRule: missing default rule (named by flagsets/checkout.yaml)
+warning: flags/search.yaml: unknown key ranking.defaultRul is ignored
+```
+
+It tells the problems of the flag set files and of the files they name, the flag set files that lose a name, API key
+or public flag key to another one (both as `/info` lists them), and, as warnings, the keys that are ignored and the
+OpenTelemetry settings that are not supported. A rule that uses a segment nobody defines and a segment definition that
+is rejected are warnings, in the words of the start. A file may have more faults than are told: a file that does not decode
+tells the first one, a segments file the first bad definition, a flag set file that loses its name is not read further,
+and only the first ten unknown keys of a file are told. So run it again after a fix. A key that no field knows is named
+as semaphore names it, so do not write a secret where a key name belongs. Control characters from a file are shown
+escaped. The `SEMAPHORE_*` overrides apply as at a start.
+
+The bootstrap file is refused by the same rules, with the same message, as at a start. What needs a secret, a store or a
+file of the relay's host is not checked and is named in a `not checked:` warning. A start can also still fail on a
+listen address that cannot be bound or a store that does not answer.
+
+| exit code | meaning |
+|---|---|
+| 0 | nothing is wrong; there may be warnings |
+| 1 | at least one problem |
+| 2 | wrong arguments |
+
 ## Build, test, lint
 
 Uses [Task](https://taskfile.dev). Set `CARGO_TARGET_DIR` to build outside the repository.

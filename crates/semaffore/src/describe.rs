@@ -20,6 +20,7 @@ const SDK_DISABLED: &str = "OTEL_SDK_DISABLED=true";
 const BOTH_NONE: &str = "the exporters of the traces and of the metrics are none";
 const NOT_STARTED: &str = "OpenTelemetry could not be started";
 const NOT_KNOWN: &str = "not a known value";
+pub(crate) const UNSUPPORTED: &str = "unsupported OpenTelemetry setting";
 
 /// The settings of OpenTelemetry as `/info` tells them.
 ///
@@ -256,20 +257,29 @@ const KINDS: [(&str, &[&str], &[&str]); 5] = [
 /// warn_unsupported(None, &semaffore_otel::Variables::default());
 /// ```
 pub fn warn_unsupported(tracing: Option<&Tracing>, variables: &Variables) {
-    for (name, supported, told) in KINDS {
-        if let Some(value) = variables.get(name).filter(|v| !supported.contains(v)) {
-            tracing::warn!(
-                variable = name,
-                value = told
-                    .iter()
-                    .find(|known| **known == value)
-                    .copied()
-                    .unwrap_or(NOT_KNOWN),
-                "unsupported OpenTelemetry setting"
-            );
+    for (name, value) in unsupported(tracing, variables) {
+        if let Some(value) = value {
+            tracing::warn!(variable = name, value = value, "{UNSUPPORTED}");
+        } else {
+            tracing::warn!(variable = name, "{UNSUPPORTED}");
         }
     }
-    let mut names: Vec<&str> = UNREAD
+}
+
+/// The variables behind [`warn_unsupported`], each with the known word of its value where one is told. `semaffore
+/// check` tells the same names.
+pub(crate) fn unsupported(
+    tracing: Option<&Tracing>,
+    variables: &Variables,
+) -> Vec<(&'static str, Option<&'static str>)> {
+    let mut found = Vec::new();
+    for (name, supported, told) in KINDS {
+        if let Some(value) = variables.get(name).filter(|v| !supported.contains(v)) {
+            let known = told.iter().find(|known| **known == value).copied();
+            found.push((name, Some(known.unwrap_or(NOT_KNOWN))));
+        }
+    }
+    let mut names: Vec<&'static str> = UNREAD
         .into_iter()
         .filter(|name| {
             // `false` and `none` ask for what this relay does anyway
@@ -306,8 +316,9 @@ pub fn warn_unsupported(tracing: Option<&Tracing>, variables: &Variables) {
         names.push("OTEL_PROPAGATORS");
     }
     for name in names {
-        tracing::warn!(variable = name, "unsupported OpenTelemetry setting");
+        found.push((name, None));
     }
+    found
 }
 
 /// The line at the start that says whether OpenTelemetry is on and how, and a warning when tracing was asked for but no

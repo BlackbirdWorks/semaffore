@@ -1311,6 +1311,13 @@ impl Gather {
         }
     }
 
+    /// The flag set files that lost a claim over the places, as `/info` lists them.
+    pub(crate) fn lost_files(&self) -> Vec<InvalidFile> {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, _, ((_, losers), _, _), _) = Self::merge(&slots, &self.registry.load(), false);
+        losers
+    }
+
     fn now(&self) -> Option<jiff::Timestamp> {
         self.clock.as_ref().map(|clock| clock.now())
     }

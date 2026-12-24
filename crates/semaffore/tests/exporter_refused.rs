@@ -4,28 +4,18 @@
 
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
+#[path = "common/refused_exporters.rs"]
+pub mod refused_exporters;
 
 use from_bootstrap::from_bootstrap;
+use refused_exporters::EXPORTER_BASE;
 use semaffore::wire::WireError;
-
-const BASE: &str = "version: 2\nconnections:\n  v: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n  fs: {type: file, path: flags}\nflags: {sources: [{connection: fs, key: a.json}]}\nexporters:\n";
 
 #[tokio::test]
 async fn an_exporter_setting_that_is_not_served_refuses_the_start_with_a_message() {
-    let rows = [
-        (
-            "both buckets off",
-            "  a: {kind: valkey, connection: v, eventType: usage, hourlyBuckets: false, dailyBuckets: false}\n",
-            "cannot both be false",
-        ),
-        (
-            "a brace in the prefix",
-            "  a: {kind: valkey, connection: v, eventType: usage, keyPrefix: \"a{b\"}\n",
-            "keyPrefix",
-        ),
-    ];
-    for (row, exporters, text) in rows {
-        let bootstrap = semaffore_testhelpers::bootstrap(&format!("{BASE}{exporters}")).unwrap();
+    for (row, exporters, text) in refused_exporters::EXPORTERS {
+        let bootstrap =
+            semaffore_testhelpers::bootstrap(&format!("{EXPORTER_BASE}{exporters}")).unwrap();
         let Err(err) = from_bootstrap(&bootstrap, &|_| None).await else {
             panic!("{row}: the start was not refused");
         };
@@ -39,7 +29,7 @@ async fn an_exporter_setting_that_is_not_served_refuses_the_start_with_a_message
 #[tokio::test]
 async fn meta_is_a_known_key_of_the_exporter_and_the_start_goes_on() {
     let yaml = format!(
-        "{BASE}  a: {{kind: valkey, connection: v, eventType: usage, meta: {{team: a}}}}\n"
+        "{EXPORTER_BASE}  a: {{kind: valkey, connection: v, eventType: usage, meta: {{team: a}}}}\n"
     );
     let bootstrap = semaffore_testhelpers::bootstrap(&yaml).unwrap();
     assert_eq!(
