@@ -433,6 +433,9 @@ struct Slots {
     told_lost: BTreeSet<String>,
     // the generation at which the public flag sets were named
     told_public: Option<u64>,
+    // the public flag sets that were named when the saved copy was served: they are not named again until every place
+    // has been read
+    told_restored: BTreeSet<String>,
     /// The builds that a merge served and their lanes are to keep, as place, token and flag set name.
     stood: Vec<(usize, u64, String)>,
     /// Wakes the lane of a place that has a build to keep.
@@ -513,6 +516,13 @@ impl LaneLink {
     }
 }
 
+/// semaphore `notePublic`: one line per flag set that is served without an API key.
+fn tell_public(public: Vec<(String, String)>) {
+    for (file, name) in public {
+        tracing::warn!(file = %file, flagSet = %name, "{MSG_PUBLIC_SET}");
+    }
+}
+
 impl Gather {
     /// A gather for lanes that look at `order` (the order of the merge, each with its place index).
     #[must_use]
@@ -539,6 +549,7 @@ impl Gather {
                 told_unknown: ToldUnknown::new(),
                 told_lost: BTreeSet::new(),
                 told_public: None,
+                told_restored: BTreeSet::new(),
                 stood: Vec::new(),
                 notices: BTreeMap::new(),
             }),
@@ -762,11 +773,14 @@ impl Gather {
                 slots.ghosts.insert(at, ghost);
             }
         }
-        let (snapshot, where_is, ((lost, losers), served, _), stood) =
+        let (snapshot, where_is, ((lost, losers), served, mut public), stood) =
             Self::merge(&slots, &self.registry.load());
         slots.serve(stood);
         tell_lost(lost, &mut slots.told_lost);
         self.report(&mut slots, &snapshot.0, served, losers);
+        // a restored copy is served at once, and the first pass may take it away: its public sets are named now
+        public.retain(|(_, name)| slots.told_restored.insert(name.clone()));
+        tell_public(public);
         self.registry.store(snapshot.0);
         if let Some(map) = &self.place_map {
             map.replace(where_is);
@@ -909,6 +923,7 @@ impl Gather {
         let told_unknown = std::mem::take(&mut slots.told_unknown);
         let told_lost = std::mem::take(&mut slots.told_lost);
         let told_public = slots.told_public;
+        let told_restored = std::mem::take(&mut slots.told_restored);
         let mut stood = std::mem::take(&mut slots.stood);
         // a place that is gone takes nothing any more
         stood.retain(|(place, ..)| order.iter().any(|(_, of)| of == place));
@@ -924,6 +939,7 @@ impl Gather {
             told_unknown,
             told_lost,
             told_public,
+            told_restored,
             stood,
             notices,
         };
@@ -942,7 +958,7 @@ impl Gather {
     /// Publish the merge of what the places answered and tell the readiness. A place that has not answered yet makes
     /// the relay unready only before the first pull is complete (semaphore: once ready, always ready).
     fn store(&self, slots: &mut Slots) {
-        let (snapshot, where_is, ((mut lost, losers), served, public), stood) =
+        let (snapshot, where_is, ((mut lost, losers), served, mut public), stood) =
             Self::merge(slots, &self.registry.load());
         slots.serve(stood);
         for out in slots.outs.iter().flatten() {
@@ -961,9 +977,8 @@ impl Gather {
         // semaphore `Consumer.apply`: at the first public flag set and at each change of what is served
         if !public.is_empty() && slots.told_public != Some(generation) {
             slots.told_public = Some(generation);
-            for (file, name) in public {
-                tracing::warn!(file = %file, flagSet = %name, "{MSG_PUBLIC_SET}");
-            }
+            public.retain(|(_, name)| !slots.told_restored.contains(name));
+            tell_public(public);
         }
         self.registry.store(snapshot.0);
         if let Some(map) = &self.place_map {
@@ -987,6 +1002,8 @@ impl Gather {
             .iter()
             .all(|slot| slot.as_ref().is_some_and(|out| !out.unread))
         {
+            // the start is over: a restored public set is named again at the next change, as any other
+            slots.told_restored.clear();
             Self::tell_unknown(slots);
         }
     }
@@ -1104,10 +1121,18 @@ impl Gather {
                 modified.insert(entry.name.clone(), date);
             }
             if state.api_keys.is_empty() {
-                let file = entry.file.as_ref().map_or_else(
-                    || "the flags section of the bootstrap file".to_owned(),
-                    |(connection, key)| format!("{connection}/{key}"),
-                );
+                // a flag set file of the saved copy is known by its connection alone until its place reads it
+                let source = slots.order.iter().find_map(|(key, of)| match key {
+                    LaneKey::Source(source) if *of == place => Some(&source.connection),
+                    _ => None,
+                });
+                let file = match (&entry.file, source) {
+                    (Some((connection, key)), _) => format!("{connection}/{key}"),
+                    (None, Some(connection)) => {
+                        format!("a flag set file of {connection} in the saved copy")
+                    }
+                    (None, None) => "the flags section of the bootstrap file".to_owned(),
+                };
                 public.push((file, entry.name.clone()));
             }
             states.push(state.clone());

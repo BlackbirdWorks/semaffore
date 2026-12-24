@@ -849,6 +849,16 @@ impl Good {
     }
 }
 
+/// The segments of a flag set as its file served them last, kept while the file is revoked (semaphore `unit.good`):
+/// another file may have the name meanwhile.
+#[derive(Clone)]
+struct KeptSegments {
+    /// The provider and the files it was built from, in the order of the build.
+    provider: (String, SegmentsHandle),
+    ids: BTreeSet<ObjectId>,
+    files: BTreeMap<ObjectId, SegmentCopy>,
+}
+
 /// The content of one segments file.
 #[derive(Debug, Clone)]
 struct SegmentCopy {
@@ -1228,8 +1238,8 @@ pub struct Loader {
     // the flags the files of the flag set being built left out
     build_rejected: usize,
     segment_bodies: HashMap<ObjectId, (Arc<[u8]>, Option<jiff::Timestamp>)>,
-    // the flag sets whose last good files stay for a flag set file that is revoked now
-    revoked_names: BTreeMap<ObjectId, BTreeSet<String>>,
+    // the flag sets of each revoked flag set file that has served nothing again yet, with the segments they had
+    revoked_names: BTreeMap<ObjectId, BTreeMap<String, Option<KeptSegments>>>,
     /// The flag set files of the pass that another file of the place took the name from.
     twice_files: Vec<InvalidFile>,
     // the flag sets restored from the cache directory, by the identity of their flag set file
@@ -2992,10 +3002,22 @@ impl Loader {
         for name in &names {
             self.served.remove(name);
         }
-        self.revoked_names
-            .entry(id.clone())
-            .or_default()
-            .extend(names);
+        let revoked = self.revoked_names.entry(id.clone()).or_default();
+        for name in names {
+            let kept = self.built_segments.get(&name).map(|provider| KeptSegments {
+                provider: provider.clone(),
+                ids: self.segment_ids.get(&name).cloned().unwrap_or_default(),
+                files: self
+                    .good
+                    .get(&name)
+                    .map_or_else(BTreeMap::new, |good| good.segments.clone()),
+            });
+            // what an earlier revocation kept stays: nothing of this file was served since
+            let slot = revoked.entry(name).or_default();
+            if slot.is_none() {
+                *slot = kept;
+            }
+        }
     }
 
     /// One flag file of a flag set: the content and whether it was read and valid now (not: what the flag set served
@@ -3794,23 +3816,24 @@ impl Loader {
     /// content stay. None when it holds nothing or holds no provider.
     fn keep_provider(&mut self, def: &SetDef) -> Option<SegmentsHandle> {
         // a set that holds nothing has only the providers of builds that were not served; one whose file was revoked
-        // and is fixed now has the last good content of its files still (semaphore `unit.good`)
-        let revoked = def.file.as_ref().and_then(|id| self.revoked_names.get(id));
-        // only while no other file has had the name since: the segments kept under a name are those of its last file
-        let same_file = self
-            .served_place
-            .get(&def.name)
-            .is_none_or(|(_, from)| from.is_none() || *from == def.file);
-        if !(same_file && revoked.is_some_and(|names| names.contains(&def.name))) {
-            self.held_of(def)?;
-        }
-        let (_, handle) = self.built_segments.get(&def.name)?;
-        let handle = handle.clone();
+        // and is fixed now has the segments of that file still
+        let own = if self.held_of(def).is_some() {
+            None
+        } else {
+            let file = def.file.as_ref()?;
+            Some(self.revoked_names.get(file)?.get(&def.name)?.clone()?)
+        };
+        let (files, handle) = match &own {
+            Some(own) => own.provider.clone(),
+            None => self.built_segments.get(&def.name)?.clone(),
+        };
         // a listing that failed shows nothing about its files: their documents stay known
-        if let Some(ids) = self.segment_ids.get(&def.name) {
+        let ids = own.as_ref().map(|own| &own.ids);
+        if let Some(ids) = ids.or_else(|| self.segment_ids.get(&def.name)) {
             self.touched.extend(ids.iter().cloned());
         }
-        if let Some(record) = self.served.get(&def.name).and_then(|s| s.record.clone()) {
+        let served = self.served.get(&def.name).filter(|_| own.is_none());
+        if let Some(record) = served.and_then(|s| s.record.clone()) {
             // the served record has the segments files of every entry, also of the ones listed above
             self.build_records.retain(|o| !o.segments);
             self.build_records
@@ -3819,7 +3842,11 @@ impl Loader {
             // nothing is served yet (the file is fixed after a revocation): the records come from the last good
             // content, in the order of the entries, so that the saved copy has these segments too
             self.build_records.retain(|o| !o.segments);
-            let good = self.good.get(&def.name);
+            let good = match &own {
+                Some(own) => Some(&own.files),
+                None => self.good.get(&def.name).map(|good| &good.segments),
+            };
+            let first = self.build_records.len();
             for entry in &def.segment_entries {
                 let connection = entry.connection.as_ref().unwrap_or(&def.connection);
                 let named = |key: &str| {
@@ -3828,8 +3855,7 @@ impl Loader {
                         |one| one == key,
                     )
                 };
-                let files = good.into_iter().flat_map(|good| &good.segments);
-                for ((of, key), copy) in files {
+                for ((of, key), copy) in good.into_iter().flatten() {
                     if of == connection
                         && named(key)
                         && let Some((body, modified)) = &copy.body
@@ -3844,10 +3870,23 @@ impl Loader {
                     }
                 }
             }
+            // in the order of the build of the provider, which the entries may have left: the later definition of a
+            // name stands, also in a relay restored from the copy
+            if let Some(records) = self.build_records.get_mut(first..) {
+                records.sort_by_key(|o| files.find(&format!("{}\n{}:", o.connection, o.key)));
+            }
         }
         // their content stays what was served, also that of the entries listed above
-        let good = self.good.get(&def.name);
-        self.made.content.segments = good.map_or_else(BTreeMap::new, |good| good.segments.clone());
+        if let Some(own) = own {
+            self.made.content.segments = own.files;
+            // the set holds them again, when this build is served
+            self.made.segments = Some((files, handle.clone()));
+            self.made.segment_ids = Some(own.ids);
+        } else {
+            let good = self.good.get(&def.name);
+            self.made.content.segments =
+                good.map_or_else(BTreeMap::new, |good| good.segments.clone());
+        }
         Some(handle)
     }
 
@@ -4246,10 +4285,24 @@ impl Loader {
         self.announced.retain(|name, _| names.contains(name));
         let taken = &self.taken;
         let files = &self.set_files;
-        // until the file reads well again: a version refused for something else does not undo the revocation
-        self.revoked_names
-            .retain(|id, _| files.get(id).is_some_and(|c| c.refused.is_some()));
-        let revoked: BTreeSet<&String> = self.revoked_names.values().flatten().collect();
+        // until the file reads well and serves again: a version refused for something else does not undo the
+        // revocation, and a repaired set may not be served at once
+        let (served, served_place) = (&self.served, &self.served_place);
+        self.revoked_names.retain(|id, _| {
+            let repaired = || {
+                served_place
+                    .iter()
+                    .any(|(name, (_, from))| from.as_ref() == Some(id) && served.contains_key(name))
+            };
+            files
+                .get(id)
+                .is_some_and(|c| c.refused.is_some() || !repaired())
+        });
+        let revoked: BTreeSet<&String> = self
+            .revoked_names
+            .values()
+            .flat_map(BTreeMap::keys)
+            .collect();
         self.modified
             .retain(|name, _| names.contains(name) || taken.contains_key(name));
         // a restored flag set that no listing has denied keeps its state, to stand in for its file
@@ -5134,7 +5187,7 @@ impl Loader {
             mark_standing(def, &mut entries);
         }
         let revoked_names = std::mem::take(&mut self.revoked_names);
-        for name in revoked_names.values().flatten() {
+        for name in revoked_names.values().flat_map(BTreeMap::keys) {
             self.touch_held(name);
         }
         self.revoked_names = revoked_names;

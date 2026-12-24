@@ -2840,6 +2840,154 @@ async fn the_saved_copy_of_a_fixed_file_keeps_its_segments() {
     rig.stopped().await;
 }
 
+/// The provider that is kept for a fixed file was built in the order of the entries before the revocation, so the
+/// saved copy lists the segments files in that order, also when the fixed file names them in another one.
+#[tokio::test]
+async fn the_saved_copy_of_a_fixed_file_keeps_the_build_order_of_its_segments() {
+    let set = |first: &str, second: &str| {
+        format!(
+            "name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: {first}\n  - key: {second}\n"
+        )
+    };
+    let double = Double::new(&set("seg/s.yaml", "seg/t.yaml"), ONE);
+    double.put("seg/s.yaml", SEGMENTS);
+    double.put("seg/t.yaml", SEGMENTS);
+    let saving = Saved {
+        names: watch::Sender::default(),
+        records: watch::Sender::default(),
+        restores: Vec::new(),
+    };
+    let records = saving.records.clone();
+    let rig = Rig::start_cached(&[Arc::clone(&double)], &[0], Some(saving));
+    rig.passes(1).await;
+    double.put(
+        "sets/x.yaml",
+        "name: x\napiKeys: [~]\nflags:\n  - key: f.yaml\n",
+    );
+    rig.schedule.tick();
+    rig.passes(2).await;
+    double.put("sets/x.yaml", &set("seg/t.yaml", "seg/s.yaml"));
+    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
+    rig.schedule.tick();
+    rig.passes(3).await;
+    assert_eq!(rig.serves("x"), Some(1), "fixed");
+    rig.stopped().await;
+    let saved = records.borrow().clone();
+    let order: Vec<&str> = saved
+        .iter()
+        .flat_map(|record| &record.objects)
+        .filter(|object| object.segments)
+        .map(|object| object.key.as_str())
+        .collect();
+    assert_eq!(order, ["seg/s.yaml", "seg/t.yaml"]);
+}
+
+/// A public flag set of the saved copy is served at once, so it is named then: the first pass may take it away.
+#[tokio::test]
+async fn a_restored_public_flag_set_that_the_first_pass_removes_is_named() {
+    const TOLD: &str = "flag set is served without an API key (public)";
+    let cache = |records, restores| Saved {
+        names: watch::Sender::default(),
+        records,
+        restores,
+    };
+    let records = watch::Sender::default();
+    let saving = cache(records.clone(), Vec::new());
+    let rig = Rig::start_cached(&[Double::new(SET, ONE)], &[0], Some(saving));
+    rig.passes(1).await;
+    rig.stopped().await;
+    let saved = records.borrow().clone();
+
+    let double = Double::new(SET, ONE);
+    double.files().remove("sets/x.yaml");
+    let logs = capture_logs();
+    let restoring = cache(watch::Sender::default(), saved);
+    let rig = Rig::start_cached(&[double], &[0], Some(restoring));
+    rig.passes(1).await;
+    assert_eq!(rig.serves("x"), None, "removed");
+    assert_eq!(logs.lines_with(TOLD), 1, "{}", logs.text());
+    rig.stopped().await;
+}
+
+/// A revoked file keeps the segments it served until it serves again: also when the first fixed version of it cannot
+/// be served, and when another file has had its flag set name in between.
+#[tokio::test]
+async fn a_fixed_file_has_its_own_segments_until_it_serves_again() {
+    const SEGMENTED: &str =
+        "name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n";
+    const REVOKED: &str = "name: x\napiKeys: ['']\nflags:\n  - key: f.yaml\n";
+    struct Case {
+        name: &'static str,
+        /// What happens between the revocation and the fix.
+        other_file: bool,
+        /// The first fixed version comes with a flag file that does not parse.
+        flags_break: bool,
+    }
+    let cases = [
+        Case {
+            name: "the first fix is not served",
+            other_file: false,
+            flags_break: true,
+        },
+        Case {
+            name: "another file had the name",
+            other_file: true,
+            flags_break: false,
+        },
+    ];
+    for case in cases {
+        let double = Double::new(SEGMENTED, ONE);
+        double.put("seg/s.yaml", SEGMENTS);
+        double.put("seg/t.yaml", SEGMENTS);
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        double.put("sets/x.yaml", REVOKED);
+        if case.other_file {
+            double.put("sets/y.yaml", &SEGMENTED.replace("seg/s", "seg/t"));
+        }
+        rig.schedule.tick();
+        rig.passes(2).await;
+        let mut passes = 2;
+        if case.other_file {
+            assert_eq!(rig.serves("x"), Some(1), "{}: the other file", case.name);
+            double.files().remove("sets/y.yaml");
+            rig.schedule.tick();
+            passes += 1;
+            rig.passes(passes).await;
+        }
+        assert_eq!(rig.serves("x"), None, "{}: revoked", case.name);
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
+        double.put("sets/x.yaml", SEGMENTED);
+        if case.flags_break {
+            double.put("f.yaml", "{");
+            rig.schedule.tick();
+            passes += 1;
+            rig.passes(passes).await;
+            assert_eq!(rig.serves("x"), None, "{}: not servable", case.name);
+            double.put("f.yaml", TWO);
+        }
+        // the second of these passes finds the set served, and keeps its segments as any served set does
+        for _ in 0..2 {
+            rig.schedule.tick();
+            passes += 1;
+            rig.passes(passes).await;
+        }
+        let flags = if case.flags_break { 2 } else { 1 };
+        assert_eq!(rig.serves("x"), Some(flags), "{}: fixed", case.name);
+        let listed: Vec<String> = rig
+            .status
+            .report()
+            .place
+            .objects
+            .iter()
+            .filter(|object| object.kind.word() == "segments")
+            .map(|object| object.key.clone())
+            .collect();
+        assert_eq!(listed, ["seg/s.yaml"], "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
 /// The build of a flag set that loses a claim is not handed to the place that replaces its own, as nobody was served it.
 /// What was served before the loss is handed over (semaphore `lastGood` stays with the file).
 #[tokio::test(flavor = "multi_thread")]

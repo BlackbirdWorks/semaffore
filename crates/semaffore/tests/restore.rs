@@ -979,6 +979,52 @@ async fn a_flag_set_file_turned_public_or_keyed_is_restored_as_it_was_saved() {
     }
 }
 
+/// semaphore `notePublic`: a public flag set is named once however it came to be served, also one of the saved copy
+/// that the first pass takes away, and not again by a pass that changes nothing.
+#[tokio::test]
+async fn a_restored_public_flag_set_is_named_once() {
+    const TOLD: &str = "flag set is served without an API key (public)";
+    const OPEN: &str = "public: true\nflags:\n  - key: f.yaml\n";
+    struct Case {
+        name: &'static str,
+        break_it: fn(&Bucket),
+    }
+    let cases = [
+        Case {
+            name: "the first pass removes the set",
+            break_it: |files| {
+                lock(&files.files).remove("one/a.yaml");
+            },
+        },
+        Case {
+            name: "the first pass refuses the file",
+            break_it: |files| {
+                lock(&files.files).insert(
+                    "one/a.yaml".to_owned(),
+                    "flags:\n  - key: f.yaml\n".to_owned(),
+                );
+            },
+        },
+        Case {
+            name: "nothing changed",
+            break_it: |_| {},
+        },
+        Case {
+            name: "the source cannot be listed",
+            break_it: |files| lock(&files.down).push("one/"),
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        lock(&files.files).insert("one/a.yaml".to_owned(), OPEN.to_owned());
+        run(&files, &cache, "").await;
+        (case.break_it)(&files);
+        let logs = capture_logs();
+        look(&files, &cache, "").await;
+        assert_eq!(logs.lines_with(TOLD), 1, "{}: {}", case.name, logs.text());
+    }
+}
+
 #[tokio::test]
 async fn a_rotated_key_does_not_come_back_from_the_copy() {
     struct Case {
