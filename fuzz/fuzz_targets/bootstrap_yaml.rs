@@ -5,6 +5,8 @@
 
 #[path = "../shared/marker.rs"]
 mod marker;
+#[path = "../shared/secrets.rs"]
+mod secrets;
 
 use libfuzzer_sys::fuzz_target;
 use semaffore_config::{Bootstrap, Overrides};
@@ -19,10 +21,16 @@ fuzz_target!(|data: &[u8]| {
     if let (Err(a), Err(b)) = (&first, &second) {
         assert_eq!(a.to_string(), b.to_string());
     }
-    if let Some(marked) = marker::Marked::of(text) {
-        marked.check(&Bootstrap::from_yaml_with(
-            &marked.text,
-            &Overrides::default(),
-        ));
+    for marked in [marker::Marked::of(text), secrets::secret_setting(text)]
+        .into_iter()
+        .flatten()
+    {
+        let read = Bootstrap::from_yaml_with(&marked.text, &Overrides::default());
+        marked.check(&read);
+        // the reader writes no log; the relay logs the error and the names of the ignored keys
+        if let Ok(read) = &read {
+            let ignored: Vec<String> = read.ignored.iter().map(ToString::to_string).collect();
+            secrets::check_told(&marked, &ignored.join(" "));
+        }
     }
 });

@@ -23,6 +23,8 @@ task fuzz-smoke              # every target, 10 seconds each, as a pull request 
 |---|---|---|
 | `flag_file` | a flag file | a file that validates is evaluated without a configuration error, before and after each of its dates; its JSON and YAML spellings give the same flags; no error shows a value |
 | `bootstrap_yaml`, `set_file`, `segments_document` | the other documents | a marker word put in the place of a value is in no reading error; in the place of an API key it is in no error and no `Debug` text |
+| `bootstrap_yaml` | secret-bearing settings | a marker written in or beside one (also as a map key or in an address) is in no error, `Debug` text or ignored key name |
+| `segments_document` | a segments file | a document that validates reads the same from JSON, is built and answers; its poll interval is inside the bounds |
 | `yaml_events` | raw bytes | events are balanced; UTF-16 gives the events of UTF-8; the text of a document is what the standard library decodes |
 | `dates_durations` | dates and durations | the value it was written from; the instant `jiff` reads |
 | `flag_json` | a flag file | each flag written as JSON is JSON, and writing what reads back gives the same bytes |

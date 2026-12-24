@@ -3,7 +3,7 @@
 use semaffore_config::ConfigError;
 use yaml_serde::Value;
 
-const MARKER: &str = "zqmarkerqz";
+pub const MARKER: &str = "zqmarkerqz";
 /// Lists whose items are secrets: nothing the relay prints may hold one, a refusal by the validation included.
 const SECRETS: [&str; 2] = ["apiKeys", "adminKeys"];
 
@@ -11,7 +11,8 @@ const SECRETS: [&str; 2] = ["apiKeys", "adminKeys"];
 pub struct Marked {
     /// The YAML text.
     pub text: String,
-    secret: bool,
+    /// The marker stands where a secret goes.
+    pub secret: bool,
 }
 
 impl Marked {
