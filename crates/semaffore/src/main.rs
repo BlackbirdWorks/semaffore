@@ -12,6 +12,8 @@ use semaffore::environment::{Environment, resolve};
 // used by the library of this package
 use clap as _;
 use jiff as _;
+#[cfg(any(miri, system_allocator))]
+use mimalloc as _;
 use semaffore_config as _;
 use semaffore_eval as _;
 use thiserror as _;
@@ -20,6 +22,18 @@ use tracing_subscriber as _;
 /// How long the runtime waits for its threads after the relay stopped: a lane stuck in a blocking call cannot be
 /// stopped, and must not hold the process.
 const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
+
+/// The allocator of the relay. A build under Miri or a sanitizer keeps the system one, which those tools watch.
+#[cfg(not(any(miri, system_allocator)))]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// What the start log calls the allocator.
+const ALLOCATOR_NAME: &str = if cfg!(any(miri, system_allocator)) {
+    "system"
+} else {
+    "mimalloc"
+};
 
 fn main() -> ExitCode {
     // `check`, or the one argument of the release checks, `--version`
@@ -70,7 +84,8 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let result = runtime.block_on(Box::pin(app::run_with(
+    let result = runtime.block_on(Box::pin(app::run_announcing(
+        ALLOCATOR_NAME,
         &config,
         &resolved.overrides,
         &resolved.telemetry,

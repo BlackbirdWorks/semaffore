@@ -325,9 +325,41 @@ pub async fn run_with(
     variables: &Variables,
     var: Arc<Lookup>,
 ) -> Result<(), RunError> {
+    // a caller of the library chose its own allocator, which the relay cannot see
+    Box::pin(run_announcing("system", config, overrides, variables, var)).await
+}
+
+/// [`run_with`], saying in the start log which global allocator the program runs on.
+///
+/// ```no_run
+/// use semaffore_config::Overrides;
+/// use semaffore_otel::Variables;
+///
+/// # async fn serve() -> Result<(), semaffore::app::RunError> {
+/// semaffore::app::run_announcing(
+///     "system",
+///     std::path::Path::new("bootstrap.yaml"),
+///     &Overrides::default(),
+///     &Variables::default(),
+///     std::sync::Arc::new(|_: &str| None),
+/// )
+/// .await
+/// # }
+/// ```
+///
+/// # Errors
+/// As [`run_with`].
+pub async fn run_announcing(
+    allocator: &'static str,
+    config: &Path,
+    overrides: &Overrides,
+    variables: &Variables,
+    var: Arc<Lookup>,
+) -> Result<(), RunError> {
     let text = tokio::fs::read_to_string(config).await?;
     let bootstrap = Bootstrap::from_yaml_with(&text, overrides)?;
     logging(&bootstrap);
+    tracing::info!(allocator, "memory allocator");
     // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
     let hangup = signal(SignalKind::hangup());
     offline_rules(&bootstrap).await?;

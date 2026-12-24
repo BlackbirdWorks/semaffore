@@ -1537,6 +1537,23 @@ fn the_log_and_cache_variables_are_applied() {
     ]);
 }
 
+/// Which allocator the binary runs on; a sanitizer build keeps the system one.
+#[test]
+fn the_start_log_names_the_allocator() {
+    let port = free_port();
+    let site = Site::new(port, "");
+    let config = site.config().display().to_string();
+    let mut relay = Relay::start(site.dir.path(), &[], &[("SEMAPHORE_CONFIG", &config)]);
+    assert!(ready(&mut relay, port), "{}", relay.output());
+    let want = if cfg!(any(miri, system_allocator)) {
+        "\"allocator\":\"system\""
+    } else {
+        "\"allocator\":\"mimalloc\""
+    };
+    let output = relay.output();
+    assert!(output.contains(want), "{want} in {output}");
+}
+
 #[test]
 fn the_config_variable_starts_the_relay() {
     let port = free_port();
