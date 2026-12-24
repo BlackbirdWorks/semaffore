@@ -70,12 +70,15 @@ impl Silent {
     }
 }
 
+const SET_SOURCE: &str = "flagSets: {sources: [{connection: s, prefix: sets/}]}";
+
 /// The process: exit code, the one line and the value on it.
 #[tokio::test]
 async fn a_flag_source_that_never_answers_fails_the_start_at_the_timeout() {
-    let silent = Silent::new(
+    let silent = Silent::naming(
         &format!("127.0.0.1:{}", semaffore_testhelpers::free_port()),
         CONFIGURED,
+        SET_SOURCE,
     );
     let log = silent.dir.path().join("relay.log");
     let out = File::create(&log).unwrap();
@@ -198,9 +201,10 @@ async fn the_start_bound_fires_at_the_configured_value_and_not_before() {
     // of this thread only, which is the whole paused runtime; it comes before the global logger of the relay
     let _capture =
         tracing::subscriber::set_default(tracing_subscriber::registry().with(lines.clone()));
-    let silent = Silent::new(
+    let silent = Silent::naming(
         &format!("127.0.0.1:{}", semaffore_testhelpers::free_port()),
         CONFIGURED,
+        SET_SOURCE,
     );
     let started = tokio::time::Instant::now();
     let result = Box::pin(run_with(
@@ -238,7 +242,7 @@ async fn the_line_of_the_start_bound_names_the_source_that_never_answered() {
     let silent = Silent::naming(
         &format!("127.0.0.1:{}", semaffore_testhelpers::free_port()),
         CONFIGURED,
-        "flagSets: {sources: [{connection: s, prefix: sets/}]}",
+        SET_SOURCE,
     );
     let result = Box::pin(run_with(
         &silent.config(),
@@ -253,4 +257,63 @@ async fn the_line_of_the_start_bound_names_the_source_that_never_answered() {
     .await;
     assert!(matches!(result, Err(RunError::StartTimeout)), "{result:?}");
     assert_eq!(*lines.1.lock().unwrap(), [r#"["s/sets/"]"#]);
+}
+
+/// semaphore `Consumer.expire`: the `flags` block is in no never-read list, so a block whose read never answers does not
+/// fail the start. The relay is ready, `degraded`, at the bound; `/info` says that the bound passed and names the block.
+/// Run against semaphore `main`.
+#[tokio::test]
+async fn a_block_that_never_answers_leaves_the_relay_ready_and_degraded_at_the_timeout() {
+    let api = format!("127.0.0.1:{}", semaffore_testhelpers::free_port());
+    let ops = format!("127.0.0.1:{}", semaffore_testhelpers::free_port());
+    let silent = Silent::new(&api, CONFIGURED);
+    let config = std::fs::read_to_string(silent.config()).unwrap();
+    std::fs::write(
+        silent.config(),
+        format!("{config}    - {{name: ops, role: ops, address: \"{ops}\"}}\n"),
+    )
+    .unwrap();
+    let mut relay = Relay(
+        Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .env("SEMAPHORE_CONFIG", silent.config())
+            .env("AK", ACCESS_KEY)
+            .env("SK", SECRET_KEY)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let client = reqwest::Client::new();
+    let mut body = String::new();
+    let mut exited = None;
+    let ended = wait_until(
+        Duration::from_millis(20),
+        Duration::from_secs(120),
+        async || {
+            exited = relay.0.try_wait().unwrap();
+            let Ok(answer) = client.get(format!("http://{api}/readyz")).send().await else {
+                return exited.is_some();
+            };
+            let ready = answer.status() == 200;
+            body = answer.text().await.unwrap_or_default();
+            ready || exited.is_some()
+        },
+    )
+    .await;
+    assert!(ended && exited.is_none(), "{exited:?} {body}");
+    assert_eq!(body, r#"{"state":"degraded","ready":true}"#);
+    for path in ["startupz", "livez"] {
+        let answer = client.get(format!("http://{api}/{path}")).send().await;
+        assert_eq!(answer.unwrap().status(), 200, "{path}");
+    }
+    let info = client.get(format!("http://{ops}/info")).send().await;
+    let info = info.unwrap().text().await.unwrap();
+    for part in [
+        r#""startTimedOut":true"#,
+        r#""invalid":[{"file":"the flags section of the bootstrap file","reason":"flags s/a.yaml: the read took longer than the start deadline allowed","keptPrevious":false}]"#,
+        r#""invalidCount":1"#,
+    ] {
+        assert!(info.contains(part), "{part}: {info}");
+    }
 }

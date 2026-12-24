@@ -668,37 +668,53 @@ impl Fault {
 
 /// Go `lane.guardedPass` and `merged.failed`: a pass that panics or runs past its bound is a failed pass of its place,
 /// so a relay whose every place fails its first look says `flag-source-unread` (not `starting`) and has ended its start.
+/// The `flags` block is in no never-read list (semaphore `flagdata.Consumer`): its first look has ended, so the relay is
+/// ready, `degraded`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_first_pass_that_panics_or_is_abandoned_leaves_the_place_unread() {
     struct Case {
         name: &'static str,
+        named: Named,
         fault: Fault,
         want: Readiness,
     }
     let cases = [
         Case {
             name: "panic",
+            named: Named::SetSource,
             fault: Fault::Panic,
             want: Readiness::NotReady("flag-source-unread"),
         },
         Case {
             name: "bound",
+            named: Named::SetSource,
             fault: Fault::Bound,
             want: Readiness::NotReady("flag-source-unread"),
+        },
+        Case {
+            name: "panic of the block",
+            named: Named::Block,
+            fault: Fault::Panic,
+            want: Readiness::Ready("degraded"),
+        },
+        Case {
+            name: "bound of the block",
+            named: Named::Block,
+            fault: Fault::Bound,
+            want: Readiness::Ready("degraded"),
         },
     ];
     for case in cases {
         let a = Double::new(SET, ONE);
-        let rig = match case.fault {
-            Fault::Panic => {
-                a.panics.store(true, Ordering::SeqCst);
-                Rig::start(&[Arc::clone(&a)])
-            }
-            Fault::Bound => {
-                a.hang.store(true, Ordering::SeqCst);
-                Rig::start(&[Arc::clone(&a)])
-            }
+        match case.fault {
+            Fault::Panic => a.panics.store(true, Ordering::SeqCst),
+            Fault::Bound => a.hang.store(true, Ordering::SeqCst),
+        }
+        let (which, block): (&[usize], _) = match case.named {
+            Named::Block => (&[], Some(block_of_one_file())),
+            Named::SetSource => (&[0], None),
         };
+        let rig = Rig::start_from(&[Arc::clone(&a)], which, None, block);
         a.parked().await;
         if matches!(case.fault, Fault::Bound) {
             rig.bound.tick();
@@ -710,9 +726,10 @@ async fn a_first_pass_that_panics_or_is_abandoned_leaves_the_place_unread() {
             "{}: /startupz is 200 once the first look has ended",
             case.name
         );
-        assert!(
-            !rig.status.flag_sources_read(),
-            "{}: the place is still unread",
+        assert_eq!(
+            rig.status.flag_sources_read(),
+            matches!(case.named, Named::Block),
+            "{}: only a flag set source is still unread",
             case.name
         );
         rig.stopped().await;
@@ -5609,4 +5626,209 @@ async fn a_restored_block_that_has_not_answered_is_waited_for() {
     rig.passes(2).await;
     assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
     rig.stopped().await;
+}
+
+/// Start the watchdog of the start bound over `status` and let the bound fall. Returns whether it ended the start.
+fn start_bound_falls(status: &Arc<Status>) -> bool {
+    let waiter = ManualWaiter::new();
+    let (_stop, signal) = watch::channel(false);
+    let mut watchdog = std::pin::pin!(semaffore::app::start_watchdog(
+        Arc::clone(status),
+        signal,
+        GUARD,
+        &waiter
+    ));
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(watchdog.as_mut().poll(&mut context).is_pending());
+    waiter.tick();
+    watchdog.as_mut().poll(&mut context).is_ready()
+}
+
+/// Which places of a relay never answer when the start bound falls.
+#[derive(Clone, Copy)]
+enum AtBound {
+    /// The `flags` block is the one source, and hangs.
+    Block,
+    /// The block fails its first look at once.
+    BlockFails,
+    /// The block hangs beside a flag set source that answers.
+    BlockBesideSource,
+    /// Two flag set sources, one of which hangs.
+    Sources,
+}
+
+/// The relay of one row, the double that never answers (none: its listing fails at once) and the passes to wait for.
+fn rig_at_bound(at_bound: AtBound) -> (Rig, Option<Arc<Double>>, u64) {
+    let a = Double::new(SET, ONE);
+    a.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
+    let b = Double::new(SET, ONE);
+    let both = vec![Arc::clone(&a), b];
+    let (doubles, which, block, hangs, passes): (_, &[usize], _, _, u64) = match at_bound {
+        AtBound::Block => (both, &[], Some(block_of_one_file()), true, 0),
+        AtBound::BlockFails => (both, &[], Some(block_of_one_file()), false, 1),
+        AtBound::BlockBesideSource => (both, &[1], Some(block_of_one_file()), true, 1),
+        AtBound::Sources => (both, &[0, 1], None, true, 1),
+    };
+    if hangs {
+        a.hang.store(true, Ordering::SeqCst);
+    } else {
+        a.fail.store(true, Ordering::SeqCst);
+    }
+    let rig = Rig::start_from(&doubles, which, None, block);
+    (rig, hangs.then_some(a), passes)
+}
+
+/// semaphore `Consumer.expire`: the start fails at the bound only when a place of `flagSets.sources` was never read.
+/// The `flags` block is in no such list: the relay is then ready, `degraded`, and goes on. Run against semaphore `main`.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_start_bound_fails_the_start_only_for_a_flag_set_source_never_read() {
+    struct Case {
+        name: &'static str,
+        at_bound: AtBound,
+        before: Readiness,
+        after: Readiness,
+        exits: bool,
+    }
+    let waiting = || Readiness::NotReady("waiting-for-flag-sets");
+    let cases = [
+        Case {
+            name: "the block never answers",
+            at_bound: AtBound::Block,
+            before: waiting(),
+            after: Readiness::Ready("degraded"),
+            exits: false,
+        },
+        Case {
+            name: "the block fails at once",
+            at_bound: AtBound::BlockFails,
+            before: Readiness::Ready("degraded"),
+            after: Readiness::Ready("degraded"),
+            exits: false,
+        },
+        Case {
+            name: "the block never answers beside a source that does",
+            at_bound: AtBound::BlockBesideSource,
+            before: waiting(),
+            after: Readiness::Ready("degraded"),
+            exits: false,
+        },
+        Case {
+            name: "a flag set source never answers",
+            at_bound: AtBound::Sources,
+            before: waiting(),
+            after: waiting(),
+            exits: true,
+        },
+    ];
+    for case in cases {
+        let (rig, silent, passes) = rig_at_bound(case.at_bound);
+        rig.status.bootstrapped();
+        rig.passes(passes).await;
+        if let Some(silent) = &silent {
+            silent.parked().await;
+        }
+        assert_eq!(rig.status.readiness(), case.before, "{}: before", case.name);
+        assert!(rig.status.started(), "{}: /startupz before", case.name);
+
+        assert_eq!(start_bound_falls(&rig.status), case.exits, "{}", case.name);
+        assert_eq!(rig.status.readiness(), case.after, "{}: after", case.name);
+        assert!(rig.status.started(), "{}: /startupz after", case.name);
+        // a relay whose bound found nothing wrong did not time out
+        let timed_out = !matches!(case.at_bound, AtBound::BlockFails);
+        assert_eq!(
+            rig.status.start_timed_out(),
+            timed_out,
+            "{}: /info startTimedOut",
+            case.name
+        );
+        rig.stopped().await;
+    }
+}
+
+/// semaphore `Consumer.decide`: a flag set source whose restored copy is served is no place that was never read, so the
+/// start bound ends the wait for its listing and does not fail the start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_source_that_never_answers_is_ready_at_the_start_bound() {
+    let saved = |restores| Saved {
+        names: watch::channel(Vec::new()).0,
+        records: watch::channel(Vec::new()).0,
+        restores,
+    };
+    let first_cache = saved(Vec::new());
+    let records = first_cache.records.clone();
+    let mut writes = records.subscribe();
+    let a = Double::new(SET, ONE);
+    let first = Rig::start_cached(&[Arc::clone(&a)], &[0], Some(first_cache));
+    let saved_one = tokio::time::timeout(scaled(GUARD), writes.wait_for(|sets| !sets.is_empty()))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(saved_one, "no save");
+    first.stopped().await;
+    let cache = saved(records.borrow().clone());
+
+    a.hang.store(true, Ordering::SeqCst);
+    let rig = Rig::start_cached(&[Arc::clone(&a)], &[0], Some(cache));
+    rig.status.bootstrapped();
+    a.parked().await;
+    assert!(!rig.status.flag_sources_read());
+
+    assert!(!start_bound_falls(&rig.status));
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    rig.stopped().await;
+}
+
+/// How the first of two flag set sources stands when the start bound falls, beside one that was never read.
+#[derive(Clone, Copy)]
+enum Beside {
+    /// It listed its flag set files and could read none of them.
+    Unreadable,
+    /// It was read, and its listing failed after that.
+    ReadThenDown,
+}
+
+/// semaphore `Consumer.noteTimeout`: the line of the bound names the flag set sources that were never read, and no
+/// other: one whose flag set files none could be read is such a source, one that was read and failed later is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_line_of_the_start_bound_names_the_places_that_were_never_read() {
+    struct Case {
+        name: &'static str,
+        first: Beside,
+        named: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "listed and unreadable",
+            first: Beside::Unreadable,
+            named: r#"["c0/sets/", "c1/sets/"]"#,
+        },
+        Case {
+            name: "read, then down",
+            first: Beside::ReadThenDown,
+            named: r#"["c1/sets/"]"#,
+        },
+    ];
+    for case in cases {
+        let logs = capture_logs();
+        let (a, b) = (Double::new(SET, ONE), Double::new(SET, ONE));
+        b.hang.store(true, Ordering::SeqCst);
+        if matches!(case.first, Beside::Unreadable) {
+            *a.unreadable.lock().unwrap_or_else(PoisonError::into_inner) = vec!["sets/x.yaml"];
+        }
+        let rig = Rig::start(&[Arc::clone(&a), Arc::clone(&b)]);
+        rig.passes(1).await;
+        b.parked().await;
+        if matches!(case.first, Beside::ReadThenDown) {
+            a.fail.store(true, Ordering::SeqCst);
+            rig.schedule.tick();
+            rig.passes(2).await;
+        }
+        assert!(start_bound_falls(&rig.status), "{}", case.name);
+        assert_eq!(
+            logs.lines_with(&format!("sources={}", case.named)),
+            1,
+            "{}",
+            case.name
+        );
+        rig.stopped().await;
+    }
 }

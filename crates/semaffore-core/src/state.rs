@@ -4,13 +4,14 @@
 //! with one atomic load (no lock, no contention with the loader), and the loader publishes a complete new snapshot
 //! with one atomic store, so a request never sees half of a load.
 
+use std::borrow::Cow;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 use jiff::Timestamp;
 use semaffore_config::{ApiKey, UnknownKeys, constant_time_eq};
 use semaffore_eval::{PreparedFlag, Queries};
@@ -178,6 +179,16 @@ impl FlagSetState {
             && self.version == other.version
     }
 
+    /// Whether this flag set can go on in place of `next`: it answers as `next` does, under the same API keys, and
+    /// `/info` and the cache directory read the same from it.
+    fn stands_for(&self, next: &Self) -> bool {
+        self.same_content(next)
+            && self.api_keys == next.api_keys
+            && self.rejected == next.rejected
+            && Arc::ptr_eq(&self.failures, &next.failures)
+            && self.record == next.record
+    }
+
     /// What a bulk over every flag asks: collected once at load, not walked flag by flag on each request.
     pub(crate) fn whole_terms(&self) -> &[(SegmentsHandle, Box<[SegmentTerm]>)] {
         self.whole_terms.0.get_or_init(|| {
@@ -292,6 +303,17 @@ pub struct Snapshot {
     modified: BTreeMap<String, Timestamp>,
 }
 
+/// What a merge makes of the snapshot that is served ([`Snapshot::follow`]).
+#[derive(Debug)]
+pub(crate) struct Followed {
+    /// The snapshot to publish; none when the served one says all of it already.
+    pub(crate) next: Option<Snapshot>,
+    /// The flag sets that keep their state object.
+    pub(crate) reused: usize,
+    /// The flag sets that got a new state object.
+    pub(crate) rebuilt: usize,
+}
+
 impl Snapshot {
     /// A snapshot of flag sets. A key listed by two sets belongs to the first; the keyless sets are merged into the
     /// public flag set, the first definition of a flag key wins.
@@ -313,6 +335,65 @@ impl Snapshot {
     /// ```
     #[must_use]
     pub fn after(previous: &Self, sets: Vec<FlagSetState>) -> Self {
+        let sets = sets
+            .into_iter()
+            .map(|set| previous.state_for(Cow::Owned(set)).0)
+            .collect::<Vec<_>>();
+        Self::of(previous, sets)
+    }
+
+    /// Decide whether a merge changes what is served, and make the snapshot that follows when it does. This is the only
+    /// place that decides it: with the same state objects, in the same public order, and the same dates there is
+    /// nothing to publish. A changed snapshot shares the state object of each flag set that did not change, so
+    /// comparing the pointers of two snapshots names the flag sets that did.
+    pub(crate) fn follow<'a>(
+        &self,
+        sets: impl Iterator<Item = &'a FlagSetState>,
+        modified: BTreeMap<String, Timestamp>,
+    ) -> Followed {
+        let (mut reused, mut rebuilt) = (0_usize, 0_usize);
+        let states: Vec<Arc<FlagSetState>> = sets
+            .map(|set| {
+                let (state, kept) = self.state_for(Cow::Borrowed(set));
+                let count = if kept { &mut reused } else { &mut rebuilt };
+                *count = count.saturating_add(1);
+                state
+            })
+            .collect();
+        // the order of the keyless sets is part of the version of the public flag set
+        let same_public = || {
+            let keyless = states.iter().filter(|set| set.api_keys.is_empty());
+            keyless
+                .map(Arc::as_ptr)
+                .eq(self.keyless.iter().map(Arc::as_ptr))
+        };
+        let unchanged =
+            rebuilt == 0 && reused == self.sets.len() && modified == self.modified && same_public();
+        Followed {
+            next: (!unchanged).then(|| Self::of(self, states).with_modified(modified)),
+            reused,
+            rebuilt,
+        }
+    }
+
+    /// The state object that serves `set`, and whether it is the one that this snapshot serves already.
+    fn state_for(&self, set: Cow<'_, FlagSetState>) -> (Arc<FlagSetState>, bool) {
+        let held = self.sets.get(&set.name);
+        if let Some(held) = held.filter(|held| held.stands_for(&set)) {
+            return (Arc::clone(held), true);
+        }
+        let mut state = set.into_owned();
+        if let Some(held) = held.filter(|held| held.same_content(&state)) {
+            state.pre_tags = held.pre_tags.share();
+            // a flag set that got its first key, or lost its last one, tells other reasons
+            if held.api_keys.is_empty() == state.api_keys.is_empty() {
+                state.forms = held.forms.share();
+            }
+        }
+        (Arc::new(state), false)
+    }
+
+    fn of(previous: &Self, sets: Vec<Arc<FlagSetState>>) -> Self {
         let mut named = BTreeMap::new();
         let hasher = RandomState::new();
         let mut by_key: HashMap<u64, Vec<KeyEntry>> = HashMap::new();
@@ -322,16 +403,7 @@ impl Snapshot {
         let failures: Arc<RuleFailureLog> = sets
             .first()
             .map_or_else(Arc::default, |set| Arc::clone(&set.failures));
-        for mut set in sets {
-            let held = previous.sets.get(&set.name);
-            if let Some(held) = held.filter(|held| held.same_content(&set)) {
-                set.pre_tags = held.pre_tags.share();
-                // a flag set that got its first key, or lost its last one, tells other reasons
-                if held.api_keys.is_empty() == set.api_keys.is_empty() {
-                    set.forms = held.forms.share();
-                }
-            }
-            let set = Arc::new(set);
+        for set in sets {
             if set.api_keys.is_empty() {
                 keyless.push(Arc::clone(&set));
             }
@@ -350,11 +422,12 @@ impl Snapshot {
         }
         let public = match (previous.public_from(&keyless), keyless.as_slice()) {
             (_, []) => None,
+            (Some(kept), _) if Arc::ptr_eq(&kept.failures, &failures) => Some(Arc::clone(kept)),
             (Some(kept), _) => Some(Arc::new(FlagSetState {
                 failures,
                 pre_tags: kept.pre_tags.share(),
                 forms: kept.forms.share(),
-                ..kept.clone()
+                ..FlagSetState::clone(kept)
             })),
             (None, [only]) => Some(Arc::new(Self::public_of_one(only, failures))),
             (None, several) => Some(Arc::new(Self::public_of(several, failures))),
@@ -377,14 +450,14 @@ impl Snapshot {
     }
 
     /// The public flag set, when it was made from the same content as `keyless` holds.
-    fn public_from(&self, keyless: &[Arc<FlagSetState>]) -> Option<&FlagSetState> {
+    fn public_from(&self, keyless: &[Arc<FlagSetState>]) -> Option<&Arc<FlagSetState>> {
         let unchanged = self.keyless.len() == keyless.len()
             && self
                 .keyless
                 .iter()
                 .zip(keyless)
                 .all(|(old, new)| old.same_content(new));
-        self.public.as_deref().filter(|_| unchanged)
+        self.public.as_ref().filter(|_| unchanged)
     }
 
     /// The public flag set of one keyless set: it has the same flags, so they are shared and not copied.
@@ -597,6 +670,17 @@ impl Parses {
     }
 }
 
+/// What the publications of a registry came to, for tests and operators: the `debug` line of a publication has them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Publications {
+    /// Snapshots published. A pass that finds no change publishes none.
+    pub snapshots: u64,
+    /// Flag sets that a merge gave a new state object: new or changed ones.
+    pub sets_rebuilt: u64,
+    /// Flag sets that kept their state object over a merge.
+    pub sets_reused: u64,
+}
+
 /// The current snapshot, swapped atomically.
 #[derive(Debug)]
 pub struct Registry {
@@ -606,6 +690,8 @@ pub struct Registry {
     parses: Parses,
     /// Counts the published snapshots, so a task that waits can tell a reload.
     published: watch::Sender<u64>,
+    sets_rebuilt: AtomicU64,
+    sets_reused: AtomicU64,
     status: Option<Arc<Status>>,
     // every publication goes through this lock, so none carries an older admin policy or undoes another one
     writer: Mutex<Writer>,
@@ -618,6 +704,8 @@ impl Default for Registry {
             rule_failures: Arc::default(),
             parses: Parses::default(),
             published: watch::channel(0).0,
+            sets_rebuilt: AtomicU64::new(0),
+            sets_reused: AtomicU64::new(0),
             status: None,
             writer: Mutex::default(),
         }
@@ -722,6 +810,41 @@ impl Registry {
         self.publish(&mut self.writer(), snapshot);
     }
 
+    /// Count what a merge kept and made, and publish the snapshot it made, if it made one.
+    pub(crate) fn advance(&self, followed: Followed) {
+        let Followed {
+            next,
+            reused,
+            rebuilt,
+        } = followed;
+        for (counter, count) in [(&self.sets_reused, reused), (&self.sets_rebuilt, rebuilt)] {
+            counter.fetch_add(u64::try_from(count).unwrap_or(u64::MAX), Ordering::Relaxed);
+        }
+        if let Some(snapshot) = next {
+            self.store(snapshot);
+            let snapshots = self.publications().snapshots;
+            tracing::debug!(snapshots, rebuilt, reused, "flag data: snapshot published");
+        }
+    }
+
+    /// What was published, and what the merges kept and made.
+    ///
+    /// ```
+    /// use semaffore_core::state::{Registry, Snapshot};
+    ///
+    /// let registry = Registry::new();
+    /// registry.store(Snapshot::default());
+    /// assert_eq!(registry.publications().snapshots, 1);
+    /// ```
+    #[must_use]
+    pub fn publications(&self) -> Publications {
+        Publications {
+            snapshots: *self.published.borrow(),
+            sets_rebuilt: self.sets_rebuilt.load(Ordering::Relaxed),
+            sets_reused: self.sets_reused.load(Ordering::Relaxed),
+        }
+    }
+
     fn writer(&self) -> MutexGuard<'_, Writer> {
         self.writer.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -781,6 +904,19 @@ pub struct Collisions {
     pub disabled_admin_keys: usize,
 }
 
+/// semaphore `startCutDetail`: what is said of a read that the start bound cut.
+pub const START_CUT: &str = "the read took longer than the start deadline allowed";
+
+/// What the first pull still waits for, as the last merge saw it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartPlaces {
+    /// The places of `flagSets.sources` that were never read, by their configured names (semaphore
+    /// `Consumer.neverRead`). One of them at the start bound fails the start; the `flags` block is never one.
+    pub never_read: Vec<String>,
+    /// The `flags` block while its first look runs, as `flags connection/place` (its first entry).
+    pub block_waiting: Option<String>,
+}
+
 /// Readiness facts, written by the loader and the shutdown, read by the probes.
 #[derive(Debug)]
 pub struct Status {
@@ -788,6 +924,8 @@ pub struct Status {
     /// The unread places only wait for their first look: none has failed.
     only_waiting: AtomicBool,
     start_timed_out: AtomicBool,
+    ended_at_bound: AtomicBool,
+    start_places: ArcSwapOption<StartPlaces>,
     first_pass: AtomicBool,
     unread: AtomicBool,
     degraded: AtomicBool,
@@ -861,6 +999,8 @@ impl Default for Status {
             bootstrapped: AtomicBool::new(false),
             only_waiting: AtomicBool::new(false),
             start_timed_out: AtomicBool::new(false),
+            ended_at_bound: AtomicBool::new(false),
+            start_places: ArcSwapOption::default(),
             first_pass: AtomicBool::new(false),
             unread: AtomicBool::new(false),
             degraded: AtomicBool::new(false),
@@ -1066,6 +1206,49 @@ impl Status {
         self.start_timed_out.load(Ordering::Acquire)
     }
 
+    /// What the first pull still waits for; none before the places are known.
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// assert!(Status::new().start_places().is_none());
+    /// ```
+    #[must_use]
+    pub fn start_places(&self) -> Option<Arc<StartPlaces>> {
+        self.start_places.load_full()
+    }
+
+    pub(crate) fn publish_start_places(&self, places: StartPlaces) {
+        self.start_places.store(Some(Arc::new(places)));
+    }
+
+    /// End the first pull at `startTimeout`, when every flag set source was read and only the `flags` block is left
+    /// (semaphore `Consumer.readyAtBound`): the relay is ready, `degraded`.
+    ///
+    /// ```
+    /// use semaffore_core::state::{Readiness, Status};
+    ///
+    /// let status = Status::new();
+    /// status.end_first_pull_at_bound();
+    /// assert_eq!(status.readiness(), Readiness::Ready("degraded"));
+    /// assert!(status.flag_sources_read() && status.ended_at_bound());
+    /// ```
+    pub fn end_first_pull_at_bound(&self) {
+        // no pass ended: nothing is known to be empty
+        if !self.first_pass.load(Ordering::Acquire) {
+            self.empty.store(false, Ordering::Release);
+        }
+        self.degraded.store(true, Ordering::Release);
+        self.ended_at_bound.store(true, Ordering::Release);
+        self.passes_tx.send_modify(|_| {});
+    }
+
+    /// Whether [`Status::end_first_pull_at_bound`] was called.
+    #[must_use]
+    pub fn ended_at_bound(&self) -> bool {
+        self.ended_at_bound.load(Ordering::Acquire)
+    }
+
     /// Record one pass: what stayed unread, whether it is degraded and whether nothing is served.
     pub fn pass_done(&self, unread: bool, degraded: bool, empty: bool) {
         self.unread.store(unread, Ordering::Release);
@@ -1115,14 +1298,15 @@ impl Status {
         // (`starting`, `flag-source-unread`); a gated connection is named once the first pull is complete
         // (`firstPullWait`), so a source that fails its first read is not hidden by the wait. The passes run while the
         // wait lasts, so both orders are reached in the running relay
-        if !self.first_pass.load(Ordering::Acquire) {
+        let ended = self.ended_at_bound();
+        if !ended && !self.first_pass.load(Ordering::Acquire) {
             return Readiness::NotReady(if self.bootstrapped.load(Ordering::Acquire) {
                 "waiting-for-flag-sets"
             } else {
                 "starting"
             });
         }
-        if self.unread.load(Ordering::Acquire) {
+        if !ended && self.unread.load(Ordering::Acquire) {
             // semaphore `waitingReason`: a source that only waits for its first look has not failed
             return Readiness::NotReady(if self.only_waiting.load(Ordering::Acquire) {
                 "waiting-for-flag-sets"
@@ -1146,10 +1330,12 @@ impl Status {
         }
     }
 
-    /// Has the first pass read every flag source (the start deadline of the flag sources concerns only this)?
+    /// Is the first pull over: a pass read every flag source, or the start bound ended it (the start deadline of the
+    /// flag sources concerns only this)?
     #[must_use]
     pub fn flag_sources_read(&self) -> bool {
-        self.first_pass.load(Ordering::Acquire) && !self.unread.load(Ordering::Acquire)
+        self.ended_at_bound()
+            || self.first_pass.load(Ordering::Acquire) && !self.unread.load(Ordering::Acquire)
     }
 
     /// `/startupz`: the bootstrap file is applied, whatever the flag sources do (semaphore `Readiness.Started`).
