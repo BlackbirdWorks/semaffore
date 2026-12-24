@@ -4,6 +4,7 @@ mod body;
 pub mod conformance;
 pub mod containers;
 mod delay_proxy;
+mod environment;
 pub mod gofuzz;
 mod logs;
 mod port;
@@ -18,6 +19,7 @@ mod wait;
 
 pub use body::read_json;
 pub use delay_proxy::DelayProxy;
+pub use environment::clear_environment;
 pub use logs::{LogCapture, capture_all_logs, capture_logs, install_logs};
 pub use port::free_port;
 pub use sample::sample;

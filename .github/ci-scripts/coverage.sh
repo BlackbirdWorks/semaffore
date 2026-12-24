@@ -8,7 +8,7 @@
 # test: every test of a build without the `emulator` feature (no doc test: `cargo llvm-cov` needs nightly for them).
 # differential: the two test files that compare with the Go relay and its SDK. emulator: every other file behind the
 # feature. provider-tests: the provider suites against an instrumented relay.
-# merge and gate need `lcov` 2.
+# merge and gate need `lcov` 2; provider-tests needs `jq`.
 set -euo pipefail
 
 # the line coverage of crates/ below which `gate` fails, the test helpers not counted
@@ -62,7 +62,7 @@ case $mode in
   differential) gated "$differential" ;;
   provider-tests)
     # the folder `cargo llvm-cov` itself builds in, so that the cache of the job `test` serves this build too
-    CARGO_TARGET_DIR=$(cargo metadata --locked --no-deps --format-version 1 | sed 's/.*"target_directory":"\([^"]*\)".*/\1/')/llvm-cov-target
+    CARGO_TARGET_DIR=$(cargo metadata --locked --no-deps --format-version 1 | jq -r .target_directory)/llvm-cov-target
     export CARGO_TARGET_DIR
     # the documented way for a program that `cargo llvm-cov` does not start itself
     env_of_build=$(cargo llvm-cov show-env --sh)

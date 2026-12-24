@@ -72,7 +72,7 @@ def main(paths):
         print(f"| {' | '.join(cells)} |")
 
     print("### Line coverage\n")
-    print("| Crate | Lines | Covered |" + (" Without the emulator tests |" if plain is not None else ""))
+    print("| Crate | Lines | Covered |" + (" Job `test` alone |" if plain is not None else ""))
     print("|---|---|---|" + ("---|" if plain is not None else ""))
     for crate in sorted({crate_of(file) for file, lines in full.items() if lines}):
         note = " (not in the total)" if crate == HELPERS else ""
