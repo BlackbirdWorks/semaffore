@@ -16,12 +16,16 @@ ported and tested against semaphore's own documents. There is no server yet.
 - Flag sources: S3. Segments: static, YAML, Valkey (lookup and snapshot).
 - Client API: OFREP (single and bulk evaluation, API keys, flag sets, ETag, probes) and the data collector.
 - `POST /v1/data/collector` takes the evaluations and tracking events that GO Feature Flag providers send, with the
-  limits of `server.collector` (`maxBodySize`, 16MiB; `maxEvents`, 20000). This relay has no exporter of such events, so
+  limits of `server.collector` (`maxBodySize`, 1MiB; `maxEvents`, 20000). This relay has no exporter of such events, so
   they are checked and dropped, and the answer is `{"ingestedContentCount":0}`, as from semaphore with a usage exporter
   only. Evaluations that a provider makes in its own process are not part of the usage counts: those hold what the relay
   evaluated. With OpenTelemetry metrics on, `semaffore.collector.events` counts the events by `outcome`.
-  The collector bodies being read hold at most `maxBodySize` bytes per flag set and four times that in all; a body
-  that does not fit is answered 503 `Service Unavailable`. Bodies are decoded at most `maxBodySize` bytes at a time.
+  One request: a body of at most `maxBodySize`, read into a buffer whose capacity is never more than that. One flag set:
+  its read buffers take at most `maxBodySize`, until their bodies are decoded. All in flight: the read buffers take at
+  most four times `maxBodySize`, and at most `maxBodySize` bytes of body are decoded at a time; a body that does not fit
+  is answered 503 `Service Unavailable`. What this and decoding hold stays under 45 times `maxBodySize` (45MiB at the
+  default), derived from the types, not measured; not counted are the old buffer while one is moved to a larger one and
+  what the HTTP layer holds. No exporter exists yet; the copies for one, and the events it is handed, will come on top.
 - The routes that in-process GO Feature Flag providers poll: `GET /v1/flag/change`, and `POST /v1/flag/configuration`
   with `server.inProcessEvaluation: true` (off by default: it answers 404). A flag that uses a segment, or that holds an
   integer outside the 32-bit range, is served switched off with the reason in its metadata: evaluate it on the relay.
@@ -45,9 +49,12 @@ ported and tested against semaphore's own documents. There is no server yet.
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
 - An event of the data collector nested deeper than about 125 levels refuses the request with 400: the limit of the
   JSON library, which protects the stack. semaphore reads 10000 levels.
+- `server.collector.maxBodySize` is 1MiB by default, where semaphore has 16MiB: all collector requests in flight can
+  hold up to 45 times this limit, which at 16MiB is several hundred MiB, more than a small container has, and at 1MiB
+  tens of MiB. Set `maxBodySize: 16MiB` for the limit of semaphore.
 - The data collector bounds the bodies in flight: a body over the share of its flag set, or over the total, is answered
   503. semaphore has no such bound. With an exporter of events, an event is also dropped and counted `oversized` when
-  the copies of its request's maps would pass 16 times the body (and 64KiB).
+  the copies of the values and maps of its request, strings included, would pass 16 times the body and 64KiB.
 
 ## Build, test, lint
 

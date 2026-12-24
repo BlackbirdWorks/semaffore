@@ -204,7 +204,8 @@ fn ingested(count: u64) -> String {
 fn events(limit: u64) -> Limits {
     Limits {
         events: limit,
-        ..Limits::default()
+        // room for more events than the default takes, so that only their number refuses
+        body_bytes: 16 << 20,
     }
 }
 
@@ -505,14 +506,14 @@ async fn the_limit_of_the_body_and_its_type() {
             "the default limit",
             Limits::default(),
             json,
-            Body::from(sized(16 * mib)),
+            Body::from(sized(mib)),
             &ok,
         ),
         (
             "over the default limit",
             Limits::default(),
             json,
-            Body::from(sized(16 * mib + 1)),
+            Body::from(sized(mib + 1)),
             &large,
         ),
         (
@@ -1096,6 +1097,82 @@ async fn a_body_waits_for_the_one_being_decoded() {
         (first.await.unwrap(), second.await.unwrap()),
         (StatusCode::OK, StatusCode::OK)
     );
+}
+
+/// The room for copies comes from the body, not from its text: an invalid byte, three bytes of text, buys no more.
+#[test]
+fn invalid_bytes_buy_no_room_for_copies() {
+    let value = format!("[{}]", vec![r#"{"a":0}"#; 1000].join(","));
+    let event = format!(r#"{{"key":"pub","value":{value}}}"#);
+    let mut body = br#"{"pad":""#.to_vec();
+    body.resize(body.len() + 20_000, 0xFF);
+    body.extend_from_slice(format!(r#"","events":[{}]}}"#, vec![event; 4].join(",")).as_bytes());
+    let admission = Admission {
+        limit: 4,
+        has_flag: &|_| true,
+        takes: &|_| true,
+    };
+    let batch = decode_events(&body, &admission).unwrap();
+    // 16 times the body and 64 KiB of copies, and 128 bytes for each of the 4000 names
+    let most = 16 * u64::try_from(body.len()).unwrap() + (64 << 10) + 4000 * 128;
+    assert!(batch.held <= most, "{} > {most}", batch.held);
+    assert!(batch.oversized > 0);
+}
+
+/// The strings that are copied take room as the maps and lists do.
+#[test]
+fn a_copied_string_takes_room() {
+    let value = "v".repeat(10_000);
+    let body = format!(r#"{{"events":[{{"key":"pub","value":"{value}"}}]}}"#);
+    let admission = Admission {
+        limit: 1,
+        has_flag: &|_| true,
+        takes: &|_| true,
+    };
+    let batch = decode_events(body.as_bytes(), &admission).unwrap();
+    assert_eq!((batch.events.len(), batch.oversized), (1, 0));
+    assert!(batch.held >= 10_000, "{}", batch.held);
+}
+
+/// A body being read holds of the budget what its buffer can take, not only the bytes that have arrived.
+#[tokio::test]
+async fn the_buffer_of_a_body_is_charged_by_its_capacity() {
+    const ROOM: u64 = 2500;
+    let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
+    // without a declared length the buffer doubles; with one it stops there; it never passes the limit
+    for (name, declared, first, charged) in [
+        ("chunks", None, 1000, 2000),
+        ("a declared length", Some("1500"), 1000, 1500),
+        ("near the limit", None, 2000, 2500),
+    ] {
+        let limits = Limits {
+            body_bytes: ROOM,
+            ..Limits::default()
+        };
+        let relay = relay(None, limits, vec![ApiKey::from(key.clone())]);
+        let (arrived, taken) = oneshot::channel::<()>();
+        let (release, released) = oneshot::channel::<()>();
+        let chunks = [Bytes::from(" ".repeat(first)), Bytes::from_static(b" ")];
+        let open = futures_util::stream::iter(chunks.map(Ok)).chain(futures_util::stream::once(
+            async move {
+                arrived.send(()).unwrap();
+                released.await.unwrap();
+                Ok::<_, std::io::Error>(Bytes::new())
+            },
+        ));
+        let mut request = keyed(&key, Body::from_stream(open));
+        if let Some(declared) = declared {
+            let headers = request.headers_mut();
+            headers.insert(header::CONTENT_LENGTH, declared.parse().unwrap());
+        }
+        let app = relay.app.clone();
+        let held = tokio::spawn(async move { app.oneshot(request).await.unwrap().status() });
+        taken.await.unwrap();
+        assert_eq!(relay.budget.free(ROOM), 4 * ROOM - charged, "{name}");
+        release.send(()).unwrap();
+        assert_eq!(held.await.unwrap(), StatusCode::BAD_REQUEST);
+        assert_eq!(relay.budget.free(ROOM), 4 * ROOM, "{name}");
+    }
 }
 
 /// What an exporter takes is copied no further than its bounds, and is still found to be over them.
