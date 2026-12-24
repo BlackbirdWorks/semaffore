@@ -276,6 +276,40 @@ fn public_objects() -> Vec<(String, String)> {
     flags.into_iter().chain(sets).collect()
 }
 
+/// Two flag set files of one name: the second by object key loses it.
+fn clashing_objects() -> Vec<(String, String)> {
+    let set = |file: &str, key: &str| {
+        (
+            format!("sets/lost-{file}.yaml"),
+            format!(
+                "name: lost\napiKeys: [{}]\nflags:\n  - key: who/lost.yaml\n",
+                who_key(key)
+            ),
+        )
+    };
+    let flags =
+        "lost-flag:\n  variations: {on: true}\n  defaultRule: {name: default, variation: on}\n";
+    vec![
+        ("who/lost.yaml".to_owned(), flags.to_owned()),
+        set("a", "lost-a"),
+        set("b", "lost-b"),
+    ]
+}
+
+/// What a relay's log tells of the flag set file that lost a claim: the file, the reason, the flag set, whether it
+/// keeps what it served and what is served of it.
+fn lost_claim(log: &str) -> Option<[Value; 5]> {
+    log.lines()
+        .filter(|line| line.contains("a flag set file lost a name"))
+        .find_map(|line| serde_json::from_str::<Value>(line).ok())
+        .map(|line| {
+            // semaphore writes its fields beside the message, this relay under `fields`
+            let fields = line.get("fields").unwrap_or(&line);
+            ["file", "reason", "flagSet", "keptPrevious", "serving"]
+                .map(|name| fields.get(name).cloned().unwrap_or_default())
+        })
+}
+
 fn who_key(name: &str) -> String {
     format!("{}-{name}", decode(TENANT_B64))
 }
@@ -1651,6 +1685,40 @@ async fn the_go_relay_and_semaffore_answer_alike() {
     let mut seen = vec![false; KNOWN_DIFFERENCES.len()];
     for (index, c) in cases.iter().enumerate() {
         if index == public_from {
+            // a flag set file that loses a claim: both relays tell it alike and `/readyz` answers alike (the unusable
+            // single-file sets above keep both `degraded` already)
+            for (key, body) in clashing_objects() {
+                put(&admin, &key, &body).await;
+            }
+            let go_told = || {
+                let logs = Command::new("docker")
+                    .args(["logs", &go_id])
+                    .output()
+                    .unwrap();
+                let all = [logs.stdout, logs.stderr].concat();
+                lost_claim(&String::from_utf8_lossy(&all))
+            };
+            let rs_told = || {
+                lost_claim(
+                    &std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default(),
+                )
+            };
+            wait_for("go lost claim", String::new, async || go_told().is_some()).await;
+            wait_for("semaffore lost claim", String::new, async || {
+                rs_told().is_some()
+            })
+            .await;
+            assert_eq!(rs_told(), go_told(), "lost/log");
+            let ready = case("lost/readyz", "GET", "/readyz");
+            let go = ask(&http, &go_base, &ready).await;
+            let rs = ask(&http, &rs_base, &ready).await;
+            let cats = categories(&go, &rs);
+            assert!(
+                cats.is_empty(),
+                "lost/readyz differs in {cats:?}\ngo: {}\nsemaffore: {}",
+                show(&go),
+                show(&rs)
+            );
             for (key, body) in public_objects() {
                 put(&admin, &key, &body).await;
             }
@@ -1922,7 +1990,6 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
             .unwrap();
         let info: Value = serde_json::from_str(&info).unwrap();
         let sources = &info["config"]["flagSources"];
-        println!("{who}: {sources}");
         answers.push((
             status,
             body,

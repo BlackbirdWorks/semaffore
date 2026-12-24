@@ -4,7 +4,6 @@
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use semaffore::app;
 use semaffore::environment::{Environment, resolve};
@@ -18,10 +17,6 @@ use semaffore_config as _;
 use semaffore_eval as _;
 use thiserror as _;
 use tracing_subscriber as _;
-
-/// How long the runtime waits for its threads after the relay stopped: a lane stuck in a blocking call cannot be
-/// stopped, and must not hold the process.
-const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
 
 /// The allocator of the relay. A build under Miri or a sanitizer keeps the system one, which those tools watch.
 #[cfg(not(any(miri, system_allocator)))]
@@ -104,7 +99,7 @@ fn main() -> ExitCode {
         // a second signal asked for the end at once: no wait for a thread stuck in a blocking call
         runtime.shutdown_background();
     } else {
-        runtime.shutdown_timeout(RUNTIME_SHUTDOWN);
+        runtime.shutdown_timeout(app::RUNTIME_SHUTDOWN);
     }
     code
 }

@@ -6,8 +6,8 @@
 //! is made, so a row then sees no event at all.
 //!
 //! The one subscriber has to be the first of the binary. The Valkey client installs a logger of its own with its first
-//! client when there is none, for good, and every capture after that stays empty. So in a binary that captures, every
-//! row that can build such a client calls [`install_logs`] (or [`capture_logs`]) before it does. The
+//! client when there is none, for good, and every capture after that stays empty; the start of the relay (`run_with`)
+//! does the same. So in a binary that captures, every row that can do either calls [`install_logs`] (or [`capture_logs`]) before it does. The
 //! sink of a thread holds only what that thread (the one thread of a `#[tokio::test]`) told.
 
 use std::cell::RefCell;
