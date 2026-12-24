@@ -1,25 +1,29 @@
-//! A panic inside the usage flusher is told once at error level and ends only usage writing: the task that watches it
-//! returns, nothing propagates. Ticks are injected, nothing sleeps.
+//! A panic inside the usage flusher is told at error level and the flusher goes on: it writes at a later tick, and
+//! `/info` shows it. Ticks are injected, nothing sleeps.
 #![cfg(test)]
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use jiff::Timestamp;
 use semaffore::app::spawn_flusher;
 use semaffore_core::flush::{FlushSettings, Flusher};
 use semaffore_core::poll::Waiter;
+use semaffore_core::segments::Stores;
 use semaffore_core::source::BoxFuture;
+use semaffore_core::state::{Registry, Status};
 use semaffore_core::usage::{UsageError, UsageLedger, UsageRecord, UsageSink};
-use semaffore_testhelpers::{ManualWaiter, capture_logs};
+use semaffore_http::config_info::config_info;
+use semaffore_testhelpers::{ManualWaiter, capture_logs, scaled};
 use tokio::sync::watch;
 
-/// One answer of one flag, counted as a published flag set counts it.
-fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
-    ledger
-        .retain(flag_set, std::iter::once(flag))
-        .count(flag, now);
+/// Panics in its first write, takes the next ones and keeps the flags of what it took.
+#[derive(Default)]
+struct PanickingSink {
+    calls: AtomicU64,
+    written: Mutex<Vec<String>>,
 }
-
-struct PanickingSink;
 
 impl UsageSink for PanickingSink {
     fn kind(&self) -> &'static str {
@@ -28,33 +32,176 @@ impl UsageSink for PanickingSink {
 
     fn export<'a>(
         &'a self,
-        _: &'a [UsageRecord],
+        records: &'a [UsageRecord],
         _: usize,
     ) -> BoxFuture<'a, Result<(), UsageError>> {
-        Box::pin(async { panic!("the sink double panics on a flush") })
+        let before = self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            assert!(before != 0, "the sink double panics on a flush");
+            let flags = records.iter().map(|record| record.flag.clone());
+            self.written.lock().unwrap().extend(flags);
+            Ok(())
+        })
     }
 }
 
-/// The rows run on the one thread of `#[tokio::test]`, so the captured log sees the spawned tasks.
+/// What `/info` says of the exporters.
+fn info(status: &Status) -> serde_json::Value {
+    let snapshot = Registry::new().load();
+    let info = serde_json::to_value(config_info(status, &snapshot, Timestamp::UNIX_EPOCH)).unwrap();
+    info["exporters"].clone()
+}
+
+fn exporter(last_error: &str) -> serde_json::Value {
+    serde_json::json!([{
+        "name": "usage",
+        "kind": "valkey",
+        "state": "running",
+        "lastError": last_error,
+        "queued": 0,
+        "usageLost": 1,
+        "readOnly": false,
+    }])
+}
+
+/// Yields until `done` holds, under a guard against a hang.
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let reached = tokio::time::timeout(scaled(Duration::from_secs(20)), async {
+        while !done() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
+    assert!(reached.is_ok(), "{what}");
+}
+
+/// The rows run on the one thread of the test runtime, so the captured log sees the spawned tasks.
 #[tokio::test]
-async fn a_flusher_panic_is_told_once_and_does_not_reach_the_caller() {
+async fn a_flusher_writes_again_after_a_panic() {
     let log = capture_logs();
     let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(PanickingSink::default());
     let flusher = Arc::new(Flusher::new(
         "usage",
         Arc::clone(&ledger),
-        Arc::new(PanickingSink),
+        Arc::<PanickingSink>::clone(&sink),
         FlushSettings::default(),
     ));
+    let status = Status::new();
+    status.set_adapters(Stores::default(), Some(Arc::clone(&flusher)));
     let waiter = Arc::new(ManualWaiter::new());
     let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
     let (stop, stopped) = watch::channel(false);
-    count(&ledger, "s", "a", 100);
-    let watched = spawn_flusher(flusher, ticking, stopped);
+    let flags = ledger.retain("s", ["a", "b"].into_iter());
+    flags.count("a", 100);
+    let watched = spawn_flusher(Arc::clone(&flusher), ticking, stopped);
     waiter.tick();
-    // the watcher ends by itself once the flusher has panicked; the caller gets no error
+    until("the flusher pauses or ends", || {
+        waiter.waits() >= 2 || watched.is_finished()
+    })
+    .await;
+    assert!(!watched.is_finished(), "the task goes on");
+    assert_eq!(info(&status), exporter("panic"), "after the panic");
+    flags.count("b", 101);
+    waiter.tick();
+    until("the flusher waits its interval", || waiter.waits() >= 3).await;
+    waiter.tick();
+    until("the next flush writes", || flusher.stats().written() == 1).await;
+    assert_eq!(info(&status), exporter("none"), "after the later flush");
+    assert_eq!(
+        (
+            *sink.written.lock().unwrap() == ["b"],
+            flusher.stats().dropped()
+        ),
+        (true, 1),
+        "the counts in hand at the panic are dropped, not sent again"
+    );
+    assert_eq!(log.lines_with("background task panicked"), 1, "told once");
+    stop.send_replace(true);
     assert!(watched.await.is_ok());
-    assert_eq!(log.lines_with("flusher panicked"), 1, "told once");
-    assert_eq!(log.lines_with("ERROR"), 1, "at error level");
-    drop(stop);
+    assert_eq!(flusher.state().state, "stopped");
+}
+
+/// Panics in its first write, after a use was counted meanwhile; takes the next ones.
+struct CountsThenPanics {
+    calls: AtomicU64,
+    ledger: Arc<UsageLedger>,
+    written: Mutex<Vec<String>>,
+}
+
+impl UsageSink for CountsThenPanics {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        _: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        let before = self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async move {
+            if before == 0 {
+                self.ledger
+                    .retain("s", std::iter::once("b"))
+                    .count("b", 101);
+                panic!("the sink double panics on a flush");
+            }
+            let flags = records.iter().map(|record| record.flag.clone());
+            self.written.lock().unwrap().extend(flags);
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_stop_around_a_panic_still_drains_what_is_owed() {
+    struct Case {
+        name: &'static str,
+        /// The stop comes while the flusher pauses after the panic of a ticked flush; else the drain itself panics.
+        in_the_pause: bool,
+    }
+    let cases = [
+        Case {
+            name: "a stop during the pause",
+            in_the_pause: true,
+        },
+        Case {
+            name: "a panic in the drain",
+            in_the_pause: false,
+        },
+    ];
+    for case in cases {
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Arc::new(CountsThenPanics {
+            calls: AtomicU64::new(0),
+            ledger: Arc::clone(&ledger),
+            written: Mutex::default(),
+        });
+        let flusher = Arc::new(Flusher::new(
+            "usage",
+            Arc::clone(&ledger),
+            Arc::<CountsThenPanics>::clone(&sink),
+            FlushSettings::default(),
+        ));
+        let waiter = Arc::new(ManualWaiter::new());
+        let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
+        let (stop, stopped) = watch::channel(false);
+        let flags = ledger.retain("s", std::iter::once("a"));
+        flags.count("a", 100);
+        let watched = spawn_flusher(Arc::clone(&flusher), ticking, stopped);
+        until("the flusher waits", || waiter.waits() >= 1).await;
+        if case.in_the_pause {
+            waiter.tick();
+            until("the flusher pauses", || waiter.waits() >= 2).await;
+        }
+        stop.send_replace(true);
+        until(case.name, || watched.is_finished()).await;
+        assert_eq!(
+            (sink.written.lock().unwrap().clone(), flusher.owed_count()),
+            (vec!["b".to_owned()], 0),
+            "{}",
+            case.name
+        );
+    }
 }

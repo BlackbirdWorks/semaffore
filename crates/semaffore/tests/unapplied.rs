@@ -66,6 +66,16 @@ async fn keys_that_ask_for_nothing_are_not_named() {
             &[],
         ),
         case(
+            "the bounds of in-process evaluation are applied",
+            "server: {inProcessEvaluation: {maxInlinedSegmentSize: {ids: 5, bytes: 1KiB}, maxInlinedFlagBytes: 2KiB, maxInlinedFlagSetBytes: 3KiB}}\n",
+            &[],
+        ),
+        case(
+            "the resolver settings that are applied",
+            "segments: {resolver: {callTimeout: 1s, maxIdBytes: 9}}\n",
+            &[],
+        ),
+        case(
             "an applied client key",
             "  s: {type: s3, region: us-east-1, bucket: b, client: {retryMode: adaptive}}\n",
             &[],
@@ -116,8 +126,6 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
                 "server.streams",
                 "server.ofrepEventStream",
                 "server.validateFlags",
-                "server.collector",
-                "server.inProcessEvaluation",
                 "server.ops.pprof.enabled",
             ],
         ),
@@ -129,7 +137,7 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
         case(
             "segments",
             "segments: {waitForStores: true, lru: {shards: 4}, resolver: {maxOverdue: 3, callTimeout: 1s, shutdownGrace: 1s, default: {breakerFailures: 2, breakerCooldown: 1s}}}\n",
-            &[],
+            &["segments.resolver.maxOverdue", "segments.resolver.shutdownGrace"],
         ),
         valkey(
             "exporters",

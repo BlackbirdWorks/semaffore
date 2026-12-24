@@ -57,12 +57,21 @@ struct FlagSources {
     invalid: Vec<Invalid>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     incomplete_sources: Vec<Incomplete>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    waiting_for: Vec<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    start_timed_out: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restored_unconfirmed: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_claim_moves: Option<u64>,
     generation: u64,
     passes: u64,
     failures: u64,
     passes_seen: u64,
     flag_sets: usize,
     flags: usize,
+    invalid_count: usize,
 }
 
 #[derive(Serialize)]
@@ -188,6 +197,13 @@ struct SegmentStore {
     name: String,
     kind: &'static str,
     state: &'static str,
+    /// Lookups refused at once while the connection was being dialled; left out while there are none, so `/info` reads as
+    /// semaphore's until then.
+    #[serde(
+        rename = "refusedWhileDialing",
+        skip_serializing_if = "Option::is_none"
+    )]
+    refused_while_dialing: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -285,6 +301,7 @@ fn segment_info(status: &Status, served: &Snapshot) -> SegmentInfo {
             } else {
                 "idle"
             },
+            refused_while_dialing: Some(store.refused_while_dialing()).filter(|count| *count > 0),
         })
         .collect();
     let bindings = (bindings.live() > 0).then(|| SegmentBindings {
@@ -385,7 +402,7 @@ const fn round(report: &LoadReport) -> Round {
     }
 }
 
-fn flag_sources(report: &LoadReport) -> FlagSources {
+fn flag_sources(report: &LoadReport, start_timed_out: bool) -> FlagSources {
     let tally = &report.tally;
     let first = report.place.incomplete.first();
     FlagSources {
@@ -431,6 +448,10 @@ fn flag_sources(report: &LoadReport) -> FlagSources {
                 detail: "the last pass of the place failed",
             })
             .collect(),
+        waiting_for: report.place.waiting_for.clone(),
+        start_timed_out,
+        restored_unconfirmed: Some(report.place.restored_unconfirmed).filter(|count| *count > 0),
+        start_claim_moves: Some(report.place.start_claim_moves).filter(|count| *count > 0),
         generation: tally.generation,
         passes: tally.passes,
         failures: tally.failures,
@@ -444,6 +465,7 @@ fn flag_sources(report: &LoadReport) -> FlagSources {
             .filter(|object| object.kind.word() == "flags")
             .map(|object| object.flags.saturating_add(object.rejected))
             .sum(),
+        invalid_count: report.place.invalid_count,
     }
 }
 
@@ -505,7 +527,7 @@ fn exporters(status: &Status) -> Vec<Exporter> {
             Exporter {
                 name: state.name,
                 kind: state.kind,
-                state: "running",
+                state: state.state,
                 last_error: state.last_error,
                 queued: state.queued,
                 usage_lost: state.usage_lost,
@@ -558,7 +580,7 @@ pub fn config_info(status: &Status, served: &Snapshot, now: Timestamp) -> Config
         withdrawn.entry(*generation).or_default().push(name);
     }
     ConfigInfo {
-        flag_sources: flag_sources(&report),
+        flag_sources: flag_sources(&report, status.start_timed_out()),
         request_limits: status
             .request_limits()
             .iter()

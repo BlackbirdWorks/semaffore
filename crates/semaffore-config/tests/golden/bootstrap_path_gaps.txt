@@ -7,7 +7,6 @@ go-test-0587
 go-test-0653
 go-test-0664
 go-test-0666
-go-test-0867
 go-test-2471
 go-test-2578
 go-test-2593

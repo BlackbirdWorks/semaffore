@@ -247,6 +247,12 @@ pub trait Store: Send + Sync {
         0
     }
 
+    /// How many lookup calls this store refused at once, with no wait, because its connection was not made yet while the
+    /// dial of it went on. A count for the operator: no key, id or address. A store that does not tell keeps it at zero.
+    fn refused_while_dialing(&self) -> u64 {
+        0
+    }
+
     /// Run all commands in ONE round trip. The outer result is the whole call, the inner ones one per command.
     fn round_trip<'a>(
         &'a self,

@@ -46,6 +46,8 @@ struct Bucket {
     apart: AtomicBool,
     /// The API keys that the bootstrap file gives the flag set `default`.
     default_keys: Mutex<Vec<String>>,
+    /// The connection of the entries of the `flags` block that name none; `c` when empty.
+    fallback: Mutex<String>,
     /// Connections of a type that the loader cannot use, by name, with the type.
     unusable: Mutex<BTreeMap<String, String>>,
     /// The segments store of connection `v`; it counts its round trips.
@@ -170,8 +172,13 @@ fn loader(
         } else {
             (Some(default_key.to_owned()), None)
         };
+        let fallback = lock(&files.fallback).clone();
         DefaultSet {
-            connection: "c".to_owned(),
+            connection: if fallback.is_empty() {
+                "c".to_owned()
+            } else {
+                fallback
+            },
             api_keys: lock(&files.default_keys)
                 .iter()
                 .cloned()
@@ -443,6 +450,33 @@ async fn the_restored_files_of_the_default_flag_set_serve_while_the_source_canno
     }
 }
 
+#[tokio::test]
+async fn the_copy_of_the_flags_block_is_not_restored_under_other_sources() {
+    let [old, new] = ["a2V5LWFhYQ==", "a2V5LWJiYg=="]
+        .map(|key| String::from_utf8(BASE64.decode(key).unwrap()).unwrap());
+    // the key of the block after the change, and the connection its entry that names none resolves to
+    let cases = [
+        ("other files", "e/g.yaml", ""),
+        ("the same entry under another connection", "d/g.yaml", "d"),
+    ];
+    for (name, path, fallback) in cases {
+        let (files, cache) = source(false);
+        lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+        lock(&files.default_keys).clone_from(&vec![old.clone()]);
+        run(&files, &cache, "d/g.yaml").await;
+
+        // the block now names files that cannot be read, and has a key that never read the old ones
+        lock(&files.down).push("e/");
+        fallback.clone_into(&mut lock(&files.fallback));
+        lock(&files.default_keys).clone_from(&vec![old.clone(), new.clone()]);
+        for restart in ["first", "second"] {
+            let (served, saved) = run(&files, &cache, path).await;
+            assert_eq!(served, ["a:1"], "{name}: {restart}: served");
+            assert_eq!(saved, ["a"], "{name}: {restart}: saved");
+        }
+    }
+}
+
 /// A sender that is dropped without sending `true` is a stop too (semaphore: a context that ends).
 #[tokio::test]
 async fn the_run_ends_and_writes_the_copy_however_the_stop_arrives() {
@@ -697,7 +731,7 @@ async fn a_restored_flag_set_that_the_source_cannot_give_yields_to_a_live_one() 
     ];
     for case in cases {
         let keys = match case.claim {
-            Claim::PublicFlagKey => "",
+            Claim::PublicFlagKey => "public: true\n",
             Claim::ApiKey | Claim::Alone => "apiKeys: [shared]\n",
         };
         let set = format!("{keys}flags:\n  - key: f.yaml\n");
@@ -907,6 +941,87 @@ async fn the_segments_of_a_restored_flag_set_stay_while_their_file_cannot_be_giv
             let looked = look(&files, &cache, "").await;
             assert_eq!(seen(&looked).0, ["a"], "{}: {restart}", case.name);
         }
+    }
+}
+
+/// Across a restart the saved copy of a flag set file says who reaches it until the file is read again: one saved under
+/// keys is not served without a key, one saved as public is.
+#[tokio::test]
+async fn a_flag_set_file_turned_public_or_keyed_is_restored_as_it_was_saved() {
+    const KEYED: &str = "apiKeys: [set-a]\nflags:\n  - key: f.yaml\n";
+    const OPEN: &str = "public: true\nflags:\n  - key: f.yaml\n";
+    for (name, before, after) in [
+        ("keyed to public", KEYED, OPEN),
+        ("public to keyed", OPEN, KEYED),
+    ] {
+        let (files, cache) = source(false);
+        let write = |text: &str| {
+            lock(&files.files).insert("one/a.yaml".to_owned(), text.to_owned());
+        };
+        // whether the key and no key reach the flag set
+        let reached = async || {
+            let snapshot = look(&files, &cache, "").await.registry.load();
+            (
+                snapshot.resolve("set-a").is_some(),
+                snapshot.public().is_some(),
+            )
+        };
+        let of = |text: &str| (text == KEYED, text == OPEN);
+        write(before);
+        assert_eq!(reached().await, of(before), "{name}: saved");
+        write(after);
+        lock(&files.down).push("one/");
+        assert_eq!(reached().await, of(before), "{name}: restored");
+        lock(&files.down).clear();
+        assert_eq!(reached().await, of(after), "{name}: read");
+        lock(&files.down).push("one/");
+        assert_eq!(reached().await, of(after), "{name}: restored again");
+    }
+}
+
+/// semaphore `notePublic`: a public flag set is named once however it came to be served, also one of the saved copy
+/// that the first pass takes away, and not again by a pass that changes nothing.
+#[tokio::test]
+async fn a_restored_public_flag_set_is_named_once() {
+    const TOLD: &str = "flag set is served without an API key (public)";
+    const OPEN: &str = "public: true\nflags:\n  - key: f.yaml\n";
+    struct Case {
+        name: &'static str,
+        break_it: fn(&Bucket),
+    }
+    let cases = [
+        Case {
+            name: "the first pass removes the set",
+            break_it: |files| {
+                lock(&files.files).remove("one/a.yaml");
+            },
+        },
+        Case {
+            name: "the first pass refuses the file",
+            break_it: |files| {
+                lock(&files.files).insert(
+                    "one/a.yaml".to_owned(),
+                    "flags:\n  - key: f.yaml\n".to_owned(),
+                );
+            },
+        },
+        Case {
+            name: "nothing changed",
+            break_it: |_| {},
+        },
+        Case {
+            name: "the source cannot be listed",
+            break_it: |files| lock(&files.down).push("one/"),
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        lock(&files.files).insert("one/a.yaml".to_owned(), OPEN.to_owned());
+        run(&files, &cache, "").await;
+        (case.break_it)(&files);
+        let logs = capture_logs();
+        look(&files, &cache, "").await;
+        assert_eq!(logs.lines_with(TOLD), 1, "{}: {}", case.name, logs.text());
     }
 }
 
@@ -1130,7 +1245,13 @@ async fn a_flag_set_refused_for_an_empty_api_key_entry_leaves_the_relay_and_the_
             "apiKeys: [set-a]\n",
             "apiKeys: [set-a, null]\n",
         ),
-        case("a public set gets a null entry", "", "apiKeys: [null]\n"),
+        case("the keys are removed", "apiKeys: [set-a]\n", ""),
+        case("public is removed", "public: true\n", ""),
+        case(
+            "a public set gets a null entry",
+            "public: true\n",
+            "apiKeys: [null]\n",
+        ),
     ];
     for case in cases {
         let (files, cache) = source(false);
@@ -1222,12 +1343,12 @@ async fn a_segments_file_the_store_refuses_leaves_the_relay_serving() {
         Case {
             name: "denied",
             failure: || SourceError::Denied,
-            want: "serving",
+            want: "degraded",
         },
         Case {
             name: "too large",
             failure: || SourceError::TooLarge,
-            want: "serving",
+            want: "degraded",
         },
         Case {
             name: "the store fails",
@@ -1377,7 +1498,7 @@ async fn a_readable_file_takes_the_name_of_a_stand_in_beside_it() {
     lock(&files.files).insert("f.yaml".to_owned(), FLAG.to_owned());
     lock(&files.files).insert(
         "one/a.yaml".to_owned(),
-        "name: x\nflags:\n  - key: f.yaml\n".to_owned(),
+        "name: x\npublic: true\nflags:\n  - key: f.yaml\n".to_owned(),
     );
     run(&files, &cache, "").await;
     unparsable(&files);
@@ -1387,7 +1508,7 @@ async fn a_readable_file_takes_the_name_of_a_stand_in_beside_it() {
     );
     lock(&files.files).insert(
         "one/z.yaml".to_owned(),
-        "name: x\nflags:\n  - key: g.yaml\n".to_owned(),
+        "name: x\npublic: true\nflags:\n  - key: g.yaml\n".to_owned(),
     );
     assert_eq!(look(&files, &cache, "").await.served, ["x:2"]);
 }

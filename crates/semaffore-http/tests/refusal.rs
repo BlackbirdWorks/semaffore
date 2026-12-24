@@ -21,6 +21,7 @@ mod rows {
     use semaffore_core::usage::UsageLedger;
     use semaffore_eval::Queries;
     use semaffore_http::auth::Refusal;
+    use semaffore_http::collect::COLLECT;
     use semaffore_http::listen::{Limits, serve_any};
     use semaffore_http::ofrep::{evaluate_bulk, evaluate_one};
     use semaffore_http::server::{AppState, MainRoute, MainService, Settings, router};
@@ -184,7 +185,7 @@ mod rows {
         ];
         for (name, lines, body, refusal) in rows {
             assert_eq!(refusal.body(), body, "{name}");
-            for path in [ONE, BULK] {
+            for path in [ONE, BULK, COLLECT] {
                 let response = match relay.app.clone().oneshot(post(path, &lines)).await {
                     Ok(response) => response,
                     Err(never) => match never {},
@@ -212,7 +213,6 @@ mod rows {
         for (method, path) in [
             ("POST", "/ofrep/v1/evaluate/flags/"),
             ("POST", "/ofrep/v1/evaluate/flags/a/b"),
-            ("POST", "//ofrep/v1/evaluate/flags"),
             ("POST", "/ofrep/v1/evaluate"),
             ("GET", BULK),
             ("GET", ONE),
@@ -231,7 +231,7 @@ mod rows {
     #[tokio::test]
     async fn the_body_of_a_refused_request_is_never_asked_for() {
         let relay = relay();
-        for path in [ONE, BULK] {
+        for path in [ONE, BULK, COLLECT] {
             let asked = Arc::new(AtomicBool::new(false));
             let seen = Arc::clone(&asked);
             let body = Body::from_stream(futures_util::stream::poll_fn(move |_| {
@@ -295,13 +295,18 @@ mod rows {
     /// A body that does not arrive within the read limit gets the answer semaphore gives it, then the connection ends.
     /// The clock is paused: the limit is crossed by waiting for the answer.
     #[tokio::test(start_paused = true)]
-    async fn a_body_that_is_late_gets_the_400_of_semaphore() {
+    async fn a_body_that_is_late_gets_the_answer_of_semaphore() {
         let (address, server) = listening(relay().app).await;
         let key = decoded(KEY);
         let common = r#""errorCode":"INVALID_CONTEXT","errorDetails":"code=400, message=Bad Request","reason":"ERROR""#;
-        for (path, body) in [
-            (ONE, format!("{{{common},\"key\":\"gated\"}}\n")),
-            (BULK, format!("{{{common}}}\n")),
+        for (path, status, body) in [
+            (ONE, 400, format!("{{{common},\"key\":\"gated\"}}\n")),
+            (BULK, 400, format!("{{{common}}}\n")),
+            (
+                COLLECT,
+                408,
+                "{\"message\":\"Request Timeout\"}\n".to_owned(),
+            ),
         ] {
             for framing in [
                 "Content-Length: 40\r\n\r\n{\"con",
@@ -315,7 +320,10 @@ mod rows {
                 let mut seen = Vec::new();
                 stream.read_to_end(&mut seen).await.expect("answer");
                 let seen = String::from_utf8_lossy(&seen);
-                assert!(seen.starts_with("HTTP/1.1 400 "), "{path}: {seen}");
+                assert!(
+                    seen.starts_with(&format!("HTTP/1.1 {status} ")),
+                    "{path}: {seen}"
+                );
                 for header in [
                     "connection: close",
                     "content-type: application/json",
@@ -364,7 +372,7 @@ mod rows {
         let relay = relay();
         let wrong = decoded(WRONG);
         for _ in 0..50 {
-            for path in [ONE, BULK] {
+            for path in [ONE, BULK, COLLECT] {
                 let (status, _) =
                     answer(&relay.app, post(path, &[("x-api-key", wrong.as_bytes())])).await;
                 assert_eq!(status, StatusCode::UNAUTHORIZED);

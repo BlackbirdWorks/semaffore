@@ -51,7 +51,7 @@ fn flag(value: u32) -> String {
     format!("f:\n  variations: {{a: {value}, b: 0}}\n  defaultRule: {{name: d, variation: a}}\n")
 }
 
-const SET: &str = "name: s\nflags:\n  - key: f.yaml\n";
+const SET: &str = "name: s\npublic: true\nflags:\n  - key: f.yaml\n";
 
 struct Sync {
     base: String,

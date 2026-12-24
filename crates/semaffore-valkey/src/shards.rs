@@ -23,6 +23,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::reply::slot_ranges;
 use crate::{Client, GlideError, Link, ReadFrom, ValkeyStore, ValkeyValue, dial, pipe, reply_code};
 
 /// The least time between two reads of the slots.
@@ -163,6 +164,7 @@ impl<N: Node> Shard<N> {
             if !takes_no_connection(node.as_ref()).await {
                 return;
             }
+            let _marked = Down(Arc::clone(&down));
             down.send_replace(true);
             loop {
                 waiter.wait(PROBE_EVERY).await;
@@ -170,8 +172,17 @@ impl<N: Node> Shard<N> {
                     break;
                 }
             }
-            down.send_replace(false);
         }));
+    }
+}
+
+/// Takes the down mark back however the dial task ends, a panic included: a mark that stays would refuse the node for
+/// ever.
+struct Down(Arc<watch::Sender<bool>>);
+
+impl Drop for Down {
+    fn drop(&mut self) {
+        self.0.send_replace(false);
     }
 }
 
@@ -441,38 +452,7 @@ async fn slots(client: &Client) -> Result<Vec<(u16, u16, Address)>, GlideError> 
         Client::Standalone(client) => pipeline.query_async(client).await?,
         Client::Cluster(client) => pipeline.query_async(client).await?,
     };
-    let Some(ValkeyValue::Array(entries)) = replies.first() else {
-        return Ok(Vec::new());
-    };
-    Ok(entries.iter().filter_map(range).collect())
-}
-
-fn range(entry: &ValkeyValue) -> Option<(u16, u16, Address)> {
-    let ValkeyValue::Array(fields) = entry else {
-        return None;
-    };
-    let [
-        ValkeyValue::Int(low),
-        ValkeyValue::Int(high),
-        ValkeyValue::Array(primary),
-        ..,
-    ] = fields.as_slice()
-    else {
-        return None;
-    };
-    let [ValkeyValue::BulkString(host), ValkeyValue::Int(port), ..] = primary.as_slice() else {
-        return None;
-    };
-    let host = std::str::from_utf8(host).ok()?;
-    // a node that does not know its own address has no client of its own: the cluster client serves its slots
-    if host.is_empty() || host == "?" {
-        return None;
-    }
-    Some((
-        u16::try_from(*low).ok()?,
-        u16::try_from(*high).ok()?,
-        (host.to_owned(), u16::try_from(*port).ok()?),
-    ))
+    Ok(replies.first().map_or_else(Vec::new, slot_ranges))
 }
 
 /// Did the node say that the slot is elsewhere?

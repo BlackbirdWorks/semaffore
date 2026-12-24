@@ -1,0 +1,7 @@
+apiVersion: semaphore/v1
+kind: Segments
+x: &v {a: {b: 1}}
+segments:
+  - name: a
+    members: [x]
+    unknown: *v

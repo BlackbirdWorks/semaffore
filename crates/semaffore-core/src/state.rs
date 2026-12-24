@@ -20,6 +20,7 @@ use semaffore_rules::SegmentTerm;
 use crate::cache::SetRecord;
 use crate::changes::{ChangeSink, ConfigIdentity, ContentSum, ContentTag, tell};
 use crate::flush::Flusher;
+use crate::inprocess::{Awaited, InProcessForms};
 use crate::loader::Refusal;
 use crate::pretag::PreTags;
 use crate::report::ContentDigest;
@@ -64,10 +65,14 @@ pub struct FlagSetState {
     pub record: Option<Arc<SetRecord>>,
     /// What [`Self::pre_tag`] computed for this flag set.
     pub(crate) pre_tags: PreTags,
+    /// What the in-process providers read, made by the first of their requests.
+    pub(crate) forms: InProcessForms,
     /// Set when the flag set is published by a registry that counts usage.
     counters: Counted,
     /// What a bulk over the whole set asks the segments, made when the flag set goes into a snapshot.
     whole_terms: WholeTerms,
+    /// What the readiness looks at with in-process evaluation on, made when the flag set goes into a snapshot.
+    pub(crate) awaited: Awaited,
     /// What the configuration tag is made of, made by the first one that asks.
     pub(crate) content: ContentSum,
 }
@@ -147,8 +152,10 @@ impl FlagSetState {
             failures,
             record: None,
             pre_tags: PreTags::default(),
+            forms: InProcessForms::default(),
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
+            awaited: Awaited::default(),
             content: ContentSum::default(),
         }
     }
@@ -384,6 +391,10 @@ impl Snapshot {
         let mut state = set.into_owned();
         if let Some(held) = held.filter(|held| held.same_content(&state)) {
             state.pre_tags = held.pre_tags.share();
+            // a flag set that got its first key, or lost its last one, tells other reasons
+            if held.api_keys.is_empty() == state.api_keys.is_empty() {
+                state.forms = held.forms.share();
+            }
         }
         (Arc::new(state), false)
     }
@@ -421,6 +432,7 @@ impl Snapshot {
             (Some(kept), _) => Some(Arc::new(FlagSetState {
                 failures,
                 pre_tags: kept.pre_tags.share(),
+                forms: kept.forms.share(),
                 ..FlagSetState::clone(kept)
             })),
             (None, [only]) => Some(Arc::new(Self::public_of_one(only, failures))),
@@ -429,6 +441,7 @@ impl Snapshot {
         // here, at load, and not by the first request
         for set in named.values().chain(&public) {
             set.whole_terms();
+            set.prepare_awaited();
         }
         Self {
             number: 0,
@@ -475,8 +488,10 @@ impl Snapshot {
             failures,
             record: None,
             pre_tags: PreTags::default(),
+            forms: InProcessForms::default(),
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
+            awaited: Awaited::default(),
             content: ContentSum::default(),
         }
     }
@@ -518,8 +533,10 @@ impl Snapshot {
             failures,
             record: None,
             pre_tags: PreTags::default(),
+            forms: InProcessForms::default(),
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
+            awaited: Awaited::default(),
             content: ContentSum::default(),
         }
     }
@@ -1023,6 +1040,10 @@ pub struct Collisions {
 /// Readiness facts, written by the loader and the shutdown, read by the probes.
 #[derive(Debug)]
 pub struct Status {
+    bootstrapped: AtomicBool,
+    /// The unread places only wait for their first look: none has failed.
+    only_waiting: AtomicBool,
+    start_timed_out: AtomicBool,
     first_pass: AtomicBool,
     unread: AtomicBool,
     degraded: AtomicBool,
@@ -1093,6 +1114,9 @@ pub struct CacheState {
 impl Default for Status {
     fn default() -> Self {
         Self {
+            bootstrapped: AtomicBool::new(false),
+            only_waiting: AtomicBool::new(false),
+            start_timed_out: AtomicBool::new(false),
             first_pass: AtomicBool::new(false),
             unread: AtomicBool::new(false),
             degraded: AtomicBool::new(false),
@@ -1258,6 +1282,46 @@ impl Status {
         self.collisions.store(Arc::new(collisions));
     }
 
+    /// The bootstrap file is applied: the start is complete (`/startupz`), and until the first pull is, `/readyz`
+    /// says `waiting-for-flag-sets`.
+    ///
+    /// ```
+    /// use semaffore_core::state::{Readiness, Status};
+    ///
+    /// let status = Status::new();
+    /// status.bootstrapped();
+    /// assert!(status.started());
+    /// assert_eq!(status.readiness(), Readiness::NotReady("waiting-for-flag-sets"));
+    /// ```
+    pub fn bootstrapped(&self) {
+        self.bootstrapped.store(true, Ordering::Release);
+    }
+
+    /// Say, before [`Status::pass_done`] with `unread`, whether no unread place has failed and they only wait for
+    /// their first look.
+    pub(crate) fn unread_only_waits(&self, only_waits: bool) {
+        self.only_waiting.store(only_waits, Ordering::Release);
+    }
+
+    /// `startTimeout` passed before every flag source was read once.
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// let status = Status::new();
+    /// status.time_out_start();
+    /// assert!(status.start_timed_out());
+    /// ```
+    pub fn time_out_start(&self) {
+        self.start_timed_out.store(true, Ordering::Release);
+    }
+
+    /// Whether [`Status::time_out_start`] was called.
+    #[must_use]
+    pub fn start_timed_out(&self) -> bool {
+        self.start_timed_out.load(Ordering::Acquire)
+    }
+
     /// Record one pass: what stayed unread, whether it is degraded and whether nothing is served.
     pub fn pass_done(&self, unread: bool, degraded: bool, empty: bool) {
         self.unread.store(unread, Ordering::Release);
@@ -1308,10 +1372,19 @@ impl Status {
         // (`firstPullWait`), so a source that fails its first read is not hidden by the wait. The passes run while the
         // wait lasts, so both orders are reached in the running relay
         if !self.first_pass.load(Ordering::Acquire) {
-            return Readiness::NotReady("starting");
+            return Readiness::NotReady(if self.bootstrapped.load(Ordering::Acquire) {
+                "waiting-for-flag-sets"
+            } else {
+                "starting"
+            });
         }
         if self.unread.load(Ordering::Acquire) {
-            return Readiness::NotReady("flag-source-unread");
+            // semaphore `waitingReason`: a source that only waits for its first look has not failed
+            return Readiness::NotReady(if self.only_waiting.load(Ordering::Acquire) {
+                "waiting-for-flag-sets"
+            } else {
+                "flag-source-unread"
+            });
         }
         if self.is_waiting() {
             return Readiness::NotReady("waiting-for-connections");
@@ -1335,9 +1408,11 @@ impl Status {
         self.first_pass.load(Ordering::Acquire) && !self.unread.load(Ordering::Acquire)
     }
 
-    /// `/startupz`: the first pass has ended.
+    /// `/startupz`: the bootstrap file is applied, whatever the flag sources do (semaphore `Readiness.Started`).
     #[must_use]
     pub fn started(&self) -> bool {
-        !self.is_waiting() && self.first_pass.load(Ordering::Acquire)
+        !self.is_waiting()
+            && (self.bootstrapped.load(Ordering::Acquire)
+                || self.first_pass.load(Ordering::Acquire))
     }
 }

@@ -7,6 +7,7 @@ use yaml_serde::Value;
 
 use crate::error::ConfigError;
 use crate::rules::SourceEntry;
+use crate::shown_key;
 
 mod file;
 mod s3;
@@ -39,6 +40,43 @@ pub use valkey::ValkeyConnection;
 pub struct Serves {
     /// Flag files, flag set files and segments files are read from it.
     pub flags: bool,
+}
+
+/// The `client` block of a connection: free-form settings of the client library.
+///
+/// `Debug` prints the names and no value, as an operator may write a password there; a name is cut at its first `:`, as
+/// `password:value` written without the blank is one name.
+///
+/// ```
+/// let block: semaffore_config::ClientBlock = yaml_serde::from_str("{Password: hidden}")?;
+/// assert!(block.contains_key("Password"));
+/// assert_eq!(format!("{block:?}"), r#"{"Password"}"#);
+/// # Ok::<(), yaml_serde::Error>(())
+/// ```
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(transparent)]
+pub struct ClientBlock(BTreeMap<String, Value>);
+
+impl std::ops::Deref for ClientBlock {
+    type Target = BTreeMap<String, Value>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for ClientBlock {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl std::fmt::Debug for ClientBlock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set()
+            .entries(self.0.keys().map(|key| shown_key(key)))
+            .finish()
+    }
 }
 
 /// A connection of the bootstrap file, by its `type`.
@@ -133,7 +171,7 @@ impl Connection {
     }
 
     /// The `client` block, and the keys of it that are applied.
-    pub(crate) const fn client_block(
+    pub(crate) fn client_block(
         &self,
     ) -> Option<(&BTreeMap<String, Value>, &'static [&'static str])> {
         match self {

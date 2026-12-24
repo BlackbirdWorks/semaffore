@@ -1,5 +1,7 @@
 //! Errors of the document model.
 
+use crate::shown_key;
+
 /// What can be wrong with a document.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -9,6 +11,15 @@ pub enum ConfigError {
     /// A flag file that does not read, told as far as the operator log may tell it (no value of the file).
     #[error("{0}")]
     Read(ReadFault),
+    /// `apiKeys` or `public` of a flag set file does not read: semaphore never serves such a file, not from its last
+    /// good content either.
+    #[error("not a flag set file: {}{reason}", line_prefix(*.line))]
+    SetFileKeys {
+        /// The line, when the reader knows it.
+        line: Option<usize>,
+        /// What is wrong, never a value.
+        reason: &'static str,
+    },
     /// A setting of semaphore that semaffore does not implement and cannot run without.
     #[error("{key}: not supported by semaffore")]
     NotSupported {
@@ -87,6 +98,12 @@ impl Location {
     }
 }
 
+const UNKNOWN_FIELD: &str = "unknown field";
+
+/// The fields of the blocks where an unknown key can be a secret, as the reader lists them: a secret reference and
+/// `auth`, where a mis-indented admin key is a key (semaphore tells no name there either).
+const BESIDE_SECRETS: [&str; 2] = ["one of `fromEnv`, `fromEnvB64`, `fromFile`", "`adminKeys`"];
+
 /// A YAML reading error whose text never holds a value of the document: only the position and the key names are shown,
 /// in `Display` and in `Debug`.
 pub struct YamlError {
@@ -103,13 +120,17 @@ impl YamlError {
         }
     }
 
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+
     /// Where the document went wrong, when the reader knows.
     #[must_use]
     pub const fn location(&self) -> Option<Location> {
         self.location
     }
 
-    /// The part of a decode message that holds no value: a field name or what was expected. The reader's own texts quote
+    /// The part of a decode message that holds no value: a field name ([`shown_key`]) or what was expected. The reader's own texts quote
     /// the offending value (`invalid type: string "..."`), which can be a secret.
     pub(crate) fn without_value(message: &str) -> String {
         let quoted = [
@@ -117,6 +138,7 @@ impl YamlError {
             "invalid value",
             "invalid length",
             "unknown variant",
+            UNKNOWN_FIELD,
             "unexpected",
         ]
         .iter()
@@ -126,7 +148,26 @@ impl YamlError {
             return message.to_owned();
         };
         let (path, tail) = message.split_at(start);
-        match tail.split_once(", expected ") {
+        // the last one: the value stands before what was expected and may hold the same words
+        let parts = tail.rsplit_once(", expected ");
+        if tail.starts_with(UNKNOWN_FIELD) {
+            // a key is a name the author wrote and is told, but not where a secret may stand as that name
+            let (field, rest) = match parts {
+                Some((_, expected)) if BESIDE_SECRETS.contains(&expected) => {
+                    return format!("{path}{UNKNOWN_FIELD}, expected {expected}");
+                }
+                Some((field, expected)) => (field, format!(", expected {expected}")),
+                None => match tail.rsplit_once(", there are no fields") {
+                    Some((field, _)) => (field, ", there are no fields".to_owned()),
+                    None => return format!("{path}{UNKNOWN_FIELD}"),
+                },
+            };
+            let name = field
+                .split_once('`')
+                .map_or("", |(_, name)| name.strip_suffix('`').unwrap_or(name));
+            return format!("{path}{UNKNOWN_FIELD} `{}`{rest}", shown_key(name));
+        }
+        match parts {
             Some((_, expected)) => format!("{path}invalid value, expected {expected}"),
             None => format!("{path}invalid value"),
         }
@@ -179,4 +220,8 @@ impl ConfigError {
             reason: reason.into(),
         }
     }
+}
+
+fn line_prefix(line: Option<usize>) -> String {
+    line.map_or_else(String::new, |line| format!("line {line}: "))
 }

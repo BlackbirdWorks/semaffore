@@ -4,6 +4,7 @@ pub mod app;
 pub mod describe;
 pub mod environment;
 pub mod reload;
+pub mod signals;
 pub mod unapplied;
 /// Making the parts of a relay from a bootstrap file.
 ///

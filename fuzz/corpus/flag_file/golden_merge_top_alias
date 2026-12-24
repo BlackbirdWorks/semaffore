@@ -1,0 +1,2 @@
+c14_d1: {variations: {a: 0}, defaultRule: {variation: a}, zz: &m {c14_f: {variations: {a: 1}, defaultRule: {variation: a}}}}
+<<: [*m, {c14_g: {variations: {a: 2}, defaultRule: {variation: a}}}]

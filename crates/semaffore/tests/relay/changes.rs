@@ -147,11 +147,11 @@ async fn the_changes_of_files_are_those_of_the_go_relay() {
         ),
         (
             "flagsets/one.yaml",
-            "flags:\n  - key: one.yaml\n".to_owned(),
+            "public: true\nflags:\n  - key: one.yaml\n".to_owned(),
         ),
         (
             "flagsets/two.yaml",
-            "flags:\n  - key: two.yaml\n".to_owned(),
+            "public: true\nflags:\n  - key: two.yaml\n".to_owned(),
         ),
     ];
     let (mut rig, _sse, mut lane) = fed(&files).await;

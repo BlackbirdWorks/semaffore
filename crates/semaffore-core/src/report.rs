@@ -39,10 +39,12 @@
 //!             reason: "the object is empty".to_owned(),
 //!             kept_previous: false,
 //!         }],
+//!         invalid_count: 1,
 //!         incomplete: vec![IncompleteSource {
 //!             source: "other/flagsets/".to_owned(),
 //!             code: "unavailable",
 //!         }],
+//!         ..PlaceReport::default()
 //!     },
 //!     ..LoadReport::default()
 //! });
@@ -244,8 +246,16 @@ pub struct PlaceReport {
     pub objects: Vec<ServedObject>,
     /// The flag set files that are not usable.
     pub invalid: Vec<InvalidFile>,
+    /// How many there are, also when `invalid` names only the first ones.
+    pub invalid_count: usize,
     /// The places that could not be listed.
     pub incomplete: Vec<IncompleteSource>,
+    /// The places whose first look has not ended, at most ten and then how many more (semaphore `waitingOf`).
+    pub waiting_for: Vec<String>,
+    /// The restored flag sets that no place has confirmed yet.
+    pub restored_unconfirmed: usize,
+    /// The claims that moved to the file of an earlier place while the first pull was open.
+    pub start_claim_moves: u64,
 }
 
 /// One flag set as it is served.

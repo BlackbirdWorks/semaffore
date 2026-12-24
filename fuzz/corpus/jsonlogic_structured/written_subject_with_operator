@@ -1,0 +1,1 @@
+{"rule": {"filter": [[1], {"map": [[{"cat": [{"var": "a"}]}], {"var": ""}]}]}, "context": {"a": "q"}}

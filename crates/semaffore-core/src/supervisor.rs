@@ -11,6 +11,8 @@
 //! every lane; they are joined within [`JOIN_BOUND`], what is left is aborted and given one more [`JOIN_BOUND`], and a
 //! lane that still does not end (a blocked thread cannot be aborted) is left behind and counted: the stop is bounded.
 
+use crate::guard::{guarded, guarded_call, pause};
+use crate::source::BoxFuture;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -22,8 +24,8 @@ use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
 use crate::cache::{SetRecord, SnapshotCache, run_writer};
-use crate::lanes::{Gather, LaneKey, LaneOut, Listing};
-use crate::loader::{Loader, PassReport, RebuiltSets, SetSource};
+use crate::lanes::{Coverage, Gather, LaneKey, LaneOut, Listing};
+use crate::loader::{DefaultSet, Loader, PassReport, RebuiltSets, ReloadedPlaces};
 use crate::poll::{PollSettings, Spread, Waiter};
 use crate::refresh::{Places, Refresher};
 use crate::report::PlaceReport;
@@ -54,8 +56,10 @@ struct Tools {
     stop: watch::Receiver<bool>,
     /// A change of the source list asks every place that stays for a pass.
     wake: Arc<Notify>,
-    /// What the lane delivered last, so a failed pass can say the place is incomplete without losing what it serves.
-    last: Option<LaneOut>,
+    /// What a reload made of the flag set `default`: only the lane of that flag set is told.
+    definition: watch::Receiver<Option<DefaultSet>>,
+    /// The lane delivered an answer, so a failed pass can say the place is incomplete without losing what it serves.
+    answered: bool,
     /// The failure of the place was delivered and no pass ended well since (Go `laneView.failed`): said once.
     failed_sent: bool,
 }
@@ -106,21 +110,28 @@ async fn bounded_pass(lane: &mut Loader, tools: &mut Tools) -> Ended {
     }
 }
 
-/// Hand the answer of the pass to the supervisor and wait until it is merged. False when the lane stops meanwhile.
-async fn deliver(lane: &mut Loader, tools: &mut Tools) -> bool {
+/// What became of an answer that was handed to the supervisor.
+enum Merge {
+    /// Merged; holds the answer as merged when that is not the one that was sent.
+    Done(Option<Box<LaneOut>>),
+    /// The publication panicked: what is served did not change.
+    Lost,
+    /// The lane stops.
+    Stopped,
+}
+
+/// Hand the answer of the pass to the supervisor and wait until it is merged.
+async fn deliver(lane: &mut Loader, tools: &mut Tools) -> Merge {
     let (Some(key), Some(out)) = (lane.lane_key().cloned(), lane.take_out()) else {
-        return true;
+        return Merge::Done(None);
     };
-    tools.last = Some(out.clone());
+    tools.answered = true;
     tools.failed_sent = false;
-    let Some(answer) = send_out(key, out, tools).await else {
-        return false;
-    };
-    if let Some(merged) = answer {
-        lane.answered(&merged);
-        tools.last = Some(merged);
+    let merge = send_out(key, out, tools).await;
+    if let Merge::Done(Some(merged)) = &merge {
+        lane.answered(merged);
     }
-    true
+    merge
 }
 
 /// A pass that panicked or ran past its bound is a failed pass of its place (Go `merged.failed`): the flag sets the
@@ -134,49 +145,73 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
         return true;
     }
     tools.failed_sent = true;
-    let mut out = tools.last.clone().map_or_else(
+    // what the merge holds, not what the lane sent last: it has the keys in force, also those of a reload that the lane
+    // never looked at, and nothing of an answer that was dropped
+    let held = tools.answered.then(|| tools.gather.answer_of(&key));
+    let mut out = held.flatten().map_or_else(
         || LaneOut {
             entries: Vec::new(),
             modified: BTreeMap::new(),
             unread: true,
             degraded: true,
             incomplete: true,
+            coverage: Coverage::Part,
             listing: Listing::Failed,
             set_files: None,
             skipped: BTreeSet::new(),
+            twice: BTreeSet::new(),
             report: PlaceReport::default(),
         },
-        |last| LaneOut {
+        |held| LaneOut {
             degraded: true,
             incomplete: true,
-            ..last
+            coverage: Coverage::Part,
+            ..held
         },
     );
     // what was kept since it was delivered is what the place served, not a build that waits for a merge
     lane.forget_committed(&mut out);
-    send_out(key, out, tools).await.is_some()
+    !matches!(send_out(key, out, tools).await, Merge::Stopped)
 }
 
-/// Send `out` and wait for the merge; none when the lane stops meanwhile.
-async fn send_out(key: LaneKey, out: LaneOut, tools: &mut Tools) -> Option<Option<LaneOut>> {
+/// Send `out` and wait for the merge.
+async fn send_out(key: LaneKey, out: LaneOut, tools: &mut Tools) -> Merge {
     let (merged, wait) = oneshot::channel();
     let sent = Sent { key, out, merged };
     tokio::select! {
-        sent = tools.out.send(sent) => { if sent.is_err() { return None; } }
-        () = halted(&mut tools.stop) => return None,
+        sent = tools.out.send(sent) => { if sent.is_err() { return Merge::Stopped; } }
+        () = halted(&mut tools.stop) => return Merge::Stopped,
     }
     tokio::select! {
-        answer = wait => Some(answer.ok().flatten()),
-        () = halted(&mut tools.stop) => None,
+        answer = wait => answer.map_or(Merge::Lost, |merged| Merge::Done(merged.map(Box::new))),
+        () = halted(&mut tools.stop) => Merge::Stopped,
     }
 }
 
-/// Keep what the merge serves of what the lane built. The answer held for a failed pass drops the content from
-/// before those builds with it.
-fn keep(lane: &mut Loader, gather: &Gather, last: &mut Option<LaneOut>) {
-    lane.keep(gather);
-    if let Some(last) = last {
-        lane.forget_committed(last);
+/// Take over what a reload made of the flag set `default` since the last pass. A pass that ends before this delivered
+/// an answer for the old definition, which the gather drops.
+fn follow_definition(lane: &mut Loader, tools: &mut Tools) {
+    if !tools.definition.has_changed().unwrap_or(false) {
+        return;
+    }
+    let Some(default) = tools.definition.borrow_and_update().clone() else {
+        return;
+    };
+    tools.failed_sent = false;
+    lane.redefine(default);
+}
+
+/// A round that was begun at its place. A panic that unwinds through it ends the round as failed, so the place does
+/// not stay one pass behind.
+struct Begun<'a>(Option<&'a Refresher>);
+
+impl Drop for Begun<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking()
+            && let Some(gate) = self.0
+        {
+            gate.abandon();
+        }
     }
 }
 
@@ -186,7 +221,8 @@ async fn gated_pass(
     tools: &mut Tools,
     gate: Option<&Refresher>,
 ) -> Option<bool> {
-    keep(lane, &tools.gather, &mut tools.last);
+    follow_definition(lane, tools);
+    lane.keep(&tools.gather);
     if let Some(gate) = gate {
         let (asked, causes) = gate.begin();
         if asked {
@@ -194,16 +230,18 @@ async fn gated_pass(
         }
         lane.link_next_pass(causes);
     }
+    let _begun = Begun(gate);
     let failed = match bounded_pass(lane, tools).await {
         Ended::Done(report) => {
-            if !deliver(lane, tools).await {
+            let merge = deliver(lane, tools).await;
+            if matches!(merge, Merge::Stopped) {
                 if let Some(gate) = gate {
                     gate.stop();
                 }
                 return None;
             }
-            keep(lane, &tools.gather, &mut tools.last);
-            report.failures > 0
+            lane.keep(&tools.gather);
+            report.failures > 0 || matches!(merge, Merge::Lost)
         }
         Ended::Failed => {
             if !deliver_failure(lane, tools).await {
@@ -229,13 +267,32 @@ async fn gated_pass(
 
 /// The task of one lane: a pass, then a wait, until it is told to stop.
 async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
-    let gate = gate_of(&lane, &tools.env);
+    // the lane and what it holds are borrowed, so a panic outside a pass starts its loop again with them
+    while guarded(
+        "flag source lane",
+        lane_rounds(&mut lane, &mut tools, &mut spread),
+    )
+    .await
+    .is_none()
+    {
+        let interval = tools.env.settings.delay(1, spread.next_unit());
+        let waiter = Arc::clone(&tools.env.waiter);
+        tokio::select! {
+            () = pause("flag source lane", waiter.as_ref(), interval) => {}
+            () = halted(&mut tools.stop) => return,
+        }
+    }
+}
+
+/// The passes and waits of one lane, until it is told to stop.
+async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) {
+    let gate = gate_of(lane, &tools.env);
     let mut failures: u32 = 0;
     // another place may release what a build of this lane lost to: it is served at once, so it is kept at once
     let notice = lane.lane_place().map(|place| tools.gather.notice(place));
     let waiter = Arc::clone(&tools.env.waiter);
     loop {
-        let Some(failed) = gated_pass(&mut lane, &mut tools, gate.as_ref()).await else {
+        let Some(failed) = gated_pass(lane, tools, gate.as_ref()).await else {
             return;
         };
         failures = if failed {
@@ -258,7 +315,7 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
                         Some(notice) => notice.notified().await,
                         None => std::future::pending().await,
                     }
-                } => keep(&mut lane, &tools.gather, &mut tools.last),
+                } => lane.keep(&tools.gather),
                 () = async {
                     match &gate {
                         Some(gate) => gate.asked().await,
@@ -266,7 +323,7 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
                     }
                 } => {
                     if gate.as_ref().is_some_and(Refresher::is_asked)
-                        && gated_pass(&mut lane, &mut tools, gate.as_ref()).await.is_none()
+                        && gated_pass(lane, tools, gate.as_ref()).await.is_none()
                     {
                         return;
                     }
@@ -288,6 +345,7 @@ struct Entry {
     key: Option<LaneKey>,
     place: Option<usize>,
     wake: Arc<Notify>,
+    definition: watch::Sender<Option<DefaultSet>>,
 }
 
 /// The count of the lanes, for a test or a metric.
@@ -327,13 +385,15 @@ impl Supervisor {
         let (stop, stopped) = watch::channel(false);
         let (key, place) = (lane.lane_key().cloned(), lane.lane_place());
         let wake = Arc::new(Notify::new());
+        let (definition, defined) = watch::channel(None);
         let tools = Tools {
             env: Arc::clone(&self.env),
             out: self.out.clone(),
             stop: stopped,
             wake: Arc::clone(&wake),
+            definition: defined,
             gather: Arc::clone(&self.gather),
-            last: None,
+            answered: false,
             failed_sent: false,
         };
         let spread = self.spread.fork();
@@ -347,6 +407,7 @@ impl Supervisor {
             key,
             place,
             wake,
+            definition,
         });
         self.count.live.store(self.running.len(), Ordering::SeqCst);
     }
@@ -403,12 +464,73 @@ impl Supervisor {
         0
     }
 
-    /// Follow a changed source list, as semaphore `laneSet.follow`: the lanes of the places that are gone are stopped
+    /// The flag set `default` as the reload defines it (semaphore `Source.SetDefault`): its keys apply now, and its lane
+    /// keeps what it holds and looks again. One that is gone is stopped by [`Supervisor::follow`], a new one started.
+    ///
+    /// A block that removes every API key is not the running one changed: what its lane holds was read for key holders
+    /// and none of it may be served without a key. It leaves the snapshot now, and `follow` stops the lane and starts
+    /// one that holds nothing, so only what a pass reads under the new block is served. Stricter than semaphore, which
+    /// serves the last good version publicly when the new block cannot be read.
+    fn redefine(&mut self, default: Option<&DefaultSet>) {
+        let running = self
+            .running
+            .iter_mut()
+            .find(|entry| matches!(entry.key, Some(LaneKey::Default(_))));
+        let Some(entry) = running else {
+            return;
+        };
+        let wanted = default.cloned().map(LaneKey::Default);
+        if entry.key == wanted {
+            return;
+        }
+        let keyed =
+            matches!(&entry.key, Some(LaneKey::Default(running)) if !running.api_keys.is_empty());
+        if keyed && default.is_some_and(|default| default.api_keys.is_empty()) {
+            // the key of the entry stays, so `follow` takes the lane for one that is gone
+            let _ = self.gather.redefine(None);
+            return;
+        }
+        // before the lane is told: an answer it makes for the new definition finds its place
+        if !self.gather.redefine(default) {
+            // no key is left for what is held: as above, `follow` starts a lane that holds nothing
+            return;
+        }
+        if wanted.is_some() {
+            entry.key = wanted;
+            entry.definition.send_replace(default.cloned());
+            entry.wake.notify_one();
+        }
+    }
+
+    /// Say that a reload makes the flag set `default` public: its block has no API keys, and the running one had some or
+    /// there was none.
+    fn tell_public(&self, default: Option<&DefaultSet>) {
+        let public = |default: &DefaultSet| default.api_keys.is_empty();
+        let was_public = self
+            .running
+            .iter()
+            .any(|entry| matches!(&entry.key, Some(LaneKey::Default(running)) if public(running)));
+        if default.is_some_and(public) && !was_public {
+            tracing::warn!(
+                flagSet = "default",
+                "reload: the flags block has no API keys: once its flags are read, it is served without an API key (public)"
+            );
+        }
+    }
+
+    /// Follow changed places, as semaphore `laneSet.follow`: the lanes of the places that are gone are stopped
     /// and joined, what they served is taken out of the snapshot, the lanes that stay keep their state and look again,
     /// and the new places get a lane of their own.
-    async fn follow(&mut self, template: &Loader, sources: Vec<SetSource>, next: &mut usize) {
-        let mut wanted: Vec<LaneKey> = Vec::new();
-        for spec in sources {
+    async fn follow(&mut self, template: &Loader, places: ReloadedPlaces, next: &mut usize) {
+        let ReloadedPlaces {
+            set_sources,
+            default_set,
+        } = places;
+        self.tell_public(default_set.as_ref());
+        self.redefine(default_set.as_ref());
+        // the flag set `default` is merged before every source
+        let mut wanted: Vec<LaneKey> = default_set.map(LaneKey::Default).into_iter().collect();
+        for spec in set_sources {
             let key = LaneKey::Source(spec);
             if !wanted.contains(&key) {
                 wanted.push(key);
@@ -416,10 +538,7 @@ impl Supervisor {
         }
         let (kept, gone): (Vec<Entry>, Vec<Entry>) = std::mem::take(&mut self.running)
             .into_iter()
-            .partition(|entry| {
-                matches!(entry.key, Some(LaneKey::Default(_)))
-                    || entry.key.as_ref().is_some_and(|key| wanted.contains(key))
-            });
+            .partition(|entry| entry.key.as_ref().is_some_and(|key| wanted.contains(key)));
         self.running = kept;
         // retired first: a check that waits for a removed place is done, not stopped with its lane
         if let Some(places) = &self.env.places {
@@ -434,29 +553,24 @@ impl Supervisor {
         }
         self.join(pending).await;
         self.count.live.store(self.running.len(), Ordering::SeqCst);
-        let mut order: Vec<(LaneKey, usize)> = self
-            .running
-            .iter()
-            .filter(|entry| matches!(entry.key, Some(LaneKey::Default(_))))
-            .filter_map(|entry| entry.key.clone().zip(entry.place))
-            .collect();
+        let mut order: Vec<(LaneKey, usize)> = Vec::with_capacity(wanted.len());
         let mut added = Vec::new();
         for key in wanted {
             let known = self
                 .running
                 .iter()
                 .find(|entry| entry.key.as_ref() == Some(&key));
-            let place = if let Some(entry) = known {
-                entry.wake.notify_one();
-                entry.place
-            } else {
-                *next = next.saturating_add(1);
-                added.push((key.clone(), *next));
-                if let Some(places) = &self.env.places {
-                    places.add(*next);
-                }
-                Some(*next)
-            };
+            let place = known.map_or_else(
+                || {
+                    *next = next.saturating_add(1);
+                    added.push((key.clone(), *next));
+                    Some(*next)
+                },
+                |entry| {
+                    entry.wake.notify_one();
+                    entry.place
+                },
+            );
             if let Some(place) = place {
                 order.push((key, place));
             }
@@ -466,6 +580,10 @@ impl Supervisor {
             let held = self.gather.held_for(&key);
             let mut lane = template.lane_of(key, place);
             lane.take_held(held);
+            // the gate is made only now: a follow that panicked earlier leaves no gate without a lane
+            if let Some(places) = &self.env.places {
+                places.add(place);
+            }
             self.spawn_lane(lane);
         }
     }
@@ -491,15 +609,15 @@ fn retire_idle(loader: &Loader, env: &Env) {
     }
 }
 
-/// The next changed source list; `None` when nothing will change it again. Never resolves without a sender.
-async fn changed_sources(
-    reload: Option<&mut watch::Receiver<Vec<SetSource>>>,
-) -> Option<Vec<SetSource>> {
-    let Some(sources) = reload else {
+/// The next changed places; `None` when nothing will change them again. Never resolves without a sender.
+async fn changed_places(
+    reload: Option<&mut watch::Receiver<ReloadedPlaces>>,
+) -> Option<ReloadedPlaces> {
+    let Some(places) = reload else {
         return std::future::pending().await;
     };
-    sources.changed().await.ok()?;
-    Some(sources.borrow_and_update().clone())
+    places.changed().await.ok()?;
+    Some(places.borrow_and_update().clone())
 }
 
 /// When the lanes of [`run_lanes`] run.
@@ -636,29 +754,59 @@ async fn restore_places(
     records
 }
 
-/// Merge what the lanes deliver and follow the source list until the stop.
+/// How long after a panic of a change of the places it is applied again.
+const FOLLOW_RETRY: Duration = Duration::from_secs(1);
+
+/// Merge what the lanes deliver and follow the source list until the stop. Each message is guarded on its own.
 async fn supervise(
     mut supervisor: Supervisor,
     loader: &Loader,
-    mut reload: Option<watch::Receiver<Vec<SetSource>>>,
+    mut reload: Option<watch::Receiver<ReloadedPlaces>>,
     (mut next, stop): (usize, &mut watch::Receiver<bool>),
     merged: &mut mpsc::Receiver<Sent>,
 ) {
+    let mut again: Option<BoxFuture<'static, ()>> = None;
     loop {
         tokio::select! {
             () = halted(stop) => break,
-            next_sources = changed_sources(reload.as_mut()) => match next_sources {
-                Some(sources) => supervisor.follow(loader, sources, &mut next).await,
+            next_places = changed_places(reload.as_mut()) => match next_places {
+                Some(places) => {
+                    let follow = supervisor.follow(loader, places, &mut next);
+                    // a follow that panicked may be half done: it is applied again from what the supervisor knows,
+                    // because an equal reload is not sent twice
+                    if guarded("flag source supervisor", follow).await.is_none() {
+                        let bound = Arc::clone(&supervisor.env.bound);
+                        again = Some(Box::pin(async move {
+                            pause("flag source supervisor", bound.as_ref(), FOLLOW_RETRY).await;
+                        }));
+                    }
+                }
                 None => reload = None,
             },
+            () = async {
+                match again.as_mut() {
+                    Some(wait) => wait.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                again = None;
+                if let Some(places) = reload.as_mut() {
+                    places.mark_changed();
+                }
+            }
             sent = merged.recv() => {
-                if let Some(Sent { key, out, merged }) = sent {
-                    let _ = merged.send(supervisor.gather.publish(&key, out));
+                // a lane that was stopped waits for no answer. What it left in the channel is dropped: a lane started
+                // since then may have the same key
+                if let Some(Sent { key, out, merged }) = sent.filter(|sent| !sent.merged.is_closed()) {
+                    // a publication that panics drops `merged`: the lane goes on and publishes at its next pass
+                    guarded_call("flag source supervisor", || {
+                        let _ = merged.send(supervisor.gather.publish(&key, out));
+                    });
                 }
             }
             ended = supervisor.set.join_next_with_id(), if !supervisor.set.is_empty() => {
                 if let Some(ended) = ended {
-                    supervisor.joined(ended);
+                    guarded_call("flag source supervisor", || supervisor.joined(ended));
                 }
             }
         }

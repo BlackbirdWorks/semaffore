@@ -6,15 +6,19 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/sdkwriter.rs"]
+pub mod sdkwriter;
+
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use base64::Engine as _;
+use sdkwriter::SdkWriter;
 use semaffore_testhelpers::{GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, free_port, wait_until};
 use serde_json::Value;
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
 const VALKEY_IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e";
 
@@ -60,7 +64,7 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
     (
         &["int/match-float-context"],
         &["body"],
-        "a float against an integer literal: semaphore compares by exact value since 39ac20a1c (#843), so 10.5 gt 10 holds; the pinned Go relay still truncates. Remove when the pin moves to a release that has the change",
+        "a float against an integer literal: semaphore compares by exact value since 39ac20a1c (#843), so 10.5 gt 10 holds; the change is in no release yet, and the pinned v1.15.0 still truncates. Remove when the pin moves to a release that has it",
     ),
 ];
 
@@ -193,6 +197,11 @@ look-flag:
 
 const SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: audiences, key: \"semaphore:segment:{beta}\", version: {value: \"1\"}}\n  - {name: staff, connection: audiences, mode: lookup, layout: set, key: \"semaphore:segment:{staff}\"}\n";
 
+/// The segments of the flag set that holds only a flag of a lookup segment: every key that the hash of the definition
+/// takes, with durations that are printed in another form than they are written.
+const LOOKUP_SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: vip, connection: audiences, mode: lookup, version: {value: \"7\"}, lru: {maxEntries: 100, shards: 4, ttl: 90s, negativeTtl: 1500ms, enabled: true, hold: false}}\n";
+const LOOKUP_FLAGS: &str = "vip-flag:\n  variations: {in: true, out: false}\n  targeting:\n    - {name: vip, query: 'targetingKey in segment(\"vip\")', variation: in}\n  defaultRule: {name: default, variation: out}\n";
+
 /// Flag files with one invalid flag each: semaphore refuses the whole file, so the flag set that names only it is
 /// absent and its key answers 401 (`flagcheck.Error`). The last row is not a finding (`onError` is no key of a flag)
 /// and is served.
@@ -219,15 +228,87 @@ const SINGLE_FILE_SETS: &[(&str, &str)] = &[
     ),
 ];
 
+/// Written once the corpus above has run: a public flag set changes what every request without a key is answered, and
+/// those rows are compared without one first. Who may read a flag set is semaphore `validateSetKeys`: it says
+/// `public: true` or has keys, never both.
+fn public_objects() -> Vec<(String, String)> {
+    let flag = |name: &str| {
+        format!(
+            "{name}-flag:\n  variations: {{on: true}}\n  defaultRule: {{name: default, variation: on}}\n"
+        )
+    };
+    let set = |name: &str, more: String| {
+        (
+            format!("sets/who-{name}.yaml"),
+            format!("name: {name}\n{more}flags:\n  - key: who/{name}.yaml\n"),
+        )
+    };
+    let flags = ["open", "unsaid", "both", "unknown", "same"]
+        .map(|name| (format!("who/{name}.yaml"), flag(name)));
+    // a second file of the name `open`: it comes after `who-open.yaml` by its object key, so it loses
+    let (_, body) = set("same", format!("apiKeys: [{}]\n", who_key("same")));
+    let same = (
+        "sets/who-zsame.yaml".to_owned(),
+        body.replace("name: same", "name: open"),
+    );
+    // the public flag set is written last: once it is served, every file above has been listed
+    let sets = [
+        set("unsaid", String::new()),
+        set(
+            "both",
+            format!("public: true\napiKeys: [{}]\n", who_key("both")),
+        ),
+        set(
+            "unknown",
+            format!("apiKeys: [{}]\nnope: 1\n", who_key("unknown")),
+        ),
+        same,
+        set("open", "public: true\n".to_owned()),
+    ];
+    flags.into_iter().chain(sets).collect()
+}
+
+fn who_key(name: &str) -> String {
+    format!("{}-{name}", decode(TENANT_B64))
+}
+
+fn public_corpus() -> Vec<Case> {
+    const CTX: &str = r#"{"context":{"targetingKey":"u1"}}"#;
+    let ev = |name: &str, flag: &str| {
+        case(
+            name,
+            "POST",
+            &format!("/ofrep/v1/evaluate/flags/{flag}-flag"),
+        )
+        .json(CTX)
+    };
+    let bulk = |name: &str| case(name, "POST", "/ofrep/v1/evaluate/flags").json(CTX);
+    vec![
+        ev("public/said-public-without-a-key", "open"),
+        ev("public/no-keys-and-not-said-public", "unsaid"),
+        ev("public/keys-and-said-public", "both"),
+        ev("public/keys-and-said-public-with-the-key", "both").key(&who_key("both")),
+        ev("public/unknown-field-with-the-key", "unknown").key(&who_key("unknown")),
+        bulk("public/bulk-without-a-key"),
+        bulk("public/bulk-with-the-key-of-a-refused-file").key(&who_key("both")),
+        bulk("public/bulk-with-the-key-of-a-file-that-lost-its-name").key(&who_key("same")),
+        case("public/readyz-with-unusable-files", "GET", "/readyz"),
+    ]
+}
+
 fn single_file_key(index: usize) -> String {
     format!("{}-single-{index}", decode(TENANT_B64))
+}
+
+fn lookup_set_key() -> String {
+    format!("{}-lookup", decode(TENANT_B64))
 }
 
 // The version headers name the build, which differs by design: both relays are told not to send them, so one that sends
 // them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
     format!(
-        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
+        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  inProcessEvaluation: true\n  collector: {{maxBodySize: 4KiB, maxEvents: 3}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
     )
 }
 
@@ -257,6 +338,8 @@ struct Case {
     inm: Inm,
     /// A header line written to the socket as it is: the client refuses to build a header with a control byte.
     raw_header: Option<&'static [u8]>,
+    /// The body is sent only when the relay asks for it: one that is refused unread is not written to a closed socket.
+    expect_continue: bool,
 }
 
 fn case(name: &str, method: &'static str, path: &str) -> Case {
@@ -268,6 +351,7 @@ fn case(name: &str, method: &'static str, path: &str) -> Case {
         body: None,
         inm: Inm::No,
         raw_header: None,
+        expect_continue: false,
     }
 }
 
@@ -301,6 +385,10 @@ impl Case {
     }
     fn raw_header(mut self, line: &'static [u8]) -> Self {
         self.raw_header = Some(line);
+        self
+    }
+    fn expect_continue(mut self) -> Self {
+        self.expect_continue = true;
         self
     }
     fn inm(mut self, inm: Inm) -> Self {
@@ -779,6 +867,24 @@ fn corpus() -> Vec<Case> {
         case("probe/livez", "GET", "/livez"),
         case("probe/readyz", "GET", "/readyz"),
         case("probe/startupz", "GET", "/startupz"),
+        case("path/doubled-slash-bulk", "POST", &format!("/{bulk}"))
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("path/doubled-slash-no-key", "POST", &format!("/{bulk}"))
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case(
+            "path/dot-segments-single",
+            "POST",
+            "/ofrep/./x/../v1//evaluate/flags/bool-flag",
+        )
+        .key(&k)
+        .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("path/trailing-slash-bulk", "POST", &format!("{bulk}/"))
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("path/trailing-slash-no-key", "POST", &format!("{bulk}/"))
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("path/doubled-slash-probe", "GET", "//startupz"),
         case("probe/head-readyz", "HEAD", "/readyz"),
         case("scope/info-not-on-main", "GET", "/info"),
         case("scope/metrics-not-on-main", "GET", "/metrics"),
@@ -803,6 +909,8 @@ fn corpus() -> Vec<Case> {
         );
     }
     v.extend(wire_cases(&k, one, bulk));
+    v.extend(collector_cases(&k, &wrong));
+    v.extend(in_process_cases(&k));
     // a flag key that is not UTF-8: authentication first, then one U+FFFD per bad byte
     let bad = format!("{one}a%ff%e2%82");
     let context = r#"{"context":{"targetingKey":"u1"}}"#;
@@ -936,6 +1044,146 @@ fn wire_cases(k: &str, one: &str, bulk: &str) -> Vec<Case> {
     v
 }
 
+/// The data collector. Both relays have the limits that [`bootstrap`] sets: a body of 4096 bytes, 3 events.
+fn collector_cases(k: &str, wrong: &str) -> Vec<Case> {
+    const PATH: &str = "/v1/data/collector";
+    const EVENT: &str = r#"{"kind":"feature","contextKind":"user","userKey":"u","creationDate":1680246000,"key":"bool-flag","variation":"enabled","value":true,"default":false,"version":"1","source":"PROVIDER_CACHE"}"#;
+    let list = |events: &[&str]| format!(r#"{{"meta":{{}},"events":[{}]}}"#, events.join(","));
+    let mut v: Vec<Case> = [
+        ("feature", list(&[EVENT])),
+        (
+            "tracking",
+            list(&[r#"{"kind":"tracking","key":"k","trackingEventDetails":{"value":1.5}}"#]),
+        ),
+        (
+            "foreign-flag",
+            list(&[r#"{"kind":"feature","key":"no-such-flag"}"#]),
+        ),
+        (
+            "wrong-type-of-a-member",
+            list(&[r#"{"kind":"feature","key":"bool-flag","userKey":5}"#]),
+        ),
+        ("null-event", list(&["null"])),
+        ("no-event", list(&[])),
+        ("at-the-limit-of-events", list(&[EVENT; 3])),
+        ("over-the-limit-of-events", list(&[EVENT; 4])),
+        ("number-as-an-event", list(&["5"])),
+        ("events-null", r#"{"events":null}"#.to_owned()),
+        ("no-events-member", "{}".to_owned()),
+        (
+            "names-in-another-case",
+            r#"{"EVENTS":[],"Meta":{}}"#.to_owned(),
+        ),
+        (
+            "metadata-that-is-a-number",
+            r#"{"meta":5,"events":[]}"#.to_owned(),
+        ),
+        (
+            "metadata-of-two-kinds",
+            r#"{"meta":{"a":1},"meta":{"a":"x"},"events":[]}"#.to_owned(),
+        ),
+        ("number-out-of-range", list(&[r#"{"value":1e999}"#])),
+        (
+            "number-out-of-range-in-an-unknown-member",
+            r#"{"x":1e999,"events":[]}"#.to_owned(),
+        ),
+        ("not-json", "{\"events\":[".to_owned()),
+        ("empty-body", String::new()),
+        (
+            "over-the-limit-of-the-body",
+            format!(r#"{{"events":[],"x":"{}"}}"#, "x".repeat(4096)),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, body)| {
+        case(&format!("collector/{name}"), "POST", PATH)
+            .key(k)
+            .json(&body)
+    })
+    .collect();
+    v.extend([
+        case("collector/content-type-text", "POST", PATH)
+            .key(k)
+            .raw(Some("text/plain"), &list(&[])),
+        case("collector/no-content-type", "POST", PATH)
+            .key(k)
+            .raw(None, &list(&[])),
+        case("collector/no-key", "POST", PATH).json(&list(&[EVENT])),
+        case("collector/wrong-key", "POST", PATH)
+            .key(wrong)
+            .json(&list(&[EVENT])),
+        case("collector/get", "GET", PATH).key(k),
+        case("collector/trailing-slash", "POST", "/v1/data/collector/")
+            .key(k)
+            .json(&list(&[])),
+    ]);
+    v
+}
+
+/// The routes that the in-process providers poll.
+fn in_process_cases(k: &str) -> Vec<Case> {
+    const CHANGE: &str = "/v1/flag/change";
+    const CONFIG: &str = "/v1/flag/configuration";
+    // the flag set of the last single file: it is served, and none of its flags uses a segment
+    let plain = single_file_key(SINGLE_FILE_SETS.len().saturating_sub(1));
+    let config = |name: &str, body: &str| case(name, "POST", CONFIG).key(k).json(body);
+    let over = format!("{{}}{}", " ".repeat(1 << 20));
+    let mut v = vec![
+        case("inprocess/change", "GET", CHANGE).key(&plain),
+        case("inprocess/change-head", "HEAD", CHANGE).key(&plain),
+        case("inprocess/change-of-snapshot-segment", "GET", CHANGE).key(k),
+        case("inprocess/change-post", "POST", CHANGE).key(k),
+        case("inprocess/change-no-key", "GET", CHANGE),
+        case("inprocess/every-flag", "POST", CONFIG)
+            .key(&plain)
+            .json("{}"),
+        config("inprocess/snapshot-segment", r#"{"flags":["snap-flag"]}"#),
+        config("inprocess/every-flag-with-segments", "{}"),
+        config("inprocess/lookup-segment", r#"{"flags":["look-flag"]}"#),
+        config(
+            "inprocess/list",
+            r#"{"flags":["json-flag","bool-flag","nope","bool-flag","escape-flag","float-list-flag"]}"#,
+        ),
+        config("inprocess/unknown-only", r#"{"flags":["nope"]}"#),
+        config("inprocess/list-of-another-type", r#"{"flags":3}"#),
+        config("inprocess/bad-body", "{"),
+        config("inprocess/over-the-limit", &over).expect_continue(),
+        case("inprocess/content-type", "POST", CONFIG)
+            .key(k)
+            .raw(Some("text/plain"), "{}"),
+        case("inprocess/no-key", "POST", CONFIG).json("{}"),
+        case("inprocess/get", "GET", CONFIG).key(k),
+        case("inprocess/change-of-lookup-segment", "GET", CHANGE).key(&lookup_set_key()),
+        case("inprocess/configuration-of-lookup-segment", "POST", CONFIG)
+            .key(&lookup_set_key())
+            .json("{}"),
+        config(
+            "inprocess/long-list",
+            &serde_json::json!({ "flags": vec!["bool-flag"; 20_000] }).to_string(),
+        ),
+    ];
+    for (name, inm) in [
+        ("fresh", Inm::Fresh),
+        ("weak", Inm::Around("W/", "")),
+        ("star", Inm::Star),
+        ("wrong", Inm::Wrong),
+    ] {
+        v.push(
+            case(&format!("inprocess/change-tag-{name}"), "GET", CHANGE)
+                .key(&plain)
+                .inm(inm),
+        );
+        v.push(
+            config(
+                &format!("inprocess/tag-{name}"),
+                r#"{"flags":["bool-flag"]}"#,
+            )
+            .inm(inm),
+        );
+    }
+    v
+}
+
 #[derive(Debug)]
 struct Reply {
     status: u16,
@@ -1001,6 +1249,51 @@ async fn send_raw(base: &str, c: &Case, line: &[u8]) -> Reply {
         .await
         .unwrap()
         .unwrap();
+    parse_answer(&answer)
+}
+
+/// The answer to a request that asks before it sends its body (`Expect: 100-continue`), read off the socket until the
+/// relay closes it. A client that writes a body over the limit at once can find the socket closed before it has read
+/// the refusal.
+async fn send_expecting(base: &str, c: &Case) -> Reply {
+    let address = base.strip_prefix("http://").unwrap();
+    let stream = tokio::net::TcpStream::connect(address).await.unwrap();
+    let mut stream = tokio::io::BufReader::new(stream);
+    let body = c.body.as_deref().unwrap_or_default();
+    let headers = c
+        .headers
+        .iter()
+        .fold(String::new(), |mut all, (name, value)| {
+            all.extend([name, ": ", value, "\r\n"]);
+            all
+        });
+    let head = format!(
+        "{} {} HTTP/1.1\r\nHost: {address}\r\n{headers}Content-Length: {}\r\nExpect: 100-continue\r\n\
+         Connection: close\r\n\r\n",
+        c.method,
+        c.path,
+        body.len()
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let answer = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut answer = vec![];
+        while !answer.ends_with(b"\r\n\r\n") {
+            assert_ne!(stream.read_until(b'\n', &mut answer).await.unwrap(), 0);
+        }
+        if answer.starts_with(b"HTTP/1.1 100 ") {
+            answer.clear();
+            // the relay may answer before it has read the last byte: what it answers is what is compared
+            let _ = stream.write_all(body).await;
+        }
+        stream.read_to_end(&mut answer).await.unwrap();
+        answer
+    })
+    .await
+    .unwrap();
+    parse_answer(&answer)
+}
+
+fn parse_answer(answer: &[u8]) -> Reply {
     let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
     let (head, body) = answer.split_at(end);
     let head = String::from_utf8_lossy(head);
@@ -1027,6 +1320,9 @@ async fn send_raw(base: &str, c: &Case, line: &[u8]) -> Reply {
 async fn ask(http: &reqwest::Client, base: &str, c: &Case) -> Reply {
     if let Some(line) = c.raw_header {
         return send_raw(base, c, line).await;
+    }
+    if c.expect_continue {
+        return send_expecting(base, c).await;
     }
     let tag = match c.inm {
         Inm::No => None,
@@ -1189,14 +1485,15 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         docker(&["exec", &valkey_id, "valkey-cli", "-p", &vp, "PING"]) == "PONG"
     })
     .await;
-    for (key, members) in [
-        ("semaphore:segment:{beta}", ["alice", "carol"]),
-        ("semaphore:segment:{staff}", ["bob", "dave"]),
-    ] {
-        let mut args = vec!["exec", &valkey_id, "valkey-cli", "-p", &vp, "SADD", key];
-        args.extend(members);
-        docker(&args);
-    }
+    // the segments as the Go SDK writes them
+    let written = SdkWriter::build().run(
+        valkey_port,
+        &[
+            serde_json::json!({"op": "set", "segment": "beta", "mode": "snapshot", "members": ["alice", "carol"]}),
+            serde_json::json!({"op": "set", "segment": "staff", "mode": "lookup", "members": ["bob", "dave"]}),
+        ],
+    );
+    assert_eq!(written.len(), 2, "one answer for each step");
 
     // the bucket, through the SDK as the other emulator rows do
     let word = decode(WORD_B64);
@@ -1221,6 +1518,17 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         ("flags/main.yaml".to_owned(), FLAGS.to_owned()),
         ("segs/segments.yaml".to_owned(), SEGMENTS.to_owned()),
     ];
+    objects.extend([
+        (
+            "sets/lookup.yaml".to_owned(),
+            format!(
+                "name: lookup\napiKeys: [{}]\nflags:\n  - key: lookup/flags.yaml\nsegments:\n  - key: lookup/segments.yaml\n",
+                lookup_set_key()
+            ),
+        ),
+        ("lookup/flags.yaml".to_owned(), LOOKUP_FLAGS.to_owned()),
+        ("lookup/segments.yaml".to_owned(), LOOKUP_SEGMENTS.to_owned()),
+    ]);
     for (index, (name, body)) in SINGLE_FILE_SETS.iter().enumerate() {
         objects.push((
             format!("sets/single-{index}.yaml"),
@@ -1232,16 +1540,7 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         objects.push((format!("single/{name}.yaml"), (*body).to_owned()));
     }
     for (key, body) in &objects {
-        admin
-            .put_object()
-            .bucket("diff")
-            .key(key)
-            .body(aws_sdk_s3::primitives::ByteStream::from(
-                body.as_bytes().to_vec(),
-            ))
-            .send()
-            .await
-            .unwrap();
+        put(&admin, key, body).await;
     }
 
     // one bootstrap file for both relays; only the listen address differs (`--listen` on the Go relay)
@@ -1335,12 +1634,29 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         .await;
     }
 
-    let cases = corpus();
+    let mut cases = corpus();
+    let public_from = cases.len();
+    cases.extend(public_corpus());
     let (mut equal, mut known) = (0_usize, 0_usize);
     let mut unexpected = String::new();
     let mut table = String::new();
     let mut seen = vec![false; KNOWN_DIFFERENCES.len()];
-    for c in &cases {
+    for (index, c) in cases.iter().enumerate() {
+        if index == public_from {
+            for (key, body) in public_objects() {
+                put(&admin, &key, &body).await;
+            }
+            let open = public_corpus().remove(0);
+            for (who, base) in [("go", &go_base), ("semaffore", &rs_base)] {
+                wait_for(&format!("{who} public flag set"), String::new, async || {
+                    send(&http, base, &open, None)
+                        .await
+                        .body
+                        .starts_with(b"{\"key\":\"open-flag\"")
+                })
+                .await;
+            }
+        }
         let go = ask(&http, &go_base, c).await;
         let rs = ask(&http, &rs_base, c).await;
         let cats = categories(&go, &rs);
@@ -1399,6 +1715,19 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         let tail: Vec<&str> = relay_log.lines().rev().take(10).collect();
         panic!("{unexpected}\nsemaffore log tail: {tail:?}");
     }
+}
+
+async fn put(admin: &aws_sdk_s3::Client, key: &str, body: &str) {
+    admin
+        .put_object()
+        .bucket("diff")
+        .key(key)
+        .body(aws_sdk_s3::primitives::ByteStream::from(
+            body.as_bytes().to_vec(),
+        ))
+        .send()
+        .await
+        .unwrap();
 }
 
 /// Bad settings of streams, in-process evaluation and the collector: the Go relay refuses each file, and semaffore

@@ -14,7 +14,6 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use fnv::FnvHasher;
 use jiff::Timestamp;
-use semaffore_config::{SegmentDefinition, gojson};
 use semaffore_eval::PreparedFlag;
 use tokio::sync::Notify;
 
@@ -42,15 +41,6 @@ fn hash_entry(name: &str, value: u64) -> u64 {
     let mut hasher = FnvHasher::default();
     mix_text(&mut hasher, name);
     hasher.write(&value.to_le_bytes());
-    hasher.finish()
-}
-
-/// The hash of a segment definition, its members included (semaphore `definitionHashes`).
-pub(crate) fn definition_hash(definition: &SegmentDefinition) -> u64 {
-    // a definition always has a JSON form; the name still tells the segment
-    let text = gojson::to_vec(definition).unwrap_or_else(|_| definition.name.clone().into_bytes());
-    let mut hasher = FnvHasher::default();
-    hasher.write(&text);
     hasher.finish()
 }
 
@@ -85,29 +75,9 @@ impl FlagSetState {
             let segments = self
                 .terms
                 .keys()
-                .filter_map(|key| Some(hash_entry(key, self.segment_signature(key)?)));
+                .filter_map(|key| Some(hash_entry(key, self.definition_signature(key)?)));
             flags.chain(segments).fold(0, u64::wrapping_add)
         })
-    }
-
-    /// The hash of the segments a flag uses: another one when the definition or a written member of one changes. None
-    /// for a flag that uses none and in a flag set without segments (semaphore `flagSignatures`).
-    fn segment_signature(&self, flag: &str) -> Option<u64> {
-        let segments = self.segments_of(flag)?;
-        let mut names: Vec<&str> = self
-            .terms
-            .get(flag)?
-            .iter()
-            .map(|term| term.name.as_str())
-            .collect();
-        names.sort_unstable();
-        names.dedup();
-        let mut hasher = FnvHasher::default();
-        for name in names {
-            mix_text(&mut hasher, name);
-            hasher.write(&segments.definition(name).unwrap_or(0).to_le_bytes());
-        }
-        Some(hasher.finish())
     }
 
     fn told(&self, key: &str, flag: &Arc<PreparedFlag>) -> ToldFlag {
@@ -116,7 +86,7 @@ impl FlagSetState {
             segments: self
                 .terms
                 .contains_key(key)
-                .then(|| self.segment_signature(key).unwrap_or(0)),
+                .then(|| self.definition_signature(key).unwrap_or(0)),
         }
     }
 }

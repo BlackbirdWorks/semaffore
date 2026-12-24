@@ -9,6 +9,7 @@ mod breaker;
 mod build;
 mod flight;
 mod info;
+mod inline;
 mod lru;
 mod meta;
 mod probe;
@@ -16,8 +17,9 @@ mod store;
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::RandomState;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
@@ -179,6 +181,7 @@ pub struct Stats {
     misses: AtomicU64,
     snapshot_loads: AtomicU64,
     meta_reads: AtomicU64,
+    member_lists: AtomicU64,
 }
 
 /// A copy of the counters.
@@ -435,9 +438,14 @@ pub struct SnapshotSpec {
     pub interval: Duration,
 }
 
+/// The set of a snapshot segment; none before the first load, and for a missing set that means unknown.
+pub(crate) type HeldMembers = Option<HashSet<String>>;
+
 struct SnapshotSegment {
     spec: SnapshotSpec,
-    members: ArcSwap<Option<HashSet<String>>>,
+    members: ArcSwap<HeldMembers>,
+    /// The sets that were published and may still be alive, for [`Segments::member_generations`].
+    generations: Mutex<Vec<Weak<HeldMembers>>>,
     seen_version: Mutex<Option<String>>,
     loaded: AtomicBool,
     /// The last refresh failed (`snap.failing`): the set answers STALE.
@@ -454,8 +462,8 @@ struct SnapshotSegment {
 
 /// Every segment of the relay.
 pub struct Segments {
-    /// The hash of each definition as it is written, with its members, by name.
-    definitions: HashMap<String, u64>,
+    /// What the segments files say of each segment, by name.
+    definitions: HashMap<String, Definition>,
     statics: HashMap<String, HashSet<String>>,
     // dynamic definitions whose connection serves no segments, with the connection
     rejected: BTreeMap<String, String>,
@@ -464,6 +472,8 @@ pub struct Segments {
     stores: HashMap<String, Arc<dyn Store>>,
     clock: Arc<dyn Ticker>,
     stats: Stats,
+    /// The key of the hashes by which the in-process providers' answers tell the same members again.
+    pub(crate) identity: RandomState,
     max_id: usize,
     meta: Mutex<MetaTable>,
     /// What the binding of these segments on each connection keeps between two ticks of the watcher.
@@ -477,6 +487,36 @@ pub struct Segments {
     checks: Vec<StoreCheck>,
     /// The check of each connection of segments that no file made; only the watcher reads it.
     probes: Mutex<HashMap<String, Arc<Mutex<Probe>>>>,
+}
+
+/// What the in-process providers are told of a segment definition.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Definition {
+    /// The hash of the definition as it is written, with its members.
+    pub(crate) hash: u64,
+    /// The mode of a segment that is in a store; none for one whose members are written in the file.
+    pub(crate) mode: Option<semaffore_config::Mode>,
+}
+
+/// Why the members of a segment are not written into a rule. It names no member.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum NoList {
+    #[error("the segment has no members in the relay")]
+    NoMembers,
+    #[error("the failure policy of the segment is not notMember")]
+    FailurePolicy,
+    #[error("the relay normalizes the ids of the segment")]
+    Normalized,
+    #[error("the segment is not loaded yet")]
+    NotLoaded,
+    #[error("a segment has {count} ids, the bound is {bound}")]
+    Ids { count: usize, bound: usize },
+    #[error("a member is longer than the {0} bytes that the relay looks up")]
+    LongMember(usize),
+    #[error("a segment has {size} bytes of ids, the bound is {bound}")]
+    Bytes { size: usize, bound: usize },
+    #[error(transparent)]
+    Member(semaffore_rules::NotWritable),
 }
 
 /// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).
@@ -872,6 +912,7 @@ impl Segments {
             stores: HashMap::new(),
             clock,
             stats: Stats::default(),
+            identity: RandomState::new(),
             meta: Mutex::new(MetaTable::default()),
             watch: Mutex::new(HashMap::new()),
             states: ConnStates::default(),
@@ -892,9 +933,14 @@ impl Segments {
         self.statics.contains_key(name)
     }
 
-    /// The hash of what the segments files say of `name`, its members included; none when nothing there defines it.
-    pub(crate) fn definition(&self, name: &str) -> Option<u64> {
+    /// What the segments files say of `name`; none when nothing there defines it.
+    pub(crate) fn definition(&self, name: &str) -> Option<Definition> {
         self.definitions.get(name).copied()
+    }
+
+    /// Is `name` a segment whose connection serves no segments?
+    pub(crate) fn is_rejected(&self, name: &str) -> bool {
+        self.rejected.contains_key(name)
     }
 
     /// Define a static segment.
@@ -1209,6 +1255,7 @@ impl Segments {
                 file: None,
                 spec,
                 members: ArcSwap::from_pointee(None),
+                generations: Mutex::default(),
                 seen_version: Mutex::new(None),
                 missing: AtomicBool::new(false),
                 loaded: AtomicBool::new(false),
@@ -1381,7 +1428,13 @@ impl Segments {
             (None, MissingKey::Unknown) => None,
         };
         snap.missing.store(missing, Ordering::Release);
-        snap.members.store(Arc::new(held));
+        let held = Arc::new(held);
+        if held.is_some() {
+            let mut generations = lock(&snap.generations);
+            generations.retain(|old| old.strong_count() > 0);
+            generations.push(Arc::downgrade(&held));
+        }
+        snap.members.store(held);
         *lock(&snap.seen_version) = version;
         snap.loaded.store(true, Ordering::Release);
         // a load that worked ends the failure, whichever path made it (semaphore `Holder.Refresh` stores a fresh state)
