@@ -4,9 +4,9 @@
 
 use arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
-use semaffore_rules::jsonlogic::is_json_logic;
+use semaffore_rules::jsonlogic::{MAX_JSONLOGIC_NODES, MAX_STEPS, is_json_logic};
 use semaffore_rules::limits::MAX_QUERY_BYTES;
-use semaffore_rules::{EvalContext, JsonLogic, Match, NoSegments, Query};
+use semaffore_rules::{EvalContext, JsonLogic, Match, NoSegments, Node, Query};
 use serde_json::{Map, Value};
 
 /// What the rule runs against. The rule itself is not part of it: it is the text before the first NUL of the input, so a
@@ -44,17 +44,27 @@ fuzz_target!(|data: &[u8]| {
         let Ok(query) = parsed else {
             continue;
         };
-        let first = query.evaluate(&ctx, &NoSegments);
-        let second = query.evaluate(&ctx, &NoSegments);
-        assert_eq!(first, second);
+        let first = query.evaluate_counted(&ctx, &NoSegments);
+        assert_eq!(first, query.evaluate_counted(&ctx, &NoSegments));
+        assert!(first.1 <= MAX_STEPS.saturating_mul(query.terms.len().max(1)));
+        if let Node::JsonLogic(logic) = &query.root {
+            assert!(logic.nodes() <= MAX_JSONLOGIC_NODES);
+        }
         let _ = query.matches(&ctx);
         let _ = query.subjects(&ctx);
     }
 
     let _ = is_json_logic(text);
-    if let Ok((logic, _terms)) = JsonLogic::compile(text) {
-        let first = logic.evaluate(&ctx, &mut |_| Ok(Match::No));
-        let second = logic.evaluate(&ctx, &mut |_| Ok(Match::No));
-        assert_eq!(first, second);
+    if let Ok((logic, terms)) = JsonLogic::compile(text) {
+        assert!(logic.nodes() <= MAX_JSONLOGIC_NODES);
+        let run = || {
+            logic.evaluate_counted(&ctx, &mut |index| {
+                assert!(index < terms.len(), "a term nobody named");
+                Ok(Match::No)
+            })
+        };
+        let (result, usage) = run();
+        assert_eq!(run(), (result, usage));
+        assert!(usage.steps <= MAX_STEPS);
     }
 });

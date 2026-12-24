@@ -255,6 +255,14 @@ f:
         1,
         "{told}"
     );
+    // the numbers an operator reads: the failure, that it was a limit, and what the costly rule took
+    let stats = failures.stats();
+    assert_eq!((stats.failures, stats.over_budget), (1, 1));
+    assert!(
+        stats.most_steps >= semaffore_eval::COSTLY_STEPS as u64 && stats.most_nodes > 0,
+        "{stats:?}"
+    );
+    assert!(told.contains("costly jsonlogic query"), "{told}");
 }
 
 #[tokio::test]

@@ -52,15 +52,17 @@ input spaces of the rules engine; how long they keep finding coverage is not mea
 
 | target | input | what must hold |
 |---|---|---|
-| `rule_expression` | text and a small context | no panic, the same answer twice |
-| `rule_compile` | text up to the size limits | the compiled size is within the stated limits |
+| `rule_expression` | text and a small context | no panic, the same answer twice, inside the step and node limits |
+| `rule_compile` | text up to, at and past the size limits | what is accepted is inside the stated limits, parses and evaluates the same twice |
 | `jsonlogic_structured` | a JSON Logic rule and a context from a grammar | every evaluation ends inside its budget, and what it did and made is within a stated multiple of what it was charged |
-| `query_structured` | a query and a context from a grammar | the segments of the rule are the ones it asks for, an error is never a match, versions order as `semver` does |
+| `query_structured` | a query and a context from a grammar, with lists at the element limit | the segments of the rule are the ones it asks for, the status of a lookup never changes the answer, a rule and its negation never both match, versions order as `semver` does |
 | `jsonlogic_recorded` | a row recorded from the Go library, and operations around it | the recorded answer |
 
 The grammars and the checks are in `crates/semaffore-testhelpers/src/rulecase/`: the tests of `semaffore-rules` run the
 same code on random bytes and on the seeds, with the stable toolchain. A seed of a structured target is JSON text:
-`{"rule": .., "context": {..}}`.
+`{"rule": .., "context": {..}}`. The `golden-*` seeds are the smallest set of the rules of the golden files of
+`semaffore-rules` that libFuzzer keeps for the same coverage (`-merge=1`). An input of `rule_compile` that starts with the
+byte `0xFF` is padded to a byte limit of a rule, or one past it.
 
 ## CI
 

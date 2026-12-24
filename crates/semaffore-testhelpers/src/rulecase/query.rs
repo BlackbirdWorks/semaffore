@@ -4,11 +4,11 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use arbitrary::{Result, Unstructured};
-use semaffore_rules::limits::MAX_SEGMENT_TERMS;
+use semaffore_rules::limits::{MAX_LIST_ELEMENTS, MAX_SEGMENT_TERMS};
 use semaffore_rules::version::Version;
 use semaffore_rules::{
-    EvalContext, EvalError, NoSegments, Query, SegmentAnswer, SegmentLookup, SegmentState,
-    SegmentStatus,
+    EvalContext, EvalError, Match, NoSegments, Node, Query, SegmentAnswer, SegmentLookup,
+    SegmentState, SegmentStatus,
 };
 use serde_json::{Map, Value};
 
@@ -68,12 +68,16 @@ pub struct Case {
     pub segments: Option<BTreeSet<&'static str>>,
     /// The attributes of the evaluation context.
     pub context: Map<String, Value>,
+    /// The rule holds more list elements than a query may: it must be refused.
+    pub over_elements: bool,
 }
 
 struct Builder<'i, 'b> {
     input: &'i mut Unstructured<'b>,
     text: String,
     segments: BTreeSet<&'static str>,
+    /// Elements of the long lists written so far.
+    elements: usize,
 }
 
 impl Builder<'_, '_> {
@@ -83,7 +87,13 @@ impl Builder<'_, '_> {
                 .text
                 .push_str(&self.input.arbitrary::<i64>()?.to_string()),
             1 => {
-                let count = self.input.int_in_range(0..=2000_usize)?;
+                // now and then a list at the element limit of a query, or one past it
+                let count = if self.elements == 0 && self.input.ratio(1, 64_u32)? {
+                    MAX_LIST_ELEMENTS.saturating_add(usize::from(self.input.arbitrary::<bool>()?))
+                } else {
+                    self.input.int_in_range(0..=2000_usize)?
+                };
+                self.elements = self.elements.saturating_add(count);
                 let item = self.input.choose(&["1", "\"a\"", "5.5"])?;
                 self.text.push('[');
                 self.text.push_str(&vec![*item; count].join(","));
@@ -143,6 +153,7 @@ impl Builder<'_, '_> {
 /// Answers every term the same way and notes what was asked.
 struct Lookup {
     state: SegmentState,
+    status: SegmentStatus,
     asked: RefCell<BTreeSet<String>>,
 }
 
@@ -151,7 +162,7 @@ impl SegmentLookup for Lookup {
         self.asked.borrow_mut().insert(segment.to_owned());
         SegmentAnswer {
             state: self.state,
-            status: SegmentStatus::Healthy,
+            status: self.status,
         }
     }
 }
@@ -171,6 +182,7 @@ impl Case {
                 rule,
                 segments: None,
                 context,
+                over_elements: false,
             });
         }
         let mut input = Unstructured::new(bytes);
@@ -179,9 +191,11 @@ impl Case {
             input: &mut input,
             text: String::new(),
             segments: BTreeSet::new(),
+            elements: 0,
         };
         builder.rule(DEPTH)?;
         Ok(Self {
+            over_elements: builder.elements > MAX_LIST_ELEMENTS,
             rule: builder.text,
             segments: Some(builder.segments),
             context,
@@ -196,35 +210,81 @@ impl Case {
         let context = EvalContext::new(&self.context, "user-1", true);
         for parsed in [Query::parse(&self.rule), Query::parse_rule(&self.rule)] {
             let Ok(query) = parsed else { continue };
+            assert!(!self.over_elements, "a list over the limit was accepted");
             let named: BTreeSet<&str> = query.terms.iter().map(|term| term.name.as_str()).collect();
             assert!(query.terms.len() <= MAX_SEGMENT_TERMS);
             if let Some(segments) = &self.segments {
                 assert_eq!(&named, segments, "the segments of {:?}", self.rule);
             }
-            for state in [
-                SegmentState::Member,
-                SegmentState::NotMember,
-                SegmentState::Unknown,
-            ] {
-                let lookup = Lookup {
-                    state,
-                    asked: RefCell::default(),
-                };
-                let first = query.evaluate(&context, &lookup);
-                assert_eq!(first, query.evaluate(&context, &lookup), "{:?}", self.rule);
-                let asked = lookup.asked.into_inner();
-                assert!(asked.iter().all(|name| named.contains(name.as_str())));
-            }
+            self.check_answers(&context, &query, &named);
+            check_negation(&context, &self.rule, &query);
             let want = if query.has_segments() {
                 Err(EvalError::SegmentsNotResolved)
             } else {
                 query
                     .evaluate(&context, &NoSegments)
-                    .map(|got| got == semaffore_rules::Match::Yes)
+                    .map(|got| got == Match::Yes)
             };
             assert_eq!(query.matches(&context), want, "{:?}", self.rule);
             assert_eq!(query.subjects(&context).len(), query.terms.len());
         }
+    }
+}
+
+impl Case {
+    /// Every answer a segment can give, a failed lookup among them: the same answer twice, only named segments asked,
+    /// and the status of a lookup never changes the answer, so a failed one never turns into a match of its own.
+    fn check_answers(&self, context: &EvalContext<'_>, query: &Query, named: &BTreeSet<&str>) {
+        for state in [
+            SegmentState::Member,
+            SegmentState::NotMember,
+            SegmentState::Unknown,
+        ] {
+            let answers = [
+                SegmentStatus::Healthy,
+                SegmentStatus::None,
+                SegmentStatus::StoreError,
+            ]
+            .map(|status| {
+                let lookup = Lookup {
+                    state,
+                    status,
+                    asked: RefCell::default(),
+                };
+                let first = query.evaluate(context, &lookup);
+                assert_eq!(first, query.evaluate(context, &lookup), "{:?}", self.rule);
+                let asked = lookup.asked.into_inner();
+                assert!(asked.iter().all(|name| named.contains(name.as_str())));
+                first
+            });
+            assert!(
+                answers.windows(2).all(|pair| pair.first() == pair.last()),
+                "the status of a lookup changed the answer of {:?}",
+                self.rule
+            );
+        }
+    }
+}
+
+/// A rule of the query language and its negation never both match: without segments exactly one does, unless both fail.
+fn check_negation(context: &EvalContext<'_>, rule: &str, query: &Query) {
+    if query.has_segments() || matches!(query.root, Node::JsonLogic(_)) {
+        return;
+    }
+    // over a limit of its text once wrapped: nothing to compare
+    let Ok(negated) = Query::parse(&format!("not ({rule})")) else {
+        return;
+    };
+    match (
+        query.evaluate(context, &NoSegments),
+        negated.evaluate(context, &NoSegments),
+    ) {
+        (Ok(plain), Ok(other)) => assert!(
+            (plain == Match::Yes) != (other == Match::Yes),
+            "{rule:?}: {plain:?} and, negated, {other:?}"
+        ),
+        (Err(plain), Err(other)) => assert_eq!(plain, other, "{rule:?}"),
+        (plain, other) => panic!("{rule:?}: {plain:?} and, negated, {other:?}"),
     }
 }
 

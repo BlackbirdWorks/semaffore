@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use semaffore_eval::RuleFailure;
+use semaffore_eval::{RuleCost, RuleFailure};
 
 use crate::ratelimit::{Elapsed, Monotonic};
 
@@ -32,6 +32,25 @@ pub struct RuleFailureLog {
     clock: Arc<dyn Elapsed>,
     // touched only by a failing evaluation; the lock keeps the count of a second exact at its turn
     window: Mutex<Window>,
+    // as `window`, for the lines about costly rules; touched only by a costly evaluation
+    costly_window: Mutex<Window>,
+    over_budget: AtomicU64,
+    most_steps: AtomicU64,
+    most_nodes: AtomicU64,
+}
+
+/// What the rules of the relay did that an operator may have to look at; all zero while every rule is cheap and
+/// evaluates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RuleStats {
+    /// Rule evaluations that failed, for an error or a limit.
+    pub failures: u64,
+    /// Those of them that reached a limit of work or memory.
+    pub over_budget: u64,
+    /// Most steps one costly rule evaluation took ([`semaffore_eval::COSTLY_STEPS`]).
+    pub most_steps: u64,
+    /// Most nodes of a costly rule that was evaluated.
+    pub most_nodes: u64,
 }
 
 impl std::fmt::Debug for RuleFailureLog {
@@ -64,6 +83,10 @@ impl RuleFailureLog {
             counter,
             clock: Arc::new(Monotonic::start()),
             window: Mutex::default(),
+            costly_window: Mutex::default(),
+            over_budget: AtomicU64::new(0),
+            most_steps: AtomicU64::new(0),
+            most_nodes: AtomicU64::new(0),
         }
     }
 
@@ -81,8 +104,8 @@ impl RuleFailureLog {
     }
 
     /// Whether a failure now may be told, and how many the second before left out (semaphore `failureBudget.admit`).
-    fn admit(&self) -> Option<u64> {
-        let mut window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+    fn admit(&self, window: &Mutex<Window>) -> Option<u64> {
+        let mut window = window.lock().unwrap_or_else(PoisonError::into_inner);
         let now = self.clock.elapsed();
         let new_second = window
             .start
@@ -109,7 +132,10 @@ impl RuleFailureLog {
     pub fn note(&self, flag_set: &str, flag: &str, failures: &[RuleFailure]) {
         for failure in failures {
             self.counter.fetch_add(1, Ordering::Relaxed);
-            let Some(left) = self.admit() else {
+            if failure.limit {
+                self.over_budget.fetch_add(1, Ordering::Relaxed);
+            }
+            let Some(left) = self.admit(&self.window) else {
                 continue;
             };
             let suppressed = (left > 0).then_some(left);
@@ -130,6 +156,42 @@ impl RuleFailureLog {
                     "error while evaluating the jsonlogic query: it does not match"
                 );
             }
+        }
+    }
+}
+
+impl RuleFailureLog {
+    /// Keep the numbers of a costly rule and tell where it is, at most five lines in a second. Nothing happens without
+    /// one.
+    pub fn note_cost(&self, flag_set: &str, flag: &str, cost: Option<RuleCost>) {
+        let Some(cost) = cost else {
+            return;
+        };
+        self.most_steps
+            .fetch_max(cost.steps as u64, Ordering::Relaxed);
+        self.most_nodes
+            .fetch_max(cost.nodes as u64, Ordering::Relaxed);
+        if let Some(left) = self.admit(&self.costly_window) {
+            tracing::warn!(
+                flag_set,
+                flag,
+                rule_index = cost.rule_index,
+                steps = cost.steps,
+                nodes = cost.nodes,
+                suppressed = (left > 0).then_some(left),
+                "costly jsonlogic query"
+            );
+        }
+    }
+
+    /// The numbers so far.
+    #[must_use]
+    pub fn stats(&self) -> RuleStats {
+        RuleStats {
+            failures: self.counter.load(Ordering::Relaxed),
+            over_budget: self.over_budget.load(Ordering::Relaxed),
+            most_steps: self.most_steps.load(Ordering::Relaxed),
+            most_nodes: self.most_nodes.load(Ordering::Relaxed),
         }
     }
 }

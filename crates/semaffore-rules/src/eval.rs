@@ -35,6 +35,9 @@ pub enum EvalError {
     /// text). The Go library has no such limit.
     #[error("jsonlogic: the rule needs more work than the limit allows")]
     JsonLogicLimit,
+    /// A JSON Logic evaluation that would make more bytes of values than [`crate::jsonlogic::MAX_PRODUCED_BYTES`].
+    #[error("jsonlogic: the rule builds a larger value than the limit allows")]
+    JsonLogicOutputLimit,
 }
 
 /// Membership of the subject in a segment, as the store answers it.

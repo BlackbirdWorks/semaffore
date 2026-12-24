@@ -2,6 +2,8 @@
 
 use jiff::Timestamp;
 use semaffore_config::{Flag, Rule};
+use semaffore_rules::ast::Node;
+use semaffore_rules::jsonlogic::{MAX_JSONLOGIC_NODES, MAX_STEPS};
 use semaffore_rules::{EvalContext, Query, SegmentAnswer, SegmentLookup, SegmentStatus};
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -101,6 +103,23 @@ pub struct RuleFailure {
     pub limit: bool,
 }
 
+/// Steps of one rule evaluation from which it is told as costly: a tenth of [`MAX_STEPS`].
+pub const COSTLY_STEPS: usize = MAX_STEPS / 10;
+
+/// Nodes of a compiled JSON Logic rule from which it is told as costly: a tenth of [`MAX_JSONLOGIC_NODES`].
+pub const COSTLY_NODES: usize = MAX_JSONLOGIC_NODES / 10;
+
+/// What a costly JSON Logic rule used: one that took [`COSTLY_STEPS`] or more, or has [`COSTLY_NODES`] or more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RuleCost {
+    /// Position of the rule in the targeting of the flag.
+    pub rule_index: usize,
+    /// Steps of this evaluation, of [`MAX_STEPS`].
+    pub steps: usize,
+    /// Nodes of the compiled rule, of [`MAX_JSONLOGIC_NODES`].
+    pub nodes: usize,
+}
+
 /// The answer. It borrows from the flag it was made from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome<'a> {
@@ -109,6 +128,9 @@ pub struct Outcome<'a> {
     /// The rules that could not be evaluated (a JSON Logic rule that fails or exceeds its budget): they did not match.
     /// Only the place of the rule is named, never the context or the document, so a caller can count or log it.
     pub rule_failures: Vec<RuleFailure>,
+    /// The costly rule of this evaluation that took the most steps, whether it matched or not. `None` for ordinary
+    /// rules.
+    pub costly_rule: Option<RuleCost>,
     /// Variation name; [`SDK_DEFAULT`] when the flag serves no variation.
     pub variation: Cow<'a, str>,
     /// The value of the variation (`None` when no variation is served).
@@ -145,6 +167,7 @@ impl Outcome<'_> {
         Outcome {
             segment_status: self.segment_status,
             rule_failures: self.rule_failures,
+            costly_rule: self.costly_rule,
             variation: owned(self.variation),
             value: self.value.map(|value| Cow::Owned(value.into_owned())),
             reason: self.reason,
@@ -234,6 +257,7 @@ impl Stage {
 fn unserved(stage: &Stage, reason: Reason) -> Outcome<'_> {
     Outcome {
         rule_failures: Vec::new(),
+        costly_rule: None,
         segment_status: SegmentStatus::None,
         variation: Cow::Borrowed(SDK_DEFAULT),
         value: None,
@@ -251,6 +275,7 @@ fn unserved(stage: &Stage, reason: Reason) -> Outcome<'_> {
 fn failed(stage: &Stage, code: ErrorCode, rule_failures: Vec<RuleFailure>) -> Outcome<'_> {
     Outcome {
         rule_failures,
+        costly_rule: None,
         error_code: Some(code),
         ..unserved(stage, Reason::Error)
     }
@@ -376,6 +401,7 @@ impl SegmentLookup for Reached<'_> {
 struct Tally {
     status: SegmentStatus,
     failures: Vec<RuleFailure>,
+    costly: Option<RuleCost>,
 }
 
 fn rule_matches(
@@ -403,6 +429,19 @@ fn rule_matches(
     if let Some(steps) = steps {
         steps.set(steps.get().saturating_add(taken));
     }
+    let nodes = match &query.root {
+        Node::JsonLogic(logic) => logic.nodes(),
+        _ => 0,
+    };
+    if (taken >= COSTLY_STEPS || nodes >= COSTLY_NODES)
+        && tally.costly.is_none_or(|most| taken > most.steps)
+    {
+        tally.costly = Some(RuleCost {
+            rule_index,
+            steps: taken,
+            nodes,
+        });
+    }
     if recorder.reached.get() {
         // the subjects are read once, however many questions follow
         let subjects = query.subjects(&eval_ctx);
@@ -425,7 +464,11 @@ fn rule_matches(
         Err(error) => {
             tally.failures.push(RuleFailure {
                 rule_index,
-                limit: error == semaffore_rules::EvalError::JsonLogicLimit,
+                limit: matches!(
+                    error,
+                    semaffore_rules::EvalError::JsonLogicLimit
+                        | semaffore_rules::EvalError::JsonLogicOutputLimit
+                ),
             });
             false
         }
@@ -678,6 +721,7 @@ fn on_stage<'a>(
     };
     Outcome {
         rule_failures: tally.failures,
+        costly_rule: tally.costly,
         segment_status: tally.status,
         value: stage.value(variation),
         variation: Cow::Borrowed(variation),

@@ -8,7 +8,8 @@ use std::sync::LazyLock;
 
 use arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
-use semaffore_rules::{EvalContext, Query};
+use semaffore_rules::jsonlogic::{MAX_JSONLOGIC_NODES, MAX_STEPS};
+use semaffore_rules::{EvalContext, NoSegments, Node, Query};
 use serde_json::{Map, Value, json};
 
 struct Row {
@@ -80,8 +81,20 @@ fuzz_target!(|data: &[u8]| {
     let Ok(query) = Query::parse(&rule.to_string()) else {
         panic!("a recorded rule does not parse: {rule}");
     };
+    if let Node::JsonLogic(logic) = &query.root {
+        assert!(logic.nodes() <= MAX_JSONLOGIC_NODES, "{rule}");
+    }
+    let context = EvalContext::new(&row.context, "user", false);
+    let (result, steps) = query.evaluate_counted(&context, &NoSegments);
+    assert_eq!(
+        query.evaluate_counted(&context, &NoSegments),
+        (result, steps),
+        "{rule}"
+    );
+    assert!(steps <= MAX_STEPS, "{rule}");
+    assert!(query.terms.is_empty(), "{rule}");
     let got = query
-        .matches(&EvalContext::new(&row.context, "user", false))
+        .matches(&context)
         .map_or_else(|_| Value::from("error"), Value::from);
     assert_eq!(got, row.want, "{rule}");
 });

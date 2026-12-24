@@ -4,13 +4,13 @@
 
 use proptest::prelude::*;
 use semaffore_rules::jsonlogic::{
-    BYTES_PER_STEP, MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_STEPS, Usage,
+    BYTES_PER_STEP, MAX_JSONLOGIC_BYTES, MAX_JSONLOGIC_NODES, MAX_PRODUCED_BYTES, MAX_STEPS, Usage,
 };
 use semaffore_rules::limits::{Limit, MAX_SEGMENT_TERMS};
 use semaffore_rules::{
     EvalContext, EvalError, JsonLogic, JsonLogicError, Match, ParseError, Query,
 };
-use semaffore_testhelpers::rulecase::{jsonlogic, query};
+use semaffore_testhelpers::rulecase::{compiled, jsonlogic, query};
 use serde_json::{Map, Value, json};
 
 /// The stack of a tokio worker thread, where a request is evaluated.
@@ -63,7 +63,10 @@ proptest! {
 #[cfg_attr(miri, ignore = "reads a directory, which Miri isolation refuses")]
 fn the_seeds_of_the_structured_targets_hold() {
     type Check = fn(&[u8]);
-    let rows: [(&str, Check); 2] = [
+    let rows: [(&str, Check); 3] = [
+        ("rule_compile", |seed| {
+            compiled::check(&compiled::text(seed))
+        }),
         ("jsonlogic_structured", |seed| {
             jsonlogic::Case::from_bytes(seed).unwrap().check();
         }),
@@ -250,7 +253,10 @@ fn any_operator_over_a_large_context_ends_in_its_budget() {
                         assert!(
                             matches!(
                                 result,
-                                Ok(_) | Err(EvalError::JsonLogic | EvalError::JsonLogicLimit)
+                                Ok(_)
+                                    | Err(EvalError::JsonLogic
+                                        | EvalError::JsonLogicLimit
+                                        | EvalError::JsonLogicOutputLimit)
                             ),
                             "{operator} of {name}: {result:?}"
                         );
@@ -369,5 +375,42 @@ fn each_limit_of_a_rule_is_met_and_refused_one_past_it() {
         );
         let error = Query::parse(&rule(max + 1)).map(|_| ()).unwrap_err();
         assert!(refused(&error, max + 1), "{name}: one past it: {error:?}");
+    }
+}
+
+/// A value larger than the output bound, asked for at once from a large context, is refused with an error of its own,
+/// before it is built; one under the bound runs out of steps instead.
+#[test]
+#[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
+fn a_value_over_the_output_bound_has_its_own_error() {
+    let set = json!({"set": [{"var": "obj"}, "k", 1]});
+    let rows = [
+        ("under the bound", 1 << 17, EvalError::JsonLogicLimit),
+        ("over the bound", 1 << 20, EvalError::JsonLogicOutputLimit),
+    ];
+    for (name, length, want) in rows {
+        let context = json!({"obj": {"list": vec![1; length]}});
+        let (result, usage) = counted(&set, &context);
+        assert_eq!(result, Err(want), "{name}: {usage:?}");
+        assert!(usage.bytes <= MAX_PRODUCED_BYTES, "{name}: {usage:?}");
+    }
+}
+
+/// The padded inputs of `rule_compile`: at a byte limit and one past it, for both forms of a rule.
+#[test]
+#[cfg_attr(miri, ignore = "slow under Miri; this crate forbids unsafe code")]
+fn a_rule_at_a_byte_limit_is_accepted_and_one_past_it_refused() {
+    let rows: [(&str, u8, &str, bool); 4] = [
+        ("JSON Logic at its limit", 0, r#"{"!":[1]}"#, true),
+        ("JSON Logic one past", 1, r#"{"!":[1]}"#, false),
+        ("query at its limit", 2, "a eq 1", true),
+        ("query one past", 3, "a eq 1", false),
+    ];
+    for (name, choice, rule, accepted) in rows {
+        let mut data = vec![0xFF, choice];
+        data.extend_from_slice(rule.as_bytes());
+        let text = compiled::text(&data);
+        assert_eq!(Query::parse(&text).is_ok(), accepted, "{name}");
+        compiled::check(&text);
     }
 }
