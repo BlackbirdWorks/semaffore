@@ -2572,14 +2572,15 @@ impl Op {
         let list = match args {
             Evaluated::List(list) => list,
             Evaluated::One(Val::Str(text)) => return Ok(Val::Str(text)),
-            Evaluated::One(value) => match value.items(env.budget)? {
-                Some(items) => items,
-                None => {
+            Evaluated::One(value) => {
+                if let Some(items) = value.items(env.budget)? {
+                    items
+                } else {
                     let text = value.to_text(env.budget)?;
                     env.budget.produce(text.len())?;
                     return Ok(Val::made_text(text.into_owned()));
                 }
-            },
+            }
         };
         let mut out = String::new();
         for item in &list {
