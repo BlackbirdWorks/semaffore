@@ -138,7 +138,23 @@ impl Serialize for Metadata<'_> {
 
 #[derive(Serialize)]
 struct Bulk<'a> {
-    flags: Vec<Item<'a>>,
+    flags: Items<'a>,
+}
+
+/// The items of a bulk answer, each made as the writer reaches it: no second list beside the outcomes.
+struct Items<'a> {
+    outcomes: &'a [(&'a str, Outcome<'a>)],
+    legacy_only: bool,
+}
+
+impl Serialize for Items<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(
+            self.outcomes
+                .iter()
+                .map(|(key, outcome)| item(key, outcome, self.legacy_only)),
+        )
+    }
 }
 
 #[derive(Serialize)]
@@ -765,10 +781,10 @@ pub async fn evaluate_bulk(
     drop(span);
     count_usage(&state, set.as_deref(), &wanted);
     let room = outcomes.len().saturating_mul(BULK_ITEM_BYTES);
-    let flags = outcomes
-        .iter()
-        .map(|(key, outcome)| item(key, outcome, legacy_only))
-        .collect();
+    let flags = Items {
+        outcomes: &outcomes,
+        legacy_only,
+    };
     let mut bytes = gojson::to_vec_sized(&Bulk { flags }, room).unwrap_or_default();
     bytes.push(b'\n');
     let tag = tag_of(&bytes);
