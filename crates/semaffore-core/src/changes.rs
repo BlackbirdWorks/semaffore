@@ -230,7 +230,7 @@ impl Difference {
 
     /// Whether no flag differs.
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.added.is_empty() && self.deleted.is_empty() && self.updated.is_empty()
     }
 

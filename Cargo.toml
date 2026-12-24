@@ -23,7 +23,7 @@ exclude = ["fuzz"]
 version = "0.1.0"
 edition = "2024"
 # the pinned toolchain of rust-toolchain.toml: change both together
-rust-version = "1.100.1"
+rust-version = "1.101.0"
 publish = false
 license = "MIT"
 
@@ -97,13 +97,18 @@ large_stack_frames = "deny"
 string_slice = "deny"
 clone_on_ref_ptr = "deny"
 
-# Release binaries carry no debug symbols; build and registry paths are remapped by the release build (.goreleaser.yaml).
+# line numbers for backtraces, without the debug info that makes a build and its cache large
+[profile.dev]
+debug = "line-tables-only"
+
+# Release binaries carry no debug symbols, and no build or registry path (`trim-paths`).
 # Whole-program optimisation: most of a request is library code (HTTP parsing, routing, runtime). Unwinding stays, the
 # panic catch needs it.
 [profile.release]
 strip = true
 lto = "fat"
 codegen-units = 1
+trim-paths = "object"
 
 # Pin libyaml-rs to our fork with the O(1)-amortized simple_keys scanner fix (closes #123; upstream yaml/yaml-serde#1).
 # Patching crates-io ensures both semaffore-yaml and yaml_serde share the single fixed libyaml-rs crate.
