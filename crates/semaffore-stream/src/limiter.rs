@@ -1,8 +1,10 @@
 //! The cap on open change streams: port of semaphore `stream.Limiter`.
 //!
 //! A stream takes a [`Slot`] for as long as it is open. The slot is given back when it is dropped, so every way a stream
-//! can end (the client left, a write failed, a handler panicked) releases it. Only opening and closing a stream takes
-//! the lock; a refusal that needs no exact count reads atomics alone, and an evaluation comes nowhere near it.
+//! can end (the client left, a write failed, a handler panicked) releases it. The lock is taken to open a stream, to
+//! close one, and once each by [`Limiter::drain`] and [`Limiter::end_all`] at the shutdown. The counts
+//! ([`Limiter::stats`], [`Limiter::open`]) and a refusal that needs no exact count read atomics alone, no holder waits
+//! on anything, and an evaluation comes nowhere near it.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -244,6 +246,17 @@ impl End {
     }
 }
 
+/// The counts of the book as last written under its lock, for readers that take none. Each is exact; they are read one
+/// by one, so together they are not one moment.
+#[derive(Default)]
+struct Gauges {
+    sse: AtomicU64,
+    websocket: AtomicU64,
+    keys: AtomicU64,
+    anonymous: AtomicU64,
+    peak: AtomicU64,
+}
+
 /// The open streams, under one lock: the cap is checked and the slot is taken in one step.
 #[derive(Default)]
 struct Book {
@@ -259,6 +272,17 @@ struct Book {
 impl Book {
     fn total(&self) -> u64 {
         u64::try_from(self.slots.len()).unwrap_or(u64::MAX)
+    }
+
+    fn publish(&self, gauges: &Gauges) {
+        gauges.sse.store(self.open.sse, Ordering::Release);
+        gauges
+            .websocket
+            .store(self.open.websocket, Ordering::Release);
+        let keys = u64::try_from(self.held.len()).unwrap_or(u64::MAX);
+        gauges.keys.store(keys, Ordering::Release);
+        gauges.anonymous.store(self.anonymous, Ordering::Release);
+        gauges.peak.store(self.peak, Ordering::Release);
     }
 
     const fn open_of(&mut self, transport: Transport) -> &mut u64 {
@@ -295,6 +319,7 @@ pub struct Limiter {
     book: Mutex<Book>,
     /// The number of open streams, for a refusal that takes no lock.
     total: AtomicU64,
+    gauges: Gauges,
     draining: AtomicBool,
     refused: Counters,
     /// When the last line about refusals was written, in nanoseconds of the clock plus one; zero for never.
@@ -313,7 +338,7 @@ impl fmt::Debug for Limiter {
 }
 
 impl Limiter {
-    /// A limiter with no open stream. `clock` paces the log line of the refusals, `jitter` spreads the delays.
+    /// A limiter with no open stream. `clock` times the drain and the log line of the refusals, `jitter` spreads the delays.
     #[must_use]
     pub fn new(caps: Caps, clock: Arc<dyn Elapsed>, jitter: Jitter) -> Self {
         Self {
@@ -323,6 +348,7 @@ impl Limiter {
             hasher: RandomState::new(),
             book: Mutex::default(),
             total: AtomicU64::new(0),
+            gauges: Gauges::default(),
             draining: AtomicBool::new(false),
             refused: Counters::default(),
             logged: AtomicU64::new(0),
@@ -388,6 +414,7 @@ impl Limiter {
         let total = book.total();
         book.peak = book.peak.max(total);
         self.total.store(total, Ordering::Release);
+        book.publish(&self.gauges);
         drop(book);
         Ok(Slot {
             limiter: Arc::clone(self),
@@ -494,22 +521,29 @@ impl Limiter {
                 anonymous_cap: of(Reason::AnonymousCap),
             }
         };
-        let book = self.book();
+        let read = |gauge: &AtomicU64| gauge.load(Ordering::Acquire);
         Stats {
-            open: book.open,
+            open: PerTransport {
+                sse: read(&self.gauges.sse),
+                websocket: read(&self.gauges.websocket),
+            },
             refused: PerTransport {
                 sse: refused(Transport::Sse),
                 websocket: refused(Transport::WebSocket),
             },
-            keys: u64::try_from(book.held.len()).unwrap_or(u64::MAX),
-            anonymous: book.anonymous,
-            peak: book.peak,
+            keys: read(&self.gauges.keys),
+            anonymous: read(&self.gauges.anonymous),
+            peak: read(&self.gauges.peak),
         }
     }
 
     /// Refuse new streams and end the open ones one by one, each at a random moment of `window`, so that the clients
-    /// connect to other replicas over the window and not at one instant. The waits add up to the window. A window of
-    /// zero ends no stream and waits for nothing: [`Self::end_all`] follows.
+    /// connect to other replicas over the window and not at one instant. A window of zero ends no stream and waits for
+    /// nothing: [`Self::end_all`] follows.
+    ///
+    /// The call lasts the window, whatever the number of streams. Each wait runs to the moment of its stream as the
+    /// clock of the limiter has it, so what one wait overshoots (a timer rounds up to a millisecond) comes off the next,
+    /// and a moment that has passed is not waited for. Semaphore adds the waits up instead (`stream.Limiter.Drain`).
     ///
     /// A dropped call stops the schedule; new streams stay refused.
     pub async fn drain(&self, window: Duration, waiter: &dyn Waiter) {
@@ -524,13 +558,19 @@ impl Limiter {
             .map(|end| (window.mul_f64(self.unit()), Arc::clone(end)))
             .collect();
         schedule.sort_by_key(|(at, _)| *at);
-        let mut elapsed = Duration::ZERO;
+        let start = self.clock.elapsed();
+        // never behind the last moment waited for, so a clock that stands still leaves the gaps of the schedule
+        let mut reached = Duration::ZERO;
         for (at, end) in schedule {
-            waiter.wait(at.saturating_sub(elapsed)).await;
-            elapsed = at;
+            reached = reached.max(self.clock.elapsed().saturating_sub(start));
+            if at >= reached {
+                waiter.wait(at.saturating_sub(reached)).await;
+                reached = at;
+            }
             end.tell();
         }
-        waiter.wait(window.saturating_sub(elapsed)).await;
+        reached = reached.max(self.clock.elapsed().saturating_sub(start));
+        waiter.wait(window.saturating_sub(reached)).await;
     }
 
     /// Refuse new streams and end every open one now. The slots stay taken until their streams have ended.
@@ -611,6 +651,7 @@ impl Slot {
         let open = book.open_of(self.transport);
         *open = open.saturating_sub(1);
         self.limiter.total.store(book.total(), Ordering::Release);
+        book.publish(&self.limiter.gauges);
         drop(book);
         self.end.tell();
     }

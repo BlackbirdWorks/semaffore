@@ -103,6 +103,15 @@ mod rows {
         }
     }
 
+    fn switching() -> Response {
+        Response::builder()
+            .status(StatusCode::SWITCHING_PROTOCOLS)
+            .header(header::CONNECTION, "upgrade")
+            .header(header::UPGRADE, "echo")
+            .body(Body::empty())
+            .expect("response")
+    }
+
     fn routes(ends: &Ends) -> Router {
         let (marked, plain, flood, upgraded) =
             (ends.clone(), ends.clone(), ends.clone(), ends.clone());
@@ -126,16 +135,23 @@ mod rows {
                 get(|| async { streamed(Body::from("short"), true) }),
             )
             .route(
+                "/idle",
+                get(|mut request: Request| async move {
+                    let upgrade = hyper::upgrade::on(&mut request);
+                    tokio::spawn(async move {
+                        // holds the connection and never touches it
+                        let _held = upgrade.await;
+                        std::future::pending::<()>().await;
+                    });
+                    switching()
+                }),
+            )
+            .route(
                 "/echo",
                 get(move |mut request: Request| async move {
                     let failed = upgraded.upgraded.lock().unwrap().take();
                     tokio::spawn(echo(hyper::upgrade::on(&mut request), failed));
-                    Response::builder()
-                        .status(StatusCode::SWITCHING_PROTOCOLS)
-                        .header(header::CONNECTION, "upgrade")
-                        .header(header::UPGRADE, "echo")
-                        .body(Body::empty())
-                        .expect("response")
+                    switching()
                 }),
             )
     }
@@ -395,13 +411,15 @@ mod rows {
     }
 
     async fn upgraded(address: SocketAddr) -> TcpStream {
+        upgraded_on(address, "/echo").await
+    }
+
+    async fn upgraded_on(address: SocketAddr, path: &str) -> TcpStream {
         let mut client = TcpStream::connect(address).await.expect("connect");
-        client
-            .write_all(
-                b"GET /echo HTTP/1.1\r\nHost: x\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n",
-            )
-            .await
-            .expect("write");
+        let head = format!(
+            "GET {path} HTTP/1.1\r\nHost: x\r\nConnection: upgrade\r\nUpgrade: echo\r\n\r\n"
+        );
+        client.write_all(head.as_bytes()).await.expect("write");
         let head = read_until(&mut client, "\r\n\r\n").await;
         assert!(head.starts_with("HTTP/1.1 101 "), "{head}");
         client
@@ -460,6 +478,28 @@ mod rows {
         let mut rest = Vec::new();
         let _ = client.read_to_end(&mut rest).await;
         assert!(rest.is_empty(), "closed");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_hard_stop_closes_an_upgraded_connection_whose_handler_is_idle() {
+        for h2c in [false, true] {
+            let server = start(
+                &Ends::default(),
+                Limits::api(h2c, DEFAULT_DRAIN).with_streams(),
+            )
+            .await;
+            let mut client = upgraded_on(server.address, "/idle").await;
+            let began = tokio::time::Instant::now();
+            server.end().await;
+            let took = began.elapsed();
+            assert!(
+                took >= DEFAULT_DRAIN && took < DEFAULT_DRAIN + SECOND,
+                "h2c {h2c}: {took:?}"
+            );
+            let mut rest = Vec::new();
+            let read = tokio::time::timeout(WRITE_TIMEOUT, client.read_to_end(&mut rest)).await;
+            assert!(matches!(read, Ok(Ok(0))), "h2c {h2c}: {read:?}");
+        }
     }
 
     /// Where HTTP/2 over cleartext is off it stays off, with and without streams.

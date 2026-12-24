@@ -30,6 +30,16 @@ ported and tested against semaphore's own documents. There is no server yet.
   it. The start is refused when the relay cannot run without the setting: flags or usage counts through a connection of
   a type with no adapter, Sentinel, a unix socket, `tls.serverName`, an S3 `caBundleFile`.
 
+## Shutdown time
+
+From the first stop signal the relay ends, at the latest, after
+
+    server.shutdown.drainDelay + server.shutdown.timeout + the drain window of the usage exporters + 3 s
+
+The number of open change streams is in none of these: they end one by one inside `drainDelay`, which lasts as long with
+many of them as with none, and a connection still open at the end of `timeout` is closed, upgraded ones included,
+whatever its handler is doing. The 3 s are the stop of OpenTelemetry. A second signal ends the shutdown at once.
+
 ## Known differences
 
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with

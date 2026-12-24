@@ -6,11 +6,12 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::convert::Infallible;
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{Shutdown, SocketAddr};
 use std::num::NonZeroUsize;
+use std::os::fd::AsFd;
 use std::pin::{Pin, pin};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -945,6 +946,9 @@ struct Requests {
     cut: AtomicBool,
     /// The socket is closed.
     closed: AtomicBool,
+    /// A second handle of the socket of a connection that was handed over, so the listener can close it whatever its
+    /// handler does.
+    socket: OnceLock<std::net::TcpStream>,
 }
 
 impl Requests {
@@ -961,6 +965,7 @@ impl Requests {
             writer: AtomicWaker::new(),
             cut: AtomicBool::new(false),
             closed: AtomicBool::new(false),
+            socket: OnceLock::new(),
         }
     }
 
@@ -1035,7 +1040,7 @@ impl Requests {
 }
 
 /// A connection that a handler took over: in flight until its socket is closed. Dropped before that, when the listener
-/// stops hard, it closes the socket.
+/// stops hard, it closes the socket through its own handle: the handler need not read or write for that.
 struct HandedOver {
     connection: Arc<Requests>,
     listener: Arc<Flight>,
@@ -1054,7 +1059,14 @@ impl HandedOver {
 impl Drop for HandedOver {
     fn drop(&mut self) {
         self.listener.requests.fetch_sub(1, Ordering::AcqRel);
+        // before the close, so a handler that the close wakes is told the listener ended the connection
         self.connection.cut.store(true, Ordering::Release);
+        if !self.connection.closed.load(Ordering::Acquire)
+            && let Some(socket) = self.connection.socket.get()
+        {
+            // a peer that already left is no failure
+            let _ = socket.shutdown(Shutdown::Both);
+        }
         self.connection.reader.wake();
         self.connection.writer.wake();
     }
@@ -1438,14 +1450,45 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
     }
 }
 
-impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
+/// The TCP socket under a connection.
+trait Socket {
+    fn tcp(&self) -> &TcpStream;
+}
+
+impl Socket for TcpStream {
+    fn tcp(&self) -> &TcpStream {
+        self
+    }
+}
+
+impl Socket for Secured {
+    fn tcp(&self) -> &TcpStream {
+        &self.get_ref().0.inner
+    }
+}
+
+impl<S: Socket> Guarded<S> {
+    /// Keeps a second handle of the socket once a handler takes the connection over; its answer 101 is written here
+    /// first. Without the handle the listener could not close the connection, so the write fails instead.
+    fn hold_socket(&self) -> std::io::Result<()> {
+        if self.write_seen != HANDED_OVER || self.requests.socket.get().is_some() {
+            return Ok(());
+        }
+        let handle = self.inner.tcp().as_fd().try_clone_to_owned()?;
+        // only the holder of the stream comes here, so nothing was set since the look
+        let _ = self.requests.socket.set(handle.into());
+        Ok(())
+    }
+}
+
+impl<S: AsyncWrite + Socket + Unpin> AsyncWrite for Guarded<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         self.register_writer(cx);
-        if let Err(error) = self.check_write() {
+        if let Err(error) = self.check_write().and_then(|()| self.hold_socket()) {
             return Poll::Ready(Err(error));
         }
         let written = Pin::new(&mut self.inner).poll_write(cx, data);
@@ -1454,7 +1497,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         self.register_writer(cx);
-        if let Err(error) = self.check_write() {
+        if let Err(error) = self.check_write().and_then(|()| self.hold_socket()) {
             return Poll::Ready(Err(error));
         }
         let flushed = Pin::new(&mut self.inner).poll_flush(cx);
@@ -1571,7 +1614,7 @@ fn limit_of(
 
 async fn run<I, S>(speaks: Speaks, conn: Conn<I>, service: S, served: Served)
 where
-    I: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    I: AsyncRead + AsyncWrite + Socket + Unpin + Send + 'static,
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {

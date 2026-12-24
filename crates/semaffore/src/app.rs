@@ -638,7 +638,8 @@ struct Signals {
 /// The drain delay: the relay keeps serving while the load balancers notice `/readyz`.
 ///
 /// New change streams are refused from the start of it, and the open ones end one by one inside it (semaphore
-/// `relay.drain`).
+/// `relay.drain`). It lasts `delay`, whatever the number of open streams, so the shutdown from the first signal takes
+/// at most `drainDelay + timeout + exporter drain window + TELEMETRY_BOUND`.
 ///
 /// ```
 /// use std::time::Duration;
