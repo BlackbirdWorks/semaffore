@@ -10,6 +10,7 @@ use arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
 use semaffore_rules::jsonlogic::{MAX_JSONLOGIC_NODES, MAX_STEPS};
 use semaffore_rules::{EvalContext, NoSegments, Node, Query};
+use semaffore_testhelpers::rulecase::differential;
 use serde_json::{Map, Value, json};
 
 struct Row {
@@ -24,6 +25,8 @@ static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
     include_str!("../../crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl")
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        // a case of a known difference from the library is not compared
+        .filter(|row| differential::known(&row["rule"], &row["context"]).is_none())
         .filter_map(|mut row| {
             let (rule, want) = if row["want"] == "error" {
                 (row["rule"].take(), row["want"].take())
