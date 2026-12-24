@@ -235,3 +235,38 @@ async fn sharing_lasts_as_long_as_a_flag_set_names_the_segment_and_follows_the_d
         "nothing is held once the last flag set is gone"
     );
 }
+
+// the request path finds the state of its connection without a lock: many evaluations at once, of three flag sets on one
+// connection, answer as one does, and the store is asked once for each id whatever the number of askers
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parallel_lookups_of_several_flag_sets_ask_the_store_once_for_each_id() {
+    let rig = rig();
+    let yaml = "segments:\n  - {name: held, connection: v, mode: lookup, lru: {hold: false}}\n";
+    let mut sets = Vec::new();
+    for _ in 0..3 {
+        sets.push(flag_set(&rig.setup, yaml).await);
+    }
+    let before = rig.store.calls();
+    let asked = [
+        ("alice", SegmentState::Member),
+        ("bob", SegmentState::Member),
+        ("carol", SegmentState::NotMember),
+        ("dave", SegmentState::NotMember),
+    ];
+    for round in ["cold", "cached"] {
+        let start = Arc::new(tokio::sync::Barrier::new(48));
+        let mut tasks = tokio::task::JoinSet::new();
+        for (set, (id, want)) in (0..48).map(|at| (&sets[at % 3], asked[at / 3 % 4])) {
+            let (set, start) = (Arc::clone(set), Arc::clone(&start));
+            tasks.spawn(async move {
+                start.wait().await;
+                (id, ask(&set, "held", id).await, want)
+            });
+        }
+        while let Some(done) = tasks.join_next().await {
+            let (id, got, want) = done.unwrap();
+            assert_eq!(got, want, "{round}: {id}");
+        }
+        assert_eq!(rig.store.calls() - before, 4, "{round}");
+    }
+}
