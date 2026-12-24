@@ -81,6 +81,7 @@ fn setup(stores: &[(&str, Arc<dyn Store>)], states: ConnStates) -> SegmentSetup 
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     }
 }
 

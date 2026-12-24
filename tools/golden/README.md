@@ -92,3 +92,16 @@ the test once (it writes `jsonlogic_inputs.jsonl` into the target's `tmp` direct
     cd <semaphore> && GOWORK=off go run <semaffore>/tools/golden/jsonlogic/main.go < <inputs> > <rows>
 
 A larger count or another seed, recorded the same way, searches for new differences.
+
+## Segment ids
+
+`segment_ids/` (its own module, pinned to a semaphore version) calls `resolver.KeyWithin` and records `ids.jsonl` (raw
+id, `normalize`, `maxIdBytes`, the key or the refusal `tooLong` or `empty`) and `code_points.jsonl` (under `trimLower`,
+each Unicode code point whose key as an id is not itself; the test takes the rest as unchanged). The first line of each
+file names the semaphore version the rows came from. Usage, from `tools/golden/segment_ids`:
+
+    GOWORK=off go run . ../../../crates/semaffore/tests/fixtures/segment_ids
+
+To move to another semaphore commit: `go get github.com/blackbirdworks/semaphore@<commit>`, then run it again.
+`cargo test -p semaffore --test segment_normalize` asserts every row: the named rows from a bootstrap file, by the id the
+store is asked for.

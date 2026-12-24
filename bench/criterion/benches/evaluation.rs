@@ -65,6 +65,7 @@ fn flag_set(flags_yaml: &str) -> FlagSetState {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     };
     let document = must(semaffore_testhelpers::segments_document(&segments_file(
         "segments:\n  - {name: beta, connection: v, mode: lookup}\n",

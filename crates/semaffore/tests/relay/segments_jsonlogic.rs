@@ -54,6 +54,7 @@ async fn rig(store: &Arc<MemoryStore>) -> Rig {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
     });
     prepared.loader.pass().await;
     prepared.serve().await
