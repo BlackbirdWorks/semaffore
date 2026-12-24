@@ -1040,17 +1040,32 @@ impl ValkeyStore {
         Ok((link, dial))
     }
 
-    /// Make the store of a connection with the deployment settings of `options`. The connection is made lazily: a
-    /// store that is down never fails this call.
+    /// The refusals of [`connect_with`](Self::connect_with) that need no secret, no file and no network. It calls
+    /// this first, so whoever asks here gets the start's answer.
     ///
     /// # Errors
     /// [`ValkeyBuildError`] for settings that cannot be used.
-    pub async fn connect_with(
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Connection};
+    /// use semaffore_valkey::{GlideOptions, ValkeyBuildError, ValkeyStore};
+    ///
+    /// let bootstrap = Bootstrap::from_yaml_with(
+    ///     "version: 2\nconnections:\n  one: {type: file, path: .}\n  two: {type: valkey, addresses: [localhost:1], tls: {enable: true, serverName: x}}\nflags: {sources: [{connection: one, key: a.yaml}]}\n",
+    ///     &Default::default(),
+    /// )?;
+    /// let Some(Connection::Valkey(connection)) = bootstrap.connections.get("two") else {
+    ///     return Err("no valkey connection".into());
+    /// };
+    /// let refused = ValkeyStore::rules("two", connection, &GlideOptions::default());
+    /// assert!(matches!(refused, Err(ValkeyBuildError::NotSupported(..))));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn rules(
         name: &str,
         conn: &ValkeyConnection,
         options: &GlideOptions,
-        var: &Lookup,
-    ) -> Result<Self, ValkeyBuildError> {
+    ) -> Result<(), ValkeyBuildError> {
         if conn.sentinel.is_some() {
             return Err(ValkeyBuildError::NotSupported(name.to_owned(), "sentinel"));
         }
@@ -1064,6 +1079,24 @@ impl ValkeyStore {
         if conn.addresses.is_empty() {
             return Err(ValkeyBuildError::NoAddress(name.to_owned()));
         }
+        for address in &conn.addresses {
+            split_address(name, address)?;
+        }
+        Ok(())
+    }
+
+    /// Make the store of a connection with the deployment settings of `options`. The connection is made lazily: a
+    /// store that is down never fails this call.
+    ///
+    /// # Errors
+    /// [`ValkeyBuildError`] for settings that cannot be used.
+    pub async fn connect_with(
+        name: &str,
+        conn: &ValkeyConnection,
+        options: &GlideOptions,
+        var: &Lookup,
+    ) -> Result<Self, ValkeyBuildError> {
+        Self::rules(name, conn, options)?;
         let lookup_timeout = conn
             .lookup_timeout
             .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get);

@@ -15,6 +15,7 @@
 //! - what is wrong is told by `Loader::tell_problems`: once while it lasts, after a second complete pass for content
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
+pub mod check;
 mod offload;
 mod prefetch;
 
@@ -130,6 +131,24 @@ type ObjectId = (String, String);
 type ParseOf = (ObjectId, Version);
 /// The parse of one kind of document: the object it read, given back with the result.
 type Parsing<T> = Offload<ParseOf, (Object, Result<T, Refusal>)>;
+/// The file and the reason that `/info` lists a problem under: semaphore names the flag set file, and for one of its
+/// files says which one in the reason.
+fn told_as<'a>(name: &'a str, problem: &'a Problem) -> (&'a str, String) {
+    let file = problem.owner.as_deref().unwrap_or(name);
+    let part = name
+        .strip_prefix(file)
+        .and_then(|rest| rest.strip_prefix(" / "));
+    let reason = part.map_or_else(
+        || problem.reason.clone(),
+        |part| format!("{part}: {}", problem.reason),
+    );
+    (file, reason)
+}
+
+// what the pass warns of the segments of a flag set it serves; `check` says the same words
+const UNDEFINED_SEGMENT: &str = "the rule uses a segment that is not defined: it matches nobody";
+const REJECTED_DEFINITIONS: &str = "dynamic segment definitions rejected: the connections cannot serve them, the others are applied";
+
 /// The flags of a file, its unknown keys, its queries, and how many flags the engine rejected.
 type FlagsParsed = (Flags, UnknownKeys, Queries, usize);
 /// The connection, key and prefix of a flag source entry.
@@ -161,6 +180,8 @@ struct Problem {
     flag_set: Option<String>,
     /// The label of the flag set file that names the file (a child only).
     owner: Option<String>,
+    /// The kind of the file and its identity, for [`Loader::check`] to read it again.
+    object: Option<(FileKind, ObjectId)>,
 }
 
 impl Problem {
@@ -347,19 +368,50 @@ const fn invalid(reason: String) -> (ProblemKind, String) {
     (ProblemKind::Invalid, reason)
 }
 
+/// What a file of a problem holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileKind {
+    /// A flag set file.
+    Set,
+    /// A flag file.
+    Flags,
+    /// A segments file.
+    Segments,
+    /// No file: a connection that cannot be used.
+    Connection,
+}
+
+impl FileKind {
+    /// The word of the kind in a label.
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Set => "set",
+            Self::Flags => "flags",
+            Self::Segments => "segments",
+            Self::Connection => "connection",
+        }
+    }
+}
+
 /// A file that a flag set file names: what it holds, for its label, and the object.
 struct Child<'a> {
-    of: &'a str,
+    of: FileKind,
     id: &'a ObjectId,
 }
 
 impl<'a> Child<'a> {
     const fn flags(id: &'a ObjectId) -> Self {
-        Self { of: "flags", id }
+        Self {
+            of: FileKind::Flags,
+            id,
+        }
     }
 
     const fn segments(id: &'a ObjectId) -> Self {
-        Self { of: "segments", id }
+        Self {
+            of: FileKind::Segments,
+            id,
+        }
     }
 }
 
@@ -1265,6 +1317,8 @@ pub struct Loader {
     segment_ids: HashMap<String, BTreeSet<ObjectId>>,
     // undefined segments that a warning was logged for: (flag set, flag, segment)
     warned_undefined: BTreeSet<(String, String, String)>,
+    // the flag sets that were last told to have rejected definitions, with how many
+    told_rejected: BTreeMap<String, usize>,
     // flag set and connection that an error was logged for
     told_unusable: BTreeSet<(String, String)>,
     // the problems of the pass that is running by the name of the file, and the keys of the ones that were told (a
@@ -1342,6 +1396,8 @@ pub struct Loader {
     // what the last pass of a lane ended with, until the lane takes it to deliver it
     outbox: Option<LaneOut>,
     reload: Option<watch::Receiver<ReloadedPlaces>>,
+    /// The problems of the files of a flag set that failed as a whole, which the log does not tell one by one.
+    collapsed: BTreeMap<String, Vec<(String, Problem)>>,
 }
 
 impl std::fmt::Debug for Loader {
@@ -1458,6 +1514,7 @@ impl Loader {
             built_segments: HashMap::new(),
             segment_ids: HashMap::new(),
             warned_undefined: BTreeSet::new(),
+            told_rejected: BTreeMap::new(),
             told_unusable: BTreeSet::new(),
             pass_problems: BTreeMap::new(),
             problem_events: 0,
@@ -1495,6 +1552,7 @@ impl Loader {
             lane: None,
             outbox: None,
             reload: None,
+            collapsed: BTreeMap::new(),
         }
     }
 
@@ -2120,6 +2178,7 @@ impl Loader {
                 kept,
                 flag_set: None,
                 owner: None,
+                object: Some((FileKind::Set, id.clone())),
             },
         );
     }
@@ -2171,6 +2230,7 @@ impl Loader {
             kept,
             flag_set: Some(owner.set_name.to_owned()),
             owner: Some(owner.set_label.to_owned()),
+            object: None,
         };
         let name = child_label(owner, of, id);
         self.unlisted_problems.insert(name.clone());
@@ -2186,7 +2246,7 @@ impl Loader {
         kept: bool,
     ) {
         self.note(
-            child_label(owner, of, id),
+            child_label(owner, of.word(), id),
             Problem {
                 kind: problem.0,
                 reason: problem.1,
@@ -2194,6 +2254,7 @@ impl Loader {
                 kept,
                 flag_set: Some(owner.set_name.to_owned()),
                 owner: Some(owner.set_label.to_owned()),
+                object: Some((of, id.clone())),
             },
         );
     }
@@ -2395,7 +2456,7 @@ impl Loader {
         self.note_child(
             owner,
             Child {
-                of: "connection",
+                of: FileKind::Connection,
                 id: &id,
             },
             invalid(reason),
@@ -2414,7 +2475,7 @@ impl Loader {
         self.note_child(
             owner,
             Child {
-                of: "connection",
+                of: FileKind::Connection,
                 id: &id,
             },
             invalid(reason),
@@ -3624,6 +3685,7 @@ impl Loader {
             kept: self.held_of(def).is_some(),
             flag_set: Some(def.name.clone()),
             owner: Some(def.label.clone()),
+            object: None,
         };
         self.note(def.label.clone(), problem);
         true
@@ -3661,6 +3723,7 @@ impl Loader {
                     kept: self.held_of(def).is_some(),
                     flag_set: Some(owner.set_name.to_owned()),
                     owner: Some(owner.set_label.to_owned()),
+                    object: None,
                 };
                 self.note(child_label(owner, kind, &id), problem);
                 return true;
@@ -3751,7 +3814,7 @@ impl Loader {
         for (flag, segment) in std::mem::take(&mut self.made.undefined) {
             let found = (set.to_owned(), flag, segment);
             if self.warned_undefined.insert(found.clone()) {
-                tracing::warn!(flag_set = %set, flag = %found.1, segment = %found.2, "the rule uses a segment that is not defined: it matches nobody");
+                tracing::warn!(flag_set = %set, flag = %found.1, segment = %found.2, "{UNDEFINED_SEGMENT}");
             }
         }
         let Some((files, rejected, handle)) = self.made.provider.take() else {
@@ -3762,7 +3825,8 @@ impl Loader {
         }
         if rejected > 0 {
             // no segment name: it is user data
-            tracing::warn!(flag_set = %set, rejected, "dynamic segment definitions rejected: the connections cannot serve them, the others are applied");
+            tracing::warn!(flag_set = %set, rejected, "{REJECTED_DEFINITIONS}");
+            self.told_rejected.insert(set.to_owned(), rejected);
         }
         handle.0.declare_uses();
         self.declared.insert(set.to_owned(), files);
@@ -4224,6 +4288,13 @@ impl Loader {
                 let name = file.strip_prefix(&prefix).unwrap_or(file);
                 format!("{name}: {}", problem.reason)
             });
+        let dropped = self
+            .pass_problems
+            .iter()
+            .filter(|(file, _)| file.starts_with(&prefix))
+            .map(|(file, problem)| (file.clone(), problem.clone()))
+            .collect::<Vec<_>>();
+        self.collapsed.insert(def.label.clone(), dropped);
         self.pass_problems
             .retain(|file, _| !file.starts_with(&prefix));
         // the flag set file takes the place of its files, also of an entry that could not be listed
@@ -4259,6 +4330,7 @@ impl Loader {
                     kept,
                     flag_set: Some(def.name.clone()),
                     owner: None,
+                    object: None,
                 },
             );
         }
@@ -4996,17 +5068,9 @@ impl Loader {
 
     /// What is wrong with the files of this place.
     fn place_report(&self) -> PlaceReport {
-        // semaphore names the flag set file, and for one of its files says which one in the reason
         let mut invalid: BTreeMap<&str, InvalidFile> = BTreeMap::new();
         for (name, problem) in &self.pass_problems {
-            let file = problem.owner.as_deref().unwrap_or(name);
-            let part = name
-                .strip_prefix(file)
-                .and_then(|rest| rest.strip_prefix(" / "));
-            let reason = part.map_or_else(
-                || problem.reason.clone(),
-                |part| format!("{part}: {}", problem.reason),
-            );
+            let (file, reason) = told_as(name, problem);
             invalid.entry(file).or_insert_with(|| InvalidFile {
                 file: file.to_owned(),
                 reason,
@@ -5032,6 +5096,7 @@ impl Loader {
         twice.insert(def.name.clone());
         if let Some(loser) = &def.file {
             let claimed = lanes::Claimed::Name(&def.name);
+            // the files of one lane are of one place: the other one is not of an earlier place
             let file = lanes::lost_file(claimed, loser, first, false);
             self.twice_files.push(file);
         }
@@ -5147,6 +5212,7 @@ impl Loader {
         self.found_set_files = None;
         self.incomplete = false;
         self.round.begin();
+        self.collapsed.clear();
         self.twice_files.clear();
         let defs = Box::pin(self.discover(&mut failures)).await;
         let unlisted = self.nothing_listed();

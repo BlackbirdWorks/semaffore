@@ -13,7 +13,7 @@ use crate::describe;
 
 use crate::reload::{ReloadFile, ReloadTarget, Reloader};
 use crate::signals::{Drain, Signals, spawn_signals};
-use crate::wire::{Parts, WireError, check_roots, from_bootstrap, with_cache};
+use crate::wire::{Parts, WireError, check_roots, from_bootstrap, offline_rules, with_cache};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides, Tracing};
 use semaffore_core::flush::Flusher;
 use semaffore_core::guard::{guarded, pause};
@@ -91,21 +91,13 @@ pub enum RunError {
 }
 
 impl RunError {
-    /// The text for the operator on stderr. A YAML error is shown by its position only: serde quotes the offending
-    /// value, which could be a secret. Every other error names the key path and holds no value.
+    /// The text for the operator on stderr. It names the key path and, for a YAML error, what was expected and the
+    /// position; it holds no value of the file.
     #[must_use]
     pub fn report(&self) -> String {
         match self {
-            Self::Config(ConfigError::Yaml(error)) => error.location().map_or_else(
-                || "bootstrap file: not valid YAML or does not fit the model".to_owned(),
-                |at| {
-                    format!(
-                        "bootstrap file: yaml: not valid at line {} column {} (the value is not shown)",
-                        at.line(),
-                        at.column()
-                    )
-                },
-            ),
+            // the text names the key and what was expected, never a value of the file
+            Self::Config(error @ ConfigError::Yaml(_)) => format!("bootstrap file: {error}"),
             Self::Read(_)
             | Self::Config(_)
             | Self::Wire(_)
@@ -275,7 +267,11 @@ fn make_loader(
 }
 
 /// The loader with what the bootstrap file bounds: flag set files of a place, and span attribute headers of a flag.
-fn bounded(loader: Loader, max_objects: Option<usize>, refused_headers: &[String]) -> Loader {
+pub(crate) fn bounded(
+    loader: Loader,
+    max_objects: Option<usize>,
+    refused_headers: &[String],
+) -> Loader {
     loader
         .with_max_objects(max_objects)
         .with_refused_span_headers(refused_headers)
@@ -334,6 +330,7 @@ pub async fn run_with(
     logging(&bootstrap);
     // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
     let hangup = signal(SignalKind::hangup());
+    offline_rules(&bootstrap).await?;
     // semaphore builds every file store at the start and refuses a root that is not a directory
     check_roots(&bootstrap).await?;
     let (telemetry, parts) = wired(&bootstrap, variables, var.as_ref()).await?;

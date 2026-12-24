@@ -112,13 +112,24 @@ pub(crate) fn resource(
 /// here: the value is not used and not quoted (it can carry a token), the default endpoint of the SDK stands.
 pub(crate) fn usable_endpoint(endpoint: Option<&str>) -> Option<&str> {
     let endpoint = endpoint?;
-    if endpoint.contains("://") {
+    let Some(warning) = endpoint_warning(endpoint) else {
         return Some(endpoint);
-    }
-    tracing::warn!(
-        "observability.tracing.otlpEndpoint is not a URL (host:port needs the gRPC protocol, which this relay does not speak): the default OTLP endpoint is used"
-    );
+    };
+    tracing::warn!("{warning}");
     None
+}
+
+/// What is told of an `observability.tracing.otlpEndpoint` that the exporter cannot use. The value is not in the text.
+///
+/// ```
+/// assert!(semaffore_otel::endpoint_warning("http://localhost:4318").is_none());
+/// assert!(semaffore_otel::endpoint_warning("localhost:4317").is_some());
+/// ```
+#[must_use]
+pub fn endpoint_warning(endpoint: &str) -> Option<&'static str> {
+    (!endpoint.contains("://")).then_some(
+        "observability.tracing.otlpEndpoint is not a URL (host:port needs the gRPC protocol, which this relay does not speak): the default OTLP endpoint is used",
+    )
 }
 
 /// The URL of an OTLP signal for a base endpoint.

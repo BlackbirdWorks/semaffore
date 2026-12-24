@@ -1,6 +1,7 @@
 //! The run of the `semaffore` relay binary.
 
 pub mod app;
+pub mod check;
 pub mod describe;
 pub mod environment;
 pub mod reload;
