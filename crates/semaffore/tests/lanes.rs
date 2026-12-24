@@ -4995,6 +4995,54 @@ async fn a_reload_that_removes_every_key_never_serves_what_was_behind_them() {
     }
 }
 
+/// What a new place takes over from a removed one was read under keys, also when the new place never reads the file
+/// with valid keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flag_set_taken_over_by_a_reload_is_never_served_without_a_key() {
+    const BODY: &str = "flags:\n  - key: f.yaml\n  - key: g.yaml\n";
+    const SECRET: &str =
+        "secret-flag:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    let key = decoded(SERVED_KEY);
+    let double = Double::new(&format!("apiKeys: [{key}]\n{BODY}"), SECRET);
+    double.put("g.yaml", ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    let keyed = || rig.registry.load().resolve(&key).is_some();
+    rig.tick_until("keyed", keyed).await;
+    let settle = async || {
+        for _ in 0..3 {
+            let next = rig.status.passes().saturating_add(1);
+            rig.schedule.tick();
+            rig.passes(next).await;
+        }
+    };
+
+    double.put("sets/x.yaml", &format!("apiKeys: [{key}, {key}]\n{BODY}"));
+    rig.respell();
+    rig.tick_until("the keys are refused", || !keyed()).await;
+    settle().await;
+    double.put(
+        "sets/x.yaml",
+        &format!("public: true\napiKeys: ['']\n{BODY}"),
+    );
+    settle().await;
+    double
+        .unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push("f.yaml");
+    double.put("sets/x.yaml", &format!("public: true\n{BODY}"));
+    let public = || rig.registry.load().public().is_some();
+    rig.tick_until("public", public).await;
+    settle().await;
+    let snapshot = rig.registry.load();
+    let leaked = snapshot
+        .public()
+        .is_some_and(|set| set.flags.contains_key("secret-flag"));
+    assert!(!leaked, "the flag read under the keys");
+    assert_eq!(snapshot.public().map(|set| set.flags.len()), Some(1));
+    rig.stopped().await;
+}
+
 /// A pass of the new block that the request limit cuts does not serve what the dropped pass of the old block read.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_pass_does_not_serve_what_a_dropped_pass_read() {
