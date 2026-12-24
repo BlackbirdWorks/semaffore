@@ -7,6 +7,7 @@ use std::time::Duration;
 use semaffore_config::{
     AdminKey, ApiKey, Bootstrap, Connection, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, Entry, ExporterKind,
     FileConnection, Listener, Protocol, Role, S3Connection, Secret, Startup, Tls, ValkeyConnection,
+    shown_name,
 };
 use thiserror::Error;
 
@@ -25,7 +26,8 @@ use semaffore_core::source::Source;
 use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_core::usage::{UsageLedger, UsageSink};
 use semaffore_file::{FileSource, StateDir};
-use semaffore_http::server::{Settings, StoreWait};
+use semaffore_http::listen::Connections;
+use semaffore_http::server::{ListenerConnections, Settings, StoreWait};
 use semaffore_http::spanattr::SpanEntries;
 use semaffore_http::tls::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
 use semaffore_s3::{S3BuildError, S3Source};
@@ -151,15 +153,15 @@ pub struct Parts {
 pub async fn admin_keys(bootstrap: &Bootstrap, var: &Lookup) -> Result<Vec<ApiKey>, WireError> {
     let mut keys = Vec::with_capacity(bootstrap.auth.admin_keys.len());
     for (index, key) in bootstrap.auth.admin_keys.iter().enumerate() {
-        let text = match key {
-            AdminKey::Plain(text) => Some(text.clone()),
+        match key {
+            AdminKey::Plain(plain) => keys.push(plain.clone()),
             AdminKey::Secret(secret) => {
-                semaffore_core::secret::resolve_secret_with(Some(secret), var)
+                let text = semaffore_core::secret::resolve_secret_with(Some(secret), var)
                     .await
-                    .map_err(|_| WireError::AdminKey(index))?
+                    .map_err(|_| WireError::AdminKey(index))?;
+                keys.extend(text.map(ApiKey::from));
             }
-        };
-        keys.extend(text.map(ApiKey::from));
+        }
     }
     Ok(keys)
 }
@@ -290,6 +292,9 @@ async fn build_valkey(
     options: &GlideOptions,
     var: &Lookup,
 ) -> Result<Built, WireError> {
+    if valkey.password.is_some() && !valkey.tls.as_ref().is_some_and(|tls| tls.enable) {
+        tracing::warn!(connection = %name, "valkey password is sent without TLS");
+    }
     let store = Arc::new(
         Box::pin(ValkeyStore::connect_with(name, valkey, options, var))
             .await?
@@ -526,6 +531,14 @@ fn settings_of(
         span_entries: Arc::new(span_entries(bootstrap)),
         store_wait: Arc::new(store_wait(bootstrap)),
         snapshot_wait: Arc::new(start_wait(bootstrap)),
+        collector: semaffore_http::collect::Limits {
+            body_bytes: server.collector.max_body_size(),
+            events: server.collector.max_events(),
+        },
+        connections: ListenerConnections {
+            api: connections_of(bootstrap, Role::Api),
+            ops: connections_of(bootstrap, Role::Ops),
+        },
         ..defaults
     })
 }
@@ -928,6 +941,12 @@ fn speaks_h2c(bootstrap: &Bootstrap, role: Role) -> bool {
     listener_of(bootstrap, role).is_some_and(|(_, l)| l.protocols.contains(&Protocol::H2c))
 }
 
+/// The connections of the listener of `role`, none open yet, with its `maxConnections`.
+fn connections_of(bootstrap: &Bootstrap, role: Role) -> Arc<Connections> {
+    let cap = listener_of(bootstrap, role).and_then(|(_, listener)| listener.connection_cap());
+    Arc::new(Connections::new(cap))
+}
+
 /// The listener of a role, with its position in the file: the api listener is the one without the role `ops`.
 fn listener_of(bootstrap: &Bootstrap, role: Role) -> Option<(usize, &Listener)> {
     bootstrap
@@ -1035,16 +1054,18 @@ fn pem_secret(
         (None, Some(name)) => (name, true),
         (None, None) => return Err(fail("not set".to_owned())),
     };
-    let value = var(name).ok_or_else(|| fail(format!("environment variable {name} is not set")))?;
+    let shown = shown_name(name);
+    let value =
+        var(name).ok_or_else(|| fail(format!("environment variable {shown} is not set")))?;
     let text = if encoded {
         // semaphore `decodeBase64`: either alphabet, padded or not, white space anywhere (`base64` wraps its lines)
         semaffore_core::secret::decode_base64(&value)
-            .ok_or_else(|| fail(format!("environment variable {name} is not valid base64")))?
+            .ok_or_else(|| fail(format!("environment variable {shown} is not valid base64")))?
     } else {
         value
     };
     if text.trim().is_empty() {
-        return Err(fail(format!("environment variable {name} is empty")));
+        return Err(fail(format!("environment variable {shown} is empty")));
     }
     Ok(text.into_bytes())
 }

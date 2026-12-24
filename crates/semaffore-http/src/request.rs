@@ -93,7 +93,7 @@ fn unicode_escape(text: &[u8]) -> Option<u32> {
 }
 
 /// A surrogate escape that has no partner becomes `�`, as Go reads it; a pair stays. Only strings are looked at.
-fn mend_surrogates(text: &str) -> Cow<'_, str> {
+pub(crate) fn mend_surrogates(text: &str) -> Cow<'_, str> {
     if !text.contains("\\u") {
         return Cow::Borrowed(text);
     }

@@ -1,0 +1,1 @@
+{"rule": {"var": ["x", {"substr": ["a"]}, 0]}, "context": {"x": 1}}

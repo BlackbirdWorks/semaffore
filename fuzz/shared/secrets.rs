@@ -1,0 +1,128 @@
+//! The marker written where a bootstrap file holds a secret, in the right shape or a wrong one.
+
+use yaml_serde::{Mapping, Value};
+
+use crate::marker::{MARKER, Marked};
+
+/// `text`, a bootstrap file, with the marker written where one of its secret-bearing settings stands: in its place,
+/// in a wrong shape, as a map key, or as the user information of an address. `None` without such a setting.
+pub fn secret_setting(text: &str) -> Option<Marked> {
+    if text.contains('*') && text.contains('&') {
+        return None;
+    }
+    let mut document: Value = yaml_serde::from_str(text).ok()?;
+    let count = settings(&mut document, "", &mut |_| {});
+    let sum: usize = text.bytes().map(usize::from).sum();
+    let wanted = sum.checked_rem(count)?;
+    let form = sum / count;
+    let mut at = 0;
+    settings(&mut document, "", &mut |setting| {
+        if at == wanted {
+            setting.write(form);
+        }
+        at += 1;
+    });
+    let text = yaml_serde::to_string(&document).ok()?;
+    Some(Marked { text, secret: true })
+}
+
+/// A text the relay logs about an accepted document holds no secret.
+pub fn check_told(marked: &Marked, told: &str) {
+    assert!(
+        !marked.secret || !told.contains(MARKER),
+        "a secret of the document is told: {told}"
+    );
+}
+
+/// A place of a bootstrap file where a secret can be written.
+enum Setting<'a> {
+    /// A secret or a list of secrets.
+    Secret(&'a mut Value),
+    /// An address, which can carry user information.
+    Address(&'a mut Value),
+    /// `auth`, where a mis-indented admin key is a key.
+    Auth(&'a mut Mapping),
+    /// A `client` block, free-form.
+    Client(&'a mut Mapping),
+}
+
+impl Setting<'_> {
+    fn write(self, form: usize) {
+        let marker = || Value::String(MARKER.to_owned());
+        let keyed = |value: Value| Value::Mapping(Mapping::from_iter([(marker(), value)]));
+        match self {
+            Self::Secret(value) => {
+                *value = match form % 6 {
+                    0 => marker(),
+                    1 => Value::Sequence(vec![marker()]),
+                    2 => keyed(Value::Null),
+                    3 => keyed(marker()),
+                    4 => Value::Sequence(vec![keyed(Value::Null)]),
+                    _ => Value::String(format!("x, expected {MARKER}")),
+                };
+            }
+            Self::Address(value) => {
+                let text = match form % 3 {
+                    0 => format!("http://u:{MARKER}@h:1"),
+                    1 => format!("https://{MARKER}@h"),
+                    _ => format!("u:{MARKER}@h:1"),
+                };
+                let text = Value::String(text);
+                *value = if value.is_sequence() {
+                    Value::Sequence(vec![text])
+                } else {
+                    text
+                };
+            }
+            Self::Auth(map) => {
+                map.insert(marker(), marker());
+            }
+            Self::Client(map) => {
+                map.insert(Value::String("Password".to_owned()), marker());
+            }
+        }
+    }
+}
+
+/// Visit every secret-bearing setting, in the order of the document; how many there are. User data is left alone.
+fn settings(value: &mut Value, parent: &str, visit: &mut impl FnMut(Setting<'_>)) -> usize {
+    match value {
+        Value::Sequence(items) => items
+            .iter_mut()
+            .map(|item| settings(item, parent, visit))
+            .sum(),
+        Value::Mapping(map) => map
+            .iter_mut()
+            .map(|(key, item)| match key.as_str().unwrap_or_default() {
+                "contextEnrichment" | "meta" => 0,
+                "apiKeys" | "adminKeys" | "password" | "accessKeyId" | "secretAccessKey"
+                | "sessionToken" | "externalId" => {
+                    visit(Setting::Secret(item));
+                    1
+                }
+                "key" if parent == "tls" => {
+                    visit(Setting::Secret(item));
+                    1
+                }
+                "endpoint" | "stsEndpoint" | "otlpEndpoint" | "addresses" => {
+                    visit(Setting::Address(item));
+                    1
+                }
+                name @ ("auth" | "client") => {
+                    let Value::Mapping(inner) = item else {
+                        return 0;
+                    };
+                    visit(if name == "auth" {
+                        Setting::Auth(inner)
+                    } else {
+                        Setting::Client(inner)
+                    });
+                    1 + settings(item, name, visit)
+                }
+                name => settings(item, name, visit),
+            })
+            .sum(),
+        Value::Tagged(tagged) => settings(&mut tagged.value, parent, visit),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => 0,
+    }
+}

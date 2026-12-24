@@ -8,13 +8,27 @@ A Rust re-implementation of one use case of the Go feature flag relay
 YAML or Valkey, and answer OpenFeature clients over OFREP.
 
 Status: phase 1. The YAML document model of the bootstrap file, flag set files, flag files and segments files is
-ported and tested against semaphore's own documents. There is no server yet.
+ported and tested against semaphore's own documents, and the relay serves OFREP from them.
+
+Parity baseline: semaphore v1.15.0. CI runs that release and this relay over the same stores and compares their
+answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted differences).
 
 ## Scope
 
 - YAML configuration only; the same files that semaphore loads load unchanged.
 - Flag sources: S3. Segments: static, YAML, Valkey (lookup and snapshot).
-- Client API: OFREP only (single and bulk evaluation, API keys, flag sets, ETag, probes).
+- Client API: OFREP (single and bulk evaluation, API keys, flag sets, ETag, probes) and the data collector.
+- `POST /v1/data/collector` takes the evaluations and tracking events that GO Feature Flag providers send, with the
+  limits of `server.collector` (`maxBodySize`, 1MiB; `maxEvents`, 20000). This relay has no exporter of such events, so
+  they are checked and dropped, and the answer is `{"ingestedContentCount":0}`, as from semaphore with a usage exporter
+  only. Evaluations that a provider makes in its own process are not part of the usage counts: those hold what the relay
+  evaluated. With OpenTelemetry metrics on, `semaffore.collector.events` counts the events by `outcome`.
+  One request: a body of at most `maxBodySize`, read into a buffer whose capacity is never more than that. One flag set:
+  its read buffers take at most `maxBodySize`, until their bodies are decoded. All in flight: the read buffers take at
+  most four times `maxBodySize`, and at most `maxBodySize` bytes of body are decoded at a time; a body that does not fit
+  is answered 503 `Service Unavailable`. What this and decoding hold stays under 45 times `maxBodySize` (45MiB at the
+  default), derived from the types, not measured; not counted are the old buffer while one is moved to a larger one and
+  what the HTTP layer holds. No exporter exists yet; the copies for one, and the events it is handed, will come on top.
 - The routes that in-process GO Feature Flag providers poll: `GET /v1/flag/change`, and `POST /v1/flag/configuration`
   with `server.inProcessEvaluation: true` (off by default: it answers 404). The members of a static segment and of a
   loaded snapshot segment are written into the rules of the flag, for a flag set with an API key and within the
@@ -26,8 +40,32 @@ ported and tested against semaphore's own documents. There is no server yet.
   The Java and JavaScript server ones were run in remote mode only: their cases, written for in-process mode, fail alike
   here and on semaphore, so they are not tested here. The JavaScript web provider does not work with this relay: it reads
   `/v1/allflags`, which this relay does not have (it was not run).
-- Valkey usage export, Prometheus metrics, OpenTelemetry tracing on an ops port, hot reload, config sync.
+- Valkey usage export, OpenTelemetry metrics and tracing, counters in `/info` on the ops port, hot reload, config sync.
+  There is no Prometheus endpoint.
 - `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
+
+## Connection limit
+
+`maxConnections` of a listener is the most connections it holds open at once. It is off by default (unset or `0`).
+
+```yaml
+server:
+  listeners:
+    - name: api
+      address: ":1031"
+      maxConnections: 5000
+```
+
+- At the limit a new connection waits in the queue of the kernel and is served once another closes. It is not refused.
+- At the limit of a TLS listener, a handshake that is 3 seconds old is closed (the oldest first, one at a time), so
+  silent clients do not hold the places for the whole handshake timeout.
+- An idle kept-alive connection and a TLS handshake in progress count too. A proxy in front holds many connections by
+  design: set the limit well above what it keeps, or its requests wait.
+- The probes on the same listener wait too. Put them on an ops listener without a limit; the relay warns at the start
+  when the only listener has a limit.
+- `GET /info` of the ops listener shows `connections` (`name`, `open`, `max`) for each listener that has a limit.
+- semaphore has no such key, and neither has an older version of this relay: both refuse a file that uses it. Remove the
+  key before you go back.
 
 ## Non-goals
 
@@ -36,10 +74,57 @@ ported and tested against semaphore's own documents. There is no server yet.
   it. The start is refused when the relay cannot run without the setting: flags or usage counts through a connection of
   a type with no adapter, Sentinel, a unix socket, `tls.serverName`, an S3 `caBundleFile`.
 
+## Shutdown time
+
+From the first stop signal the relay ends, at the latest, after
+
+    server.shutdown.drainDelay + server.shutdown.timeout + the drain window of the usage exporters + 3 s + 5 s
+
+The number of open change streams is in none of these: they end one by one inside `drainDelay`, which lasts as long with
+many of them as with none, and a connection still open at the end of `timeout` is closed, upgraded ones included,
+whatever its handler is doing. The 3 s are the stop of OpenTelemetry. The 5 s are the most the process then waits at
+its exit for a blocking call that still runs, a reload of a flag file for one. A second signal ends the shutdown at
+once; one that comes while OpenTelemetry is stopping cuts that stop, and the wait at exit still applies.
+
 ## Known differences
 
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
+- A connection of HTTP/2 that has carried a change stream, open or ended, is closed when its socket takes nothing for
+  the 10 s of one write, the other requests on it with it; semaphore resets the stream.
+- An event of the data collector nested deeper than about 125 levels refuses the request with 400: the limit of the
+  JSON library, which protects the stack. semaphore reads 10000 levels.
+- `server.collector.maxBodySize` is 1MiB by default, where semaphore has 16MiB: all collector requests in flight can
+  hold up to 45 times this limit, which at 16MiB is several hundred MiB, more than a small container has, and at 1MiB
+  tens of MiB. Set `maxBodySize: 16MiB` for the limit of semaphore.
+- The data collector bounds the bodies in flight: a body over the share of its flag set, or over the total, is answered
+  503. semaphore has no such bound. With an exporter of events, an event is also dropped and counted `oversized` when
+  the copies of the values and maps of its request, strings included, would pass 16 times the body and 64KiB.
+
+## Limits of a targeting rule
+
+The text of a rule is limited in both forms. The work and memory of an evaluation have a budget for JSON Logic only.
+The query language has none: its work grows with the number of terms times the size of the context, and nothing but the
+limit of the rule text and of the request body bounds it (many `co` terms on one large attribute each scan it).
+
+| limit | query language | JSON Logic |
+|---|---|---|
+| length | 8 MiB | 1 MiB |
+| nesting | 200 levels | 64 levels |
+| size | 100 000 tokens, 500 000 list elements | 10 000 nodes, 4 times the length of the text |
+| attribute path | 32 names | |
+| `segment()` terms | 32 | 32 |
+| work of one evaluation | | 100 000 steps |
+| values made by one evaluation | | 16 MiB |
+
+A rule over a limit of its text is refused when the flags are loaded, with an error that names the limit. A JSON Logic
+rule that reaches a limit while it is evaluated does not match: the flag goes on to its next rule or its default, and the
+relay logs an `error` line with the flag set, the flag and the index of the rule ("needs more work or memory than the
+limit allows"). At most five such lines are logged each second for the whole relay; `suppressed` on a line is the number
+of failures of the second before it that were left out.
+
+A step is one element that an operator reads or makes, or 64 bytes of text. `JsonLogic::evaluate_counted` reports the
+steps and bytes of one evaluation, `JsonLogic::nodes` and `JsonLogic::weight` the size of a rule.
 
 ## Build, test, lint
 

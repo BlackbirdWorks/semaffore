@@ -25,9 +25,9 @@ The rows of `go_corpus_rows.json` were last recorded at semaphore `2ec9cb502`.
 ## Number comparisons
 
 `numbers/main.go` compares context numbers with number literals, the context read as the relay reads a request body.
-Usage, at semaphore `2ec9cb502` for the rows in the tree:
+It is its own module, pinned to the semaphore version of the rows in the tree. Usage, from `tools/golden/numbers`:
 
-    cd <semaphore> && GOWORK=off go run <semaffore>/tools/golden/numbers/main.go > <semaffore>/crates/semaffore-rules/tests/go_number_rows.json
+    GOWORK=off go run . > ../../../crates/semaffore-rules/tests/go_number_rows.json
 
 `cargo test -p semaffore-rules --test go_number_rows` asserts every row.
 
@@ -95,17 +95,17 @@ base64. Usage:
 
 ## Generated JSON Logic expressions
 
-`jsonlogic/main.go` answers, with the JSON Logic library that semaphore uses (v3.12.2 in its go.mod), the cases that
-`crates/semaffore-rules/tests/jsonlogic_generated.rs` generates from a fixed seed. After a change of the generator, run
-the test once (it writes `jsonlogic_inputs.jsonl` into the target's `tmp` directory and names it), then, into
-`crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl`:
+`jsonlogic/` (its own module, pinned to a semaphore version, from which it takes the version of the JSON Logic library)
+answers the cases that `crates/semaffore-rules/tests/jsonlogic_generated.rs` generates from a fixed seed. The first line
+of a recorded file names the semaphore version. A recorded file is an input too: its cases are answered again. Usage,
+from `tools/golden/jsonlogic`, into another file that then takes the place of the recorded one:
 
-    cd <semaphore> && GOWORK=off go run <semaffore>/tools/golden/jsonlogic/main.go < <inputs> > <rows>
+    GOWORK=off go run . < ../../../crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl > <rows>
+    GOWORK=off go run . < ../../../crates/semaffore-rules/tests/jsonlogic_corpus.jsonl > <rows>
 
-A larger count or another seed, recorded the same way, searches for new differences.
-
-The rows in the tree, and the answers in `jsonlogic_corpus.json`, were recorded at semaphore `2ec9cb502` with
-`github.com/diegoholiveira/jsonlogic/v3` v3.12.2.
+After a change of the generator, run the test once (it writes `jsonlogic_inputs.jsonl` into the target's `tmp` directory
+and names it) and take that file as the input. A larger count or another seed, recorded the same way, searches for new
+differences.
 
 ## Flag JSON
 
@@ -119,7 +119,7 @@ is only read:
     GOWORK=off GOFLAGS=-mod=mod go run . <semaffore>/crates/semaffore-config/tests/golden/flag_json.yaml \
         > <semaffore>/crates/semaffore-config/tests/golden/flag_json.jsonl
 
-Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`. `cargo test -p semaffore-config --test
+Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`; `v1.15.0` records the same rows. `cargo test -p semaffore-config --test
 flag_json` compares the bytes.
 
 ## Segment ids
@@ -146,5 +146,29 @@ readiness waits for. It uses the test helpers of semaphore, so it runs from a sc
         ROWS=<semaffore>/crates/semaffore-http/tests/flag_routes_vectors/inprocess_segments.jsonl \
         GOWORK=off go test ./internal/relay/flagruntime -run TestRecordInProcessSegments -count=1
 
-Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`. `cargo test -p semaffore-http --test
+Recorded from semaphore commit `2ec9cb5020fecb51b1e3546ccf307bb02b3a58c9`; `v1.15.0` records the same rows. `cargo test -p semaffore-http --test
 inprocess_segments` compares the bytes.
+
+## Data contract with the Go SDK
+
+`data_contract/` (its own module, pinned to a semaphore version) records what the Go SDK, the Go relay and this relay
+share on a Valkey server:
+
+- `segments.jsonl`: a segment definition and a key prefix, the member key and the metadata key, and the commands of the Go
+  relay for a lookup, a snapshot and the metadata.
+- `metadata.jsonl`: the fields of a metadata hash and what the reader makes of them (`absent`, `bad` or `found`). `format`
+  and the settings of the writer are ignored today.
+- `usage.jsonl`: counts and the commands of the Go usage exporter, the retentions note first. `INSTANCE` stands for the
+  random name of an exporter.
+
+Usage, from `tools/golden/data_contract`:
+
+    GOWORK=off go run . ../../../crates/semaffore-valkey/tests/golden/data_contract
+
+`cargo test -p semaffore-valkey --test data_contract` compares each row with what this relay puts on the wire.
+
+## Drift
+
+`drift.sh [version]` records the rows of `segment_ids`, `data_contract`, `numbers` and `jsonlogic` again at another
+semaphore version (`main` when left out) and compares them with the tree; the nightly workflow runs it. When it finds a
+difference: look at the change in semaphore, move the pin of the tool, record the rows, and change this relay to match.

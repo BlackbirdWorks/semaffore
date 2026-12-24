@@ -1,0 +1,1 @@
+{"rule": "a ge 1.2.3-rc.1 and a lt 1.2.3", "context": {"a": "1.2.3-rc.2"}}
