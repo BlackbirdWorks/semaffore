@@ -89,7 +89,10 @@ fn parse_nanos(text: &str) -> Result<u64, ScalarError> {
         total = total.checked_add(part).ok_or(ScalarError::Duration)?;
         rest = after_frac.get(unit_name_len..).unwrap_or("");
     }
-    u64::try_from(total).map_err(|_| ScalarError::Duration)
+    // a Go duration is an `int64` of nanoseconds
+    i64::try_from(total)
+        .map(i64::unsigned_abs)
+        .map_err(|_| ScalarError::Duration)
 }
 
 /// A strictly positive duration written as a string (`"30s"`), as semaphore reads it.

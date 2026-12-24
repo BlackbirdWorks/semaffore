@@ -126,7 +126,8 @@ impl YamlError {
             return message.to_owned();
         };
         let (path, tail) = message.split_at(start);
-        match tail.split_once(", expected ") {
+        // the last one: the value stands before what was expected and may hold the same words
+        match tail.rsplit_once(", expected ") {
             Some((_, expected)) => format!("{path}invalid value, expected {expected}"),
             None => format!("{path}invalid value"),
         }
