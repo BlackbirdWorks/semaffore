@@ -264,5 +264,5 @@ fn the_text_seeds_of_the_fuzz_target_parse() {
         }
         seen += 1;
     }
-    assert_eq!(seen, 5, "a new seed is read by this row: update the count");
+    assert_eq!(seen, 10, "a new seed is read by this row: update the count");
 }
