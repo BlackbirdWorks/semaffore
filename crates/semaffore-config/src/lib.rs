@@ -96,10 +96,5 @@ pub fn shown_name(name: &str) -> String {
 /// An unknown or ignored key, as it may be told: up to its first `:`, and as [`shown_name`]. In a flow mapping,
 /// `password:value` written without the blank is one key, which holds the value.
 fn shown_key(key: &str) -> String {
-    shown_name(before_colon(key))
-}
-
-/// The part of a key before its first `:`.
-fn before_colon(key: &str) -> &str {
-    key.split_once(':').map_or(key, |(before, _)| before)
+    shown_name(key.split_once(':').map_or(key, |(before, _)| before))
 }

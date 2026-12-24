@@ -186,6 +186,38 @@ const CASES: &[Case] = &[
         "server: {listeners: [{name: api, tls: {cert:{M}}}]}",
     ),
     top("a password glued to its key at the root", "password:{M}: x"),
+    top(
+        "a password glued to the name of an exporter that is no map",
+        "exporters: {password:{M}: x}",
+    ),
+    top(
+        "a password glued to the name of an exporter that breaks a rule",
+        "exporters: {password:{M}: {kind: valkey}}",
+    ),
+    top(
+        "a password glued to a connection reference",
+        "exporters: {e: {kind: valkey, eventType: usage, connection: 'password:{M}'}}",
+    ),
+    connection(
+        "a password glued to the name of a directory connection",
+        "password:{M}: {type: file}",
+    ),
+    connection(
+        "a password glued to the name of a bucket connection",
+        "password:{M}: {type: s3, region: ''}",
+    ),
+    connection(
+        "a password glued to the name of a valkey connection",
+        "password:{M}: {type: valkey}",
+    ),
+    connection(
+        "a password glued to the name of a sentinel connection",
+        "password:{M}: {type: valkey, addresses: [], sentinel: {masterName: m, addresses: ['h:1']}}",
+    ),
+    top(
+        "a password glued to the connection of a source",
+        "flagSets: {sources: [{connection: 'password:{M}', key: a.yaml}]}",
+    ),
 ];
 
 #[test]
@@ -263,14 +295,6 @@ fn a_glued_key_is_told_up_to_its_colon() {
         ),
         Err(error) => error.to_string(),
     };
-    let flag_file = |yaml: &str| match Flags::from_yaml_noting(yaml) {
-        Ok((_, unknown)) => format!("{:?}", unknown.paths()),
-        Err(error) => error.to_string(),
-    };
-    let segments = |yaml: &str| match SegmentsDocument::from_yaml_noting(yaml) {
-        Ok((_, unknown)) => format!("{:?}", unknown.paths()),
-        Err(error) => error.to_string(),
-    };
     let cases = [
         Case {
             name: "an unknown field",
@@ -290,18 +314,6 @@ fn a_glued_key_is_told_up_to_its_colon() {
             yaml: "version: 2\nflags: {sources: [{connection: v, key: a.yaml}]}\nconnections: {v: {type: valkey, addresses: ['h:1'], client: {password:{M}}}}\n",
             want: "connections.v.client.password\"",
         },
-        Case {
-            name: "an unknown key of a flag file",
-            told: flag_file,
-            yaml: "ns:f: {variations: {a: 1}, defaultRule: {variation: a}, password:{M}}\n",
-            want: "[\"ns:f.password\"]",
-        },
-        Case {
-            name: "an unknown key of a segments file",
-            told: segments,
-            yaml: "apiVersion: semaphore/v1\nkind: Segments\nsegments: []\npassword:{M}:\n",
-            want: "[\"password\"]",
-        },
     ];
     for case in cases {
         let told = (case.told)(&case.yaml.replace("{M}", MARKER));
@@ -311,6 +323,19 @@ fn a_glued_key_is_told_up_to_its_colon() {
             case.name
         );
     }
+}
+
+/// Flag and segments files hold no secret, and a key with a `:` is a legitimate one: an unknown field is told in full, as
+/// semaphore tells it (`walkMapping`, `sanitizeUnknownFieldPath`).
+#[test]
+fn an_unknown_field_of_a_flag_or_segments_file_keeps_its_colon() {
+    let flags = "ns:f: {variations: {a: 1}, defaultRule: {variation: a}, 'a:1': x, 'a:2': y}\n";
+    let (_, unknown) = Flags::from_yaml_noting(flags).expect("the file is read");
+    assert_eq!(unknown.paths(), ["ns:f.a:1", "ns:f.a:2"]);
+
+    let segments = "apiVersion: semaphore/v1\nkind: Segments\nsegments: []\n'a:1': x\n'a:2': y\n";
+    let (_, unknown) = SegmentsDocument::from_yaml_noting(segments).expect("the document is read");
+    assert_eq!(unknown.paths(), ["a:1", "a:2"]);
 }
 
 #[test]

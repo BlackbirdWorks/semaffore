@@ -17,7 +17,7 @@ use crate::rules::SourceEntry;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
 use crate::spanattr::{check_header_name, check_span_header};
 use crate::streaming::{Collector, EventStream, InProcess, Streams};
-use crate::{ANY_KEYS, ENRICHMENT, shown_name};
+use crate::{ANY_KEYS, ENRICHMENT, shown_key, shown_name};
 
 /// The only schema version of the bootstrap file.
 pub const VERSION: i64 = 2;
@@ -1054,7 +1054,8 @@ fn served_exporters<'de, D: serde::Deserializer<'de>>(
         .map(|(name, entry)| match Exporter::deserialize(entry) {
             Ok(exporter) => Ok((name, exporter)),
             Err(error) => Err(serde::de::Error::custom(format!(
-                "exporters.{name}: {error}"
+                "exporters.{}: {error}",
+                shown_key(&name)
             ))),
         })
         .collect()
@@ -1134,13 +1135,14 @@ impl Bootstrap {
         }
         let known = |name: &str| self.connections.contains_key(name);
         for (name, connection) in &self.connections {
+            let shown = shown_key(name);
             if !valid_name(name) {
                 errs.push(ConfigError::invalid(
-                    format!("connections.{name}"),
+                    format!("connections.{shown}"),
                     "name does not match ^[a-z][a-z0-9-]{0,62}$",
                 ));
             }
-            connection.check_declared(name, &mut errs)?;
+            connection.check_declared(&shown, &mut errs)?;
         }
         let entries = self
             .flags
@@ -1166,7 +1168,10 @@ impl Bootstrap {
             if !known(connection) {
                 errs.push(ConfigError::invalid(
                     "connection",
-                    format!("{connection:?} is not a connection of the file"),
+                    format!(
+                        "{:?} is not a connection of the file",
+                        shown_key(connection)
+                    ),
                 ));
             }
         }
@@ -1245,7 +1250,7 @@ impl Bootstrap {
             if let Some(connection) = self.connections.get(&source.connection) {
                 let entry = SourceEntry {
                     base: &base,
-                    connection: &source.connection,
+                    connection: &shown_key(&source.connection),
                     key,
                     prefix,
                 };
