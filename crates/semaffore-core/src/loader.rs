@@ -4469,6 +4469,11 @@ impl Loader {
             return None;
         }
         entry.state = Some(rekeyed(&pending.state, &def.api_keys));
+        // what a new place would take over is served under the current keys too
+        let kept = entry.unkept.as_mut().and_then(|unkept| unkept.kept.as_mut());
+        if let Some(state) = kept.and_then(|kept| kept.0.state.as_mut()) {
+            *state = rekeyed(state, &def.api_keys);
+        }
         entry.yields = false;
         self.touched.extend(pending.touched.iter().cloned());
         Some(entry)

@@ -3026,3 +3026,57 @@ async fn a_held_build_hands_on_what_the_release_served() {
     assert_eq!(rig.serves("z"), Some(2), "what was served last");
     rig.stopped().await;
 }
+
+/// A build that a cut pass says again has the API keys of the definition on what a new place takes over too: a key that
+/// was rotated out serves nothing there.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_last_read_hands_on_the_current_api_keys() {
+    let z = format!(
+        "name: z\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
+        decoded(OTHER_KEY)
+    );
+    let rotated = z.replace(&decoded(OTHER_KEY), &decoded(THIRD_KEY));
+    let doubles = [Double::new(&keyed("x"), ONE), Double::new(&z, ONE)];
+    doubles[0].put("w.yaml", ONE);
+    let rig = Rig::start(&doubles);
+    rig.all_read(&doubles).await;
+    doubles[0].put(
+        "sets/x.yaml",
+        &format!("{}#\n", keyed("z").replace("f.yaml", "w.yaml")),
+    );
+    let held = |key: &str| rig.registry.load().resolve(&decoded(key)).is_some();
+    rig.tick_until("the later place loses", || !held(OTHER_KEY))
+        .await;
+    doubles[1].put("f.yaml", TWO);
+    rig.all_read(&doubles).await;
+    // the key is rotated in a pass that the request limit cuts
+    *doubles[1]
+        .read_fails
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
+    doubles[1].put("sets/x.yaml", &format!("{rotated}#\n"));
+    doubles[1].put("f.yaml", &format!("{TWO}#\n"));
+    rig.all_read(&doubles[..1]).await;
+    // a new place for the second source, which never reads it
+    doubles[1].fail.store(true, Ordering::SeqCst);
+    let before = rig.status.passes();
+    rig.sources.send_replace(vec![
+        SetSource {
+            connection: "c0".to_owned(),
+            prefix: Some("sets/".to_owned()),
+            key: None,
+        },
+        SetSource {
+            connection: "c1".to_owned(),
+            prefix: Some("sets".to_owned()),
+            key: None,
+        },
+    ]);
+    rig.passes(before.saturating_add(2)).await;
+    doubles[0].files().remove("sets/x.yaml");
+    rig.tick_until("the winner is gone", || !held(SERVED_KEY))
+        .await;
+    assert!(!held(OTHER_KEY), "the rotated-out key serves nothing");
+    assert!(held(THIRD_KEY), "the set is served under its current key");
+    rig.stopped().await;
+}
