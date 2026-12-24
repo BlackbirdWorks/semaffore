@@ -478,12 +478,22 @@ fn terms_of(flags: &FlagMap, queries: &Queries) -> BTreeMap<String, Vec<SegmentT
         .collect()
 }
 
-/// The flags of a parsed file made ready from `now` on, each behind the pointer that every holder of it shares.
-fn shared_flags(flags: Flags, queries: &Queries, now: i128) -> FlagMap {
+/// The flags of a parsed file made ready from `now` on, each behind the pointer that every holder of it shares. A flag
+/// that says the same as in `before`, the last good content of the file, is that one (semaphore `buildTable`).
+fn shared_flags(flags: Flags, queries: &Queries, (before, now): (&FlagMap, i128)) -> FlagMap {
     flags
         .0
         .into_iter()
-        .map(|(key, flag)| (key, Arc::new(PreparedFlag::new_at(flag, queries, now))))
+        .map(|(key, flag)| {
+            let held = before
+                .get(&key)
+                .filter(|held| held.flag().same_definition(&flag));
+            let shared = held.map_or_else(
+                || Arc::new(PreparedFlag::new_at(flag, queries, now)),
+                Arc::clone,
+            );
+            (key, shared)
+        })
         .collect()
 }
 
@@ -501,10 +511,14 @@ fn advanced_flags(flags: &FlagMap, now: i128) -> FlagMap {
 }
 
 /// Read a flag file and make its flags ready: CPU bound, for a blocking thread.
-fn prepare_flags(body: &[u8], refused: &[String], now: i128) -> Result<Parsed, Refusal> {
+fn prepare_flags(
+    body: &[u8],
+    refused: &[String],
+    since: (&FlagMap, i128),
+) -> Result<Parsed, Refusal> {
     let (flags, unknown, queries, rejected) = read_flags(body, refused)?;
     Ok(Parsed {
-        flags: Arc::new(shared_flags(flags, &queries, now)),
+        flags: Arc::new(shared_flags(flags, &queries, since)),
         queries: Arc::new(queries),
         unknown,
         rejected,
@@ -515,11 +529,11 @@ fn parse_flags(
     object: Object,
     key: &str,
     refused: &[String],
-    now: i128,
+    since: (&FlagMap, i128),
 ) -> (Object, Result<Parsed, Refusal>) {
     let parsed = require_yaml(key)
         .map_err(|e| Refusal::Document(redact(&e)))
-        .and_then(|()| prepare_flags(&object.body, refused, now));
+        .and_then(|()| prepare_flags(&object.body, refused, since));
     (object, parsed)
 }
 
@@ -1933,9 +1947,11 @@ impl Loader {
             let body = Arc::clone(&object.body);
             let refused = Arc::clone(&self.refused_span_headers);
             let now = self.prepare_from();
-            let parsed = offload::run_blocking(move || prepare_flags(&body, &refused, now))
-                .await
-                .ok()?;
+            let parsed = offload::run_blocking(move || {
+                prepare_flags(&body, &refused, (&FlagMap::new(), now))
+            })
+            .await
+            .ok()?;
             let left_out = parsed.rejected;
             rejected = rejected.saturating_add(left_out);
             let flags = Arc::clone(&parsed.flags);
@@ -3198,9 +3214,15 @@ impl Loader {
         let key = id.1.clone();
         let refused = Arc::clone(&self.refused_span_headers);
         let now = self.prepare_from();
+        let before = self
+            .flag_files
+            .get(id)
+            .map_or_else(Arc::default, |held| Arc::clone(&held.flags));
         let (object, parse) = self
             .flags_parsing
-            .run(parse_of, move || parse_flags(object, &key, &refused, now))
+            .run(parse_of, move || {
+                parse_flags(object, &key, &refused, (&before, now))
+            })
             .await;
         if let Ok(parsed) = &parse {
             let parses = parsed.queries.parses();

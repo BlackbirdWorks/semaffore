@@ -238,6 +238,56 @@ impl Flag {
         self.variations.as_ref()
     }
 
+    /// Whether both flags say the same (semaphore `SameDefinition`). The converter is no part of it: no flag of the
+    /// relay reads it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    ///
+    /// let text = "f: {disable: true}\ng: {disable: true, spanAttributes: {flagMetadata: [team]}}";
+    /// let flags = Flags::from_yaml_noting(text)?.0;
+    /// assert!(!flags.0["f"].same_definition(&flags.0["g"]));
+    /// assert!(flags.0["f"].same_for_clients(&flags.0["g"]));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn same_definition(&self, other: &Self) -> bool {
+        self.span_attributes == other.span_attributes && self.same_for_clients(other)
+    }
+
+    /// [`Self::same_definition`] as a client sees it: the span attributes, which only the relay reads, are left out
+    /// (semaphore `SameForClients`).
+    #[must_use]
+    pub fn same_for_clients(&self, other: &Self) -> bool {
+        // every field is named, so a new one is looked at here
+        let Self {
+            variations,
+            targeting,
+            bucketing_key,
+            default_rule,
+            experimentation,
+            scheduled_rollout,
+            track_events,
+            disable,
+            version,
+            metadata,
+            converter: _,
+            span_attributes: _,
+        } = self;
+        *variations == other.variations
+            && *targeting == other.targeting
+            && *bucketing_key == other.bucketing_key
+            && *default_rule == other.default_rule
+            && *experimentation == other.experimentation
+            && *scheduled_rollout == other.scheduled_rollout
+            && *track_events == other.track_events
+            && *disable == other.disable
+            && *version == other.version
+            && *metadata == other.metadata
+    }
+
     /// Set the variations that `changed` names; the other ones stay (a step of a scheduled rollout).
     ///
     /// # Examples

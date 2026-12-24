@@ -1,0 +1,188 @@
+[
+ {
+  "name": "the first load",
+  "tag": "66f2a7008804f3d1",
+  "public": "e99e12b886717c76",
+  "changes": [
+   {
+    "flagSet": "a",
+    "tag": "66f2a7008804f3d1",
+    "added": [
+     "beta",
+     "on-off"
+    ],
+    "deleted": [],
+    "updated": []
+   },
+   {
+    "flagSet": "one",
+    "tag": "68f287cdb34bfade",
+    "added": [
+     "p-one"
+    ],
+    "deleted": [],
+    "updated": []
+   },
+   {
+    "flagSet": "two",
+    "tag": "49867230dc56353c",
+    "added": [
+     "p-two"
+    ],
+    "deleted": [],
+    "updated": []
+   },
+   {
+    "flagSet": "@public",
+    "tag": "e99e12b886717c76",
+    "added": [
+     "p-one",
+     "p-two"
+    ],
+    "deleted": [],
+    "updated": []
+   }
+  ]
+ },
+ {
+  "name": "a comment and another order",
+  "tag": "66f2a7008804f3d1",
+  "public": "e99e12b886717c76",
+  "changes": []
+ },
+ {
+  "name": "a flag changed and one added",
+  "tag": "48fce66d2397a978",
+  "public": "e99e12b886717c76",
+  "changes": [
+   {
+    "flagSet": "a",
+    "tag": "48fce66d2397a978",
+    "added": [
+     "rollout"
+    ],
+    "deleted": [],
+    "updated": [
+     "on-off"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "a flag deleted",
+  "tag": "c86e6b8c96e931ce",
+  "public": "e99e12b886717c76",
+  "changes": [
+   {
+    "flagSet": "a",
+    "tag": "c86e6b8c96e931ce",
+    "added": [],
+    "deleted": [
+     "on-off"
+    ],
+    "updated": []
+   }
+  ]
+ },
+ {
+  "name": "a member added to the segment",
+  "tag": "5dac746a32d9cc00",
+  "public": "e99e12b886717c76",
+  "changes": [
+   {
+    "flagSet": "a",
+    "tag": "5dac746a32d9cc00",
+    "added": [],
+    "deleted": [],
+    "updated": [
+     "beta"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "a segment that no flag uses changed",
+  "tag": "5dac746a32d9cc00",
+  "public": "e99e12b886717c76",
+  "changes": []
+ },
+ {
+  "name": "span attributes alone",
+  "tag": "5dac746a32d9cc00",
+  "public": "e99e12b886717c76",
+  "changes": [
+   {
+    "flagSet": "a",
+    "tag": "5dac746a32d9cc00",
+    "added": [],
+    "deleted": [],
+    "updated": [
+     "rollout"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "one of the two public flag sets changed",
+  "tag": "5dac746a32d9cc00",
+  "public": "c070867b92d88c02",
+  "changes": [
+   {
+    "flagSet": "two",
+    "tag": "2058e5f3e8bd44c8",
+    "added": [],
+    "deleted": [],
+    "updated": [
+     "p-two"
+    ]
+   },
+   {
+    "flagSet": "@public",
+    "tag": "c070867b92d88c02",
+    "added": [],
+    "deleted": [],
+    "updated": [
+     "p-two"
+    ]
+   }
+  ]
+ },
+ {
+  "name": "everything back",
+  "tag": "66f2a7008804f3d1",
+  "public": "e99e12b886717c76",
+  "changes": [
+   {
+    "flagSet": "a",
+    "tag": "66f2a7008804f3d1",
+    "added": [
+     "on-off"
+    ],
+    "deleted": [
+     "rollout"
+    ],
+    "updated": [
+     "beta"
+    ]
+   },
+   {
+    "flagSet": "two",
+    "tag": "49867230dc56353c",
+    "added": [],
+    "deleted": [],
+    "updated": [
+     "p-two"
+    ]
+   },
+   {
+    "flagSet": "@public",
+    "tag": "e99e12b886717c76",
+    "added": [],
+    "deleted": [],
+    "updated": [
+     "p-two"
+    ]
+   }
+  ]
+ }
+]

@@ -17,7 +17,6 @@ use semaffore_core::trace::{Attr, SpanKind, Trace};
 use serde::Serialize;
 
 use crate::auth::Admitted;
-use crate::configsync::modified_of;
 use crate::ofrep::{JSON, Message, ReadError, json_body, matches_tag, read_raw, refused};
 use crate::request::decode_flag_list;
 use crate::server::AppState;
@@ -204,7 +203,7 @@ pub async fn flag_configuration(
             Attr::Int(i64::try_from(listed).unwrap_or(i64::MAX)),
         );
     }
-    if let Some(date) = modified_of(&admitted.snapshot, set).and_then(http_date) {
+    if let Some(date) = admitted.snapshot.modified_of(set).and_then(http_date) {
         response.headers_mut().insert(header::LAST_MODIFIED, date);
     }
     response

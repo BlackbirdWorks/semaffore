@@ -1,10 +1,12 @@
 //! A flag made ready when it is loaded: what an evaluation answers with is converted and parsed once, so an answer
 //! borrows it.
 
+use std::hash::Hasher as _;
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use semaffore_config::{Flag, ScheduledStep};
+use fnv::FnvHasher;
+use semaffore_config::{Flag, ScheduledStep, gojson};
 use serde_json::{Map, Value};
 
 use crate::engine::{Stage, Values, json_values, rule_requires_bucketing};
@@ -49,6 +51,18 @@ pub struct PreparedFlag {
     requires_bucketing: bool,
     /// Whether an evaluation compares a date: scheduled steps, experimentation or a progressive rollout.
     reads_date: bool,
+    /// Shared with the forms of the flag that hold later stages.
+    content_hash: ContentHash,
+}
+
+/// Made by the first call that asks for it, from the flag as loaded, so it says nothing that the flag does not.
+#[derive(Debug, Clone, Default)]
+struct ContentHash(Arc<OnceLock<Option<u64>>>);
+
+impl PartialEq for ContentHash {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
 }
 
 impl PreparedFlag {
@@ -100,6 +114,7 @@ impl PreparedFlag {
             steps_applied: 0,
             requires_bucketing,
             reads_date,
+            content_hash: ContentHash::default(),
         };
         prepared.extend(now);
         prepared
@@ -109,6 +124,32 @@ impl PreparedFlag {
     #[must_use]
     pub fn flag(&self) -> &Flag {
         &self.base.flag
+    }
+
+    /// The 64-bit FNV-1a hash of the JSON of the flag as it was loaded (semaphore `contentHash`), the same on every
+    /// relay that serves the flag, whatever the text of its file. None for a flag that JSON cannot carry. It is made
+    /// once, by the first call.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    /// use semaffore_eval::{PreparedFlag, Queries};
+    ///
+    /// let flags = Flags::from_yaml_noting("f: {disable: true, version: a}\ng: {version: a, disable: true} # g")?.0;
+    /// let hash = |key: &str| PreparedFlag::new(flags.0[key].clone(), &Queries::default()).content_hash();
+    /// assert!(hash("f").is_some());
+    /// assert_eq!(hash("f"), hash("g"));
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn content_hash(&self) -> Option<u64> {
+        *self.content_hash.0.get_or_init(|| {
+            let text = gojson::to_vec(self.flag()).ok()?;
+            let mut hasher = FnvHasher::default();
+            hasher.write(&text);
+            Some(hasher.finish())
+        })
     }
 
     /// Whether any rule splits users.

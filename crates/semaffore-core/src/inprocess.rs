@@ -869,6 +869,12 @@ impl FlagSetState {
         }))
     }
 
+    /// The signature that the change feed and the configuration tag take: semaphore `flagSignatures`, which looks at
+    /// the definitions alone.
+    pub(crate) fn definition_signature(&self, flag: &str) -> Option<u64> {
+        self.segment_signature(flag, &Held::none())
+    }
+
     /// The answer of the flag change route, made by the first call; `in_process` as `server.inProcessEvaluation` says,
     /// none while it is off.
     ///

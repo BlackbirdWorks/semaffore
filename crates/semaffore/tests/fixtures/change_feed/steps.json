@@ -1,0 +1,83 @@
+[
+ {
+  "name": "the first load",
+  "files": {
+   "flags": "on-off:\n  variations: {on: true, off: false}\n  defaultRule: {name: d, variation: on}\nbeta:\n  variations: {a: 1, b: 2.5}\n  targeting:\n    - {name: r, query: 'userId in segment(\"testers\")', percentage: {a: 30, b: 70}}\n  defaultRule: {name: d, variation: a}\n",
+   "segments": "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: testers, members: [u1]}\n  - {name: unused, members: [z]}\n",
+   "one": "p-one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n",
+   "two": "p-two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n"
+  }
+ },
+ {
+  "name": "a comment and another order",
+  "files": {
+   "flags": "# a comment\nbeta:\n  variations: {a: 1, b: 2.5}\n  targeting:\n    - {name: r, query: 'userId in segment(\"testers\")', percentage: {a: 30, b: 70}}\n  defaultRule: {name: d, variation: a}\non-off:\n  variations: {on: true, off: false}\n  defaultRule: {name: d, variation: on}\n",
+   "segments": "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: testers, members: [u1]}\n  - {name: unused, members: [z]}\n",
+   "one": "p-one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n",
+   "two": "p-two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n"
+  }
+ },
+ {
+  "name": "a flag changed and one added",
+  "files": {
+   "flags": "on-off:\n  variations: {on: true, off: false}\n  defaultRule: {name: d, variation: off}\nbeta:\n  variations: {a: 1, b: 2.5}\n  targeting:\n    - {name: r, query: 'userId in segment(\"testers\")', percentage: {a: 30, b: 70}}\n  defaultRule: {name: d, variation: a}\nrollout:\n  variations: {x: {t: '<x>'}, y: {z: 1, a: [1, 2]}}\n  metadata: {team: core, n: 3}\n  defaultRule: {name: d, variation: x}\n  scheduledRollout:\n    - {date: 2030-01-01T00:00:00Z, defaultRule: {name: d, variation: y}}\n",
+   "segments": "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: testers, members: [u1]}\n  - {name: unused, members: [z]}\n",
+   "one": "p-one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n",
+   "two": "p-two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n"
+  }
+ },
+ {
+  "name": "a flag deleted",
+  "files": {
+   "flags": "beta:\n  variations: {a: 1, b: 2.5}\n  targeting:\n    - {name: r, query: 'userId in segment(\"testers\")', percentage: {a: 30, b: 70}}\n  defaultRule: {name: d, variation: a}\nrollout:\n  variations: {x: {t: '<x>'}, y: {z: 1, a: [1, 2]}}\n  metadata: {team: core, n: 3}\n  defaultRule: {name: d, variation: x}\n  scheduledRollout:\n    - {date: 2030-01-01T00:00:00Z, defaultRule: {name: d, variation: y}}\n",
+   "segments": "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: testers, members: [u1]}\n  - {name: unused, members: [z]}\n",
+   "one": "p-one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n",
+   "two": "p-two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n"
+  }
+ },
+ {
+  "name": "a member added to the segment",
+  "files": {
+   "flags": "beta:\n  variations: {a: 1, b: 2.5}\n  targeting:\n    - {name: r, query: 'userId in segment(\"testers\")', percentage: {a: 30, b: 70}}\n  defaultRule: {name: d, variation: a}\nrollout:\n  variations: {x: {t: '<x>'}, y: {z: 1, a: [1, 2]}}\n  metadata: {team: core, n: 3}\n  defaultRule: {name: d, variation: x}\n  scheduledRollout:\n    - {date: 2030-01-01T00:00:00Z, defaultRule: {name: d, variation: y}}\n",
+   "segments": "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: testers, members: [u1, u2]}\n  - {name: unused, members: [z]}\n",
+   "one": "p-one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n",
+   "two": "p-two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n"
+  }
+ },
+ {
+  "name": "a segment that no flag uses changed",
+  "files": {
+   "flags": "beta:\n  variations: {a: 1, b: 2.5}\n  targeting:\n    - {name: r, query: 'userId in segment(\"testers\")', percentage: {a: 30, b: 70}}\n  defaultRule: {name: d, variation: a}\nrollout:\n  variations: {x: {t: '<x>'}, y: {z: 1, a: [1, 2]}}\n  metadata: {team: core, n: 3}\n  defaultRule: {name: d, variation: x}\n  scheduledRollout:\n    - {date: 2030-01-01T00:00:00Z, defaultRule: {name: d, variation: y}}\n",
+   "segments": "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: testers, members: [u1, u2]}\n  - {name: unused, members: [y]}\n",
+   "one": "p-one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n",
+   "two": "p-two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n"
+  }
+ },
+ {
+  "name": "span attributes alone",
+  "files": {
+   "flags": "beta:\n  variations: {a: 1, b: 2.5}\n  targeting:\n    - {name: r, query: 'userId in segment(\"testers\")', percentage: {a: 30, b: 70}}\n  defaultRule: {name: d, variation: a}\nrollout:\n  variations: {x: {t: '<x>'}, y: {z: 1, a: [1, 2]}}\n  metadata: {team: core, n: 3}\n  defaultRule: {name: d, variation: x}\n  scheduledRollout:\n    - {date: 2030-01-01T00:00:00Z, defaultRule: {name: d, variation: y}}\n  spanAttributes: {flagMetadata: [team]}\n",
+   "segments": "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: testers, members: [u1, u2]}\n  - {name: unused, members: [y]}\n",
+   "one": "p-one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n",
+   "two": "p-two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n"
+  }
+ },
+ {
+  "name": "one of the two public flag sets changed",
+  "files": {
+   "flags": "beta:\n  variations: {a: 1, b: 2.5}\n  targeting:\n    - {name: r, query: 'userId in segment(\"testers\")', percentage: {a: 30, b: 70}}\n  defaultRule: {name: d, variation: a}\nrollout:\n  variations: {x: {t: '<x>'}, y: {z: 1, a: [1, 2]}}\n  metadata: {team: core, n: 3}\n  defaultRule: {name: d, variation: x}\n  scheduledRollout:\n    - {date: 2030-01-01T00:00:00Z, defaultRule: {name: d, variation: y}}\n  spanAttributes: {flagMetadata: [team]}\n",
+   "segments": "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: testers, members: [u1, u2]}\n  - {name: unused, members: [y]}\n",
+   "one": "p-one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n",
+   "two": "p-two:\n  variations: {a: 2}\n  defaultRule: {name: d, variation: a}\n"
+  }
+ },
+ {
+  "name": "everything back",
+  "files": {
+   "flags": "on-off:\n  variations: {on: true, off: false}\n  defaultRule: {name: d, variation: on}\nbeta:\n  variations: {a: 1, b: 2.5}\n  targeting:\n    - {name: r, query: 'userId in segment(\"testers\")', percentage: {a: 30, b: 70}}\n  defaultRule: {name: d, variation: a}\n",
+   "segments": "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: testers, members: [u1]}\n  - {name: unused, members: [z]}\n",
+   "one": "p-one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n",
+   "two": "p-two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n"
+  }
+ }
+]
