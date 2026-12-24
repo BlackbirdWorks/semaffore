@@ -10,14 +10,20 @@ cov=("${CARGO_LLVM_COV:-cargo}" llvm-cov)
 
 # the test files behind the feature, by the line that puts them there
 files=$(grep -lx '#!\[cfg(feature = "emulator")\]' crates/*/tests/*.rs)
-gated=()
-for file in $files; do
-  IFS=/ read -r _ crate _ name <<<"$file"
-  gated+=(-p "$crate" --test "${name%.rs}")
-done
+crates=$(cut -d/ -f2 <<<"$files" | sort -u)
 
 "${cov[@]}" clean --workspace
 "${cov[@]}" --no-report --locked --workspace
 "${cov[@]}" report --locked --lcov --output-path "$plain"
-"${cov[@]}" --no-report --locked --all-features "${gated[@]}"
+# One run for each crate, so that only the crate under test is built with its `emulator` feature.
+# --nocapture: the differential test prints its table of answers.
+for crate in $crates; do
+  gated=()
+  for file in $files; do
+    if [[ $file == "crates/$crate/"* ]]; then
+      gated+=(--test "$(basename "$file" .rs)")
+    fi
+  done
+  "${cov[@]}" --no-report --locked -p "$crate" --features emulator "${gated[@]}" -- --nocapture
+done
 "${cov[@]}" report --locked --lcov --output-path lcov.info
