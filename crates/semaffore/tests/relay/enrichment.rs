@@ -1,6 +1,12 @@
 //! `evaluation.contextEnrichment` and `evaluation.environment` enter every evaluation context and win over a request
 //! attribute of the same name (semaphore `flagdef.NewEnrichedContext`, `flagruntime.newEnrichment`).
 
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use semaffore_core::segments::{CallBound, ConnStates, Normalize, SegmentSetup};
+use semaffore_testhelpers::ManualTicker;
+
 use super::{Rig, TENANT, decode};
 
 const FLAGS: &str = "\
@@ -132,5 +138,64 @@ async fn the_flag_configuration_shows_the_enrichment_without_the_environment() {
         assert_eq!(response.status(), status, "{server}");
         assert_eq!(response.text().await.unwrap(), want, "{server}");
         rig.stop().await;
+    }
+}
+
+/// The bounds of `server.inProcessEvaluation` reach the flags with segments.
+#[tokio::test]
+async fn the_bounds_of_the_segments_come_from_the_bootstrap_file() {
+    const SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [alice, bob]}\n";
+    const FLAG: &str = "f:\n  variations: {on: true, off: false}\n  targeting: [{query: 'targetingKey in segment(\"beta\")', variation: on}]\n  defaultRule: {variation: off}\n";
+    for (settings, want) in [
+        ("", "(targetingKey in [\\\"alice\\\",\\\"bob\\\"])"),
+        (
+            ", maxInlinedSegmentSize: {ids: 1}",
+            "a segment has 2 ids, the bound is 1;",
+        ),
+        (
+            ", maxInlinedSegmentSize: {bytes: 7B}",
+            "a segment has 8 bytes of ids, the bound is 7;",
+        ),
+        (
+            ", maxInlinedFlagBytes: 20B",
+            "the flag would take more than 20 bytes of ids in its rules;",
+        ),
+        (
+            ", maxInlinedFlagSetBytes: 21B",
+            "the flags of the flag set would take more than 21 bytes of ids in their rules;",
+        ),
+    ] {
+        let set = format!(
+            "name: s\napiKeys: [{}]\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
+            decode(TENANT)
+        );
+        let files = vec![
+            ("flagsets/s.yaml", set),
+            ("f.yaml", FLAG.to_owned()),
+            ("segs.yaml", SEGMENTS.to_owned()),
+        ];
+        let extra = format!("  inProcessEvaluation: {{enabled: true{settings}}}\n");
+        let mut prepared = Box::pin(Rig::prepare(&files, &extra)).await;
+        prepared.loader = prepared.loader.with_segments(SegmentSetup {
+            states: ConnStates::default(),
+            call: CallBound::default(),
+            stores: BTreeMap::new(),
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            max_id: 0,
+            normalize: Normalize::None,
+        });
+        Box::pin(prepared.loader.pass()).await;
+        let rig = prepared.serve().await;
+        let response = rig
+            .client
+            .post(rig.url("/v1/flag/configuration"))
+            .header("X-API-Key", decode(TENANT))
+            .send()
+            .await
+            .unwrap();
+        let body = response.text().await.unwrap();
+        assert!(body.contains(want), "{settings}: {body}");
     }
 }
