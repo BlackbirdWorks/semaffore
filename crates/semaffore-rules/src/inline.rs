@@ -1,9 +1,11 @@
 //! Segments written into a rule as plain membership tests, for a client that has no segment function (port of semaphore
 //! `parser.InlineSegments` and `flagdef/inline_segments.go`).
 
+use icu_properties::CodePointMapData;
+use icu_properties::props::GeneralCategory;
 use thiserror::Error;
 
-use crate::graphic::is_graphic;
+use crate::graphic::is_printed;
 use crate::parse::{ParseError, int_len, read_rule};
 
 /// What the replacement of a term is wrapped in, so that it keeps its place in `and`, `or` and `not`.
@@ -167,6 +169,12 @@ impl MemberList {
 pub fn is_writable(id: &str) -> bool {
     let kept = |c: char| is_graphic(c) && !matches!(c, '"' | '\\' | char::REPLACEMENT_CHARACTER);
     !id.is_empty() && id.chars().all(kept) && !is_number(id)
+}
+
+/// Go `unicode.IsGraphic`: as [`is_printed`], and every other space.
+fn is_graphic(c: char) -> bool {
+    is_printed(c)
+        || CodePointMapData::<GeneralCategory>::new().get(c) == GeneralCategory::SpaceSeparator
 }
 
 /// Is `id` spelled as a JSON number, `-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?`?
