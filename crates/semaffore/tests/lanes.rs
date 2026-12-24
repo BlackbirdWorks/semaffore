@@ -334,6 +334,7 @@ impl Rig {
     fn loader(
         doubles: &[Arc<Double>],
         which: &[usize],
+        default_set: Option<DefaultSet>,
         registry: &Arc<Registry>,
         status: &Arc<Status>,
     ) -> Loader {
@@ -355,7 +356,7 @@ impl Rig {
                     key: None,
                 })
                 .collect(),
-            default_set: None,
+            default_set,
         };
         Loader::new(cfg, sources, Arc::clone(registry), Arc::clone(status))
             .with_refused_span_headers(&["x-team".to_owned()])
@@ -381,6 +382,17 @@ impl Rig {
     }
 
     fn start_cached(doubles: &[Arc<Double>], which: &[usize], cache: Option<Saved>) -> Self {
+        let cache = cache.map(|cache| -> Box<dyn SnapshotCache> { Box::new(cache) });
+        Self::start_from(doubles, which, cache, None)
+    }
+
+    /// With a cache directory, and the `flags` block of the bootstrap file the relay starts from.
+    fn start_from(
+        doubles: &[Arc<Double>],
+        which: &[usize],
+        cache: Option<Box<dyn SnapshotCache>>,
+        default_set: Option<DefaultSet>,
+    ) -> Self {
         let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
         let schedule = Arc::new(ManualWaiter::new());
         let bound = Arc::new(ManualWaiter::new());
@@ -393,11 +405,11 @@ impl Rig {
             &waiter,
         ));
         let (sources, changed) = watch::channel(ReloadedPlaces::default());
-        let mut loader = Self::loader(doubles, which, &registry, &status)
+        let mut loader = Self::loader(doubles, which, default_set, &registry, &status)
             .with_place_map(places.map())
             .with_reload(changed);
         if let Some(cache) = cache {
-            loader = loader.with_cache(Box::new(cache));
+            loader = loader.with_cache(cache);
         }
         let (stop, stopped) = watch::channel(false);
         let count = LaneCount::default();
@@ -3552,17 +3564,7 @@ async fn a_key_added_with_new_files_waits_until_all_of_them_are_read() {
         double.put("seg/a.yaml", SEGMENTS);
         double.put("seg2/a.yaml", &SEGMENTS.replace("name: s,", "name: t,"));
         let rig = Rig::start_with(&[Arc::clone(&double)], &[]);
-        let reach = || -> [Seen; 2] {
-            let snapshot = rig.registry.load();
-            [SERVED_KEY, OTHER_KEY].map(|key| {
-                let set = snapshot.resolve(&decoded(key))?;
-                let segments = set.segments.as_ref();
-                let seen = ["s", "t"]
-                    .into_iter()
-                    .find(|name| segments.is_some_and(|h| h.0.defines(name)));
-                Some((set.flags.len(), seen.unwrap_or("")))
-            })
-        };
+        let reach = || seen_by(&rig);
         rig.sources
             .0
             .send_replace(read_block(&[SERVED_KEY], &["sets/"], &["seg/"]));
@@ -3601,6 +3603,120 @@ async fn a_key_added_with_new_files_waits_until_all_of_them_are_read() {
             .await;
         rig.stopped().await;
     }
+}
+
+/// A cache directory in memory that gives back what was saved last.
+#[derive(Clone, Default)]
+struct Kept(Arc<Mutex<Vec<Arc<SetRecord>>>>);
+
+impl SnapshotCache for Kept {
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+        let records = self
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        Box::pin(async { records })
+    }
+
+    fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = sets.to_vec();
+        Box::pin(async { true })
+    }
+}
+
+struct RestartCase {
+    name: &'static str,
+    /// The flag files and the segments place before the reload.
+    before: (&'static [&'static str], &'static str),
+    /// Those of the reload, and what of them cannot be listed.
+    after: (&'static [&'static str], &'static str),
+    denied: &'static str,
+    /// What both keys see after the restart.
+    restarted: Seen,
+}
+
+/// A copy saved while content of the old block stood in for a file of the new one is not restored under the new block: a
+/// restart while the listing still fails gives no key that content.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_with_content_of_the_old_default_set_is_not_restored() {
+    let cases = [
+        RestartCase {
+            name: "the new segments place cannot be listed: never served with the old segments",
+            before: (&["sets/"], "seg/"),
+            after: (&["sets/"], "seg2/"),
+            denied: "seg2/",
+            restarted: None,
+        },
+        RestartCase {
+            name: "one of two flag files cannot be listed: only the file that was read is served",
+            before: (&["set2/x.yaml"], "seg/"),
+            after: (&["sets/x.yaml", "set2/x.yaml"], "seg/"),
+            denied: "set2/x.yaml",
+            restarted: Some((1, "s")),
+        },
+    ];
+    for case in cases {
+        let double = Double::new(ONE, ONE);
+        double.put("set2/x.yaml", TWO);
+        double.put("seg/a.yaml", SEGMENTS);
+        double.put("seg2/a.yaml", &SEGMENTS.replace("name: s,", "name: t,"));
+        let cache = Kept::default();
+        let rig = Rig::start_from(
+            &[Arc::clone(&double)],
+            &[],
+            Some(Box::new(cache.clone())),
+            None,
+        );
+        let (flags, segments) = case.before;
+        rig.sources
+            .0
+            .send_replace(read_block(&[SERVED_KEY], flags, &[segments]));
+        rig.tick_until(case.name, || seen_by(&rig)[0].is_some())
+            .await;
+        let pending = seen_by(&rig)[0];
+
+        *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some(case.denied);
+        let (flags, segments) = case.after;
+        let block = read_block(&[SERVED_KEY, OTHER_KEY], flags, &[segments]);
+        rig.sources.0.send_replace(block.clone());
+        rig.tick_until(case.name, || {
+            !rig.status.report().place.incomplete.is_empty()
+        })
+        .await;
+        let before = rig.status.passes();
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(1)).await;
+        assert_eq!(seen_by(&rig), [pending, None], "{}: before", case.name);
+        rig.stopped().await;
+
+        let rig = Rig::start_from(
+            &[Arc::clone(&double)],
+            &[],
+            Some(Box::new(cache)),
+            block.default_set,
+        );
+        rig.passes(1).await;
+        let before = rig.status.passes();
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(1)).await;
+        let want = [case.restarted, case.restarted];
+        assert_eq!(seen_by(&rig), want, "{}: restarted", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// What the first and the second key see.
+fn seen_by(rig: &Rig) -> [Seen; 2] {
+    let snapshot = rig.registry.load();
+    [SERVED_KEY, OTHER_KEY].map(|key| {
+        let set = snapshot.resolve(&decoded(key))?;
+        let segments = set.segments.as_ref();
+        let seen = ["s", "t"]
+            .into_iter()
+            .find(|name| segments.is_some_and(|h| h.0.defines(name)));
+        Some((set.flags.len(), seen.unwrap_or("")))
+    })
 }
 
 /// A pass that reads the flags for the old block and ends after the reload publishes nothing, and what it read does not
@@ -3829,16 +3945,17 @@ impl Hand {
         let store = Arc::new(MemoryStore::new());
         let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
         let which: Vec<usize> = (0..doubles.len()).collect();
-        let loader = Rig::loader(doubles, &which, &registry, &status).with_segments(SegmentSetup {
-            states: ConnStates::default(),
-            call: CallBound::default(),
-            stores: BTreeMap::from([("mem".to_owned(), shared)]),
-            prefixes: BTreeMap::new(),
-            clock: Arc::new(ManualTicker::default()),
-            lru: None,
-            max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
-        });
+        let loader =
+            Rig::loader(doubles, &which, None, &registry, &status).with_segments(SegmentSetup {
+                states: ConnStates::default(),
+                call: CallBound::default(),
+                stores: BTreeMap::from([("mem".to_owned(), shared)]),
+                prefixes: BTreeMap::new(),
+                clock: Arc::new(ManualTicker::default()),
+                lru: None,
+                max_id: 0,
+                normalize: semaffore_core::segments::Normalize::None,
+            });
         let (gather, lanes) = loader.into_lanes();
         Self {
             gather,

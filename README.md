@@ -75,8 +75,10 @@ server:
   has no keys.
 - A `cacheDir` copy of the flag set of the `flags` block is restored only when the block names the same `sources` and
   `segments` as when it was read; otherwise the log says so and the set starts as without a copy. A copy written by a
-  build that did not record this is not restored either. The settings of the connections are not compared. semaphore
-  restores the copy without this check.
+  build that did not record this is not restored either. A copy saved while content read under other ones may have
+  stood in (a file of the new block not yet listed or read) records none, so it is not restored: after a restart the set
+  starts as without a copy until a pass reads it. The settings of the connections are not compared. semaphore restores
+  the copy without this check.
 - A SIGHUP that arrives while flag sets are still being restored from `cacheDir` at the start is applied when the restore
   ends: it waits no longer than the pass timeout (the larger of five minutes and five polling intervals) before the
   restore stops waiting for segment stores and finishes. Until then the keys of the start stay in force.

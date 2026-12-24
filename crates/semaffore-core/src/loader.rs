@@ -4711,7 +4711,7 @@ impl Loader {
         let failed_before = *failures;
         let cut_before = self.round.refused();
         let seen_before = std::mem::take(&mut self.touched);
-        let state = Box::pin(self.build(def, failures)).await;
+        let mut state = Box::pin(self.build(def, failures)).await;
         let files = self.touched.clone();
         let unknown = self.note_touched(seen_before);
         if let Some(slot) = self.place_failures.get_mut(def.place) {
@@ -4723,6 +4723,9 @@ impl Loader {
             self.drop_left_copies(def, &files);
         }
         let clean = !had_problem && *failures == failed_before;
+        if !clean || cut || self.build_partial {
+            self.unstamp_record(def, &mut state);
+        }
         let built = Built {
             state,
             cut,
@@ -4738,6 +4741,21 @@ impl Loader {
                 Some(good) if entry.state.is_some() => good.unknown(),
                 _ => unknown,
             };
+        }
+    }
+
+    /// The definition of a saved record is one that every part of it was read under. A build that was not read whole may
+    /// have content of what is held in it: when that was read under another definition, or under none that is known, the
+    /// record names none and is not restored.
+    fn unstamp_record(&self, def: &SetDef, state: &mut FlagSetState) {
+        let Some(held) = self.held_of(def) else {
+            return;
+        };
+        let read_under = held.record.as_ref().and_then(|r| r.definition.as_ref());
+        if let Some(record) = &mut state.record
+            && record.definition.as_ref() != read_under
+        {
+            Arc::make_mut(record).definition = None;
         }
     }
 
