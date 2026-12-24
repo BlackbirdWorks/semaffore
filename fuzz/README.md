@@ -20,11 +20,28 @@ task fuzz-smoke              # every target, 10 seconds each, as a pull request 
 
 `run.sh` sets both for each target. Documents, request bodies and rules are generated up to 64 KiB, the values of a
 query, a header or a variable up to 4 KiB. A target itself only skips what the relay would refuse to read: 16 MiB for a
-flag file or a segments document, 1 MiB for a set file, 8 MiB for a rule.
+flag file or a segments document, 1 MiB for a set file, 8 MiB for a rule. `rule_compile` alone gets inputs over 1 MiB,
+so that it meets the size limit of a JSON Logic rule. The targets with a grammar get few bytes: 4 KiB for
+`jsonlogic_structured` and `query_structured`, 16 bytes for `jsonlogic_recorded`.
 
 The weekly time is 10 minutes for the four YAML targets and `rule_expression`, which were still finding new coverage
-after 5 minutes. It is 5 minutes for `eval_context_json`, `if_none_match` and `otel_parsers`, 1 minute for
+after 5 minutes. `rule_compile`, `jsonlogic_structured` and `query_structured` get the same 10 minutes, as the largest
+input spaces of the rules engine; how long they keep finding coverage is not measured yet. It is 5 minutes for `eval_context_json`, `if_none_match`, `jsonlogic_recorded` and `otel_parsers`, 1 minute for
 `config_sync_query` and 30 seconds for `percentage_rollout`: those two found no more in 5 minutes than in 10 seconds.
+
+## The rules engine
+
+| target | input | what must hold |
+|---|---|---|
+| `rule_expression` | text and a small context | no panic, the same answer twice |
+| `rule_compile` | text up to the size limits | the compiled size is within the stated limits |
+| `jsonlogic_structured` | a JSON Logic rule and a context from a grammar | every evaluation ends inside its budget, and what it did and made is within a stated multiple of what it was charged |
+| `query_structured` | a query and a context from a grammar | the segments of the rule are the ones it asks for, an error is never a match, versions order as `semver` does |
+| `jsonlogic_recorded` | a row recorded from the Go library, and operations around it | the recorded answer |
+
+The grammars and the checks are in `crates/semaffore-testhelpers/src/rulecase/`: the tests of `semaffore-rules` run the
+same code on random bytes and on the seeds, with the stable toolchain. A seed of a structured target is JSON text:
+`{"rule": .., "context": {..}}`.
 
 ## CI
 
