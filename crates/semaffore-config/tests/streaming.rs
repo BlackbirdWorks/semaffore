@@ -290,7 +290,7 @@ fn the_defaults_and_the_given_values() {
         streams: [Some(10_000), Some(5_000), Some(2_500)],
         window: (Duration::from_secs(1), Duration::from_secs(15)),
         in_process: (false, [1000, 65_536, 262_144, 8_388_608]),
-        collector: (1_048_576, 20_000),
+        collector: (16_777_216, 20_000),
     };
     let shares = |streams| Limits {
         streams,
