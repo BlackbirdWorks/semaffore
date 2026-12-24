@@ -20,6 +20,17 @@ in-memory provider fed from `members.json` (healthy client for `seg-*` flags, a 
 `rows/main.go` also writes the rules with `segment(`: every term takes one membership (`states`), and `want` is
 yes/no/unknown/error. `cargo test -p semaffore-relay --test golden_segments` and `-p semaffore-rules --test go_corpus_rows`.
 
+The rows of `go_corpus_rows.json` were last recorded at semaphore `2ec9cb502`.
+
+## Number comparisons
+
+`numbers/main.go` compares context numbers with number literals, the context read as the relay reads a request body.
+Usage, at semaphore `2ec9cb502` for the rows in the tree:
+
+    cd <semaphore> && GOWORK=off go run <semaffore>/tools/golden/numbers/main.go > <semaffore>/crates/semaffore-rules/tests/go_number_rows.json
+
+`cargo test -p semaffore-rules --test go_number_rows` asserts every row.
+
 ## Rule text with line breaks
 
 `text/main.go` runs rule texts with line breaks through `evalcore.StrTrim` and the parser and prints the one-line form,
