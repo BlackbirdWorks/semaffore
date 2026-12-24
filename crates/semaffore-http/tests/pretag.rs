@@ -677,7 +677,7 @@ const OTHER_MEMBERS: &str =
     "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [user-1]}\n";
 
 /// A loader of the flag sets `names`: the first serves `flags/f.yaml`, a second one `flags/g.yaml`.
-fn loading(files: &Files, names: &[&str], keys: &str) -> (Loader, Relay) {
+fn loading(files: &Files, names: &[&str], keys: &str) -> (semaffore_testhelpers::Steps, Relay) {
     for (name, file) in names.iter().zip(["f", "g"]) {
         files.put(
             &format!("sets/{name}.yaml"),
@@ -697,22 +697,24 @@ fn loading(files: &Files, names: &[&str], keys: &str) -> (Loader, Relay) {
         default_set: None,
     };
     let source: Arc<dyn Source> = Arc::new(files.clone());
-    let loader = Loader::new(
-        config,
-        BTreeMap::from([("c".to_owned(), source)]),
-        Arc::clone(&relay.state.registry),
-        Arc::clone(&relay.state.status),
-    )
-    .with_segments(SegmentSetup {
-        stores: BTreeMap::new(),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
-        lru: None,
-        max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
-        states: ConnStates::default(),
-        call: CallBound::default(),
-    });
+    let loader = semaffore_testhelpers::Steps::new(
+        Loader::new(
+            config,
+            BTreeMap::from([("c".to_owned(), source)]),
+            Arc::clone(&relay.state.registry),
+            Arc::clone(&relay.state.status),
+        )
+        .with_segments(SegmentSetup {
+            stores: BTreeMap::new(),
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            max_id: 0,
+            normalize: semaffore_core::segments::Normalize::None,
+            states: ConnStates::default(),
+            call: CallBound::default(),
+        }),
+    );
     (loader, relay)
 }
 

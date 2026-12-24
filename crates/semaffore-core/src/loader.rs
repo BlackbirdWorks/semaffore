@@ -51,9 +51,7 @@ use crate::segments::{FileId, SegmentSetup};
 use crate::source::{
     MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source, SourceError, Version,
 };
-use crate::state::{
-    FlagMap, FlagSetState, Parse, Parsed, Registry, SegmentsHandle, Snapshot, Status,
-};
+use crate::state::{FlagMap, FlagSetState, Parse, Parsed, Registry, SegmentsHandle, Status};
 
 /// One place that holds flag set files: a connection and a prefix or one key.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -728,12 +726,11 @@ struct Telling {
     failing_files: BTreeMap<String, String>,
     // how many problems the last summary line said were not named
     last_more: usize,
-    unknown: ToldUnknown,
     // the labels of the flag set files that are held whole in this pass
     held_sets: BTreeSet<String>,
 }
 
-/// What is wrong with an object that a flag set needs. A problem is told once while it lasts (see [`Loader::pass`]).
+/// What is wrong with an object that a flag set needs. A problem is told once while it lasts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ProblemKind {
     /// The bytes are not a valid document.
@@ -1319,8 +1316,6 @@ pub struct Loader {
     declared: HashMap<String, String>,
     /// The files what a flag set served last was built from, as `/info` lists them.
     served_objects: HashMap<String, Vec<ServedObject>>,
-    // the failures of the last pass, by place
-    place_failures: Vec<usize>,
     /// Failures of this pass that are not a source in trouble by themselves: a refused file (its problem says
     /// `degraded`), or a key that could not be listed and was read.
     refusal_failures: usize,
@@ -1333,8 +1328,6 @@ pub struct Loader {
     // what the last pass of a lane ended with, until the lane takes it to deliver it
     outbox: Option<LaneOut>,
     reload: Option<watch::Receiver<ReloadedPlaces>>,
-    /// The flag sets that were told to have lost a claim (only a loader with no lane decides claims itself).
-    told_lost: BTreeSet<String>,
 }
 
 impl std::fmt::Debug for Loader {
@@ -1482,14 +1475,12 @@ impl Loader {
             live: BTreeSet::new(),
             last_token: 0,
             declared: HashMap::new(),
-            place_failures: Vec::new(),
             refusal_failures: 0,
             build_modified: None,
             place_map: None,
             lane: None,
             outbox: None,
             reload: None,
-            told_lost: BTreeSet::new(),
         }
     }
 
@@ -2029,8 +2020,43 @@ impl Loader {
         self.outbox.take()
     }
 
-    /// What the merge took in place of the last answer: it stands for what this lane published.
-    pub(crate) fn answered(&mut self, merged: &LaneOut) {
+    /// What the merge took in place of the last answer: it stands for what this lane published. Call it with what
+    /// [`Gather::publish`] gives back, before [`Loader::keep`].
+    ///
+    /// On a loader that is not a lane nothing was published to the gather, so there is no such answer.
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::AtomicBool;
+    ///
+    /// use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+    /// use semaffore_core::state::{Registry, Status};
+    ///
+    /// let cfg = LoaderConfig {
+    ///     unusable: BTreeMap::new(),
+    ///     set_sources: vec![SetSource {
+    ///         connection: "mem".to_owned(),
+    ///         prefix: Some("sets/".to_owned()),
+    ///         key: None,
+    ///     }],
+    ///     default_set: None,
+    /// };
+    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let loader = Loader::new(cfg, BTreeMap::new(), registry, status);
+    /// let (gather, mut lanes) = loader.into_lanes();
+    /// let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// for lane in &mut lanes {
+    ///     runtime.block_on(lane.marked_pass(&AtomicBool::new(false)));
+    ///     let key = lane.lane_key().cloned().unwrap();
+    ///     let out = lane.take_out().unwrap();
+    ///     if let Some(merged) = gather.publish(&key, out) {
+    ///         lane.answered(&merged);
+    ///     }
+    ///     lane.keep(&gather);
+    /// }
+    /// ```
+    pub fn answered(&mut self, merged: &LaneOut) {
         self.published = Some(merged.clone());
     }
 
@@ -2060,12 +2086,6 @@ impl Loader {
     #[must_use]
     pub const fn places(&self) -> usize {
         self.cfg.set_sources.len().saturating_add(1)
-    }
-
-    /// The failures of the last pass in each place (an empty list before the first pass).
-    #[must_use]
-    pub fn place_failures(&self) -> &[usize] {
-        &self.place_failures
     }
 
     fn note(&mut self, file: String, problem: Problem) {
@@ -2244,20 +2264,6 @@ impl Loader {
             | SourceError::Failed { .. } => err.to_string(),
         };
         (kind, reason)
-    }
-
-    /// The single loader tells the unknown fields itself, against a complete read only; lanes leave it to the
-    /// [`Gather`].
-    fn tell_unknown_fields(&mut self) {
-        if self.incomplete || self.spec_read.iter().any(|read| !read) {
-            return;
-        }
-        let objects = self
-            .unknown_fields
-            .values()
-            .map(|object| (object.name.as_str(), object))
-            .collect();
-        tell_unknown(&objects, &mut self.telling.unknown);
     }
 
     /// The set source at `index` could not list its flag set files.
@@ -3233,7 +3239,7 @@ impl Loader {
         });
     }
 
-    async fn discover(&mut self, failures: &mut usize, only: Option<usize>) -> Vec<SetDef> {
+    async fn discover(&mut self, failures: &mut usize) -> Vec<SetDef> {
         let mut defs = Vec::new();
         if let Some(default) = self.cfg.default_set.clone() {
             defs.push(SetDef {
@@ -3255,14 +3261,6 @@ impl Loader {
             let Some(spec) = self.cfg.set_sources.get(index).cloned() else {
                 continue;
             };
-            if only.is_some_and(|place| place != index) {
-                // a pass of another place: this one is not looked at, what it listed last stands
-                if let Some(found) = self.listed.get(&index) {
-                    defs.extend(found.iter().cloned());
-                }
-                continue;
-            }
-            let before = *failures;
             match self
                 .list_counted(
                     &spec.connection,
@@ -3329,9 +3327,6 @@ impl Loader {
                     *failures = failures.saturating_add(1);
                     self.note_place_failure(index, &err);
                 }
-            }
-            if let Some(slot) = self.place_failures.get_mut(index) {
-                *slot = failures.saturating_sub(before);
             }
             defs.extend(self.listed.get(&index).into_iter().flatten().cloned());
         }
@@ -4268,18 +4263,6 @@ impl Loader {
         (unread, degraded)
     }
 
-    fn report_status(&self, failures: usize, sets: usize, lost: bool) {
-        let (unread, degraded) = self.health(failures);
-        // semaphore, `Readiness.state`: a source that could not be listed and an invalid flag set file are degraded
-        // before they are empty
-        let invalid = lost || !self.pass_problems.is_empty();
-        self.status.pass_done(
-            unread,
-            degraded || invalid,
-            sets == 0 && self.listing != Listing::Failed && !invalid,
-        );
-    }
-
     /// A flag set that left is forgotten.
     fn forget_sets(&mut self, names: &[String]) {
         self.announced.retain(|name, _| names.contains(name));
@@ -4337,21 +4320,6 @@ impl Loader {
             }
         }
         count
-    }
-
-    /// The state a pass starts from: a pass of every place forgets the problems and files of the last one, a pass of
-    /// one place only its own failures.
-    fn begin_pass(&mut self, only: Option<usize>) {
-        let count = self.places();
-        self.place_failures.resize(count, 0);
-        if only.is_none() {
-            self.pass_problems.clear();
-            self.unlisted_problems.clear();
-            self.touched.clear();
-            self.place_failures.fill(0);
-        } else if let Some(slot) = only.and_then(|place| self.place_failures.get_mut(place)) {
-            *slot = 0;
-        }
     }
 
     /// The unknown fields of the files that the build of one flag set looked at; `seen_before` joins them again.
@@ -4419,31 +4387,9 @@ impl Loader {
         }
     }
 
-    /// The flag set of a place that this pass does not read: what it served stays, its keys stay claimed.
-    fn serve_unread(&self, def: &SetDef, entries: &mut Vec<LaneEntry>) {
-        let Some(held) = self.held_of(def) else {
-            entries.push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));
-            return;
-        };
-        serve_state(def, rekeyed(held, &def.api_keys), entries);
-    }
-
     /// The checks that asked for the pass that runs next; its span links to them.
     pub(crate) fn link_next_pass(&mut self, causes: Vec<SpanLink>) {
         self.causes = causes;
-    }
-
-    /// One pass: discover the flag sets, load what changed, publish the state, update the readiness.
-    pub async fn pass(&mut self) -> PassReport {
-        Box::pin(self.pass_place(None)).await
-    }
-
-    /// A pass over one place (semaphore `polling.Source.RefreshFiles`: the places that hold the files of the flag set
-    /// that asked, and no other), or over every place when `only` is none. The flag sets of the other places keep
-    /// what they serve and nothing of them is read; what a pass of one place found wrong is told by the next pass of
-    /// every place.
-    pub async fn pass_place(&mut self, only: Option<usize>) -> PassReport {
-        self.marked_pass(only, &AtomicBool::new(false)).await
     }
 
     /// The next pass asks for the missing files again, whatever their wait says: a caller asked for it (semaphore
@@ -4452,12 +4398,52 @@ impl Loader {
         self.folders.forget_missing();
     }
 
-    /// [`Loader::pass_place`] under a bound: whoever drops it at the bound sets `abandoned` first, for the span.
-    pub(crate) async fn marked_pass(
-        &mut self,
-        only: Option<usize>,
-        abandoned: &AtomicBool,
-    ) -> PassReport {
+    /// One pass of a lane: discover the flag sets and load what changed. What it serves is ready for the [`Gather`]
+    /// ([`Loader::take_out`]), which decides the claims, publishes and tells the readiness. Whoever drops the pass at a
+    /// bound sets `abandoned` first, for the span.
+    ///
+    /// Call it on the lanes of [`Loader::into_lanes`]. A loader that is not a lane has no [`Loader::lane_key`] to
+    /// publish under: it reads nothing, holds nothing and returns an empty report.
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::AtomicBool;
+    ///
+    /// use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+    /// use semaffore_core::state::{Readiness, Registry, Status};
+    ///
+    /// // a connection that does not exist: the pass of its lane fails and the relay is not ready
+    /// let cfg = LoaderConfig {
+    ///     unusable: BTreeMap::new(),
+    ///     set_sources: vec![SetSource {
+    ///         connection: "mem".to_owned(),
+    ///         prefix: Some("sets/".to_owned()),
+    ///         key: None,
+    ///     }],
+    ///     default_set: None,
+    /// };
+    /// let status = Arc::new(Status::new());
+    /// let loader = Loader::new(cfg, BTreeMap::new(), Arc::new(Registry::new()), Arc::clone(&status));
+    /// let (gather, mut lanes) = loader.into_lanes();
+    /// let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// for lane in &mut lanes {
+    ///     lane.keep(&gather);
+    ///     let report = runtime.block_on(lane.marked_pass(&AtomicBool::new(false)));
+    ///     assert_eq!(report.failures, 1);
+    ///     let key = lane.lane_key().cloned().unwrap();
+    ///     if let Some(merged) = lane.take_out().and_then(|out| gather.publish(&key, out)) {
+    ///         lane.answered(&merged);
+    ///     }
+    ///     lane.keep(&gather);
+    /// }
+    /// assert_eq!(status.readiness(), Readiness::NotReady("flag-source-unread"));
+    /// ```
+    pub async fn marked_pass(&mut self, abandoned: &AtomicBool) -> PassReport {
+        // a build is held until the lane keeps it: without a lane it would be held for good
+        if self.lane.is_none() {
+            return PassReport::default();
+        }
         let causes = std::mem::take(&mut self.causes);
         let mut span = BackgroundSpan::start_linked(
             self.tracer.as_ref(),
@@ -4468,13 +4454,13 @@ impl Loader {
         );
         (self.listed_keys, self.changed_sets) = (0, 0);
         if span.is_recording() {
-            self.describe_places(&mut span, only);
+            self.describe_places(&mut span);
         }
         let mut open = OpenPass {
             span: Some(span),
             abandoned,
         };
-        let report = Box::pin(self.pass_once(only)).await;
+        let report = Box::pin(self.pass_once()).await;
         if let Some(mut span) = open.span.take() {
             if span.is_recording() {
                 self.describe_pass(&mut span, report.failures > 0);
@@ -4485,16 +4471,10 @@ impl Loader {
     }
 
     /// The configured places that a pass looks at, on its span before it starts: a pass that is cut has them too.
-    fn describe_places(&self, span: &mut BackgroundSpan, only: Option<usize>) {
-        let looked = self
-            .cfg
-            .set_sources
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| only.is_none_or(|place| place == *index));
+    fn describe_places(&self, span: &mut BackgroundSpan) {
         let mut connections: Vec<String> = Vec::new();
         let mut prefixes: Vec<String> = Vec::new();
-        for (_, spec) in looked {
+        for spec in &self.cfg.set_sources {
             if !connections.contains(&spec.connection) {
                 connections.push(spec.connection.clone());
             }
@@ -4965,7 +4945,7 @@ impl Loader {
     /// files (semaphore `polling`: the pass failed, the previous state stays). None when the pass goes on: the listing
     /// worked, or there is nothing to keep yet.
     async fn keep_published(&mut self, failures: usize) -> Option<PassReport> {
-        if self.lane.is_none() || self.listing != Listing::Failed {
+        if self.listing != Listing::Failed {
             return None;
         }
         let mut out = self.published.clone()?;
@@ -5055,9 +5035,6 @@ impl Loader {
         let mut state = Box::pin(self.build(def, failures)).await;
         let files = self.touched.clone();
         let unknown = self.note_touched(seen_before);
-        if let Some(slot) = self.place_failures.get_mut(def.place) {
-            *slot = slot.saturating_add(failures.saturating_sub(failed_before));
-        }
         let cut = self.round.refused() != cut_before;
         let had_problem = self.problem_events != events;
         if !cut {
@@ -5133,27 +5110,27 @@ impl Loader {
         }
     }
 
-    async fn pass_once(&mut self, only: Option<usize>) -> PassReport {
+    async fn pass_once(&mut self) -> PassReport {
         self.advance_schedules().await;
         let mut failures = 0_usize;
         self.refusal_failures = 0;
-        self.begin_pass(only);
+        self.pass_problems.clear();
+        self.unlisted_problems.clear();
+        self.touched.clear();
         self.listing_failures.clear();
         self.unlisted.clear();
         self.listing = Listing::Read;
         self.found_set_files = None;
         self.incomplete = false;
-        self.round.begin(only);
+        self.round.begin();
         self.twice_files.clear();
-        let defs = Box::pin(self.discover(&mut failures, only)).await;
+        let defs = Box::pin(self.discover(&mut failures)).await;
         let unlisted = self.nothing_listed();
         if let Some(report) = self.keep_published(failures).await {
             return report;
         }
         self.forget_places(self.places_of(&defs));
-        Box::pin(self.prefetch(&defs, only)).await;
-        let mut fresh_sets: BTreeSet<String> = BTreeSet::new();
-        let mut places: BTreeMap<String, usize> = BTreeMap::new();
+        Box::pin(self.prefetch(&defs)).await;
         let live_sets = self.note_live(&defs);
         let mut names: BTreeMap<String, Option<ObjectId>> = BTreeMap::new();
         let mut twice: BTreeSet<String> = BTreeSet::new();
@@ -5174,13 +5151,6 @@ impl Loader {
                 continue;
             }
             names.insert(def.name.clone(), def.file.clone());
-            places.insert(def.name.clone(), def.place);
-            if only.is_some_and(|place| place != def.place) {
-                // another place: the flag set serves what it served, nothing of it is read
-                self.serve_unread(def, &mut entries);
-                continue;
-            }
-            fresh_sets.insert(def.name.clone());
             if !self.served_without_reading(def, &mut entries).await {
                 Box::pin(self.load_set(def, &mut failures, &mut entries)).await;
             }
@@ -5197,67 +5167,21 @@ impl Loader {
         skipped.extend(revoked.map(|(id, _)| id.clone()));
         self.attach_objects(&mut entries);
         // a lane serves all it has: the gather decides the claims, over all the places
-        let mut lost_a_claim = false;
-        let states: Vec<FlagSetState> = if self.lane.is_some() {
-            entries.iter().filter_map(|e| e.state.clone()).collect()
-        } else {
-            let claimants = entries.iter().map(|entry| (entry, ()));
-            let (kept, mut lost, _) = lanes::resolve(claimants, std::iter::empty(), |()| 0);
-            lost.append(&mut twice);
-            lost_a_claim = !lost.is_empty();
-            lanes::tell_lost(lost, &mut self.told_lost);
-            self.live = tokens_of(&entries);
-            let unkept = kept.iter().filter_map(|(e, ())| e.unkept.as_ref());
-            self.commit_stood(unkept.map(|unkept| unkept.token).collect());
-            kept.iter().filter_map(|(e, ())| e.state.clone()).collect()
-        };
+        let states: Vec<FlagSetState> = entries.iter().filter_map(|e| e.state.clone()).collect();
         self.changed_sets = self.announce(&states);
         let names: Vec<String> = names.into_keys().collect();
         self.forget_sets(&names);
-        if only.is_none() {
-            self.forget_untouched();
-        }
-        if let Some(map) = &self.place_map {
-            map.replace(places);
-        }
-        Self::refresh_segments(states.iter().filter(|s| fresh_sets.contains(&s.name))).await;
+        self.forget_untouched();
+        Self::refresh_segments(states.iter()).await;
         let flags = states.iter().map(|s| s.flags.len()).sum();
         let sets = states.len();
         let failed = self.failed(failures, unlisted);
-        if self.lane.is_some() {
-            self.publish_lane(entries, (skipped, twice), &live_sets, failures);
-            return PassReport {
-                sets,
-                flags,
-                failures: failed,
-            };
-        }
-        self.publish_alone(states, only, &live_sets, (failures, lost_a_claim));
+        self.publish_lane(entries, (skipped, twice), &live_sets, failures);
         PassReport {
             sets,
             flags,
             failures: failed,
         }
-    }
-
-    /// A loader without lanes publishes what it serves itself; a pass of one place tells nothing.
-    fn publish_alone(
-        &mut self,
-        states: Vec<FlagSetState>,
-        only: Option<usize>,
-        live_sets: &BTreeSet<String>,
-        (failures, lost_a_claim): (usize, bool),
-    ) {
-        let sets = states.len();
-        self.registry.store(
-            Snapshot::after(&self.registry.load(), states).with_modified(self.modified.clone()),
-        );
-        if only.is_some() {
-            return;
-        }
-        self.tell_problems(live_sets);
-        self.tell_unknown_fields();
-        self.report_status(failures, sets, lost_a_claim);
     }
 }
 

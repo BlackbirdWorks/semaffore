@@ -36,8 +36,6 @@ pub struct Round {
     failed: BTreeMap<(String, String, bool), SourceError>,
     // the folders whose listing the store refused in this round: a listing of a folder is not the listing of a prefix
     refused_folders: BTreeSet<(String, String)>,
-    // the place the round is of, `None` every place: a round kept for other places is not the round of these
-    scope: Option<usize>,
     refused: usize,
     // what the refused requests of this pass asked for: one flag file that many flag sets name is one request to make
     wanted: BTreeSet<(String, String)>,
@@ -58,11 +56,7 @@ pub struct Long {
 
 impl Round {
     /// A pass starts.
-    pub fn begin(&mut self, scope: Option<usize>) {
-        if self.scope != scope {
-            self.clear();
-        }
-        self.scope = scope;
+    pub fn begin(&mut self) {
         self.refused = 0;
         self.wanted.clear();
         self.failed

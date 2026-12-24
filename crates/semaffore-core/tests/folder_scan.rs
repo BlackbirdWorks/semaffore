@@ -209,7 +209,7 @@ impl Elapsed for Clock {
 
 struct Rig {
     store: Arc<Store>,
-    loader: Loader,
+    loader: semaffore_testhelpers::Steps,
     registry: Arc<Registry>,
     clock: Clock,
 }
@@ -243,12 +243,12 @@ impl Rig {
             }],
             default_set: None,
         };
-        let loader = Loader::new(
+        let loader = semaffore_testhelpers::Steps::new(Loader::new(
             config,
             sources,
             Arc::clone(&registry),
             Arc::new(Status::new()),
-        );
+        ));
         Self {
             store: Arc::clone(store),
             loader,
