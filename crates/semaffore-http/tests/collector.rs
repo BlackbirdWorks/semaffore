@@ -1516,9 +1516,24 @@ async fn charged(held: usize, chunks: Vec<usize>, declared: Option<usize>) {
         StatusCode::SERVICE_UNAVAILABLE,
     ];
     assert!(refused.contains(&status), "{status}");
+    // the other caller's body is the bytes it holds and the one it is let go with; neither is JSON
     let_go.send(()).unwrap();
-    assert_eq!(other.await.unwrap(), StatusCode::BAD_REQUEST);
+    let expected = if u64::try_from(held).unwrap() >= ROOM {
+        StatusCode::PAYLOAD_TOO_LARGE
+    } else {
+        StatusCode::BAD_REQUEST
+    };
+    assert_eq!(other.await.unwrap(), expected);
     assert_eq!(relay.budget.free(ROOM), 4 * ROOM);
+}
+
+/// The other caller of [`charged`] sends one byte after those it holds, so where it holds the whole share its body is
+/// over the limit of a body.
+#[tokio::test]
+async fn a_caller_that_holds_the_whole_share_and_sends_one_more_byte_is_over_the_limit() {
+    // the last body that is under the limit, and the first that is over it
+    charged(2499, vec![1], None).await;
+    charged(2500, vec![1], None).await;
 }
 
 proptest! {
