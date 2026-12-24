@@ -53,7 +53,7 @@ class Relay:
         with open(root + "/f.yaml", "w") as file:
             file.write(FLAGS)
         for name, keyed in STATES[state]:
-            keys = f"apiKeys: [{base64.b64decode(KEY).decode()}]\n" if keyed else ""
+            keys = f"apiKeys: [{base64.b64decode(KEY).decode()}]\n" if keyed else "public: true\n"
             with open(f"{root}/flagsets/{name}.yaml", "w") as file:
                 file.write(f"name: {name}\n{keys}flags:\n  - key: f.yaml\n")
         with open(root + ".bootstrap.yaml", "w") as file:

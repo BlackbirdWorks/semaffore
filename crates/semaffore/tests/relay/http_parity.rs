@@ -85,7 +85,7 @@ fn files(flags: &str, state: &str) -> Vec<(&'static str, String)> {
         "name: s\napiKeys: [{}]\nflags:\n  - key: f.yaml\n",
         decode(KEY)
     );
-    let open = |name: &str| format!("name: {name}\nflags:\n  - key: f.yaml\n");
+    let open = |name: &str| format!("name: {name}\npublic: true\nflags:\n  - key: f.yaml\n");
     let mut files = vec![("f.yaml", flags.to_owned())];
     match state {
         "no-sets" => {}

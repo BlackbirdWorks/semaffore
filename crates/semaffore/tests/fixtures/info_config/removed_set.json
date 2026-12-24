@@ -8,6 +8,7 @@
     "passes": 28,
     "failures": 0,
     "passesSeen": 28,
+    "invalidCount": 0,
     "flagSets": 0,
     "flags": 0
   },

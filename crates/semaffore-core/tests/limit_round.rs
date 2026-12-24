@@ -295,7 +295,7 @@ async fn a_set_of_several_files_is_served_only_whole() {
     rig.files.put("g.yaml", FLAGS);
     rig.files.put(
         "flagsets/s00.yaml",
-        "name: s00\nflags:\n  - key: f.yaml\n  - key: g.yaml\n",
+        "name: s00\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\n",
     );
     let mut served = Vec::new();
     for _ in 0..6 {
@@ -327,8 +327,10 @@ async fn a_file_with_no_content_is_asked_once_in_a_round() {
         rig.files.put("d/a.yaml", case.before.unwrap_or(FLAGS));
         rig.files.put("d/b.yaml", case.before.unwrap_or(FLAGS));
         rig.files.put("d/c.yaml", FLAGS);
-        rig.files
-            .put("flagsets/s00.yaml", "name: s00\nflags:\n  - prefix: d/\n");
+        rig.files.put(
+            "flagsets/s00.yaml",
+            "name: s00\npublic: true\nflags:\n  - prefix: d/\n",
+        );
         // the listing of the sets and the set file, then the listing of the folder
         rig.pass().await;
         rig.pass().await;
@@ -678,7 +680,10 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
         let log = capture_logs();
         let files = Arc::new(Files::default());
         for i in 0..case.sets {
-            files.put(&format!("flagsets/s{i:02}.yaml"), "flags: []\n");
+            files.put(
+                &format!("flagsets/s{i:02}.yaml"),
+                "public: true\nflags: []\n",
+            );
         }
         for i in 0..case.others {
             files.put(&format!("flagsets/other{i:02}.txt"), "x");

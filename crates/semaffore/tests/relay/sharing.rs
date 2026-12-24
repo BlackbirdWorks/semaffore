@@ -107,7 +107,7 @@ async fn the_public_set_of_one_keyless_set_shares_its_flags() {
             .map(|set| {
                 (
                     format!("flagsets/{set}.yaml"),
-                    format!("flags:\n  - key: {set}.yaml\n"),
+                    format!("public: true\nflags:\n  - key: {set}.yaml\n"),
                 )
             })
             .collect();
@@ -285,8 +285,14 @@ async fn the_public_set_is_made_again_only_when_a_keyless_set_changes() {
         },
     ];
     let files = [
-        ("flagsets/one.yaml", "flags:\n  - key: a.yaml\n".to_owned()),
-        ("flagsets/two.yaml", "flags:\n  - key: b.yaml\n".to_owned()),
+        (
+            "flagsets/one.yaml",
+            "public: true\nflags:\n  - key: a.yaml\n".to_owned(),
+        ),
+        (
+            "flagsets/two.yaml",
+            "public: true\nflags:\n  - key: b.yaml\n".to_owned(),
+        ),
         ("flagsets/keyed.yaml", set_of_files(KEY_ONE, &["c.yaml"])),
         ("a.yaml", file_of("f", "1")),
         ("b.yaml", file_of("g", "2")),
@@ -326,7 +332,10 @@ async fn one_rule_failure_log_serves_every_flag_set_and_every_load() {
     let files = [
         ("flagsets/one.yaml", set_file(KEY_ONE, "a.yaml")),
         ("flagsets/two.yaml", set_file(KEY_TWO, "a.yaml")),
-        ("flagsets/open.yaml", "flags:\n  - key: a.yaml\n".to_owned()),
+        (
+            "flagsets/open.yaml",
+            "public: true\nflags:\n  - key: a.yaml\n".to_owned(),
+        ),
         ("a.yaml", flag_file("1")),
     ];
     let mut rig = Rig::start(&files, "").await;

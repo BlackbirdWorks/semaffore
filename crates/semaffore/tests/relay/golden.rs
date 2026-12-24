@@ -91,7 +91,7 @@ async fn rig() -> Rig {
         &[
             (
                 "flagsets/golden.yaml",
-                "name: golden\nflags:\n  - key: golden-flags.yaml\n".to_owned(),
+                "name: golden\npublic: true\nflags:\n  - key: golden-flags.yaml\n".to_owned(),
             ),
             ("golden-flags.yaml", served_flags()),
         ],

@@ -905,7 +905,7 @@ fn decoded(text: &str) -> String {
     String::from_utf8(bytes).unwrap()
 }
 
-/// A site with the flag files `f.yaml` (the flag `f`) and `g.yaml` (the flag `g`), and a flag set file with a key.
+/// A site with the flag files `f.yaml` (the flag `f`) and `g.yaml` (the flag `g`), and a flag set file with a key and one that is refused.
 fn site_with_flags_block(port: u16) -> Site {
     let site = Site::new(port, "");
     let root = site.dir.path();
@@ -915,6 +915,9 @@ fn site_with_flags_block(port: u16) -> Site {
     }
     let set = format!("apiKeys: [{}]\nflags:\n  - key: f.yaml\n", decoded(SET_KEY));
     std::fs::write(root.join("flagsets").join("s.yaml"), set).unwrap();
+    // neither keys nor `public: true`: refused, and counted in `/info`
+    let open = "flags:\n  - key: g.yaml\n";
+    std::fs::write(root.join("flagsets").join("t.yaml"), open).unwrap();
     site
 }
 
@@ -1028,9 +1031,15 @@ fn flags_block_cases() -> Vec<BlockCase> {
 
 #[test]
 fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
-    let port = free_port();
+    let (port, ops) = (free_port(), free_port());
     let site = site_with_flags_block(port);
-    site.write(&site.bootstrap(port, &flags_block(&[FIRST_KEY], "f.yaml")));
+    // `/info` is on the ops listener, in every version of the file
+    let file = |block: &str| {
+        let api = format!("address: \"127.0.0.1:{port}\"}}\n");
+        let both = format!("{api}    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n");
+        site.bootstrap(port, block).replace(&api, &both)
+    };
+    site.write(&file(&flags_block(&[FIRST_KEY], "f.yaml")));
     let config = site.config();
     let mut relay = Relay::start(
         site.dir.path(),
@@ -1048,9 +1057,20 @@ fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
         )
     };
     assert_eq!(answers(), (200, 401, 200, 401), "start");
+    // what `/info` says about the refused flag set files: no reload of the `flags` block changes it
+    let invalid = || {
+        let loader = info(ops).map(|info| info["config"]["flagSources"].clone());
+        loader.map(|loader| (loader["invalidCount"].clone(), loader["invalid"].clone()))
+    };
+    assert!(
+        until(|| invalid().is_some_and(|(count, _)| count == 1)),
+        "{:?}",
+        invalid()
+    );
+    let refused = invalid();
     for case in flags_block_cases() {
         let times = relay.output().matches(case.logged).count();
-        site.write(&site.bootstrap(port, &case.block));
+        site.write(&file(&case.block));
         relay.signal("HUP");
         assert!(
             relay.has_logged_times(case.logged, times.saturating_add(1)),
@@ -1065,6 +1085,7 @@ fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
         });
         assert!(matched, "{}: {got:?}\n{}", case.name, relay.output());
         assert_eq!(status(port, "/readyz"), Some(200), "{}", case.name);
+        assert_eq!(invalid(), refused, "{}", case.name);
         let output = relay.output();
         assert_eq!(
             output.matches(PUBLIC).count(),
@@ -2112,7 +2133,7 @@ fn info_shows_the_segments_and_the_ignored_reloads_as_semaphore_does() {
     for (file, text) in [
         (
             "flagsets/s.yaml",
-            "flags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
+            "public: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
         ),
         (
             "f.yaml",
@@ -2244,7 +2265,7 @@ fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing() {
         for (file, text) in [
             (
                 "flagsets/s.yaml",
-                "flags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
+                "public: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: segs.yaml\n",
             ),
             ("f.yaml", case.flags),
             (
@@ -2258,6 +2279,7 @@ fn a_refused_flag_file_beside_a_readable_segments_file_serves_nothing() {
         let mut relay = Relay::start(root, &[], &[("SEMAPHORE_CONFIG", config.to_str().unwrap())]);
         assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
         let state = body(port, "/readyz");
+        // semaphore, `Readiness.state`: a flag set file that is not usable is degraded, not empty
         assert!(
             state.contains("\"degraded\""),
             "{}: {state} {}",

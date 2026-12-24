@@ -1321,9 +1321,11 @@ impl ConfigError {
         let mut tree = Tree::parse_as(text, loose_tail).map_err(|error| match error {
             // the reasons of the tree are no fault of a flag variation here
             Self::Invalid { reason, .. } => Self::Yaml(YamlError::new(&reason, None)),
-            other @ (Self::Yaml(_) | Self::Read(_) | Self::NotSupported { .. } | Self::Many(_)) => {
-                other
-            }
+            other @ (Self::Yaml(_)
+            | Self::Read(_)
+            | Self::NotSupported { .. }
+            | Self::SetFileKeys { .. }
+            | Self::Many(_)) => other,
         })?;
         tree.bootstrap = bootstrap;
         tree.deserializer()
