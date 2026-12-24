@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
 use semaffore_config::{
-    ConfigError, Flags, SegmentsDocument, SetFile, UnknownKeys, check_span_header, require_yaml,
+    ConfigError, Flags, ReadFault, SegmentsDocument, SetFile, UnknownKeys, check_span_header,
+    require_yaml,
 };
 use semaffore_eval::{FindingKind, validate_flag_file};
 
@@ -23,7 +24,8 @@ pub enum Severity {
     Warning,
 }
 
-/// One thing to tell about one file. The text holds no API key and no value of a file.
+/// One thing to tell about one file. The text holds no API key and no secret value; a refused flag set name is
+/// printed as written, as `/info` lists it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Finding {
     /// How bad it is.
@@ -282,6 +284,8 @@ impl Loader {
     fn flag_faults(text: &str) -> Vec<String> {
         let flags = match Flags::from_yaml_noting(text) {
             Ok((flags, _)) => flags,
+            // the reason of the pass names the flag, this one does not
+            Err(ConfigError::Read(ReadFault::Value { .. })) => return Vec::new(),
             Err(error) => return vec![error.to_string()],
         };
         let lines = Flags::lines(text);

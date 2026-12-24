@@ -317,6 +317,14 @@ fn refusal_cases() -> Vec<Case> {
     let marker = marker();
     vec![
         Case {
+            name: "a refused variation value is told with its flag",
+            files: one("f:\n  variations: {a: 2030-01-01, b: x}\n  defaultRule: {variation: a}\n"),
+            code: 1,
+            err: &[
+                "error: flags/a.yaml: the object is not valid: 1 problems, first problem: invalid-value, in flags \"f\"",
+            ],
+        },
+        Case {
             name: "a name written as a value is not shown",
             files: one(&format!(
                 "f:\n  variations: {{a: 1}}\n  targeting:\n    - {{name: {marker}, query: 'a eq 1', variation: {marker}}}\n    - {{name: {marker}, query: 'a eq 1', variation: a}}\n  defaultRule:\n    progressiveRollout:\n      initial: {{variation: {marker}, date: 2026-01-01T00:00:00Z}}\n      end: {{variation: {marker}, date: 2026-02-01T00:00:00Z}}\n"
@@ -1014,7 +1022,7 @@ fn a_key_that_only_a_folder_resolves_is_not_found_for_a_bucket() {
     let root = dir.path().join("a");
     write(&root, "flags/a.yaml", FLAG);
     let boot = dir.path().join("boot.yaml").display().to_string();
-    for key in ["flags//a.yaml", "flags/./a.yaml"] {
+    for key in ["flags//a.yaml", "flags/./a.yaml", "./flags/a.yaml"] {
         write(
             dir.path(),
             "boot.yaml",
@@ -1029,6 +1037,70 @@ fn a_key_that_only_a_folder_resolves_is_not_found_for_a_bucket() {
             "{key}: {}",
             ran.err
         );
+    }
+    write(
+        dir.path(),
+        "boot.yaml",
+        "version: 2\nconnections:\n  a: {type: s3, region: r, bucket: a}\nflagSets:\n  sources:\n    - {connection: a, prefix: ./flagsets/}\n",
+    );
+    let ran = run(&[&boot, &root.display().to_string()]);
+    assert_eq!(ran.code, Some(0), "{}", ran.err);
+    assert!(
+        ran.err.contains("no flag set file was found"),
+        "{}",
+        ran.err
+    );
+}
+
+/// An admin key wins over the same key of a flag set, which the relay then does not route: a check says so, by the
+/// name of the flag set only. An admin key that is a secret reference is not read, and that is told.
+#[test]
+fn a_flag_set_key_that_is_also_an_admin_key_is_a_problem() {
+    struct Row {
+        name: &'static str,
+        admin: String,
+        code: i32,
+        err: &'static str,
+    }
+    let marker = marker();
+    let rows = [
+        Row {
+            name: "a plain admin key",
+            admin: marker.clone(),
+            code: 1,
+            err: "boot.yaml: flag set a: an API key of it is also in auth.adminKeys",
+        },
+        Row {
+            name: "a secret reference",
+            admin: "{fromEnv: ADMIN}".to_owned(),
+            code: 0,
+            err: "not checked: auth.adminKeys[0]",
+        },
+    ];
+    for row in rows {
+        let dir = tempfile::tempdir().unwrap();
+        write(
+            dir.path(),
+            "boot.yaml",
+            &format!("{BOOTSTRAP}auth:\n  adminKeys: [{}]\n", row.admin),
+        );
+        write(
+            dir.path(),
+            "flagsets/a.yaml",
+            &set(&format!("apiKeys: [{marker}]\n"), "flags/a.yaml"),
+        );
+        write(dir.path(), "flags/a.yaml", FLAG);
+        let ran = run_with_variables(
+            &[
+                &dir.path().join("boot.yaml").display().to_string(),
+                &dir.path().display().to_string(),
+            ],
+            &[("ADMIN", &marker)],
+        );
+        assert_eq!(ran.code, Some(row.code), "{}: {}", row.name, ran.err);
+        assert!(ran.err.contains(row.err), "{}: {}", row.name, ran.err);
+        assert!(!ran.err.contains(&marker), "{}: the marker", row.name);
+        assert!(!ran.out.contains(&marker), "{}: the marker", row.name);
     }
 }
 

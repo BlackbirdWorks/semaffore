@@ -308,6 +308,9 @@ impl Source for FileSource {
             // the directory part of the prefix is walked, the rest filters the keys
             let dir_part = prefix.rsplit_once('/').map_or("", |(dir, _)| dir);
             if !dir_part.is_empty() {
+                if self.no_object(dir_part) {
+                    return Ok(Vec::new());
+                }
                 Self::check_key(dir_part)?;
             }
             let (root, start) = (self.root.clone(), PathBuf::from(dir_part));
@@ -321,11 +324,11 @@ impl Source for FileSource {
         key: &'a str,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
-            if let Err(refused) = Self::check_key(key) {
-                return (Err(refused), false);
-            }
             if self.no_object(key) {
                 return (Ok(Vec::new()), false);
+            }
+            if let Err(refused) = Self::check_key(key) {
+                return (Err(refused), false);
             }
             let (root, key) = (self.root.clone(), key.to_owned());
             (blocking(move || head_file(&root, &key)).await, false)
@@ -344,6 +347,12 @@ impl Source for FileSource {
         Box::pin(async move {
             let dir = folder.strip_suffix('/').unwrap_or_default();
             if !dir.is_empty() {
+                if self.no_object(dir) {
+                    return Ok(FolderPage {
+                        entries: Vec::new(),
+                        next: None,
+                    });
+                }
                 Self::check_key(dir)?;
             }
             let (root, start) = (self.root.clone(), PathBuf::from(dir));
@@ -363,10 +372,10 @@ impl Source for FileSource {
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
-            Self::check_key(key)?;
             if self.no_object(key) {
                 return Err(SourceError::NotFound);
             }
+            Self::check_key(key)?;
             let (root, key) = (self.root.clone(), key.to_owned());
             blocking(move || read_file(&root, &key, || {})).await
         })

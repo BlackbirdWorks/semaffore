@@ -201,7 +201,7 @@ async fn findings(
     );
     match folders(&bootstrap, arguments) {
         Ok(folders) if folders.is_empty() => {}
-        Ok(folders) => found.extend(folder_findings(&bootstrap, &folders).await),
+        Ok(folders) => found.extend(folder_findings(&file, &bootstrap, &folders).await),
         Err((severity, text)) => found.push(finding(severity, &file, text)),
     }
     found
@@ -365,6 +365,7 @@ fn telemetry_warnings(bootstrap: &Bootstrap, variables: &Variables) -> Vec<Strin
 }
 
 async fn folder_findings(
+    file: &str,
     bootstrap: &Bootstrap,
     folders: &BTreeMap<String, PathBuf>,
 ) -> Vec<Finding> {
@@ -388,8 +389,19 @@ async fn folder_findings(
         }
     }
     let status = Arc::new(Status::new());
-    let registry = Arc::new(Registry::guarded(Vec::new(), Arc::clone(&status)));
-    let loader = Loader::new(wire::loader_config(bootstrap), sources, registry, status)
+    // the plain admin keys win over the keys of the flag sets, as in the start; a secret reference is not read
+    let admin = bootstrap
+        .auth
+        .admin_keys
+        .iter()
+        .filter_map(|key| match key {
+            AdminKey::Plain(plain) => Some(plain.clone()),
+            AdminKey::Secret(_) => None,
+        })
+        .collect();
+    let registry = Arc::new(Registry::guarded(admin, Arc::clone(&status)));
+    let config = wire::loader_config(bootstrap);
+    let loader = Loader::new(config, sources, registry, Arc::clone(&status))
         .with_clock(Arc::new(WallClock))
         .with_segments(wire::segment_setup(bootstrap, stores, BTreeMap::new()));
     let mut loader = bounded(
@@ -397,5 +409,12 @@ async fn folder_findings(
         wire::max_objects(bootstrap),
         &wire::span_entries(bootstrap).refused_headers,
     );
-    loader.check().await
+    let mut found = loader.check().await;
+    found.extend(status.collisions().lost_keys.keys().map(|set| {
+        let text = format!(
+            "flag set {set}: an API key of it is also in auth.adminKeys; the relay does not route that key"
+        );
+        finding(Severity::Problem, file, text)
+    }));
+    found
 }
