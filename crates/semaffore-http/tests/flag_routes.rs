@@ -5,10 +5,12 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::convert::Infallible;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use axum::body::Body;
-use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::body::{Body, Bytes};
+use axum::http::{HeaderMap, Method, Request, Response, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
@@ -21,7 +23,9 @@ use semaffore_core::segments::{
 use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_eval::Queries;
 use semaffore_http::request::decode_flag_list;
-use semaffore_http::server::{AppState, FLAG_CHANGE, FLAG_CONFIGURATION, Settings, router};
+use semaffore_http::server::{
+    AppState, FLAG_CHANGE, FLAG_CONFIGURATION, MainService, Settings, router,
+};
 use semaffore_testhelpers::{FixedClock, MemoryStore, segments_file};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;
@@ -375,6 +379,96 @@ async fn both_routes_ask_for_the_key_of_the_flag_set() {
                 assert_eq!(got.body, want, "{name} {path}");
             }
         }
+    }
+}
+
+/// Every keyed route that the in-process providers call is checked before it is routed: a refused request never reaches
+/// the service behind the check.
+#[tokio::test]
+async fn a_wrong_key_is_refused_before_routing() {
+    let on = Relay::on(PLAIN);
+    let off = Relay::new(set_of(PLAIN, None, true), None);
+    let wrong = decoded(WRONG);
+    for (name, relay, method, path, ahead) in [
+        ("change", &on, Method::GET, FLAG_CHANGE, true),
+        ("change, head", &on, Method::HEAD, FLAG_CHANGE, true),
+        ("change, route off", &off, Method::GET, FLAG_CHANGE, true),
+        ("configuration", &on, Method::POST, FLAG_CONFIGURATION, true),
+        (
+            "configuration off",
+            &off,
+            Method::POST,
+            FLAG_CONFIGURATION,
+            false,
+        ),
+        (
+            "no such method of change",
+            &on,
+            Method::POST,
+            FLAG_CHANGE,
+            false,
+        ),
+        (
+            "no such method of configuration",
+            &on,
+            Method::GET,
+            FLAG_CONFIGURATION,
+            false,
+        ),
+    ] {
+        let routed = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&routed);
+        let inner = tower::service_fn(move |_: Request<Body>| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            std::future::ready(Ok::<_, Infallible>(Response::new(Body::empty())))
+        });
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("x-api-key", &wrong)
+            .body(Body::empty())
+            .expect("request");
+        let response = match MainService::keyed(inner, &relay.state)
+            .oneshot(request)
+            .await
+        {
+            Ok(response) => response,
+            Err(never) => match never {},
+        };
+        let want = if ahead {
+            (StatusCode::UNAUTHORIZED, 0)
+        } else {
+            (StatusCode::OK, 1)
+        };
+        assert_eq!(
+            (response.status(), routed.load(Ordering::SeqCst)),
+            want,
+            "{name}"
+        );
+    }
+}
+
+/// The key is looked up again after the body (semaphore does so): the body of this request takes the key away while it
+/// is read.
+#[tokio::test]
+async fn a_key_removed_while_the_body_arrives_is_refused() {
+    for (name, keyed_after, status) in [
+        ("the key stays", true, StatusCode::OK),
+        ("the key is gone", false, StatusCode::UNAUTHORIZED),
+    ] {
+        let relay = Relay::on(PLAIN);
+        let registry = Arc::clone(&relay.state.registry);
+        let reloaded = Snapshot::new(vec![set_of(PLAIN, None, keyed_after)]);
+        let body = Body::from_stream(futures_util::stream::once(async move {
+            registry.store(reloaded);
+            Ok::<_, std::io::Error>(Bytes::from_static(b"{}"))
+        }));
+        let request = Request::post(FLAG_CONFIGURATION)
+            .header("x-api-key", key())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(body)
+            .expect("request");
+        assert_eq!(relay.send(request).await.status, status, "{name}");
     }
 }
 

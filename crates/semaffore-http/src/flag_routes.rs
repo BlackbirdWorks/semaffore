@@ -126,16 +126,22 @@ pub async fn flag_configuration(
     request: Request,
 ) -> Response {
     let (mut parts, body) = request.into_parts();
-    let admitted = match Admitted::of(&mut parts.extensions, &parts.headers, &state.registry) {
-        Ok(admitted) => admitted,
-        Err(refusal) => return refused(refusal),
-    };
+    // a caller with no key is refused with its body unread
+    if let Err(refusal) = Admitted::of(&mut parts.extensions, &parts.headers, &state.registry) {
+        return refused(refusal);
+    }
     let mut span = trace
         .map_or_else(Trace::off, |Extension(trace)| trace)
         .child("flagConfiguration", SpanKind::Internal);
     let wanted = match wanted(&parts.headers, body).await {
         Ok(wanted) => wanted,
         Err(answer) => return answer,
+    };
+    // looked up again after the body, which can take long to arrive: a reload may have taken the key away (semaphore
+    // looks it up there)
+    let admitted = match Admitted::check(state.registry.load(), &parts.headers) {
+        Ok(admitted) => admitted,
+        Err(refusal) => return refused(refusal),
     };
     let (Some(set), Some(shown)) = (&admitted.set, &state.settings.in_process) else {
         return internal_error();
