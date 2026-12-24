@@ -201,6 +201,13 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   is the polling interval, at least 5 s and at most 30 s (30 s with the default interval of 60 s), and is not a setting of
   its own. semaphore reads several files at once; this relay reads them one after another, so several files that hang
   delay one pass by the bound each, once. A read whose bound is over while 8 reads still run is not started.
+- The first read of the `flags` block is not cut at `startTimeout`: it is left running and its late answer is applied.
+  semaphore cuts it and reads again at the next pass. What is served, `/readyz` and the `invalid` entry are the same;
+  `passes`, `failures`, `lastError` and `lastPass` of `config.flagSources` differ until a pass has ended.
+- `contentChecksum` of `config.flagSources` is computed by another rule: it moves when the served content moves, and its
+  value is not the one semaphore shows.
+- While a copy from `cacheDir` is served and no pass has ended, `flagSets` of `config.flagSources` counts its flag sets;
+  semaphore shows 0.
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
 - On SIGHUP, API keys changed in the `flags` block apply at once; semaphore applies them when the next pass has ended. A
