@@ -16,6 +16,7 @@ use crate::reload;
 use crate::wire::{Parts, WireError, check_roots, from_bootstrap, with_cache};
 use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides, Tracing};
 use semaffore_core::flush::Flusher;
+use semaffore_core::guard::{guarded, pause};
 use semaffore_core::inprocess::Builds;
 use semaffore_core::loader::{Loader, LoaderConfig, ReloadedPlaces};
 use semaffore_core::poll::{
@@ -1468,19 +1469,60 @@ pub async fn join_listeners(
 
 /// Run the usage flusher as a watched task.
 ///
-/// A panic inside it is logged once, when it happens, and ends only usage writing; the relay keeps serving. The handle ends when the flusher has ended.
+/// A panic inside it is logged and the flusher runs again after one flush interval; only the counts it had in hand are
+/// given up. The handle ends when the flusher has ended.
 pub fn spawn_flusher(
     flusher: Arc<Flusher>,
     waiter: Arc<dyn Waiter>,
-    stop: watch::Receiver<bool>,
+    mut stop: watch::Receiver<bool>,
 ) -> JoinHandle<()> {
+    // made before the task, so that an abort before its first poll marks the flusher stopped too
+    let task = FlusherTask(flusher);
     // one task, no inner one: an abort of this handle drops the flusher with it
     tokio::spawn(async move {
-        let run = std::panic::AssertUnwindSafe(flusher.run(&*waiter, stop));
-        if futures_util::FutureExt::catch_unwind(run).await.is_err() {
-            tracing::error!("the usage flusher panicked: usage counts are no longer written");
+        let flusher = &task.0;
+        while guarded("usage flusher", flusher.run(&*waiter, stop.clone()))
+            .await
+            .is_none()
+        {
+            flusher.recover();
+            if *stop.borrow() {
+                return;
+            }
+            let interval = flusher.settings().interval;
+            tokio::select! {
+                () = pause("usage flusher", waiter.as_ref(), interval) => {}
+                // the next run sees the stop and drains
+                _ = stop.wait_for(|stopped| *stopped) => {}
+            }
         }
     })
+}
+
+/// Marks the flusher stopped however its task ends.
+struct FlusherTask(Arc<Flusher>);
+
+impl Drop for FlusherTask {
+    fn drop(&mut self) {
+        self.0.stopped();
+    }
+}
+
+/// Makes a panic one log line with its location and without its text, which may hold request or file content.
+///
+/// Until a logger is set, the hook that was there before tells the panic.
+pub fn log_panics() {
+    let before = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |panic| {
+        if !tracing::dispatcher::has_been_set() {
+            before(panic);
+            return;
+        }
+        let location = panic
+            .location()
+            .map_or_else(String::new, ToString::to_string);
+        tracing::error!(location = %location, "panic");
+    }));
 }
 
 /// The first end of the start: when the watchdog and the failure of a store are both ready in one poll, the failure

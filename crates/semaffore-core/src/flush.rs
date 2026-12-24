@@ -148,6 +148,8 @@ pub struct ExporterState {
     pub usage_lost: i64,
     /// The store refuses writes.
     pub read_only: bool,
+    /// `running` while the task of the flusher lives, else `stopped` (semaphore `StateRunning`, `StateStopped`).
+    pub state: &'static str,
 }
 
 /// The counts owed, one record for each flag and each drain: each keeps the time of its own drain, so that an outage of
@@ -234,6 +236,8 @@ pub struct Flusher {
     /// The records of the flush that runs that are neither settled nor kept yet, for `/info`.
     in_flight_records: AtomicU64,
     last_failed: AtomicBool,
+    panicked: AtomicBool,
+    stopped: AtomicBool,
     tracer: OnceLock<SharedTracer>,
 }
 
@@ -274,6 +278,8 @@ impl Flusher {
             in_flight: AtomicI64::new(0),
             in_flight_records: AtomicU64::new(0),
             last_failed: AtomicBool::new(false),
+            panicked: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
             tracer: OnceLock::new(),
         }
     }
@@ -281,6 +287,23 @@ impl Flusher {
     /// Start a background root span for each flush (`exporter flush`); the first tracer set stays.
     pub fn set_tracer(&self, tracer: SharedTracer) {
         let _ = self.tracer.set(tracer);
+    }
+
+    /// The task that runs [`Flusher::run`] caught a panic of it and will run it again.
+    ///
+    /// The counts that were in hand are given up, never sent again, so that no use is counted twice; what is owed,
+    /// parked or still in the ledger stays.
+    pub fn recover(&self) {
+        let total = self.in_flight.swap(0, Ordering::Relaxed);
+        self.in_flight_records.store(0, Ordering::Relaxed);
+        self.stats.dropped.fetch_add(total, Ordering::Relaxed);
+        self.stats.lost.fetch_add(total, Ordering::Relaxed);
+        self.panicked.store(true, Ordering::Relaxed);
+    }
+
+    /// The task of the flusher ended: [`ExporterState::state`] says `stopped` from now on.
+    pub fn stopped(&self) {
+        self.stopped.store(true, Ordering::Relaxed);
     }
 
     /// The counters.
@@ -359,10 +382,20 @@ impl Flusher {
         ExporterState {
             name: self.name.clone(),
             kind: self.sink.kind(),
-            last_error: match (self.last_failed.load(Ordering::Relaxed), read_only) {
-                (false, _) => "none",
-                (true, true) => "readOnly",
-                (true, false) => "other",
+            last_error: match (
+                self.panicked.load(Ordering::Relaxed),
+                self.last_failed.load(Ordering::Relaxed),
+                read_only,
+            ) {
+                (true, ..) => "panic",
+                (false, false, _) => "none",
+                (false, true, true) => "readOnly",
+                (false, true, false) => "other",
+            },
+            state: if self.stopped.load(Ordering::Relaxed) {
+                "stopped"
+            } else {
+                "running"
             },
             queued,
             usage_lost: self.stats.lost.load(Ordering::Relaxed),
@@ -541,6 +574,7 @@ impl Flusher {
         }
         let failed = self.flush_once(waiter, &mut span).await;
         self.last_failed.store(failed, Ordering::Relaxed);
+        self.panicked.store(false, Ordering::Relaxed);
         span.finish(failed);
     }
 

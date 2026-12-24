@@ -11,6 +11,8 @@
 //! every lane; they are joined within [`JOIN_BOUND`], what is left is aborted and given one more [`JOIN_BOUND`], and a
 //! lane that still does not end (a blocked thread cannot be aborted) is left behind and counted: the stop is bounded.
 
+use crate::guard::{guarded, guarded_call, pause};
+use crate::source::BoxFuture;
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -241,13 +243,32 @@ async fn gated_pass(
 
 /// The task of one lane: a pass, then a wait, until it is told to stop.
 async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
-    let gate = gate_of(&lane, &tools.env);
+    // the lane and what it holds are borrowed, so a panic outside a pass starts its loop again with them
+    while guarded(
+        "flag source lane",
+        lane_rounds(&mut lane, &mut tools, &mut spread),
+    )
+    .await
+    .is_none()
+    {
+        let interval = tools.env.settings.delay(1, spread.next_unit());
+        let waiter = Arc::clone(&tools.env.waiter);
+        tokio::select! {
+            () = pause("flag source lane", waiter.as_ref(), interval) => {}
+            () = halted(&mut tools.stop) => return,
+        }
+    }
+}
+
+/// The passes and waits of one lane, until it is told to stop.
+async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) {
+    let gate = gate_of(lane, &tools.env);
     let mut failures: u32 = 0;
     // another place may release what a build of this lane lost to: it is served at once, so it is kept at once
     let notice = lane.lane_place().map(|place| tools.gather.notice(place));
     let waiter = Arc::clone(&tools.env.waiter);
     loop {
-        let Some(failed) = gated_pass(&mut lane, &mut tools, gate.as_ref()).await else {
+        let Some(failed) = gated_pass(lane, tools, gate.as_ref()).await else {
             return;
         };
         failures = if failed {
@@ -278,7 +299,7 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
                     }
                 } => {
                     if gate.as_ref().is_some_and(Refresher::is_asked)
-                        && gated_pass(&mut lane, &mut tools, gate.as_ref()).await.is_none()
+                        && gated_pass(lane, tools, gate.as_ref()).await.is_none()
                     {
                         return;
                     }
@@ -705,7 +726,10 @@ async fn restore_places(
     records
 }
 
-/// Merge what the lanes deliver and follow the source list until the stop.
+/// How long after a panic of a change of the places it is applied again.
+const FOLLOW_RETRY: Duration = Duration::from_secs(1);
+
+/// Merge what the lanes deliver and follow the source list until the stop. Each message is guarded on its own.
 async fn supervise(
     mut supervisor: Supervisor,
     loader: &Loader,
@@ -713,23 +737,48 @@ async fn supervise(
     (mut next, stop): (usize, &mut watch::Receiver<bool>),
     merged: &mut mpsc::Receiver<Sent>,
 ) {
+    let mut again: Option<BoxFuture<'static, ()>> = None;
     loop {
         tokio::select! {
             () = halted(stop) => break,
             next_places = changed_places(reload.as_mut()) => match next_places {
-                Some(places) => supervisor.follow(loader, places, &mut next).await,
+                Some(places) => {
+                    let follow = supervisor.follow(loader, places, &mut next);
+                    // a follow that panicked may be half done: it is applied again from what the supervisor knows,
+                    // because an equal reload is not sent twice
+                    if guarded("flag source supervisor", follow).await.is_none() {
+                        let bound = Arc::clone(&supervisor.env.bound);
+                        again = Some(Box::pin(async move {
+                            pause("flag source supervisor", bound.as_ref(), FOLLOW_RETRY).await;
+                        }));
+                    }
+                }
                 None => reload = None,
             },
+            () = async {
+                match again.as_mut() {
+                    Some(wait) => wait.await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                again = None;
+                if let Some(places) = reload.as_mut() {
+                    places.mark_changed();
+                }
+            }
             sent = merged.recv() => {
                 // a lane that was stopped waits for no answer. What it left in the channel is dropped: a lane started
                 // since then may have the same key
                 if let Some(Sent { key, out, merged }) = sent.filter(|sent| !sent.merged.is_closed()) {
-                    let _ = merged.send(supervisor.gather.publish(&key, out));
+                    // a publication that panics drops `merged`: the lane goes on and publishes at its next pass
+                    guarded_call("flag source supervisor", || {
+                        let _ = merged.send(supervisor.gather.publish(&key, out));
+                    });
                 }
             }
             ended = supervisor.set.join_next_with_id(), if !supervisor.set.is_empty() => {
                 if let Some(ended) = ended {
-                    supervisor.joined(ended);
+                    guarded_call("flag source supervisor", || supervisor.joined(ended));
                 }
             }
         }

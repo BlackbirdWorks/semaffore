@@ -39,6 +39,7 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     }
+    app::log_panics();
     // the one place that reads the environment; the rest of the relay is handed the values
     // a value that is not UTF-8 is not dropped as unset: it reaches its check (which refuses it, naming the variable)
     let resolved = resolve(&Environment::read(|name| {
