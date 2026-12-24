@@ -19,15 +19,15 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
 - Flag sources: S3. Segments: static, YAML, Valkey (lookup and snapshot).
 - Client API: OFREP (single and bulk evaluation, API keys, flag sets, ETag, probes) and the data collector.
 - `POST /v1/data/collector` takes the evaluations and tracking events that GO Feature Flag providers send, with the
-  limits of `server.collector` (`maxBodySize`, 1MiB; `maxEvents`, 20000). This relay has no exporter of such events, so
+  limits of `server.collector` (`maxBodySize`, 16MiB; `maxEvents`, 20000). This relay has no exporter of such events, so
   they are checked and dropped, and the answer is `{"ingestedContentCount":0}`, as from semaphore with a usage exporter
   only. Evaluations that a provider makes in its own process are not part of the usage counts: those hold what the relay
   evaluated. With OpenTelemetry metrics on, `semaffore.collector.events` counts the events by `outcome`.
   One request: a body of at most `maxBodySize`, read into a buffer whose capacity is never more than that. One flag set:
   its read buffers take at most `maxBodySize`, until their bodies are decoded. All in flight: the read buffers take at
   most four times `maxBodySize`, and at most `maxBodySize` bytes of body are decoded at a time; a body that does not fit
-  is answered 503 `Service Unavailable`. What this and decoding hold stays under 45 times `maxBodySize` (45MiB at the
-  default), derived from the types, not measured; not counted are the old buffer while one is moved to a larger one and
+  is answered 503 `Service Unavailable`. What this and decoding hold stays under 45 times `maxBodySize` (720MiB at the
+  default; set a smaller `maxBodySize` where the memory is less), derived from the types, not measured; not counted are the old buffer while one is moved to a larger one and
   what the HTTP layer holds. No exporter exists yet; the copies for one, and the events it is handed, will come on top.
 - The routes that in-process GO Feature Flag providers poll: `GET /v1/flag/change`, and `POST /v1/flag/configuration`
   with `server.inProcessEvaluation: true` (off by default: it answers 404). The members of a static segment and of a
@@ -217,9 +217,6 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   the 10 s of one write, the other requests on it with it; semaphore resets the stream.
 - An event of the data collector nested deeper than about 125 levels refuses the request with 400: the limit of the
   JSON library, which protects the stack. semaphore reads 10000 levels.
-- `server.collector.maxBodySize` is 1MiB by default, where semaphore has 16MiB: all collector requests in flight can
-  hold up to 45 times this limit, which at 16MiB is several hundred MiB, more than a small container has, and at 1MiB
-  tens of MiB. Set `maxBodySize: 16MiB` for the limit of semaphore.
 - The data collector bounds the bodies in flight: a body over the share of its flag set, or over the total, is answered
   503. semaphore has no such bound. With an exporter of events, an event is also dropped and counted `oversized` when
   the copies of the values and maps of its request, strings included, would pass 16 times the body and 64KiB.
@@ -307,11 +304,12 @@ Every change is a pull request; the CI check `ci-ok` must be green. Each CI job 
 | `task deny` | deny (needs cargo-deny) |
 | `task secrets-check` | secrets (needs gitleaks) |
 | `task build-release` | build |
+| `task coverage` | coverage (needs cargo-llvm-cov and Docker) |
 | `task workflows-check` | actionlint, zizmor |
 | `task release-check` | none (configuration check) |
 | `task release-snapshot` | none (the release workflow's dry run; needs the release tools) |
 | `task bench` | bench (a report, never a gate) |
-| `task ci` | all the required ones |
+| `task ci` | all the required ones but coverage, which runs the same tests |
 
 The nightly workflow runs Miri on the pure crates and AddressSanitizer on the workspace.
 The fuzz targets, their seeds and dictionaries, and what to do with a crashing input are in [fuzz/README.md](fuzz/README.md).
