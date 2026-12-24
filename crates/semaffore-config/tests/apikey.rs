@@ -1,6 +1,11 @@
 //! The API key never prints and compares by content.
 
-use semaffore_config::{ApiKey, constant_time_eq};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use semaffore_config::{ApiKey, Bootstrap, Overrides, constant_time_eq};
+
+/// The admin key of the bootstrap row, base64.
+const ADMIN_KEY: &str = "cGxhaW4tYWRtaW4=";
 
 #[test]
 fn comparison_rows() {
@@ -34,4 +39,17 @@ fn key_does_not_print() {
     ] {
         assert!(!text.contains("not-a-real"), "{text}");
     }
+}
+
+#[test]
+fn a_parsed_bootstrap_file_does_not_print_its_admin_key() {
+    let key = String::from_utf8(STANDARD.decode(ADMIN_KEY).unwrap()).unwrap();
+    let text = format!(
+        "version: 2\nconnections:\n  fs: {{type: file, path: flags}}\n\
+         flags: {{sources: [{{connection: fs, key: a.json}}]}}\nauth:\n  adminKeys: [{key}]\n"
+    );
+    let bootstrap = Bootstrap::from_yaml_with(&text, &Overrides::default()).unwrap();
+    assert_eq!(bootstrap.auth.admin_keys.len(), 1);
+    let printed = format!("{bootstrap:?}");
+    assert!(!printed.contains(&key), "{printed}");
 }
