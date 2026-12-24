@@ -171,7 +171,7 @@ fn a_bad_collector_or_in_process_value_is_refused_with_the_path_and_text_of_sema
         (
             "sequence",
             "  inProcessEvaluation: [true]",
-            vec![KIND.into()],
+            vec!["server.inProcessEvaluation: expected struct".into()],
         ),
         (
             "ids low",
