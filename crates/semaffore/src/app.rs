@@ -545,6 +545,14 @@ struct Shutdown {
 /// ```
 pub const TELEMETRY_BOUND: Duration = Duration::from_secs(3);
 
+/// How long `main` waits for the threads of the runtime after the run ended: a lane stuck in a blocking call cannot be
+/// stopped, and must not hold the process.
+///
+/// ```
+/// assert_eq!(semaffore::app::RUNTIME_SHUTDOWN, std::time::Duration::from_secs(5));
+/// ```
+pub const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
+
 /// The end of the run, stage by stage as semaphore `Shutdown`: the servers are down; the usage exporter drains in a
 /// window of its own; the other tasks are joined within what the timeout had left when the servers stopped (the window
 /// takes none of it); OpenTelemetry stops last.
@@ -664,7 +672,8 @@ pub async fn cut_by_hard_stop<T>(
 ///
 /// New change streams are refused from the start of it, and the open ones end one by one inside it (semaphore
 /// `relay.drain`). It lasts `delay`, whatever the number of open streams, so the shutdown from the first signal takes
-/// at most `drainDelay + timeout + exporter drain window + TELEMETRY_BOUND`.
+/// at most `drainDelay + timeout + exporter drain window + TELEMETRY_BOUND` in this function; `main` may then wait
+/// [`RUNTIME_SHUTDOWN`] for blocked threads.
 ///
 /// ```
 /// use std::time::Duration;
@@ -1012,8 +1021,8 @@ pub struct Bounds {
 
 /// Tell the bounds at the start, with the longest a stop can take.
 ///
-/// The stages of a stop add up (drain delay, listeners, exporter drain, [`TELEMETRY_BOUND`]). No value of the bootstrap
-/// file but these durations is in the lines.
+/// The stages of a stop add up (drain delay, listeners, exporter drain, [`TELEMETRY_BOUND`], [`RUNTIME_SHUTDOWN`]). No
+/// value of the bootstrap file but these durations is in the lines.
 ///
 /// ```
 /// use std::time::Duration;
@@ -1032,7 +1041,8 @@ pub fn tell_bounds(bounds: Bounds) {
         .drain_delay
         .saturating_add(bounds.shutdown_timeout)
         .saturating_add(bounds.drain_timeout)
-        .saturating_add(TELEMETRY_BOUND);
+        .saturating_add(TELEMETRY_BOUND)
+        .saturating_add(RUNTIME_SHUTDOWN);
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
         startTimeout = ?bounds.start_timeout,

@@ -210,7 +210,7 @@ async fn the_line_of_the_bound_names_each_unread_source_and_its_cause() {
             r#""drainDelay":"0ns""#,
             r#""shutdownTimeout":"15s""#,
             r#""drainTimeout":"0ns""#,
-            r#""worstCaseStop":"18s""#,
+            r#""worstCaseStop":"23s""#,
         ] {
             assert!(start.contains(part), "{}: {part}: {start}", case.name);
         }
@@ -242,9 +242,11 @@ fn the_start_lines_say_how_long_a_stop_can_take() {
         noted,
     };
     for case in [
-        case("the defaults", [0, 15, 0], "18s", 0, 1),
-        case("30 s is inside the grace period", [2, 15, 10], "30s", 0, 0),
-        case("over 30 s", [3, 15, 10], "31s", 1, 0),
+        case("the defaults", [0, 15, 0], "23s", 0, 1),
+        case("30 s is inside the grace period", [2, 10, 10], "30s", 0, 0),
+        // the last wait of the runtime for blocked threads takes this one over
+        case("2 s, 15 s and 10 s", [2, 15, 10], "35s", 1, 0),
+        case("over 30 s", [3, 10, 10], "31s", 1, 0),
     ] {
         let logs = capture_logs();
         let [delay, timeout, drain] = case.stages.map(Duration::from_secs);
