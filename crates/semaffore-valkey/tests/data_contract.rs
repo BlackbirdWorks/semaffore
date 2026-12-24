@@ -15,7 +15,7 @@ use semaffore_core::segments::{
 };
 use semaffore_core::trace::Trace;
 use semaffore_core::usage::{UsageRecord, UsageSink};
-use semaffore_valkey::usage::{InvalidPrefix, Layout, Retention, ValkeyUsageSink};
+use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideOptions, ValkeyStore};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
@@ -150,7 +150,11 @@ fn reply(words: &[String], fields: &BTreeMap<String, String>) -> String {
             let asked = words.get(2..).unwrap_or_default();
             let values: String = asked
                 .iter()
-                .map(|name| fields.get(name).map_or("_\r\n".to_owned(), |v| bulk(v)))
+                .map(|name| {
+                    fields
+                        .get(name)
+                        .map_or_else(|| "_\r\n".to_owned(), |value| bulk(value))
+                })
                 .collect();
             format!("*{}\r\n{values}", asked.len())
         }
@@ -171,7 +175,7 @@ async fn serve(socket: TcpStream, seen: Arc<Mutex<Recorded>>) {
         let answer = {
             let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
             let answer = reply(&words, &seen.fields);
-            let name = words.first().map(String::as_str).unwrap_or_default();
+            let name = words.first().map_or_default(String::as_str);
             let answer = match (name, &mut queued) {
                 ("MULTI", _) => {
                     queued = Some(Vec::new());
@@ -349,7 +353,7 @@ async fn a_metadata_hash_is_read_as_semaphore_reads_it() {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
-struct Count {
+struct Tally {
     flag: String,
     count: i64,
     last_used: i64,
@@ -365,7 +369,7 @@ struct UsageRow {
     hourly_seconds: u64,
     daily_seconds: u64,
     last_used_seconds: u64,
-    records: Vec<Count>,
+    records: Vec<Tally>,
     #[serde(default)]
     refused: bool,
     #[serde(default)]
@@ -379,14 +383,11 @@ async fn usage_is_written_with_the_keys_and_commands_of_semaphore() {
     assert!(rows.len() >= 17, "rows: {}", rows.len());
     let server = Recorder::start().await;
     for row in rows {
-        let layout = match Layout::new(&row.prefix) {
-            Ok(layout) => layout,
-            Err(InvalidPrefix) => {
-                assert!(row.refused, "{}: the prefix is refused", row.name);
-                continue;
-            }
+        let layout = Layout::new(&row.prefix);
+        assert_eq!(layout.is_err(), row.refused, "{}: the prefix", row.name);
+        let Ok(layout) = layout else {
+            continue;
         };
-        assert!(!row.refused, "{}: the prefix is taken", row.name);
         let store = Arc::into_inner(server.store().await).unwrap();
         let retention = Retention {
             hourly: Duration::from_secs(row.hourly_seconds),
