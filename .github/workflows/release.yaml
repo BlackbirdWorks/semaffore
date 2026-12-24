@@ -27,6 +27,8 @@ name: Release
 #     version that is not older than the existing ones, vX.Y, vX and latest (never backwards, never for a pre-release),
 #   - a keyless cosign signature and a build provenance attestation (keyless, GitHub OIDC) of every distinct image digest,
 #   - build provenance attestations for every file listed in checksums.txt,
+#   - SBOMs that list the crates of the binary (`cargo auditable` embeds them in every release build):
+#     .github/ci-scripts/check-sbom.sh fails the run when an archive or image SBOM does not,
 #   - a final check (job `verify`): the archives match checksums.txt, the signature of the checksums, the attestation of
 #     every archive and of every image digest, the image index lists exactly linux/amd64 and linux/arm64, and the image
 #     of each platform (by digest) and the binary of each archive print the version of the tag (arm64 under QEMU;
@@ -365,6 +367,20 @@ jobs:
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           goreleaser release --snapshot --clean --skip=publish,sign
+      - name: Check that the archive SBOMs list the crates of the binary
+        run: .github/ci-scripts/check-sbom.sh dist/*_Linux_x86_64.tar.gz.sbom.json dist/*_Linux_arm64.tar.gz.sbom.json
+      # A snapshot image is only loaded into the daemon, without its attestation: it is scanned here with the same
+      # scanner family that buildx uses for the SBOM of a pushed image.
+      - name: Check that an SBOM of each snapshot image lists the crates of the binary
+        run: |
+          set -euo pipefail
+          count=0
+          while IFS= read -r image; do
+            count=$((count + 1))
+            syft "docker:$image" -o "spdx-json=$RUNNER_TEMP/image-$count.json"
+            .github/ci-scripts/check-sbom.sh "$RUNNER_TEMP/image-$count.json"
+          done < <(docker image ls --format '{{.Repository}}:{{.Tag}}' | grep '^ghcr.io/blackbirdworks/semaffore:staging-')
+          [[ "$count" -eq 2 ]] || { echo "::error::expected the amd64 and the arm64 image, found $count"; exit 1; }
       - name: Install toolkit
         uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       # the planned version has to reach the binary
@@ -726,6 +742,9 @@ jobs:
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           goreleaser release --clean --skip=before
+      # the GitHub Release is still a draft: a failure here stops the run before anything is made public
+      - name: Check that the archive SBOMs list the crates of the binary
+        run: .github/ci-scripts/check-sbom.sh dist/*_Linux_x86_64.tar.gz.sbom.json dist/*_Linux_arm64.tar.gz.sbom.json
       - name: Attest the release files
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -817,6 +836,12 @@ jobs:
       packages: read # the images may still be private on the first release
       attestations: read # read the attestations (a private repository needs it)
     steps:
+      - name: Checkout the commit that was built (the SBOM check)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
       - name: Install toolkit
         uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: Log in to ghcr.io
@@ -901,6 +926,20 @@ jobs:
               || { echo "::error::$ref does not list linux/amd64 and linux/arm64"; failed=1; }
           done < <(jq -r '.[] | "\(.name)@\(.digest)"' <<< "$IMAGES")
           exit "$failed"
+      - name: Check that the image SBOM of every platform lists the crates of the binary
+        env:
+          IMAGES: ${{ needs.release.outputs.images }}
+        run: |
+          set -euo pipefail
+          while IFS= read -r ref; do
+            sboms=$(docker buildx imagetools inspect "$ref" --format '{{ json .SBOM }}' < /dev/null)
+            for platform in linux/amd64 linux/arm64; do
+              file="$RUNNER_TEMP/image-sbom-${platform#linux/}.json"
+              jq -e --arg platform "$platform" '.[$platform].SPDX' <<< "$sboms" > "$file" \
+                || { echo "::error::$ref has no SBOM for $platform"; exit 1; }
+              .github/ci-scripts/check-sbom.sh "$file"
+            done
+          done < <(jq -r '.[] | "\(.name)@\(.digest)"' <<< "$IMAGES")
       - name: Run every platform of the image by digest and compare its version with the tag
         env:
           IMAGES: ${{ needs.release.outputs.images }}
