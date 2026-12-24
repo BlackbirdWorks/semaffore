@@ -20,7 +20,7 @@ use semaffore_core::refresh::Places;
 use semaffore_core::report::IncompleteSource;
 use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_core::state::{FlagSetState, Readiness, Registry, Snapshot, Status};
 use semaffore_core::supervisor::LaneCount;
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, capture_logs, scaled, wait_until};
 use tokio::sync::{Semaphore, watch};
@@ -1131,10 +1131,9 @@ async fn a_source_denied_after_it_listed_nothing_is_degraded_not_empty() {
     }
 }
 
-/// A cache directory in memory: the names of the last save. Its drop tells that the writer ended.
+/// A cache directory in memory: the names of the last save.
 struct Saved {
     names: watch::Sender<Vec<String>>,
-    _ended: tokio::sync::oneshot::Sender<()>,
 }
 
 impl SnapshotCache for Saved {
@@ -1189,10 +1188,8 @@ async fn a_source_list_followed_around_the_stop() {
     for case in cases {
         let (a, b, c) = (three("a"), three("b"), three("c"));
         let names = watch::Sender::new(Vec::new());
-        let (ended, mut writer_ended) = tokio::sync::oneshot::channel();
         let cache = Saved {
             names: names.clone(),
-            _ended: ended,
         };
         let doubles = [Arc::clone(&a), Arc::clone(&b), Arc::clone(&c)];
         let rig = Rig::start_cached(&doubles, &[0, 1, 2], Some(cache));
@@ -1224,9 +1221,23 @@ async fn a_source_list_followed_around_the_stop() {
         );
         if case.stop_meanwhile {
             rig.stop.send_replace(true);
-            // the writer must not end here; the bound is for the event that is not to come
-            let early = tokio::time::timeout(Duration::from_millis(500), &mut writer_ended).await;
-            assert!(early.is_err(), "{}: the writer ended early", case.name);
+            // the lane of `c` cannot end while its listing is held in its drop, so the removal is still being followed:
+            // the writer goes on, and each change published after the stop is saved. Two of them, because a writer
+            // that ended at the stop could still make one last save.
+            let served = rig.registry.load();
+            for left in ["b", "c"] {
+                let sets = served.sets().filter(|set| set.name == left);
+                let sets = sets.map(|set| FlagSetState::clone(set)).collect();
+                rig.registry.store(Snapshot::new(sets));
+                let saved = tokio::time::timeout(
+                    scaled(GUARD),
+                    names.subscribe().wait_for(|n| n == &[left]),
+                )
+                .await
+                .is_ok_and(|waited| waited.is_ok());
+                assert!(saved, "{}: the writer ended early ({left})", case.name);
+            }
+            assert!(!rig.task.is_finished(), "{}: the lanes ended", case.name);
             c.let_go();
         } else {
             c.let_go();
