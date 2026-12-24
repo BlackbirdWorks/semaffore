@@ -3318,7 +3318,10 @@ async fn a_cut_pass_keeps_the_last_full_read_of_a_losing_set() {
         rig.all_read(&doubles).await;
         doubles[1].put("f.yaml", TWO);
         rig.all_read(&doubles).await;
-        // the next version is not read: the request limit cuts the pass
+        // the next version is not read: the request limit cuts the pass. Every change comes while the pass of that place is
+        // held in its listing: a pass that is cut keeps its listing for the next ones, so a flag set file that changed
+        // after it is not read
+        rig.hold_pass(&doubles[1]).await;
         *doubles[1]
             .read_fails
             .lock()
@@ -3331,6 +3334,7 @@ async fn a_cut_pass_keeps_the_last_full_read_of_a_losing_set() {
                 .unwrap_or_else(PoisonError::into_inner) = case.set_file;
             doubles[1].put("sets/x.yaml", &format!("{z}#\n"));
         }
+        doubles[1].let_go();
         // the request limit then holds the listing of that place back too: only the winner's place is waited for
         rig.read_failed(&doubles[1]).await;
         rig.all_read(&doubles[..1]).await;
@@ -3774,13 +3778,16 @@ async fn a_last_read_hands_on_the_current_api_keys() {
         .await;
     doubles[1].put("f.yaml", TWO);
     rig.all_read(&doubles).await;
-    // the key is rotated in a pass that the request limit cuts
+    // the key is rotated in a pass that the request limit cuts. Every change comes while the pass of that place is held in
+    // its listing: a pass that is cut keeps its listing, and would never read a flag set file that changed after it
+    rig.hold_pass(&doubles[1]).await;
     *doubles[1]
         .read_fails
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
     doubles[1].put("sets/x.yaml", &format!("{rotated}#\n"));
     doubles[1].put("f.yaml", &format!("{TWO}#\n"));
+    doubles[1].let_go();
     rig.read_failed(&doubles[1]).await;
     rig.all_read(&doubles[..1]).await;
     // a new place for the second source, which never reads it
