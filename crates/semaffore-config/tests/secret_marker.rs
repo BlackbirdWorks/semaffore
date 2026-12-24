@@ -1,6 +1,8 @@
 //! A secret written into the bootstrap file, in its place or in a wrong shape, shows in nothing the reading tells: no
 //! error, no `Debug` of an accepted document, no name of an ignored key.
 
+use semaffore_config::{Flags, SegmentsDocument};
+
 /// A plain word that stands for a secret.
 const MARKER: &str = "zqmarkerqz";
 
@@ -142,6 +144,48 @@ const CASES: &[Case] = &[
         "a key of a certificate as a map key",
         "server: {listeners: [{name: api, tls: {key: {'{M}': x}}}]}",
     ),
+    // written without the blank, `password:{M}` is one key, the value part of it
+    connection(
+        "a password glued to its key",
+        "v: {type: valkey, addresses: ['h:1'], password:{M}}",
+    ),
+    connection(
+        "a sentinel password glued to its key",
+        "v: {type: valkey, addresses: ['h:1'], sentinel: {masterName: m, password:{M}}}",
+    ),
+    connection(
+        "a secret access key glued to its key",
+        "s: {type: s3, region: r, credentials: {type: static, accessKeyId: {fromEnv: A}, secretAccessKey:{M}}}",
+    ),
+    connection(
+        "a password glued to its key in the client block",
+        "v: {type: valkey, addresses: ['h:1'], client: {password:{M}}}",
+    ),
+    connection(
+        "a password glued to its key in the client block of a bucket",
+        "s: {type: s3, region: r, client: {secretAccessKey:{M}}}",
+    ),
+    connection(
+        "a password glued to its key among the connections",
+        "password:{M}",
+    ),
+    top(
+        "a key of a certificate glued to its name",
+        "server: {listeners: [{name: api, tls: {key:{M}}}]}",
+    ),
+    top(
+        "a certificate",
+        "server: {listeners: [{name: api, tls: {cert: '{M}'}}]}",
+    ),
+    top(
+        "a certificate as a map key",
+        "server: {listeners: [{name: api, tls: {cert: {'{M}': x}}}]}",
+    ),
+    top(
+        "a certificate glued to its name",
+        "server: {listeners: [{name: api, tls: {cert:{M}}}]}",
+    ),
+    top("a password glued to its key at the root", "password:{M}: x"),
 ];
 
 #[test]
@@ -196,6 +240,90 @@ fn an_unknown_key_beside_a_secret_keeps_its_place() {
             told.contains(case.want) && told.contains("line"),
             "{}: {told}",
             case.name
+        );
+    }
+}
+
+#[test]
+fn a_glued_key_is_told_up_to_its_colon() {
+    struct Case {
+        name: &'static str,
+        /// What is told of a document.
+        told: fn(&str) -> String,
+        yaml: &'static str,
+        want: &'static str,
+    }
+    let bootstrap = |yaml: &str| match semaffore_testhelpers::bootstrap(yaml) {
+        Ok(read) => format!(
+            "{:?}",
+            read.ignored
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        ),
+        Err(error) => error.to_string(),
+    };
+    let flag_file = |yaml: &str| match Flags::from_yaml_noting(yaml) {
+        Ok((_, unknown)) => format!("{:?}", unknown.paths()),
+        Err(error) => error.to_string(),
+    };
+    let segments = |yaml: &str| match SegmentsDocument::from_yaml_noting(yaml) {
+        Ok((_, unknown)) => format!("{:?}", unknown.paths()),
+        Err(error) => error.to_string(),
+    };
+    let cases = [
+        Case {
+            name: "an unknown field",
+            told: bootstrap,
+            yaml: "version: 2\nflags: {password:{M}}\n",
+            want: "unknown field `password`",
+        },
+        Case {
+            name: "a control character and a long name",
+            told: bootstrap,
+            yaml: "version: 2\nflags: {\"a\\tbcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd{M}\": x}\n",
+            want: "unknown field `abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd`",
+        },
+        Case {
+            name: "an ignored key",
+            told: bootstrap,
+            yaml: "version: 2\nflags: {sources: [{connection: v, key: a.yaml}]}\nconnections: {v: {type: valkey, addresses: ['h:1'], client: {password:{M}}}}\n",
+            want: "connections.v.client.password\"",
+        },
+        Case {
+            name: "an unknown key of a flag file",
+            told: flag_file,
+            yaml: "ns:f: {variations: {a: 1}, defaultRule: {variation: a}, password:{M}}\n",
+            want: "[\"ns:f.password\"]",
+        },
+        Case {
+            name: "an unknown key of a segments file",
+            told: segments,
+            yaml: "apiVersion: semaphore/v1\nkind: Segments\nsegments: []\npassword:{M}:\n",
+            want: "[\"password\"]",
+        },
+    ];
+    for case in cases {
+        let told = (case.told)(&case.yaml.replace("{M}", MARKER));
+        assert!(
+            told.contains(case.want) && !told.contains(MARKER),
+            "{}: {told}",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn a_long_variable_name_is_cut_in_debug() {
+    for key in ["fromEnv", "fromEnvB64", "fromFile"] {
+        let name = format!("{}{MARKER}", "A".repeat(64));
+        let yaml = format!(
+            "{HEAD}connections: {{{FS}, v: {{type: valkey, addresses: ['h:1'], password: {{{key}: {name}}}}}}}\n"
+        );
+        let told = format!("{:?}", semaffore_testhelpers::bootstrap(&yaml));
+        assert!(
+            told.contains(&"A".repeat(64)) && !told.contains(MARKER),
+            "{key}: {told}"
         );
     }
 }

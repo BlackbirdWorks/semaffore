@@ -23,7 +23,7 @@ mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
 use crate::error::{ConfigError, ReadFault, YamlError};
-use crate::{ANY_KEYS, ENRICHMENT, MEMBER};
+use crate::{ANY_KEYS, ENRICHMENT, MEMBER, before_colon, shown_key};
 pub(super) use json::is_json;
 
 /// The alias ratio of `yaml.v3` (`allowedAliasRatio`): up to this many decodes a document may take 99% of them from alias
@@ -548,10 +548,16 @@ impl Tree {
 
     fn path_text(&self, path: &[Step]) -> String {
         let mut text = String::new();
-        for step in path {
+        for (at, step) in path.iter().enumerate() {
             let whole = match self.named(*step) {
                 Named::Index(index) => push_capped(&mut text, &format!("[{index}]")),
                 Named::Key(key) => {
+                    // the unknown key itself, which can hold a value (`password:value` is one key)
+                    let key = if at == path.len().saturating_sub(1) {
+                        before_colon(key)
+                    } else {
+                        key
+                    };
                     (text.is_empty() || push_capped(&mut text, ".")) && push_capped(&mut text, key)
                 }
             };
@@ -1329,7 +1335,13 @@ impl ConfigError {
             .map(|reader| {
                 let at = tree.place(reader.id);
                 T::deserialize(reader).map_err(|error| {
-                    let marked = error.at(at).marked();
+                    let mut marked = error.at(at).marked();
+                    // names of the bootstrap file can hold a secret (`password:value`); flag keys keep their `:`
+                    if bootstrap {
+                        for step in &mut marked.path {
+                            *step = shown_key(step);
+                        }
+                    }
                     let mut message = path_text(&marked.path);
                     if !message.is_empty() {
                         message.push_str(": ");

@@ -75,3 +75,31 @@ pub fn require_yaml(key: &str) -> Result<(), ConfigError> {
         })
     }
 }
+
+/// The most characters of a name from a document that are shown.
+const SHOWN: usize = 64;
+
+/// A name the author of a document wrote, as it may be told: its first 64 characters, control characters left out.
+///
+/// ```
+/// assert_eq!(semaffore_config::shown_name("A\tB"), "AB");
+/// assert_eq!(semaffore_config::shown_name(&"a".repeat(100)).len(), 64);
+/// ```
+#[must_use]
+pub fn shown_name(name: &str) -> String {
+    name.chars()
+        .filter(|c| !c.is_control())
+        .take(SHOWN)
+        .collect()
+}
+
+/// An unknown or ignored key, as it may be told: up to its first `:`, and as [`shown_name`]. In a flow mapping,
+/// `password:value` written without the blank is one key, which holds the value.
+fn shown_key(key: &str) -> String {
+    shown_name(before_colon(key))
+}
+
+/// The part of a key before its first `:`.
+fn before_colon(key: &str) -> &str {
+    key.split_once(':').map_or(key, |(before, _)| before)
+}

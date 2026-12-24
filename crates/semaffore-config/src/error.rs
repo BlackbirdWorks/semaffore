@@ -1,5 +1,7 @@
 //! Errors of the document model.
 
+use crate::shown_key;
+
 /// What can be wrong with a document.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
@@ -115,7 +117,7 @@ impl YamlError {
         self.location
     }
 
-    /// The part of a decode message that holds no value: a field name or what was expected. The reader's own texts quote
+    /// The part of a decode message that holds no value: a field name ([`shown_key`]) or what was expected. The reader's own texts quote
     /// the offending value (`invalid type: string "..."`), which can be a secret.
     pub(crate) fn without_value(message: &str) -> String {
         let quoted = [
@@ -137,12 +139,20 @@ impl YamlError {
         let parts = tail.rsplit_once(", expected ");
         if tail.starts_with(UNKNOWN_FIELD) {
             // a key is a name the author wrote and is told, but not where a secret may stand as that name
-            return match parts {
+            let (field, rest) = match parts {
                 Some((_, expected)) if BESIDE_SECRETS.contains(&expected) => {
-                    format!("{path}{UNKNOWN_FIELD}, expected {expected}")
+                    return format!("{path}{UNKNOWN_FIELD}, expected {expected}");
                 }
-                _ => message.to_owned(),
+                Some((field, expected)) => (field, format!(", expected {expected}")),
+                None => match tail.rsplit_once(", there are no fields") {
+                    Some((field, _)) => (field, ", there are no fields".to_owned()),
+                    None => return format!("{path}{UNKNOWN_FIELD}"),
+                },
             };
+            let name = field
+                .split_once('`')
+                .map_or("", |(_, name)| name.strip_suffix('`').unwrap_or(name));
+            return format!("{path}{UNKNOWN_FIELD} `{}`{rest}", shown_key(name));
         }
         match parts {
             Some((_, expected)) => format!("{path}invalid value, expected {expected}"),

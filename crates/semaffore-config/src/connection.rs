@@ -7,6 +7,7 @@ use yaml_serde::Value;
 
 use crate::error::ConfigError;
 use crate::rules::SourceEntry;
+use crate::shown_key;
 
 mod file;
 mod s3;
@@ -43,7 +44,8 @@ pub struct Serves {
 
 /// The `client` block of a connection: free-form settings of the client library.
 ///
-/// `Debug` prints the names and no value, as an operator may write a password there.
+/// `Debug` prints the names and no value, as an operator may write a password there; a name is cut at its first `:`, as
+/// `password:value` written without the blank is one name.
 ///
 /// ```
 /// let block: semaffore_config::ClientBlock = yaml_serde::from_str("{Password: hidden}")?;
@@ -71,7 +73,9 @@ impl std::ops::DerefMut for ClientBlock {
 
 impl std::fmt::Debug for ClientBlock {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_set().entries(self.0.keys()).finish()
+        f.debug_set()
+            .entries(self.0.keys().map(|key| shown_key(key)))
+            .finish()
     }
 }
 

@@ -76,15 +76,33 @@ fn dates(flag: &Flag) -> BTreeSet<i128> {
         )
         .flat_map(|window| [window.start, window.end])
         .flatten();
-    steps
-        .filter_map(|step| step.date)
-        .chain(ramps)
-        .chain(windows)
-        .map(UtcTime::unix_nanos)
-        .flat_map(|at| [at - 1, at, at + 1])
-        .chain([0])
-        .take(MAX_DATES)
-        .collect()
+    nearby([
+        distinct(steps.filter_map(|step| step.date)),
+        distinct(ramps),
+        distinct(windows),
+    ])
+}
+
+fn distinct(dates: impl Iterator<Item = UtcTime>) -> BTreeSet<i128> {
+    dates.map(UtcTime::unix_nanos).collect()
+}
+
+/// Zero, then each date and a nanosecond around it, at most [`MAX_DATES`] instants: one date of each kind in turn, so
+/// a kind with many dates does not crowd out the others.
+fn nearby(kinds: [BTreeSet<i128>; 3]) -> BTreeSet<i128> {
+    let turns = kinds.iter().map(BTreeSet::len).max().unwrap_or(0);
+    let mut kinds = kinds.map(BTreeSet::into_iter);
+    let mut instants = BTreeSet::from([0]);
+    for _ in 0..turns {
+        for at in kinds.iter_mut().filter_map(Iterator::next) {
+            for instant in [at - 1, at, at + 1] {
+                if instants.len() < MAX_DATES {
+                    instants.insert(instant);
+                }
+            }
+        }
+    }
+    instants
 }
 
 /// A rule that the validation of semaphore accepts and that serves nobody: a rollout that does not end after it starts

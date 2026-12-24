@@ -134,6 +134,22 @@ async fn a_certificate_that_cannot_be_loaded_ends_the_start_with_its_class() {
             "server.listeners[0].tls: cert: environment variable SEMAFFORE_TEST_UNSET_CERT is not set"
         )
     );
+    // a secret written where the name belongs: the name is told, cut
+    let name = "A".repeat(64);
+    let long = bootstrap(
+        &format!("tls: {{cert: {{fromEnv: {name}zqmarkerqz}}, key: {{fromEnv: B}}}}"),
+        "",
+    );
+    let text = from_bootstrap(&long, &|_| None)
+        .await
+        .err()
+        .map(|e| e.to_string());
+    assert_eq!(
+        text,
+        Some(format!(
+            "server.listeners[0].tls: cert: environment variable {name} is not set"
+        ))
+    );
 }
 
 /// A certificate for `localhost` and its key, made for this run.

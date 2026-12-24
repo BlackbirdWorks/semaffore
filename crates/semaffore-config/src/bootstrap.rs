@@ -17,7 +17,7 @@ use crate::rules::SourceEntry;
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
 use crate::spanattr::{check_header_name, check_span_header};
 use crate::streaming::{Collector, EventStream, InProcess, Streams};
-use crate::{ANY_KEYS, ENRICHMENT};
+use crate::{ANY_KEYS, ENRICHMENT, shown_name};
 
 /// The only schema version of the bootstrap file.
 pub const VERSION: i64 = 2;
@@ -36,7 +36,7 @@ pub const DEFAULT_CONFIG_SYNC_MIN_INTERVAL: std::time::Duration = std::time::Dur
 const MAX_JITTER: f64 = 1.0;
 
 /// A secret reference: exactly one of an environment variable, a base64 variable or a file.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Secret {
     /// Name of an environment variable.
@@ -45,6 +45,18 @@ pub struct Secret {
     pub from_env_b64: Option<String>,
     /// Path of a file.
     pub from_file: Option<String>,
+}
+
+/// The names print, as in semaphore, each as [`shown_name`]: a secret can be written where a name belongs.
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let shown = |name: &Option<String>| name.as_deref().map(shown_name);
+        f.debug_struct("Secret")
+            .field("from_env", &shown(&self.from_env))
+            .field("from_env_b64", &shown(&self.from_env_b64))
+            .field("from_file", &shown(&self.from_file))
+            .finish()
+    }
 }
 
 impl Secret {
