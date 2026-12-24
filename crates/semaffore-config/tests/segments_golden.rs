@@ -34,6 +34,10 @@ fn definition(seg: &SegmentDefinition) -> Value {
     })
 }
 
+/// Rows where this reader takes a file that Go refuses: a name defined twice in one file. The relay keeps the first
+/// definition and warns of the later one (semaphore issue #854).
+const DEFINED_TWICE: [&str; 2] = ["definitions aliased", "duplicate name"];
+
 #[test]
 fn the_segments_reader_answers_as_the_go_reader() {
     let mut wrong = Vec::new();
@@ -56,7 +60,12 @@ fn the_segments_reader_answers_as_the_go_reader() {
             .as_bool()
             .unwrap()
             .then(|| row["segments"].as_array().cloned().unwrap_or_default());
-        if read != want {
+        let as_wanted = if DEFINED_TWICE.contains(&name) {
+            want.is_none() && read.as_ref().is_some_and(|read| read.len() == 2)
+        } else {
+            read == want
+        };
+        if !as_wanted {
             wrong.push(format!("{name}: {doc:?} go {want:?} rust {read:?}"));
         }
     }

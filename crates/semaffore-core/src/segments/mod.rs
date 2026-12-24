@@ -35,6 +35,7 @@ use flight::{Flights, Lead, Part, Told};
 use lru::ShardedLru;
 
 pub use breaker::{Breaker, BreakerState, BreakerTuning, Outcome};
+pub(crate) use build::effective;
 pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
 pub use info::{Bindings, HeldSets, SegmentStates, SnapshotState, Stores, VersionSource};
 pub use lru::Lru;
@@ -477,6 +478,8 @@ pub struct Segments {
     /// file (semaphore keeps one state for each segments object): the background work is theirs, and the maps above
     /// hold their segments. Empty for segments that no file made, and in a binding itself.
     units: Vec<Arc<Segments>>,
+    /// The definitions of its files that are not loaded ([`Segments::conflicts`]).
+    conflicts: Vec<SegmentConflict>,
     /// The first read of the metadata of this binding was made.
     followed_first: AtomicBool,
     stores: HashMap<String, Arc<dyn Store>>,
@@ -605,6 +608,18 @@ impl PassLine {
     }
 }
 
+/// A later definition of a segment name of a flag set, which is not loaded. It names files and the segment, nothing of
+/// their content.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SegmentConflict {
+    /// The segment.
+    pub name: String,
+    /// The file whose definition stands, as `connection/key`.
+    pub kept: String,
+    /// The file whose definition is skipped.
+    pub skipped: String,
+}
+
 /// What makes a segments file the same file wherever it is named: its connection and key, and the digest of its content
 /// (semaphore `flagdata.objectName`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -629,6 +644,11 @@ impl FileId {
     /// The file at `object`, with the digest the loader has of it, if any.
     pub(crate) fn digested(object: (String, String), digest: Option<ContentDigest>) -> Self {
         Self(Arc::new((object, digest)))
+    }
+
+    fn label(&self) -> String {
+        let (connection, key) = &self.0.0;
+        format!("{connection}/{key}")
     }
 
     fn has_digest(&self) -> bool {
@@ -923,6 +943,7 @@ impl Segments {
             lookups: HashMap::new(),
             snapshots: HashMap::new(),
             units: Vec::new(),
+            conflicts: Vec::new(),
             followed_first: AtomicBool::new(false),
             stores: HashMap::new(),
             clock,
@@ -1302,6 +1323,12 @@ impl Segments {
                 overdue: AtomicBool::new(false),
             }),
         );
+    }
+
+    /// The later definitions of a name that the files of these segments hold and that are not loaded.
+    #[must_use]
+    pub fn conflicts(&self) -> &[SegmentConflict] {
+        &self.conflicts
     }
 
     /// The counters.

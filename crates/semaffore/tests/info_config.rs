@@ -846,11 +846,18 @@ async fn a_rejected_reload_is_told_by_the_order_of_events_when_the_clock_moves_b
 /// `sets` gives each flag set file and the segments files it names; the files of `flagsets/` and `more/` are two
 /// places.
 async fn bindings_of(sets: &[(&str, &[&str])]) -> Value {
+    config_of(sets, &[("x.yaml", "a"), ("y.yaml", "b")]).await["segmentBindings"].clone()
+}
+
+/// The `config` of `/info` of that relay, with each file of `files` defining one snapshot segment of the given name,
+/// whose set has the key of the file name's letter.
+async fn config_of(sets: &[(&str, &[&str])], files: &[(&str, &str)]) -> Value {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "f.yaml", FLAG_A);
-    for (file, segment) in [("x.yaml", "a"), ("y.yaml", "b")] {
+    for (file, segment) in files {
+        let key = if *file == "x.yaml" { "a" } else { "b" };
         let text = format!(
-            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: {segment}, connection: v, mode: snapshot, key: {segment}}}\n"
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: {segment}, connection: v, mode: snapshot, key: {key}}}\n"
         );
         write(dir.path(), file, &text);
     }
@@ -943,7 +950,7 @@ async fn bindings_of(sets: &[(&str, &[&str])]) -> Value {
         },
     ));
     let response = reqwest::get(format!("{base}/info")).await.unwrap();
-    read_json::<Info>(response).await.unwrap().config["segmentBindings"].clone()
+    read_json::<Info>(response).await.unwrap().config
 }
 
 // Go keeps one binding for each segments object (connection, key and content of the file) and connection
@@ -974,4 +981,37 @@ async fn a_segments_file_is_one_binding_however_many_flag_sets_and_places_name_i
         let want: Value = serde_json::from_str(case.want).unwrap();
         assert_eq!(bindings_of(case.sets).await, want, "{}", case.name);
     }
+}
+
+// the first definition of a name stands; the later one is told in the log and on `/info`, by names and files alone
+#[tokio::test]
+async fn a_segment_name_defined_twice_is_told() {
+    let logs = capture_logs();
+    let config = config_of(
+        &[("flagsets/s", &["y.yaml", "x.yaml"])],
+        &[("x.yaml", "beta"), ("y.yaml", "beta")],
+    )
+    .await;
+    let segments = &config["flagSets"][0]["segments"];
+    let want = serde_json::json!({
+        "conflicts": [{"name": "beta", "kept": "control/y.yaml", "skipped": "control/x.yaml"}],
+        "conflictCount": 1,
+        "dynamic": 1,
+    });
+    let got = serde_json::json!({
+        "conflicts": segments["conflicts"],
+        "conflictCount": segments["conflictCount"],
+        "dynamic": segments["dynamic"],
+    });
+    assert_eq!(got, want);
+    assert_eq!(
+        config["segmentBindings"]["heldMembers"], 2,
+        "the set of y.yaml"
+    );
+    let told = logs.text();
+    assert_eq!(
+        told.matches("a segment name is defined twice").count(),
+        1,
+        "{told}"
+    );
 }

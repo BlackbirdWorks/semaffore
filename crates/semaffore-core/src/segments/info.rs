@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use super::{BreakerState, FileId, SdkMeta, Segments, SnapshotSegment, SnapshotVersion, Store};
+use super::{
+    BreakerState, FileId, SdkMeta, SegmentConflict, Segments, SnapshotSegment, SnapshotVersion,
+    Store,
+};
 
 /// The segment stores of the connections, by name.
 ///
@@ -56,6 +59,8 @@ pub struct SegmentStates {
     pub store_error: usize,
     /// The snapshot segments, by name.
     pub snapshots: Vec<SnapshotState>,
+    /// The later definitions of a name that are not loaded.
+    pub conflicts: Vec<SegmentConflict>,
 }
 
 /// The held sets of one connection by state (semaphore `ConnectionSnapshots`).
@@ -231,6 +236,7 @@ impl Segments {
             healthy,
             store_error: answers.len().saturating_sub(healthy),
             snapshots,
+            conflicts: self.conflicts().to_vec(),
         }
     }
 }

@@ -49,7 +49,7 @@ use crate::report::{
     UnreadFiles,
 };
 use crate::round::{Long, Round};
-use crate::segments::{FileId, SegmentSetup};
+use crate::segments::{FileId, SegmentConflict, SegmentSetup, effective};
 use crate::source::{
     MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source, SourceError, Version,
 };
@@ -154,6 +154,8 @@ fn told_as<'a>(name: &'a str, problem: &'a Problem) -> (&'a str, String) {
 }
 
 // what the pass warns of the segments of a flag set it serves; `check` says the same words
+const DEFINED_TWICE: &str =
+    "a segment name is defined twice: the first definition stands, the later one is not loaded";
 const UNDEFINED_SEGMENT: &str = "the rule uses a segment that is not defined: it matches nobody";
 const REJECTED_DEFINITIONS: &str = "dynamic segment definitions rejected: the connections cannot serve them, the others are applied";
 
@@ -1398,6 +1400,8 @@ pub struct Loader {
     warned_undefined: BTreeSet<(String, String, String)>,
     // the flag sets that were last told to have rejected definitions, with how many
     told_rejected: BTreeMap<String, usize>,
+    /// The skipped definitions that each flag set was last told of.
+    told_conflicts: BTreeMap<String, Vec<SegmentConflict>>,
     // flag set and connection that an error was logged for
     told_unusable: BTreeSet<(String, String)>,
     // the problems of the pass that is running by the name of the file, and the keys of the ones that were told (a
@@ -1598,6 +1602,7 @@ impl Loader {
             segment_ids: HashMap::new(),
             warned_undefined: BTreeSet::new(),
             told_rejected: BTreeMap::new(),
+            told_conflicts: BTreeMap::new(),
             told_unusable: BTreeSet::new(),
             pass_problems: BTreeMap::new(),
             problem_events: 0,
@@ -1990,9 +1995,7 @@ impl Loader {
     /// Whether a restored flag set needs a connection that has no adapter, as [`Loader::refuse_entries`] and
     /// [`Loader::refuse_dynamic`] refuse it in a pass; the line that says so is written here.
     fn refused_at_restore(&self, record: &SetRecord, definitions: &[SegmentDefinition]) -> bool {
-        // the later definition of a name stands
-        let effective: BTreeMap<&str, &SegmentDefinition> =
-            definitions.iter().map(|d| (d.name.as_str(), d)).collect();
+        let effective = effective(definitions);
         let files = record.objects.iter().map(|o| &o.connection);
         let dynamic = effective
             .values()
@@ -4077,8 +4080,25 @@ impl Loader {
             tracing::warn!(flag_set = %set, rejected, "{REJECTED_DEFINITIONS}");
             self.told_rejected.insert(set.to_owned(), rejected);
         }
+        self.tell_conflicts(set, handle.0.conflicts());
         handle.0.declare_uses();
         self.declared.insert(set.to_owned(), files);
+    }
+
+    /// One line for each definition that is skipped, when it was not skipped at the last build. Names and files only.
+    fn tell_conflicts(&mut self, set: &str, conflicts: &[SegmentConflict]) {
+        let told = self.told_conflicts.remove(set).unwrap_or_default();
+        for conflict in conflicts
+            .iter()
+            .filter(|c| !told.contains(c))
+            .take(MAX_PROBLEMS)
+        {
+            tracing::warn!(flag_set = %set, segment = %conflict.name, kept = %conflict.kept, skipped = %conflict.skipped, "{DEFINED_TWICE}");
+        }
+        if !conflicts.is_empty() {
+            self.told_conflicts
+                .insert(set.to_owned(), conflicts.to_vec());
+        }
     }
 
     /// A segments file that a flag set names by its key and the store does not give: told as a problem, and its last
@@ -4207,7 +4227,7 @@ impl Loader {
                     }
                 }
             }
-            // in the order of the build of the provider, which the entries may have left: the later definition of a
+            // in the order of the build of the provider, which the entries may have left: the first definition of a
             // name stands, also in a relay restored from the copy
             if let Some(records) = self.build_records.get_mut(first..) {
                 records.sort_by_key(|o| {
@@ -4330,9 +4350,7 @@ impl Loader {
             self.lacks.segments = true;
         }
         self.made.segment_ids = Some(used);
-        // the later definition of a name stands
-        let effective: BTreeMap<&str, &SegmentDefinition> =
-            definitions.iter().map(|d| (d.name.as_str(), d)).collect();
+        let effective = effective(&definitions);
         if self.refuse_dynamic(def, owner, &effective) {
             return None;
         }
