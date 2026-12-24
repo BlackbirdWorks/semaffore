@@ -1749,6 +1749,15 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
         "  ofrepEventStream: {baseUrl: \"ftp://flags.example.com\"}\n",
         "  ofrepEventStream: {baseUrl: \"https://flags.example.com/?a=b\"}\n",
         "  inProcessEvaluation: yes please\n",
+        // values that do not read: an unknown key, a repeated key, and several bad values told at once
+        "  streams: {zzqqbanana: 1}\n",
+        "  streams: {sse: true, sse: false}\n",
+        "  collector: {banana: 1, maxBodySize: abc}\n  streams:\n    sse: 1\n    maxConnections: a\n    reconnectMin: 5\n    allowedOrigins: [1, ~]\n  inProcessEvaluation: {maxInlinedSegmentSize: {count: 1}}\n",
+        // URLs that `url.Parse` of Go refuses
+        "  ofrepEventStream: {baseUrl: \"http://[::1\"}\n",
+        "  ofrepEventStream: {baseUrl: \"http://[x]\"}\n",
+        "  ofrepEventStream: {baseUrl: \"http://%zz\"}\n",
+        "  ofrepEventStream: {baseUrl: \"http://h/%zz\"}\n",
     ];
     if !image_present(GO_RELAY_IMAGE) {
         assert!(
@@ -1796,9 +1805,8 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
             .lines()
             .map(|line| {
                 let (path, rest) = line.split_once(" (line ").unwrap_or((line, ""));
-                let reason = rest
-                    .split_once("): invalid value: ")
-                    .map_or("", |(_, reason)| reason);
+                let told = rest.split_once("): ").map_or("", |(_, told)| told);
+                let reason = told.strip_prefix("invalid value: ").unwrap_or(told);
                 format!("{path}: {reason}")
             })
             .collect();
@@ -1807,7 +1815,12 @@ async fn both_relays_refuse_bad_stream_settings_with_the_same_text() {
         let mut ours: Vec<String> = refused
             .to_string()
             .lines()
-            .map(|line| line.replace("scheme://host[:port", "[REDACTED]"))
+            .map(|line| {
+                // a reading fault has the relay's own frame: `yaml:` and the place, which are not part of the text
+                let line = line.strip_prefix("yaml: ").unwrap_or(line);
+                let line = line.split_once(" at line ").map_or(line, |(line, _)| line);
+                line.replace("scheme://host[:port", "[REDACTED]")
+            })
             .collect();
         go.sort_unstable();
         ours.sort_unstable();
