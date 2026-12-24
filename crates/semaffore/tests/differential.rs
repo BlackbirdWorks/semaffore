@@ -867,6 +867,24 @@ fn corpus() -> Vec<Case> {
         case("probe/livez", "GET", "/livez"),
         case("probe/readyz", "GET", "/readyz"),
         case("probe/startupz", "GET", "/startupz"),
+        case("path/doubled-slash-bulk", "POST", &format!("/{bulk}"))
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("path/doubled-slash-no-key", "POST", &format!("/{bulk}"))
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case(
+            "path/dot-segments-single",
+            "POST",
+            "/ofrep/./x/../v1//evaluate/flags/bool-flag",
+        )
+        .key(&k)
+        .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("path/trailing-slash-bulk", "POST", &format!("{bulk}/"))
+            .key(&k)
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("path/trailing-slash-no-key", "POST", &format!("{bulk}/"))
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("path/doubled-slash-probe", "GET", "//startupz"),
         case("probe/head-readyz", "HEAD", "/readyz"),
         case("scope/info-not-on-main", "GET", "/info"),
         case("scope/metrics-not-on-main", "GET", "/metrics"),

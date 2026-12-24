@@ -213,7 +213,6 @@ mod rows {
         for (method, path) in [
             ("POST", "/ofrep/v1/evaluate/flags/"),
             ("POST", "/ofrep/v1/evaluate/flags/a/b"),
-            ("POST", "//ofrep/v1/evaluate/flags"),
             ("POST", "/ofrep/v1/evaluate"),
             ("GET", BULK),
             ("GET", ONE),

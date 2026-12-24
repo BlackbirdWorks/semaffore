@@ -236,6 +236,7 @@ fn shared_state(parts: &Parts) -> (Arc<Registry>, Arc<Status>) {
     let registry = Registry::guarded(parts.admin_keys.clone(), Arc::clone(&status));
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
     status.waiting_for_connections(!parts.waits.is_empty());
+    status.bootstrapped();
     (Arc::new(registry), status)
 }
 
@@ -1040,6 +1041,7 @@ pub async fn start_watchdog(
                     startTimeout = ?deadline,
                     "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
                 );
+                status.time_out_start();
                 return Err(RunError::StartTimeout);
             }
         }

@@ -6,6 +6,7 @@
 //! [`streams`].
 
 pub mod auth;
+pub mod cleanpath;
 pub mod collect;
 pub mod config_info;
 pub mod configsync;
