@@ -268,7 +268,7 @@ Every change is a pull request; the CI check `ci-ok` must be green. Each CI job 
 | `task fmt-check` | fmt |
 | `task lint` | clippy |
 | `task test` | test (golden, corpus, replay) |
-| `task test-emulator` | emulator (needs Docker) |
+| `task test-emulator` | part of coverage (needs Docker) |
 | `task deny` | deny (needs cargo-deny) |
 | `task secrets-check` | secrets (needs gitleaks) |
 | `task build-release` | build |
@@ -276,7 +276,7 @@ Every change is a pull request; the CI check `ci-ok` must be green. Each CI job 
 | `task workflows-check` | actionlint, zizmor |
 | `task release-check` | none (configuration check) |
 | `task release-snapshot` | none (the release workflow's dry run; needs the release tools) |
-| `task bench` | bench (a report, never a gate) |
+| `task bench` | the workflow `bench`: `main`, nightly, label `bench` (a report, never a gate) |
 | `task ci` | all the required ones but coverage, which runs the same tests |
 
 The nightly workflow runs Miri on the pure crates and AddressSanitizer on the workspace.
