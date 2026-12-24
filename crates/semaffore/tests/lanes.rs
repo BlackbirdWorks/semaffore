@@ -1313,7 +1313,7 @@ async fn a_flag_set_file_that_lost_a_claim_is_degraded() {
             .second
             .map(|second| {
                 let claimed = match second {
-                    SAME_KEY => "the API key [REDACTED]",
+                    SAME_KEY => "an API key",
                     SAME_FLAG => "a flag key of the public flag sets",
                     _ => "the flag set name \"x\"",
                 };
@@ -2322,24 +2322,101 @@ async fn a_losing_build_is_served_with_its_own_date() {
     rig.stopped().await;
 }
 
-/// A name that two places define is told once by each pass that merges it.
+/// Semaphore `tellProblem` with `ProblemLost`: one line with the flag set and both files, once until the state changes;
+/// the line and the `invalid` entry go with the clash, and a clash that comes back is told again.
 #[tokio::test]
-async fn a_name_of_two_places_is_told_once_for_each_pass() {
-    const TOLD: &str = "a flag set name is defined twice";
+async fn a_lost_claim_is_told_once_until_the_clash_goes() {
+    const TOLD: &str = "lost a name, API key or public flag key to another file";
+    const DUPLICATE: &str = "a flag set name is defined twice";
+    struct Case {
+        name: &'static str,
+        /// The second file is of the same place.
+        same_place: bool,
+        want: [&'static str; 2],
+    }
+    for case in [
+        Case {
+            name: "a name of two places",
+            same_place: false,
+            want: [
+                "c1/sets/x.yaml",
+                "is claimed by c0/sets/x.yaml in an earlier source",
+            ],
+        },
+        Case {
+            name: "a name of two files of a place",
+            same_place: true,
+            want: [
+                "c0/sets/y.yaml",
+                "is claimed by c0/sets/x.yaml, which comes first by its object key",
+            ],
+        },
+    ] {
+        let logs = capture_logs();
+        let first = Double::new(SET, ONE);
+        let mut doubles = vec![Arc::clone(&first)];
+        let (clashing, key) = if case.same_place {
+            first.put("sets/y.yaml", SET);
+            (Arc::clone(&first), "sets/y.yaml")
+        } else {
+            doubles.push(Double::new(SET, TWO));
+            (Arc::clone(&doubles[1]), "sets/x.yaml")
+        };
+        let rig = Rig::start(&doubles);
+        let places = u64::try_from(doubles.len()).unwrap();
+        rig.passes(places).await;
+        for pass in 1..=3 {
+            rig.schedule.tick();
+            rig.passes(places.saturating_add(pass)).await;
+        }
+        assert_eq!(logs.lines_with(TOLD), 1, "{}", case.name);
+        assert_eq!(logs.lines_with(DUPLICATE), 0, "{}", case.name);
+        for text in [case.want[0], case.want[1], "flagSet", "keptPrevious"] {
+            assert!(logs.lines_with(text) >= 1, "{}: {text}", case.name);
+        }
+        assert_eq!(rig.status.report().place.invalid_count, 1, "{}", case.name);
+
+        let file = clashing.files().remove(key);
+        assert!(file.is_some(), "{}", case.name);
+        rig.tick_until("the entry goes", || {
+            rig.status.report().place.invalid.is_empty()
+        })
+        .await;
+        rig.tick_until("serving", || {
+            rig.status.readiness() == Readiness::Ready("serving")
+        })
+        .await;
+        assert_eq!(logs.lines_with(TOLD), 1, "{}", case.name);
+        clashing.put(key, SET);
+        rig.tick_until("told again", || logs.lines_with(TOLD) == 2)
+            .await;
+        rig.stopped().await;
+    }
+}
+
+/// Semaphore `maxProblems`: with more losing files than the bound, the files that were told stay told, and no more
+/// are named while they go on losing.
+#[tokio::test]
+async fn files_told_of_a_lost_claim_keep_their_places_in_the_bound() {
+    const TOLD: &str = "lost a name, API key or public flag key to another file";
     let logs = capture_logs();
-    let doubles = [Double::new(SET, ONE), Double::new(SET, TWO)];
-    let rig = Rig::start(&doubles);
-    rig.passes(2).await;
-    for pass in 3..=5 {
-        let before = logs.lines_with(TOLD);
+    let double = Double::new(SET, ONE);
+    for i in 0..20 {
+        double.put(&format!("sets/z{i:02}.yaml"), SET);
+    }
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    assert_eq!(logs.lines_with(TOLD), 20, "the bound");
+    // these come before the told ones in the order of the losers
+    for i in 0..20 {
+        double.put(&format!("sets/y{i:02}.yaml"), SET);
+    }
+    for pass in 2..=4 {
         rig.schedule.tick();
         rig.passes(pass).await;
-        assert_eq!(
-            logs.lines_with(TOLD),
-            before.saturating_add(1),
-            "pass {pass}"
-        );
     }
+    assert_eq!(rig.status.report().place.invalid_count, 40, "all lose");
+    assert_eq!(logs.lines_with(TOLD), 20, "no file beyond the bound");
     rig.stopped().await;
 }
 
@@ -4995,6 +5072,54 @@ async fn a_reload_that_removes_every_key_never_serves_what_was_behind_them() {
     }
 }
 
+/// What a new place takes over from a removed one was read under keys, also when the new place never reads the file
+/// with valid keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_flag_set_taken_over_by_a_reload_is_never_served_without_a_key() {
+    const BODY: &str = "flags:\n  - key: f.yaml\n  - key: g.yaml\n";
+    const SECRET: &str =
+        "secret-flag:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    let key = decoded(SERVED_KEY);
+    let double = Double::new(&format!("apiKeys: [{key}]\n{BODY}"), SECRET);
+    double.put("g.yaml", ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    let keyed = || rig.registry.load().resolve(&key).is_some();
+    rig.tick_until("keyed", keyed).await;
+    let settle = async || {
+        for _ in 0..3 {
+            let next = rig.status.passes().saturating_add(1);
+            rig.schedule.tick();
+            rig.passes(next).await;
+        }
+    };
+
+    double.put("sets/x.yaml", &format!("apiKeys: [{key}, {key}]\n{BODY}"));
+    rig.respell();
+    rig.tick_until("the keys are refused", || !keyed()).await;
+    settle().await;
+    double.put(
+        "sets/x.yaml",
+        &format!("public: true\napiKeys: ['']\n{BODY}"),
+    );
+    settle().await;
+    double
+        .unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push("f.yaml");
+    double.put("sets/x.yaml", &format!("public: true\n{BODY}"));
+    let public = || rig.registry.load().public().is_some();
+    rig.tick_until("public", public).await;
+    settle().await;
+    let snapshot = rig.registry.load();
+    let leaked = snapshot
+        .public()
+        .is_some_and(|set| set.flags.contains_key("secret-flag"));
+    assert!(!leaked, "the flag read under the keys");
+    assert_eq!(snapshot.public().map(|set| set.flags.len()), Some(1));
+    rig.stopped().await;
+}
+
 /// A pass of the new block that the request limit cuts does not serve what the dropped pass of the old block read.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_cut_pass_does_not_serve_what_a_dropped_pass_read() {
@@ -6320,6 +6445,33 @@ async fn every_state_of_the_flags_block_is_as_semaphore_has_it() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// A `flags` block that the start bound cut, and whose read keeps failing, is `degraded` and no more: the unknown
+/// fields of the flag set sources are still told.
+#[tokio::test]
+async fn a_cut_flags_block_does_not_hold_back_the_unknown_fields_of_the_sources() {
+    let logs = capture_logs();
+    let block = Double::new(SET, ONE);
+    block.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
+    block.hang.store(true, Ordering::SeqCst);
+    let source = Double::new(SET, &format!("{ONE}  nope: 1\n"));
+    let rig = Rig::start_from(
+        &[Arc::clone(&block), source],
+        &[1],
+        None,
+        Some(block_of_one_file()),
+    );
+    rig.status.bootstrapped();
+    block.parked().await;
+    rig.passes(1).await;
+    assert!(!start_bound_falls(&rig.status));
+    let before = rig.status.passes();
+    rig.schedule.tick();
+    rig.passes(before.saturating_add(1)).await;
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(logs.lines_with("unknown fields in flag files"), 1);
+    rig.stopped().await;
+}
+
 /// Where [`block_with_segments`] keeps its segments file.
 const SEGMENTS_FILE: &str = "segs/s.yaml";
 
@@ -6567,5 +6719,156 @@ async fn info_lists_the_first_files_by_name_with_a_cut_block_among_them() {
         files.iter().all(|file| file.starts_with("c1/")),
         "{files:?}"
     );
+    rig.stopped().await;
+}
+
+/// [`block_of_one_file`] behind the key [`SERVED_KEY`].
+fn keyed_block() -> DefaultSet {
+    let mut block = block_of_one_file();
+    block.api_keys.push(ApiKey::from(decoded(SERVED_KEY)));
+    block
+}
+
+/// A restored copy of a `flags` block with keys that the start bound cuts comes back under the keys only: no key that
+/// the block loses on the way makes it public.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_keyed_block_cut_at_the_start_bound_never_comes_back_public() {
+    struct Case {
+        name: &'static str,
+        /// The block of the run that is cut.
+        block: fn() -> DefaultSet,
+        then: AfterCut,
+    }
+    let cases = [
+        Case {
+            name: "the keys stay and the read answers",
+            block: keyed_block,
+            then: AfterCut::Answers,
+        },
+        Case {
+            name: "the keys stay and the read fails",
+            block: keyed_block,
+            then: AfterCut::Fails,
+        },
+        Case {
+            name: "the keys went and the read fails",
+            block: block_of_one_file,
+            then: AfterCut::Fails,
+        },
+        Case {
+            name: "the keys went and the read runs past its bound",
+            block: block_of_one_file,
+            then: AfterCut::RunsPastItsBound,
+        },
+    ];
+    for case in cases {
+        let name = case.name;
+        let (a, cache) = restored_block_of(keyed_block).await;
+        a.gated.store(true, Ordering::SeqCst);
+        let looks = a.lists().saturating_add(1);
+        let rig = Rig::start_from(
+            &[Arc::clone(&a)],
+            &[],
+            Some(Box::new(cache)),
+            Some((case.block)()),
+        );
+        rig.status.bootstrapped();
+        a.listed(looks).await;
+        assert!(rig.registry.load().public().is_none(), "{name}: before");
+        assert!(!start_bound_falls(&rig.status), "{name}");
+        assert_eq!(rig.serves("default"), None, "{name}: cut");
+
+        match case.then {
+            AfterCut::Answers => a.gate.add_permits(100),
+            AfterCut::Fails => {
+                a.fail.store(true, Ordering::SeqCst);
+                a.gate.add_permits(100);
+            }
+            AfterCut::RunsPastItsBound => rig.bound.tick(),
+        }
+        rig.passes(1).await;
+        let snapshot = rig.registry.load();
+        assert!(snapshot.public().is_none(), "{name}: public");
+        assert_eq!(
+            snapshot
+                .resolve(&decoded(SERVED_KEY))
+                .map(|set| set.flags.len()),
+            matches!(case.then, AfterCut::Answers).then_some(1),
+            "{name}: under the key"
+        );
+        rig.stopped().await;
+    }
+}
+
+/// Versions say nothing of keys: a public file that takes a name from a keyed one with the same version strings takes
+/// nothing of the keyed build, and serves its own files.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_public_file_with_the_same_versions_never_takes_the_keyed_build() {
+    const ENTRY: &str = "flags:\n  - key: f.yaml\n    connection: c";
+    let keyed = format!("name: x\napiKeys: [{}]\n{ENTRY}0\n", decoded(SERVED_KEY));
+    // the double's version of a file is its length: both set files and both flag files are as long as each other
+    let head = format!("name: x\npublic: true\n{ENTRY}1\n#");
+    let public = format!("{head}{}\n", "-".repeat(keyed.len() - head.len() - 1));
+    assert_eq!(public.len(), keyed.len());
+    let other = ONE.replace("one:", "two:");
+    let (a, b) = (Double::new(&keyed, ONE), Double::new(SET, &other));
+    let rig = Rig::start_with(&[Arc::clone(&a), b], &[0]);
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+    a.put("sets/y.yaml", &public);
+    rig.schedule.tick();
+    rig.passes(2).await;
+    assert!(rig.registry.load().public().is_none(), "y lost the name");
+
+    a.put("sets/x.yaml", "name: [");
+    rig.tick_until("y takes the name", || {
+        rig.registry.load().public().is_some()
+    })
+    .await;
+    let public = rig.registry.load().public();
+    let flags: Vec<String> = public
+        .iter()
+        .flat_map(|set| set.flags.keys().map(ToString::to_string))
+        .collect();
+    assert_eq!(flags, ["two"]);
+    rig.stopped().await;
+}
+
+/// semaphore `carry`: a pass that was stopped drops what its round listed. After a pass was abandoned at its bound the
+/// next one lists again, and sees a flag set file written meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_after_an_abandoned_one_lists_again() {
+    let a = Double::new(SET, ONE);
+    *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    let rig = Rig::start(&[Arc::clone(&a)]);
+    rig.status.bootstrapped();
+    a.parked().await;
+    rig.bound.tick();
+    rig.passes(1).await;
+    a.put("sets/y.yaml", &keyed("y"));
+    rig.schedule.tick();
+    rig.passes(2).await;
+    assert_eq!(rig.serves("y"), Some(1));
+    rig.stopped().await;
+}
+
+/// semaphore `waitingFor`: once another place has reported, the `flags` block whose first look has not ended is named,
+/// as `$bootstrap/`, until the start bound cuts its read.
+#[tokio::test(flavor = "multi_thread")]
+async fn info_names_the_flags_block_that_the_start_waits_for() {
+    let (block, set) = (Double::new(SET, ONE), Double::new(SET, ONE));
+    block.hang.store(true, Ordering::SeqCst);
+    let rig = Rig::start_from(
+        &[Arc::clone(&block), set],
+        &[1],
+        None,
+        Some(block_of_one_file()),
+    );
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+    let waiting = || rig.status.report().place.waiting_for.clone();
+    assert_eq!(waiting(), ["$bootstrap/"]);
+    assert!(!start_bound_falls(&rig.status));
+    assert_eq!(waiting(), Vec::<String>::new());
     rig.stopped().await;
 }

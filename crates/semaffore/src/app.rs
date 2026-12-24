@@ -335,6 +335,7 @@ pub async fn run_with(
     check_roots(&bootstrap).await?;
     let (telemetry, parts) = wired(&bootstrap, variables, var.as_ref()).await?;
     report_to(&telemetry, &parts);
+    tell_bounds(bounds_of(&parts));
     let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock, sources) = make_loader(
@@ -472,6 +473,19 @@ async fn bind_or_stop(
     }
 }
 
+/// The bounds in force, as the start line names them.
+fn bounds_of(parts: &Parts) -> Bounds {
+    Bounds {
+        start_timeout: parts.start_timeout,
+        drain_delay: parts.drain_delay,
+        shutdown_timeout: parts.shutdown_timeout,
+        drain_timeout: parts
+            .flusher
+            .as_ref()
+            .map_or(Duration::ZERO, |flusher| flusher.drain_timeout()),
+    }
+}
+
 /// The usage flusher starts its spans in the tracer of the relay, and the counts of the change streams go out with its
 /// metrics, when these are on.
 fn report_to(telemetry: &Telemetry, parts: &Parts) {
@@ -530,6 +544,14 @@ struct Shutdown {
 /// assert_eq!(semaffore::app::TELEMETRY_BOUND, std::time::Duration::from_secs(3));
 /// ```
 pub const TELEMETRY_BOUND: Duration = Duration::from_secs(3);
+
+/// How long `main` waits for the threads of the runtime after the run ended: a lane stuck in a blocking call cannot be
+/// stopped, and must not hold the process.
+///
+/// ```
+/// assert_eq!(semaffore::app::RUNTIME_SHUTDOWN, std::time::Duration::from_secs(5));
+/// ```
+pub const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
 
 /// The end of the run, stage by stage as semaphore `Shutdown`: the servers are down; the usage exporter drains in a
 /// window of its own; the other tasks are joined within what the timeout had left when the servers stopped (the window
@@ -650,7 +672,8 @@ pub async fn cut_by_hard_stop<T>(
 ///
 /// New change streams are refused from the start of it, and the open ones end one by one inside it (semaphore
 /// `relay.drain`). It lasts `delay`, whatever the number of open streams, so the shutdown from the first signal takes
-/// at most `drainDelay + timeout + exporter drain window + TELEMETRY_BOUND`.
+/// at most `drainDelay + timeout + exporter drain window + TELEMETRY_BOUND` in this function; `main` may then wait
+/// [`RUNTIME_SHUTDOWN`] for blocked threads.
 ///
 /// ```
 /// use std::time::Duration;
@@ -980,6 +1003,68 @@ fn spawn_checkers(
         .collect()
 }
 
+/// The grace period that Kubernetes gives a pod by default: a stop that can take longer may be killed.
+const DEFAULT_GRACE_PERIOD: Duration = Duration::from_secs(30);
+
+/// The bounds of the start and of the stop, as they are in force.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    /// `startTimeout`.
+    pub start_timeout: Duration,
+    /// `server.shutdown.drainDelay`.
+    pub drain_delay: Duration,
+    /// `server.shutdown.timeout`.
+    pub shutdown_timeout: Duration,
+    /// The `drainTimeout` of the usage exporter; zero without one.
+    pub drain_timeout: Duration,
+}
+
+/// Tell the bounds at the start, with the longest a stop can take.
+///
+/// The stages of a stop add up (drain delay, listeners, exporter drain, [`TELEMETRY_BOUND`], [`RUNTIME_SHUTDOWN`]). No
+/// value of the bootstrap file but these durations is in the lines.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore::app::{Bounds, tell_bounds};
+///
+/// tell_bounds(Bounds {
+///     start_timeout: Duration::from_secs(60),
+///     drain_delay: Duration::ZERO,
+///     shutdown_timeout: Duration::from_secs(15),
+///     drain_timeout: Duration::ZERO,
+/// });
+/// ```
+pub fn tell_bounds(bounds: Bounds) {
+    let worst = bounds
+        .drain_delay
+        .saturating_add(bounds.shutdown_timeout)
+        .saturating_add(bounds.drain_timeout)
+        .saturating_add(TELEMETRY_BOUND)
+        .saturating_add(RUNTIME_SHUTDOWN);
+    tracing::info!(
+        version = VERSION,
+        startTimeout = ?bounds.start_timeout,
+        drainDelay = ?bounds.drain_delay,
+        shutdownTimeout = ?bounds.shutdown_timeout,
+        drainTimeout = ?bounds.drain_timeout,
+        worstCaseStop = ?worst,
+        "relay: starting"
+    );
+    if worst > DEFAULT_GRACE_PERIOD {
+        tracing::warn!(
+            worstCaseStop = ?worst,
+            "relay: a stop can take longer than 30s, the default grace period of Kubernetes"
+        );
+    }
+    if bounds.drain_delay.is_zero() {
+        tracing::info!(
+            "relay: the drain delay is 0, the listeners close as soon as a stop is asked"
+        );
+    }
+}
+
 /// semaphore `Consumer.expire`: the start bound is over with the first pull still open.
 fn end_at_bound(status: &Status, deadline: Duration) -> Result<(), RunError> {
     let places = status.start_places();
@@ -1004,9 +1089,13 @@ fn end_at_bound(status: &Status, deadline: Duration) -> Result<(), RunError> {
         places => {
             // semaphore `Consumer.noteTimeout`: the one line of the bound, with the bound in force, so that an
             // operator sees which value ended the start, and the sources by their configured names
+            // semaphore logs a list of objects; a field of this log holds no list, so it is their JSON text
+            let causes = places.map_or(&[][..], |places| &places.causes);
+            let causes = serde_json::to_string(causes).unwrap_or_default();
             tracing::error!(
                 startTimeout = ?deadline,
                 sources = ?places.map_or(&[][..], |places| &places.never_read),
+                causes = %causes,
                 "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
             );
             Err(RunError::StartTimeout)
