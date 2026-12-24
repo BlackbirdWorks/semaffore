@@ -319,6 +319,11 @@ async fn unknown_keys_are_told_once_per_change_and_once_when_cleared() {
     rig.stop().await;
 }
 
+/// A public flag set file named `name` over the flag file `file`.
+fn set(name: &str, file: &str) -> String {
+    format!("name: {name}\npublic: true\nflags:\n  - key: {file}\n")
+}
+
 /// Two flag set sources tell one report for both, as the Go relay with these files: the counts summed, ten paths over
 /// all of them in the order of the object names, cleared only when no source has any, and nothing of a flag set file
 /// whose name an earlier source holds.
@@ -335,7 +340,6 @@ async fn unknown_keys_of_two_sources_are_told_together() {
             |text, n| format!("{text}  x{n:02}: 1\n"),
         )
     };
-    let set = |name: &str, file: &str| format!("name: {name}\nflags:\n  - key: {file}\n");
     let logged = |object: &str, key: &str, count: usize| -> Vec<String> {
         (0..count)
             .map(|n| format!("{object}/{key}.x{n:02}"))
@@ -466,7 +470,7 @@ async fn flag_sets_load_independently_and_the_first_wins() {
         Some(9)
     );
     assert!(snapshot.resolve(&decode("b3RoZXI=")).is_none());
-    assert_eq!(prepared.status.readiness(), Readiness::Ready("serving"));
+    assert_eq!(prepared.status.readiness(), Readiness::Ready("degraded"));
 }
 
 #[tokio::test]

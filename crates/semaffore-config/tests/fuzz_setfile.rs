@@ -91,10 +91,12 @@ fn set_file() -> impl Strategy<Value = SetFile> {
         prop::collection::vec("w-[a-z]{1,8}".prop_map(ApiKey::from), 0..3),
         prop::collection::vec(entry(), 0..4),
         prop::collection::vec(entry(), 0..4),
+        any::<bool>(),
     )
-        .prop_map(|(name, api_keys, flags, segments)| SetFile {
+        .prop_map(|(name, api_keys, flags, segments, public)| SetFile {
             name,
             api_keys,
+            public,
             flags,
             segments,
         })
@@ -125,8 +127,9 @@ fn written(file: &SetFile) -> String {
         .as_ref()
         .map_or(String::new(), |name| format!("name: \"{name}\"\n"));
     format!(
-        "{name}apiKeys: [{}]\nflags: {}\nsegments: {}\n",
+        "{name}apiKeys: [{}]\npublic: {}\nflags: {}\nsegments: {}\n",
         keys.join(", "),
+        file.public,
         entries(&file.flags),
         entries(&file.segments)
     )
@@ -178,6 +181,7 @@ proptest! {
                 other @ (ConfigError::Yaml(_)
                 | ConfigError::Read(_)
                 | ConfigError::NotSupported { .. }
+                | ConfigError::SetFileKeys { .. }
                 | ConfigError::Many(_)) => format!("{other:?}"),
             });
         let want = match (version, kind, unique) {

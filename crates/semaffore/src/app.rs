@@ -14,9 +14,9 @@ use crate::describe;
 
 use crate::reload;
 use crate::wire::{Parts, WireError, check_roots, from_bootstrap, with_cache};
-use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides};
+use semaffore_config::{Bootstrap, ConfigError, LogFormat, LogLevel, Overrides, Tracing};
 use semaffore_core::flush::Flusher;
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+use semaffore_core::loader::{Loader, LoaderConfig, ReloadedPlaces};
 use semaffore_core::poll::{
     Awaited, CHECK_BOUND, Checked, MetaWatch, PollSettings, Polling, Spread, StartFailed,
     StartGate, Tally, TimerWaiter, Waiter, run_after_connections_refreshable, run_check,
@@ -31,13 +31,15 @@ use semaffore_core::source::Source;
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_eval::Clock;
-use semaffore_http::listen::{Limits, TlsListener, serve_any};
+use semaffore_http::listen::{Counted, Limits, TlsListener, serve_any};
+use semaffore_http::otel_info::OpenTelemetryInfo;
 use semaffore_http::server::Settings;
 use semaffore_http::server::VERSION;
 use semaffore_http::server::{AppState, ops_router, router};
 use semaffore_http::tls::Identity;
 use semaffore_http::traced::Traced;
 use semaffore_otel::{OtelTracer, RuntimeMetrics, Variables};
+use semaffore_stream::limiter::Limiter;
 use thiserror::Error;
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -87,21 +89,13 @@ pub enum RunError {
 }
 
 impl RunError {
-    /// The text for the operator on stderr. A YAML error is shown by its position only: serde quotes the offending
-    /// value, which could be a secret. Every other error names the key path and holds no value.
+    /// The text for the operator on stderr. It names the key path and, for a YAML error, what was expected and the
+    /// position; it holds no value of the file.
     #[must_use]
     pub fn report(&self) -> String {
         match self {
-            Self::Config(ConfigError::Yaml(error)) => error.location().map_or_else(
-                || "bootstrap file: not valid YAML or does not fit the model".to_owned(),
-                |at| {
-                    format!(
-                        "bootstrap file: yaml: not valid at line {} column {} (the value is not shown)",
-                        at.line(),
-                        at.column()
-                    )
-                },
-            ),
+            // the text names the key and what was expected, never a value of the file
+            Self::Config(error @ ConfigError::Yaml(_)) => format!("bootstrap file: {error}"),
             Self::Read(_)
             | Self::Config(_)
             | Self::Wire(_)
@@ -249,9 +243,12 @@ fn make_loader(
     Loader,
     Arc<Places>,
     Arc<dyn Elapsed>,
-    watch::Sender<Vec<SetSource>>,
+    watch::Sender<ReloadedPlaces>,
 ) {
-    let (sender, changes) = watch::channel(config.set_sources.clone());
+    let (sender, changes) = watch::channel(ReloadedPlaces {
+        set_sources: config.set_sources.clone(),
+        default_set: config.default_set.clone(),
+    });
     let loader = Loader::new(config, sources, Arc::clone(registry), Arc::clone(status))
         .with_clock(Arc::new(WallClock))
         .with_segments(segments)
@@ -267,7 +264,11 @@ fn make_loader(
 }
 
 /// The loader with what the bootstrap file bounds: flag set files of a place, and span attribute headers of a flag.
-fn bounded(loader: Loader, max_objects: Option<usize>, refused_headers: &[String]) -> Loader {
+pub(crate) fn bounded(
+    loader: Loader,
+    max_objects: Option<usize>,
+    refused_headers: &[String],
+) -> Loader {
     loader
         .with_max_objects(max_objects)
         .with_refused_span_headers(refused_headers)
@@ -281,7 +282,7 @@ async fn wired(
     var: &Lookup,
 ) -> Result<(Telemetry, Parts), RunError> {
     let version = format!("v{VERSION}");
-    let telemetry = Telemetry::start(bootstrap, &version, variables).await?;
+    let telemetry = Telemetry::start(bootstrap, &version, variables).await;
     match Box::pin(from_bootstrap(bootstrap, var, telemetry.tracer.as_ref())).await {
         Ok(parts) => Ok((telemetry, parts)),
         Err(error) => {
@@ -329,7 +330,7 @@ pub async fn run_with(
     // semaphore builds every file store at the start and refuses a root that is not a directory
     check_roots(&bootstrap).await?;
     let (telemetry, parts) = wired(&bootstrap, variables, var.as_ref()).await?;
-    trace_flusher(parts.flusher.as_ref(), &telemetry);
+    report_to(&telemetry, &parts);
     let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock, sources) = make_loader(
@@ -344,9 +345,8 @@ pub async fn run_with(
             address: &parts.address,
             ops_address: parts.ops_address.as_deref(),
             tls: (parts.main_tls, parts.ops_tls),
-            h2c: parts.h2c,
+            limits: limits(&parts.settings, parts.h2c, parts.shutdown_timeout),
         },
-        parts.shutdown_timeout,
         telemetry,
     )
     .await?;
@@ -363,7 +363,7 @@ pub async fn run_with(
         Arc::clone(&status),
     );
     let mut settings = parts.settings;
-    settings.open_telemetry = Some(Arc::new(describe::of_bootstrap(&bootstrap, variables)));
+    telemetry.attach(&mut settings);
     let check = (&places, clock, parts.config_sync_interval);
     let checks_end = own_config_checks(&mut settings, check, &telemetry, stop.subscribe());
     let poller = spawn_poller(
@@ -386,7 +386,7 @@ pub async fn run_with(
         clock: Arc::new(WallClock),
         settings: Arc::new(settings),
     };
-    let signals = spawn_signal(Arc::clone(&status), parts.drain_delay);
+    let signals = spawn_signal(&state, parts.drain_delay);
     let mut hard_rx = signals.hard.clone();
     let to = (sources, &stop, &signals, &state);
     let reload_task = spawn_reload(hangup, (config, overrides, bootstrap, var), to);
@@ -431,22 +431,20 @@ struct Wanted<'a> {
     address: &'a str,
     ops_address: Option<&'a str>,
     tls: (Option<Identity>, Option<Identity>),
-    h2c: (bool, bool),
+    limits: (Limits, Limits),
 }
 
 /// Bind the listeners; when one cannot bind, the exporters are stopped on the bounded shutdown first.
 async fn bind_or_stop(
     wanted: Wanted<'_>,
-    bound: Duration,
     telemetry: Telemetry,
 ) -> Result<(Listeners, Telemetry), RunError> {
     let Wanted {
         address,
         ops_address,
         tls,
-        h2c,
+        limits,
     } = wanted;
-    let limits = (Limits::api(h2c.0, bound), Limits::ops(h2c.1, bound));
     match bind_all(address, ops_address, tls, limits).await {
         Ok(listeners) => Ok((listeners, telemetry)),
         Err(error) => {
@@ -458,13 +456,30 @@ async fn bind_or_stop(
     }
 }
 
-/// The usage flusher starts its spans in the tracer of the relay, when there is one.
-fn trace_flusher(flusher: Option<&Arc<Flusher>>, telemetry: &Telemetry) {
-    if let Some(flusher) = flusher
+/// The usage flusher starts its spans in the tracer of the relay, and the counts of the change streams go out with its
+/// metrics, when these are on.
+fn report_to(telemetry: &Telemetry, parts: &Parts) {
+    if let Some(flusher) = &parts.flusher
         && let Some(tracer) = &telemetry.tracer
     {
         flusher.set_tracer(Arc::clone(tracer));
     }
+    if let Some(limiter) = &parts.settings.streams
+        && let Some(metrics) = &telemetry.metrics
+    {
+        metrics.observe_streams(limiter);
+    }
+}
+
+/// The limits of the main and the ops listener; `h2c` is in the same order.
+const fn limits(settings: &Settings, h2c: (bool, bool), bound: Duration) -> (Limits, Limits) {
+    let main = Limits::api(h2c.0, bound);
+    let main = if settings.streams.is_some() {
+        main.with_streams()
+    } else {
+        main
+    };
+    (main, Limits::ops(h2c.1, bound))
 }
 
 /// The stores with a start-up check: the shutdown closes the tasks they own.
@@ -620,9 +635,34 @@ struct Signals {
     drained_at: Arc<OnceLock<tokio::time::Instant>>,
 }
 
+/// The drain delay: the relay keeps serving while the load balancers notice `/readyz`.
+///
+/// New change streams are refused from the start of it, and the open ones end one by one inside it (semaphore
+/// `relay.drain`). It lasts `delay`, whatever the number of open streams, so the shutdown from the first signal takes
+/// at most `drainDelay + timeout + exporter drain window + TELEMETRY_BOUND`.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore::app::drain_delay;
+/// use semaffore_core::poll::TimerWaiter;
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+/// # runtime.block_on(async {
+/// drain_delay(None, Duration::ZERO, &TimerWaiter).await;
+/// # });
+/// ```
+pub async fn drain_delay(streams: Option<&Limiter>, delay: Duration, waiter: &dyn Waiter) {
+    match streams {
+        Some(streams) => streams.drain(delay, waiter).await,
+        None => waiter.wait(delay).await,
+    }
+}
+
 /// The signal task: on SIGTERM or SIGINT the probes turn to shutting down and the listeners keep serving for
 /// `drain_delay`. A second signal ends the drain and the shutdown at once (semaphore `hardStop`).
-fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
+fn spawn_signal(state: &AppState, delay: Duration) -> Signals {
+    let (status, limiter) = (Arc::clone(&state.status), state.settings.streams.clone());
     let (signalled, signal_rx) = watch::channel(false);
     let (drained, drain_rx) = watch::channel(false);
     let (hard, hard_rx) = watch::channel(false);
@@ -646,16 +686,20 @@ fn spawn_signal(status: Arc<Status>, drain_delay: Duration) -> Signals {
         status.shutting_down();
         tracing::info!("shutdown: readiness off, /readyz answers 503");
         let _ = signalled.send(true);
-        if !drain_delay.is_zero() {
+        if !delay.is_zero() {
             tracing::info!("shutdown: draining, still serving");
         }
         // keep serving while the load balancer notices `/readyz`
         tokio::select! {
-            () = tokio::time::sleep(drain_delay) => {}
+            () = drain_delay(limiter.as_deref(), delay, &TimerWaiter) => {}
             () = next() => {
                 tracing::warn!("shutdown: the drain delay was cut short by a second signal");
                 let _ = hard.send(true);
             }
+        }
+        // the streams that are left end together, so that the listeners can (semaphore `closeStreams`)
+        if let Some(limiter) = &limiter {
+            limiter.end_all();
         }
         let _ = stamp.set(tokio::time::Instant::now());
         let _ = drained.send(true);
@@ -677,7 +721,7 @@ fn spawn_reload(
     hangup: io::Result<tokio::signal::unix::Signal>,
     (config, overrides, running, var): (&Path, &Overrides, Bootstrap, Arc<Lookup>),
     (sources, stop, signals, state): (
-        watch::Sender<Vec<SetSource>>,
+        watch::Sender<ReloadedPlaces>,
         &watch::Sender<bool>,
         &Signals,
         &AppState,
@@ -737,10 +781,10 @@ fn spawn_reload(
                     told_ignored = read.ignored;
                 }
                 registry.set_admin_keys(read.admin_keys);
-                // the lanes follow the list; one that did not change wakes nobody
+                // the lanes follow the places; a file that leaves them as they are wakes nobody
                 let applied = sources.send_if_modified(|running| {
-                    let changed = *running != read.sources;
-                    *running = read.sources;
+                    let changed = *running != read.places;
+                    *running = read.places;
                     changed
                 });
                 if applied {
@@ -1297,13 +1341,21 @@ async fn serve_listeners(
         }
     };
     let (main_listener, main_address, main_tls, main_limits) = listeners.main;
+    let connections = state.settings.connections.clone();
+    if listeners.ops.is_none() && connections.api.max().is_some() {
+        tracing::warn!(
+            "maxConnections is set on the only listener: at the limit the health probes wait too; add a listener with the role ops"
+        );
+    }
+    let main_listener = Counted::new(main_listener, connections.api);
     let server = Box::pin(async {
         // no tracer: the bare service is served, with no wrapper and no span
         let result = match tracer {
             Some(tracer) => {
                 serve_any(
                     main_listener,
-                    Traced::new(router(state.clone()), tracer),
+                    Traced::new(router(state.clone()), tracer)
+                        .in_process(state.settings.in_process.is_some()),
                     main_tls.map(tls_listener),
                     main_limits,
                     stop_on(drain.clone(), halted.clone()),
@@ -1332,7 +1384,7 @@ async fn serve_listeners(
     };
     let ops = Box::pin(async {
         serve_any(
-            ops_listener,
+            Counted::new(ops_listener, connections.ops),
             ops_router(state.clone()),
             ops_tls.map(tls_listener),
             ops_limits,
@@ -1425,66 +1477,61 @@ struct Telemetry {
     tracer: Option<SharedTracer>,
     otel: Option<Arc<OtelTracer>>,
     metrics: Option<RuntimeMetrics>,
+    /// What runs, for `/info`.
+    info: OpenTelemetryInfo,
 }
 
 impl Telemetry {
-    async fn start(
-        bootstrap: &Bootstrap,
-        version: &str,
-        variables: &Variables,
-    ) -> Result<Self, WireError> {
+    /// Give the HTTP surface what `/info` says of OpenTelemetry, and export the counts that it keeps.
+    fn attach(&self, settings: &mut Settings) {
+        settings.open_telemetry = Some(Arc::new(self.info.clone()));
+        if let Some(metrics) = &self.metrics {
+            metrics.observe_events(Arc::clone(&settings.events));
+        }
+    }
+
+    async fn start(bootstrap: &Bootstrap, version: &str, variables: &Variables) -> Self {
         let tracing = bootstrap.observability.tracing.as_ref();
         let traces_on = semaffore_otel::enabled(tracing, variables);
         let metrics_on = semaffore_otel::metrics_enabled(tracing, variables);
         let info = describe::of_bootstrap(bootstrap, variables);
         if !traces_on && !metrics_on {
             describe::log_start(&info, tracing, variables);
-            return Ok(Self {
+            return Self {
                 tracer: None,
                 otel: None,
                 metrics: None,
-            });
+                info,
+            };
         }
-        let mut settings =
-            semaffore_otel::Settings::from_bootstrap(tracing, version, variables.clone());
-        settings.ca_pem = ca_pem(variables).await?;
-        // the exporters hold a blocking HTTP client: it is built (and, on a failed build, dropped) off the runtime
-        let handle = tokio::runtime::Handle::current();
-        let built = tokio::task::spawn_blocking(move || {
-            let metrics = if metrics_on {
-                Some(
-                    RuntimeMetrics::otlp(&settings, &handle)
-                        .map_err(|error| WireError::Telemetry(error.to_string()))?,
-                )
-            } else {
-                None
-            };
-            let otel = if traces_on {
-                let tracer = OtelTracer::otlp(&settings)
-                    .map_err(|error| WireError::Telemetry(error.to_string()))?;
-                // the request duration is recorded by the server span, so only a traced relay has it, as semaphore
-                Some(Arc::new(match &metrics {
-                    Some(metrics) => tracer.with_meter_provider(&metrics.meter_provider()),
-                    None => tracer,
-                }))
-            } else {
-                None
-            };
-            Ok::<_, WireError>((otel, metrics))
-        })
-        .await
-        .map_err(|_| WireError::Telemetry("building the exporters did not finish".to_owned()))?;
-        let (otel, metrics) = built?;
+        describe::warn_unsupported(tracing, variables);
+        let Exporters {
+            otel,
+            metrics,
+            failures,
+        } = build_exporters(tracing, version, variables, (traces_on, metrics_on)).await;
+        for (cause, mut signals) in failures {
+            // the traces first, whatever was built first
+            signals.sort_unstable_by(|a, b| b.cmp(a));
+            tracing::error!(
+                signals = %signals.join(" and "),
+                cause = %cause,
+                "the OpenTelemetry exporter cannot be built: the relay serves without these signals"
+            );
+        }
+        // what runs, not what was asked for (semaphore `Describe` reads the providers)
+        let info = describe::describe(tracing, (otel.is_some(), metrics.is_some()), variables);
         describe::log_start(&info, tracing, variables);
         let tracer: Option<SharedTracer> = otel.clone().map(|otel| {
             let shared: SharedTracer = otel;
             shared
         });
-        Ok(Self {
+        Self {
             tracer,
             otel,
             metrics,
-        })
+            info,
+        }
     }
 
     /// Flush and stop the exporters within `bound`; the SDK blocks, so it runs off the runtime.
@@ -1562,11 +1609,82 @@ fn seed() -> u64 {
 }
 
 /// The CA certificate of the collector, from `OTEL_EXPORTER_OTLP_CERTIFICATE` (a PEM file, as the Go exporter reads it).
-async fn ca_pem(variables: &Variables) -> Result<Option<Vec<u8>>, WireError> {
+async fn ca_pem(variables: &Variables) -> Result<Option<Vec<u8>>, &'static str> {
     let Some(path) = variables.get("OTEL_EXPORTER_OTLP_CERTIFICATE") else {
         return Ok(None);
     };
-    tokio::fs::read(path).await.map(Some).map_err(|_| {
-        WireError::Telemetry("OTEL_EXPORTER_OTLP_CERTIFICATE cannot be read".to_owned())
+    tokio::fs::read(path)
+        .await
+        .map(Some)
+        .map_err(|_| "OTEL_EXPORTER_OTLP_CERTIFICATE cannot be read")
+}
+
+/// The exporters that could be built, and the causes of those that could not, each with its signals.
+struct Exporters {
+    otel: Option<Arc<OtelTracer>>,
+    metrics: Option<RuntimeMetrics>,
+    failures: BTreeMap<String, Vec<&'static str>>,
+}
+
+impl Exporters {
+    fn failed(&mut self, cause: String, signal: &'static str) {
+        self.failures.entry(cause).or_default().push(signal);
+    }
+}
+
+/// Build the exporters of the signals that are on. One that cannot be built is left out, never a failed start
+/// (semaphore `startTelemetry`: OpenTelemetry is not mandatory).
+async fn build_exporters(
+    tracing: Option<&Tracing>,
+    version: &str,
+    variables: &Variables,
+    (traces_on, metrics_on): (bool, bool),
+) -> Exporters {
+    let mut built = Exporters {
+        otel: None,
+        metrics: None,
+        failures: BTreeMap::new(),
+    };
+    let on: Vec<&'static str> = [(traces_on, "traces"), (metrics_on, "metrics")]
+        .into_iter()
+        .filter_map(|(on, signal)| on.then_some(signal))
+        .collect();
+    let mut settings =
+        semaffore_otel::Settings::from_bootstrap(tracing, version, variables.clone());
+    settings.ca_pem = match ca_pem(variables).await {
+        Ok(pem) => pem,
+        Err(cause) => {
+            built.failures.insert(cause.to_owned(), on);
+            return built;
+        }
+    };
+    // the exporters hold a blocking HTTP client: it is built (and, on a failed build, dropped) off the runtime
+    let handle = tokio::runtime::Handle::current();
+    let joined = tokio::task::spawn_blocking(move || {
+        if metrics_on {
+            match RuntimeMetrics::otlp(&settings, &handle) {
+                Ok(metrics) => built.metrics = Some(metrics),
+                Err(error) => built.failed(error.to_string(), "metrics"),
+            }
+        }
+        if traces_on {
+            match OtelTracer::otlp(&settings) {
+                // the request duration is recorded by the server span, so only a traced relay has it, as semaphore
+                Ok(tracer) => {
+                    built.otel = Some(Arc::new(match &built.metrics {
+                        Some(metrics) => tracer.with_meter_provider(&metrics.meter_provider()),
+                        None => tracer,
+                    }));
+                }
+                Err(error) => built.failed(error.to_string(), "traces"),
+            }
+        }
+        built
+    })
+    .await;
+    joined.unwrap_or_else(|_| Exporters {
+        otel: None,
+        metrics: None,
+        failures: BTreeMap::from([("building the exporters did not finish".to_owned(), on)]),
     })
 }

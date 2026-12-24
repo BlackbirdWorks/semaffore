@@ -6,14 +6,18 @@
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
+use std::time::Duration;
 
 use base64::Engine as _;
+use semaffore::app;
 use semaffore::wire::from_bootstrap;
 use semaffore_config::{Bootstrap, Overrides};
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};
+use semaffore_otel::Variables;
 
 const BOOTSTRAP: &str = "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
+const PUBLIC: &str = "public: true\n";
 const FLAG: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
 /// `marker-key-zq81`
 const MARKER_B64: &str = "bWFya2VyLWtleS16cTgx";
@@ -38,12 +42,15 @@ struct Ran {
 }
 
 fn run(args: &[&str]) -> Ran {
+    run_with_variables(args, &[])
+}
+
+fn run_with_variables(args: &[&str], variables: &[(&str, &str)]) -> Ran {
     let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+        .env_clear()
+        .envs(variables.iter().copied())
         .arg("check")
         .args(args)
-        .env_remove("SEMAPHORE_CONFIG")
-        .env_remove("SEMAPHORE_LISTEN")
-        .env_remove("SEMAPHORE_OPS_LISTEN")
         .output()
         .unwrap();
     Ran {
@@ -54,7 +61,7 @@ fn run(args: &[&str]) -> Ran {
 }
 
 /// Whether the loader of the relay, wired from the bootstrap file, serves every flag set file with no problem.
-async fn relay_accepts(bootstrap: &str, set_files: usize) -> bool {
+async fn relay_accepts(bootstrap: &str, set_files: usize) -> (bool, Vec<String>) {
     let bootstrap = Bootstrap::from_yaml_with(bootstrap, &Overrides::default()).unwrap();
     let parts = from_bootstrap(&bootstrap, &|_| None, None).await.unwrap();
     let status = Arc::new(Status::new());
@@ -67,7 +74,14 @@ async fn relay_accepts(bootstrap: &str, set_files: usize) -> bool {
     )
     .with_segments(parts.segment_setup);
     let report = loader.pass().await;
-    status.report().place.invalid.is_empty() && report.sets == set_files
+    let invalid = status.report().place.invalid.clone();
+    let accepts = invalid.is_empty() && report.sets == set_files;
+    // each as `/info` lists it
+    let lines = invalid
+        .iter()
+        .map(|file| format!("error: {}: {}", file.file, file.reason))
+        .collect();
+    (accepts, lines)
 }
 
 struct Case {
@@ -84,7 +98,7 @@ fn set(keys: &str, flags: &str) -> String {
 
 fn one(flags: &str) -> Vec<(&'static str, String)> {
     vec![
-        ("flagsets/a.yaml", set("", "flags/a.yaml")),
+        ("flagsets/a.yaml", set(PUBLIC, "flags/a.yaml")),
         ("flags/a.yaml", flags.to_owned()),
     ]
 }
@@ -132,7 +146,7 @@ fn file_cases() -> Vec<Case> {
             name: "a flag set file with an unknown key",
             files: vec![("flagsets/a.yaml", "colour: red\n".to_owned())],
             code: 1,
-            err: &["error: flagsets/a.yaml: ", "unknown field `colour`"],
+            err: &["error: control/flagsets/a.yaml: ", "unknown field `colour`"],
         },
         Case {
             name: "a value where a list of keys belongs is not shown",
@@ -141,7 +155,7 @@ fn file_cases() -> Vec<Case> {
                 format!("apiKeys: \"q, expected {marker}\"\n"),
             )],
             code: 1,
-            err: &["error: flagsets/a.yaml: yaml: apiKeys: invalid value at line 1"],
+            err: &["error: control/flagsets/a.yaml: not a flag set file: line 1: wrong type"],
         },
         Case {
             name: "a segments file with an unknown apiVersion",
@@ -150,7 +164,7 @@ fn file_cases() -> Vec<Case> {
                     "flagsets/a.yaml",
                     format!(
                         "{}segments:\n  - key: segments/a.yaml\n",
-                        set("", "flags/a.yaml")
+                        set(PUBLIC, "flags/a.yaml")
                     ),
                 ),
                 ("flags/a.yaml", FLAG.to_owned()),
@@ -167,25 +181,78 @@ fn file_cases() -> Vec<Case> {
         },
         Case {
             name: "a flag file that is not there",
-            files: vec![("flagsets/a.yaml", set("", "flags/none.yaml"))],
+            files: vec![("flagsets/a.yaml", set(PUBLIC, "flags/none.yaml"))],
             code: 1,
             err: &["error: flags/none.yaml: the object does not exist"],
         },
         Case {
-            name: "an empty and a repeated API key",
+            name: "an empty API key",
             files: vec![
                 (
                     "flagsets/a.yaml",
-                    set(
-                        &format!("apiKeys: [{marker}, '', {marker}]\n"),
-                        "flags/a.yaml",
-                    ),
+                    set(&format!("apiKeys: [{marker}, '']\n"), "flags/a.yaml"),
                 ),
                 ("flags/a.yaml", FLAG.to_owned()),
             ],
             code: 1,
-            err: &["apiKeys holds an empty entry", "duplicate of"],
+            err: &[
+                "error: control/flagsets/a.yaml: not a flag set file: line 1: apiKeys must not contain an empty key",
+            ],
         },
+        Case {
+            name: "a repeated API key",
+            files: vec![
+                (
+                    "flagsets/a.yaml",
+                    set(&format!("apiKeys: [{marker}, {marker}]\n"), "flags/a.yaml"),
+                ),
+                ("flags/a.yaml", FLAG.to_owned()),
+            ],
+            code: 1,
+            err: &["duplicate of"],
+        },
+    ]
+}
+
+/// Flag set files that do not say who may read them, each told as `/info` lists it.
+fn key_setting_cases() -> Vec<Case> {
+    let refused = |name, keys: &str, err: &'static [&'static str]| Case {
+        name,
+        files: vec![
+            ("flagsets/a.yaml", set(keys, "flags/a.yaml")),
+            ("flags/a.yaml", FLAG.to_owned()),
+        ],
+        code: 1,
+        err,
+    };
+    vec![
+        refused(
+            "neither API keys nor public",
+            "",
+            &[
+                "error: control/flagsets/a.yaml: flag set has no API keys (add apiKeys or set public: true)",
+            ],
+        ),
+        refused(
+            "both API keys and public",
+            &format!("public: true\napiKeys: [{}]\n", marker()),
+            &["error: control/flagsets/a.yaml: public: true cannot be combined with apiKeys"],
+        ),
+        refused(
+            "the reserved flag set name",
+            "name: default\npublic: true\n",
+            &[
+                "error: control/flagsets/a.yaml: the flag set name \"default\" is the one of the flags section",
+            ],
+        ),
+        refused(
+            "an API key that is no string",
+            "apiKeys: [123]\n",
+            &[
+                "error: control/flagsets/a.yaml: ",
+                "apiKeys entries must be strings",
+            ],
+        ),
     ]
 }
 
@@ -197,11 +264,11 @@ fn name_cases() -> Vec<Case> {
         Case {
             name: "a file name that is no flag set name",
             files: vec![
-                ("flagsets/A_b.yaml", set("", "flags/a.yaml")),
+                ("flagsets/A_b.yaml", set(PUBLIC, "flags/a.yaml")),
                 ("flags/a.yaml", FLAG.to_owned()),
             ],
             code: 1,
-            err: &["error: flagsets/A_b.yaml: the flag set name"],
+            err: &["error: control/flagsets/A_b.yaml: the flag set name"],
         },
         Case {
             name: "no flag set file under the prefix",
@@ -211,10 +278,13 @@ fn name_cases() -> Vec<Case> {
         },
         Case {
             name: "two files of one name",
-            files: two(("name: same\n", FLAG), ("name: same\n", &other)),
+            files: two(
+                ("name: same\npublic: true\n", FLAG),
+                ("name: same\npublic: true\n", &other),
+            ),
             code: 1,
             err: &[
-                "error: flagsets/b.yaml: the flag set name \"same\" is already defined by flagsets/a.yaml",
+                "error: control/flagsets/b.yaml: the flag set name \"same\" is claimed by control/flagsets/a.yaml, which comes first by its object key",
             ],
         },
         Case {
@@ -222,15 +292,15 @@ fn name_cases() -> Vec<Case> {
             files: two((&keyed, FLAG), (&keyed, &other)),
             code: 1,
             err: &[
-                "error: flagsets/b.yaml: the flag set \"b\" is not served: an API key of it belongs to the flag set \"a\"",
+                "error: control/flagsets/b.yaml: the API key [REDACTED] is claimed by control/flagsets/a.yaml, which comes first by its object key",
             ],
         },
         Case {
             name: "two keyless files of one flag key",
-            files: two(("", FLAG), ("", FLAG)),
+            files: two((PUBLIC, FLAG), (PUBLIC, FLAG)),
             code: 1,
             err: &[
-                "error: flagsets/b.yaml: the flag set \"b\" is not served: the public flag \"f\" belongs to the flag set \"a\"",
+                "error: control/flagsets/b.yaml: a flag key of the public flag sets is claimed by control/flagsets/a.yaml, which comes first by its object key",
             ],
         },
     ]
@@ -238,7 +308,11 @@ fn name_cases() -> Vec<Case> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
-    for case in file_cases().into_iter().chain(name_cases()) {
+    for case in file_cases()
+        .into_iter()
+        .chain(key_setting_cases())
+        .chain(name_cases())
+    {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in &case.files {
             write(dir.path(), name, text);
@@ -264,12 +338,11 @@ async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
             .filter(|(name, _)| name.starts_with("flagsets/"))
             .count();
         let at_root = BOOTSTRAP.replace("path: .", &format!("path: {root}"));
-        assert_eq!(
-            Box::pin(relay_accepts(&at_root, sets)).await,
-            case.code == 0,
-            "{}: the relay",
-            case.name
-        );
+        let (accepts, invalid) = Box::pin(relay_accepts(&at_root, sets)).await;
+        assert_eq!(accepts, case.code == 0, "{}: the relay", case.name);
+        for line in invalid.iter().filter(|line| line.contains("/flagsets/")) {
+            assert!(ran.err.contains(line), "{}: {line}: {}", case.name, ran.err);
+        }
     }
 }
 
@@ -293,7 +366,7 @@ fn check_of_the_bootstrap_file_and_the_arguments() {
             name: "a value that does not fit is not shown",
             bootstrap: format!("version: {marker}\n"),
             code: 1,
-            err: "bootstrap file: yaml: not valid at line 1",
+            err: "bootstrap file: yaml: version: expected an integer at line 1",
         },
         Row {
             name: "an endpoint with user information is not shown",
@@ -323,4 +396,110 @@ fn check_of_the_bootstrap_file_and_the_arguments() {
     let missing = dir.path().join("none");
     let ran = run(&[file.to_str().unwrap(), missing.to_str().unwrap()]);
     assert_eq!(ran.code, Some(1), "a folder that is not there: {}", ran.err);
+}
+
+const PLACES: &str = "flagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n";
+
+/// What the start of the relay says when it refuses the file.
+async fn start_refusal(file: &Path) -> String {
+    // a bound, so that a file the start takes fails the row and does not serve for ever
+    let (overrides, variables) = (Overrides::default(), Variables::default());
+    let start = app::run_with(file, &overrides, &variables, Arc::new(|_: &str| None));
+    tokio::time::timeout(Duration::from_secs(60), start)
+        .await
+        .unwrap()
+        .unwrap_err()
+        .report()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn check_refuses_the_bootstrap_file_with_the_message_of_the_start() {
+    let base = |more: &str| {
+        format!("version: 2\nconnections:\n  control: {{type: file, path: .}}\n{PLACES}{more}")
+    };
+    let exporter =
+        |name: &str, more: &str| base(&format!("exporters:\n  {name}: {{kind: valkey, {more}}}\n"));
+    let marker = marker();
+    let rows = [
+        (
+            "a mistyped key is named, its value is not",
+            base(&format!("colour: {marker}\n")),
+        ),
+        (
+            "a connection name",
+            format!("version: 2\nconnections:\n  Con_1: {{type: file, path: .}}\n{PLACES}")
+                .replace("connection: control", "connection: Con_1"),
+        ),
+        (
+            "an exporter name",
+            exporter("Usage_1", "eventType: usage, connection: control"),
+        ),
+        (
+            "an exporter of no usage",
+            exporter("usage", "eventType: other, connection: control"),
+        ),
+        (
+            "an exporter on a file connection",
+            exporter("usage", "eventType: usage, connection: control"),
+        ),
+        (
+            "the body limit of the collector",
+            base("server:\n  collector: {maxBodySize: 0}\n"),
+        ),
+        (
+            "two api listeners",
+            base("server:\n  listeners:\n    - {address: \":1\"}\n    - {address: \":2\"}\n"),
+        ),
+        (
+            "a connection cap",
+            base("server:\n  listeners:\n    - {address: \":1\", maxConnections: -1}\n"),
+        ),
+    ];
+    for (name, bootstrap) in rows {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "bootstrap.yaml", &bootstrap);
+        let file = dir.path().join("bootstrap.yaml");
+        let ran = run(&[file.to_str().unwrap()]);
+        let want = Box::pin(start_refusal(&file)).await;
+        assert_eq!(ran.code, Some(1), "{name}: {}", ran.err);
+        assert!(ran.err.contains(&want), "{name}: {want}: {}", ran.err);
+        assert!(!ran.err.contains(&marker), "{name}: {}", ran.err);
+        if name.starts_with("a mistyped key") {
+            assert!(
+                ran.err.contains("unknown field `colour`, expected"),
+                "{}",
+                ran.err
+            );
+        }
+    }
+}
+
+#[test]
+fn check_warns_of_the_opentelemetry_settings_the_start_only_warns_of() {
+    let marker = marker();
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "bootstrap.yaml",
+        &format!("{BOOTSTRAP}observability:\n  tracing: {{otlpEndpoint: \"{marker}:4317\"}}\n"),
+    );
+    let file = dir.path().join("bootstrap.yaml");
+    let ran = run_with_variables(
+        &[file.to_str().unwrap()],
+        &[
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", &marker),
+            ("OTEL_EXPORTER_OTLP_COMPRESSION", &marker),
+            ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://localhost:1"),
+        ],
+    );
+    assert_eq!(ran.code, Some(0), "{}", ran.err);
+    for want in [
+        "warning: ",
+        "unsupported OpenTelemetry setting: OTEL_EXPORTER_OTLP_PROTOCOL",
+        "unsupported OpenTelemetry setting: OTEL_EXPORTER_OTLP_COMPRESSION",
+        "otlpEndpoint is not a URL",
+    ] {
+        assert!(ran.err.contains(want), "{want}: {}", ran.err);
+    }
+    assert!(!ran.err.contains(&marker), "{}", ran.err);
 }

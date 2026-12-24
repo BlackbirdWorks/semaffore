@@ -4,7 +4,7 @@
 //! whole call.
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -12,14 +12,17 @@ use std::time::Duration;
 use semaffore_config::Connection;
 use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted};
 use semaffore_core::poll::Awaited;
-use semaffore_core::segments::{Command, Reply, SegmentSetup, Segments, Store, SystemTicker};
+use semaffore_core::segments::{
+    Command, Due, MetaRead, Reply, SegmentSetup, Segments, Store, StoreError, SystemTicker,
+};
 use semaffore_core::trace::Trace;
 use semaffore_core::usage::{Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
-use semaffore_testhelpers::ManualWaiter;
+use semaffore_testhelpers::{ManualWaiter, watch_pass};
+use semaffore_valkey::reply::{MAX_SCAN_PAGES, Scan, Step};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
-use semaffore_valkey::{GlideOptions, ValkeyStore, slot_of};
+use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue, slot_of};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -52,6 +55,10 @@ struct Script {
     gets: Arc<AtomicUsize>,
     /// The reply to `SSCAN`, as bytes: a member need not be UTF-8.
     scan: Option<Vec<u8>>,
+    /// How many `SSCAN`s arrived.
+    scans: Arc<AtomicUsize>,
+    /// The reply to the command of this name, as bytes.
+    raw: Option<(&'static str, Vec<u8>)>,
 }
 
 type Shared = Arc<Mutex<Script>>;
@@ -190,7 +197,13 @@ fn lost_answer_reply(script: &Script, name: &str) -> Option<LostAnswer> {
     if script.drop_at_exec && name == "EXEC" {
         return Some(LostAnswer::Close);
     }
+    if let Some((command, raw)) = &script.raw
+        && *command == name
+    {
+        return Some(LostAnswer::Reply(raw.clone()));
+    }
     if name == "SSCAN" {
+        script.scans.fetch_add(1, Ordering::SeqCst);
         return script.scan.clone().map(LostAnswer::Reply);
     }
     if name != "GET" {
@@ -1025,4 +1038,223 @@ async fn a_scanned_member_is_never_rewritten_and_must_be_a_string() {
         let got: Vec<SegmentState> = seen.into_iter().map(|(_, (state, _))| state).collect();
         assert_eq!(got, row.want, "{}", row.name);
     }
+}
+
+/// A snapshot segment with no version, read in full at every refresh.
+fn unversioned(client: Arc<dyn Store>) -> Segments {
+    let yaml = "segments:\n  - {name: held, connection: v, mode: snapshot, missingKey: unknown, onError: unknown}\n";
+    let definitions =
+        semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
+            .unwrap()
+            .segments;
+    SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
+        stores: BTreeMap::from([("v".to_owned(), client)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(SystemTicker::start()),
+        lru: None,
+        max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
+    }
+    .build(&definitions)
+}
+
+/// Go `scanPage`: a page that is not a cursor of digits and a list of strings, or a cursor that comes back, is refused
+/// whole and the last good members stay; no refused cursor is ever sent back.
+#[tokio::test]
+async fn a_refused_scan_page_keeps_the_last_good_members() {
+    struct Row {
+        name: &'static str,
+        reply: &'static str,
+        failed: usize,
+        scans: usize,
+    }
+    let row = |name, reply, failed, scans| Row {
+        name,
+        reply,
+        failed,
+        scans,
+    };
+    let rows = [
+        row("the reply is not an array", ":1\r\n", 1, 1),
+        row(
+            "three parts",
+            "*3\r\n$1\r\n0\r\n*1\r\n$3\r\nbob\r\n$1\r\nx\r\n",
+            1,
+            1,
+        ),
+        row("the cursor is not a string", "*2\r\n:0\r\n*0\r\n", 1, 1),
+        row(
+            "the cursor is not a number",
+            "*2\r\n$3\r\nabc\r\n*0\r\n",
+            1,
+            1,
+        ),
+        row("the cursor has a sign", "*2\r\n$2\r\n+5\r\n*0\r\n", 1, 1),
+        row("the items are not a list", "*2\r\n$1\r\n0\r\n:1\r\n", 1, 1),
+        row(
+            "an item is not a string",
+            "*2\r\n$1\r\n0\r\n*2\r\n$3\r\nbob\r\n:1\r\n",
+            1,
+            1,
+        ),
+        row("the cursor comes back", "*2\r\n$1\r\n7\r\n*0\r\n", 1, 2),
+    ];
+    for row in rows {
+        let fake = Fake::start().await;
+        fake.set(Script {
+            scan: Some(one_page(&[b"$3\r\nada\r\n"])),
+            ..Script::default()
+        });
+        let segments = unversioned(connected(store(fake.port, "").await).await);
+        assert_eq!(segments.refresh().await, 0, "{}", row.name);
+        let scans = Arc::new(AtomicUsize::new(0));
+        fake.set(Script {
+            scan: Some(row.reply.as_bytes().to_vec()),
+            scans: Arc::clone(&scans),
+            ..Script::default()
+        });
+        let unread = watch_pass(&segments, "v", Due::ALL, None).await;
+        let (seen, _) = ask(&segments, &[("held", "ada"), ("held", "bob")]).await;
+        let got: Vec<SegmentState> = seen.into_iter().map(|(_, (state, _))| state).collect();
+        assert_eq!(
+            (unread, scans.load(Ordering::SeqCst), got),
+            (
+                row.failed,
+                row.scans,
+                vec![SegmentState::Member, SegmentState::NotMember]
+            ),
+            "{}",
+            row.name
+        );
+    }
+}
+
+/// Go `scanPage` reads the cursor with `ParseUint`: a simple string and leading zeros are the number they spell.
+#[tokio::test]
+async fn a_cursor_is_the_number_it_spells() {
+    struct Row {
+        name: &'static str,
+        reply: &'static str,
+    }
+    let rows = [
+        Row {
+            name: "a simple string",
+            reply: "*2\r\n+0\r\n*1\r\n$3\r\nada\r\n",
+        },
+        Row {
+            name: "leading zeros",
+            reply: "*2\r\n$2\r\n00\r\n*1\r\n$3\r\nada\r\n",
+        },
+    ];
+    for row in rows {
+        let fake = Fake::start().await;
+        fake.set(Script {
+            scan: Some(row.reply.as_bytes().to_vec()),
+            ..Script::default()
+        });
+        let client = connected(store(fake.port, "").await).await;
+        let got = client.members("k").await;
+        assert_eq!(
+            got,
+            Ok(Some(HashSet::from(["ada".to_owned()]))),
+            "{}",
+            row.name
+        );
+    }
+}
+
+/// semaphore compares the bytes of a version key: two values that differ in bytes that are no UTF-8 are two versions.
+#[tokio::test]
+async fn versions_are_compared_without_loss() {
+    let values: [&[u8]; 5] = [
+        b"$1\r\n\xff\r\n",
+        b"$1\r\n\xfe\r\n",
+        b"$3\r\n\xef\xbf\xbd\r\n",
+        b"$4\r\n\\xff\r\n",
+        b"$1\r\n1\r\n",
+    ];
+    let fake = Fake::start().await;
+    let client = connected(store(fake.port, "").await).await;
+    let mut tokens = HashSet::new();
+    for value in values {
+        fake.set(Script {
+            raw: Some(("GET", value.to_vec())),
+            ..Script::default()
+        });
+        let token = client.version("ver").await.unwrap().unwrap();
+        tokens.insert(token);
+    }
+    assert_eq!(tokens.len(), values.len(), "{tokens:?}");
+}
+
+/// Go `time.Parse(time.RFC3339Nano)` on the time of the metadata: no second 60, and no time without colons.
+#[tokio::test]
+async fn a_metadata_time_is_read_as_go_reads_it() {
+    struct Row {
+        name: &'static str,
+        time: &'static str,
+        bad: bool,
+    }
+    let row = |name, time, bad| Row { name, time, bad };
+    let rows = [
+        row("second 59", "2026-12-31T23:59:59Z", false),
+        row("a comma fraction", "2026-12-31T23:59:59,5Z", false),
+        row("second 60", "2026-12-31T23:59:60Z", true),
+        row(
+            "second 60 with an offset",
+            "2026-12-31T23:59:60.5+01:00",
+            true,
+        ),
+        row("no colons", "2026-12-31T235959+00:00", true),
+    ];
+    let fake = Fake::start().await;
+    let client = connected(store(fake.port, "").await).await;
+    let keys = ["m".to_owned()];
+    for row in rows {
+        let hash = format!(
+            "*1\r\n*6\r\n$1\r\n3\r\n${}\r\n{}\r\n$-1\r\n$3\r\nset\r\n$8\r\nsnapshot\r\n$-1\r\n",
+            row.time.len(),
+            row.time
+        );
+        // one command in the pipeline: the reply is the hash alone
+        let reply = hash.strip_prefix("*1\r\n").unwrap().as_bytes().to_vec();
+        fake.set(Script {
+            raw: Some(("HMGET", reply)),
+            ..Script::default()
+        });
+        let got = client.metadata(&keys).await.unwrap();
+        assert_eq!(
+            matches!(got.as_slice(), [MetaRead::Bad]),
+            row.bad,
+            "{}: {got:?}",
+            row.name
+        );
+    }
+}
+
+/// Go `scanSet`: at most `MaxScanPages` pages, then the scan fails (more than the wire rows can send).
+#[test]
+fn a_scan_stops_at_the_page_limit() {
+    let page = |cursor: usize| {
+        ValkeyValue::Array(vec![
+            ValkeyValue::SimpleString(cursor.to_string()),
+            ValkeyValue::Array(Vec::new()),
+        ])
+    };
+    let mut scan = Scan::default();
+    let mut taken = 0_usize;
+    let end = loop {
+        taken += 1;
+        match scan.page(page(taken)) {
+            Ok(Step::More(next)) => scan = next,
+            end => break end,
+        }
+    };
+    assert_eq!(
+        (taken, end),
+        (MAX_SCAN_PAGES, Err(StoreError::Protocol)),
+        "cursors that never repeat"
+    );
 }

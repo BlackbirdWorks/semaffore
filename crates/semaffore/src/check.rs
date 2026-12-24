@@ -16,8 +16,10 @@ use semaffore_core::segments::{Command, Reply, Store, StoreError};
 use semaffore_core::source::{BoxFuture, Source};
 use semaffore_core::state::{Registry, Status};
 use semaffore_file::FileSource;
+use semaffore_otel::Variables;
 
-use crate::app::{RunError, WallClock};
+use crate::app::{RunError, WallClock, bounded};
+use crate::describe;
 use crate::environment::{Environment, resolve};
 use crate::wire;
 
@@ -69,10 +71,9 @@ pub fn command(args: impl IntoIterator<Item = impl Into<OsString> + Clone>) -> E
             };
         }
     };
-    let overrides = resolve(&Environment::read(|name| {
+    let environment = resolve(&Environment::read(|name| {
         std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
-    }))
-    .overrides;
+    }));
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -83,7 +84,11 @@ pub fn command(args: impl IntoIterator<Item = impl Into<OsString> + Clone>) -> E
             return ExitCode::FAILURE;
         }
     };
-    let findings = runtime.block_on(findings(&arguments, &overrides));
+    let findings = runtime.block_on(findings(
+        &arguments,
+        &environment.overrides,
+        &environment.telemetry,
+    ));
     for finding in &findings {
         let level = match finding.severity {
             Severity::Problem => "error",
@@ -114,7 +119,11 @@ fn finding(severity: Severity, file: &str, text: String) -> Finding {
     }
 }
 
-async fn findings(arguments: &Arguments, overrides: &Overrides) -> Vec<Finding> {
+async fn findings(
+    arguments: &Arguments,
+    overrides: &Overrides,
+    telemetry: &Variables,
+) -> Vec<Finding> {
     let file = arguments.bootstrap.display().to_string();
     let refused = |error: RunError| vec![finding(Severity::Problem, &file, error.report())];
     let text = match std::fs::read_to_string(&arguments.bootstrap) {
@@ -133,6 +142,11 @@ async fn findings(arguments: &Arguments, overrides: &Overrides) -> Vec<Finding> 
         .iter()
         .map(|key| finding(Severity::Warning, &file, format!("ignored: {key}")))
         .collect();
+    found.extend(
+        telemetry_warnings(&bootstrap, telemetry)
+            .into_iter()
+            .map(|text| finding(Severity::Warning, &file, text)),
+    );
     if let Some(folder) = &arguments.folder {
         found.extend(folder_findings(&bootstrap, folder).await);
     }
@@ -151,9 +165,30 @@ fn offline_rules(bootstrap: &Bootstrap) -> Result<(), wire::WireError> {
             wire::build_file(name, file)?;
         }
     }
+    wire::exporter_rules(bootstrap)?;
     wire::api_address(bootstrap)?;
+    wire::settings_of(bootstrap, None)?;
     wire::ops_address(bootstrap)?;
     Ok(())
+}
+
+/// The OpenTelemetry settings the start only warns about; it never stops for them. No value of a variable is told.
+fn telemetry_warnings(bootstrap: &Bootstrap, variables: &Variables) -> Vec<String> {
+    let tracing = bootstrap.observability.tracing.as_ref();
+    if !semaffore_otel::enabled(tracing, variables)
+        && !semaffore_otel::metrics_enabled(tracing, variables)
+    {
+        return Vec::new();
+    }
+    let endpoint = tracing
+        .and_then(|tracing| tracing.otlp_endpoint.as_deref())
+        .filter(|endpoint| !endpoint.is_empty())
+        .and_then(semaffore_otel::endpoint_warning);
+    describe::unsupported(tracing, variables)
+        .into_iter()
+        .map(|(name, _)| format!("{}: {name}", describe::UNSUPPORTED))
+        .chain(endpoint.map(str::to_owned))
+        .collect()
 }
 
 async fn folder_findings(bootstrap: &Bootstrap, folder: &std::path::Path) -> Vec<Finding> {
@@ -178,10 +213,13 @@ async fn folder_findings(bootstrap: &Bootstrap, folder: &std::path::Path) -> Vec
     }
     let status = Arc::new(Status::new());
     let registry = Arc::new(Registry::guarded(Vec::new(), Arc::clone(&status)));
-    let mut loader = Loader::new(wire::loader_config(bootstrap), sources, registry, status)
+    let loader = Loader::new(wire::loader_config(bootstrap), sources, registry, status)
         .with_clock(Arc::new(WallClock))
-        .with_segments(wire::segment_setup(bootstrap, stores, BTreeMap::new()))
-        .with_max_objects(wire::max_objects(bootstrap))
-        .with_refused_span_headers(&wire::span_entries(bootstrap).refused_headers);
+        .with_segments(wire::segment_setup(bootstrap, stores, BTreeMap::new()));
+    let mut loader = bounded(
+        loader,
+        wire::max_objects(bootstrap),
+        &wire::span_entries(bootstrap).refused_headers,
+    );
     loader.check().await
 }

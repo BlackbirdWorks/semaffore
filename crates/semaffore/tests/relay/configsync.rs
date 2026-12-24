@@ -15,12 +15,14 @@ use std::time::Duration;
 use semaffore_core::poll::{PollSettings, Polling, Spread, Waiter, run_refreshable};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
-use semaffore_http::server::router;
+use semaffore_http::configsync::{Target, behind};
+use semaffore_http::server::{ops_router, router};
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_testhelpers::serve;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
+use tower::ServiceExt as _;
 
 use super::{AppState, Prepared, Rig};
 
@@ -48,7 +50,7 @@ fn flag(value: u32) -> String {
     format!("f:\n  variations: {{a: {value}, b: 0}}\n  defaultRule: {{name: d, variation: a}}\n")
 }
 
-const SET: &str = "name: s\nflags:\n  - key: f.yaml\n";
+const SET: &str = "name: s\npublic: true\nflags:\n  - key: f.yaml\n";
 
 struct Sync {
     base: String,
@@ -481,5 +483,71 @@ async fn the_date_is_the_modification_time_of_the_files() {
             looked = now;
         }
         relay.finish().await;
+    }
+}
+
+/// Two flag sets of one pass with files of different dates each keep their own, on `/info` and for the config sync.
+#[tokio::test]
+async fn flag_sets_of_one_pass_keep_their_own_dates() {
+    const FIRST_KEY: &str = "b2xkLWtleQ==";
+    const SECOND_KEY: &str = "bmV3LWtleQ==";
+    let set = |name: &str, key: &str| {
+        format!(
+            "name: {name}\napiKeys: [{}]\nflags:\n  - key: {name}.yaml\n",
+            crate::decode(key)
+        )
+    };
+    // the set that is built first has the newer files, so a date that leaks to the next one shows
+    let files = [
+        ("flagsets/a.yaml", set("a", FIRST_KEY)),
+        ("flagsets/b.yaml", set("b", SECOND_KEY)),
+        ("a.yaml", flag(1)),
+        ("b.yaml", flag(2)),
+    ];
+    let mut relay = Rig::prepare(&files, "").await;
+    for (path, _) in &files {
+        let seconds = if path.ends_with("a.yaml") {
+            1_700_000_000
+        } else {
+            1_600_000_000
+        };
+        std::fs::File::options()
+            .write(true)
+            .open(relay.dir.path().join(path))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+    relay.loader.pass().await;
+    let request = http::Request::get("/info")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let response = ops_router(relay.state).oneshot(request).await.unwrap();
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let info: serde_json::Value =
+        serde_json::from_str(std::str::from_utf8(&body).unwrap()).unwrap();
+    assert_eq!(
+        info["flagsets"],
+        serde_json::json!({"a": "2023-11-14T22:13:20Z", "b": "2020-09-13T12:26:40Z"}),
+        "/info"
+    );
+    let snapshot = relay.registry.load();
+    // (key, date the request names, behind)
+    let rows = [
+        (FIRST_KEY, "1700000000", false),
+        (FIRST_KEY, "1700000001", true),
+        (SECOND_KEY, "1600000000", false),
+        (SECOND_KEY, "1600000001", true),
+    ];
+    for (key, named, want) in rows {
+        let found = snapshot.resolve(&crate::decode(key));
+        let target = Target::from_query(&format!("flagConfigLastModified={named}")).unwrap();
+        assert_eq!(
+            behind(&snapshot, found.as_ref(), &target),
+            want,
+            "{key} {named}"
+        );
     }
 }

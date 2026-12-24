@@ -8,6 +8,12 @@ use semaffore_config::Sampler;
 
 const DEFAULT: &str = "parentbased_always_on";
 
+/// Samplers of the specification that are not run here: their names are told.
+const NOT_RUN: [&str; 3] = ["jaeger_remote", "parentbased_jaeger_remote", "xray"];
+
+/// What is told in place of a setting that can be anything, a credential in the wrong variable too.
+const NOT_KNOWN: &str = "not a known value";
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Kind {
     AlwaysOn,
@@ -26,7 +32,8 @@ pub struct SamplerChoice {
     pub name: String,
     /// `bootstrap` or `environment`.
     pub source: &'static str,
-    /// The setting as it was written, when the sampler did not take it as it is.
+    /// The setting, when the sampler did not take it as it is. It is told in the log and in `/info`, so it holds only
+    /// known sampler names and numbers: anything else is `not a known value` (semaphore tells it as written).
     pub configured: Option<String>,
 }
 
@@ -63,7 +70,13 @@ impl SamplerChoice {
                     kind: Kind::ParentAlwaysOn,
                     name: DEFAULT.to_owned(),
                     source,
-                    configured: Some(written.to_owned()),
+                    configured: Some(
+                        NOT_RUN
+                            .into_iter()
+                            .find(|known| *known == name)
+                            .unwrap_or(NOT_KNOWN)
+                            .to_owned(),
+                    ),
                 });
             }
         };
@@ -75,7 +88,15 @@ impl SamplerChoice {
             kind,
             name: shown,
             source,
-            configured: (!ratio_ok).then(|| format!("{written}({arg})")),
+            // `written` is a known name here, whatever its case and spaces
+            configured: (!ratio_ok).then(|| {
+                let arg = if arg.len() <= 32 && arg.parse::<f64>().is_ok() {
+                    arg
+                } else {
+                    NOT_KNOWN
+                };
+                format!("{written}({arg})")
+            }),
         })
     }
 

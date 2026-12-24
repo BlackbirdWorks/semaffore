@@ -24,7 +24,7 @@ async fn a_pass_of_one_place_reads_only_that_place() {
         std::fs::create_dir_all(root.join("sets")).unwrap();
         std::fs::write(
             root.join("sets").join(format!("{place}.yaml")),
-            format!("name: {place}\nflags:\n  - key: f.yaml\n"),
+            format!("name: {place}\npublic: true\nflags:\n  - key: f.yaml\n"),
         )
         .unwrap();
         std::fs::write(root.join("f.yaml"), flag(place, 1)).unwrap();
@@ -62,7 +62,7 @@ async fn a_pass_of_one_place_reads_only_that_place() {
                 .join(place)
                 .join("sets")
                 .join(format!("{place}.yaml")),
-            format!("name: {place}\nflags:\n  - key: f.yaml\n# changed\n"),
+            format!("name: {place}\npublic: true\nflags:\n  - key: f.yaml\n# changed\n"),
         )
         .unwrap();
         std::fs::write(dir.path().join(place).join("f.yaml"), flag(place, 22)).unwrap();

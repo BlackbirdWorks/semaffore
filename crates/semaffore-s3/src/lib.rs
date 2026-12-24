@@ -509,6 +509,8 @@ fn end(mut span: Child, ok: bool) {
 }
 
 const NO_BUCKET: &str = "NoSuchBucket";
+/// The code of a bucket that is served from another region.
+const PERMANENT_REDIRECT: &str = "PermanentRedirect";
 
 /// The codes of a client error that passes: a throttle (Go `throttleCode`), and a signature that will be good again
 /// with renewed credentials or a clock set right (Go `refreshCode`).
@@ -528,12 +530,14 @@ fn code_of<E: ProvideErrorMetadata>(err: &S3Error<E>) -> Option<&str> {
     err.as_service_error().and_then(ProvideErrorMetadata::code)
 }
 
-/// An error answer (Go `classifyS3`, a 404 aside): a client error and a missing bucket are the store's refusal, which
-/// is its answer about what was asked; anything else is a failure of the store.
+/// An error answer (Go `classifyS3`, a 404 aside): a client error, a missing bucket and a permanent redirect (the bucket
+/// is in another region, Go `isRedirectError`) are the store's refusal, which is its answer about what was asked;
+/// anything else is a failure of the store.
 fn answer<E: ProvideErrorMetadata>(err: &S3Error<E>) -> SourceError {
     let code = code_of(err);
     let refused = match status_of(err) {
-        _ if code == Some(NO_BUCKET) => true,
+        _ if matches!(code, Some(NO_BUCKET | PERMANENT_REDIRECT)) => true,
+        Some(301 | 308) => true,
         Some(429) => false,
         Some(400..=499) => !code.is_some_and(|code| RETRYABLE_CODES.contains(&code)),
         _ => false,

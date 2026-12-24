@@ -1,7 +1,7 @@
 //! What is wrong with the files a loader reads, told in full: the pass of the relay, then every fault of each file it
 //! refused. Nothing here decides whether a file is good; the pass does.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use semaffore_config::{
     ConfigError, Flags, SegmentsDocument, SetFile, UnknownKeys, check_span_header,
@@ -9,7 +9,6 @@ use semaffore_config::{
 use semaffore_eval::{FindingKind, validate_flag_file};
 
 use super::{Loader, ObjectId, Problem, ProblemKind};
-use crate::lanes::{LaneEntry, Lost};
 
 /// How bad a [`Finding`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,60 +46,6 @@ impl Finding {
             text: text.into(),
         }
     }
-}
-
-pub(super) fn name_taken(name: &str, first: Option<&ObjectId>) -> String {
-    let holder = first.map_or("the flags section of the bootstrap file", |id| {
-        id.1.as_str()
-    });
-    format!("the flag set name {name:?} is already defined by {holder}; the first definition wins")
-}
-
-/// The flag sets that lost a claim, each with its file.
-pub(super) fn lost_claims(
-    lost: &BTreeMap<String, Lost>,
-    entries: &[LaneEntry],
-) -> Vec<(Option<ObjectId>, String)> {
-    lost.iter()
-        .map(|(name, claim)| {
-            let file = entries
-                .iter()
-                .find(|entry| entry.name == *name)
-                .and_then(|entry| entry.file.clone());
-            let what = match claim {
-                Lost::ApiKey { holder } => {
-                    format!("an API key of it belongs to the flag set {holder:?}")
-                }
-                Lost::PublicFlag { flag, holder } => {
-                    format!("the public flag {flag:?} belongs to the flag set {holder:?}")
-                }
-            };
-            (file, format!("the flag set {name:?} is not served: {what}"))
-        })
-        .collect()
-}
-
-/// The text of a reading error without anything the reader may have quoted: what was expected can repeat a value, so
-/// the text ends before it.
-fn told(error: &ConfigError) -> String {
-    let text = error.to_string();
-    let ConfigError::Yaml(yaml) = error else {
-        return text;
-    };
-    let Some(cut) = text.find("invalid value") else {
-        return text;
-    };
-    let path = text.get(..cut).unwrap_or_default();
-    yaml.location().map_or_else(
-        || format!("{path}invalid value"),
-        |at| {
-            format!(
-                "{path}invalid value at line {} column {}",
-                at.line(),
-                at.column()
-            )
-        },
-    )
 }
 
 fn unknown(file: &str, keys: &UnknownKeys) -> impl Iterator<Item = Finding> {
@@ -146,9 +91,9 @@ impl Loader {
                 "no flag set file was found under flagSets.sources",
             ));
         }
-        for (file, text) in &self.clashes {
-            let file = file.as_ref().map_or("bootstrap", |id| id.1.as_str());
-            found.insert(Finding::problem(file, text.clone()));
+        // as `/info` lists them under `invalid`
+        for lost in self.twice_files.iter().chain(&self.lost_files) {
+            found.insert(Finding::problem(&lost.file, lost.reason.clone()));
         }
         for (name, problem) in &self.pass_problems {
             match self.collapsed.get(name).filter(|files| !files.is_empty()) {
@@ -184,6 +129,18 @@ impl Loader {
         let Some((of, id)) = object else {
             return vec![Finding::problem(name, problem.reason.clone())];
         };
+        // a flag set file is told exactly as `/info` tells it: its name there and the reason of the pass. What the
+        // reader has to say of a text that does not decode is told as well
+        if *of == "set" {
+            let detail = match self.text_of(id).await.map(|text| SetFile::from_yaml(&text)) {
+                Some(Err(error @ ConfigError::Yaml(_))) => Some(error.to_string()),
+                _ => None,
+            };
+            return std::iter::once(problem.reason.clone())
+                .chain(detail)
+                .map(|text| Finding::problem(name, text))
+                .collect();
+        }
         let owner = problem
             .owner
             .as_deref()
@@ -194,12 +151,11 @@ impl Loader {
             && let Some(text) = self.text_of(id).await
         {
             match *of {
-                "set" => faults.extend(SetFile::from_yaml(&text).err().map(|e| told(&e))),
                 "segments" => {
                     faults.extend(
                         SegmentsDocument::from_yaml_noting(&text)
                             .err()
-                            .map(|e| told(&e)),
+                            .map(|e| e.to_string()),
                     );
                 }
                 "flags" => faults = Self::flag_faults(&text),
@@ -218,7 +174,7 @@ impl Loader {
     fn flag_faults(text: &str) -> Vec<String> {
         let flags = match Flags::from_yaml_noting(text) {
             Ok((flags, _)) => flags,
-            Err(error) => return vec![told(&error)],
+            Err(error) => return vec![error.to_string()],
         };
         let lines = Flags::lines(text);
         validate_flag_file(&flags)

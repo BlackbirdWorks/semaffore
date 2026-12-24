@@ -13,7 +13,7 @@ mod tracer;
 mod variables;
 
 pub use metrics::{RuntimeMetrics, metrics_enabled, ticks_to_f64};
-pub use propagator::{build_propagator, propagator_fields};
+pub use propagator::{build_propagator, propagator_fields, supported_propagators};
 pub use resource::{build_resource, parse_resource_attributes};
 pub use sampler::SamplerChoice;
 pub use tracer::{OtelTracer, Settings, enabled, signal_on};
@@ -112,13 +112,24 @@ pub(crate) fn resource(
 /// here: the value is not used and not quoted (it can carry a token), the default endpoint of the SDK stands.
 pub(crate) fn usable_endpoint(endpoint: Option<&str>) -> Option<&str> {
     let endpoint = endpoint?;
-    if endpoint.contains("://") {
+    let Some(warning) = endpoint_warning(endpoint) else {
         return Some(endpoint);
-    }
-    tracing::warn!(
-        "observability.tracing.otlpEndpoint is not a URL (host:port needs the gRPC protocol, which this relay does not speak): the default OTLP endpoint is used"
-    );
+    };
+    tracing::warn!("{warning}");
     None
+}
+
+/// What is told of an `observability.tracing.otlpEndpoint` that the exporter cannot use. The value is not in the text.
+///
+/// ```
+/// assert!(semaffore_otel::endpoint_warning("http://localhost:4318").is_none());
+/// assert!(semaffore_otel::endpoint_warning("localhost:4317").is_some());
+/// ```
+#[must_use]
+pub fn endpoint_warning(endpoint: &str) -> Option<&'static str> {
+    (!endpoint.contains("://")).then_some(
+        "observability.tracing.otlpEndpoint is not a URL (host:port needs the gRPC protocol, which this relay does not speak): the default OTLP endpoint is used",
+    )
 }
 
 /// The URL of an OTLP signal for a base endpoint.
@@ -169,7 +180,8 @@ pub(crate) fn signal_endpoint(
 
 /// The HTTP client of the OTLP exporters: rustls with the system roots (what Go uses: `SSL_CERT_FILE` and the system
 /// store), plus the CA certificate of `OTEL_EXPORTER_OTLP_CERTIFICATE` when the caller read one. It notes what a
-/// failed request was, for the state lines of the export.
+/// failed request was, for the state lines of the export. It follows no redirect: the headers of the operator can hold
+/// a token, and only the standard credential headers would be dropped on the way to another host.
 pub(crate) fn http_client(
     ca_pem: Option<&[u8]>,
     timeout: std::time::Duration,
@@ -180,7 +192,9 @@ pub(crate) fn http_client(
     ),
     OtelError,
 > {
-    let mut builder = reqwest::blocking::Client::builder().timeout(timeout);
+    let mut builder = reqwest::blocking::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none());
     if let Some(pem) = ca_pem {
         let certificate = reqwest::Certificate::from_pem(pem)
             .map_err(|_| OtelError::Exporter("the CA certificate is not valid PEM".to_owned()))?;

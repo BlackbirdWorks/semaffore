@@ -4,6 +4,7 @@
 //! support) is false, as in semaphore. A path that goes through a value that is not an object fails the whole
 //! evaluation with [`EvalError::NotAnObject`], where semaphore recovers a panic and the rule is false.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 
 use serde_json::Value;
@@ -11,6 +12,7 @@ use thiserror::Error;
 
 use crate::ast::{CompareOp, Literal, Node, Query};
 use crate::context::EvalContext;
+use crate::jsonlogic::BYTES_PER_STEP;
 use crate::num::{cmp_float_int, float_to_int, int_to_float, is_integral};
 
 /// What can go wrong while evaluating.
@@ -409,12 +411,12 @@ impl<'a> Resolved<'a> {
         }
     }
 
-    fn json(self) -> Option<Value> {
+    fn json(self) -> Option<Cow<'a, Value>> {
         match self {
             Self::Missing => None,
-            Self::Bool(b) => Some(Value::Bool(b)),
-            Self::Str(s) => Some(Value::String(s.to_owned())),
-            Self::Json(v) => Some(v.clone()),
+            Self::Bool(b) => Some(Cow::Owned(Value::Bool(b))),
+            Self::Str(s) => Some(Cow::Owned(Value::String(s.to_owned()))),
+            Self::Json(v) => Some(Cow::Borrowed(v)),
         }
     }
 }
@@ -433,7 +435,49 @@ impl<'a> Resolved<'a> {
 /// ```
 #[must_use]
 pub fn subject_of(ctx: &EvalContext<'_>, path: &[String]) -> Option<Value> {
-    resolve(ctx, path).ok().and_then(Resolved::json)
+    resolve(ctx, path)
+        .ok()
+        .and_then(Resolved::json)
+        .map(Cow::into_owned)
+}
+
+/// What one evaluation notes on its way through the tree.
+#[derive(Default)]
+struct Notes {
+    /// A comparison used an operator that the type of its literal never supports.
+    invalid: bool,
+    /// The work so far.
+    steps: usize,
+}
+
+impl Notes {
+    const fn spend(&mut self, steps: usize) {
+        self.steps = self.steps.saturating_add(steps);
+    }
+}
+
+/// The steps of one comparison beside its own: the elements of the list and the text of the attribute.
+const fn looked_through(left: Operand<'_>, right: &Literal) -> usize {
+    let text = match left {
+        Operand::Str(text) => text.len() / BYTES_PER_STEP,
+        Operand::Missing
+        | Operand::Bool(_)
+        | Operand::Int(_)
+        | Operand::Float(_)
+        | Operand::Other => 0,
+    };
+    let elements = match right {
+        Literal::Ints(list) => list.len(),
+        Literal::Floats(list) => list.len(),
+        Literal::Strs(list) => list.len(),
+        Literal::Null
+        | Literal::Bool(_)
+        | Literal::Int(_)
+        | Literal::Float(_)
+        | Literal::Str { .. }
+        | Literal::Version(_) => 0,
+    };
+    text.saturating_add(elements)
 }
 
 impl Query {
@@ -456,12 +500,38 @@ impl Query {
         ctx: &EvalContext<'_>,
         segments: &dyn SegmentLookup,
     ) -> Result<Match, EvalError> {
-        let mut invalid = false;
-        let result = self.node(&self.root, ctx, segments, &mut invalid)?;
-        if invalid {
-            return Err(EvalError::InvalidOperation);
-        }
-        Ok(result)
+        self.evaluate_counted(ctx, segments).0
+    }
+
+    /// [`Self::evaluate`], and the steps it took: the measure of its work, for a caller that shares a worker with others.
+    ///
+    /// One step is one term, one element of the list a comparison looks through, or [`BYTES_PER_STEP`] bytes of the
+    /// text it reads; a JSON Logic document counts its own ([`crate::jsonlogic::Usage`]). The count limits nothing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_rules::{EvalContext, Match, NoSegments, Query};
+    ///
+    /// let query = Query::parse(r#"key in ["a", "b", "c"]"#)?;
+    /// let attributes = serde_json::Map::new();
+    /// let ctx = EvalContext::new(&attributes, "c", false);
+    /// assert_eq!(query.evaluate_counted(&ctx, &NoSegments), (Ok(Match::Yes), 4));
+    /// # Ok::<(), semaffore_rules::ParseError>(())
+    /// ```
+    pub fn evaluate_counted(
+        &self,
+        ctx: &EvalContext<'_>,
+        segments: &dyn SegmentLookup,
+    ) -> (Result<Match, EvalError>, usize) {
+        let mut notes = Notes::default();
+        let result = self.node(&self.root, ctx, segments, &mut notes);
+        let result = if notes.invalid {
+            result.and(Err(EvalError::InvalidOperation))
+        } else {
+            result
+        };
+        (result, notes.steps)
     }
 
     /// Evaluate a query without segment terms.
@@ -480,15 +550,16 @@ impl Query {
         node: &Node,
         ctx: &EvalContext<'_>,
         segments: &dyn SegmentLookup,
-        invalid: &mut bool,
+        notes: &mut Notes,
     ) -> Result<Match, EvalError> {
+        notes.spend(1);
         match node {
             Node::Paren { not, inner } => {
-                let result = self.node(inner, ctx, segments, invalid)?;
+                let result = self.node(inner, ctx, segments, notes)?;
                 Ok(if *not { result.not() } else { result })
             }
             Node::Logical { first, rest } => {
-                let mut acc = self.node(first, ctx, segments, invalid)?;
+                let mut acc = self.node(first, ctx, segments, notes)?;
                 for link in rest {
                     let (decisive, neutral) = if link.or {
                         (Match::Yes, Match::No)
@@ -498,7 +569,7 @@ impl Query {
                     if acc == decisive {
                         continue;
                     }
-                    let right = self.node(&link.operand, ctx, segments, invalid)?;
+                    let right = self.node(&link.operand, ctx, segments, notes)?;
                     acc = if right == decisive {
                         decisive
                     } else if acc == neutral && right == neutral {
@@ -516,19 +587,24 @@ impl Query {
             Node::Compare { path, op, value } => {
                 let left = resolve(ctx, path)?.operand();
                 if invalid_operation(*op, value) {
-                    *invalid = true;
+                    notes.invalid = true;
                 }
+                notes.spend(looked_through(left, value));
                 Ok(Match::of(compare(left, *op, value).unwrap_or(false)))
             }
-            Node::JsonLogic(compiled) => compiled.evaluate(ctx, &mut |index| {
-                self.node(&Node::Segment(index), ctx, segments, invalid)
-            }),
+            Node::JsonLogic(compiled) => {
+                let (result, usage) = compiled.evaluate_counted(ctx, &mut |index| {
+                    self.node(&Node::Segment(index), ctx, segments, notes)
+                });
+                notes.spend(usage.steps);
+                result
+            }
             Node::Segment(index) => {
                 let Some(term) = self.terms.get(*index) else {
                     return Ok(Match::Unknown);
                 };
                 let subject = resolve(ctx, &term.path)?.json();
-                Ok(match segments.state(&term.name, subject.as_ref()) {
+                Ok(match segments.state(&term.name, subject.as_deref()) {
                     SegmentState::Member => Match::Yes,
                     SegmentState::NotMember => Match::No,
                     SegmentState::Unknown => Match::Unknown,

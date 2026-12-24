@@ -103,6 +103,8 @@ class LiveStore {
       let file = `name: ${set.name}\n`;
       if (set.keys.length > 0) {
         file += `apiKeys: [${set.keys.join(', ')}]\n`;
+      } else {
+        file += 'public: true\n';
       }
       file += `flags:\n  - {key: flags/${set.name}.yaml}\n`;
       this.put(`flagsets/${set.name}.yaml`, file);

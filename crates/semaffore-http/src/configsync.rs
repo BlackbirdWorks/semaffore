@@ -84,7 +84,7 @@ fn parse_last_modified(value: &[u8]) -> Option<i64> {
 }
 
 /// Percent decoding of a query part, `+` as a space; none for a bad escape. The bytes are kept as they decode.
-fn decode(text: &str) -> Option<Vec<u8>> {
+pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(text.len());
     let mut bytes = text.bytes();
     while let Some(byte) = bytes.next() {
@@ -109,7 +109,7 @@ fn hex(byte: u8) -> Option<u8> {
 
 /// When the flag set was last changed, as the relay saw it. The merged public flag set has the newest of the keyless
 /// flag sets it merges.
-fn modified_of(snapshot: &Snapshot, set: &Arc<FlagSetState>) -> Option<Timestamp> {
+pub(crate) fn modified_of(snapshot: &Snapshot, set: &Arc<FlagSetState>) -> Option<Timestamp> {
     let modified = snapshot.modified();
     if snapshot
         .public()

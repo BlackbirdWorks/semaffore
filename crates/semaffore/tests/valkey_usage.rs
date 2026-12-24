@@ -448,7 +448,7 @@ async fn an_evaluation_without_a_key_is_counted_under_the_public_flag_set() {
         server.port,
         AT,
         FLAGS,
-        "name: tenant\nflags:\n  - key: flags.yaml\n",
+        "name: tenant\npublic: true\nflags:\n  - key: flags.yaml\n",
     )
     .await;
     for _ in 0..2 {
@@ -944,7 +944,7 @@ fn segment_files() -> tempfile::TempDir {
         ),
         (
             "flagsets/s.yaml",
-            "name: s\nflags: [{key: f.yaml}]\nsegments: [{key: segs.yaml}]\n",
+            "name: s\npublic: true\nflags: [{key: f.yaml}]\nsegments: [{key: segs.yaml}]\n",
         ),
     ] {
         std::fs::write(dir.path().join(file), text).unwrap();

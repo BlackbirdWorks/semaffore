@@ -10,7 +10,7 @@ pub mod from_bootstrap;
 
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine;
 use from_bootstrap::from_bootstrap;
@@ -150,6 +150,31 @@ impl Server {
             .and_then(|n| n.parse().ok())
             .unwrap_or(0)
     }
+}
+
+/// The commands of lookups the nodes were sent so far, the ones they refused (`CLUSTERDOWN`) included.
+async fn lookups_sent(nodes: &[Server]) -> u64 {
+    let mut sent = 0_u64;
+    for node in nodes {
+        let info = node.cli(&["INFO", "commandstats"]).await;
+        for line in info.lines() {
+            let Some((name, counts)) = line
+                .strip_prefix("cmdstat_")
+                .and_then(|line| line.split_once(':'))
+            else {
+                continue;
+            };
+            if !["multi", "smismember", "exists"].contains(&name) {
+                continue;
+            }
+            for count in counts.trim().split(',') {
+                if let Some(("calls" | "rejected_calls", n)) = count.split_once('=') {
+                    sent = sent.saturating_add(n.parse().unwrap());
+                }
+            }
+        }
+    }
+    sent
 }
 
 impl Drop for Server {
@@ -548,10 +573,10 @@ fn member_key(name: &str) -> String {
 
 /// A stopped node leaves slots uncovered and every node answers `CLUSTERDOWN`. semaphore answers each segment's
 /// `onError` at once, and so does this relay: a node client does not send a transaction again. Nothing is held or
-/// cached, so each request reads the store.
+/// cached, so each request reads the store. Every timeout of a lookup is a minute, the longest there is, and the answer
+/// has half of that: a lookup that waits for one fails the row. One that is sent again is counted by the nodes.
 #[tokio::test]
 async fn a_cluster_that_is_down_answers_as_semaphore_does() {
-    const BOUND: Duration = Duration::from_secs(1);
     let nodes = cluster().await;
     let mut names = Vec::new();
     let mut segments = String::from("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n");
@@ -576,14 +601,20 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
         }
     }
     let connection = format!(
-        "{{type: valkey, addresses: [\"{}\"], lookupTimeout: 30s, timeouts: {{connect: 10s, io: 30s}}}}",
+        "{{type: valkey, addresses: [\"{}\"], lookupTimeout: 1m, timeouts: {{connect: 1m, io: 1m}}}}",
         nodes.first().unwrap().address()
     );
     let flags = flags_of(&names.iter().map(String::as_str).collect::<Vec<_>>());
-    let relay = Relay::with_documents(&connection, "tenant", "", [flags, segments]).await;
+    let more = "segments:\n  resolver: {callTimeout: 1m}\n";
+    let relay = Relay::with_documents(&connection, "tenant", more, [flags, segments]).await;
+    let mut up = Vec::new();
     for name in &names {
+        let before = lookups_sent(&nodes).await;
         let value = relay.values(&format!("/{name}")).await;
         assert_eq!(value, format!("{name}=A"), "up");
+        let sent = lookups_sent(&nodes).await.saturating_sub(before);
+        assert!(sent > 0, "{name}: no command of a lookup was counted");
+        up.push(sent);
     }
     docker(&["stop", "-t", "0", &nodes.last().unwrap().id]).await;
     for node in nodes.iter().take(2) {
@@ -595,10 +626,18 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
         .await;
         assert!(down, "cluster not down");
     }
-    for name in &names {
-        let asked = Instant::now();
-        let body = relay.evaluate(&format!("/{name}")).await;
-        assert!(asked.elapsed() < BOUND, "{name}: {:?}", asked.elapsed());
+    let alive = nodes.get(..2).unwrap();
+    for (name, up) in names.iter().zip(up) {
+        let before = lookups_sent(alive).await;
+        let path = format!("/{name}");
+        let body = tokio::time::timeout(Duration::from_secs(30), relay.evaluate(&path))
+            .await
+            .unwrap_or_else(|_| panic!("{name}: the answer waited for a timeout"));
+        let sent = lookups_sent(alive).await.saturating_sub(before);
+        assert!(
+            sent <= up,
+            "{name}: {sent} commands, {up} before the outage"
+        );
         assert_eq!(
             (body["value"].as_str(), body["reason"].as_str()),
             (Some("B"), Some("TARGETING_MATCH")),
@@ -675,6 +714,7 @@ async fn a_hung_node_leaves_the_segments_of_the_other_nodes_answered_at_either_b
     for (name, lookup, call) in [
         ("callTimeout below lookupTimeout", "30s", "1s"),
         ("callTimeout above lookupTimeout", "1s", "30s"),
+        ("callTimeout equal to lookupTimeout", "1s", "1s"),
     ] {
         let connection = format!(
             "{{type: valkey, addresses: [\"{}\"], lookupTimeout: {lookup}, timeouts: {{connect: 10s, io: 30s}}}}",
