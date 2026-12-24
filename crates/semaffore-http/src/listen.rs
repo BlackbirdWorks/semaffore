@@ -74,7 +74,9 @@ pub struct Limits {
     /// Time to send the request line and the headers; a connection that is slower is closed, with no status. HTTP/1.1
     /// only: the `http2` server of Go has no header limit either, an h2 connection has the idle limit.
     pub read_header: Duration,
-    /// Time to read a whole request, its body included; slower: the connection is closed, with no status.
+    /// Time to read a whole request, its body included. Slower: the read of the body fails and the handler answers, which
+    /// is 400 on the evaluation routes; over HTTP/1.1 the connection then closes, over HTTP/2 it stays open. A handler
+    /// that reads no body is not touched.
     pub read: Duration,
     /// Time from the end of the request headers to the end of the response, body included; none on the ops listener.
     /// HTTP/1.1: absolute, the connection is closed when a write is still open at the end, as `WriteTimeout` of
@@ -705,30 +707,57 @@ fn headers_refused() -> Response {
     response
 }
 
-/// The request that was cut by a time limit: the connection is closed and no status is written, as `net/http` does.
+/// The request that was cut by the write limit: the connection is closed and no status is written, as `net/http` does.
 #[derive(Debug, thiserror::Error)]
-#[error("the request exceeded a time limit of the connection")]
+#[error("the request exceeded the write limit of the connection")]
 struct Cut;
 
-/// A request body that says when it was read to the end.
+/// In the extensions of each request: whether its body was read to the end.
+#[derive(Clone)]
+pub(crate) struct BodyRead(pub(crate) Arc<AtomicBool>);
+
+/// A request body under the read limit, that says when it was read to the end.
+///
+/// Past the limit a read fails and the handler answers for it, as in semaphore, where `ReadTimeout` of `net/http` fails
+/// the read of the handler and leaves the answer to it. A handler that reads nothing is not touched by the limit.
 struct Watched {
     inner: Incoming,
     done: Arc<AtomicBool>,
+    until: Deadline,
+    /// A read failed at the limit.
+    late: Arc<AtomicBool>,
+}
+
+#[derive(Debug, thiserror::Error)]
+enum WatchedError {
+    #[error("the request body exceeded the read limit")]
+    Late,
+    #[error("the request body failed")]
+    Body(#[source] hyper::Error),
 }
 
 impl Body for Watched {
     type Data = Bytes;
-    type Error = hyper::Error;
+    type Error = WatchedError;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        let polled = Pin::new(&mut self.inner).poll_frame(cx);
+        let late = !self.inner.is_end_stream() && self.until.passed();
+        let polled = if late {
+            Poll::Pending
+        } else {
+            Pin::new(&mut self.inner).poll_frame(cx)
+        };
         if matches!(polled, Poll::Ready(None)) || self.inner.is_end_stream() {
             self.done.store(true, Ordering::Release);
         }
-        polled
+        if polled.is_pending() && (late || self.until.poll_passed(cx)) {
+            self.late.store(true, Ordering::Release);
+            return Poll::Ready(Some(Err(WatchedError::Late)));
+        }
+        polled.map(|frame| frame.map(|frame| frame.map_err(WatchedError::Body)))
     }
 
     fn is_end_stream(&self) -> bool {
@@ -738,6 +767,26 @@ impl Body for Watched {
     fn size_hint(&self) -> hyper::body::SizeHint {
         self.inner.size_hint()
     }
+}
+
+/// The request with its body under the read limit that ends at `until`, [`BodyRead`] in its extensions, and the flag
+/// that a read failed at the limit.
+fn watched(
+    request: hyper::Request<Incoming>,
+    until: tokio::time::Instant,
+) -> (Request, Arc<AtomicBool>) {
+    let done = Arc::new(AtomicBool::new(request.body().is_end_stream()));
+    let late = Arc::new(AtomicBool::new(false));
+    let mut request = request.map(|body| {
+        axum::body::Body::new(Watched {
+            inner: body,
+            done: Arc::clone(&done),
+            until: Deadline::new(until),
+            late: Arc::clone(&late),
+        })
+    });
+    request.extensions_mut().insert(BodyRead(done));
+    (request, late)
 }
 
 /// The requests of one connection: how many are in flight, how many ended.
@@ -1191,35 +1240,23 @@ async fn idle_h2(requests: &Requests, limit: Duration) {
     }
 }
 
-/// The request under the read limit, and under the write limit that ends at `until`. That instant is the one the
-/// stream task takes before it starts, or an earlier one: this cut then comes first, and `hyper` resets the stream
-/// with `INTERNAL_ERROR`, as Go does.
-async fn within<F>(
-    call: F,
-    done: &AtomicBool,
-    read_limit: Duration,
-    until: Option<tokio::time::Instant>,
-) -> Result<Response, Cut>
+/// The request under the write limit that ends at `until`. That instant is the one the stream task takes before it
+/// starts, or an earlier one: this cut then comes first, and `hyper` resets the stream with `INTERNAL_ERROR`, as Go
+/// does.
+async fn within<F>(call: F, until: Option<tokio::time::Instant>) -> Result<Response, Cut>
 where
     F: Future<Output = Response>,
 {
-    let read = async {
-        tokio::time::sleep(read_limit).await;
-        if done.load(Ordering::Acquire) {
-            std::future::pending::<()>().await;
-        }
-    };
     let write = async {
         match until {
             Some(until) => tokio::time::sleep_until(until).await,
             None => std::future::pending::<()>().await,
         }
     };
-    // the handler first: the timers are made when a branch is first polled, so an answer that is ready makes none
+    // the handler first: the timer is made when its branch is first polled, so an answer that is ready makes none
     tokio::select! {
         biased;
         response = call => Ok(response),
-        () = read => Err(Cut),
         () = write => Err(Cut),
     }
 }
@@ -1282,13 +1319,8 @@ where
                 drop(request);
                 return Ok(headers_refused().map(|body| Sent::new(body, entered, until, h2)));
             }
-            let done = Arc::new(AtomicBool::new(request.body().is_end_stream()));
-            let mut request = request.map(|body| {
-                axum::body::Body::new(Watched {
-                    inner: body,
-                    done: Arc::clone(&done),
-                })
-            });
+            let read_until = started.checked_add(read_left).unwrap_or(started);
+            let (mut request, late) = watched(request, read_until);
             request.extensions_mut().insert(ConnectInfo(peer));
             if tls {
                 request.extensions_mut().insert(OverTls);
@@ -1302,16 +1334,20 @@ where
                     .map_err(|never| match never {})?;
                 service.call(request).await
             };
-            let response = within(
+            let mut response = within(
                 async {
                     call.await
                         .unwrap_or_else(|never: Infallible| match never {})
                 },
-                &done,
-                read_left,
                 until,
             )
             .await?;
+            // `net/http` ends a connection whose body it could not read; an HTTP/2 connection serves its other streams
+            if !h2 && late.load(Ordering::Acquire) {
+                response
+                    .headers_mut()
+                    .insert(header::CONNECTION, HeaderValue::from_static("close"));
+            }
             Ok::<_, Cut>(response.map(|body| Sent::new(body, entered, until, h2)))
         }
     });
