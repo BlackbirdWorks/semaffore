@@ -10,13 +10,18 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use semaffore_config::{ApiKey, Entry};
 use semaffore_core::cache::{Clock, SetRecord, SnapshotCache};
+use semaffore_core::evaluation::evaluate_one_in;
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
 use semaffore_core::segments::{ConnStates, SegmentSetup, Store};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, SegmentsHandle, Status};
+use semaffore_core::trace::Child;
+use semaffore_eval::Context;
 use semaffore_file::StateDir;
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, capture_logs, scaled};
+use semaffore_testhelpers::{
+    FixedClock, ManualTicker, ManualWaiter, MemoryStore, capture_logs, scaled,
+};
 use tokio::sync::watch;
 
 /// The longest a test waits for something that has to happen: a guard against a hang, never a pause.
@@ -2455,4 +2460,131 @@ async fn a_keyed_file_that_yields_to_a_public_one_keeps_its_content() {
     steps.pass().await;
     let flags = registry.load().resolve(&key).map(|set| set.flags.len());
     assert_eq!(flags, Some(2), "the held content is back behind the key");
+}
+
+/// A flag whose rule names the segment `s`, of which `u` is a member in the keyed segments file only.
+const MEMBERSHIP: &str = "seg:\n  variations: {a: in, b: out}\n  targeting:\n    - {name: in, query: '{\"inSegment\":[{\"var\":\"userId\"},\"s\"]}', variation: a}\n  defaultRule: {name: d, variation: b}\n";
+
+/// Where a request without a key or the copy to save gets the segments that were read under keys.
+async fn keyed_members(registry: &Registry, at: &str) -> Vec<String> {
+    let snapshot = registry.load();
+    let mut leaks = Vec::new();
+    if let Some(public) = snapshot.public() {
+        let context = Context {
+            key: "k".into(),
+            attributes: serde_json::Map::from_iter([("userId".to_owned(), "u".into())]),
+            ..Context::default()
+        };
+        let clock = FixedClock(jiff::Timestamp::UNIX_EPOCH);
+        let mut span = Child::default();
+        let outcome = evaluate_one_in(&public, "seg", &context, &clock, &mut span).await;
+        if outcome.is_some_and(|o| o.value.as_deref() == Some(&"in".into())) {
+            leaks.push(format!("{at}: a member of the keyed segment matched"));
+        }
+    }
+    let saved = snapshot
+        .sets()
+        .filter_map(|set| set.record.as_ref())
+        .filter(|record| record.api_keys.is_empty())
+        .flat_map(|record| &record.objects)
+        .any(|object| object.segments && *object.body == *SECRET_SEGMENT.as_bytes());
+    if saved {
+        leaks.push(format!(
+            "{at}: the keyed segments file is to be saved as public"
+        ));
+    }
+    leaks
+}
+
+/// The keyed flag set `n` of `one/a.yaml`, with segments, and the files that a public one of that name will use.
+fn named_files() -> (Arc<Bucket>, String) {
+    let (files, _, _, key) = keyed_files();
+    put(
+        &files,
+        "one/a.yaml",
+        &format!(
+            "name: n\napiKeys: [{key}]\nflags:\n  - key: p/a.yaml\nsegments:\n  - key: s.yaml\n"
+        ),
+    );
+    put(&files, "z.yaml", MEMBERSHIP);
+    (files, key)
+}
+
+const PUBLIC_SEGMENTED: &str =
+    "name: n\npublic: true\nflags:\n  - key: z.yaml\n  - prefix: q/\nsegments:\n  - key: t.yaml\n";
+
+fn fail_segments(files: &Bucket) {
+    lock(&files.down).push("t.yaml");
+    lock(&files.fails).insert("t.yaml", || SourceError::failed("down"));
+}
+
+#[tokio::test]
+async fn a_public_file_that_takes_a_name_after_a_restart_never_gets_the_keyed_segments() {
+    let (files, _) = named_files();
+    let cache = Cache::default();
+    look(&files, &cache, "").await;
+    put(&files, "one/a.yaml", "name: [");
+    put(&files, "one/b.yaml", PUBLIC_SEGMENTED);
+    fail_segments(&files);
+    let mut leaks = Vec::new();
+    for restart in ["first", "second"] {
+        let looked = look(&files, &cache, "").await;
+        leaks.extend(keyed_members(&looked.registry, restart).await);
+    }
+    lock(&files.down).push("one/");
+    let looked = look(&files, &cache, "").await;
+    leaks.extend(keyed_members(&looked.registry, "without the store").await);
+    assert_eq!(leaks, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_public_file_that_took_a_name_never_gets_the_keyed_segments() {
+    let (files, _) = named_files();
+    let cache = Cache::default();
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (relay, _) = loader(&files, &cache, "", &registry, &status);
+    let mut steps = semaffore_testhelpers::Steps::new(relay);
+    steps.pass().await;
+    lock(&files.down).push("q/");
+    put(
+        &files,
+        "one/b.yaml",
+        "name: n\npublic: true\nflags:\n  - key: z.yaml\n  - prefix: q/\n",
+    );
+    steps.pass().await;
+    put(&files, "one/a.yaml", "name: [");
+    steps.pass().await;
+    let mut leaks = keyed_members(&registry, "taken").await;
+    put(&files, "one/b.yaml", PUBLIC_SEGMENTED);
+    fail_segments(&files);
+    for pass in ["first", "second"] {
+        steps.pass().await;
+        leaks.extend(keyed_members(&registry, pass).await);
+    }
+    assert_eq!(leaks, Vec::<String>::new());
+}
+
+/// The other direction drops nothing: what was read without keys is served behind them.
+#[tokio::test]
+async fn a_public_flag_set_turned_keyed_keeps_serving_through_a_failed_flag_file_read() {
+    let (files, cache, open, key) = keyed_files();
+    let keyed = lock(&files.files)
+        .get("one/a.yaml")
+        .cloned()
+        .unwrap_or_default();
+    put(&files, "one/a.yaml", &open);
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (relay, _) = loader(&files, &cache, "", &registry, &status);
+    let mut steps = semaffore_testhelpers::Steps::new(relay);
+    steps.pass().await;
+    put(&files, "one/a.yaml", &keyed);
+    put(&files, "p/a.yaml", OTHER);
+    lock(&files.fails).insert("p/a.yaml", || SourceError::failed("down"));
+    for pass in ["first", "second"] {
+        steps.pass().await;
+        let snapshot = registry.load();
+        let flags = snapshot.resolve(&key).map(|set| set.flags.len());
+        assert_eq!(flags, Some(2), "{pass}");
+        assert!(snapshot.public().is_none(), "{pass}: behind the keys");
+    }
 }
