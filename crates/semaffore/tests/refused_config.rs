@@ -180,3 +180,16 @@ fn a_bad_retry_mode_fails_the_start_with_its_key_path() {
         assert!(stderr.contains("client.retryMode"), "{mode}: {stderr}");
     }
 }
+
+/// A name that breaks the rule is told before any part of the relay is built for the entry, so no start error holds it.
+#[test]
+fn a_glued_exporter_name_is_told_up_to_its_colon_on_stderr() {
+    let secret = "zqmarkerqz";
+    let yaml = format!(
+        "version: 2\nconnections:\n{FLAG_CONNECTION}{FLAG_SECTION}exporters: {{password:{secret}: {{kind: valkey, eventType: usage, connection: fs}}}}\n"
+    );
+    let (ok, stderr) = run(&yaml);
+    assert!(!ok);
+    assert!(stderr.contains("exporters.password:"), "{stderr}");
+    assert!(!stderr.contains(secret), "{stderr}");
+}
