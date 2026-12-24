@@ -17,7 +17,8 @@ use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
 use semaffore_core::report::RequestLimit;
 use semaffore_core::secret::Lookup;
 use semaffore_core::segments::{
-    BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, SegmentSetup, Store, SystemTicker,
+    BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, Normalize, SegmentSetup, Store,
+    SystemTicker,
 };
 use semaffore_core::source::Source;
 use semaffore_core::trace::{PassTrace, SharedTracer};
@@ -794,6 +795,20 @@ fn segment_setup(
             .and_then(|r| r.max_id_bytes)
             .and_then(|n| usize::try_from(n).ok())
             .unwrap_or(0),
+        normalize: normalize(bootstrap),
+    }
+}
+
+/// `segments.resolver.default.normalize`, none when unset.
+fn normalize(bootstrap: &Bootstrap) -> Normalize {
+    let written = bootstrap
+        .segments
+        .and_then(|s| s.resolver)
+        .and_then(|r| r.default)
+        .and_then(|t| t.normalize);
+    match written {
+        Some(semaffore_config::Normalize::TrimLower) => Normalize::TrimLower,
+        Some(semaffore_config::Normalize::None) | None => Normalize::None,
     }
 }
 

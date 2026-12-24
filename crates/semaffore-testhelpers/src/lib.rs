@@ -721,6 +721,7 @@ pub async fn probe_store(
 ///     clock: Arc::new(SystemTicker::start()),
 ///     lru: None,
 ///     max_id: 0,
+///     normalize: semaffore_core::segments::Normalize::None,
 /// };
 /// let segments = semaffore_testhelpers::checked_by_file(setup.build(&[]), &setup, []);
 /// assert!(!segments.needs_probe("a"));

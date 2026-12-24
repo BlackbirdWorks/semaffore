@@ -166,6 +166,7 @@ async fn a_new_source_and_store_load_and_evaluate() {
         clock: Arc::new(SystemTicker::start()),
         lru: None,
         max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
         states: ConnStates::default(),
         call: CallBound::default(),
     });
