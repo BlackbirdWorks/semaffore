@@ -9,14 +9,14 @@ use serde::de::DeserializeOwned;
 use super::{Id, Node, ReadError, Reader, Tree, Values, node_tag, path_text};
 use crate::error::{ConfigError, YamlError};
 use crate::shown_key;
-use crate::streaming::{Collector, EventStream, InProcess, SegmentSize, Streams};
+use crate::streaming::{Collector, EventStream, InProcess, Streams};
 
 type Read = fn(&Tree, Id) -> Result<(), ReadError>;
 
 /// A block of settings: how it is read, its blocks, and its list of texts.
 struct Block {
     read: Read,
-    nested: &'static [(&'static str, &'static Block)],
+    nested: &'static [(&'static str, &'static Self)],
     texts: Option<&'static str>,
 }
 
@@ -34,7 +34,7 @@ static STREAMS: Block = Block {
 };
 static EVENT_STREAM: Block = leaf(read::<EventStream>);
 static COLLECTOR: Block = leaf(read::<Collector>);
-static SEGMENT: Block = leaf(read::<SegmentSize>);
+static SEGMENT: Block = leaf(|tree, id| InProcess::read_segment_size(reader(tree, id)));
 static IN_PROCESS: Block = Block {
     nested: &[("maxInlinedSegmentSize", &SEGMENT)],
     ..leaf(read::<InProcess>)
@@ -46,7 +46,7 @@ const BLOCKS: [(&str, &Block); 4] = [
     ("collector", &COLLECTOR),
 ];
 
-fn reader(tree: &Tree, id: Id) -> Reader<'_> {
+const fn reader(tree: &Tree, id: Id) -> Reader<'_> {
     Reader {
         tree,
         id,

@@ -341,9 +341,9 @@ fn in_zone(byte: u8) -> bool {
 /// The ASCII that Go refuses in a host or zone, and `also`, are left out; each escape is one that `allowed` takes.
 fn escaped(text: &str, also: &str, allowed: fn(u8) -> bool) -> bool {
     let plain = |part: &str| {
-        !part.chars().any(|c| {
-            c.is_ascii_control() || " #/?@\\^`{|}".contains(c) || also.contains(c)
-        })
+        !part
+            .chars()
+            .any(|c| c.is_ascii_control() || " #/?@\\^`{|}".contains(c) || also.contains(c))
     };
     let mut escapes = text.split('%');
     escapes.next().is_some_and(plain)

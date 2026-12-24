@@ -9,8 +9,7 @@ use semaffore_config::{Bootstrap, ConfigError};
 
 const HEAD: &str = "version: 2\nconnections:\n  c: {type: file, path: flags}\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n";
 
-const UNKNOWN_STREAMS: &str =
-    "yaml: server.streams.maxConnection: unknown key: \"maxConnection\"";
+const UNKNOWN_STREAMS: &str = "yaml: server.streams.maxConnection: unknown key: \"maxConnection\"";
 const UNKNOWN_BOUND: &str =
     "yaml: server.inProcessEvaluation.maxInlinedSegmentSize.count: unknown key: \"count\"";
 
