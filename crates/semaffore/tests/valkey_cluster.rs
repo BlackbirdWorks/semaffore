@@ -10,7 +10,7 @@ pub mod from_bootstrap;
 
 use std::fmt::Write as _;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use base64::Engine;
 use from_bootstrap::from_bootstrap;
@@ -150,6 +150,31 @@ impl Server {
             .and_then(|n| n.parse().ok())
             .unwrap_or(0)
     }
+}
+
+/// The commands of lookups the nodes were sent so far, the ones they refused (`CLUSTERDOWN`) included.
+async fn lookups_sent(nodes: &[Server]) -> u64 {
+    let mut sent = 0_u64;
+    for node in nodes {
+        let info = node.cli(&["INFO", "commandstats"]).await;
+        for line in info.lines() {
+            let Some((name, counts)) = line
+                .strip_prefix("cmdstat_")
+                .and_then(|line| line.split_once(':'))
+            else {
+                continue;
+            };
+            if !["multi", "smismember", "exists"].contains(&name) {
+                continue;
+            }
+            for count in counts.trim().split(',') {
+                if let Some(("calls" | "rejected_calls", n)) = count.split_once('=') {
+                    sent = sent.saturating_add(n.parse().unwrap());
+                }
+            }
+        }
+    }
+    sent
 }
 
 impl Drop for Server {
@@ -548,10 +573,10 @@ fn member_key(name: &str) -> String {
 
 /// A stopped node leaves slots uncovered and every node answers `CLUSTERDOWN`. semaphore answers each segment's
 /// `onError` at once, and so does this relay: a node client does not send a transaction again. Nothing is held or
-/// cached, so each request reads the store.
+/// cached, so each request reads the store. A lookup that waited for a timeout of the connection would not end before
+/// the run of the tests is stopped; one that is sent again is counted by the nodes.
 #[tokio::test]
 async fn a_cluster_that_is_down_answers_as_semaphore_does() {
-    const BOUND: Duration = Duration::from_secs(1);
     let nodes = cluster().await;
     let mut names = Vec::new();
     let mut segments = String::from("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n");
@@ -576,14 +601,17 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
         }
     }
     let connection = format!(
-        "{{type: valkey, addresses: [\"{}\"], lookupTimeout: 30s, timeouts: {{connect: 10s, io: 30s}}}}",
+        "{{type: valkey, addresses: [\"{}\"], lookupTimeout: 10m, timeouts: {{connect: 10m, io: 10m}}}}",
         nodes.first().unwrap().address()
     );
     let flags = flags_of(&names.iter().map(String::as_str).collect::<Vec<_>>());
     let relay = Relay::with_documents(&connection, "tenant", "", [flags, segments]).await;
+    let mut up = Vec::new();
     for name in &names {
+        let before = lookups_sent(&nodes).await;
         let value = relay.values(&format!("/{name}")).await;
         assert_eq!(value, format!("{name}=A"), "up");
+        up.push(lookups_sent(&nodes).await.saturating_sub(before));
     }
     docker(&["stop", "-t", "0", &nodes.last().unwrap().id]).await;
     for node in nodes.iter().take(2) {
@@ -595,10 +623,15 @@ async fn a_cluster_that_is_down_answers_as_semaphore_does() {
         .await;
         assert!(down, "cluster not down");
     }
-    for name in &names {
-        let asked = Instant::now();
+    let alive = nodes.get(..2).unwrap();
+    for (name, up) in names.iter().zip(up) {
+        let before = lookups_sent(alive).await;
         let body = relay.evaluate(&format!("/{name}")).await;
-        assert!(asked.elapsed() < BOUND, "{name}: {:?}", asked.elapsed());
+        let sent = lookups_sent(alive).await.saturating_sub(before);
+        assert!(
+            sent <= up,
+            "{name}: {sent} commands, {up} before the outage"
+        );
         assert_eq!(
             (body["value"].as_str(), body["reason"].as_str()),
             (Some("B"), Some("TARGETING_MATCH")),
