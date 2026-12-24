@@ -77,11 +77,8 @@ const KNOWN_DIFFERENCES: &[(&str, &[Listed])] = &[
         ],
     ),
     (
-        "a backslash is read as a slash",
-        &[
-            ("http://a\\b", "ok", "path"),
-            ("http://a\\b:9000", "ok", "path"),
-        ],
+        "a backslash that the library reads as a slash is refused wherever it stands",
+        &[("http://h/\\", "bad", "bad")],
     ),
     (
         "an empty user part is none",

@@ -1,0 +1,1 @@
+{"context":{},"rule":"plan eq \"free\" or targetingKey in segment(\"s\")"}

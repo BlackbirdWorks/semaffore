@@ -1,0 +1,1 @@
+{"context":{"a":"1.5","b":"1","c":"abc","empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"0"}},"rule":{">":[{"some":[[{"var":"obj"}],{"in":[true,{"min":[1e+21,"é€"]}]},[{">=":[true,"a"]}]]},[],{"filter":[{"var":"empty"},{"var":["",{"filter":[{"var":"items"},{"var":"b"},{"var":"many"}]}]}]}]}}

@@ -9,7 +9,7 @@ use super::{ClientBlock, Serves};
 use crate::bootstrap::{ChecksumMode, Credentials, Retry, Startup, Timeouts};
 use crate::error::ConfigError;
 use crate::rules::{
-    MAX_ATTEMPTS, MIN_ATTEMPTS, SourceEntry, credentials, http_url, invalid, require,
+    MAX_ATTEMPTS, MIN_ATTEMPTS, SourceEntry, as_read, credentials, http_url, invalid, require,
 };
 
 /// An `s3` connection.
@@ -54,6 +54,13 @@ impl S3Connection {
 
     /// The keys of the `client` block that are applied.
     const APPLIED_CLIENT: &'static [&'static str] = &["retryMode"];
+
+    pub(crate) fn urls_as_read(&mut self) {
+        as_read(&mut self.endpoint, String::from);
+        if let Some(cred) = &mut self.credentials {
+            as_read(&mut cred.sts_endpoint, String::from);
+        }
+    }
 
     pub(super) fn check(&self, name: &str, errs: &mut Vec<ConfigError>) {
         let conn = self;

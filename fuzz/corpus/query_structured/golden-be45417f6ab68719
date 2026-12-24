@@ -1,0 +1,1 @@
+{"context":{},"rule":"(i eq 1 or i eq 2) and (s eq \"nope\" or f > 1)"}

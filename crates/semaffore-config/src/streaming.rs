@@ -63,6 +63,11 @@ impl<'de, T> Visitor<'de> for Only<T> {
         Ok(None)
     }
 
+    // how the reader gives an unquoted date
+    fn visit_newtype_struct<D: Deserializer<'de>>(self, _: D) -> Result<Self::Value, D::Error> {
+        Err(de::Error::custom(self.wrong))
+    }
+
     fn visit_i64<E: de::Error>(self, _: i64) -> Result<Self::Value, E> {
         Err(E::custom(self.wrong))
     }
@@ -219,7 +224,16 @@ impl Streams {
             .map_or(DEFAULT_RECONNECT_MAX, DelayOrZero::get)
     }
 
-    /// The origins a browser may open the WebSocket from, next to the own one.
+    /// Each origin as a browser sends it: no path, no default port, scheme and host in lower case.
+    pub(crate) fn as_read(&mut self) {
+        for origin in self.allowed_origins.iter_mut().flatten() {
+            if let Some(url) = web_url(origin) {
+                *origin = url.origin().ascii_serialization();
+            }
+        }
+    }
+
+    /// The origins a browser may open the WebSocket from, next to the own one, each as a browser sends it.
     #[must_use]
     pub fn allowed_origins(&self) -> &[String] {
         self.allowed_origins.as_deref().unwrap_or_default()
@@ -326,7 +340,7 @@ fn origin_problem(origin: &str) -> Option<String> {
 ///     &Overrides::default(),
 /// )?;
 /// let stream = file.server.ofrep_event_stream;
-/// assert_eq!(stream.base_url(), Some("https://flags.example.com"));
+/// assert_eq!(stream.base_url(), Some("https://flags.example.com/"));
 /// assert_eq!(stream.inactivity_delay_sec(), None);
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
@@ -358,7 +372,13 @@ impl fmt::Debug for EventStream {
 }
 
 impl EventStream {
-    /// The public URL of the relay that bulk answers advertise; `None` when nothing is advertised.
+    /// The URL as the `url` library writes it.
+    pub(crate) fn as_read(&mut self) {
+        crate::rules::as_read(&mut self.base_url, String::from);
+    }
+
+    /// The public URL of the relay that bulk answers advertise; `None` when nothing is advertised. It is written as the
+    /// `url` library writes it, so a URL of a host alone ends in `/`.
     #[must_use]
     pub fn base_url(&self) -> Option<&str> {
         self.base_url.as_deref().filter(|url| !url.is_empty())

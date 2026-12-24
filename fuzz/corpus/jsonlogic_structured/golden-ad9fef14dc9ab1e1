@@ -1,0 +1,1 @@
+{"context":{"a":0.5,"b":0,"c":-1,"empty":{},"items":[" 2 ",100,false],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"abc"}},"rule":{"contains_all":[{"cat":[{"<":[{"reduce":[[],0.5,true]},{"var":[null]}]},[{">=":[{"var":"x"}]}]]},{"var":["obj.x","user"]}]}}

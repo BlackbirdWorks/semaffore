@@ -1145,9 +1145,21 @@ impl Bootstrap {
                 "the bootstrap file has neither flagSets.sources nor flags.sources",
             ));
         }
+        parsed.urls_as_read();
         parsed.ignored = IgnoredKey::collect(&tree, &parsed);
         parsed.unusable_connections = Connection::unusable(&tree);
         Ok(parsed)
+    }
+
+    /// Every URL setting of the checked file is held as the `url` library read it, never as the text of the file.
+    fn urls_as_read(&mut self) {
+        for connection in self.connections.values_mut() {
+            if let Connection::S3(s3) = connection {
+                s3.urls_as_read();
+            }
+        }
+        self.server.streams.as_read();
+        self.server.ofrep_event_stream.as_read();
     }
 
     /// `HasFlagSources`: the file names a place to read flags from. semaphore's `Load` refuses a file without one.

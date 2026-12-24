@@ -1,0 +1,1 @@
+{"context":{},"rule":"plan eq \"pro\" or user.id eq \"x\" or a in segment(\"x\")"}

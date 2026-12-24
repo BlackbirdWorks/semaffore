@@ -1,0 +1,1 @@
+{"context":{"a":"1.5","b":-2.5,"c":0,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"user"}},"rule":{">=":[{"var":["items",{"missing":["a",[false,true],{"var":"obj"}]}]},["user",-2.5],{"!":[{"contains_any":[0.5,{"var":"targetingKey"}]},{"missing_some":[{"var":"x"},{"var":["x",false,{"var":"items.0"}]}]}]}]}}

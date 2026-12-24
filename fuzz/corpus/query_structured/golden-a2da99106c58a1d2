@@ -1,0 +1,1 @@
+{"context":{},"rule":"a in segment(\"s\") and user.id eq \"staff\""}

@@ -48,7 +48,11 @@ fn settings(sampler: Option<Sampler>) -> Settings {
     }
 }
 
-fn start_request<'a>(method: &'a str, route: Option<&'a str>, path: &'a str) -> ServerStart<'a> {
+fn start_request<'a>(
+    method: &'a str,
+    route: Option<&'static str>,
+    path: &'a str,
+) -> ServerStart<'a> {
     ServerStart {
         method,
         route,

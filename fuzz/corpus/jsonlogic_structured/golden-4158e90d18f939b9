@@ -1,0 +1,1 @@
+{"context":{"a":null,"b":0,"c":null,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":2}},"rule":{"set":[{"var":["a",{"reduce":[[{"var":"key"},{"var":"key"}],{"max":[{"var":"key"},{"var":"key"}]}]}]},{"max":[{"max":[{"max":[{"var":"key"},{"var":"key"}]},{"max":[{"var":"key"},{"var":"key"}]}]},{"max":[{"==":[null,null]},null]}]},null]}}

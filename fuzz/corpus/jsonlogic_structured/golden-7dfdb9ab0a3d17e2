@@ -1,0 +1,1 @@
+{"context":{"a":null,"b":10,"c":"1","empty":{},"items":["true"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":10}},"rule":{"/":[{"and":[null,{"var":"current"}]},{"+":[{"contains_none":[[{"var":"x"}]]},[true,null]]},{"var":"a"}]}}

@@ -1,0 +1,1 @@
+{"context":{"a":100,"b":true,"c":1e+21,"empty":{},"items":["true",0,"true"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"true"}},"rule":{"?:":[{"min":[[{"and":["abc",["null"]]},{"filter":[{"var":"many"},{"var":"b"}]}],{"map":[[],{"all":[{"var":"items"},{"var":"obj"},[true," 2 ",null]]}]}]}]}}

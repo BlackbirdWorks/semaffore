@@ -1,0 +1,1 @@
+{"context":{},"rule":"v lt 1.2.0 or v eq 1.2.3"}

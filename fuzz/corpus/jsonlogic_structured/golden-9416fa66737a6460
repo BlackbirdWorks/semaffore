@@ -1,0 +1,1 @@
+{"context":{"a":null,"b":true,"c":2,"empty":{},"items":[true,0.5,true],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"é€"}},"rule":{"+":[{"and":[{"var":[{"max":[[0.5],{"var":"obj.x"}]},{"cat":[3,[0]]}]}]},[{"reduce":[["",true,false],{"*":["é€",{"var":"targetingKey"}]},{"abs":[null,"user"]}]},"a"],{"var":""}]}}

@@ -1,12 +1,13 @@
 //! Per-section rules of the bootstrap file that semaphore's validator applies (`validate.go`, `validate_default.go`,
 //! `validate_rules.go`, `server_settings.go`). Each rule names the key path semaphore reports.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::time;
 
 use serde::Deserialize;
 use serde::de::{Deserializer, Error, Visitor};
-use url::Url;
+use url::{SyntaxViolation, Url};
 
 use crate::bootstrap::{
     Bootstrap, Credentials, CredentialsKind, DefaultFlagSet, Exporter, FlagEntry, Role, Secret,
@@ -272,11 +273,28 @@ pub(crate) fn http_url(path: &str, value: &str, errs: &mut Vec<ConfigError>) -> 
     Some(url)
 }
 
-/// `value` as an http or https URL.
+/// `value` as an http or https URL. One that the library reports a backslash in is none: it reads it as a slash, so
+/// `http://a\USER:PASSWORD@h` would be host `a` with the password in its path.
 pub(crate) fn web_url(value: &str) -> Option<Url> {
-    Url::parse(value)
+    let backslash = Cell::new(false);
+    let note = |violation| {
+        if violation == SyntaxViolation::Backslash {
+            backslash.set(true);
+        }
+    };
+    Url::options()
+        .syntax_violation_callback(Some(&note))
+        .parse(value)
         .ok()
-        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .filter(|url| !backslash.get() && matches!(url.scheme(), "http" | "https"))
+}
+
+/// Puts what the library read in place of the text of a checked URL setting, so that what was judged is what is used:
+/// the library takes spaces, line ends or a single slash that a client does not. A text it does not read stays.
+pub(crate) fn as_read(value: &mut Option<String>, form: fn(Url) -> String) {
+    if let Some(url) = value.as_deref().and_then(web_url) {
+        *value = Some(form(url));
+    }
 }
 
 /// Whether the URL carries a user name or a password.

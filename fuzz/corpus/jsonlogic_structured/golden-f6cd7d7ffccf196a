@@ -1,0 +1,1 @@
+{"context":{"a":null,"b":1,"c":10,"empty":{},"items":["0","null","0"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":true}},"rule":{"!=":[{"min":[{"min":[{"contains_all":[{"var":"accumulator"},{"var":"items"}]},{"!":{"var":"key"}}]},3]},{"<=":[{"filter":[[],"a",{"in":[{"var":"a"},"1.5"]}]},{"var":["items","true",3]}]},-1]}}

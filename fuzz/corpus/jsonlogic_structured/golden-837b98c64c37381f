@@ -1,0 +1,1 @@
+{"context":{"a":0,"b":true,"c":false,"empty":{},"items":[-1,100],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":3}},"rule":{"reduce":[{"reduce":[{"var":"items"},{"var":["anonymous",{"contains_all":[{"var":"x"},{"var":"accumulator"}]}]},[]]},"b",{"missing_some":[{"var":["anonymous",10,{"none":[["1.5",-2.5,"user"],"1",false]}]}]}]}}

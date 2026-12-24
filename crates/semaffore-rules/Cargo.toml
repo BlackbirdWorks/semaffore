@@ -14,6 +14,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+# names a golden seed after its rule
+sha2.workspace = true
 proptest.workspace = true
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 

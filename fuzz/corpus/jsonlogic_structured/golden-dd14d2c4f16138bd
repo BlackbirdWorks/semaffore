@@ -1,0 +1,1 @@
+{"context":{"a":-1,"b":false,"c":"b","empty":{},"items":["abc",3,1e+21],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}},"rule":{"abs":[{"substr":[]},{"reduce":[{"var":"items"},{"var":["b","é€",{">":["b","1.5"]}]}]},{">=":{"contains_any":[{"var":""},{"var":"accumulator"}]}}]}}

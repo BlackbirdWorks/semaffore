@@ -1,0 +1,1 @@
+{"context":{},"rule":"not (a in segment(\"b\")) and c eq 1"}

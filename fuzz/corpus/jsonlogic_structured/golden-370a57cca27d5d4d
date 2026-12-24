@@ -1,0 +1,1 @@
+{"context":{},"rule":{"===":[{"if":[{"and":[{"<=":["2",{"var":"a."},{"var":"z"}]},{"!":{"var":"targetingKey"}}]},{"var":"arr.1"}]},null]}}

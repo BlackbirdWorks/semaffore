@@ -297,3 +297,37 @@ async fn a_source_names_its_bucket_and_its_request_limit_only() {
         );
     }
 }
+
+// the client is built with the library's serialisation of the endpoint, never with the text of the file
+#[tokio::test]
+async fn an_endpoint_reaches_the_client_as_the_url_library_read_it() {
+    type Written = fn(&str) -> String;
+    let cases: [(&str, &str, Written); 4] = [
+        ("a block scalar with its line end", "127.0.0.1", |at| {
+            format!("|\n      http://{at}")
+        }),
+        ("spaces around it", "127.0.0.1", |at| {
+            format!("\" http://{at} \"")
+        }),
+        ("one slash after the scheme", "127.0.0.1", |at| {
+            format!("http:/{at}")
+        }),
+        ("upper case scheme and host", "localhost", |at| {
+            format!("HTTP://{}", at.to_ascii_uppercase())
+        }),
+    ];
+    for (name, host, written) in cases {
+        let (endpoint, requests) = server(vec![answer(200, "ETag: \"e\"\r\n", "{}")]).await;
+        let address = endpoint
+            .trim_start_matches("http://")
+            .replace("127.0.0.1", host);
+        let got = source(&written(&address), "").await.read("f.json").await;
+        assert!(got.is_ok(), "{name}: {got:?}");
+        let request = requests.try_recv().unwrap().to_ascii_lowercase();
+        assert!(request.starts_with("get /b/f.json"), "{name}: {request}");
+        assert!(
+            request.contains(&format!("\r\nhost: {address}\r\n")),
+            "{name}: {request}"
+        );
+    }
+}

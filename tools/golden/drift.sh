@@ -64,7 +64,7 @@ go run . >"$work/new/numbers"
 compare "$rules/go_number_rows.json" "$work/new/numbers"
 
 prepare jsonlogic
-for file in jsonlogic_generated_rows.jsonl jsonlogic_corpus.jsonl; do
+for file in jsonlogic_generated_rows.jsonl jsonlogic_corpus.jsonl jsonlogic_fuzz_rows.jsonl jsonlogic_known_rows.jsonl; do
   go run . <"$rules/$file" >"$work/new/$file"
   compare "$rules/$file" "$work/new/$file"
 done

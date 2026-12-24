@@ -1,0 +1,1 @@
+{"context":{"a":null,"b":1,"c":-2.5,"empty":{},"items":["user","b"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":-2.5}},"rule":{"map":[{"var":"many"},{"var":"x"},{"or":[{"var":"items"},{"var":".x"}]}]}}

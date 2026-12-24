@@ -1,0 +1,1 @@
+{"context":{"init":{"+":[1,2]}},"rule":{"reduce":[[1],{"var":"current"},{"var":"init"}]}}

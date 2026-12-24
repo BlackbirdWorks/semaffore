@@ -1,0 +1,1 @@
+{"context":{"a":1e+21,"b":"1","c":"1","empty":{},"items":["1"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":true}},"rule":{"max":[10]}}

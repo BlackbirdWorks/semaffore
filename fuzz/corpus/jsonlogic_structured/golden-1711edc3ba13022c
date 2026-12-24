@@ -1,0 +1,1 @@
+{"context":{"a":"é€","b":1e+21,"c":true,"empty":{},"items":[false,false,1e+21],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":true}},"rule":{"!==":[{">=":[{"contains_all":[{"-":["user",["b",0,-1]]},false]},{"var":"b"},-2.5]},{"var":["",{"substr":100}]}]}}

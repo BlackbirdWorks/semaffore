@@ -1,0 +1,1 @@
+{"context":{},"rule":"name in \"abc\" and k in segment(\"a\")"}

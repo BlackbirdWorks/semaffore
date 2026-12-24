@@ -1,0 +1,1 @@
+{"context":{"a":-2.5,"b":" 2 ","c":true,"empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":2}},"rule":{"/":[{"missing_some":[{"var":["targetingKey","1",{"!!":false}]},{"*":[{"var":"targetingKey"},["0",[false,"1.5","1.5"]]]},{"none":[{"!!":["1.5",{"var":"items"}]},{"substr":2},{"!=":["0",{"var":".x"}]}]}]}]}}

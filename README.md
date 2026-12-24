@@ -167,6 +167,13 @@ server:
   it. The start is refused when the relay cannot run without the setting: flags or usage counts through a connection of
   a type with no adapter, Sentinel, a unix socket, `tls.serverName`, an S3 `caBundleFile`.
 
+## Memory allocator
+
+The relay binary uses [mimalloc](https://github.com/microsoft/mimalloc) as its global allocator (CPU and memory against
+the system allocator are measured: see the pull request that added it). The start log names it (`memory allocator`, field `allocator`).
+Its `secure` mode (guard pages, randomised and encoded free lists against heap exploits, at some cost in speed that was
+not measured here) is off. A build under Miri or a sanitizer keeps the system allocator. The libraries choose none.
+
 ## Shutdown time
 
 From the first stop signal the relay ends, at the latest, after
@@ -251,8 +258,26 @@ relay logs an `error` line with the flag set, the flag and the index of the rule
 limit allows"). At most five such lines are logged each second for the whole relay; `suppressed` on a line is the number
 of failures of the second before it that were left out.
 
-A step is one element that an operator reads or makes, or 64 bytes of text. `JsonLogic::evaluate_counted` reports the
-steps and bytes of one evaluation, `JsonLogic::nodes` and `JsonLogic::weight` the size of a rule.
+A step is one element that an operator reads or makes, or 64 bytes of text. Values of more than 16 MiB asked for at
+once are refused before they are built; values made a little at a time run out of steps first.
+
+A rule evaluation that takes 10 000 steps or more, and a JSON Logic rule of 1 000 nodes or more, is costly: the relay
+logs a `warn` line `costly rule` with the flag set, the flag, the index of the rule, its `kind` (`jsonlogic` or
+`query`), its `steps` and `nodes` (at most one a second).
+
+The 100 000 step limit is for JSON Logic. The query language has no step limit, as in semaphore: each term is evaluated
+at most once, so its steps grow with the rule (terms and list elements, both limited at load) times the text of the
+context that the comparisons read (limited by the request body limit). A query rule can therefore pass 100 000 steps,
+and shows so in `mostSteps`. `GET /info` of the ops port then has `rules`, left out while every rule is cheap
+and evaluates:
+
+```json
+"rules": {"failures": 3, "overBudget": 1, "mostSteps": 100000, "mostNodes": 1200}
+```
+
+`failures` counts the rule evaluations that failed since the relay started, `overBudget` those of them that reached a
+limit of work or memory, `mostSteps` and `mostNodes` the most steps that a costly rule took and the most nodes that one has. To find the rule, read the
+`error` and `warn` lines, which name it.
 
 ## Checking files before upload
 

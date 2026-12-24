@@ -1,0 +1,1 @@
+{"context":{"a":false,"b":1e+21,"c":null,"empty":{},"items":[100],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":false}},"rule":{"===":[{"contains_any":{"all":[{"var":"empty"},{"map":[[{"var":"targetingKey"}],[true,1e+21]]}]}}]}}

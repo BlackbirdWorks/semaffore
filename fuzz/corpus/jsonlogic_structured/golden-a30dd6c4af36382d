@@ -1,0 +1,1 @@
+{"context":{"a":0.5,"b":"1.5","c":"1.5","empty":{},"items":[],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}},"rule":{"==":[{"all":[[" 2 ",0.5,"1.5"],{"map":[{"var":["a","abc",null]},null]}]},null]}}

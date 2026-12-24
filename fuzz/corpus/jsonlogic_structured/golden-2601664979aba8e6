@@ -1,0 +1,1 @@
+{"context":{"a":3,"b":0,"c":100,"empty":{},"items":[null,""],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}},"rule":{"cat":[{"filter":[[{"var":"items"}],{"contains_all":[{"filter":[{"var":"items"},{"var":"targetingKey"},{"var":"targetingKey"}]},{"filter":[{"var":"items"},{"var":"a"},[true,false,null]]}]}]},null]}}

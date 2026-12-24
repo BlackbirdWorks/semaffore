@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use semaffore_eval::RuleFailure;
+use semaffore_eval::{RuleCost, RuleFailure};
 
 use crate::ratelimit::{Elapsed, Monotonic};
 
@@ -32,6 +32,33 @@ pub struct RuleFailureLog {
     clock: Arc<dyn Elapsed>,
     // touched only by a failing evaluation; the lock keeps the count of a second exact at its turn
     window: Mutex<Window>,
+    // one past the second of the last line about a costly rule: no lock, as a caller can make a rule costly at will
+    costly_told: AtomicU64,
+    over_budget: AtomicU64,
+    most_steps: AtomicU64,
+    most_nodes: AtomicU64,
+}
+
+/// What the rules of the relay did that an operator may have to look at; all zero while every rule is cheap and
+/// evaluates.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::rulefail::RuleStats;
+///
+/// assert_eq!(RuleStats::default().failures, 0);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct RuleStats {
+    /// Rule evaluations that failed, for an error or a limit.
+    pub failures: u64,
+    /// Those of them that reached a limit of work or memory.
+    pub over_budget: u64,
+    /// Most steps one costly rule evaluation took ([`semaffore_eval::COSTLY_STEPS`]).
+    pub most_steps: u64,
+    /// Most nodes of a costly rule that was evaluated.
+    pub most_nodes: u64,
 }
 
 impl std::fmt::Debug for RuleFailureLog {
@@ -64,6 +91,10 @@ impl RuleFailureLog {
             counter,
             clock: Arc::new(Monotonic::start()),
             window: Mutex::default(),
+            costly_told: AtomicU64::new(0),
+            over_budget: AtomicU64::new(0),
+            most_steps: AtomicU64::new(0),
+            most_nodes: AtomicU64::new(0),
         }
     }
 
@@ -109,6 +140,9 @@ impl RuleFailureLog {
     pub fn note(&self, flag_set: &str, flag: &str, failures: &[RuleFailure]) {
         for failure in failures {
             self.counter.fetch_add(1, Ordering::Relaxed);
+            if failure.limit {
+                self.over_budget.fetch_add(1, Ordering::Relaxed);
+            }
             let Some(left) = self.admit() else {
                 continue;
             };
@@ -132,6 +166,73 @@ impl RuleFailureLog {
             }
         }
     }
+}
+
+impl RuleFailureLog {
+    /// Keep the numbers of a costly rule and tell where it is, at most one line in a second. Nothing happens without
+    /// one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::rulefail::RuleFailureLog;
+    /// use semaffore_eval::{RuleCost, RuleKind};
+    ///
+    /// let log = RuleFailureLog::default();
+    /// let cost = RuleCost {
+    ///     rule_index: 0,
+    ///     kind: RuleKind::JsonLogic,
+    ///     steps: 20_000,
+    ///     nodes: 3,
+    ///     most_nodes: 3,
+    /// };
+    /// log.note_cost("main", "flag", Some(cost));
+    /// assert_eq!(log.stats().most_steps, 20_000);
+    /// ```
+    pub fn note_cost(&self, flag_set: &str, flag: &str, cost: Option<RuleCost>) {
+        let Some(cost) = cost else {
+            return;
+        };
+        self.most_steps
+            .fetch_max(wide(cost.steps), Ordering::Relaxed);
+        self.most_nodes
+            .fetch_max(wide(cost.most_nodes), Ordering::Relaxed);
+        let second = self.clock.elapsed().as_secs().saturating_add(1);
+        if self.costly_told.fetch_max(second, Ordering::Relaxed) < second {
+            tracing::warn!(
+                flag_set,
+                flag,
+                rule_index = cost.rule_index,
+                kind = cost.kind.name(),
+                steps = cost.steps,
+                nodes = cost.nodes,
+                "costly rule"
+            );
+        }
+    }
+
+    /// The numbers so far.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::rulefail::{RuleFailureLog, RuleStats};
+    ///
+    /// assert_eq!(RuleFailureLog::default().stats(), RuleStats::default());
+    /// ```
+    #[must_use]
+    pub fn stats(&self) -> RuleStats {
+        RuleStats {
+            failures: self.counter.load(Ordering::Relaxed),
+            over_budget: self.over_budget.load(Ordering::Relaxed),
+            most_steps: self.most_steps.load(Ordering::Relaxed),
+            most_nodes: self.most_nodes.load(Ordering::Relaxed),
+        }
+    }
+}
+
+fn wide(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
 }
 
 /// Two logs are equal only when they are the same log: the budget is not part of the content of a flag set.

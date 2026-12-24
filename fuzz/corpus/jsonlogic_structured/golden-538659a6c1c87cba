@@ -1,0 +1,1 @@
+{"context":{"a":true,"b":"1","c":true,"empty":{},"items":[true,"user"],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":null}},"rule":{"filter":[{"var":"items"},{">=":[]},{"missing":[{"none":[[10,true],{"min":["1.5",{"var":"missing"}]},{"<=":["1",false]}]},{"filter":[[{"var":""}],"null"]}]}]}}

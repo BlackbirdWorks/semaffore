@@ -154,3 +154,4 @@
 {"url":"http://a|b:9000","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://a|b:9000\": expected scheme://host[:port] with the scheme http or https, or a single *"}
 {"url":"http://a\\b:9000","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://a\\\\b:9000\": expected scheme://host[:port] with the scheme http or https, or a single *"}
 {"url":"https://app.example.com:8443","baseUrl":"","origin":""}
+{"b64":"aHR0cDovL2FcdTpwQGg=","baseUrl":"expected an http or https URL","origin":"entry 1 (not shown): expected scheme://host[:port] with the scheme http or https, or a single *"}

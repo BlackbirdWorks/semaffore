@@ -8,7 +8,9 @@ use std::sync::LazyLock;
 
 use arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
-use semaffore_rules::{EvalContext, Query};
+use semaffore_rules::jsonlogic::{MAX_JSONLOGIC_NODES, MAX_STEPS};
+use semaffore_rules::{EvalContext, NoSegments, Node, Query};
+use semaffore_testhelpers::rulecase::differential;
 use serde_json::{Map, Value, json};
 
 struct Row {
@@ -23,6 +25,8 @@ static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
     include_str!("../../crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl")
         .lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        // a case of a known difference from the library is not compared
+        .filter(|row| differential::known(&row["rule"], &row["context"]).is_none())
         .filter_map(|mut row| {
             let (rule, want) = if row["want"] == "error" {
                 (row["rule"].take(), row["want"].take())
@@ -80,8 +84,20 @@ fuzz_target!(|data: &[u8]| {
     let Ok(query) = Query::parse(&rule.to_string()) else {
         panic!("a recorded rule does not parse: {rule}");
     };
+    if let Node::JsonLogic(logic) = &query.root {
+        assert!(logic.nodes() <= MAX_JSONLOGIC_NODES, "{rule}");
+    }
+    let context = EvalContext::new(&row.context, "user", false);
+    let (result, steps) = query.evaluate_counted(&context, &NoSegments);
+    assert_eq!(
+        query.evaluate_counted(&context, &NoSegments),
+        (result, steps),
+        "{rule}"
+    );
+    assert!(steps <= MAX_STEPS, "{rule}");
+    assert!(query.terms.is_empty(), "{rule}");
     let got = query
-        .matches(&EvalContext::new(&row.context, "user", false))
+        .matches(&context)
         .map_or_else(|_| Value::from("error"), Value::from);
     assert_eq!(got, row.want, "{rule}");
 });

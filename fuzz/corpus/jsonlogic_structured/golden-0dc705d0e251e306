@@ -1,0 +1,1 @@
+{"context":{},"rule":{"===":[{"set":["not_a_map","property","value"]},"not_a_map"]}}

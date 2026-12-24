@@ -1,0 +1,1 @@
+{"context":{"a":"true","b":-2.5,"c":"1.5","empty":{},"items":[0.5,0.5,null],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":1}},"rule":{"!":[null,{"map":[{"var":"named"},{"!==":[{"reduce":[["user","0",true],0]},{">=":[3]}]},{"filter":[[-2.5,-1,10],{"substr":[{"var":"items.0"},false]}]}]}]}}

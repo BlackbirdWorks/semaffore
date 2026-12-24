@@ -1,0 +1,1 @@
+{"context":{},"rule":"name eq \"segment(\\\"a\\\")\" and k in segment(\"a\")"}

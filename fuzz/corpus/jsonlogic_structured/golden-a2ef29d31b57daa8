@@ -1,0 +1,1 @@
+{"context":{"a":"","b":100,"c":0,"empty":{},"items":[-1],"many":{"a":1,"b":2},"named":{"merge":[1]},"obj":{"x":"user"}},"rule":{"!!":[{"!!":[{"-":[{"min":[{"var":"targetingKey"},-1]},{"some":[{"var":"items"},{"var":"accumulator"}]}]},[{"map":[{"var":"items"},{"var":""},{"var":"current"}]},{">":["true"]}]]},{"var":["many","user","true"]}]}}

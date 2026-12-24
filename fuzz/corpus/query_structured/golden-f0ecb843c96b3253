@@ -1,0 +1,1 @@
+{"context":{},"rule":"key eq \"user-1\" and a.b eq \"user-1\""}

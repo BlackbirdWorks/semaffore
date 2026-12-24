@@ -1,0 +1,1 @@
+{"context":{"a":10,"arr":[5,15,25,0,10],"b":20,"n":0,"nested":{"list":[]},"s":"text"},"rule":{">=":[{"merge":{"if":[{"var":"s"},{"var":"obj"}]}},{">=":[{"<":[null,"5.",{"var":"anonymous"}]},{"var":["arr.x","abc"]},{"if":[0,{"var":["key",""]},null]}]},{"!":["10",{"var":"obj.y.z"}]}]}}
