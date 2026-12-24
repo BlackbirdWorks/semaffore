@@ -1816,7 +1816,11 @@ impl Loader {
             match &key {
                 LaneKey::Default(_) => {
                     self.take_over(record, rebuilt);
-                    entries.push(entry);
+                    // semaphore `Consumer.Seed`: the restored objects are part of the restored content, so the pass
+                    // that reads the same files again changes nothing
+                    let objects = self.served_objects.get(&record.name).cloned();
+                    let objects = objects.unwrap_or_default();
+                    entries.push(LaneEntry { objects, ..entry });
                 }
                 LaneKey::Source(_) => {
                     self.unclaimed
@@ -3557,7 +3561,7 @@ impl Loader {
                 segment_entries: default.segments,
                 object_version: Version::new("default"),
                 modified: None,
-                label: "default".to_owned(),
+                label: "the flags section of the bootstrap file".to_owned(),
                 file: None,
                 standing: Standing::Current,
                 place: self.cfg.set_sources.len(),

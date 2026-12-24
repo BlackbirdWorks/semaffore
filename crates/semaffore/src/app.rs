@@ -1200,7 +1200,12 @@ pub async fn start_watchdog(
     };
     let expired = async {
         waiter.wait(deadline).await;
-        while status.is_waiting() {
+        // a place that was never read fails the start, and the restore may still bring its copy
+        let restoring = || {
+            let places = status.start_places();
+            status.is_restoring() && places.is_none_or(|places| !places.never_read.is_empty())
+        };
+        while status.is_waiting() || restoring() {
             waiter.wait(Duration::from_millis(20)).await;
         }
     };

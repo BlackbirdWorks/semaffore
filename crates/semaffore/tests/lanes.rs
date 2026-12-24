@@ -7016,3 +7016,108 @@ async fn a_late_answer_of_a_keyed_read_is_read_again_without_keys() {
     assert_eq!(rig.flags_of_x(), Some(2));
     rig.stopped().await;
 }
+
+/// semaphore `Consumer.decide`: a source that the cache directory brought back and whose first pass fails does not keep
+/// the first pull open (issue #278).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_source_whose_first_listing_fails_is_ready_at_once() {
+    let (a, cache) = restored_source().await;
+    a.fail.store(true, Ordering::SeqCst);
+    let rig = Rig::start_cached(&[Arc::clone(&a)], &[0], Some(cache));
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(rig.serves("x"), Some(1), "the restored copy");
+    rig.stopped().await;
+}
+
+/// A source double and the cache with the copy that an earlier run of it saved.
+async fn restored_source() -> (Arc<Double>, Saved) {
+    let saved = |restores| Saved {
+        names: watch::channel(Vec::new()).0,
+        records: watch::channel(Vec::new()).0,
+        restores,
+    };
+    let first_cache = saved(Vec::new());
+    let records = first_cache.records.clone();
+    let mut writes = records.subscribe();
+    let a = Double::new(SET, ONE);
+    let first = Rig::start_cached(&[Arc::clone(&a)], &[0], Some(first_cache));
+    let saved_one = tokio::time::timeout(scaled(GUARD), writes.wait_for(|sets| !sets.is_empty()))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(saved_one, "no save");
+    first.stopped().await;
+    let cache = saved(records.borrow().clone());
+    (a, cache)
+}
+
+/// semaphore restores the cache directory before it looks at the start bound: a restore that runs past `startTimeout`
+/// beside a source that hangs does not fail the start (issue #278).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_slower_than_the_start_bound_does_not_fail_the_start() {
+    let (a, cache) = restored_source().await;
+    a.hang.store(true, Ordering::SeqCst);
+    let (asked, gate) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
+    let cache = Late {
+        cache,
+        asked: Arc::clone(&asked),
+        ready: Arc::clone(&gate),
+    };
+    let rig = Rig::start_from(&[Arc::clone(&a)], &[0], Some(Box::new(cache)), None);
+    rig.status.bootstrapped();
+    let restoring = tokio::time::timeout(scaled(GUARD), asked.acquire())
+        .await
+        .is_ok_and(|asked| asked.is_ok());
+    assert!(restoring, "no restore");
+
+    let waiter = ManualWaiter::new();
+    let (_stop, signal) = watch::channel(false);
+    let mut watchdog = std::pin::pin!(semaffore::app::start_watchdog(
+        Arc::clone(&rig.status),
+        signal,
+        GUARD,
+        &waiter
+    ));
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(watchdog.as_mut().poll(&mut context).is_pending());
+    waiter.tick();
+    assert!(
+        watchdog.as_mut().poll(&mut context).is_pending(),
+        "the start failed while the copy was being restored"
+    );
+
+    gate.add_permits(1);
+    // the place is looked at once the copy is served
+    a.parked().await;
+    waiter.tick();
+    assert!(watchdog.as_mut().poll(&mut context).is_pending());
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+    assert_eq!(rig.serves("x"), Some(1), "the restored copy");
+    rig.stopped().await;
+}
+
+/// A reload that removes the `flags` block merges once: no look finds the block without an answer (issue #278). The
+/// lane of the block cannot be joined while the test looks, so what is seen is what the first merge left.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reload_that_removes_the_flags_block_is_empty_at_once() {
+    let a = Double::new(SET, ONE);
+    a.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
+    let rig = Rig::start_from(&[Arc::clone(&a)], &[], None, Some(block_of_one_file()));
+    rig.passes(1).await;
+    a.hang.store(true, Ordering::SeqCst);
+    a.hold_drop.store(true, Ordering::SeqCst);
+    let looks = a.lists().saturating_add(1);
+    rig.schedule.tick();
+    a.listed(looks).await;
+    let mut dropping = a.dropping.subscribe();
+    rig.sources.0.send_replace(ReloadedPlaces {
+        set_sources: Vec::new(),
+        default_set: None,
+    });
+    dropping.wait_for(|drops| *drops > 0).await.unwrap();
+    assert_eq!(rig.status.readiness(), Readiness::Ready("empty"));
+    a.hang.store(false, Ordering::SeqCst);
+    a.go.send(()).unwrap();
+    rig.stopped().await;
+}

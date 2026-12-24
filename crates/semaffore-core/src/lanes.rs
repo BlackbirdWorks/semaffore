@@ -1210,6 +1210,26 @@ impl Gather {
         kept.is_some()
     }
 
+    /// A reload took the `flags` block away: its place and what it answered go in one merge (semaphore
+    /// `laneSet.follow`), so no look at the readiness finds a place without an answer between the two.
+    pub(crate) fn remove_block(&self) {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(index) = slots
+            .order
+            .iter()
+            .position(|(key, _)| matches!(key, LaneKey::Default(_)))
+        else {
+            return;
+        };
+        slots.order.remove(index);
+        slots.outs.remove(index);
+        slots.held.remove(index);
+        slots.cut = None;
+        slots.readers = None;
+        self.store(&mut slots);
+        drop(slots);
+    }
+
     /// Take the places of a changed source list (semaphore `laneSet.follow`): a place that stays keeps its answer, what
     /// a removed place served goes at once unless a new place covers its flag set file.
     pub fn reshape(&self, order: Vec<(LaneKey, usize)>) {

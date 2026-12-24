@@ -1114,6 +1114,7 @@ pub struct Status {
     /// The unread places only wait for their first look: none has failed.
     only_waiting: AtomicBool,
     start_timed_out: AtomicBool,
+    restoring: AtomicBool,
     ended_at_bound: AtomicBool,
     slow_reads: AtomicUsize,
     start_places: ArcSwapOption<StartPlaces>,
@@ -1191,6 +1192,7 @@ impl Default for Status {
             bootstrapped: AtomicBool::new(false),
             only_waiting: AtomicBool::new(false),
             start_timed_out: AtomicBool::new(false),
+            restoring: AtomicBool::new(false),
             ended_at_bound: AtomicBool::new(false),
             slow_reads: AtomicUsize::new(0),
             start_places: ArcSwapOption::default(),
@@ -1379,6 +1381,24 @@ impl Status {
     /// their first look.
     pub(crate) fn unread_only_waits(&self, only_waits: bool) {
         self.only_waiting.store(only_waits, Ordering::Release);
+    }
+
+    /// Say that the copy of the cache directory is being restored, or that it is.
+    pub(crate) fn set_restoring(&self, restoring: bool) {
+        self.restoring.store(restoring, Ordering::Release);
+    }
+
+    /// Whether the copy of the cache directory is still being restored: the start bound judges the places once it is
+    /// (semaphore restores before it looks at the bound).
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// assert!(!Status::new().is_restoring());
+    /// ```
+    #[must_use]
+    pub fn is_restoring(&self) -> bool {
+        self.restoring.load(Ordering::Acquire)
     }
 
     /// `startTimeout` passed before every flag source was read once.

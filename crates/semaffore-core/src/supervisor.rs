@@ -483,6 +483,10 @@ impl Supervisor {
         let Some(entry) = running else {
             return;
         };
+        if default.is_none() {
+            self.gather.remove_block();
+            return;
+        }
         let wanted = default.cloned().map(LaneKey::Default);
         if entry.key == wanted {
             return;
@@ -499,11 +503,9 @@ impl Supervisor {
             // no key is left for what is held: as above, `follow` starts a lane that holds nothing
             return;
         }
-        if wanted.is_some() {
-            entry.key = wanted;
-            entry.definition.send_replace(default.cloned());
-            entry.wake.notify_one();
-        }
+        entry.key = wanted;
+        entry.definition.send_replace(default.cloned());
+        entry.wake.notify_one();
     }
 
     /// Say that a reload makes the flag set `default` public: its block has no API keys, and the running one had some or
@@ -687,6 +689,7 @@ pub async fn run_lanes(
                             .ok()
                     });
             let mut restore = std::pin::pin!(caught);
+            status.set_restoring(true);
             tokio::select! {
                 restored = &mut restore => restored,
                 // nothing restored is dropped: what is left is built without waiting for its segment store
@@ -703,6 +706,7 @@ pub async fn run_lanes(
         }
         None => Some(Vec::new()),
     };
+    status.set_restoring(false);
     // a refused directory is not in use: there is nothing to write and `/info` does not say there is
     let cache = cache.filter(|cache| !cache.refused() && restored.is_some());
     let restored = restored.unwrap_or_default();

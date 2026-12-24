@@ -89,6 +89,7 @@ pub enum S3BuildError {
 pub struct S3Stats {
     lists: AtomicU64,
     gets: AtomicU64,
+    heads: AtomicU64,
     requests: AtomicU64,
 }
 
@@ -105,6 +106,12 @@ impl S3Stats {
         self.gets.load(Ordering::Acquire)
     }
 
+    /// `HeadObject` operations.
+    #[must_use]
+    pub fn heads(&self) -> u64 {
+        self.heads.load(Ordering::Acquire)
+    }
+
     /// HTTP requests sent, retries included.
     #[must_use]
     pub fn requests(&self) -> u64 {
@@ -114,8 +121,11 @@ impl S3Stats {
     /// Requests sent again by the SDK after a transient failure.
     #[must_use]
     pub fn retries(&self) -> u64 {
-        self.requests()
-            .saturating_sub(self.lists().saturating_add(self.gets()))
+        self.requests().saturating_sub(
+            self.lists()
+                .saturating_add(self.gets())
+                .saturating_add(self.heads()),
+        )
     }
 }
 
@@ -450,6 +460,56 @@ impl S3Source {
     }
 
     /// The pages of a listing; `paged` is set once a page of this call was answered.
+    /// One named key with one `HeadObject` request (semaphore `s3store.Head` and `polling` `probe`), so a key needs no
+    /// right to list the bucket.
+    async fn head_object(&self, key: &str) -> (Result<Vec<ObjectInfo>, SourceError>, bool) {
+        if let Err(err) = self.take() {
+            return (Err(err), false);
+        }
+        self.stats.heads.fetch_add(1, Ordering::AcqRel);
+        let span = self.span("S3.HeadObject", "HeadObject");
+        let sent = self
+            .client
+            .head_object()
+            .bucket(&self.bucket)
+            .key(key)
+            .send()
+            .await;
+        end(span, sent.is_ok());
+        let info = match sent {
+            Ok(output) => {
+                let size = output
+                    .content_length()
+                    .and_then(|len| u64::try_from(len).ok());
+                ObjectInfo {
+                    key: key.to_owned(),
+                    version: version_of(output.e_tag(), size),
+                    size,
+                    modified: output.last_modified().and_then(whole_seconds),
+                }
+            }
+            // an answer to a HEAD has no body, so a missing bucket looks like a missing key: a list of the key tells
+            // them apart (semaphore `confirmAbsent`)
+            Err(err) if status_of(&err) == Some(404) => {
+                let mut paged = false;
+                let found = self.pages(key, usize::MAX, &mut paged).await;
+                let found = found.map(|mut found| {
+                    found.retain(|o| o.key == key);
+                    found
+                });
+                return (found, paged);
+            }
+            // the object is read next, and that read says why the store does not give it (semaphore `probe`)
+            Err(_) => ObjectInfo {
+                key: key.to_owned(),
+                version: Version::new(""),
+                size: None,
+                modified: None,
+            },
+        };
+        (Ok(vec![info]), false)
+    }
+
     async fn pages(
         &self,
         prefix: &str,
@@ -543,12 +603,14 @@ fn entry_of(content: &aws_sdk_s3::types::Object) -> Option<ObjectInfo> {
         key: content.key()?.to_owned(),
         version: version_of(content.e_tag(), size),
         size,
-        modified: content.last_modified().and_then(|at| {
-            // whole seconds, as every request of S3 can give it (`storekit.WholeSecond`)
-            let seconds = u64::try_from(at.secs()).ok()?;
-            std::time::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
-        }),
+        modified: content.last_modified().and_then(whole_seconds),
     })
+}
+
+/// Whole seconds, as every request of S3 can give it (`storekit.WholeSecond`).
+fn whole_seconds(at: &aws_sdk_s3::primitives::DateTime) -> Option<SystemTime> {
+    let seconds = u64::try_from(at.secs()).ok()?;
+    std::time::UNIX_EPOCH.checked_add(Duration::from_secs(seconds))
 }
 
 /// End the span of an operation; the status carries no description.
@@ -715,6 +777,13 @@ impl Source for S3Source {
 
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move { self.pages(prefix, usize::MAX, &mut false).await })
+    }
+
+    fn head<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(self.head_object(key))
     }
 
     fn list_paged<'a>(
