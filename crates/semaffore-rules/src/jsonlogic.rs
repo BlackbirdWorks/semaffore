@@ -1724,7 +1724,11 @@ impl<'a> Val<'a> {
         match self {
             Self::Null => Ok("null".to_owned()),
             Self::Bool(b) => Ok(b.to_string()),
-            Self::Num(n) => Ok(format_number(*n)),
+            Self::Num(n) => {
+                let text = format_number(*n);
+                budget.produce(text.len())?;
+                Ok(text)
+            }
             Self::Str(s) => {
                 budget.produce(s.len())?;
                 Ok(s.to_string())
@@ -1743,6 +1747,14 @@ impl<'a> Val<'a> {
                         item.js_string(budget)?
                     });
                 }
+                // the whole text is copied again at every level of nesting: charged before it is built
+                let commas = parts.len().saturating_sub(1);
+                budget.produce(
+                    parts
+                        .iter()
+                        .map(String::len)
+                        .fold(commas, usize::saturating_add),
+                )?;
                 Ok(parts.join(","))
             }
         }
@@ -2572,14 +2584,11 @@ impl Op {
         let list = match args {
             Evaluated::List(list) => list,
             Evaluated::One(Val::Str(text)) => return Ok(Val::Str(text)),
+            // never an array: `Args::eval` gives an array as the list
             Evaluated::One(value) => {
-                if let Some(items) = value.items(env.budget)? {
-                    items
-                } else {
-                    let text = value.to_text(env.budget)?;
-                    env.budget.produce(text.len())?;
-                    return Ok(Val::made_text(text.into_owned()));
-                }
+                let text = value.to_text(env.budget)?;
+                env.budget.produce(text.len())?;
+                return Ok(Val::made_text(text.into_owned()));
             }
         };
         let mut out = String::new();
