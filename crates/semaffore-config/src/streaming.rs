@@ -156,8 +156,8 @@ pub struct Streams {
     reconnect_min: Option<DelayOrZero>,
     #[serde(default, deserialize_with = "delay")]
     reconnect_max: Option<DelayOrZero>,
-    #[serde(default, deserialize_with = "crate::rules::strict_string_list")]
-    allowed_origins: Vec<String>,
+    #[serde(default, deserialize_with = "crate::rules::strict_opt_string_list")]
+    allowed_origins: Option<Vec<String>>,
 }
 
 impl Streams {
@@ -222,7 +222,7 @@ impl Streams {
     /// The origins a browser may open the WebSocket from, next to the own one.
     #[must_use]
     pub fn allowed_origins(&self) -> &[String] {
-        &self.allowed_origins
+        self.allowed_origins.as_deref().unwrap_or_default()
     }
 
     /// Whether a reload of `other` changes nothing, as semaphore compares the block after its defaults.
@@ -265,7 +265,7 @@ impl Streams {
                 errs.push(invalid(path, reason));
             }
         }
-        for (index, origin) in self.allowed_origins.iter().enumerate() {
+        for (index, origin) in self.allowed_origins().iter().enumerate() {
             if let Some(reason) = origin_problem(origin) {
                 // an entry with credentials is not echoed
                 let shown = if origin.contains('@') {

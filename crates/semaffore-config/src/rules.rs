@@ -184,8 +184,15 @@ pub fn truncating_opt_i32<'de, D: Deserializer<'de>>(
 pub fn strict_string_list<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<String>, D::Error> {
+    strict_opt_string_list(deserializer).map(Option::unwrap_or_default)
+}
+
+/// [`strict_string_list`] that keeps a written empty list apart from none, as a slice of Go does.
+pub(crate) fn strict_opt_string_list<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<String>>, D::Error> {
     let items: Option<Vec<StrictText>> = Option::deserialize(deserializer)?;
-    Ok(items.unwrap_or_default().into_iter().map(|t| t.0).collect())
+    Ok(items.map(|items| items.into_iter().map(|t| t.0).collect()))
 }
 
 /// A map of texts written as YAML strings; `null` is an empty map.
