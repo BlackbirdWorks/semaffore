@@ -24,7 +24,8 @@ report() {
 }
 
 # The test files behind the feature (by the line that puts them there) whose name `grep "$@"` takes, run once for each
-# crate, so that only the crate under test is built with its `emulator` feature.
+# crate, so that only the crate under test is built with its `emulator` feature. `--workspace` and not `-p`: cargo then
+# resolves the dependency features as for the job `test`, so its cache serves this build.
 # --nocapture: the differential test prints its table of answers.
 gated() {
   local file name crate
@@ -43,7 +44,7 @@ gated() {
   cargo llvm-cov clean --workspace
   for crate in "${!targets[@]}"; do
     # shellcheck disable=SC2086 # one word for each option and name
-    cargo llvm-cov --no-report --locked -p "$crate" --features emulator ${targets[$crate]} -- --nocapture
+    cargo llvm-cov --no-report --locked --workspace --features "$crate/emulator" ${targets[$crate]} -- --nocapture
   done
   report
 }
