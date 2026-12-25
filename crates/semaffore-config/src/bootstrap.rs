@@ -1220,17 +1220,18 @@ impl Bootstrap {
         ConfigError::bootstrap_faults::<Self>(text)
     }
 
-    /// The line of the deepest part of `path` (`server.listeners[0].name`) that the text writes.
+    /// The line of the deepest part of each path (`server.listeners[0].name`) that the text writes; the text is
+    /// parsed once for all of them.
     ///
     /// ```
     /// use semaffore_config::Bootstrap;
     ///
-    /// assert_eq!(Bootstrap::line_of("version: 2\nflags:\n  x: 1\n", "flags.x"), Some(3));
+    /// let text = "version: 2\nflags:\n  x: 1\n";
+    /// assert_eq!(Bootstrap::lines_of(text, ["flags.x"].into_iter()), [Some(3)]);
     /// ```
     #[must_use]
-    pub fn line_of(text: &str, path: &str) -> Option<usize> {
-        let found = ConfigError::lines_of_paths(text, std::iter::once(path));
-        found.into_iter().next().flatten()
+    pub fn lines_of<'a>(text: &str, paths: impl Iterator<Item = &'a str>) -> Vec<Option<usize>> {
+        ConfigError::lines_of_paths(text, paths)
     }
 
     /// Every URL setting of the checked file is held as the `url` library read it, never as the text of the file.

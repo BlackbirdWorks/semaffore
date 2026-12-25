@@ -238,13 +238,17 @@ async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Vari
 
 /// Each line of a refusal of the start, with the line of the file where its key path stands.
 fn lines_told(text: &str, report: &str) -> Vec<String> {
+    let paths = report.split('\n').map(|fault| {
+        let told = fault.strip_prefix("bootstrap file: ").unwrap_or(fault);
+        told.split_once(": ").map_or(told, |(path, _)| path)
+    });
+    // one parse for all the faults
+    let lines = Bootstrap::lines_of(text, paths);
     report
         .split('\n')
-        .map(|fault| {
-            let told = fault.strip_prefix("bootstrap file: ").unwrap_or(fault);
-            let path = told.split_once(": ").map_or(told, |(path, _)| path);
-            Bootstrap::line_of(text, path)
-                .map_or_else(|| fault.to_owned(), |line| format!("{fault} (line {line})"))
+        .zip(lines)
+        .map(|(fault, line)| {
+            line.map_or_else(|| fault.to_owned(), |line| format!("{fault} (line {line})"))
         })
         .collect()
 }

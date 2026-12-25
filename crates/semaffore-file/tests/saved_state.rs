@@ -154,3 +154,32 @@ async fn a_failing_save_is_logged_when_it_changes() {
     }
     assert_eq!(lines("cache directory: saved again"), 1, "{}", log.text());
 }
+
+/// A file size limit of the process is a failure of the file system, which may end: it is not taken for content over
+/// a bound, which is not tried again. The limit is set on a child, this same test run through a shell.
+#[test]
+fn a_write_the_file_system_refuses_as_too_large_is_tried_again() {
+    const CHILD: &str = "SEMAFFORE_TEST_FILE_LIMIT_DIR";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let mut cache = state_dir(Path::new(&dir));
+        let sets = [record("a", &[vec![b'x'; 8192]], &[])];
+        assert!(!runtime.block_on(cache.save(&sets)), "the limit refuses");
+        assert!(!cache.over_limit());
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new("sh")
+        .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" \"$@\""])
+        .arg(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "a_write_the_file_system_refuses_as_too_large_is_tried_again",
+        ])
+        .env(CHILD, dir.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
