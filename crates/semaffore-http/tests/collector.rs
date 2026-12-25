@@ -263,7 +263,10 @@ fn wanted(event: &Value) -> Value {
 fn marked(row: &Value, event: &ClientEvent, want: &Value, got: &mut Value) {
     for name in ["value", "metadata", "context", "details"] {
         if want[name] == "over the bounds" {
-            assert!(!event.within_bounds(), "{row}: {name} is within bounds here");
+            assert!(
+                !event.within_bounds(),
+                "{row}: {name} is within bounds here"
+            );
             got[name] = want[name].clone();
         }
     }
