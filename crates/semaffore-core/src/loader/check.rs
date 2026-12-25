@@ -10,13 +10,13 @@ use semaffore_config::{
     ConfigError, Entry, Flags, MAX_FAULTS, SegmentDefinition, SegmentsDocument, SetFile,
     UnknownKeys, as_folder, check_span_header, require_yaml,
 };
-use semaffore_eval::{FindingKind, validate_flag_file};
+use semaffore_eval::{FindingKind, every_flag_fault};
 
 use super::{
     EntryAt, FileKind, Loader, MAX_PREFIX_ENTRIES, MAX_PREFIX_KEYS, MAX_SET_ENTRIES, NO_SOURCE,
     ObjectId, Problem, ProblemKind, REJECTED_DEFINITIONS, Refusal, SetFault, UNDEFINED_SEGMENT,
-    entry_rules, fetch, is_listed, label, read_flags, set_file_rules, told_as, unusable_reason,
-    without_files_reason,
+    entry_rules, fetch, is_listed, label, read_flags, repeated_keys, set_file_rules, told_as,
+    unusable_reason, without_files_reason,
 };
 use crate::poll::Waiter;
 use crate::segments::effective;
@@ -150,10 +150,16 @@ fn unread(error: &SourceError) -> String {
 }
 
 fn unknown(file: &str, keys: &UnknownKeys) -> impl Iterator<Item = Finding> {
-    keys.paths()
+    let paths = keys.checked_paths();
+    let more = (keys.count() > paths.len())
+        .then(|| Finding::warning(file, "more unknown keys are not told".to_owned()));
+    paths
         .iter()
         .map(move |path| Finding::warning(file, format!("unknown key {path} is ignored")))
+        .chain(more)
 }
+
+mod partial;
 
 impl Loader {
     /// One pass of each place, in lanes as the relay runs them, and everything it found: every fault of each refused file, the files that are
@@ -463,7 +469,7 @@ impl Loader {
         let mut ruled: Vec<(String, String)> = Vec::new();
         let mut found = Vec::new();
         let (fields, unread_keys, unread_flags) = match SetFile::from_yaml(&text) {
-            Ok(fields) => (Some(fields), false, false),
+            Ok(fields) => (Some(fields), None, false),
             Err(error) => {
                 let mut faults = SetFile::read_faults(&text);
                 if faults.is_empty()
@@ -479,7 +485,8 @@ impl Loader {
                     let path = format!("yaml: {field}");
                     faults.iter().any(|fault| fault.starts_with(&path))
                 };
-                let (unread, flags) = (of("apiKeys") || of("public"), of("flags"));
+                let keys = [of("apiKeys"), of("public")];
+                let (unread, flags) = (keys.contains(&true).then_some(keys), of("flags"));
                 found.extend(faults.into_iter().map(|f| Finding::problem(&file, f)));
                 (SetFile::partial(&text), unread, flags)
             }
@@ -490,12 +497,21 @@ impl Loader {
                 ruled.push(("flags".to_owned(), NO_SOURCE.to_owned()));
             }
             for (path, fault) in set_file_rules(&fields, &set.1) {
-                // a rule that only a value that does not decode breaks is not one of the file
-                if unread_keys && matches!(fault, SetFault::Settings(_)) {
+                // of a value that does not decode, the key settings are judged by what reads of the text, below
+                if unread_keys.is_some() && !matches!(fault, SetFault::Name(_)) {
                     continue;
                 }
                 ruled.push((path, fault.into_text()));
             }
+        }
+        if let Some(refused) = unread_keys {
+            let (faults, keys) = SetFile::unread_key_settings(&text, refused);
+            ruled.extend(
+                faults
+                    .into_iter()
+                    .map(|(path, fault)| (path, fault.to_owned())),
+            );
+            ruled.extend(repeated_keys(keys.iter().map(|(at, key)| (*at, key))));
         }
         let broken_entries = entry_rules(entries.iter().map(|(at, entry)| (*at, entry)));
         let mut broken = BTreeSet::new();
@@ -722,19 +738,21 @@ impl Loader {
     /// although no flag of it has a fault of its own.
     fn flag_faults(text: &str, reason: &str) -> Vec<String> {
         if let Ok((flags, _)) = Flags::from_yaml_noting(text) {
-            return Self::broken_flags(&flags, text);
+            return Self::broken_flags(&flags, text, &[]);
         }
         let (flags, mut faults) = Flags::read_each(text);
         if faults.is_empty() {
             faults.push(reason.to_owned());
         }
-        faults.extend(Self::broken_flags(&flags, text));
+        let lost = partial::lost(&faults);
+        faults.extend(Self::broken_flags(&flags, text, &lost));
         faults
     }
 
     /// The rules the flags break, [`MAX_FAULTS`] of one flag at most and then a line that says there are more.
-    fn broken_flags(flags: &Flags, text: &str) -> Vec<String> {
-        let mut findings = validate_flag_file(flags);
+    fn broken_flags(flags: &Flags, text: &str, lost: &[String]) -> Vec<String> {
+        let mut findings = every_flag_fault(flags);
+        findings.retain_mut(|finding| partial::stands(finding, lost));
         let mut more = Vec::new();
         let mut of_flag = (String::new(), 0_usize);
         findings.retain(|finding| {

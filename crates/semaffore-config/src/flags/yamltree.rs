@@ -24,7 +24,7 @@ mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
 use crate::error::{ConfigError, ReadFault, YamlError};
-use crate::{ANY_KEYS, ENRICHMENT, MEMBER, shown_key};
+use crate::{ANY_KEYS, ENRICHMENT, MEMBER, UNWRITTEN, shown_key};
 pub(super) use json::is_json;
 
 /// The alias ratio of `yaml.v3` (`allowedAliasRatio`): up to this many decodes a document may take 99% of them from alias
@@ -287,6 +287,8 @@ pub(super) struct Tree {
     bootstrap: bool,
     /// Values already told as faulty, read as if they were not written (see [`faults`]).
     skipped: BTreeSet<Id>,
+    /// A repeated key was told: the path of every unknown key is kept, to take back what stands below one.
+    repeats: bool,
 }
 
 /// One step of the path from the root to the node being read.
@@ -302,6 +304,8 @@ struct Notes {
     stack: Vec<Step>,
     /// The first paths in the order of the walker, [`MAX_UNKNOWN_PATHS`] at most.
     first: Vec<Vec<Step>>,
+    /// Every such path, kept only when something is told that may stand below one of them.
+    all: Vec<Vec<Step>>,
     count: usize,
 }
 
@@ -316,6 +320,8 @@ enum Named<'a> {
 /// How many paths of unknown keys one document keeps, and how long a path is (semaphore:
 /// `flagruntime.MaxUnknownFieldPaths`, `MaxUnknownFieldPathBytes`).
 const MAX_UNKNOWN_PATHS: usize = 10;
+/// How many of them a check is told: the bound of its other lists.
+const MAX_CHECKED_PATHS: usize = 2 * MAX_UNKNOWN_PATHS;
 const MAX_UNKNOWN_PATH_BYTES: usize = 128;
 
 /// The keys of a document that no field knows: how many, and the first paths of them. Never a value.
@@ -338,6 +344,13 @@ impl UnknownKeys {
     /// a list in order). A path is at most 128 bytes, and its control characters are spaces.
     #[must_use]
     pub fn paths(&self) -> &[String] {
+        let logged = self.paths.len().min(MAX_UNKNOWN_PATHS);
+        self.paths.get(..logged).unwrap_or_default()
+    }
+
+    /// The first twenty such paths, for a check.
+    #[must_use]
+    pub fn checked_paths(&self) -> &[String] {
         &self.paths
     }
 }
@@ -518,6 +531,7 @@ impl Tree {
             tagged_null_collections_kept: false,
             bootstrap: false,
             skipped: BTreeSet::new(),
+            repeats: false,
         }
     }
 
@@ -535,12 +549,16 @@ impl Tree {
         let Notes {
             stack,
             first,
+            all,
             count,
         } = &mut *notes;
         *count = count.saturating_add(1);
+        if self.repeats {
+            all.push(stack.clone());
+        }
         let at = first.partition_point(|kept| self.path_order(kept, stack).is_le());
-        if at < MAX_UNKNOWN_PATHS {
-            first.truncate(MAX_UNKNOWN_PATHS - 1);
+        if at < MAX_CHECKED_PATHS {
+            first.truncate(MAX_CHECKED_PATHS - 1);
             first.insert(at, stack.clone());
         }
     }
@@ -1408,7 +1426,8 @@ pub(super) fn judge<T: de::DeserializeOwned>(tree: &mut Tree, part: &Part) -> Ju
         judged.stop = matches!(marked.error, ReadError::Reason(TOO_BIG));
         // a field that is missing only because its refused value was left out is no fault of the file
         let lacking = node.unwrap_or(part.id);
-        if !tree.left_out(lacking, &marked.error.to_string()) {
+        let message = marked.error.to_string();
+        if !tree.left_out(lacking, &message) {
             if judged.faults.len() == MAX_FAULTS {
                 judged.more = true;
                 return judged;
@@ -1416,13 +1435,94 @@ pub(super) fn judge<T: de::DeserializeOwned>(tree: &mut Tree, part: &Part) -> Ju
             marked.path.extend(part.path.iter().cloned());
             judged.faults.push(marked);
         }
+        // the decoder stops at the first field a mapping lacks: it is given one, so that the next is told too
+        if tree.bootstrap && !judged.stop && tree.supply(lacking, &message) {
+            continue;
+        }
         if judged.stop || !node.is_some_and(|node| tree.skipped.insert(node)) {
             return judged;
         }
     }
 }
 
+/// The required fields of the bootstrap file, each with a value that decodes.
+const REQUIRED: [(&str, Supplied); 6] = [
+    ("connection", Supplied::Text(UNWRITTEN)),
+    ("region", Supplied::Text(UNWRITTEN)),
+    ("key", Supplied::Text(UNWRITTEN)),
+    ("masterName", Supplied::Text(UNWRITTEN)),
+    ("addresses", Supplied::List),
+    ("version", Supplied::Text("2")),
+];
+
+/// The value written for a required field.
+#[derive(Debug, Clone, Copy)]
+enum Supplied {
+    Text(&'static str),
+    /// An empty list.
+    List,
+}
+
 impl Tree {
+    /// The value the mapping `id` writes for `name`.
+    fn value_of(&self, id: Id, name: &str) -> Option<Id> {
+        let Some(Node::Map(pairs, _)) = self.nodes.get(id) else {
+            return None;
+        };
+        pairs
+            .iter()
+            .find(|(key, _)| {
+                matches!(self.nodes.get(self.target(*key)), Some(Node::Scalar(key)) if key.text == name)
+            })
+            .map(|(_, value)| self.target(*value))
+    }
+
+    /// Write the field that `message` says the mapping `id` lacks; `false` when there is none to write.
+    fn supply(&mut self, id: Id, message: &str) -> bool {
+        let field = message.strip_prefix("missing field `");
+        let Some((field, _)) = field.and_then(|rest| rest.split_once('`')) else {
+            return false;
+        };
+        let Some(&(name, value)) = REQUIRED.iter().find(|(name, _)| *name == field) else {
+            return false;
+        };
+        // the reader of a connection names no path below it: a `sentinel` block is the one that requires fields there
+        let id = if self.value_of(id, name).is_none() {
+            id
+        } else if let Some(sentinel) = self.value_of(id, "sentinel")
+            && self.value_of(sentinel, name).is_none()
+        {
+            sentinel
+        } else {
+            return false;
+        };
+        if !matches!(self.nodes.get(id), Some(Node::Map(..))) {
+            return false;
+        }
+        let at = self.places.get(id).copied().unwrap_or_default();
+        let scalar = |text: &str| {
+            Node::Scalar(Scalar {
+                text: text.to_owned(),
+                style: ScalarStyle::Plain,
+                tag: None,
+            })
+        };
+        let value = match value {
+            Supplied::Text(text) => scalar(text),
+            Supplied::List => Node::Seq(Vec::new(), None),
+        };
+        let mut add = |node| {
+            self.nodes.push(node);
+            self.places.push(at);
+            self.nodes.len().saturating_sub(1)
+        };
+        let (key, value) = (add(scalar(name)), add(value));
+        if let Some(Node::Map(pairs, _)) = self.nodes.get_mut(id) {
+            pairs.push((key, value));
+        }
+        true
+    }
+
     /// Whether `message` is of a missing field that the mapping `id` writes, with a value that was left out as
     /// refused.
     fn left_out(&mut self, id: Id, message: &str) -> bool {
@@ -1680,7 +1780,8 @@ impl Tree {
     /// first ten): a value that is not read refuses nothing.
     pub(super) fn forget_ignored(&self, part: &Part, faults: &mut Vec<String>) {
         let above = path_text(&part.path);
-        for path in self.unknown_keys().paths() {
+        let notes = self.notes.borrow();
+        for path in notes.all.iter().map(|path| self.path_text(path)) {
             let dot = if above.is_empty() { "" } else { "." };
             let ignored = format!("{above}{dot}{path}");
             faults.retain(|fault| {
@@ -1739,6 +1840,7 @@ impl Tree {
             open.extend(inner.into_iter().rev());
         }
         told.extend(more.then(|| "more faults are not told".to_owned()));
+        self.repeats = !told.is_empty();
         told
     }
 

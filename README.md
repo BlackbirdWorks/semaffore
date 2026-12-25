@@ -525,30 +525,26 @@ the rest is still judged, and each broken rule has its key path and, where the f
 field knows is named as semaphore names it, so do not write a secret where a key name belongs. Control characters from
 a file are shown escaped. The `SEMAPHORE_*` overrides apply as at a start.
 
-The bootstrap file is read by the same rules as at a start, with the same words. Every value that does not decode is
-told; once all of them decode, every broken rule is. The rules of the listeners, connections and usage
-exporter that only the wiring knows are told too, the first fault of each, and the flag files are still checked. What needs a secret, a store or a file of the relay's host is not
-checked and is named in a `not checked:` warning. A start can also still fail on a listen address that cannot be bound
-or a store that does not answer.
+The bootstrap file is read by the same rules as at a start, with the same words. Every value that does not decode and
+every required field that is missing is told, and beside them every broken rule of what does decode, the rules of the
+listeners, connections and usage exporter that only the wiring knows among them. The flag files are checked with what
+reads of the file. What needs a secret, a store or a file of the relay's host is not checked and is named in a
+`not checked:` warning. A start can also still fail on a listen address that cannot be bound or a store that does not
+answer.
+
+A flag with a value that does not decode is judged by the rules all the same, and so are the key settings of a flag set
+file whose `apiKeys` or `public` does not decode. No rule is told of a value that is not read.
+
+Some findings have no line: one about a whole file or place (it cannot be read or listed, is not text, is over a
+bound), about something the file does not write, about an admin key that a flag set also has, and a warning. The
+warnings about segment names (defined twice, used but not defined) are told for flag sets that are built.
 
 What `check` does not tell:
 
 - At most 20 faults and 20 broken rules of one flag, definition or file are told (of a flag set file, its flag set
-  rules together), and 20 repeated keys of a file; a line says when there are more.
-- A flag with a value that does not decode is not judged by the rules. A segment definition is judged, but not by the
-  rules of the refused value. Of the key settings of a flag set file, none are judged when `apiKeys` or `public` does not
-  decode.
-- A bootstrap file that the reader refuses ends the check: no flag file is looked at. A connection name that cannot be
-  shown, or a connection type that the relay cannot use where flags or usage counts need it, is told before the rules,
-  and some settings of a connection that the relay cannot serve are told one at a time. A mapping of the bootstrap file
-  that lacks two required fields is told with one of them.
-- A file that is not YAML has the one fault of the YAML library. A file that is too deep or too large, or holds a second
-  document, is told without a line.
-- No line: a finding about a whole file or place (it cannot be read or listed, is not text, is over a bound), about
-  something the file does not write, about an admin key that a flag set also has, and a warning. The reason of a refused
-  flag set file is also given once as `/info` words it, without a line.
-- The warnings about segment names (defined twice, used but not defined) are told for flag sets that are built.
-- Only the first ten unknown keys of a file are told.
+  rules together), 20 repeated keys and 20 unknown keys of a file; a line says when there are more.
+- A file that the YAML parser cannot read (a syntax error, a second document, a file too deep or too large) has that
+  one fault, with a line only when the parser gives one.
 
 | exit code | meaning |
 |---|---|

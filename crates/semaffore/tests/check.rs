@@ -686,6 +686,7 @@ fn every_fault_rows() -> Vec<EveryFault> {
             want: vec![
                 "error: flags/a.yaml: dec.disable: decode error at line 3 (named by flagsets/a.yaml)",
                 "error: flags/a.yaml: line 10: badquery.targeting[0]: invalid query (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 1: dec.defaultRule: missing default rule (named by flagsets/a.yaml)",
                 "error: flags/a.yaml: line 6: unknownvar.defaultRule: invalid variation: it does not exist (named by flagsets/a.yaml)",
             ],
         },
@@ -1683,6 +1684,7 @@ fn bootstrap_matrix(marker: &str) -> Vec<Matrix> {
                 "error: bootstrap.yaml: bootstrap file: yaml: flagSets.jitter: invalid value, expected f64 at line 6 column 11",
                 "error: bootstrap.yaml: bootstrap file: yaml: flagSets.maxObjects: expected an integer at line 7 column 15",
                 "error: bootstrap.yaml: bootstrap file: yaml: unknown field `colour`, expected one of `connections`, `exporters`, `cacheDir`, `startTimeout`, `flags`, `flagSets`, `segments`, `server`, `observability`, `evaluation`, `auth`, `notifiers`, `version` at line 2 column 1",
+                "warning: bootstrap: no flag set file was found under flagSets.sources",
             ],
         },
         Matrix {
@@ -1708,6 +1710,7 @@ fn bootstrap_matrix(marker: &str) -> Vec<Matrix> {
                 "error: bootstrap.yaml: bootstrap file: yaml: flags.sources[0]: missing field `connection` at line 8 column 7",
                 "error: bootstrap.yaml: bootstrap file: yaml: flags.sources[1]: unknown field `colour`, expected one of `connection`, `key`, `prefix` at line 9 column 42",
                 "error: bootstrap.yaml: bootstrap file: yaml: flags.sources[2]: missing field `connection` at line 10 column 7",
+                "error: b.yaml: the object does not exist",
             ],
         },
     ]
@@ -1954,6 +1957,157 @@ fn check_tells_every_fault_class_of_every_file_kind() {
         want.sort_unstable();
         if told != want {
             wrong.push(format!("== {}\n{}", row.name, told.join("\n")));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+struct Together {
+    name: &'static str,
+    files: Vec<(&'static str, String)>,
+    // each is a part of one line of standard error
+    told: &'static [&'static str],
+    untold: &'static [&'static str],
+}
+
+fn together_cases(marker: &str) -> Vec<Together> {
+    let boot = |text: String| vec![("bootstrap.yaml", text)];
+    let ignored: Vec<String> = (10..32)
+        .map(|at| format!("  zz{at}: {{x: 1, x: 2}}\n"))
+        .collect();
+    let ignored = ignored.concat();
+    vec![
+        Together {
+            name: "bootstrap: names, connection types, declared checks, rules and wiring",
+            files: boot(
+                "version: 2\nconnections:\n  control: {type: file, path: .}\n  Bad_Name: {type: file, path: .}\n  dyn: {type: dynamodb, table: t, region: r}\n  kin: {type: kinesis}\n  vk: {type: valkey, sentinel: {masterName: m}, addresses: [nohost]}\n  bucket: {type: s3, region: r, bucket: b, caBundleFile: /x, client: {retryMode: legacy}}\n  other: {type: valkey, addresses: ['h:1'], tls: {enable: true, serverName: s}}\nflagSets:\n  jitter: 7\n  sources:\n    - {connection: control, prefix: flagsets/}\n    - {connection: dyn, prefix: d/}\n    - {connection: kin, prefix: k/}\n"
+                    .to_owned(),
+            ),
+            told: &[
+                "connections.Bad_Name: name does not match",
+                "connections.dyn.type: dynamodb",
+                "connections.kin.type: kinesis",
+                "connections.vk.sentinel",
+                "connections.vk.addresses[0]",
+                "flagSets.jitter: expected",
+                "caBundleFile",
+                "retryMode",
+                "tls.serverName",
+            ],
+            untold: &[],
+        },
+        Together {
+            name: "bootstrap: missing fields and broken rules beside values that do not decode",
+            files: boot(format!(
+                "connections:\n  control: {{type: file, path: .}}\n  b: {{type: s3, bucket: x, endpoint: 'ftp://x'}}\nflags:\n  sources:\n    - {{key: a.yaml}}\n    - {{connection: nowhere, key: a.yaml}}\nflagSets:\n  jitter: 7\n  pollInterval: {marker}\n"
+            )),
+            told: &[
+                "missing field `version`",
+                "missing field `region`",
+                "flags.sources[0]: missing field `connection`",
+                "pollInterval",
+                "flagSets.jitter: expected",
+                "connections.b.endpoint",
+                "\"nowhere\" is not a connection",
+            ],
+            untold: &["unwritten", "version 2 required", "connections.b.region"],
+        },
+        Together {
+            name: "flag file: a flag with a value that does not decode is judged by the other rules",
+            files: one(&format!(
+                "f:\n  variations: {{a: 1, b: 2}}\n  disable: {marker}\n  targeting:\n    - 7\n    - {{query: 'a eq 1', variation: zz}}\ng:\n  variations: 7\n  targeting:\n    - {{variation: a}}\nh:\n  variations: {{a: 1, b: 2030-01-01}}\n  defaultRule: {{variation: b}}\ni:\n  variations: {{a: 1}}\n  defaultRule: {{variation: {{}}}}\n"
+            )),
+            told: &[
+                "f.disable: decode error",
+                "f.defaultRule: missing default rule",
+                "line 6: f.targeting[1]: invalid variation: it does not exist",
+                "g.variations: decode error",
+                "g.targeting[0]: each targeting should have a query",
+                "g.defaultRule: missing default rule",
+                "h.variations.b: invalid-value",
+            ],
+            untold: &[
+                "no variation available",
+                "h.defaultRule",
+                "i.defaultRule: impossible",
+            ],
+        },
+        Together {
+            name: "the flag files are checked beside a broken rule of the bootstrap file",
+            files: vec![
+                ("bootstrap.yaml", BOOTSTRAP.replace("flagSets:\n", "flagSets:\n  jitter: 7\n")),
+                ("flagsets/a.yaml", set(PUBLIC, "flags/a.yaml")),
+                ("flags/a.yaml", "f:\n  variations: {a: 1}\n".to_owned()),
+            ],
+            told: &["flagSets.jitter: expected", "f.defaultRule: missing default rule"],
+            untold: &["Valid"],
+        },
+        Together {
+            name: "set file: refused key entries hide no key setting",
+            files: vec![(
+                "flagsets/a.yaml",
+                format!("apiKeys: [{marker}, 5, ' ', {marker}, [1]]\npublic: true\n"),
+            )],
+            told: &[
+                "apiKeys entries must be strings",
+                "apiKeys[4]: apiKeys entries must be strings",
+                "apiKeys[2]: apiKeys must not contain an empty key",
+                "apiKeys[3]: documents[0]",
+                "public: true cannot be combined with apiKeys",
+            ],
+            untold: &["flag set has no API keys"],
+        },
+        Together {
+            name: "set file: a refused public hides no key setting",
+            files: vec![("flagsets/a.yaml", "public: maybe\napiKeys: [' ']\n".to_owned())],
+            told: &[
+                "public: wrong type",
+                "apiKeys[0]: apiKeys must not contain an empty key",
+            ],
+            untold: &["cannot be combined", "flag set has no API keys"],
+        },
+        Together {
+            name: "flag file: nothing below any unknown key is judged",
+            files: one(&format!("{FLAG}{ignored}g:\n  disable: [1]\n")),
+            told: &[
+                "unknown key f.zz29 is ignored",
+                "more unknown keys are not told",
+            ],
+            untold: &["written twice", "unknown key f.zz30"],
+        },
+    ]
+}
+
+#[test]
+fn check_tells_every_fault_at_once() {
+    let marker = marker();
+    let mut wrong = Vec::new();
+    for row in together_cases(&marker) {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+        for (name, text) in &row.files {
+            write(dir.path(), name, text);
+        }
+        let root = dir.path().to_str().unwrap();
+        let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+        assert!(!ran.err.contains(&marker), "{}: {}", row.name, ran.err);
+        let missed: Vec<&str> = row
+            .told
+            .iter()
+            .filter(|part| !ran.err.contains(**part))
+            .copied()
+            .collect();
+        let extra: Vec<&str> = row
+            .untold
+            .iter()
+            .filter(|part| ran.err.contains(**part))
+            .copied()
+            .collect();
+        if !missed.is_empty() || !extra.is_empty() || ran.code == Some(2) {
+            wrong.push(format!(
+                "== {}\nmissed {missed:?}\nextra {extra:?}\n{}",
+                row.name, ran.err
+            ));
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));

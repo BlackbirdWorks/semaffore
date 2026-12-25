@@ -9,6 +9,7 @@ use serde::Deserialize;
 use serde::de::{MapAccess, Visitor};
 use yaml_serde::Value;
 
+use crate::UNWRITTEN;
 use crate::apikey::ApiKey;
 use crate::connection::Connection;
 use crate::error::ConfigError;
@@ -756,10 +757,13 @@ impl std::fmt::Debug for Tracing {
 impl Tracing {
     // Go `validator.observability`: skipPaths entries start with `/`; `otlpEndpoint` is an `http` or `https` URL with a
     // host, no user name or password (the text of the error never quotes it).
-    fn validate(&self) -> Result<(), ConfigError> {
+    // the faults of each of its three settings: a load takes the first of the first that has any
+    fn faults(&self) -> Vec<Vec<ConfigError>> {
+        let mut paths = Vec::new();
+        let mut endpoint_faults = Vec::new();
         for (index, entry) in self.skip_paths.iter().enumerate() {
             if !entry.starts_with('/') {
-                return Err(ConfigError::invalid(
+                paths.push(ConfigError::invalid(
                     format!("observability.tracing.skipPaths[{index}]"),
                     "expected a path that starts with /, an entry ending in * is a prefix",
                 ));
@@ -768,15 +772,17 @@ impl Tracing {
         if let Some(endpoint) = self.otlp_endpoint.as_deref().filter(|e| !e.is_empty())
             && let Some(reason) = otlp_endpoint_problem(endpoint)
         {
-            return Err(ConfigError::invalid(
+            endpoint_faults.push(ConfigError::invalid(
                 "observability.tracing.otlpEndpoint",
                 reason,
             ));
         }
-        if let Some(attributes) = &self.span_attributes {
-            attributes.validate()?;
-        }
-        Ok(())
+        let attributes = match self.span_attributes.as_ref().map(SpanAttributes::validate) {
+            None | Some(Ok(())) => Vec::new(),
+            Some(Err(ConfigError::Many(many))) => many,
+            Some(Err(one)) => vec![one],
+        };
+        vec![paths, endpoint_faults, attributes]
     }
 }
 
@@ -1174,10 +1180,11 @@ impl Bootstrap {
         let mut parsed: Self = ConfigError::read_bootstrap(text)?.ok_or_else(empty)?;
         let AnyKeys(tree) = tree?.ok_or_else(empty)?;
         let (mut errs, sources) = overrides.apply(&mut parsed);
-        match parsed.validate() {
-            Ok(()) => {}
-            Err(ConfigError::Many(many)) => errs.extend(many),
-            Err(one) => errs.push(one),
+        // a load takes the first of what the relay cannot run without
+        let (refused, rules) = parsed.validate_all(false);
+        match refused.into_iter().next() {
+            Some(one) => errs.push(one),
+            None => errs.extend(rules),
         }
         let errs = errs
             .into_iter()
@@ -1190,19 +1197,83 @@ impl Bootstrap {
                 "the bootstrap file has neither flagSets.sources nor flags.sources",
             ));
         }
-        parsed.written = Written {
-            connections: parsed.connections.clone(),
-            allowed_origins: parsed.server.streams.allowed_origins().to_vec(),
-            base_url: parsed
-                .server
-                .ofrep_event_stream
-                .base_url()
-                .map(str::to_owned),
-        };
-        parsed.urls_as_read();
-        parsed.ignored = IgnoredKey::collect(&tree, &parsed);
-        parsed.unusable_connections = Connection::unusable(&tree);
+        parsed.finish(&tree);
         Ok(parsed)
+    }
+
+    /// What a checked file also holds.
+    fn finish(&mut self, tree: &Value) {
+        self.written = Written {
+            connections: self.connections.clone(),
+            allowed_origins: self.server.streams.allowed_origins().to_vec(),
+            base_url: self.server.ofrep_event_stream.base_url().map(str::to_owned),
+        };
+        self.urls_as_read();
+        self.ignored = IgnoredKey::collect(tree, self);
+        self.unusable_connections = Connection::unusable(tree);
+    }
+
+    /// For `semaffore check`: every rule that what decodes of a refused file breaks (names, connection types and the
+    /// rules of the values, the functions [`Bootstrap::from_yaml_with`] takes its first fault from), each as a line,
+    /// and that part of the file. A rule about a value that does not decode, or a field that is not written, is left
+    /// out.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Overrides};
+    ///
+    /// let text = "version: 2\nflagSets:\n  jitter: 7\n  maxObjects: x\n";
+    /// let (rules, _) = Bootstrap::check_rules(text, &Overrides::default());
+    /// assert!(rules.iter().any(|rule| rule.starts_with("flagSets.jitter: ")));
+    /// ```
+    #[must_use]
+    pub fn check_rules(text: &str, overrides: &Overrides) -> (Vec<String>, Option<Self>) {
+        let tree = ConfigError::read_bootstrap::<AnyKeys>(text)
+            .ok()
+            .flatten()
+            .map(|AnyKeys(tree)| tree);
+        let mut errs: Vec<ConfigError> = Vec::new();
+        if let Some(tree) = &tree {
+            errs.extend(bad_names(tree));
+            errs.extend(unusable_used(tree));
+        }
+        let typed: Option<Self> = ConfigError::read_bootstrap(text).ok().flatten();
+        let Some(mut parsed) = typed.or_else(|| ConfigError::partial(text, true)) else {
+            return (errs.iter().map(ToString::to_string).collect(), None);
+        };
+        let (overridden, sources) = overrides.apply(&mut parsed);
+        errs.extend(overridden);
+        let (refused, rules) = parsed.validate_all(true);
+        errs.extend(refused);
+        errs.extend(rules);
+        if !parsed.has_flag_sources() {
+            errs.push(ConfigError::invalid(
+                "flagSets",
+                "the bootstrap file has neither flagSets.sources nor flags.sources",
+            ));
+        }
+        let lost = refused_paths(&Self::read_faults(text));
+        let told = errs
+            .into_iter()
+            .map(|error| error.naming(&sources).to_string())
+            .filter(|line| {
+                let path = line
+                    .split_once(": ")
+                    .map_or(line.as_str(), |(path, _)| path);
+                // the reader names no path for a connection that is not declared
+                let whole = |at: &String| {
+                    at.strip_prefix("connections")
+                        .is_some_and(|name| name.rfind('.') == Some(0) || name.is_empty())
+                };
+                let lacks = path == "connection" && lost.iter().any(whole);
+                !line.contains(UNWRITTEN) && !lacks && !lost.iter().any(|at| related(path, at))
+            })
+            .collect();
+        if let Some(tree) = &tree {
+            parsed.finish(tree);
+        }
+        (told, Some(parsed))
     }
 
     /// Every value of a bootstrap file that does not decode, with its key path and line, never a value; empty for a
@@ -1321,15 +1392,18 @@ impl Bootstrap {
         unknown.into_iter().zip(lines).collect()
     }
 
-    /// Every failure, in the order of the checks, as semaphore's `validate` collects them (`v.failf`).
-    fn validate(&self) -> Result<(), ConfigError> {
+    /// Every failure, in the order of the checks, as semaphore's `validate` collects them (`v.failf`): first what the
+    /// relay cannot run without, then the broken rules. With `every`, the blocks that a load stops at the first fault
+    /// of are told whole.
+    fn validate_all(&self, every: bool) -> (Vec<ConfigError>, Vec<ConfigError>) {
+        let mut refused: Vec<ConfigError> = Vec::new();
         let mut errs: Vec<ConfigError> = Vec::new();
         if self.version != VERSION {
             errs.push(ConfigError::invalid("version", "version 2 required"));
         }
         let known = |name: &str| self.connections.contains_key(name);
         for (name, connection) in &self.connections {
-            connection.check_declared(&shown_key(name), &mut errs)?;
+            connection.check_declared(&shown_key(name), &mut errs, &mut refused);
         }
         for (_, connection) in self.connection_refs() {
             if !known(connection) {
@@ -1360,7 +1434,7 @@ impl Bootstrap {
                 ));
             }
         }
-        self.validate_served_keys(&mut errs);
+        self.validate_served_keys(&mut errs, every);
         for (index, key) in self.auth.admin_keys.iter().enumerate() {
             match key {
                 AdminKey::Plain(key) if key.expose().is_empty() => {
@@ -1377,7 +1451,7 @@ impl Bootstrap {
                 AdminKey::Plain(_) => {}
             }
         }
-        ConfigError::collect(errs)
+        (refused, errs)
     }
 
     /// `flagSets`: the polling bounds and the sources (`validate_refs.go`: `pollingBounds`, `flagSets`, `sourceKey`).
@@ -1451,22 +1525,30 @@ impl Bootstrap {
     }
 
     /// The tracing section and the server keys that this relay does not serve.
-    fn validate_served_keys(&self, errs: &mut Vec<ConfigError>) {
-        if let Some(tracing) = &self.observability.tracing
-            && let Err(err) = tracing.validate()
-        {
-            match err {
-                ConfigError::Many(many) => errs.extend(many),
-                one @ (ConfigError::Yaml(_)
-                | ConfigError::Read(_)
-                | ConfigError::NotSupported { .. }
-                | ConfigError::SetFileKeys { .. }
-                | ConfigError::Invalid { .. }) => errs.push(one),
-            }
+    fn validate_served_keys(&self, errs: &mut Vec<ConfigError>, every: bool) {
+        let mut take = |found: Vec<ConfigError>| {
+            errs.extend(found.into_iter().take(if every { usize::MAX } else { 1 }));
+        };
+        if let Some(tracing) = &self.observability.tracing {
+            let blocks = tracing
+                .faults()
+                .into_iter()
+                .filter(|found| !found.is_empty());
+            blocks.take(if every { 3 } else { 1 }).for_each(&mut take);
         }
-        if let Err(err) = self.refuse_unserved_server_keys() {
-            errs.push(err);
+        let server = &self.server;
+        let mut unserved: Vec<ConfigError> = [
+            (server.unix_socket_path.is_some(), "server.unixSocketPath"),
+            (server.unix_socket_mode.is_some(), "server.unixSocketMode"),
+        ]
+        .into_iter()
+        .filter(|(set, _)| *set)
+        .map(|(_, key)| ConfigError::not_supported(key))
+        .collect();
+        for (index, listener) in server.listeners.iter().enumerate() {
+            unserved.extend(listener.tls_faults(&format!("server.listeners[{index}]")));
         }
+        take(unserved);
     }
 
     /// `server.configSync.minInterval` (`server_settings.go`: `configSync`): from 1s, at most the wait of a request,
@@ -1544,25 +1626,7 @@ fn trim_fraction(value: u128, unit: u128) -> String {
     format!("{whole}.{}", fraction.trim_end_matches('0'))
 }
 
-impl Bootstrap {
-    /// A `server` key that semaphore serves and semaffore does not is refused by its path, never ignored: an operator who
-    /// asked for a unix socket must not get a plain TCP listener. The text holds the path, never a value.
-    fn refuse_unserved_server_keys(&self) -> Result<(), ConfigError> {
-        let server = &self.server;
-        for (set, key) in [
-            (server.unix_socket_path.is_some(), "server.unixSocketPath"),
-            (server.unix_socket_mode.is_some(), "server.unixSocketMode"),
-        ] {
-            if set {
-                return Err(ConfigError::not_supported(key));
-            }
-        }
-        for (index, listener) in server.listeners.iter().enumerate() {
-            listener.validate_tls(&format!("server.listeners[{index}]"))?;
-        }
-        Ok(())
-    }
-}
+impl Bootstrap {}
 
 /// The most hosts of `tls.selfSigned.hosts` (`maxSelfSignedHosts`).
 const MAX_SELF_SIGNED_HOSTS: usize = 32;
@@ -1604,40 +1668,42 @@ impl Listener {
     }
 
     /// The protocols and the `tls` block (`validate_listener_tls.go`): `h2` is TLS (with a generated certificate when the
-    /// listener gives none), `h2c` is cleartext and refuses both. The first failure is returned, never a value.
-    fn validate_tls(&self, base: &str) -> Result<(), ConfigError> {
+    /// listener gives none), `h2c` is cleartext and refuses both. Every failure, a load takes the first; never a value.
+    fn tls_faults(&self, base: &str) -> Vec<ConfigError> {
+        let mut found = Vec::new();
         let with_h2 = self.protocols.contains(&Protocol::H2);
         for (index, proto) in self.protocols.iter().enumerate() {
             let path = format!("{base}.protocols[{index}]");
             if let Some(first) = self.protocols.iter().position(|p| p == proto)
                 && first != index
             {
-                return Err(ConfigError::invalid(
-                    path,
+                found.push(ConfigError::invalid(
+                    path.clone(),
                     format!("same protocol as protocols[{first}]"),
                 ));
             }
             if *proto == Protocol::H2c && (self.tls.is_some() || with_h2) {
-                return Err(ConfigError::invalid(
+                found.push(ConfigError::invalid(
                     path,
                     "h2c is HTTP/2 over cleartext: not with tls or h2 (use h2)",
                 ));
             }
         }
-        self.tls
-            .as_ref()
-            .map_or(Ok(()), |tls| tls.validate(&format!("{base}.tls")))
+        if let Some(tls) = &self.tls {
+            tls.faults(&format!("{base}.tls"), &mut found);
+        }
+        found
     }
 }
 
 impl Tls {
-    fn validate(&self, base: &str) -> Result<(), ConfigError> {
+    fn faults(&self, base: &str, found: &mut Vec<ConfigError>) {
         let files = self.cert_file.as_deref().is_some_and(|f| !f.is_empty())
             || self.key_file.as_deref().is_some_and(|f| !f.is_empty());
         let refs = self.cert.as_ref().is_some_and(Secret::is_set)
             || self.key.as_ref().is_some_and(Secret::is_set);
         if files && refs {
-            return Err(ConfigError::invalid(
+            found.push(ConfigError::invalid(
                 base,
                 "one source only: certFile and keyFile, or cert and key, or none for a self-signed certificate",
             ));
@@ -1646,7 +1712,7 @@ impl Tls {
         let key_file = self.key_file.as_deref().is_some_and(|f| !f.is_empty());
         if cert_file != key_file {
             let missing = if cert_file { "keyFile" } else { "certFile" };
-            return Err(ConfigError::invalid(
+            found.push(ConfigError::invalid(
                 format!("{base}.{missing}"),
                 "certFile and keyFile go together",
             ));
@@ -1655,7 +1721,7 @@ impl Tls {
         let key = self.key.as_ref().is_some_and(Secret::is_set);
         if cert != key {
             let missing = if cert { "key" } else { "cert" };
-            return Err(ConfigError::invalid(
+            found.push(ConfigError::invalid(
                 format!("{base}.{missing}"),
                 "cert and key go together",
             ));
@@ -1663,9 +1729,9 @@ impl Tls {
         for (name, secret) in [("cert", &self.cert), ("key", &self.key)] {
             if let Some(secret) = secret {
                 let path = format!("{base}.{name}");
-                secret.check(&path)?;
+                found.extend(secret.check(&path).err());
                 if secret.from_file.as_deref().is_some_and(|f| !f.is_empty()) {
-                    return Err(ConfigError::invalid(
+                    found.push(ConfigError::invalid(
                         path,
                         "fromFile is not accepted here: use certFile and keyFile, which are read again when the files change",
                     ));
@@ -1674,43 +1740,41 @@ impl Tls {
         }
         if let Some(self_signed) = &self.self_signed {
             if files || refs {
-                return Err(ConfigError::invalid(
+                found.push(ConfigError::invalid(
                     format!("{base}.selfSigned"),
                     "only without certFile, keyFile, cert and key",
                 ));
             }
-            self_signed.validate(&format!("{base}.selfSigned.hosts"))?;
+            self_signed.faults(&format!("{base}.selfSigned.hosts"), found);
         }
         // `applyDefaults` (`defaults.go`) turns an empty minVersion into 1.2 before the check
         if let Some(version) = self.min_version.as_deref().filter(|v| !v.is_empty())
             && !matches!(version, "1.2" | "1.3")
         {
-            return Err(ConfigError::invalid(
+            found.push(ConfigError::invalid(
                 format!("{base}.minVersion"),
                 "expected one of: 1.2, 1.3",
             ));
         }
-        Ok(())
     }
 }
 
 impl SelfSigned {
-    fn validate(&self, path: &str) -> Result<(), ConfigError> {
+    fn faults(&self, path: &str, found: &mut Vec<ConfigError>) {
         if self.hosts.len() > MAX_SELF_SIGNED_HOSTS {
-            return Err(ConfigError::invalid(
+            found.push(ConfigError::invalid(
                 path,
                 format!("expected at most {MAX_SELF_SIGNED_HOSTS} hosts"),
             ));
         }
         for (index, host) in self.hosts.iter().enumerate() {
             if host.parse::<std::net::IpAddr>().is_err() && !valid_host_name(host) {
-                return Err(ConfigError::invalid(
+                found.push(ConfigError::invalid(
                     format!("{path}[{index}]"),
                     "expected a DNS name or an IP address",
                 ));
             }
         }
-        Ok(())
     }
 }
 
@@ -1753,6 +1817,10 @@ fn used_connections(root: &Value) -> Vec<&str> {
 /// `validator.name` (`validate.go`): the one rule for the name of a connection and of an exporter, of any type or kind.
 /// A secret written where a name belongs (`password:value`) breaks it, and is told up to its `:`.
 fn refuse_bad_names(root: &Value) -> Result<(), ConfigError> {
+    ConfigError::collect(bad_names(root))
+}
+
+fn bad_names(root: &Value) -> Vec<ConfigError> {
     let mut errs = Vec::new();
     for block in ["connections", "exporters"] {
         let mut names: Vec<&str> = IgnoredKey::get(root, block)
@@ -1776,19 +1844,53 @@ fn refuse_bad_names(root: &Value) -> Result<(), ConfigError> {
             ));
         }
     }
-    ConfigError::collect(errs)
+    errs
 }
 
 // A connection of a type with no adapter cannot be ignored when flags or usage counts need it: the relay would serve
 // without those flags, or lose the counts, while it reports ready.
 fn refuse_unusable(root: &Value) -> Result<(), ConfigError> {
+    unusable_used(root).into_iter().next().map_or(Ok(()), Err)
+}
+
+fn unusable_used(root: &Value) -> Vec<ConfigError> {
     let used = used_connections(root);
-    for (name, kind) in Connection::unusable(root) {
-        if used.contains(&name.as_str()) {
-            return Err(ConfigError::not_supported(format!(
-                "connections.{name}.type: {kind}"
-            )));
-        }
-    }
-    Ok(())
+    Connection::unusable(root)
+        .into_iter()
+        .filter(|(name, _)| used.contains(&name.as_str()))
+        .map(|(name, kind)| {
+            ConfigError::not_supported(format!("connections.{}.type: {kind}", shown_key(&name)))
+        })
+        .collect()
+}
+
+/// The key paths of the values that [`Bootstrap::read_faults`] tells as not read.
+fn refused_paths(faults: &[String]) -> Vec<String> {
+    faults
+        .iter()
+        .filter_map(|fault| {
+            let fault = fault.strip_prefix("yaml: ").unwrap_or(fault);
+            let (path, what) = fault.split_once(": ")?;
+            if path.contains(' ') {
+                return None;
+            }
+            let lacking = what
+                .strip_prefix("missing field `")
+                .and_then(|rest| rest.split_once('`'));
+            // the reader places the list of a `sentinel` block at its connection, whose own list is written
+            if lacking.is_some_and(|(field, _)| field == "addresses") {
+                return None;
+            }
+            Some(lacking.map_or_else(|| path.to_owned(), |(field, _)| format!("{path}.{field}")))
+        })
+        .collect()
+}
+
+/// Is one of the two key paths the other or a part of it?
+fn related(one: &str, other: &str) -> bool {
+    let within = |a: &str, b: &str| {
+        a.strip_prefix(b)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+    };
+    within(one, other) || within(other, one)
 }

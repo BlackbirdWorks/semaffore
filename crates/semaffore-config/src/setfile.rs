@@ -40,6 +40,9 @@ fn set_text<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Err
     Option::<String>::deserialize(from).map(|text| text.filter(|text| !text.is_empty()))
 }
 
+/// The faults of the key settings, each with its key path.
+type KeyFaults = Vec<(String, &'static str)>;
+
 /// A flag set file as the relay reads it from a source: strict, one document.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -204,6 +207,40 @@ impl SetFile {
             faults.push(("apiKeys".to_owned(), NO_KEYS));
         }
         faults
+    }
+
+    /// The key settings of a text whose `apiKeys` or `public` does not decode (`refused`, in that order): every fault
+    /// of what does read, with its key path, and each key that reads with its place in the list.
+    ///
+    /// ```
+    /// use semaffore_config::SetFile;
+    ///
+    /// let (faults, keys) = SetFile::unread_key_settings("apiKeys: [' ', 5]\npublic: true\n", [true, false]);
+    /// assert_eq!((faults.len(), keys.len()), (2, 1));
+    /// ```
+    #[must_use]
+    pub fn unread_key_settings(
+        text: &str,
+        [keys_refused, public_refused]: [bool; 2],
+    ) -> (KeyFaults, Vec<(usize, ApiKey)>) {
+        let [items] = ConfigError::set_file_items::<StrictKey, 1>(text, ["apiKeys"]);
+        let keys: Vec<(usize, ApiKey)> = items
+            .into_iter()
+            .map(|(at, key)| (at, ApiKey::from(key.0)))
+            .collect();
+        let [written] = ConfigError::set_file_items::<yaml_serde::Value, 1>(text, ["apiKeys"]);
+        let public = Self::partial(text).is_some_and(|set| set.public);
+        let mut faults: Vec<(String, &'static str)> = keys
+            .iter()
+            .filter(|(_, key)| key.expose().trim().is_empty())
+            .map(|(at, _)| (format!("apiKeys[{at}]"), EMPTY_KEY))
+            .collect();
+        if public && !written.is_empty() {
+            faults.push(("public".to_owned(), PUBLIC_AND_KEYS));
+        } else if !public && written.is_empty() && !keys_refused && !public_refused {
+            faults.push(("apiKeys".to_owned(), NO_KEYS));
+        }
+        (faults, keys)
     }
 
     /// What can be read of a text that does not decode, without the values that are refused.

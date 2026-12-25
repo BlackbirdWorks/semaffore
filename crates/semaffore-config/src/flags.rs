@@ -486,8 +486,9 @@ impl Flags {
         Self::read_each(text).1
     }
 
-    /// Each flag decoded on its own: the flags that decode, to be judged by the flag check, and the faults of the
-    /// others as [`Self::read_faults`] tells them, a value that only the flag check refuses among them.
+    /// Each flag decoded on its own: every flag that can be read, without the values that are refused, to be judged by
+    /// the flag check, and the faults as [`Self::read_faults`] tells them, a value that only the flag check refuses
+    /// among them.
     ///
     /// # Examples
     ///
@@ -495,7 +496,7 @@ impl Flags {
     /// use semaffore_config::Flags;
     ///
     /// let (flags, faults) = Flags::read_each("a: {targeting: 1}\nb: {}\n");
-    /// assert_eq!((flags.0.len(), faults.len()), (1, 1));
+    /// assert_eq!((flags.0.len(), faults.len()), (2, 1));
     /// ```
     #[must_use]
     pub fn read_each(text: &str) -> (Self, Vec<String>) {
@@ -520,10 +521,9 @@ impl Flags {
             for (name, part) in parts {
                 let judged = yamltree::judge::<Flag>(&mut tree, &part);
                 tree.forget_ignored(&part, &mut faults);
-                let sound = judged.faults.is_empty();
                 let more = judged.more.then(|| yamltree::more_faults(&part));
                 faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
-                if let Some(flag) = judged.value.filter(|_| sound) {
+                if let Some(flag) = judged.value {
                     flags.insert(name, flag);
                 }
                 faults.extend(more);
@@ -773,34 +773,6 @@ impl SegmentsDocument {
                 tree.unknown_keys()
             },
         )
-    }
-
-    /// The line each definition writes its `connection` on (its own line without one), in the order of
-    /// [`Self::segments`].
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_config::SegmentsDocument;
-    ///
-    /// let text = "segments:\n  - name: a\n    connection: main\n";
-    /// assert_eq!(SegmentsDocument::connection_lines(text), [Some(3)]);
-    /// ```
-    #[must_use]
-    pub fn connection_lines(text: &str) -> Vec<Option<usize>> {
-        let Ok(tree) = Self::tree(text) else {
-            return Vec::new();
-        };
-        let list = tree
-            .root_parts(true)
-            .into_iter()
-            .flatten()
-            .find(|(name, _)| name == "segments");
-        list.and_then(|(_, list)| tree.item_parts(&list))
-            .unwrap_or_default()
-            .iter()
-            .map(|part| tree.line_in(part, "connection"))
-            .collect()
     }
 
     fn tree(text: &str) -> Result<yamltree::Tree, ConfigError> {

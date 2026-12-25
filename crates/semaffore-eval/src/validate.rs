@@ -146,13 +146,45 @@ const MAX_PROGRESSIVE_PERCENTAGE: f64 = 100.0;
 /// ```
 #[must_use]
 pub fn validate_flag_file(flags: &Flags) -> Vec<FlagFinding> {
+    judged(flags, false)
+}
+
+/// Every problem of every flag, for a check.
+///
+/// What [`validate_flag_file`] stops a flag at (no variation, a broken
+/// variation, no default rule, the first fault of a rule) hides nothing here, so no problem shows only after another is
+/// mended. The findings of a flag begin with its first one of [`validate_flag_file`].
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_config::Flags;
+/// use semaffore_eval::{every_flag_fault, validate_flag_file};
+///
+/// let flags = Flags::from_yaml_noting("f: {variations: {a: 1}, targeting: [{variation: a}]}")?.0;
+/// assert_eq!(validate_flag_file(&flags).len(), 1);
+/// assert_eq!(every_flag_fault(&flags).len(), 2);
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
+#[must_use]
+pub fn every_flag_fault(flags: &Flags) -> Vec<FlagFinding> {
+    judged(flags, true)
+}
+
+fn judged(flags: &Flags, every: bool) -> Vec<FlagFinding> {
     let mut out = Vec::new();
+    let none = Variations::default();
     for (key, flag) in &flags.0 {
-        let mut found = validate_flag(flag);
-        if let Some(variations) = flag.variations().filter(|v| !v.is_empty()) {
-            check_steps(flag, variations, &mut found);
+        let mut found = validate_flag(flag, every);
+        let variations = flag.variations().filter(|v| !v.is_empty());
+        if every || variations.is_some() {
+            check_steps(flag, variations.unwrap_or(&none), &mut found);
         }
-        for (path, kind) in found {
+        // without a variation every name is unknown: the one fault says it
+        if variations.is_none() {
+            found.list.retain(|(_, kind)| !names_a_variation(kind));
+        }
+        for (path, kind) in found.list {
             out.push(FlagFinding {
                 flag: key.clone(),
                 path,
@@ -163,7 +195,43 @@ pub fn validate_flag_file(flags: &Flags) -> Vec<FlagFinding> {
     out
 }
 
-type Found = Vec<(String, FindingKind)>;
+/// What is found of one flag. A load stops a part at its first fault; a check (`every`) goes on.
+struct Found {
+    list: Vec<(String, FindingKind)>,
+    every: bool,
+}
+
+impl Found {
+    const fn new(every: bool) -> Self {
+        Self {
+            list: Vec::new(),
+            every,
+        }
+    }
+
+    fn push(&mut self, finding: (String, FindingKind)) {
+        self.list.push(finding);
+    }
+
+    const fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    /// Is the part that found more than `before` ends at it?
+    const fn stops(&self, before: usize) -> bool {
+        !self.every && self.list.len() > before
+    }
+}
+
+const fn names_a_variation(kind: &FindingKind) -> bool {
+    matches!(
+        kind,
+        FindingKind::InvalidVariation(_)
+            | FindingKind::PercentageVariationUnknown(_)
+            | FindingKind::ProgressiveEndVariationUnknown(_)
+            | FindingKind::ProgressiveInitialVariationUnknown(_)
+    )
+}
 
 const fn type_name(value: &Value) -> &'static str {
     match value {
@@ -259,10 +327,16 @@ fn check_variations(variations: &Variations, found: &mut Found) {
                 "variations".to_owned(),
                 FindingKind::NilVariationValue(name.to_owned()),
             ));
+            if found.every {
+                continue;
+            }
             return;
         }
         if let Some(kind) = servable(value) {
             found.push((format!("variations.{name}"), kind));
+            if found.every {
+                continue;
+            }
             return;
         }
         let current = type_name(value);
@@ -285,6 +359,7 @@ fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &m
         found.push((path.to_owned(), FindingKind::PercentagesEmpty));
         return;
     }
+    let before = found.len();
     let mut sum = 0.0_f64;
     for (name, share) in percentages {
         if *share < 0.0 || !share.is_finite() {
@@ -294,6 +369,9 @@ fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &m
                     "variation {name} has a negative or non-finite percentage"
                 )),
             ));
+            if found.every {
+                continue;
+            }
             return;
         }
         sum += share;
@@ -302,8 +380,15 @@ fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &m
                 path.to_owned(),
                 FindingKind::PercentageVariationUnknown(name.clone()),
             ));
+            if found.every {
+                continue;
+            }
             return;
         }
+    }
+    // of shares that are refused, no sum is told
+    if found.len() > before {
+        return;
     }
     if sum == 0.0 {
         found.push((path.to_owned(), FindingKind::PercentageSumZero));
@@ -320,57 +405,43 @@ fn check_progressive(rule: &Rule, variations: &Variations, path: &str, found: &m
         found.push((path.to_owned(), FindingKind::ProgressiveStepsRequired));
         return;
     };
+    let before = found.len();
+    let mut tell = |kind| found.push((path.to_owned(), kind));
+    let invalid = |what: &str| FindingKind::InvalidPercentage(what.to_owned());
+    let mut faults = Vec::new();
     for step in [initial, end] {
         if step.date.is_none() {
-            found.push((path.to_owned(), FindingKind::ProgressiveDateRequired));
-            return;
+            faults.push(FindingKind::ProgressiveDateRequired);
         }
         if step.variation.is_none() {
-            found.push((path.to_owned(), FindingKind::ProgressiveVariationRequired));
-            return;
+            faults.push(FindingKind::ProgressiveVariationRequired);
         }
     }
     let initial_pct = initial.percentage.unwrap_or(0.0);
-    if initial_pct < 0.0 || !initial_pct.is_finite() {
-        found.push((
-            path.to_owned(),
-            FindingKind::InvalidPercentage("initial step percentage".to_owned()),
-        ));
-        return;
-    }
-    if initial_pct > MAX_PROGRESSIVE_PERCENTAGE {
-        found.push((
-            path.to_owned(),
-            FindingKind::InvalidPercentage("initial step percentage is above 100".to_owned()),
-        ));
-        return;
-    }
     let end_pct = end.percentage.unwrap_or(0.0);
+    if initial_pct < 0.0 || !initial_pct.is_finite() {
+        faults.push(invalid("initial step percentage"));
+    } else if initial_pct > MAX_PROGRESSIVE_PERCENTAGE {
+        faults.push(invalid("initial step percentage is above 100"));
+    }
     if end_pct < 0.0 || !end_pct.is_finite() {
-        found.push((
-            path.to_owned(),
-            FindingKind::InvalidPercentage("end step percentage".to_owned()),
-        ));
-        return;
+        faults.push(invalid("end step percentage"));
+    } else if end_pct < initial_pct {
+        faults.push(FindingKind::RolloutInitialNotLowerThanEnd);
     }
-    if end_pct < initial_pct {
-        found.push((path.to_owned(), FindingKind::RolloutInitialNotLowerThanEnd));
-        return;
-    }
-    let end_variation = end.variation.clone().unwrap_or_default();
-    if !variations.contains_key(&end_variation) {
-        found.push((
-            path.to_owned(),
-            FindingKind::ProgressiveEndVariationUnknown(end_variation),
-        ));
-        return;
-    }
-    let initial_variation = initial.variation.clone().unwrap_or_default();
-    if !variations.contains_key(&initial_variation) {
-        found.push((
-            path.to_owned(),
-            FindingKind::ProgressiveInitialVariationUnknown(initial_variation),
-        ));
+    let unknown = |step: &ProgressiveRolloutStep| {
+        step.variation
+            .clone()
+            .filter(|name| !variations.contains_key(name))
+    };
+    faults.extend(unknown(end).map(FindingKind::ProgressiveEndVariationUnknown));
+    faults.extend(unknown(initial).map(FindingKind::ProgressiveInitialVariationUnknown));
+    faults.into_iter().for_each(&mut tell);
+    // a load tells the first of them
+    if !found.every {
+        found
+            .list
+            .truncate(before.saturating_add(1).min(found.list.len()));
     }
 }
 
@@ -432,11 +503,13 @@ fn check_rule(
     }
     if rule.percentage.is_none() && rule.progressive_rollout.is_none() && rule.variation.is_none() {
         found.push((path.to_owned(), FindingKind::ImpossibleToReturnValue));
-        return;
+        if !found.every {
+            return;
+        }
     }
     let before = found.len();
     check_query(rule, is_default, path, found);
-    if found.len() > before {
+    if found.stops(before) {
         return;
     }
     check_percentages(rule, variations, path, found);
@@ -503,7 +576,7 @@ fn check_scheduled(flag: &Flag, variations: &Variations, found: &mut Found) {
             continue;
         }
         let path = format!("scheduledRollout[{index}]");
-        let mut judged = Found::new();
+        let mut judged = Found::new(found.every);
         if let (true, Some(rule)) = (touched_default, &merged.default_rule) {
             check_rollout_complete(rule, variations, "defaultRule", &mut judged);
         }
@@ -517,9 +590,11 @@ fn check_scheduled(flag: &Flag, variations: &Variations, found: &mut Found) {
                 check_rollout_complete(rule, variations, "targeting", &mut judged);
             }
         }
-        if let Some((_, kind)) = judged.into_iter().next() {
-            found.push((path, kind));
-            return;
+        for (_, kind) in judged.list {
+            found.push((path.clone(), kind));
+            if !found.every {
+                return;
+            }
         }
     }
 }
@@ -543,9 +618,14 @@ fn check_steps(flag: &Flag, flag_variations: &Variations, found: &mut Found) {
         let path = format!("scheduledRollout[{index}]");
         let own = step.variations.as_ref().filter(|v| !v.is_empty());
         if let Some(variations) = own {
-            let mut judged = Found::new();
+            let mut judged = Found::new(found.every);
             check_variations(variations, &mut judged);
-            found.extend(judged.into_iter().map(|(_, kind)| (path.clone(), kind)));
+            found.list.extend(
+                judged
+                    .list
+                    .into_iter()
+                    .map(|(_, kind)| (path.clone(), kind)),
+            );
         }
         let variations = own.unwrap_or(flag_variations);
         let default = step.default_rule.iter().map(|rule| (rule, true));
@@ -631,31 +711,37 @@ fn check_span_attributes(flag: &Flag, found: &mut Found) {
     }
 }
 
-fn validate_flag(flag: &Flag) -> Found {
-    let mut found = Found::new();
+fn validate_flag(flag: &Flag, every: bool) -> Found {
+    let mut found = Found::new(every);
     let empty = Variations::default();
     let variations = flag.variations().unwrap_or(&empty);
     if variations.is_empty() {
         found.push(("variations".to_owned(), FindingKind::NoVariations));
+    }
+    if found.stops(0) {
         return found;
     }
     check_variations(variations, &mut found);
-    if !found.is_empty() {
+    if found.stops(0) {
         return found;
     }
     check_finite(flag, &mut found);
-    if !found.is_empty() {
+    if found.stops(0) {
         return found;
     }
-    let Some(default) = &flag.default_rule else {
+    if flag.default_rule.is_none() {
         found.push(("defaultRule".to_owned(), FindingKind::MissingDefaultRule));
-        return found;
-    };
-    check_span_attributes(flag, &mut found);
-    if !found.is_empty() {
+    }
+    if found.stops(0) {
         return found;
     }
-    check_rule(default, true, variations, "defaultRule", &mut found);
+    check_span_attributes(flag, &mut found);
+    if found.stops(0) {
+        return found;
+    }
+    if let Some(default) = &flag.default_rule {
+        check_rule(default, true, variations, "defaultRule", &mut found);
+    }
     let mut names: Vec<&str> = Vec::new();
     for (i, rule) in flag.targeting.iter().flatten().enumerate() {
         let path = format!("targeting[{i}]");
