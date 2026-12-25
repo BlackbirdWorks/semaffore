@@ -136,6 +136,11 @@ impl Held {
         self.find(segments, name).map(|set| set.members.as_ref())
     }
 
+    /// No segment of the flag set is a snapshot segment.
+    pub(super) const fn is_empty(&self) -> bool {
+        self.groups.is_empty()
+    }
+
     /// The hash of the set of a snapshot segment; none for another segment.
     pub(super) fn hash(&self, segments: &Arc<Segments>, name: &str) -> Option<u64> {
         self.find(segments, name).map(|set| set.hash)

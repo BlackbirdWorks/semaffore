@@ -133,6 +133,9 @@ pub fn start(
     };
     let feed = Arc::new(ChangeFeed::new());
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+    if let Some(in_process) = &clients.in_process {
+        registry.follow_members(in_process.limits.clone());
+    }
     let mut tasks = Vec::new();
     if let Some(hub) = clients.sse {
         let lane = feed.subscribe(Transport::Sse);
@@ -184,6 +187,8 @@ async fn tick(served: Served, mut stopped: watch::Receiver<bool>) {
         let now = served.clock.now();
         let tracer = served.tracer.as_ref();
         tick_once(&mut schedule, &served.registry, now, tracer);
+        // semaphore `SnapshotChanged`: the streams are told of new snapshot members within one tick
+        guarded_call("snapshot members", || served.registry.retell_members());
         tokio::select! {
             _ = stopped.wait_for(|stop| *stop) => return,
             () = TimerWaiter.wait(SCHEDULE_TICK) => {}

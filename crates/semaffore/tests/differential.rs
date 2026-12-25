@@ -2237,12 +2237,21 @@ async fn sse_alike(streams: &mut [Blocks], what: &str) -> String {
 
 /// The next message of each socket, the same from both relays.
 async fn sockets_alike(sockets: &mut [WebSocket], what: &str) {
+    sockets_told(sockets, what, "f").await;
+}
+
+/// The next message of each socket, the same from both relays, and about `flag`.
+async fn sockets_told(sockets: &mut [WebSocket], what: &str, flag: &str) {
     let mut told = Vec::new();
     for socket in sockets {
         told.push(web_socket_text(socket, what).await);
     }
     assert_eq!(told[1], told[0], "{what}");
-    assert!(told[0].contains("\"f\""), "{what}: {}", told[0]);
+    assert!(
+        told[0].contains(&format!("\"{flag}\"")),
+        "{what}: {}",
+        told[0]
+    );
 }
 
 /// Both relays over one folder of files: the frames of the SSE stream for a change and for a scheduled date, the
@@ -2257,6 +2266,57 @@ async fn both_relays_stream_changes_alike() {
 #[tokio::test]
 async fn both_relays_stream_definitions_alike() {
     stream_changes_alike(true).await;
+}
+
+/// A Valkey server whose snapshot segment `snap` the Go SDK writes.
+struct Audience {
+    // held for its container
+    _rig: Rig,
+    port: u16,
+    writer: SdkWriter,
+}
+
+impl Audience {
+    async fn start() -> Self {
+        let mut rig = Rig::default();
+        let port = free_port();
+        let id = docker(&[
+            "run",
+            "--label",
+            &semaffore_testhelpers::containers::owned(),
+            "--rm",
+            "-d",
+            "--network",
+            "host",
+            VALKEY_IMAGE,
+            "valkey-server",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+        ]);
+        assert!(!id.is_empty(), "no valkey container");
+        rig.containers.push(id.clone());
+        let audience = Self {
+            _rig: rig,
+            port,
+            writer: SdkWriter::build(),
+        };
+        // the client of the writer connects once the server answers
+        wait_for("valkey", String::new, async || {
+            docker(&["exec", &id, "valkey-cli", "-p", &port.to_string(), "PING"]) == "PONG"
+        })
+        .await;
+        audience.put(&["alice"]);
+        audience
+    }
+
+    fn put(&self, members: &[&str]) {
+        let step = serde_json::json!(
+            {"op": "set", "segment": "snap", "mode": "snapshot", "members": members}
+        );
+        assert_eq!(self.writer.run(self.port, &[step]).len(), 1, "one answer");
+    }
 }
 
 #[expect(
@@ -2283,10 +2343,27 @@ async fn stream_changes_alike(in_process: bool) {
     let flags = dir.path().join("flags/main.yaml");
     let flag = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
     replace_file(&flags, flag);
+    // with in-process evaluation on, also a snapshot segment, whose members a Valkey server holds
+    let audience = if in_process {
+        Some(Audience::start().await)
+    } else {
+        None
+    };
+    let snapshot = if in_process {
+        "  - {name: snap, connection: audiences, mode: snapshot}\n"
+    } else {
+        ""
+    };
     replace_file(
         &dir.path().join("flags/segments.yaml"),
-        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [u1, u2]}\n",
+        &format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: beta, members: [u1, u2]}}\n{snapshot}"
+        ),
     );
+    let audiences = audience.as_ref().map_or_else(String::new, |audience| {
+        let port = audience.port;
+        format!("  audiences: {{type: valkey, addresses: [\"127.0.0.1:{port}\"]}}\n")
+    });
     replace_file(
         &dir.path().join("flagsets/diff.yaml"),
         &format!(
@@ -2297,7 +2374,7 @@ async fn stream_changes_alike(in_process: bool) {
     let others = |value: u8| {
         if in_process {
             format!(
-                "s:\n  variations: {{a: {value}, b: 2}}\n  targeting:\n    - query: targetingKey in segment(\"beta\")\n      variation: b\n  defaultRule: {{variation: a}}\nw:\n  variations: {{a: 500000000{value}}}\n  defaultRule: {{variation: a}}\n"
+                "z:\n  variations: {{a: 1, b: 2}}\n  targeting:\n    - query: targetingKey in segment(\"snap\")\n      variation: b\n  defaultRule: {{variation: a}}\ns:\n  variations: {{a: {value}, b: 2}}\n  targeting:\n    - query: targetingKey in segment(\"beta\")\n      variation: b\n  defaultRule: {{variation: a}}\nw:\n  variations: {{a: 500000000{value}}}\n  defaultRule: {{variation: a}}\n"
             )
         } else {
             String::new()
@@ -2318,7 +2395,7 @@ async fn stream_changes_alike(in_process: bool) {
         replace_file(
             &dir.path().join(name),
             &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n{extra}  streams: {{reconnectMin: 2s, reconnectMax: 2s}}\n  ofrepEventStream: {{baseUrl: \"https://flags.example.com\", inactivityDelaySec: 9}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\n{audiences}flagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n{extra}  streams: {{reconnectMin: 2s, reconnectMax: 2s}}\n  ofrepEventStream: {{baseUrl: \"https://flags.example.com\", inactivityDelaySec: 9}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
             ),
         );
     }
@@ -2459,6 +2536,22 @@ async fn stream_changes_alike(in_process: bool) {
             told.push(seen);
         }
         assert_eq!(told[1], told[0], "{what}");
+    }
+
+    // other members of the snapshot segment are a change on both (semaphore `SnapshotChanged`)
+    if let Some(audience) = &audience {
+        audience.put(&["alice", "bob"]);
+        let mut told = Vec::new();
+        for blocks in &mut streams {
+            let mut block = blocks.next("snapshot members").await;
+            while block == ": heartbeat\n\n" {
+                block = blocks.next("snapshot members").await;
+            }
+            told.push(block);
+        }
+        assert_eq!(told[1], told[0], "snapshot members");
+        assert!(told[0].contains("refetchEvaluation"), "{}", told[0]);
+        sockets_told(&mut sockets, "snapshot members", "z").await;
     }
 
     let mut bulks = Vec::new();

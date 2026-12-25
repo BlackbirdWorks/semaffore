@@ -14,6 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use semaffore_config::ApiKey;
+use semaffore_core::changes::{ChangeFeed, Transport};
 use semaffore_core::inprocess::{Builds, InProcess, InlineLimits};
 use semaffore_core::segments::{
     CallBound, ConnStates, Due, Normalize, SegmentSetup, Segments, Store, SystemTicker,
@@ -840,4 +841,65 @@ async fn no_debug_output_shows_a_member() {
     let shown = format!("{set:?} {configuration:?}");
     // the text itself is not printed: it is what may hold a member or a credential
     assert!(!shown.contains("alice"), "a Debug text shows a member");
+}
+
+/// semaphore `SnapshotChanged`: new members of a snapshot segment are told as an update of the flags that use it, each
+/// side with the members it had, under a new tag; a flag set whose members did not move is told nothing.
+#[tokio::test]
+async fn new_members_of_a_snapshot_are_told_to_the_streams() {
+    let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
+    let shown = InProcess::default();
+    let registry = &relay.state.registry;
+    let feed = Arc::new(ChangeFeed::new());
+    registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+    registry.follow_members(shown.limits.clone());
+    let mut lanes = [Transport::Sse, Transport::WebSocket].map(|to| feed.subscribe(to));
+    let tag = || {
+        let snapshot = registry.load();
+        let set = snapshot.told_set("a").expect("the flag set");
+        snapshot.identity(set).tag.to_string()
+    };
+    let mut before = r#""semaphore_in_process_refused""#.to_owned();
+    for (version, members) in [
+        ("1", vec!["alice"]),
+        ("2", vec!["alice", "bob"]),
+        ("3", vec![]),
+    ] {
+        let old = tag();
+        relay.put("s", &members);
+        relay.store.put_version("ver", version);
+        if version == "1" {
+            relay.load().await;
+        } else {
+            assert_eq!(relay.poll().await, 0, "{version}");
+        }
+        assert!(registry.retell_members(), "{version}: told");
+        assert!(!registry.retell_members(), "{version}: told once");
+        assert_ne!(tag(), old, "{version}: tag");
+        let quoted: Vec<_> = members.iter().map(|id| format!("\\\"{id}\\\"")).collect();
+        let after = if members.is_empty() {
+            "and not".to_owned()
+        } else {
+            format!("targetingKey in [{}]", quoted.join(","))
+        };
+        for lane in &mut lanes {
+            assert_eq!(lane.waiting(), 1, "{version}");
+            let change = lane.next().await.expect("a change");
+            assert_eq!(change.flag_set, "a", "{version}");
+            assert_eq!(change.identity.tag.to_string(), tag(), "{version}");
+            let update = change.difference.updated.get("f").expect("the flag");
+            let [was, is] = [&update.before, &update.after].map(|side| {
+                let text = side.definition("f", &shown).expect("JSON");
+                String::from_utf8(text).expect("text")
+            });
+            assert!(was.contains(&before), "{version}: before {was}");
+            assert!(is.contains(&after), "{version}: after {is}");
+        }
+        before = after;
+    }
+    // the same members read again are no change
+    relay.put("s", &[]);
+    relay.store.put_version("ver", "4");
+    assert_eq!(relay.poll().await, 0);
+    assert!(!registry.retell_members(), "the same members");
 }

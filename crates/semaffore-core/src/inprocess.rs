@@ -309,6 +309,74 @@ impl std::fmt::Debug for Configuration {
     }
 }
 
+/// The members that one publication gives a flag set (semaphore `captureSnapshots`): what its changes and its tag are
+/// made of, so that the earlier side of a change still shows the members it had.
+#[derive(Debug)]
+pub(crate) struct Captured {
+    held: Held,
+    configuration: OnceLock<Result<Arc<Configuration>, EncodeError>>,
+    content: OnceLock<u64>,
+}
+
+impl Captured {
+    /// The members that the snapshot segments of `set` hold now; none for a flag set that uses no such segment.
+    pub(crate) fn of(set: &FlagSetState, limits: &InlineLimits) -> Option<Arc<Self>> {
+        let held = Held::now(set, Some(limits));
+        (!held.is_empty()).then(|| {
+            Arc::new(Self {
+                held,
+                configuration: OnceLock::new(),
+                content: OnceLock::new(),
+            })
+        })
+    }
+
+    /// The hash of the content of `set` with these members, made once by `make`.
+    pub(crate) fn content_sum(&self, make: impl FnOnce() -> u64) -> u64 {
+        *self.content.get_or_init(make)
+    }
+
+    /// A look at these members that does not keep them.
+    pub(crate) fn looked(&self) -> Looked {
+        Looked(self.held.seen())
+    }
+
+    /// Whether `other` has the same members of the same segments.
+    pub(crate) fn same_members(&self, other: &Self) -> bool {
+        self.held.seen().same_members(&other.held)
+    }
+
+    /// The flag configuration of `set` with these members, made once.
+    fn configuration(
+        &self,
+        set: &FlagSetState,
+        in_process: &InProcess,
+    ) -> Result<Arc<Configuration>, EncodeError> {
+        let make = || Configuration::new(set, in_process, &self.held).map(Arc::new);
+        self.configuration.get_or_init(make).clone()
+    }
+}
+
+/// The members that were last looked at, to see whether a segment holds others since.
+#[derive(Debug)]
+pub(crate) struct Looked(Seen);
+
+impl Looked {
+    /// Whether a segment of `set` holds other members than it did (semaphore `snapshotsMoved`). Sets that were only
+    /// read again are remembered and are no move.
+    pub(crate) fn moved(&mut self, set: &FlagSetState, limits: &InlineLimits) -> bool {
+        if self.0.is_current(Some(limits)) {
+            return false;
+        }
+        let held = Held::now(set, Some(limits));
+        if !self.0.same_members(&held) {
+            return true;
+        }
+        self.0 = held.seen();
+        false
+    }
+}
+
 /// How many flags of `set` the flag configuration gives disabled (semaphore `inProcessRefusedCount`): their segments
 /// cannot be written into the rules, or they hold an integer outside the 32-bit range.
 pub(crate) fn refused_count(set: &FlagSetState, shown: &InProcess) -> usize {
@@ -482,7 +550,10 @@ impl ToldFlag {
     /// [`EncodeError`] when a flag has no JSON form.
     pub fn definition(&self, key: &str, in_process: &InProcess) -> Result<Vec<u8>, EncodeError> {
         if let Some(set) = &self.set {
-            let made = set.flag_configuration(in_process)?;
+            let made = match &self.captured {
+                Some(captured) => captured.configuration(set, in_process)?,
+                None => set.flag_configuration(in_process)?,
+            };
             return made.definition(key).ok_or(EncodeError);
         }
         let flag = self.flag.flag();
@@ -901,8 +972,16 @@ impl FlagSetState {
         }))
     }
 
-    /// The signature that the change feed and the configuration tag take: semaphore `flagSignatures`, which looks at
-    /// the definitions alone.
+    /// The signature that a side of a change takes (semaphore `flagSignatures`): the members that the publication
+    /// captured count.
+    pub(crate) fn told_signature(&self, flag: &str, captured: Option<&Captured>) -> Option<u64> {
+        captured.map_or_else(
+            || self.definition_signature(flag),
+            |captured| self.segment_signature(flag, &captured.held),
+        )
+    }
+
+    /// The signature of the definitions alone, which the tag of the content takes.
     pub(crate) fn definition_signature(&self, flag: &str) -> Option<u64> {
         self.segment_signature(flag, &Held::none())
     }
