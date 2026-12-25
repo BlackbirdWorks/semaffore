@@ -475,6 +475,35 @@ async fn a_key_removed_while_the_body_arrives_is_refused() {
     }
 }
 
+/// The key check after the body borrows the snapshot: nothing holds a count of it while the flag set is encoded.
+#[test]
+fn a_configuration_build_holds_no_count_of_the_relay_snapshot() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let relay = Relay::on(PLAIN);
+        let owners = || Arc::strong_count(&relay.state.registry.load());
+        let before = owners();
+        // the one blocking thread is held, so the build waits
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let blocker = tokio::task::spawn_blocking(move || held.recv());
+        let request = Request::post(FLAG_CONFIGURATION)
+            .header("x-api-key", key())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .expect("request");
+        let mut answer = pin!(relay.send(request));
+        let waiting = poll_fn(|cx| Poll::Ready(answer.as_mut().poll(cx).is_pending())).await;
+        assert!(waiting, "the build waits for the thread");
+        assert_eq!(owners(), before);
+        release.send(()).expect("blocker");
+        assert_eq!(answer.await.status, StatusCode::OK);
+        blocker.await.expect("join").expect("released");
+    });
+}
+
 /// A body: its name, its bytes and the list it holds, none for one that is refused.
 type Row<'a> = (&'a str, &'a [u8], Option<&'a [&'a str]>);
 

@@ -163,10 +163,18 @@ pub async fn flag_configuration(
     };
     // looked up again after the body, which can take long to arrive: a reload may have taken the key away (semaphore
     // looks it up there)
-    let snapshot = state.registry.load();
-    let admitted = match Admitted::check(&snapshot, &parts.headers) {
-        Ok(admitted) => admitted,
-        Err(refusal) => return refused(refusal),
+    // the date is taken here too, so that no count of the snapshot is held while the answer is made
+    let (admitted, modified) = {
+        let snapshot = state.registry.peek();
+        let admitted = match Admitted::check(&snapshot, &parts.headers) {
+            Ok(admitted) => admitted,
+            Err(refusal) => return refused(refusal),
+        };
+        let modified = admitted
+            .set
+            .as_deref()
+            .and_then(|set| snapshot.modified_of(set));
+        (admitted, modified)
     };
     let (Some(set), Some(shown)) = (&admitted.set, &state.settings.in_process) else {
         return internal_error();
@@ -204,7 +212,7 @@ pub async fn flag_configuration(
             Attr::Int(i64::try_from(listed).unwrap_or(i64::MAX)),
         );
     }
-    if let Some(date) = snapshot.modified_of(set).and_then(http_date) {
+    if let Some(date) = modified.and_then(http_date) {
         response.headers_mut().insert(header::LAST_MODIFIED, date);
     }
     response

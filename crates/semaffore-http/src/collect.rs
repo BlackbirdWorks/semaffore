@@ -326,7 +326,7 @@ pub async fn collect(
     }
     let decoding = budget.decode(body.len(), limits.body_bytes).await?;
     // looked up again after the body, which can take long to arrive: a reload may have taken the key away
-    let set = authenticate(&state.registry.load(), &headers);
+    let set = authenticate(&state.registry.peek(), &headers);
     let intake = Arc::clone(&state.settings.events);
     let left = Left::default();
     let taken = if body.len() <= INLINE_BYTES {
