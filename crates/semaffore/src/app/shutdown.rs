@@ -1,0 +1,529 @@
+//! Shutdown: the bounds, the join of the tasks and the hard stop.
+
+use semaffore_core::flush::Flusher;
+use semaffore_core::inprocess::Builds;
+use semaffore_core::poll::{Awaited, Waiter};
+use semaffore_core::state::{START_CUT, Status};
+use semaffore_http::server::VERSION;
+use semaffore_stream::limiter::Limiter;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+
+use super::RunError;
+use super::tasks::Flushing;
+use super::telemetry::Telemetry;
+use crate::wire::Parts;
+
+/// The bounds in force, as the start line names them.
+pub(super) fn bounds_of(parts: &Parts) -> Bounds {
+    Bounds {
+        start_timeout: parts.start_timeout,
+        drain_delay: parts.drain_delay,
+        shutdown_timeout: parts.shutdown_timeout,
+        drain_timeout: parts
+            .flusher
+            .as_ref()
+            .map_or(Duration::ZERO, |flusher| flusher.drain_timeout()),
+    }
+}
+
+/// What the end of the run waits for.
+pub(super) struct Shutdown {
+    pub(super) ended: Ended,
+    pub(super) telemetry: Telemetry,
+    pub(super) bound: Duration,
+    pub(super) drained_at: Arc<OnceLock<tokio::time::Instant>>,
+}
+
+/// The bound of the last stage, the stop of OpenTelemetry.
+///
+/// Its own, not taken from the shutdown timeout (semaphore `stopTelemetryBound`), so a collector that does not answer
+/// holds the exit for this long at most.
+///
+/// ```
+/// assert_eq!(semaffore::app::TELEMETRY_BOUND, std::time::Duration::from_secs(3));
+/// ```
+pub const TELEMETRY_BOUND: Duration = Duration::from_secs(3);
+
+/// How long `main` waits for the threads of the runtime after the run ended: a lane stuck in a blocking call cannot be
+/// stopped, and must not hold the process.
+///
+/// ```
+/// assert_eq!(semaffore::app::RUNTIME_SHUTDOWN, std::time::Duration::from_secs(5));
+/// ```
+pub const RUNTIME_SHUTDOWN: Duration = Duration::from_secs(5);
+
+/// The end of the run, stage by stage as semaphore `Shutdown`: the servers are down; the usage exporter drains in a
+/// window of its own; the other tasks are joined within what the timeout had left when the servers stopped (the window
+/// takes none of it); OpenTelemetry stops last.
+pub(super) async fn finish(
+    outcome: Result<(), RunError>,
+    shutdown: Shutdown,
+    hard: watch::Receiver<bool>,
+    signal_task: JoinHandle<()>,
+) -> Result<(), RunError> {
+    let Shutdown {
+        ended,
+        telemetry,
+        bound,
+        drained_at,
+    } = shutdown;
+    // what the servers left of the timeout: the drain delay is not part of it
+    let spent = drained_at
+        .get()
+        .map_or(Duration::ZERO, tokio::time::Instant::elapsed);
+    let remaining = bound.saturating_sub(spent);
+    end_run(
+        outcome,
+        ended.stop(remaining),
+        |bound| telemetry.shutdown(bound),
+        hard,
+        signal_task,
+    )
+    .await
+}
+
+/// The stages after the servers: `tasks` stops the exporter and the loops and says whether every loop ended by itself;
+/// `telemetry` stops OpenTelemetry within the bound it is given ([`TELEMETRY_BOUND`]).
+///
+/// The second signal ends either stage at once. Cut in `tasks` it is an error of the shutdown (Go: the core stop
+/// returns the cancelled context); cut in the last stage it is not (Go `stopTelemetry` returns nothing).
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore::app::end_run;
+/// use tokio::sync::watch;
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+/// # runtime.block_on(async {
+/// let (_hard, hard_rx) = watch::channel(false);
+/// let signal_task = tokio::spawn(async {});
+/// let ended = end_run(
+///     Ok(()),
+///     async { true },
+///     |_bound: Duration| async {},
+///     hard_rx,
+///     signal_task,
+/// )
+/// .await;
+/// assert!(ended.is_ok());
+/// # });
+/// ```
+///
+/// # Errors
+/// [`RunError::HardStop`] when the second signal came before `tasks` ended, [`RunError::TasksNotStopped`] when a loop
+/// outlived its bound, else `outcome`.
+pub async fn end_run<T: Future<Output = ()>>(
+    outcome: Result<(), RunError>,
+    tasks: impl Future<Output = bool>,
+    telemetry: impl FnOnce(Duration) -> T,
+    mut hard: watch::Receiver<bool>,
+    signal_task: JoinHandle<()>,
+) -> Result<(), RunError> {
+    if outcome.is_ok() {
+        tracing::info!("shutdown: API server stopped");
+    }
+    let Some(joined) = cut_by_hard_stop(tasks, &mut hard).await else {
+        signal_task.abort();
+        tracing::error!(
+            "shutdown: stopped hard by a second signal, what was cut is not waited for"
+        );
+        return Err(RunError::HardStop);
+    };
+    // the tasks are gone, aborted ones included: the last spans go out on a fresh bound, off the runtime
+    tracing::info!("shutdown: OpenTelemetry is stopping, last");
+    let _ = cut_by_hard_stop(telemetry(TELEMETRY_BOUND), &mut hard).await;
+    signal_task.abort();
+    if !joined && outcome.is_ok() {
+        // semaphore `errLoopsNotStopped`: a loop that outlived the bound is an error of the shutdown
+        return Err(RunError::TasksNotStopped);
+    }
+    outcome
+}
+
+/// Run `stage` until it ends or the second signal comes; the second signal drops it and returns none. A second signal
+/// that is already there wins.
+///
+/// ```
+/// use semaffore::app::cut_by_hard_stop;
+/// use tokio::sync::watch;
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+/// # runtime.block_on(async {
+/// let (hard, mut hard_rx) = watch::channel(false);
+/// assert_eq!(cut_by_hard_stop(async { 7 }, &mut hard_rx).await, Some(7));
+/// hard.send(true).unwrap();
+/// assert_eq!(cut_by_hard_stop(async { 7 }, &mut hard_rx).await, None);
+/// # });
+/// ```
+pub async fn cut_by_hard_stop<T>(
+    stage: impl Future<Output = T>,
+    hard: &mut watch::Receiver<bool>,
+) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = hard.wait_for(|hard| *hard) => None,
+        done = stage => Some(done),
+    }
+}
+
+/// The drain delay: the relay keeps serving while the load balancers notice `/readyz`.
+///
+/// New change streams are refused from the start of it, and the open ones end one by one inside it (semaphore
+/// `relay.drain`). It lasts `delay`, whatever the number of open streams, so the shutdown from the first signal takes
+/// at most `drainDelay + timeout + exporter drain window + TELEMETRY_BOUND` in this function; `main` may then wait
+/// [`RUNTIME_SHUTDOWN`] for blocked threads.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore::app::drain_delay;
+/// use semaffore_core::poll::TimerWaiter;
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+/// # runtime.block_on(async {
+/// drain_delay(None, Duration::ZERO, &TimerWaiter).await;
+/// # });
+/// ```
+pub async fn drain_delay(streams: Option<&Limiter>, delay: Duration, waiter: &dyn Waiter) {
+    match streams {
+        Some(streams) => streams.drain(delay, waiter).await,
+        None => waiter.wait(delay).await,
+    }
+}
+
+/// Aborts the tasks it holds when it is dropped.
+struct AbortOnDrop(Vec<tokio::task::AbortHandle>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        for task in &self.0 {
+            task.abort();
+        }
+    }
+}
+
+/// The background tasks that end after the listeners.
+pub(super) struct Ended {
+    pub(super) poller: JoinHandle<()>,
+    pub(super) holder: JoinHandle<()>,
+    pub(super) watchers: Vec<JoinHandle<()>>,
+    pub(super) checkers: Vec<JoinHandle<()>>,
+    pub(super) flusher: Option<Flushing>,
+    /// The stores whose own tasks end here (a Valkey connection's dial task).
+    pub(super) held: Vec<Arc<dyn Awaited>>,
+    /// The builds of in-process answers that requests started, which may outlive them.
+    pub(super) builds: Builds,
+}
+
+impl Ended {
+    /// Not `async`: the tasks have their owner before the first poll, see [`stop_tasks`].
+    fn stop(self, remaining: Duration) -> impl Future<Output = bool> {
+        let builds = self.builds;
+        // the listeners are down, so no build is started any more
+        let built = tokio::spawn(async move { builds.ended().await });
+        let tasks = [self.poller, self.holder, built]
+            .into_iter()
+            .chain(self.watchers)
+            .chain(self.checkers)
+            .collect();
+        let flushing = self
+            .flusher
+            .map(|flushing| (flushing.task, flushing.flusher));
+        stop_tasks(flushing, tasks, self.held, remaining)
+    }
+}
+
+/// The stages of semaphore `Shutdown` after the servers.
+///
+/// The usage exporter drains first, in a window of its own (its `drainTimeout`, `drainEvents`), which takes nothing from the timeout; a flush that outlives the window is cut with
+/// a warning and the exit code stays what the rest of the shutdown made it. The other `tasks` are then joined all
+/// within `remaining`, the part of the timeout the servers left (`joinLoops`); a task still running then is aborted
+/// and awaited, so nothing of it runs once the telemetry stage starts. The `held` stores are closed after the loops,
+/// within the same bound. Returns whether every task ended by itself.
+///
+/// A second signal drops this future: every task that was not joined yet is aborted with it, none is left detached.
+/// That holds from the call on, also for a future that is never polled.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore::app::stop_tasks;
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+/// # runtime.block_on(async {
+/// let ends = tokio::spawn(async {});
+/// assert!(stop_tasks(None, vec![ends], Vec::new(), Duration::from_secs(1)).await);
+/// # });
+/// ```
+pub fn stop_tasks(
+    flushing: Option<(JoinHandle<()>, Arc<Flusher>)>,
+    tasks: Vec<JoinHandle<()>>,
+    held: Vec<Arc<dyn Awaited>>,
+    remaining: Duration,
+) -> impl Future<Output = bool> {
+    let owner = AbortOnDrop(
+        tasks
+            .iter()
+            .chain(flushing.as_ref().map(|(task, _)| task))
+            .map(JoinHandle::abort_handle)
+            .collect(),
+    );
+    async move {
+        let _owner = owner;
+        join_stages(flushing, tasks, held, remaining).await
+    }
+}
+
+async fn join_stages(
+    flushing: Option<(JoinHandle<()>, Arc<Flusher>)>,
+    tasks: Vec<JoinHandle<()>>,
+    held: Vec<Arc<dyn Awaited>>,
+    remaining: Duration,
+) -> bool {
+    if let Some((task, flusher)) = flushing {
+        // the listener is down, so every answer is counted
+        let ended = join_bounded(task, flusher.drain_timeout()).await;
+        let owed = flusher.owed_count();
+        if ended && owed == 0 {
+            tracing::info!("shutdown: exporters drained");
+        } else {
+            tracing::warn!(
+                exporters_cut = u8::from(!ended),
+                not_confirmed_delivered = owed,
+                "shutdown finished with undelivered events"
+            );
+        }
+    }
+    let deadline = deadline_in(remaining);
+    let mut all = true;
+    for task in tasks {
+        all &= join_until(task, deadline).await;
+    }
+    // after the loops: nothing of the relay asks a store any more; on what is left of the same bound
+    for store in held {
+        let _ = tokio::time::timeout_at(deadline, store.close()).await;
+    }
+    if all {
+        tracing::info!("shutdown: core stopped, events flushed and state written");
+    } else {
+        tracing::error!(
+            "the loops of the relay did not stop within the shutdown deadline, the process exits without them"
+        );
+    }
+    all
+}
+
+/// Wait for `task` at most `bound`; a task still running then is aborted and awaited, so it does not run on.
+///
+/// Returns whether the task ended by itself.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore::app::join_bounded;
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+/// # runtime.block_on(async {
+/// let ends = tokio::spawn(async {});
+/// assert!(join_bounded(ends, Duration::from_secs(1)).await);
+/// let stuck = tokio::spawn(std::future::pending::<()>());
+/// assert!(!join_bounded(stuck, Duration::from_millis(10)).await);
+/// # });
+/// ```
+pub async fn join_bounded(task: JoinHandle<()>, bound: Duration) -> bool {
+    join_until(task, deadline_in(bound)).await
+}
+
+fn deadline_in(bound: Duration) -> tokio::time::Instant {
+    let now = tokio::time::Instant::now();
+    now.checked_add(bound).unwrap_or(now)
+}
+
+async fn join_until(mut task: JoinHandle<()>, deadline: tokio::time::Instant) -> bool {
+    if tokio::time::timeout_at(deadline, &mut task).await.is_ok() {
+        return true;
+    }
+    // the abort drops the task and what it holds; awaiting it ends it before the next stage
+    task.abort();
+    let _ = task.await;
+    false
+}
+
+/// The grace period that Kubernetes gives a pod by default: a stop that can take longer may be killed.
+const DEFAULT_GRACE_PERIOD: Duration = Duration::from_secs(30);
+
+/// The bounds of the start and of the stop, as they are in force.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Bounds {
+    /// `startTimeout`.
+    pub start_timeout: Duration,
+    /// `server.shutdown.drainDelay`.
+    pub drain_delay: Duration,
+    /// `server.shutdown.timeout`.
+    pub shutdown_timeout: Duration,
+    /// The `drainTimeout` of the usage exporter; zero without one.
+    pub drain_timeout: Duration,
+}
+
+/// Tell the bounds at the start, with the longest a stop can take.
+///
+/// The stages of a stop add up (drain delay, listeners, exporter drain, [`TELEMETRY_BOUND`], [`RUNTIME_SHUTDOWN`]). No
+/// value of the bootstrap file but these durations is in the lines.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore::app::{Bounds, tell_bounds};
+///
+/// tell_bounds(Bounds {
+///     start_timeout: Duration::from_secs(60),
+///     drain_delay: Duration::ZERO,
+///     shutdown_timeout: Duration::from_secs(15),
+///     drain_timeout: Duration::ZERO,
+/// });
+/// ```
+pub fn tell_bounds(bounds: Bounds) {
+    let worst = bounds
+        .drain_delay
+        .saturating_add(bounds.shutdown_timeout)
+        .saturating_add(bounds.drain_timeout)
+        .saturating_add(TELEMETRY_BOUND)
+        .saturating_add(RUNTIME_SHUTDOWN);
+    tracing::info!(
+        version = VERSION,
+        startTimeout = ?bounds.start_timeout,
+        drainDelay = ?bounds.drain_delay,
+        shutdownTimeout = ?bounds.shutdown_timeout,
+        drainTimeout = ?bounds.drain_timeout,
+        worstCaseStop = ?worst,
+        "relay: starting"
+    );
+    if worst > DEFAULT_GRACE_PERIOD {
+        tracing::warn!(
+            worstCaseStop = ?worst,
+            "relay: a stop can take longer than 30s, the default grace period of Kubernetes"
+        );
+    }
+    if bounds.drain_delay.is_zero() {
+        tracing::info!(
+            "relay: the drain delay is 0, the listeners close as soon as a stop is asked"
+        );
+    }
+}
+
+/// semaphore `Consumer.expire`: the start bound is over with the first pull still open.
+fn end_at_bound(status: &Status, deadline: Duration) -> Result<(), RunError> {
+    let places = status.start_places();
+    status.time_out_start();
+    match places.as_deref() {
+        // every flag set source was read: the `flags` block is waited for no longer
+        Some(places) if places.never_read.is_empty() => {
+            if let Some(read) = &places.block_waiting {
+                // semaphore cuts the read at the bound and reports the flag set as not usable
+                tracing::warn!(
+                    file = "the flags section of the bootstrap file",
+                    reason = %format_args!("{read}: {START_CUT}"),
+                    keptPrevious = false,
+                    serving = "the flag set is not served until the file is fixed",
+                    flagSet = "default",
+                    "flag data: a flag set file is not usable"
+                );
+            }
+            status.end_first_pull_at_bound();
+            Ok(())
+        }
+        places => {
+            // semaphore `Consumer.noteTimeout`: the one line of the bound, with the bound in force, so that an
+            // operator sees which value ended the start, and the sources by their configured names
+            // semaphore logs a list of objects; a field of this log holds no list, so it is their JSON text
+            let causes = places.map_or(&[][..], |places| &places.causes);
+            let causes = serde_json::to_string(causes).unwrap_or_default();
+            tracing::error!(
+                startTimeout = ?deadline,
+                sources = ?places.map_or(&[][..], |places| &places.never_read),
+                causes = %causes,
+                "flag data: the start timeout is over and a flag source was never read: the relay is not ready"
+            );
+            Err(RunError::StartTimeout)
+        }
+    }
+}
+
+/// The start fails at `startTimeout` when a source of `flagSets.sources` was never read.
+///
+/// A `flags` block that has not answered by then fails nothing: the relay is ready without it. After that this never
+/// resolves.
+///
+/// It covers only the first read of the flag sources (semaphore `flagdata` `Consumer`): it never reports a connection.
+/// The wait for the connections owns its own deadline (`Gate`): while it waits, the connection that does not answer
+/// ends the start at its own bound with its own text, so this deadline does not fall before it.
+///
+/// # Errors
+/// [`RunError::StartTimeout`] when the deadline fell and a flag set source was never read, or no place was looked at,
+/// and no stop was asked.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use std::time::Duration;
+///
+/// use semaffore::app::start_watchdog;
+/// use semaffore_core::poll::TimerWaiter;
+/// use semaffore_core::state::Status;
+///
+/// let (_stop, signal) = tokio::sync::watch::channel(false);
+/// let watchdog = start_watchdog(Arc::new(Status::new()), signal, Duration::from_secs(30), &TimerWaiter);
+/// drop(watchdog);
+/// ```
+pub async fn start_watchdog(
+    status: Arc<Status>,
+    mut signal_rx: watch::Receiver<bool>,
+    deadline: Duration,
+    waiter: &dyn Waiter,
+) -> Result<(), RunError> {
+    // subscribed before the first look, so no pass is missed
+    let mut passes = status.subscribe();
+    let read = async {
+        while !status.flag_sources_read() {
+            if passes.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+        }
+    };
+    let expired = async {
+        waiter.wait(deadline).await;
+        // a place that was never read fails the start, and the restore may still bring its copy
+        let restoring = || {
+            let places = status.start_places();
+            status.is_restoring() && places.is_none_or(|places| !places.never_read.is_empty())
+        };
+        while status.is_waiting() || restoring() {
+            waiter.wait(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::pin!(expired);
+    tokio::select! {
+        // a stop wins over the deadline (semaphore: a run that ends is a stop, not a start timeout); the deadline wins
+        // over the read: with both ready, the check below decides, and its row runs it every time
+        biased;
+        _ = signal_rx.changed() => {}
+        () = &mut expired => {
+            // a source read just as the deadline fell made the start
+            if !status.flag_sources_read() {
+                end_at_bound(&status, deadline)?;
+            }
+            status.pass_start_deadline();
+        }
+        () = read => {
+            // the start is over; a pass that a reload begins after the deadline is still to be told that it passed
+            expired.await;
+            status.pass_start_deadline();
+        }
+    }
+    std::future::pending().await
+}
