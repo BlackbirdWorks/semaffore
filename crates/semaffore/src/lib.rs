@@ -7,6 +7,7 @@ pub mod app;
 pub mod check;
 pub mod describe;
 pub mod environment;
+pub mod logline;
 pub mod reload;
 pub mod signals;
 pub mod unapplied;

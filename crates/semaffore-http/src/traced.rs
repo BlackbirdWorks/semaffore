@@ -6,7 +6,7 @@
 
 use std::borrow::Cow;
 use std::convert::Infallible;
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -22,7 +22,7 @@ use axum::http::{Version, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use percent_encoding::percent_decode_str;
-use semaffore_core::trace::{ServerStart, SharedTracer, Span, SpanEnd};
+use semaffore_core::trace::{ServerStart, SharedTracer, Span, SpanEnd, within_span};
 use tower_service::Service;
 
 /// The most bytes of a path or a host that a span carries (Go `requestlog.MaxFieldBytes`).
@@ -244,10 +244,12 @@ where
             });
             Request::from_parts(parts, Body::new(body))
         };
-        let future = self.inner.call(request);
+        let link = span.link();
+        let mut future = Box::pin(within_span(link, || self.inner.call(request)));
         unanswered.span = Some(span);
         Box::pin(async move {
-            let answered = future.await;
+            // every line logged while the request runs carries the IDs of its span
+            let answered = poll_fn(|cx| within_span(link, || future.as_mut().poll(cx))).await;
             let span = unanswered.span.take();
             match answered {
                 Ok(response) => {

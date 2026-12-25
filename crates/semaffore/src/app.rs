@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::describe;
 
+use crate::logline::LogLine;
 use crate::reload::{ReloadFile, ReloadTarget, Reloader};
 use crate::signals::{Drain, Signals, spawn_signals};
 use crate::wire::{Parts, WireError, check_roots, from_bootstrap, offline_rules, with_cache};
@@ -192,21 +193,20 @@ fn logging(bootstrap: &Bootstrap) {
         LogLevel::Warn => tracing::Level::WARN,
         LogLevel::Error => tracing::Level::ERROR,
     };
-    let layer = tracing_subscriber::fmt::layer();
     let format = bootstrap
         .observability
         .logging
         .and_then(|l| l.format)
         .unwrap_or(LogFormat::Json);
-    // a logger is set once; a second set (tests) is not an error
-    let _ = match format {
-        LogFormat::Json => tracing_subscriber::registry()
-            .with(layer.json().with_filter(log_filter(level)))
-            .try_init(),
-        LogFormat::Text => tracing_subscriber::registry()
-            .with(layer.with_filter(log_filter(level)))
-            .try_init(),
-    };
+    // semaphore writes its log on standard error; a logger is set once, and a second set (tests) is not an error
+    let _ = tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .event_format(LogLine::new(format, Arc::new(WallClock)))
+                .with_writer(io::stderr)
+                .with_filter(log_filter(level)),
+        )
+        .try_init();
 }
 
 /// The gate of the checks that clients ask for, on the real clock and timer; the poll loop runs it and the HTTP

@@ -677,3 +677,36 @@ impl Drop for BackgroundSpan {
         }
     }
 }
+
+thread_local! {
+    static CURRENT: std::cell::Cell<Option<SpanLink>> = const { std::cell::Cell::new(None) };
+}
+
+/// The span of the request that the calling thread is running, for the `trace_id` and `span_id` of a log line (Go takes
+/// them from the context of the line). Spans are passed explicitly everywhere else; a log line has no parameter to
+/// carry them in.
+#[must_use]
+pub fn current_span() -> Option<SpanLink> {
+    CURRENT.with(std::cell::Cell::get)
+}
+
+/// Run `work` with `link` as the [`current_span`] of this thread; the earlier one is back afterwards, also on a panic.
+/// A future is run by wrapping each of its polls.
+///
+/// ```
+/// use semaffore_core::trace::{SpanLink, current_span, within_span};
+///
+/// let link = SpanLink::new([1; 16], [2; 8], 1);
+/// assert_eq!(within_span(link, current_span), link);
+/// assert_eq!(current_span(), None);
+/// ```
+pub fn within_span<T>(link: Option<SpanLink>, work: impl FnOnce() -> T) -> T {
+    struct Restore(Option<SpanLink>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CURRENT.with(|current| current.set(self.0));
+        }
+    }
+    let _restore = Restore(CURRENT.with(|current| current.replace(link)));
+    work()
+}
