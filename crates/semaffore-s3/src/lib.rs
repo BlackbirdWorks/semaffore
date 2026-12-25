@@ -37,7 +37,6 @@ use aws_smithy_types::config_bag::{Storable, StoreReplace};
 use http::Uri;
 use semaffore_config::{ChecksumMode, CredentialsKind, S3Connection};
 use thiserror::Error;
-use tokio::time::Instant;
 
 use semaffore_core::calls::Call;
 use semaffore_core::ratelimit::Limit;
@@ -172,7 +171,8 @@ struct TimeCalls {
 struct Sent {
     method: String,
     uri: String,
-    at: Instant,
+    /// On the clock of the timer.
+    at: Duration,
 }
 
 impl Storable for Sent {
@@ -190,11 +190,14 @@ impl Intercept for TimeCalls {
         _runtime_components: &RuntimeComponents,
         cfg: &mut ConfigBag,
     ) -> Result<(), BoxError> {
-        cfg.interceptor_state().store_put(Sent {
-            method: context.request().method().to_owned(),
-            uri: context.request().uri().to_owned(),
-            at: Instant::now(),
-        });
+        // without a timer no clock is read and nothing is kept
+        if let Some(timer) = self.pass.get().and_then(|pass| pass.calls().timer()) {
+            cfg.interceptor_state().store_put(Sent {
+                method: context.request().method().to_owned(),
+                uri: context.request().uri().to_owned(),
+                at: timer.now(),
+            });
+        }
         Ok(())
     }
 
@@ -219,7 +222,7 @@ impl Intercept for TimeCalls {
                 host: url.and_then(Uri::host).unwrap_or_default(),
                 port: url.and_then(Uri::port_u16),
             };
-            timer.ran(&call, sent.at.elapsed());
+            timer.ran(&call, timer.now().saturating_sub(sent.at));
         }
         // an attempt that fails before it sends must not report this exchange again
         cfg.interceptor_state().unset::<Sent>();

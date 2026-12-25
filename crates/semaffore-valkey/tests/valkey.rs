@@ -3872,12 +3872,17 @@ async fn metadata_and_version_reads_of_a_store_that_goes_away_are_unavailable() 
     }
 }
 
-/// The calls told to the relay's timer, without their durations.
+/// The calls told to the relay's timer; its clock moves 5 ms each time it is read, so each call takes 5 ms.
 #[derive(Debug, Default)]
-struct Told(std::sync::Mutex<Vec<String>>);
+struct Told(std::sync::Mutex<Vec<String>>, std::sync::atomic::AtomicU32);
 
 impl semaffore_core::calls::CallTimer for Told {
-    fn ran(&self, call: &semaffore_core::calls::Call<'_>, _: Duration) {
+    fn now(&self) -> Duration {
+        Duration::from_millis(5) * self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn ran(&self, call: &semaffore_core::calls::Call<'_>, took: Duration) {
+        assert_eq!(took, Duration::from_millis(5), "{call:?}");
         self.0.lock().unwrap().push(format!("{call:?}"));
     }
 }

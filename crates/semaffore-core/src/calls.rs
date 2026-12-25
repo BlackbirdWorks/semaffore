@@ -31,6 +31,9 @@ pub enum Call<'a> {
 
 /// What the durations of the calls are told to.
 pub trait CallTimer: Send + Sync + std::fmt::Debug {
+    /// The time on the timer's clock since a start of its own: an adapter measures a call by two readings.
+    fn now(&self) -> Duration;
+
     /// `call` ended after `took`.
     fn ran(&self, call: &Call<'_>, took: Duration);
 }

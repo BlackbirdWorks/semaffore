@@ -14,6 +14,7 @@ use semaffore_config::Tracing;
 use semaffore_core::calls::{Call, CallTimer};
 use semaffore_core::events::EventIntake;
 use semaffore_core::segments::Store;
+use semaffore_core::segments::{SystemTicker, Ticker};
 use semaffore_stream::limiter::{Limiter, Reason, Transport};
 
 use crate::tracer::Settings;
@@ -485,6 +486,7 @@ struct Instruments {
     http: Histogram<f64>,
     command: Histogram<f64>,
     errors: Counter<u64>,
+    clock: SystemTicker,
 }
 
 fn timer(meter: &Meter) -> Arc<dyn CallTimer> {
@@ -501,10 +503,15 @@ fn timer(meter: &Meter) -> Arc<dyn CallTimer> {
             .with_boundaries(COMMAND_BOUNDARIES.to_vec())
             .build(),
         errors: meter.u64_counter("valkey_command_errors").build(),
+        clock: SystemTicker::start(),
     })
 }
 
 impl CallTimer for Instruments {
+    fn now(&self) -> Duration {
+        self.clock.elapsed()
+    }
+
     fn ran(&self, call: &Call<'_>, took: Duration) {
         match *call {
             Call::Http {

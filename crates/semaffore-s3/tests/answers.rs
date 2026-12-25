@@ -407,13 +407,22 @@ async fn an_endpoint_reaches_the_client_as_the_url_library_read_it() {
     }
 }
 
-/// The calls told to the relay's timer, without their durations.
+/// The calls told to the relay's timer, without their durations; its clock moves 5 ms each time it is read.
 #[derive(Debug, Default)]
-struct Told(std::sync::Mutex<Vec<String>>);
+struct Told(
+    std::sync::Mutex<Vec<String>>,
+    std::sync::Mutex<Vec<Duration>>,
+    std::sync::atomic::AtomicU32,
+);
 
 impl CallTimer for Told {
-    fn ran(&self, call: &Call<'_>, _: Duration) {
+    fn now(&self) -> Duration {
+        Duration::from_millis(5) * self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn ran(&self, call: &Call<'_>, took: Duration) {
         self.0.lock().unwrap().push(format!("{call:?}"));
+        self.1.lock().unwrap().push(took);
     }
 }
 
@@ -434,6 +443,8 @@ async fn each_http_exchange_is_timed() {
         )
     });
     assert_eq!(*told.0.lock().unwrap(), want);
+    // the timer's clock measures, not the clock of the machine
+    assert_eq!(*told.1.lock().unwrap(), [Duration::from_millis(5); 2]);
 }
 
 /// The labels are those of the request as sent (Go `otelhttp`), not those the settings suggest: with virtual-host

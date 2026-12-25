@@ -170,15 +170,16 @@ pub struct RetryWaiter(pub Arc<dyn Waiter>);
 /// One call to the store, told when it ends. A call that its bound drops ends as failed.
 struct Timed<'a> {
     timer: &'a dyn calls::CallTimer,
-    started: Instant,
+    /// On the clock of the timer.
+    started: Duration,
     failed: bool,
 }
 
 impl Drop for Timed<'_> {
     fn drop(&mut self) {
         let failed = self.failed;
-        self.timer
-            .ran(&calls::Call::Command { failed }, self.started.elapsed());
+        let took = self.timer.now().saturating_sub(self.started);
+        self.timer.ran(&calls::Call::Command { failed }, took);
     }
 }
 
@@ -1299,7 +1300,7 @@ impl ValkeyStore {
         self.phases.ready().await?;
         let mut timed = self.pass_trace.calls().timer().map(|timer| Timed {
             timer,
-            started: Instant::now(),
+            started: timer.now(),
             failed: true,
         });
         let result = self.send(pipeline, inline, shard).await;
