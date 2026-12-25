@@ -5965,7 +5965,11 @@ impl Loader {
 
     /// Prepare the next scheduled dates of the files this loader holds, so that no request has to.
     async fn advance_schedules(&mut self) {
-        let now = self.prepare_from();
+        // one reading of the clock for the pass: its start, and the time flags are made ready from
+        self.started = self.clock.as_ref().map(|clock| clock.now());
+        let now = self
+            .started
+            .map_or(i128::MIN, |started| started.as_nanosecond());
         let served = self
             .good
             .values_mut()
@@ -5996,7 +6000,6 @@ impl Loader {
     }
 
     async fn pass_body(&mut self) -> PassReport {
-        self.started = self.clock.as_ref().map(|clock| clock.now());
         self.advance_schedules().await;
         let mut failures = 0_usize;
         self.refusal_failures = 0;

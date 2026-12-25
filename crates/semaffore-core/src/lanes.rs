@@ -21,7 +21,7 @@ use crate::loader::{
     tell_unknown,
 };
 use crate::refresh::PlaceMap;
-mod reload;
+mod applied;
 
 use crate::report::{
     Counter, IncompleteSource, InvalidFile, LoadReport, PlaceReport, ServedObject, SourceReport,
@@ -1516,16 +1516,17 @@ impl Gather {
                 .flatten()
                 .filter_map(|out| out.report.started)
                 .max();
-            let took = self.now().zip(started).map(|(now, from)| {
-                let elapsed = now.duration_since(from);
-                Duration::try_from(elapsed).unwrap_or_default()
-            });
-            reload::tell(
-                &previous,
-                snapshot,
-                &self.status.report(),
-                took.unwrap_or_default(),
-            );
+            let report = self.status.report();
+            // the change is dated when it is applied: no second reading of the clock
+            let took = report
+                .tally
+                .last_applied
+                .zip(started)
+                .map(|(applied, from)| {
+                    let elapsed = applied.duration_since(from);
+                    Duration::try_from(elapsed).unwrap_or_default()
+                });
+            applied::tell(&previous, snapshot, &report, took.unwrap_or_default());
         }
         announce(slots, generation, public);
         self.registry.advance(followed);

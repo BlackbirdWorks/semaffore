@@ -1318,7 +1318,9 @@ fn a_sighup_after_the_stop_signal_is_not_read() {
     relay.signal("HUP");
     relay.signal("TERM");
     assert_eq!(relay.code(), Some(1));
-    assert!(!relay.output().contains("reload"), "{}", relay.output());
+    // the line of the first applied change is no reload of the bootstrap file
+    let output = relay.output().replace("runtime reload", "");
+    assert!(!output.contains("reload"), "{output}");
 }
 
 /// The environment of a row, as the binary would read it.

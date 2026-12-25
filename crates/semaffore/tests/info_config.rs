@@ -338,6 +338,14 @@ fn source(connection: &str, prefix: &str) -> SetSource {
 fn comparable(value: &mut Value) {
     match value {
         Value::Object(map) => {
+            // additions of this relay, which semaphore does not write (`semaffore-http/tests/info_sources.rs`):
+            // `flagSources.sources`, and the `file` of a flag set (the one map with `apiKeys`)
+            if map.contains_key("contentChecksum") {
+                map.remove("sources");
+            }
+            if map.contains_key("apiKeys") {
+                map.remove("file");
+            }
             let set_document = map.get("kind").is_some_and(|kind| kind == "flagSets");
             for (key, child) in map.iter_mut() {
                 let varies = match key.as_str() {
@@ -544,11 +552,11 @@ async fn an_admin_key_collision_is_told_on_the_flag_set_as_semaphore_tells_it() 
     })
     .await;
     let other = serde_json::json!({
-        "name": "t", "state": "ready", "problems": [], "flags": 1, "apiKeys": 1, "rejected": 0
+        "name": "t", "file": "second/more/t.yaml", "state": "ready", "problems": [], "flags": 1, "apiKeys": 1, "rejected": 0
     });
     let collided = serde_json::json!([
         {
-            "name": "s", "state": "degraded", "problems": [{"code": "admin-key-collision"}],
+            "name": "s", "file": "control/flagsets/s.yaml", "state": "degraded", "problems": [{"code": "admin-key-collision"}],
             "flags": 1, "apiKeys": 0, "rejected": 0
         },
         other,
@@ -560,7 +568,7 @@ async fn an_admin_key_collision_is_told_on_the_flag_set_as_semaphore_tells_it() 
     // the admin key is rotated away
     relay.registry.set_admin_keys(Vec::new());
     let clear = serde_json::json!([
-        {"name": "s", "state": "ready", "problems": [], "flags": 1, "apiKeys": 1, "rejected": 0},
+        {"name": "s", "file": "control/flagsets/s.yaml", "state": "ready", "problems": [], "flags": 1, "apiKeys": 1, "rejected": 0},
         other,
     ]);
     let got = relay.config().await;
