@@ -240,7 +240,10 @@ fn lines_told(text: &str, report: &str) -> Vec<String> {
 
 /// What the start warns about and what a check does not look at: told beside the faults, if there are any.
 async fn warnings(file: &str, bootstrap: &Bootstrap, telemetry: &Variables) -> Vec<Finding> {
-    let ignored = bootstrap.ignored.iter().map(|key| format!("ignored: {key}"));
+    let ignored = bootstrap
+        .ignored
+        .iter()
+        .map(|key| format!("ignored: {key}"));
     ignored
         .chain(telemetry_warnings(bootstrap, telemetry))
         .chain(not_checked(bootstrap).await)
@@ -309,6 +312,10 @@ fn unread_connection(lost: &[String], name: &str) -> bool {
 /// and the places of those whose connection is not read.
 fn readable(checked: &Checked, part: &Bootstrap) -> (Bootstrap, Vec<String>) {
     let mut part = part.clone();
+    // a `flags` block without its sources serves nothing to read
+    if checked.lost.iter().any(|at| at == "flags.sources") {
+        part.flags = None;
+    }
     let mut skipped = Vec::new();
     let mut usable = |list: &str, at: usize, connection: &str, prefix: Option<&str>| {
         let place = checked.written(&format!("{list}[{at}]"));
@@ -317,8 +324,7 @@ fn readable(checked: &Checked, part: &Bootstrap) -> (Bootstrap, Vec<String>) {
                 .iter()
                 .any(|field| *lost == format!("{place}.{field}"))
         });
-        let clean =
-            prefix.is_none_or(|prefix| !prefix.starts_with('/') && !prefix.contains(".."));
+        let clean = prefix.is_none_or(|prefix| !prefix.starts_with('/') && !prefix.contains(".."));
         if unread_connection(&checked.lost, connection) {
             skipped.push(place);
         }
@@ -363,7 +369,9 @@ fn unchecked(lost: &[String], skipped: Vec<String>, folder_given: bool) -> Vec<S
     });
     let mut found: Vec<String> = connections
         .map(|path| {
-            format!("not checked: {path}: it is not read, so nothing that goes through it is checked")
+            format!(
+                "not checked: {path}: it is not read, so nothing that goes through it is checked"
+            )
         })
         .collect();
     if folder_given {

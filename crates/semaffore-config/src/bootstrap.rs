@@ -1277,9 +1277,7 @@ impl Bootstrap {
         // the reader names no path for a connection that is not declared
         let unknown: Vec<String> = parsed
             .connection_refs()
-            .filter(|(_, name)| {
-                !parsed.connections.contains_key(*name) && !declared.contains(name)
-            })
+            .filter(|(_, name)| !parsed.connections.contains_key(*name) && !declared.contains(name))
             .filter(|(_, name)| *name != UNWRITTEN)
             .map(|(path, _)| written_places(&path, &places))
             .collect();
@@ -1958,7 +1956,11 @@ fn unjudged(line: &str, lost: &[String]) -> bool {
     let connection = path
         .strip_prefix("connections.")
         .map(|rest| format!("connections.{}", rest.split('.').next().unwrap_or(rest)));
-    let of_connection = |name: &str| connection.as_ref().is_some_and(|c| any(&format!("{c}.{name}")));
+    let of_connection = |name: &str| {
+        connection
+            .as_ref()
+            .is_some_and(|c| any(&format!("{c}.{name}")))
+    };
     if what.starts_with("the bootstrap file has neither") {
         return ["flags", "flagSets"]
             .iter()

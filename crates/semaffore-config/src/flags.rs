@@ -579,9 +579,8 @@ fn definition_rules(
     let unnamed = faults
         .iter()
         .any(|fault| fault.contains("missing field `name`"));
-    let lost = |field: &str| {
-        (field == "name" && unnamed) || refused.iter().any(|path| top(path) == field)
-    };
+    let lost =
+        |field: &str| (field == "name" && unnamed) || refused.iter().any(|path| top(path) == field);
     // a refused value, or one around it: a rule beside it still stands
     let within = |rule: &str| {
         refused.iter().any(|path| {

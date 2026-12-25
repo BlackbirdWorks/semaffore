@@ -2142,3 +2142,475 @@ fn check_tells_every_fault_at_once() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+struct Whole {
+    name: &'static str,
+    // `MARKER` in a text stands for the value that no line may hold
+    files: &'static [(&'static str, &'static str)],
+    want: &'static [&'static str],
+}
+
+/// Each file has several faults that once hid each other: all of the output is compared, so a fault that is not told,
+/// and a line that no fault gives, both fail the row.
+#[test]
+fn check_tells_every_fault_beside_every_other() {
+    let marker = marker();
+    let wrong: Vec<String> = std::thread::scope(|scope| {
+        let rows: Vec<_> = whole_cases()
+            .into_iter()
+            .map(|row| {
+                let marker = &marker;
+                scope.spawn(move || wrong_of(&row, marker))
+            })
+            .collect();
+        rows.into_iter()
+            .filter_map(|row| row.join().unwrap())
+            .collect()
+    });
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The output of a row that is not the one it wants.
+fn wrong_of(row: &Whole, marker: &str) -> Option<String> {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    for (name, text) in row.files {
+        write(dir.path(), name, &text.replace("MARKER", marker));
+    }
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    assert_eq!(ran.code, Some(1), "{}: {}", row.name, ran.err);
+    assert!(
+        !ran.err.contains(marker),
+        "{}: a marker is printed",
+        row.name
+    );
+    let told = ran.err.replace(&format!("{root}/"), "");
+    let mut told: Vec<&str> = told.lines().collect();
+    told.sort_unstable();
+    let mut want = row.want.to_vec();
+    want.sort_unstable();
+    (told != want).then(|| format!("== {}\n{}", row.name, told.join("\n")))
+}
+
+/// Every fault that the load of the same bootstrap file stops at is among those of a check.
+#[test]
+fn check_tells_the_fault_the_start_stops_at() {
+    let marker = marker();
+    let mut wrong = Vec::new();
+    let whole = whole_cases().into_iter().map(|row| {
+        let files = row.files.iter();
+        let files = files.map(|(name, text)| (*name, text.replace("MARKER", &marker)));
+        (row.name, files.collect::<Vec<_>>())
+    });
+    let matrix = bootstrap_matrix(&marker)
+        .into_iter()
+        .map(|row| (row.name, row.files));
+    let together = together_cases(&marker)
+        .into_iter()
+        .map(|row| (row.name, row.files));
+    for (name, files) in whole.chain(matrix).chain(together) {
+        let text = files
+            .iter()
+            .find(|(file, _)| *file == "bootstrap.yaml")
+            .map_or_else(|| BOOTSTRAP.to_owned(), |(_, text)| text.clone());
+        let Err(refused) = Bootstrap::from_yaml_with(&text, &Overrides::default()) else {
+            continue;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "bootstrap.yaml", &text);
+        let root = dir.path().to_str().unwrap();
+        let ran = run(&[&format!("{root}/bootstrap.yaml")]);
+        // the load tells several with a line each
+        let first = refused.to_string();
+        let first = first.lines().next().unwrap_or_default();
+        // of a repeated key the check names the path, and reads on
+        let repeated = first.contains("a key is repeated");
+        let told = if repeated {
+            "the key is written twice"
+        } else {
+            first
+        };
+        if !ran.err.contains(told) {
+            wrong.push(format!("== {name}: the load says {first}\n{}", ran.err));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+fn whole_cases() -> Vec<Whole> {
+    vec![
+        Whole {
+            name: "one valkey connection with five faults",
+            files: &[(
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  seg:\n    type: valkey\n    addresses: [nope]\n    db: MARKER\n    atomic: MARKER\n    timeouts: {io: MARKER}\n    password: {fromEnv: A, fromFile: b}\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+            )],
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: connections.seg.password: a secret takes exactly one of fromEnv, fromEnvB64, fromFile (line 9)",
+                "error: bootstrap.yaml: bootstrap file: yaml: connections.seg: expected a positive duration such as \"30s\" at line 4 column 5 (connections.seg.timeouts.io, line 8)",
+                "error: bootstrap.yaml: bootstrap file: yaml: connections.seg: invalid value, expected a boolean at line 4 column 5 (connections.seg.atomic, line 7)",
+                "error: bootstrap.yaml: bootstrap file: yaml: connections.seg: invalid value, expected i64 at line 4 column 5 (connections.seg.db, line 6)",
+                "error: bootstrap.yaml: connections.seg.addresses[0]: invalid value: expected host:port (line 5)",
+                "warning: bootstrap.yaml: not checked: connections.seg.password: the secret is not resolved",
+                "warning: bootstrap.yaml: not checked: connections.seg: the store is not dialled",
+                "warning: bootstrap: no flag set file was found under flagSets.sources",
+            ],
+        },
+        Whole {
+            name: "one s3 connection with five faults",
+            files: &[(
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  control: {type: file, path: .}\n  bk:\n    type: s3\n    credentials: {type: MARKER}\n    endpoint: MARKER\n    caBundleFile: ca.pem\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n    - {connection: bk, prefix: b/}\n",
+            )],
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: S3 connection `bk`: caBundleFile is not supported",
+                "error: bootstrap.yaml: bootstrap file: connections.bk.endpoint: expected an http or https URL (line 7)",
+                "error: bootstrap.yaml: bootstrap file: yaml: connections.bk: invalid value, expected one of ``, `chain`, `static`, `assumeRole`, `webIdentity` at line 5 column 5 (connections.bk.credentials, line 6)",
+                "error: bootstrap.yaml: bootstrap file: yaml: connections.bk: missing field `region` at line 5 column 5",
+                "error: bootstrap.yaml: flagSets.sources[1].connection: connection \"bk\" sets no bucket (line 12)",
+                "warning: bootstrap.yaml: not checked: connections.bk: the bucket is not read and no credentials are looked up",
+                "warning: bootstrap.yaml: not checked: the files of the folder: the file declares several flag connections (bk, control); give each its folder with --connection-folder NAME=FOLDER",
+            ],
+        },
+        Whole {
+            name: "an unknown key of server beside the other faults of it",
+            files: &[(
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nnotifiers: [x]\nserver:\n  frob: MARKER\n  unixSocketPath: /x\n  configSync: {minInterval: 1ms}\n  listeners:\n    - {name: api, address: nope, protocols: [h2c, h2], extra: 1}\n",
+            )],
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: server.listeners[0].address: invalid value: expected host:port such as :1031 (line 13)",
+                "error: bootstrap.yaml: bootstrap file: yaml: server.listeners[0]: unknown field `extra`, expected one of `tls`, `name`, `address`, `role`, `protocols`, `maxConnections` at line 13 column 56",
+                "error: bootstrap.yaml: bootstrap file: yaml: server: unknown field `frob`, expected one of `inProcessEvaluation`, `streams`, `ofrepEventStream`, `validateFlags`, `collector`, `unixSocketPath`, `unixSocketMode`, `listeners`, `shutdown`, `ops`, `evaluation`, `configSync`, `allowContextDateTime`, `versionHeader`, `hideBanner` at line 9 column 3",
+                "error: bootstrap.yaml: server.configSync.minInterval: expected at least 1s (line 11)",
+                "error: bootstrap.yaml: server.listeners[0].protocols[0]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2) (line 13)",
+                "error: bootstrap.yaml: server.unixSocketPath: not supported by semaffore (line 10)",
+                "warning: bootstrap.yaml: ignored: notifiers",
+                "warning: bootstrap: no flag set file was found under flagSets.sources",
+            ],
+        },
+        Whole {
+            name: "unknown keys of flagSets, tracing and a listener beside their rules",
+            files: &[(
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  jitter: 7\n  nope: 1\n  sources:\n    - {connection: control, prefix: flagsets/}\n    - {connection: nowhere, prefix: a/}\nobservability:\n  tracing: {bogus: 1, otlpEndpoint: 'ftp://x', skipPaths: [x]}\n",
+            )],
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: connection: \"nowhere\" is not a connection of the file (flagSets.sources[1].connection, line 9)",
+                "error: bootstrap.yaml: bootstrap file: yaml: flagSets: unknown field `nope`, expected one of `pollInterval`, `jitter`, `maxObjects`, `eventAccelerator`, `sources` at line 6 column 3",
+                "error: bootstrap.yaml: bootstrap file: yaml: observability.tracing: unknown field `bogus`, expected one of `otlpEndpoint`, `serviceName`, `sampler`, `skipPaths`, `spanAttributes`, `trustedCaller` at line 11 column 13",
+                "error: bootstrap.yaml: flagSets.jitter: expected a number from 0 up to, not including, 1 (line 5)",
+                "error: bootstrap.yaml: observability.tracing.otlpEndpoint: expected an http or https URL with a host and no user name or password (line 11)",
+                "error: bootstrap.yaml: observability.tracing.skipPaths[0]: expected a path that starts with /, an entry ending in * is a prefix (line 11)",
+                "warning: bootstrap: no flag set file was found under flagSets.sources",
+            ],
+        },
+        Whole {
+            name: "an unknown key and no path of the flag connection",
+            files: &[
+                (
+                    "bootstrap.yaml",
+                    "version: 2\nconnections:\n  control: {type: file, colour: MARKER}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+                ),
+                (
+                    "flagsets/a.yaml",
+                    "public: true\nflags:\n  - key: flags/a.yaml\n",
+                ),
+                ("flags/a.yaml", "f:\n  variations: {a: 1}\n"),
+            ],
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: connections.control.path: required value missing (line 3)",
+                "error: bootstrap.yaml: bootstrap file: yaml: connections.control: unknown field `colour`, expected one of `maxRequestsPerSecond`, `path`, `startup` at line 3 column 12",
+                "error: flags/a.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/a.yaml)",
+            ],
+        },
+        Whole {
+            name: "an unknown key of the flag connection checks its files",
+            files: &[
+                (
+                    "bootstrap.yaml",
+                    "version: 2\nconnections:\n  control: {type: file, path: ., colour: MARKER}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+                ),
+                (
+                    "flagsets/a.yaml",
+                    "public: true\nflags:\n  - key: flags/a.yaml\n",
+                ),
+                ("flags/a.yaml", "f:\n  variations: {a: 1}\n"),
+            ],
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: yaml: connections.control: unknown field `colour`, expected one of `maxRequestsPerSecond`, `path`, `startup` at line 3 column 12",
+                "error: flags/a.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/a.yaml)",
+            ],
+        },
+        Whole {
+            name: "a flag connection whose type does not read",
+            files: &[
+                (
+                    "bootstrap.yaml",
+                    "version: 2\nconnections:\n  control: {type: MARKER, path: .}\nflagSets:\n  jitter: 7\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+                ),
+                (
+                    "flagsets/a.yaml",
+                    "public: true\nflags:\n  - key: flags/a.yaml\n",
+                ),
+                ("flags/a.yaml", "f:\n  variations: {a: 1}\n"),
+            ],
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: flagSets.jitter: expected a number from 0 up to, not including, 1 (line 5)",
+                "error: bootstrap.yaml: bootstrap file: yaml: connections.control.type: invalid value, expected one of `file`, `s3`, `valkey`, `azureBlobStorage`, `bitbucket`, `dynamodb`, `github`, `gitlab`, `googleStorage`, `http`, `kinesis`, `kubernetesConfigMap`, `mongodb`, `postgresql`, `redis`, `redshift`, `sqs` at line 3 column 19",
+                "warning: bootstrap.yaml: not checked: connections.control: it is not read, so nothing that goes through it is checked",
+                "warning: bootstrap.yaml: not checked: flagSets.sources[0]: the files it names are not read, for its connection is not read",
+            ],
+        },
+        Whole {
+            name: "a refused value of one connection beside a source of no connection",
+            files: &[(
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  control: {type: file, path: .}\n  seg: {type: valkey, addresses: ['a:1'], db: MARKER}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n    - {connection: nowhere, prefix: a/}\n",
+            )],
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: connection: \"nowhere\" is not a connection of the file (flagSets.sources[1].connection, line 8)",
+                "error: bootstrap.yaml: bootstrap file: yaml: connections.seg: invalid value, expected i64 at line 4 column 8 (connections.seg.db, line 4)",
+                "warning: bootstrap.yaml: not checked: connections.seg: the store is not dialled",
+                "warning: bootstrap: no flag set file was found under flagSets.sources",
+            ],
+        },
+        Whole {
+            name: "a repeated key beside a bad name and an unusable type",
+            files: &[(
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  Bad_Name: {type: file, path: .}\n  control: {type: file, path: ., path: MARKER}\n  red: {type: redis}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n    - {connection: red, prefix: a/}\n",
+            )],
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: connections.Bad_Name: name does not match ^[a-z][a-z0-9-]{0,62}$ (line 3)",
+                "error: bootstrap.yaml: bootstrap file: connections.control.path: the key is written twice at line 4",
+                "error: bootstrap.yaml: connections.red.type: redis: not supported by semaffore (line 5)",
+                "warning: bootstrap.yaml: ignored: connections.red.type",
+                "warning: bootstrap.yaml: not checked: the files of the folder: the file declares several flag connections (Bad_Name, control); give each its folder with --connection-folder NAME=FOLDER",
+            ],
+        },
+        Whole {
+            name: "a date and a .nan variation beside unknown variations",
+            files: &[
+                (
+                    "flagsets/a.yaml",
+                    "public: true\nflags:\n  - key: flags/a.yaml\n",
+                ),
+                (
+                    "flags/a.yaml",
+                    "f:\n  variations: {a: 1, b: 2030-01-01, c: .nan}\n  targeting:\n    - {query: 'x eq 1', variation: zz}\n    - {query: 'x eq 1', percentage: {yy: 10, b: 90}}\n  scheduledRollout:\n    - {date: 2030-01-01T00:00:00Z, defaultRule: {variation: ww}}\n  defaultRule: {progressiveRollout: {initial: {variation: vv, date: 2030-01-01T00:00:00Z}, end: {variation: c, percentage: 100, date: 2030-02-01T00:00:00Z}}}\n",
+                ),
+            ],
+            want: &[
+                "error: flags/a.yaml: f.variations.b: invalid-value at line 2 (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: f.variations.c: decode error at line 2 (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 4: f.targeting[0]: invalid variation: it does not exist (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 5: f.targeting[1]: invalid percentage: a variation does not exist (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 7: f.scheduledRollout[0]: invalid variation: it does not exist (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 8: f.defaultRule: invalid progressive rollout, initial variation does not exist (named by flagsets/a.yaml)",
+            ],
+        },
+        Whole {
+            name: "an unreadable end date beside a missing initial date",
+            files: &[
+                (
+                    "flagsets/a.yaml",
+                    "public: true\nflags:\n  - key: flags/a.yaml\n",
+                ),
+                (
+                    "flags/a.yaml",
+                    "f:\n  variations: {a: 1}\n  defaultRule:\n    progressiveRollout:\n      initial: {variation: a}\n      end: {variation: a, date: MARKER}\n",
+                ),
+            ],
+            want: &[
+                "error: flags/a.yaml: f.defaultRule.progressiveRollout.end.date: expected a timestamp: RFC 3339 such as 2030-01-01T12:00:00Z or 2030-01-01T12:00:00+02:00, or without a zone (UTC) such as 2030-01-01T12:00:00, 2030-01-01 12:00:00 or 2030-01-01 at line 6 (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 3: f.defaultRule: invalid progressive rollout, a step needs a date (named by flagsets/a.yaml)",
+            ],
+        },
+        Whole {
+            name: "an unreadable segment member beside the faults of other members",
+            files: &[
+                (
+                    "flagsets/a.yaml",
+                    "public: true\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: flags/s.yaml\n",
+                ),
+                (
+                    "flags/a.yaml",
+                    "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+                ),
+                (
+                    "flags/s.yaml",
+                    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: one, members: [u, {x: MARKER}, u, '']}\n  - {name: two, members: [[1], b, b], extra: 1}\n",
+                ),
+            ],
+            want: &[
+                "error: flags/s.yaml: line 4: segments[0].members[2]: is a duplicate of an earlier member (named by flagsets/a.yaml)",
+                "error: flags/s.yaml: line 4: segments[0].members[3]: is empty or longer than 4096 bytes (named by flagsets/a.yaml)",
+                "error: flags/s.yaml: line 5: segments[1].members[2]: is a duplicate of an earlier member (named by flagsets/a.yaml)",
+                "error: flags/s.yaml: segments[0].members[1]: decode error at line 4 (named by flagsets/a.yaml)",
+                "error: flags/s.yaml: segments[1].members[0]: decode error at line 5 (named by flagsets/a.yaml)",
+                "warning: flags/s.yaml: unknown key segments[1].extra is ignored",
+            ],
+        },
+        Whole {
+            name: "a refused list element moves no later place",
+            files: &[(
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - MARKER\n    - {connection: nowhere, prefix: a/}\n    - {connection: control, prefix: /x}\n    - {connection: control, prefix: flagsets/}\n    - {connection: control, prefix: flagsets/}\nflags:\n  sources:\n    - {connection: control, key: a.yaml}\n  apiKeys: [[1], k, k]\n",
+            )],
+            want: &[
+                "error: a.yaml: the object does not exist",
+                "error: bootstrap.yaml: bootstrap file: connection: \"nowhere\" is not a connection of the file (flagSets.sources[1].connection, line 7)",
+                "error: bootstrap.yaml: bootstrap file: yaml: flagSets.sources[0]: invalid value, expected struct FlagSetSource at line 6 column 7",
+                "error: bootstrap.yaml: bootstrap file: yaml: flags.apiKeys[0]: invalid value, expected a string at line 14 column 13",
+                "error: bootstrap.yaml: flagSets.sources[2].prefix: expected a key prefix without a leading slash and without .. (line 8)",
+                "error: bootstrap.yaml: flagSets.sources[4]: same connection and prefix as flagSets.sources[3] (line 10)",
+                "error: bootstrap.yaml: flags.apiKeys[2]: duplicate key: the same API key as flags.apiKeys[1] (line 14)",
+            ],
+        },
+        Whole {
+            name: "warnings stand beside faults",
+            files: &[
+                (
+                    "bootstrap.yaml",
+                    "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nnotifiers: [x]\nauth:\n  adminKeys: ['']\n",
+                ),
+                (
+                    "flagsets/a.yaml",
+                    "public: true\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: flags/s.yaml\n",
+                ),
+                (
+                    "flags/a.yaml",
+                    "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+                ),
+                (
+                    "flags/s.yaml",
+                    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: a, members: [u]}\n  - {name: a, members: [v]}\n",
+                ),
+            ],
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: auth.adminKeys[0]: an admin key is not empty (line 9)",
+                "warning: a: segment a, kept control/flags/s.yaml, skipped control/flags/s.yaml: a segment name is defined twice: the first definition stands, the later one is not loaded",
+                "warning: bootstrap.yaml: ignored: notifiers",
+            ],
+        },
+        Whole {
+            name: "a name defined twice in a flag set that is not built",
+            files: &[
+                (
+                    "flagsets/a.yaml",
+                    "public: true\napiKeys: [MARKER]\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: flags/s.yaml\n",
+                ),
+                (
+                    "flags/a.yaml",
+                    "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+                ),
+                (
+                    "flags/s.yaml",
+                    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: a, members: [u]}\n  - {name: a, members: [v]}\n",
+                ),
+            ],
+            want: &[
+                "error: control/flagsets/a.yaml: line 1: public: public: true cannot be combined with apiKeys",
+                "error: control/flagsets/a.yaml: public: true cannot be combined with apiKeys",
+                "warning: a: segment a, kept control/flags/s.yaml, skipped control/flags/s.yaml: a segment name is defined twice: the first definition stands, the later one is not loaded",
+            ],
+        },
+        Whole {
+            name: "an unknown key of a set file entry still has its file read",
+            files: &[
+                (
+                    "flagsets/a.yaml",
+                    "public: true\nflags:\n  - key: flags/a.yaml\n  - {key: flags/b.yaml, colour: MARKER}\n",
+                ),
+                (
+                    "flags/a.yaml",
+                    "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+                ),
+                ("flags/b.yaml", "g:\n  variations: {a: 1}\n"),
+            ],
+            want: &[
+                "error: control/flagsets/a.yaml: the object is not a valid document: decode error at line 4",
+                "error: control/flagsets/a.yaml: yaml: flags[1]: unknown field `colour`, expected one of `connection`, `key`, `prefix` at line 4 column 25",
+                "error: flags/b.yaml: line 1: g.defaultRule: missing default rule (named by flagsets/a.yaml)",
+            ],
+        },
+        Whole {
+            name: "every share, variation and step of one rule",
+            files: &[
+                (
+                    "flagsets/a.yaml",
+                    "public: true\nflags:\n  - key: flags/a.yaml\n",
+                ),
+                (
+                    "flags/a.yaml",
+                    "f:\n  variations: {a: 1, b: ~, c: ~}\n  targeting:\n    - {query: 'x eq 1', percentage: {yy: 0, zz: 0}}\n    - {query: 'x eq 1', progressiveRollout: {initial: {}, end: {}}}\n  defaultRule: {progressiveRollout: {end: {variation: zz}}}\n",
+                ),
+            ],
+            want: &[
+                "error: flags/a.yaml: line 2: f.variations: nil value for variation b (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 2: f.variations: nil value for variation c (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 4: f.targeting[0]: invalid percentage: a variation does not exist (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 4: f.targeting[0]: invalid percentages: should not be equal to 0 (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 5: f.targeting[1]: invalid progressive rollout, a step needs a date (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 5: f.targeting[1]: invalid progressive rollout, a step needs a variation (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 6: f.defaultRule: invalid progressive rollout, a step needs a date (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 6: f.defaultRule: invalid progressive rollout, end variation does not exist (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 6: f.defaultRule: invalid progressive rollout, initial and end steps are required (named by flagsets/a.yaml)",
+            ],
+        },
+        Whole {
+            name: "every fault of the blocks a load stops at",
+            files: &[(
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nobservability:\n  tracing:\n    otlpEndpoint: 'ftp://x'\n    skipPaths: [x, y]\nserver:\n  unixSocketPath: /x\n  unixSocketMode: '0660'\n  listeners:\n    - {name: api, address: ':1', tls: {certFile: a, minVersion: '1.1'}}\n    - {name: ops, role: ops, address: ':2', protocols: [h2c, h2c, h2]}\n",
+            )],
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: observability.tracing.skipPaths[0]: expected a path that starts with /, an entry ending in * is a prefix (line 10)",
+                "error: bootstrap.yaml: observability.tracing.otlpEndpoint: expected an http or https URL with a host and no user name or password (line 9)",
+                "error: bootstrap.yaml: observability.tracing.skipPaths[1]: expected a path that starts with /, an entry ending in * is a prefix (line 10)",
+                "error: bootstrap.yaml: server.listeners[0].tls.keyFile: certFile and keyFile go together (line 15)",
+                "error: bootstrap.yaml: server.listeners[0].tls.minVersion: expected one of: 1.2, 1.3 (line 15)",
+                "error: bootstrap.yaml: server.listeners[1].protocols[0]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2) (line 16)",
+                "error: bootstrap.yaml: server.listeners[1].protocols[1]: h2c is HTTP/2 over cleartext: not with tls or h2 (use h2) (line 16)",
+                "error: bootstrap.yaml: server.listeners[1].protocols[1]: same protocol as protocols[0] (line 16)",
+                "error: bootstrap.yaml: server.unixSocketMode: not supported by semaffore (line 13)",
+                "error: bootstrap.yaml: server.unixSocketPath: not supported by semaffore (line 12)",
+                "warning: bootstrap.yaml: not checked: server.listeners[0].tls: the certificate and the key are loaded by the start",
+                "warning: bootstrap: no flag set file was found under flagSets.sources",
+            ],
+        },
+        Whole {
+            name: "every wiring and topology fault of a valkey connection",
+            files: &[(
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  seg:\n    type: valkey\n    addresses: ['a:1']\n    sentinel: {masterName: m, addresses: ['b:1']}\n    tls: {enable: true, serverName: n}\n    client: {ReplicaOnly: true, SelectDB: 1}\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+            )],
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: connection \"seg\": tls.serverName (the GLIDE client checks the certificate against the address host) is not supported yet",
+                "error: bootstrap.yaml: bootstrap file: connections.seg.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses): not supported by semaffore (line 3)",
+                "error: bootstrap.yaml: connections.seg.client.ReplicaOnly (the GLIDE client finds and follows the topology itself): not supported by semaffore (line 8)",
+                "error: bootstrap.yaml: connections.seg.client.SelectDB (the GLIDE client finds and follows the topology itself): not supported by semaffore (line 8)",
+                "warning: bootstrap.yaml: ignored: connections.seg.client.ReplicaOnly",
+                "warning: bootstrap.yaml: ignored: connections.seg.client.SelectDB",
+                "warning: bootstrap.yaml: not checked: connections.seg: the store is not dialled",
+                "warning: bootstrap: no flag set file was found under flagSets.sources",
+            ],
+        },
+        Whole {
+            name: "unknown keys below a block and a lacking field",
+            files: &[(
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n    - {prefix: b/, colour: 1}\nflags:\n  apiKeys: ['']\n",
+            )],
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: flags.apiKeys[0]: invalid value: an API key is not empty (line 9)",
+                "error: bootstrap.yaml: bootstrap file: yaml: flagSets.sources[1]: missing field `connection` at line 7 column 7",
+                "error: bootstrap.yaml: bootstrap file: yaml: flagSets.sources[1]: unknown field `colour`, expected one of `connection`, `prefix`, `key` at line 7 column 20",
+                "error: bootstrap.yaml: bootstrap file: yaml: flags: missing field `sources` at line 9 column 3",
+                "warning: bootstrap: no flag set file was found under flagSets.sources",
+            ],
+        },
+    ]
+}

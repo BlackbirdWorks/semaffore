@@ -427,9 +427,11 @@ fn check_progressive(rule: &Rule, variations: &Variations, path: &str, found: &m
         }
     }
     let initial_pct = initial.and_then(|step| step.percentage).unwrap_or(0.0);
-    let end_pct = end
-        .and_then(|step| step.percentage)
-        .unwrap_or(if both { 0.0 } else { initial_pct.max(0.0) });
+    let end_pct = end.and_then(|step| step.percentage).unwrap_or(if both {
+        0.0
+    } else {
+        initial_pct.max(0.0)
+    });
     if initial_pct < 0.0 || !initial_pct.is_finite() {
         faults.push(invalid("initial step percentage"));
     } else if initial_pct > MAX_PROGRESSIVE_PERCENTAGE {

@@ -170,7 +170,10 @@ pub(crate) fn written_places(line: &str, places: &BTreeMap<String, Vec<usize>>) 
             None => out.push_str(piece),
         }
         if own.is_empty() {
-            own = out.split_once(": ").map_or(out.as_str(), |(p, _)| p).to_owned();
+            own = out
+                .split_once(": ")
+                .map_or(out.as_str(), |(p, _)| p)
+                .to_owned();
         }
     }
     out
@@ -446,9 +449,7 @@ impl Reading<'_> {
         path: &str,
         depth: usize,
     ) {
-        let holds = |tree: &Tree, key: Id| {
-            matches!(tree.nodes.get(into), Some(Node::Map(pairs, _)) if pairs.iter().any(|(k, _)| *k == key))
-        };
+        let holds = |tree: &Tree, key: Id| matches!(tree.nodes.get(into), Some(Node::Map(pairs, _)) if pairs.iter().any(|(k, _)| *k == key));
         let items: Vec<Item> = self
             .items(original)
             .into_iter()

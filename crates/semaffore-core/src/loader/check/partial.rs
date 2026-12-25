@@ -51,7 +51,8 @@ pub(super) fn stands(finding: &mut FlagFinding, lost: &[String]) -> bool {
     };
     let variations = || lost.contains("variations");
     // a variation is declared whatever its value is
-    let variation = |name: &str| variations() || lost.contains(format!("variations.{name}").as_str());
+    let variation =
+        |name: &str| variations() || lost.contains(format!("variations.{name}").as_str());
     let steps = ["initial", "end"].map(|step| format!("{rule}.progressiveRollout.{step}"));
     let step_lost = |field: &str| {
         steps
@@ -64,13 +65,11 @@ pub(super) fn stands(finding: &mut FlagFinding, lost: &[String]) -> bool {
         FindingKind::ImpossibleToReturnValue => {
             !refused(&["variation", "percentage", "progressiveRollout"])
         }
-        FindingKind::ProgressiveStepsRequired => {
-            !lost.iter().any(|path| {
-                within(rule, path)
-                    || *path == format!("{rule}.progressiveRollout")
-                    || steps.iter().any(|step| path == step)
-            })
-        }
+        FindingKind::ProgressiveStepsRequired => !lost.iter().any(|path| {
+            within(rule, path)
+                || *path == format!("{rule}.progressiveRollout")
+                || steps.iter().any(|step| path == step)
+        }),
         FindingKind::ProgressiveDateRequired => !lost.iter().any(|path| within(rule, path)),
         FindingKind::ProgressiveVariationRequired => !lost.iter().any(|path| within(rule, path)),
         FindingKind::RolloutInitialNotLowerThanEnd => {
