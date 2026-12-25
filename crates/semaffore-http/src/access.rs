@@ -129,6 +129,8 @@ const fn method_name(method: &Method) -> &'static str {
 /// The class of the error of an answer with that status: a fixed text, never the text of the failure.
 #[must_use]
 pub fn class_of(status: StatusCode) -> Option<&'static str> {
-    (status.is_client_error() || status.is_server_error())
+    // semaphore records no error for a refused key (`helper.WriteRefusal`), so its line has none
+    let failed = status.is_client_error() || status.is_server_error();
+    (failed && status != StatusCode::UNAUTHORIZED)
         .then(|| status.canonical_reason().unwrap_or("request failed"))
 }

@@ -692,7 +692,7 @@ pub fn current_span() -> Option<SpanLink> {
 }
 
 /// Run `work` with `link` as the [`current_span`] of this thread; the earlier one is back afterwards, also on a panic.
-/// A future is run by wrapping each of its polls.
+/// It is for synchronous work: a future moves between threads at each await, so it is run with [`InSpan`].
 ///
 /// ```
 /// use semaffore_core::trace::{SpanLink, current_span, within_span};
@@ -710,4 +710,56 @@ pub fn within_span<T>(link: Option<SpanLink>, work: impl FnOnce() -> T) -> T {
     }
     let _restore = Restore(CURRENT.with(|current| current.replace(link)));
     work()
+}
+
+/// A future that runs inside a span, as `tracing::Instrument` does for a `tracing` span: the span is the
+/// [`current_span`] while the future is polled and while it is dropped, and at no other time.
+///
+/// ```
+/// use semaffore_core::trace::{InSpan, SpanLink, current_span};
+///
+/// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+/// let link = SpanLink::new([1; 16], [2; 8], 1);
+/// let seen = runtime.block_on(InSpan::new(link, async { current_span() }));
+/// assert_eq!(seen, link);
+/// assert_eq!(current_span(), None);
+/// ```
+#[derive(Debug)]
+#[must_use = "a future does nothing unless it is polled"]
+pub struct InSpan<F> {
+    link: Option<SpanLink>,
+    // boxed so that no pin projection is needed; `None` only while dropping
+    future: Option<std::pin::Pin<Box<F>>>,
+}
+
+impl<F: Future> InSpan<F> {
+    /// `future` inside the span of `link`.
+    pub fn new(link: Option<SpanLink>, future: F) -> Self {
+        Self {
+            link,
+            future: Some(Box::pin(future)),
+        }
+    }
+}
+
+impl<F: Future> Future for InSpan<F> {
+    type Output = F::Output;
+
+    fn poll(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<F::Output> {
+        let link = self.link;
+        match self.future.as_mut() {
+            Some(future) => within_span(link, || future.as_mut().poll(cx)),
+            None => std::task::Poll::Pending,
+        }
+    }
+}
+
+impl<F> Drop for InSpan<F> {
+    fn drop(&mut self) {
+        let future = self.future.take();
+        within_span(self.link, || drop(future));
+    }
 }

@@ -591,7 +591,9 @@ impl Flusher {
             );
             span.set("semaphore.exporter.events", trace::Attr::Int(0));
         }
-        let failed = self.flush_once(waiter, &mut span).await;
+        // the lines of this flush carry the IDs of its span
+        let link = span.trace().link();
+        let failed = trace::InSpan::new(link, self.flush_once(waiter, &mut span)).await;
         self.last_failed.store(failed, Ordering::Relaxed);
         self.panicked.store(false, Ordering::Relaxed);
         span.finish(failed);

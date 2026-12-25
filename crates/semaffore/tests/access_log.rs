@@ -2,24 +2,30 @@
 
 #![cfg(test)]
 
+use std::collections::HashSet;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
 use axum::body::Body;
-use axum::extract::Request;
+use axum::extract::{Path, Request, State};
+use axum::http::StatusCode;
 use axum::routing::get;
 use base64::Engine;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use semaffore::logline::LogLine;
 use semaffore_config::LogFormat;
-use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, MainService, Settings};
+use semaffore_core::ratelimit::Elapsed;
+use semaffore_core::state::{Registry, Snapshot, Status};
+use semaffore_http::server::{AccessClock, AppState, MainService, Settings, ops_router, router};
 use semaffore_http::traced::Traced;
 use semaffore_testhelpers::{FixedClock, free_port, wait_until};
 use serde_json::{Value, json};
+use tokio::sync::{Notify, mpsc};
 use tower::ServiceExt as _;
+use tracing::instrument::WithSubscriber as _;
 use tracing_subscriber::fmt::MakeWriter;
 
 /// The key of the flag set.
@@ -179,7 +185,7 @@ async fn access_log_lines() {
     let ok = json!(["debug", "Success", "POST", one, 200, null]);
     let bad = json!(["warn", "Client error", "POST", one, 400, "Bad Request"]);
     let unknown = json!(["warn", "Client error", "POST", one, 404, "Not Found"]);
-    let refused = json!(["debug", "Client error", "POST", one, 401, "Unauthorized"]);
+    let refused = json!(["debug", "Client error", "POST", one, 401, null]);
     let lost = json!(["debug", "Client error", "GET", "/", 404, "Not Found"]);
     let cases = [
         Case {
@@ -339,4 +345,267 @@ async fn a_server_error_in_a_traced_request() {
         ],
         "{log}"
     );
+}
+
+/// Lines of `level` and up, as the relay writes them, into `sink`.
+fn lines_of(sink: &Sink, level: tracing::Level) -> impl tracing::Subscriber + Send + Sync + use<> {
+    tracing_subscriber::fmt()
+        .event_format(LogLine::new(LogFormat::Json, Arc::new(FixedClock::epoch())))
+        .with_max_level(level)
+        .with_writer(sink.clone())
+        .finish()
+}
+
+fn parsed(sink: &Sink) -> Vec<Value> {
+    let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+    log.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn state() -> AppState {
+    AppState {
+        registry: Arc::new(Registry::new()),
+        status: Arc::new(Status::new()),
+        clock: Arc::new(FixedClock::epoch()),
+        settings: Arc::new(Settings::default()),
+    }
+}
+
+fn traced(routes: Router) -> Traced<MainService<Router>> {
+    let tracer = semaffore_otel::OtelTracer::with_simple_exporter(
+        &semaffore_otel::Settings {
+            endpoint: None,
+            service_name: None,
+            sampler: None,
+            skip_paths: Vec::new(),
+            // the trace ID of a request is the one of its `traceparent`
+            trusted_caller: true,
+            version: "test".to_owned(),
+            ca_pem: None,
+            variables: semaffore_otel::Variables::default(),
+        },
+        InMemorySpanExporter::default(),
+    );
+    Traced::new(MainService::new(routes, &state()), Arc::new(tracer))
+}
+
+/// The requests of the interleave row.
+const REQUESTS: usize = 16;
+
+#[derive(Clone)]
+struct Gates {
+    entered: mpsc::Sender<()>,
+    open: Arc<[Notify; REQUESTS]>,
+}
+
+async fn gated(State(gates): State<Gates>, Path(request): Path<usize>) -> StatusCode {
+    tracing::warn!(request, "entered");
+    gates.entered.send(()).await.unwrap();
+    gates.open[request].notified().await;
+    tracing::warn!(request, "resumed");
+    StatusCode::BAD_REQUEST
+}
+
+/// Every request is inside its handler at once, and they are released in the opposite order, on a runtime with
+/// several threads: each line has the trace ID of its own request and one span ID of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn every_line_of_interleaved_requests_has_the_ids_of_its_request() {
+    let sink = Sink::default();
+    let subscriber = tracing::Dispatch::new(lines_of(&sink, tracing::Level::WARN));
+    let (entered, mut inside) = mpsc::channel(REQUESTS);
+    let gates = Gates {
+        entered,
+        open: Arc::new(std::array::from_fn(|_| Notify::new())),
+    };
+    let routes = Router::new()
+        .route("/gate/{request}", get(gated))
+        .with_state(gates.clone());
+    let service = traced(routes);
+    let trace_of = |request: usize| format!("{:032x}", request + 1);
+    let mut answers = Vec::new();
+    for request in 0..REQUESTS {
+        let parent = format!("00-{}-{:016x}-01", trace_of(request), 1);
+        let asked = Request::get(format!("/gate/{request}"))
+            .header("traceparent", parent)
+            .body(Body::empty())
+            .unwrap();
+        let answer = service.clone().oneshot(asked);
+        answers.push(tokio::spawn(answer.with_subscriber(subscriber.clone())));
+        inside.recv().await.unwrap();
+    }
+    for (request, answer) in answers.into_iter().enumerate().rev() {
+        gates.open[request].notify_one();
+        assert_eq!(answer.await.unwrap().unwrap().status(), 400);
+    }
+    let lines = parsed(&sink);
+    let got: Vec<(&str, &str)> = lines
+        .iter()
+        .map(|line| {
+            (
+                line["msg"].as_str().unwrap(),
+                line["trace_id"].as_str().unwrap_or("none"),
+            )
+        })
+        .collect();
+    let traces: Vec<String> = (0..REQUESTS).map(trace_of).collect();
+    let want: Vec<(&str, &str)> = traces
+        .iter()
+        .map(|trace| ("entered", trace.as_str()))
+        .chain(traces.iter().rev().flat_map(|trace| {
+            [
+                ("resumed", trace.as_str()),
+                ("Client error", trace.as_str()),
+            ]
+        }))
+        .collect();
+    assert_eq!(got, want);
+    let spans: HashSet<(&str, &str)> = lines
+        .iter()
+        .map(|line| {
+            let id = |key: &str| line[key].as_str().unwrap();
+            (id("trace_id"), id("span_id"))
+        })
+        .collect();
+    assert_eq!(spans.len(), REQUESTS, "{spans:?}");
+}
+
+/// The line of a request whose client went away is written when the request is dropped, inside its span (Go logs it
+/// with the context of the request).
+#[tokio::test]
+async fn the_line_of_an_abandoned_request_has_its_ids() {
+    let sink = Sink::default();
+    let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
+    let routes = Router::new().route("/never", get(std::future::pending::<()>));
+    let asked = Request::get("/never").body(Body::empty()).unwrap();
+    let mut answer = Box::pin(traced(routes).oneshot(asked));
+    tokio::select! {
+        biased;
+        _ = &mut answer => panic!("there is no answer"),
+        () = std::future::ready(()) => {}
+    }
+    drop(answer);
+    let got: Vec<Value> = parsed(&sink)
+        .iter()
+        .filter(|line| line.get("status").is_some())
+        .map(|line| {
+            json!([
+                line["status"],
+                line["trace_id"].as_str().map(str::len),
+                line["span_id"].as_str().map(str::len)
+            ])
+        })
+        .collect();
+    assert_eq!(got, [json!([499, 32, 16])]);
+}
+
+/// `/info` is a path of monitoring: its line is written at debug only.
+#[tokio::test]
+async fn info_is_logged_at_debug_only() {
+    struct Case {
+        name: &'static str,
+        level: tracing::Level,
+        want: Vec<Value>,
+    }
+    let cases = [
+        Case {
+            name: "info",
+            level: tracing::Level::INFO,
+            want: Vec::new(),
+        },
+        Case {
+            name: "debug",
+            level: tracing::Level::DEBUG,
+            want: vec![json!(["debug", "/info", 200])],
+        },
+    ];
+    for case in cases {
+        let sink = Sink::default();
+        let _default = tracing::subscriber::set_default(lines_of(&sink, case.level));
+        let asked = Request::get("/info").body(Body::empty()).unwrap();
+        let answer = ops_router(state()).oneshot(asked).await.unwrap();
+        assert_eq!(answer.status(), 200, "{}", case.name);
+        let got: Vec<Value> = parsed(&sink)
+            .iter()
+            .filter(|line| line.get("route").is_some())
+            .map(|line| json!([line["level"], line["route"], line["status"]]))
+            .collect();
+        assert_eq!(got, case.want, "{}", case.name);
+    }
+}
+
+/// A clock of the access log that counts its reads.
+#[derive(Default)]
+struct Reads(AtomicUsize);
+
+impl Elapsed for Reads {
+    fn elapsed(&self) -> Duration {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Duration::ZERO
+    }
+}
+
+/// With the debug level off, a refused key does no work of the access log beyond the check of the level: the line is
+/// not begun, so its clock is not read and nothing of the request is kept. Go writes one debug line for it.
+#[tokio::test]
+async fn a_refused_key_builds_no_line_below_debug() {
+    struct Case {
+        name: &'static str,
+        level: tracing::Level,
+        reads: usize,
+        want: Vec<Value>,
+    }
+    let cases = [
+        Case {
+            name: "info",
+            level: tracing::Level::INFO,
+            reads: 0,
+            want: Vec::new(),
+        },
+        Case {
+            name: "debug",
+            level: tracing::Level::DEBUG,
+            reads: 2,
+            want: vec![json!(["debug", "Client error", 401, null])],
+        },
+    ];
+    for case in cases {
+        let sink = Sink::default();
+        let _default = tracing::subscriber::set_default(lines_of(&sink, case.level));
+        let flags = semaffore_testhelpers::flags(
+            "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+        )
+        .unwrap()
+        .0;
+        let queries = semaffore_eval::Queries::for_flags(flags.values());
+        let registry = Registry::new();
+        registry.store(Snapshot::new(vec![semaffore_testhelpers::flag_set(
+            "keyed".to_owned(),
+            vec![semaffore_config::ApiKey::from(decode(KEY_B64))],
+            (flags, queries),
+            String::new(),
+            Arc::default(),
+        )]));
+        let reads = Arc::new(Reads::default());
+        let app = router(AppState {
+            registry: Arc::new(registry),
+            settings: Arc::new(Settings {
+                access_clock: AccessClock(Arc::<Reads>::clone(&reads)),
+                ..Settings::default()
+            }),
+            ..state()
+        });
+        let asked = Request::post("/ofrep/v1/evaluate/flags/f")
+            .header("X-API-Key", decode(MARKER_B64))
+            .body(Body::empty())
+            .unwrap();
+        let answer = app.oneshot(asked).await.unwrap();
+        assert_eq!(answer.status(), 401, "{}", case.name);
+        assert_eq!(reads.0.load(Ordering::Relaxed), case.reads, "{}", case.name);
+        let got: Vec<Value> = parsed(&sink)
+            .iter()
+            .map(|line| json!([line["level"], line["msg"], line["status"], line["error"]]))
+            .collect();
+        assert_eq!(got, case.want, "{}", case.name);
+    }
 }

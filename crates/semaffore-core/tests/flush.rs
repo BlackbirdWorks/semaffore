@@ -8,7 +8,10 @@ use std::time::Duration;
 
 use semaffore_core::flush::{FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted, RetrySettings};
 use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::{Attr, Component, ServerStart, Span, SpanEnd, Trace, Tracer};
+use semaffore_core::trace::{
+    Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanKind, SpanLink, Trace, Tracer,
+    current_span,
+};
 use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
@@ -988,7 +991,7 @@ impl Span for WatchSpan {
     fn finish(&mut self, _: SpanEnd) {}
 
     fn trace(&self) -> Trace {
-        Trace::off()
+        Trace::on(Arc::new(Linked))
     }
 
     fn set(&mut self, key: &'static str, value: Attr) {
@@ -1142,4 +1145,59 @@ async fn the_first_delivered_batch_is_logged_once() {
         .collect();
     assert_eq!(told.len(), 1, "{lines}");
     assert!(told[0].ends_with("exporter=usage events=1"), "{lines}");
+}
+
+/// The span of every [`Watch`] pass, as a link.
+const PASS: ([u8; 16], [u8; 8]) = ([7; 16], [9; 8]);
+
+struct Linked;
+
+impl Parent for Linked {
+    fn child(&self, _: &str, _: SpanKind) -> Box<dyn Span> {
+        Watch::default().background(Component::Exporter, "child")
+    }
+
+    fn link(&self) -> Option<SpanLink> {
+        SpanLink::new(PASS.0, PASS.1, 1)
+    }
+}
+
+/// A sink that notes the span it is written in, after it has been suspended once.
+#[derive(Default)]
+struct InWhichSpan(Mutex<Vec<Option<SpanLink>>>);
+
+impl UsageSink for InWhichSpan {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        _records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            self.0.lock().unwrap().push(current_span());
+            Ok(())
+        })
+    }
+}
+
+/// Go logs the lines of a pass with the context of its root span: the lines of a flush carry the IDs of the flush.
+#[tokio::test]
+async fn a_flush_runs_inside_its_own_span() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(InWhichSpan::default());
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<InWhichSpan>::clone(&sink),
+        FlushSettings::default(),
+    );
+    flusher.set_tracer(Arc::new(Watch::default()));
+    count(&ledger, "tenant", "a", 10);
+    flusher.flush(&ManualWaiter::new()).await;
+    assert_eq!(*sink.0.lock().unwrap(), [SpanLink::new(PASS.0, PASS.1, 1)]);
+    assert_eq!(current_span(), None);
 }
