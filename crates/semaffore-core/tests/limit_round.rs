@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use semaffore_config::{ApiKey, Entry};
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
-use semaffore_core::poll::Waiter;
+use semaffore_core::poll::{TimerWaiter, Waiter};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::round::Round;
 use semaffore_core::secret::decode_base64;
@@ -44,6 +44,9 @@ struct Files {
     /// Keys whose listing alone is refused.
     unlisted: Mutex<BTreeSet<String>>,
     set_listings: AtomicU64,
+    /// Keys whose read the store refuses for its request limit, and keys whose read never ends.
+    throttled: Mutex<BTreeSet<String>>,
+    hung: Mutex<BTreeSet<String>>,
 }
 
 #[cfg(test)]
@@ -136,6 +139,13 @@ impl Source for Shared {
         Box::pin(async move {
             self.0.request()?;
             self.0.refuses(key)?;
+            if self.0.throttled.lock().unwrap().contains(key) {
+                return Err(SourceError::Throttled);
+            }
+            let hangs = self.0.hung.lock().unwrap().contains(key);
+            if hangs {
+                std::future::pending::<()>().await;
+            }
             if self.0.failing.lock().unwrap().contains(key) {
                 return Err(SourceError::failed("service"));
             }
@@ -1628,4 +1638,64 @@ async fn a_check_waits_for_the_limit_and_tells_why_a_file_cannot_be_read() {
         clock.elapsed() >= Duration::from_secs(1),
         "the limit was waited for"
     );
+}
+
+/// A pass that did not ask all it needs shows no recovery: the failure stays told until a whole pass reads.
+#[tokio::test]
+async fn a_pass_the_request_limit_cuts_is_no_recovery() {
+    let log = capture_logs();
+    let mut rig = rig_by_unlisted_key();
+    put_places(&rig, Broken::Read, true);
+    rig.pass().await;
+    let files = Arc::clone(&rig.files);
+    files.failing.lock().unwrap().insert("k.yaml".to_owned());
+    rig.pass().await;
+    files.failing.lock().unwrap().clear();
+    files.throttled.lock().unwrap().insert("k.yaml".to_owned());
+    rig.pass().await;
+    let recovered = || log.lines_with("flag source recovered");
+    assert_eq!(recovered(), 0, "{}", log.text());
+    files.throttled.lock().unwrap().clear();
+    rig.pass().await;
+    assert_eq!(recovered(), 1, "{}", log.text());
+}
+
+/// A store that answers for one object is not silent: one slow object beside a missing one is no line about the
+/// connection.
+#[tokio::test(start_paused = true)]
+async fn an_answer_for_a_missing_object_is_an_answer_of_its_connection() {
+    let log = capture_logs();
+    let files = Arc::new(Files::default());
+    files.put("h.yaml", NAMED);
+    files.put("gone.yaml", "{}\n");
+    // no listing answers for them: each is read
+    files
+        .unlisted
+        .lock()
+        .unwrap()
+        .extend(["h.yaml".to_owned(), "gone.yaml".to_owned()]);
+    let mut block = block_of("h.yaml");
+    let mut gone = block_of("gone.yaml");
+    block.sources.append(&mut gone.sources);
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: Vec::new(),
+        default_set: Some(block),
+    };
+    let shared: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&files)));
+    let status = Arc::new(Status::new());
+    let loader = Loader::new(
+        config,
+        BTreeMap::from([("flags".to_owned(), shared)]),
+        Arc::new(Registry::new()),
+        status,
+    )
+    .with_read_bound(Arc::new(TimerWaiter), Duration::from_secs(5));
+    let mut loader = semaffore_testhelpers::Steps::new(loader);
+    loader.pass().await;
+    files.objects.lock().unwrap().remove("gone.yaml");
+    files.hung.lock().unwrap().insert("h.yaml".to_owned());
+    loader.pass().await;
+    loader.pass().await;
+    assert_eq!(log.lines_with("no read answered"), 0, "{}", log.text());
 }

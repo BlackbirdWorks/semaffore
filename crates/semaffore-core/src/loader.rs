@@ -943,6 +943,8 @@ struct UnreadConnections {
     down: BTreeMap<String, String>,
     deadlined: BTreeMap<String, usize>,
     answered: BTreeSet<String>,
+    /// A read the request limit refused or no worker started: the pass did not ask all, so it shows no recovery.
+    held_back: bool,
     /// What the last line of a failed pass said: it is told again only when that changes.
     told: Option<String>,
 }
@@ -953,6 +955,7 @@ impl UnreadConnections {
         self.down.clear();
         self.deadlined.clear();
         self.answered.clear();
+        self.held_back = false;
     }
 
     fn note(&mut self, connection: &str, error: Option<&SourceError>) {
@@ -969,17 +972,18 @@ impl UnreadConnections {
                 let count = self.deadlined.entry(connection.to_owned()).or_default();
                 *count = count.saturating_add(1);
             }
+            // the store answered for the object: a problem of the file, not silence (semaphore `tally.answer`)
             Some(
                 SourceError::NotFound
                 | SourceError::BadKey
                 | SourceError::TooLarge
                 | SourceError::Empty
-                | SourceError::RootUnavailable
-                | SourceError::Denied
-                | SourceError::Throttled
-                | SourceError::NotStarted
-                | SourceError::Unseen { .. },
-            ) => {}
+                | SourceError::Denied,
+            ) => {
+                self.answered.insert(connection.to_owned());
+            }
+            Some(SourceError::Throttled | SourceError::NotStarted) => self.held_back = true,
+            Some(SourceError::RootUnavailable | SourceError::Unseen { .. }) => {}
         }
     }
 
@@ -1571,7 +1575,7 @@ pub struct Loader {
     // the segments files each flag set used at its last complete listing: they stay known while a listing fails
     segment_ids: HashMap<String, BTreeSet<ObjectId>>,
     // undefined segments that a warning was logged for: (flag set, flag, segment)
-    warned_undefined: BTreeSet<(String, String, String)>,
+    warned_undefined: BTreeMap<String, BTreeSet<(String, String)>>,
     // the flag sets that were last told to have rejected definitions, with how many
     told_rejected: BTreeMap<String, usize>,
     // flag set and connection that an error was logged for
@@ -1883,7 +1887,7 @@ impl Loader {
             segment_refused: HashMap::new(),
             built_segments: HashMap::new(),
             segment_ids: HashMap::new(),
-            warned_undefined: BTreeSet::new(),
+            warned_undefined: BTreeMap::new(),
             told_rejected: BTreeMap::new(),
             told_unusable: BTreeSet::new(),
             pass_problems: BTreeMap::new(),
@@ -4760,17 +4764,17 @@ impl Loader {
     /// The build is served: its stores are told its commands and what it found is logged. The Go relay builds only
     /// what it serves, so a build that is not served does neither.
     fn tell_served(&mut self, set: &str) {
-        let mut found: BTreeSet<(String, String, String)> =
-            std::mem::take(&mut self.made.undefined)
-                .into_iter()
-                .map(|(flag, segment)| (set.to_owned(), flag, segment))
-                .collect();
-        for told in found.difference(&self.warned_undefined) {
-            tracing::warn!(flag_set = %set, flag = %told.1, segment = %told.2, "{UNDEFINED_SEGMENT}");
-        }
+        let found: BTreeSet<(String, String)> = std::mem::take(&mut self.made.undefined)
+            .into_iter()
+            .collect();
         // only what this build found is kept, so a problem that was fixed is told again when it comes back
-        self.warned_undefined.retain(|(of, _, _)| of != set);
-        self.warned_undefined.append(&mut found);
+        let before = self.warned_undefined.remove(set).unwrap_or_default();
+        for (flag, segment) in found.difference(&before) {
+            tracing::warn!(flag_set = %set, flag = %flag, segment = %segment, "{UNDEFINED_SEGMENT}");
+        }
+        if !found.is_empty() {
+            self.warned_undefined.insert(set.to_owned(), found);
+        }
         self.told_unusable.retain(|(of, _)| of != set);
         let Some((Provider { files, handle, .. }, rejected)) = self.made.provider.take() else {
             return;
@@ -5265,7 +5269,7 @@ impl Loader {
             .chain(self.unread.trouble())
             .collect();
         if trouble.is_empty() {
-            if self.unread.told.take().is_some() {
+            if !self.unread.held_back && self.unread.told.take().is_some() {
                 tracing::info!(component = "flagsource", "flag source recovered");
             }
             return;
@@ -5468,7 +5472,7 @@ impl Loader {
             .retain(|name, _| names.contains_key(name) || revoked.contains(name));
         self.built_segments.retain(|name, _| stays(name));
         self.entry_objects.retain(|name, _| stays(name));
-        self.warned_undefined.retain(|(name, _, _)| stays(name));
+        self.warned_undefined.retain(|name, _| stays(name));
         self.told_rejected.retain(|name, _| stays(name));
         self.told_unusable.retain(|(name, _)| stays(name));
     }

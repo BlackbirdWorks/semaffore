@@ -276,11 +276,13 @@ impl Loader {
             ));
         }
         // what the pass warned of the segments, in the same words
-        for (set, flag, segment) in &self.warned_undefined {
-            found.insert(Finding::warning(
-                set,
-                format!("flag {flag}, segment {segment}: {UNDEFINED_SEGMENT}"),
-            ));
+        for (set, undefined) in &self.warned_undefined {
+            found.extend(undefined.iter().map(|(flag, segment)| {
+                Finding::warning(
+                    set,
+                    format!("flag {flag}, segment {segment}: {UNDEFINED_SEGMENT}"),
+                )
+            }));
         }
         for (set, state) in &self.served {
             let conflicts = state.segments.iter().flat_map(|held| held.0.conflicts());
