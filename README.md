@@ -42,6 +42,8 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   `/v1/allflags`, which this relay does not have (it was not run).
 - Valkey usage export, OpenTelemetry metrics and tracing, counters in `/info` on the ops port, hot reload, config sync.
   There is no Prometheus endpoint.
+- `/info` also has `publications` (`snapshots`, `setsRebuilt`), this relay's own: a pass with nothing changed adds to
+  neither.
 - While a Valkey segment connection is still being dialled, lookups refused at once are counted: `refusedWhileDialing`
   in `segmentStores` of `/info` (left out at zero) and, with OpenTelemetry metrics on,
   `semaffore.segment.refused_while_dialing`.
@@ -218,8 +220,7 @@ writes wait for the reader.
 
 Each change of what is served writes one `info` line, `runtime reload`, with semaphore's names: `outcome`, `code`,
 `generation`, `snapshot`, `flagsets.created`, `.updated`, `.deleted`, the same three of `flags`, `objects.ok`, `.stale`,
-`.missing`, `.pending`, `.invalid`, `rejected` and `duration` (a text such as `12ms`). `objects.missing` and
-`snapshot` is the generation, as in `/info`. The `objects` counts are of files: `.stale` cannot be read again and
+`.missing`, `.pending`, `.invalid`, `rejected` and `duration` (a text such as `12ms`). `snapshot` is the generation, as in `/info`. The `objects` counts are of files: `.stale` cannot be read again and
 `.invalid` was refused (in both cases the last good content, if any, is served), `.missing` was never read, `.ok` are
 the others that are served; `.pending` is always 0 here. A pass that changes nothing writes no such line.
 

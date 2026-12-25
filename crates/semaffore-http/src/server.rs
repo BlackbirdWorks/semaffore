@@ -389,7 +389,7 @@ impl Shared {
             });
         }
         let admitted =
-            Admitted::check(registry.load(), request.headers()).map_err(Refused::Evaluation)?;
+            Admitted::check(&registry.peek(), request.headers()).map_err(Refused::Evaluation)?;
         request.extensions_mut().insert(admitted);
         Ok(())
     }
@@ -1051,6 +1051,15 @@ struct Info<'a> {
     /// Not in semaphore: the rules that failed or were costly. Left out while there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     rules: Option<RulesInfo>,
+    /// Not in semaphore: what was published, so an operator sees that a pass with nothing changed publishes nothing.
+    publications: PublicationsInfo,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicationsInfo {
+    snapshots: u64,
+    sets_rebuilt: u64,
 }
 
 #[derive(Serialize)]
@@ -1077,6 +1086,7 @@ const NEVER: &str = "0001-01-01T00:00:00Z";
 /// `GET /info` of the ops port; unlike the probes it sends no `Cache-Control`, as semaphore does not.
 async fn info(State(state): State<AppState>) -> Response {
     let snapshot = state.registry.load();
+    let publications = state.registry.publications();
     let modified = snapshot.modified();
     let body = Info {
         cache_refresh: modified
@@ -1093,6 +1103,10 @@ async fn info(State(state): State<AppState>) -> Response {
         streams: state.settings.streams.as_deref().map(streams::info),
         connections: state.settings.connections.limited(),
         rules: rules_info(state.registry.rule_failure_log().stats()),
+        publications: PublicationsInfo {
+            snapshots: publications.snapshots,
+            sets_rebuilt: publications.sets_rebuilt,
+        },
     };
     let mut bytes = serde_json::to_vec(&body).unwrap_or_default();
     bytes.push(b'\n');

@@ -164,3 +164,25 @@ fn every_date_answers_as_its_steps_applied_alone() {
     assert!(late.is_prepared(second(date_of(last))));
     assert!(!late.is_prepared(second(date_of(1))));
 }
+
+#[test]
+fn blank_queries_and_shares_are_those_of_the_stage_of_the_date() {
+    let yaml = "f:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {name: blank, query: '  ', percentage: {a: 100, b: 0}}\n  defaultRule: {percentage: {a: 100}}\n  scheduledRollout:\n    - date: 2030-01-01T00:00:00Z\n      targeting:\n        - {name: blank, percentage: {a: 0, b: 100}}\n";
+    let flag = semaffore_testhelpers::flags(yaml)
+        .unwrap()
+        .0
+        .remove("f")
+        .unwrap();
+    let queries = Queries::for_flags([&flag]);
+    let flag = PreparedFlag::new(flag, &queries);
+    for (name, at, want) in [
+        ("before the step", second(1_000_000_000), "a"),
+        ("after the step", second(2_000_000_000), "b"),
+    ] {
+        let got = answer(&flag, at, "none");
+        assert!(
+            got.starts_with(&format!("{want} ")) && got.contains("blank"),
+            "{name}: {got}"
+        );
+    }
+}

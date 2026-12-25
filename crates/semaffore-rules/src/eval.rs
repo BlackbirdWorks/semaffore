@@ -239,7 +239,12 @@ const fn invalid_operation(op: CompareOp, right: &Literal) -> bool {
 }
 
 /// One comparison; `None` is an error of semaphore's operations, which makes the comparison false.
-fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
+fn compare<'a>(
+    left: Operand<'a>,
+    op: CompareOp,
+    right: &Literal,
+    folds: &mut Folds<'a>,
+) -> Option<bool> {
     match right {
         Literal::Null => match op {
             CompareOp::Eq => Some(matches!(left, Operand::Missing)),
@@ -274,7 +279,7 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
             let Operand::Str(have) = left else {
                 return None;
             };
-            let have = crate::fold::lowered(have);
+            let have = folds.lowered(have);
             match op {
                 CompareOp::Co => Some(have.contains(folded.as_str())),
                 CompareOp::Sw => Some(have.starts_with(folded.as_str())),
@@ -285,7 +290,7 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
                 | CompareOp::Gt
                 | CompareOp::Lt
                 | CompareOp::Ge
-                | CompareOp::Le => from_ordering(op, have.as_ref().cmp(folded.as_str())),
+                | CompareOp::Le => from_ordering(op, have.cmp(folded.as_str())),
             }
         }
         // by exact value (semaphore's `IntOperation`): 5.5 is not 5, and 1e30 is above every integer
@@ -424,6 +429,40 @@ impl<'a> Resolved<'a> {
     }
 }
 
+/// The value a `segment()` term looks up, borrowed from the context: nothing is copied for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Subject<'a> {
+    /// The targeting key, or an attribute that is a string.
+    Text(&'a str),
+    /// The `anonymous` flag.
+    Flag(bool),
+    /// An attribute that is no string.
+    Json(&'a Value),
+}
+
+/// The value of one attribute path, borrowed; `None` for an attribute that is missing (or whose path fails).
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_rules::{EvalContext, Subject, subject_ref};
+///
+/// let attributes = serde_json::Map::new();
+/// let ctx = EvalContext::new(&attributes, "user-1", false);
+/// let path = ["targetingKey".to_owned()];
+/// assert_eq!(subject_ref(&ctx, &path), Some(Subject::Text("user-1")));
+/// ```
+#[must_use]
+pub fn subject_ref<'a>(ctx: &EvalContext<'a>, path: &[String]) -> Option<Subject<'a>> {
+    match resolve(ctx, path).ok()? {
+        Resolved::Missing => None,
+        Resolved::Bool(flag) => Some(Subject::Flag(flag)),
+        Resolved::Str(text) => Some(Subject::Text(text)),
+        Resolved::Json(Value::String(text)) => Some(Subject::Text(text)),
+        Resolved::Json(value) => Some(Subject::Json(value)),
+    }
+}
+
 /// The value of one attribute path, as [`Query::subjects`] gives it for a term.
 ///
 /// # Examples
@@ -445,18 +484,93 @@ pub fn subject_of(ctx: &EvalContext<'_>, path: &[String]) -> Option<Value> {
 }
 
 /// What one evaluation notes on its way through the tree.
-#[derive(Default)]
-struct Notes {
+struct Notes<'a, 'f> {
     /// A comparison used an operator that the type of its literal never supports.
     invalid: bool,
     /// The work so far.
     steps: usize,
+    folds: &'f mut Folds<'a>,
+    /// The terms that were asked, a bit for each of the first 64.
+    asked: u64,
+    /// The worst status of the terms asked so far; `None` while none was.
+    status: Option<SegmentStatus>,
 }
 
-impl Notes {
+/// The attributes that comparisons had to copy in lower case, so that each is folded once.
+///
+/// The terms, rules and flags of one request that read one attribute share the copy. ASCII that is in lower case is not
+/// copied and not kept. It borrows the context and lives no longer than the request.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_rules::{EvalContext, Folds, NoSegments, Query};
+///
+/// let mut attributes = serde_json::Map::new();
+/// attributes.insert("x".to_owned(), "AB".into());
+/// let ctx = EvalContext::new(&attributes, "user", false);
+/// let mut folds = Folds::default();
+/// for rule in [r#"x eq "ab""#, r#"x sw "a""#] {
+///     let _ = Query::parse(rule)?.evaluate_in(&ctx, &NoSegments, &mut folds);
+/// }
+/// # Ok::<(), semaffore_rules::ParseError>(())
+/// ```
+#[derive(Debug, Default)]
+pub struct Folds<'a>(Vec<(&'a str, String)>);
+
+impl<'a> Folds<'a> {
+    fn lowered(&mut self, text: &'a str) -> &str {
+        let held = self.0.iter().position(|(of, _)| std::ptr::eq(*of, text));
+        let at = match held {
+            Some(at) => at,
+            None => match crate::fold::lowered(text) {
+                Cow::Borrowed(same) => return same,
+                Cow::Owned(folded) => {
+                    self.0.push((text, folded));
+                    self.0.len().saturating_sub(1)
+                }
+            },
+        };
+        self.0.get(at).map_or(text, |(_, folded)| folded.as_str())
+    }
+}
+
+/// What [`Query::evaluate_in`] tells.
+#[derive(Debug)]
+pub struct Evaluated {
+    /// The answer of the query.
+    pub result: Result<Match, EvalError>,
+    /// The steps it took, see [`Query::evaluate_counted`].
+    pub steps: usize,
+    /// The worst status of all `segment()` terms, those the answer did not need too; `None` when it needed none.
+    pub segment_status: Option<SegmentStatus>,
+}
+
+impl Notes<'_, '_> {
     const fn spend(&mut self, steps: usize) {
         self.steps = self.steps.saturating_add(steps);
     }
+
+    /// Ask about the term at `index`, and note that it was asked and what its status is.
+    fn ask(
+        &mut self,
+        segments: &dyn SegmentLookup,
+        (index, segment): (usize, &str),
+        subject: Option<&Value>,
+    ) -> SegmentState {
+        let answer = segments.answer(segment, subject);
+        self.asked |= bit(index);
+        self.status = self.status.max(Some(answer.status));
+        answer.state
+    }
+}
+
+/// The bit of a term; none from the 64th on, so those are asked again for the status.
+fn bit(index: usize) -> u64 {
+    u32::try_from(index)
+        .ok()
+        .and_then(|index| 1_u64.checked_shl(index))
+        .unwrap_or(0)
 }
 
 /// The steps of one comparison beside its own: the elements of the list and the text of the attribute.
@@ -527,14 +641,61 @@ impl Query {
         ctx: &EvalContext<'_>,
         segments: &dyn SegmentLookup,
     ) -> (Result<Match, EvalError>, usize) {
-        let mut notes = Notes::default();
-        let result = self.node(&self.root, ctx, segments, &mut notes);
-        let result = if notes.invalid {
+        let mut folds = Folds::default();
+        let mut notes = Notes {
+            invalid: false,
+            steps: 0,
+            folds: &mut folds,
+            asked: 0,
+            status: None,
+        };
+        let result = self.finish(ctx, segments, &mut notes);
+        (result, notes.steps)
+    }
+
+    /// [`Self::evaluate_counted`] with the folded attributes of the request, and the status of the segment lookups: a
+    /// query that asked about one term asks about the others once, so each term is asked once.
+    pub fn evaluate_in<'a>(
+        &self,
+        ctx: &EvalContext<'a>,
+        segments: &dyn SegmentLookup,
+        folds: &mut Folds<'a>,
+    ) -> Evaluated {
+        let mut notes = Notes {
+            invalid: false,
+            steps: 0,
+            folds,
+            asked: 0,
+            status: None,
+        };
+        let result = self.finish(ctx, segments, &mut notes);
+        if notes.status.is_some() {
+            for (index, term) in self.terms.iter().enumerate() {
+                if notes.asked & bit(index) == 0 {
+                    let subject = subject_of(ctx, &term.path);
+                    notes.ask(segments, (index, &term.name), subject.as_ref());
+                }
+            }
+        }
+        Evaluated {
+            result,
+            steps: notes.steps,
+            segment_status: notes.status,
+        }
+    }
+
+    fn finish<'a>(
+        &self,
+        ctx: &EvalContext<'a>,
+        segments: &dyn SegmentLookup,
+        notes: &mut Notes<'a, '_>,
+    ) -> Result<Match, EvalError> {
+        let result = self.node(&self.root, ctx, segments, notes);
+        if notes.invalid {
             result.and(Err(EvalError::InvalidOperation))
         } else {
             result
-        };
-        (result, notes.steps)
+        }
     }
 
     /// Evaluate a query without segment terms.
@@ -548,12 +709,12 @@ impl Query {
         Ok(self.evaluate(ctx, &NoSegments)? == Match::Yes)
     }
 
-    fn node(
+    fn node<'a>(
         &self,
         node: &Node,
-        ctx: &EvalContext<'_>,
+        ctx: &EvalContext<'a>,
         segments: &dyn SegmentLookup,
-        notes: &mut Notes,
+        notes: &mut Notes<'a, '_>,
     ) -> Result<Match, EvalError> {
         notes.spend(1);
         match node {
@@ -593,7 +754,9 @@ impl Query {
                     notes.invalid = true;
                 }
                 notes.spend(looked_through(left, value));
-                Ok(Match::of(compare(left, *op, value).unwrap_or(false)))
+                Ok(Match::of(
+                    compare(left, *op, value, notes.folds).unwrap_or(false),
+                ))
             }
             Node::JsonLogic(compiled) => {
                 let (result, usage) = compiled.evaluate_counted(ctx, &mut |index| {
@@ -607,7 +770,8 @@ impl Query {
                     return Ok(Match::Unknown);
                 };
                 let subject = resolve(ctx, &term.path)?.json();
-                Ok(match segments.state(&term.name, subject.as_deref()) {
+                let state = notes.ask(segments, (*index, &term.name), subject.as_deref());
+                Ok(match state {
                     SegmentState::Member => Match::Yes,
                     SegmentState::NotMember => Match::No,
                     SegmentState::Unknown => Match::Unknown,
