@@ -155,8 +155,11 @@ struct Backoff {
 }
 
 impl Backoff {
-    fn holds(&self, content: &[Arc<SetRecord>]) -> bool {
-        self.failures > 0 && self.content == content && (self.hopeless || self.left > 0)
+    /// `urgent`: the copy that is kept must be replaced, so only content that no try can save is held back.
+    fn holds(&self, content: &[Arc<SetRecord>], urgent: bool) -> bool {
+        self.failures > 0
+            && self.content == content
+            && (self.hopeless || (self.left > 0 && !urgent))
     }
 
     /// The first retry is at the next pass, then 1, 3, 7 passes go by, up to one try in [`MOST_PASSES`].
@@ -174,6 +177,16 @@ impl Backoff {
     const fn passed(&mut self) {
         self.left = self.left.saturating_sub(1);
     }
+}
+
+/// Does `saved` accept an API key for a flag set that `now` does not?
+fn holds_removed_key(saved: &[Arc<SetRecord>], now: &[Arc<SetRecord>]) -> bool {
+    saved.iter().any(|old| {
+        let kept = now.iter().find(|set| set.id == old.id);
+        old.api_keys
+            .iter()
+            .any(|key| kept.is_none_or(|set| !set.api_keys.contains(key)))
+    })
 }
 
 /// Save what is served after each change until the stop; the last state is written before this returns. The channels
@@ -203,15 +216,16 @@ pub(crate) async fn run_writer(
         // bound, it is served no more and leaves the copy too, as in semaphore. Only a save that fails leaves an older
         // copy: it is tried again after 0, 1, 3, 7 ... passes, at most `MOST_PASSES` apart, while the content stays the
         // same, at once when the content changes and always at the stop; content that no try can save waits for a
-        // change. So an older copy, which may still accept an API key that was removed, can stay on disk for up to
-        // `MOST_PASSES` passes after the disk works again. (semaphore does not wait for an unread source either, #838.)
+        // change. A copy that holds an API key that is served no more is not held back: it is tried at every pass, so
+        // the key leaves the disk as soon as the disk works. (semaphore does not wait for an unread source either,
+        // #838.)
         let now: Vec<Arc<SetRecord>> = registry
             .load()
             .sets()
             .filter_map(|set| set.record.clone())
             .collect();
         // the stop writes the last state, whatever came before
-        if now != saved && (stopping || !backoff.holds(&now)) {
+        if now != saved && (stopping || !backoff.holds(&now, holds_removed_key(&saved, &now))) {
             // as every background task: a panic is told and the writer goes on (the next try may work)
             let worked = AssertUnwindSafe(async { cache.save(&now).await })
                 .catch_unwind()
