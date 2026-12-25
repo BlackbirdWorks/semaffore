@@ -30,7 +30,7 @@ async fn a_line_logged_after_run_with_returned_is_written() {
     std::fs::write(
         &file,
         format!(
-            "version: 2\nconnections:\n  files:\n    type: file\n    root: {}\nflags:\n  apiKeys: []\n  \
+            "version: 2\nconnections:\n  files:\n    type: file\n    path: {}\nflags:\n  apiKeys: []\n  \
              sources:\n    - {{connection: files, key: flags.yaml}}\n",
             root.display()
         ),
