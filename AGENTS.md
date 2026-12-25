@@ -36,7 +36,7 @@ the crate graph (a core crate does not depend on an adapter, so a wrong import d
   `semaffore-stream` (the cap on open change streams, its shares and the drain; no HTTP type).
 - Adapters, each depends on `semaffore-core` (http also on eval): `semaffore-file`, `semaffore-s3` (AWS SDK),
   `semaffore-valkey` (the official GLIDE client), `semaffore-http` (axum: OFREP routes, probes, key authentication).
-- Wiring: the `semaffore` crate (`wire.rs`: bootstrap to adapters, startup modes; `app.rs`: run and shutdown order).
+- Wiring: the `semaffore` crate (`wire.rs`: bootstrap to adapters, startup modes; `app.rs` and `app/`: run and shutdown order).
   Its `tests/` hold the end-to-end tests; test doubles of the ports live in the tests of the crate that owns the port.
 
 Add an adapter in five steps (a name such as `foo` stands for the new one):
@@ -130,7 +130,7 @@ data (flag variations, metadata, evaluation context) and free-form `client` bloc
 19. Panics: the HTTP layer catches a handler panic and logs it; every background task catches and logs a panic, so
     the relay keeps serving. A flag source lane keeps its state and carries on; the usage flusher is run again after one
     flush interval, and the counts it had in hand at the panic are counted as dropped and are not sent again
-    (`app.rs`, `flush.rs`). Check: `crates/semaffore-http/src/server.rs`, `crates/semaffore-core/src/poll.rs`,
+    (`app/tasks.rs`, `flush.rs`). Check: `crates/semaffore-http/src/server.rs`, `crates/semaffore-core/src/poll.rs`,
     `crates/semaffore-core/src/guard.rs`, `panic_catch.rs`.
 20. Axum: handlers are `async` and return a `Result` with one central error type that renders the response; shared state
     is a state struct, not a global; CPU-bound or blocking work goes through `tokio::task::spawn_blocking`; tower layers
@@ -246,7 +246,7 @@ meet the rule yet and new and changed code must.
   errors (a `String` as the error type) and no `Box<dyn Error>` in a library crate (none of either today).
 - **Context is passed explicitly:** no `lazy_static` or global state. Shared state is a struct handed in (`AppState`).
 - **Cancellation by token or `select!`**; every spawned task has an owner that joins it at shutdown (`Ended` in
-  `app.rs` waits for each task on a bound). No detached task: from now on, review every `tokio::spawn`.
+  `app/shutdown.rs` waits for each task on a bound). No detached task: from now on, review every `tokio::spawn`.
 - **Zero values:** `Default` only when the default is safe (a default that turns a protection off is not a default).
 - **Features are additive.** The one test feature is `emulator`.
 - **Edition and toolchain:** edition 2024 (`Cargo.toml`), toolchain pinned to 1.101.0 (`rust-toolchain.toml`). The
