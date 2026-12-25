@@ -322,6 +322,9 @@ pub(crate) struct StreamInfo {
     max_anonymous: u64,
     /// The events that a client skipped because a newer one took their place.
     stale_events: u64,
+    /// The SSE streams that ended before their first frames were written, when the relay serves that stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_write_errors: Option<u64>,
     /// The WebSocket connections that the relay closed for their own fault, when it serves that stream.
     #[serde(skip_serializing_if = "Option::is_none")]
     websocket_closed: Option<Closed>,
@@ -353,7 +356,10 @@ pub(crate) fn info(
         max: caps.max.unwrap_or(0),
         max_per_key: caps.per_key.unwrap_or(0),
         max_anonymous: caps.anonymous.unwrap_or(0),
-        stale_events: hub.map_or(0, Hub::stale),
+        stale_events: hub
+            .map_or(0, Hub::stale)
+            .saturating_add(broadcaster.map_or(0, Broadcaster::stale)),
+        start_write_errors: hub.map(Hub::start_failures),
         websocket_closed: broadcaster.map(Broadcaster::closed),
         sse: of(Transport::Sse, hub.map_or(0, Hub::clients)),
         websocket: of(

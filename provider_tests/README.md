@@ -16,5 +16,6 @@ their README says about building and running is about that repository.
 | `dotnet-integration-tests/` | GO Feature Flag provider for .NET | `flags.yaml`: types, errors, targeting |
 
 The suites are ports of semaphore's. `js/harness.js`, `ofrep-python/harness.py` and the `Relay` classes start this relay;
-the lock files, `requirements.txt` and the versions of `pom.xml` pin the downloads. This relay serves no flag change stream, so the web suite does not run the
-sequences named in its `NOT_SERVED` list (`provider_scenarios.rs` sends their requests without the stream).
+the lock files, `requirements.txt` and the versions of `pom.xml` pin the downloads. The web suite has one test of its own for `eventStreams`: a provider that
+does not poll takes a published change from the stream. The sequences named in its `NOT_SERVED` list have `connect` and
+`event` steps that its runner does not have (`provider_scenarios.rs` sends their requests without the stream).

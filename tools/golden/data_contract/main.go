@@ -438,7 +438,8 @@ func version() (string, error) {
 	info, ok := debug.ReadBuildInfo()
 	if ok {
 		for _, dep := range info.Deps {
-			if dep.Path == semaphorePath && dep.Replace == nil {
+			// a directory replacement is drift.sh with the fetched tree, under a version that names its commit
+			if dep.Path == semaphorePath && (dep.Replace == nil || dep.Replace.Version == "(devel)") {
 				return dep.Version, nil
 			}
 		}

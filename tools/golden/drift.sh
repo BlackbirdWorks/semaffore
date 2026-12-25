@@ -1,78 +1,216 @@
 #!/usr/bin/env bash
-# Records the golden rows again at another semaphore version and compares them with the rows in the tree.
+# Records every vector that comes from semaphore again, at another version of it, and compares it with the tree.
 #
 #   tools/golden/drift.sh [version]     a commit, a tag or a branch of semaphore; main when left out
+#   tools/golden/drift.sh --record [version]     writes what it recorded into the tree instead of failing
 #
-# Every tool with a go.mod of its own that needs neither a relay nor a server takes part. The tools are built in a copy,
-# so the pins in the tree do not move. The line that names the semaphore version is not compared. A difference is
-# printed and the exit status is 1.
-set -euo pipefail
+# SEMAPHORE_REPO names the repository it is fetched from. The tools run against a copy of that version, so the tree and
+# its pins do not move. The line that names the semaphore version is not compared. A difference is printed and the exit
+# status is 1; a tool that does not run counts as a difference and the others still run.
+set -uo pipefail
 
+record=0
+if [[ ${1:-} == --record ]]; then
+  record=1
+  shift
+fi
 version="${1:-main}"
+repo="${SEMAPHORE_REPO:-https://github.com/blackbirdworks/semaphore}"
 module=github.com/blackbirdworks/semaphore
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 export GOWORK=off
+tools="$root/tools/golden"
+tree="$work/semaphore"
+new="$work/new"
+mkdir "$new"
 
-resolved="$(cd "$root/tools/golden/segment_ids" && go list -m -f '{{.Version}}' "$module@$version")"
+git init -q "$tree" && git -C "$tree" fetch -q --depth 1 "$repo" "$version" && git -C "$tree" checkout -q FETCH_HEAD ||
+  { echo "::error::semaphore $version cannot be fetched from $repo"; exit 1; }
+resolved="$(git -C "$tree" rev-parse HEAD)"
 echo "semaphore $version is $resolved"
-
-# prepare <tool>: a copy of the tool at the other version, and the current directory in it
-prepare() {
-  cp -r "$root/tools/golden/$1" "$work/$1"
-  cd "$work/$1"
-  go get "$module@$resolved"
-  go mod tidy
-}
+local_version="v0.0.0-$(TZ=UTC git -C "$tree" log -1 --date=format-local:%Y%m%d%H%M%S --format=%cd)-${resolved:0:12}"
 
 failed=0
+fail() {
+  failed=1
+  echo "::error::$1" >&2
+}
+
+# into <file> <command>: the output of a tool that ran. A tool that failed leaves no file, so that --record cannot
+# write empty or partial rows over the recorded ones.
+into() {
+  local out=$1
+  shift
+  "$@" >"$out" || { rm -f "$out"; return 1; }
+}
 
 # compare <recorded file> <new file>
 compare() {
-  if diff -u --label "recorded ${1#"$root"/}" --label "semaphore $resolved" \
+  if [[ ! -f $2 ]]; then
+    fail "no rows were recorded for ${1#"$root"/}"
+  elif diff -u --label "recorded ${1#"$root"/}" --label "semaphore $resolved" \
     <(grep -v '^{"semaphore":' "$1") <(grep -v '^{"semaphore":' "$2") >"$work/diff"; then
     echo "same: ${1#"$root"/}"
+  elif ((record)); then
+    if cp "$2" "$1"; then
+      echo "recorded: ${1#"$root"/}"
+    else
+      fail "${1#"$root"/} could not be written"
+    fi
   else
-    failed=1
-    echo "::error::semaphore $version no longer gives the rows of ${1#"$root"/}"
-    head -n 40 "$work/diff" | cut -c 1-400
+    fail "semaphore $version no longer gives the rows of ${1#"$root"/}"
+    head -n 20 "$work/diff" | cut -c 1-300
   fi
 }
 
+# module_tool <tool> <args>: a tool with a go.mod of its own, built in a copy that pins the version. A commit that Go
+# cannot get from GitHub (SEMAPHORE_REPO) is taken from the fetched tree, under a version that names the commit.
+module_tool() {
+  local tool=$1
+  shift
+  cp -r "$tools/$tool" "$work/$tool"
+  (cd "$work/$tool" &&
+    { go get "$module@$resolved" >/dev/null 2>&1 ||
+      go mod edit -require="$module@$local_version" -replace="$module=$tree"; } &&
+    go mod tidy >/dev/null 2>&1 && go run . "$@") ||
+    { fail "tools/golden/$tool did not run"; return 1; }
+}
+
+# files_tool <tool>: a module tool that writes its files itself. They are taken only when it ran, so that a failure half
+# way, of the tool or of the copy, leaves none for --record to copy.
+files_tool() {
+  local out="$work/out-$1" file
+  mkdir "$out" && module_tool "$1" "$out" || return 1
+  cp "$out"/* "$new"/ && return
+  for file in "$out"/*; do
+    rm -f "$new/${file##*/}"
+  done
+  fail "the files of tools/golden/$1 could not be copied"
+  return 1
+}
+
+# tree_tool <dir> <args>: a tool without a go.mod, run inside the tree
+tree_tool() {
+  local tool=$1
+  shift
+  mkdir -p "$tree/zz_golden/$tool"
+  cp "$tools/$tool"/*.go "$tree/zz_golden/$tool/"
+  (cd "$tree" && go run "./zz_golden/$tool" "$@") || { fail "tools/golden/$tool did not run"; return 1; }
+}
+
+config="$root/crates/semaffore-config/tests/golden"
 rules="$root/crates/semaffore-rules/tests"
-mkdir "$work/new"
+relay="$root/crates/semaffore/tests/fixtures"
+http="$root/crates/semaffore-http/tests"
+eval_rows="$root/crates/semaffore-eval/tests/golden"
+segment_rows="$root/crates/semaffore-core/tests/golden_segments"
 
-prepare segment_ids
-go run . "$work/new"
+files_tool segment_ids
 for file in ids.jsonl code_points.jsonl; do
-  compare "$root/crates/semaffore/tests/fixtures/segment_ids/$file" "$work/new/$file"
+  compare "$relay/segment_ids/$file" "$new/$file"
 done
-
-prepare urls
-go run . "$work/new"
-compare "$root/crates/semaffore-config/tests/golden/urls.jsonl" "$work/new/urls.jsonl"
-
-prepare data_contract
-go run . "$work/new"
+files_tool urls
+compare "$config/urls.jsonl" "$new/urls.jsonl"
+files_tool data_contract
 for file in segments.jsonl metadata.jsonl usage.jsonl; do
-  compare "$root/crates/semaffore-valkey/tests/golden/data_contract/$file" "$work/new/$file"
+  compare "$root/crates/semaffore-valkey/tests/golden/data_contract/$file" "$new/$file"
 done
 
-# semaphore's own contract vectors, copied beside the rows (still in the data_contract copy, which has the version)
-vectors="$(go list -m -f '{{.Dir}}' "$module")/sdk/v1/segments/testdata/contract/v1"
+# semaphore's own contract vectors, copied beside the rows
+vectors="$tree/sdk/v1/segments/testdata/contract/v1"
 for file in ids.jsonl keys.jsonl meta.jsonl usage.jsonl; do
   compare "$root/crates/semaffore-valkey/tests/golden/contract/v1/$file" "$vectors/$file"
 done
 
-prepare numbers
-go run . >"$work/new/numbers"
-compare "$rules/go_number_rows.json" "$work/new/numbers"
-
-prepare jsonlogic
+into "$new/numbers" module_tool numbers
+compare "$rules/go_number_rows.json" "$new/numbers"
 for file in jsonlogic_generated_rows.jsonl jsonlogic_corpus.jsonl jsonlogic_fuzz_rows.jsonl jsonlogic_known_rows.jsonl; do
-  go run . <"$rules/$file" >"$work/new/$file"
-  compare "$rules/$file" "$work/new/$file"
+  rm -rf "$work/jsonlogic"
+  into "$new/$file" module_tool jsonlogic <"$rules/$file"
+  compare "$rules/$file" "$new/$file"
 done
+into "$new/flag_json.jsonl" module_tool flag_json "$config/flag_json.yaml"
+compare "$config/flag_json.jsonl" "$new/flag_json.jsonl"
+
+# the flag routes and the in-process segments: tests that use what semaphore does not export
+runtime="$tree/internal/relay/flagruntime"
+cp "$tools/inprocess_segments/record_test.go" "$runtime/zz_record_test.go"
+(cd "$tree" && CASES="$tools/inprocess_segments/cases.jsonl" ROWS="$new/inprocess_segments.jsonl" \
+  FLAGS="$http/flag_routes_vectors/flags.yaml" OUT="$new" SOME='{"flags":["bool-flag","nope","obj-flag"]}' \
+  go test -count=1 -run 'TestRecordInProcessSegments|TestRecordFlagRoutes' ./internal/relay/flagruntime) ||
+  { fail "tools/golden/inprocess_segments did not run"; rm -f "$new"/inprocess_segments.jsonl "$new"/flag_*.json; }
+rm "$runtime/zz_record_test.go"
+compare "$http/flag_routes_vectors/inprocess_segments.jsonl" "$new/inprocess_segments.jsonl"
+for file in flag_change.json flag_configuration_all.json flag_configuration_some.json; do
+  compare "$http/flag_routes_vectors/$file" "$new/$file"
+done
+while read -r tag; do
+  grep -qF "$tag" "$http/flag_routes.rs" || fail "the tag $tag of semaphore $version is not in flag_routes.rs"
+done <"$new/tags.txt"
+cp "$tools/change_feed/record_test.go" "$runtime/zz_record_test.go"
+(cd "$tree" && STEPS="$relay/change_feed/steps.json" ROWS="$new/rows.json" \
+  go test -count=1 -run TestRecordChangeFeed ./internal/relay/flagruntime) ||
+  { fail "tools/golden/change_feed did not run"; rm -f "$new/rows.json"; }
+rm "$runtime/zz_record_test.go"
+compare "$relay/change_feed/rows.json" "$new/rows.json"
+
+into "$new/request_body_rows.json" tree_tool body
+compare "$http/request_body_rows.json" "$new/request_body_rows.json"
+into "$new/rule_text_rows.json" tree_tool text
+compare "$rules/rule_text_rows.json" "$new/rule_text_rows.json"
+into "$new/go_corpus_rows.json" tree_tool rows "$tree/rules"
+compare "$rules/go_corpus_rows.json" "$new/go_corpus_rows.json"
+into "$new/validation_rows.json" tree_tool validate "$eval_rows/validation_rows.json"
+compare "$eval_rows/validation_rows.json" "$new/validation_rows.json"
+into "$new/segments_reader.jsonl" tree_tool segments_reader
+compare "$config/segments_reader.jsonl" "$new/segments_reader.jsonl"
+into "$new/segment_eval.jsonl" tree_tool segments "$segment_rows/flags.yaml" "$segment_rows/members.json" \
+  "$new/segment_contexts.jsonl" || rm -f "$new/segment_contexts.jsonl"
+compare "$segment_rows/contexts.jsonl" "$new/segment_contexts.jsonl"
+compare "$segment_rows/eval.jsonl" "$new/segment_eval.jsonl"
+mkdir -p "$tree/zz_golden/eval"
+cp "$tools/main.go" "$tree/zz_golden/eval/"
+(cd "$tree" && go run ./zz_golden/eval "$eval_rows/flags.yaml" "$new/contexts.jsonl" >"$new/eval.jsonl") ||
+  { fail "tools/golden/main.go did not run"; rm -f "$new/eval.jsonl" "$new/contexts.jsonl"; }
+compare "$eval_rows/contexts.jsonl" "$new/contexts.jsonl"
+compare "$eval_rows/eval.jsonl" "$new/eval.jsonl"
+mkdir -p "$tree/internal/relay/bootstrap/zz_golden"
+cp "$tools/bootstrap/main.go" "$tree/internal/relay/bootstrap/zz_golden/"
+(cd "$tree" && go run ./internal/relay/bootstrap/zz_golden "$config/bootstrap_base.json" \
+  "$tools/bootstrap/literals.json" "$tools/bootstrap/extra_rows.json" >"$new/bootstrap_rows.jsonl") ||
+  { fail "tools/golden/bootstrap did not run"; rm -f "$new/bootstrap_rows.jsonl"; }
+compare "$config/bootstrap_rows.jsonl" "$new/bootstrap_rows.jsonl"
+
+# rows that a running relay gives
+if (cd "$tree" && go build -o "$work/relay" ./cmd/relayproxy); then
+  mkdir "$work/set_file" "$work/flag_matrix" "$work/http" "$new/http"
+  python3 -I -B "$tools/set_file/set_file.py" "$work/relay" "$work/set_file" "$new/set_file_rows.jsonl" ||
+    { fail "tools/golden/set_file did not run"; rm -f "$new/set_file_rows.jsonl"; }
+  compare "$config/set_file_rows.jsonl" "$new/set_file_rows.jsonl"
+  python3 -I -B "$tools/flag_matrix/flag_matrix.py" "$work/relay" "$work/flag_matrix" "$new/flag_matrix_rows.jsonl" ||
+    { fail "tools/golden/flag_matrix did not run"; rm -f "$new/flag_matrix_rows.jsonl"; }
+  compare "$eval_rows/flag_matrix_rows.jsonl" "$new/flag_matrix_rows.jsonl"
+  python3 -I -B "$tools/http/http_parity.py" "$work/relay" "$work/http" "$new/http" ||
+    { fail "tools/golden/http did not run"; rm -rf "$new/http"; }
+  for file in if_none_match.jsonl unauthorized.jsonl; do
+    compare "$relay/$file" "$new/http/$file"
+  done
+else
+  fail "the relay of semaphore did not build"
+fi
+
+# the answers that semaphore keeps as its own test data, and that are copied here
+answers="$tree/internal/relay/corehttp/testdata/fixtures/answers"
+same=0
+for file in "$relay"/answers/*.txt; do
+  if cmp -s "$file" "$answers/$(basename "$file")"; then
+    same=$((same + 1))
+  else
+    compare "$file" "$answers/$(basename "$file")"
+  fi
+done
+echo "same: $same files of crates/semaffore/tests/fixtures/answers"
 
 exit "$failed"

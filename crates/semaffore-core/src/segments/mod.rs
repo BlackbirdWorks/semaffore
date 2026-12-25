@@ -1950,7 +1950,10 @@ impl Segments {
             (None, MissingKey::NotMember) => Some(HashSet::new()),
             (None, MissingKey::Unknown) => None,
         };
-        let held = Arc::new(held);
+        // compared before the lock: the sets may be large
+        let was_missing = snap.missing.load(Ordering::Acquire);
+        let old = snap.members.load_full();
+        let same = *old == held && (was_missing || !missing);
         // published under the lock that `forget` clears under: never loaded with the members forgotten
         let mut seen = lock(&snap.seen_version);
         // the format turned while the set was read: nothing says what was read is in the format read here
@@ -1961,15 +1964,25 @@ impl Segments {
             return Err(StoreError::Protocol);
         }
         snap.missing.store(missing, Ordering::Release);
-        if held.is_some() {
-            let mut generations = lock(&snap.generations);
-            generations.retain(|old| old.strong_count() > 0);
-            generations.push(Arc::downgrade(&held));
+        // the same members read again keep the held set, so nothing is told of a pull that brings nothing new
+        // (semaphore `Holder.Refresh` and `markMissing`)
+        let kept =
+            same && snap.loaded.load(Ordering::Acquire) && Arc::ptr_eq(&snap.members.load(), &old);
+        if !kept {
+            let held = Arc::new(held);
+            if held.is_some() {
+                let mut generations = lock(&snap.generations);
+                generations.retain(|old| old.strong_count() > 0);
+                generations.push(Arc::downgrade(&held));
+            }
+            snap.members.store(held);
         }
-        snap.members.store(held);
         *seen = version;
         snap.loaded.store(true, Ordering::Release);
         drop(seen);
+        if !kept {
+            self.states.tell_installed();
+        }
         // released while it was read: the next release looks at it again
         snap.taken.store(true, Ordering::Release);
         // a load that worked ends the failure, whichever path made it (semaphore `Holder.Refresh` stores a fresh state)

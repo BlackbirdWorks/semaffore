@@ -22,6 +22,7 @@ use crate::changes::{ChangeSink, ConfigIdentity, ContentSum, ContentTag, tell, t
 use crate::evaluation::Groups;
 use crate::flush::Flusher;
 use crate::inprocess::{Awaited, InProcessForms};
+use crate::inprocess::{Captured, InlineLimits, Looked};
 use crate::loader::Refusal;
 use crate::pretag::PreTags;
 use crate::report::ContentDigest;
@@ -329,6 +330,8 @@ pub struct Snapshot {
     keyless: Vec<Arc<FlagSetState>>,
     admin: Arc<Vec<ApiKey>>,
     modified: BTreeMap<String, Timestamp>,
+    /// The members of the snapshot segments of each flag set that uses one, by the name changes are told under.
+    captured: BTreeMap<String, Arc<Captured>>,
 }
 
 /// What a merge makes of the snapshot that is served ([`Snapshot::follow`]).
@@ -476,6 +479,7 @@ impl Snapshot {
             keyless,
             admin: Arc::default(),
             modified: BTreeMap::new(),
+            captured: BTreeMap::new(),
         }
     }
 
@@ -623,9 +627,10 @@ impl Snapshot {
     pub fn identity(&self, set: &FlagSetState) -> ConfigIdentity {
         // semaphore merges the keyless flag sets in the order of their names
         let tag = if set.name == PUBLIC_NAME {
-            ContentTag::merged(self.keyless_by_name())
+            let keyless = self.keyless_by_name();
+            ContentTag::merged(keyless.map(|set| (set, self.captured(&set.name))))
         } else {
-            ContentTag::of(set)
+            ContentTag::of(set, self.captured(&set.name).map(Arc::as_ref))
         };
         ConfigIdentity {
             number: self.number,
@@ -649,6 +654,24 @@ impl Snapshot {
 
     fn keyless_by_name(&self) -> impl Iterator<Item = &Arc<FlagSetState>> {
         self.sets.values().filter(|set| set.api_keys.is_empty())
+    }
+
+    /// The members that this publication captured for the flag set told under `name`.
+    pub(crate) fn captured(&self, name: &str) -> Option<&Arc<Captured>> {
+        self.captured.get(name)
+    }
+
+    /// Take the members that the snapshot segments hold now.
+    fn capture(&mut self, limits: &InlineLimits) -> BTreeMap<String, Looked> {
+        let captured: BTreeMap<String, Arc<Captured>> = self
+            .told_sets()
+            .filter_map(|(name, set)| Some((name.to_owned(), Captured::of(set, limits)?)))
+            .collect();
+        self.captured = captured;
+        let looked = self.captured.iter();
+        looked
+            .map(|(name, held)| (name.clone(), held.looked()))
+            .collect()
     }
 
     /// The flag sets by name with the public one, which no flag set can have the name of.
@@ -845,6 +868,10 @@ struct Writer {
     usage: Option<Arc<UsageLedger>>,
     /// Who is told what each publication changed; without one no difference is computed.
     sink: Option<Arc<dyn ChangeSink>>,
+    /// The bounds by which the members of snapshot segments are captured, once their changes are followed.
+    members: Option<InlineLimits>,
+    /// The members of the running snapshot, to see when a segment holds others.
+    looked: BTreeMap<String, Looked>,
 }
 
 /// The result of parsing one flag file: what it holds, or why it is refused.
@@ -960,6 +987,51 @@ impl Registry {
             }),
             ..Self::default()
         }
+    }
+
+    /// Follow the members of the loaded snapshot segments, for the streams with in-process evaluation: every later
+    /// publication captures them, and [`Registry::retell_members`] tells when they changed. `limits` are the bounds by
+    /// which members are written into rules.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::inprocess::InlineLimits;
+    /// use semaffore_core::state::Registry;
+    ///
+    /// let registry = Registry::new();
+    /// registry.follow_members(InlineLimits::default());
+    /// assert!(!registry.retell_members());
+    /// ```
+    pub fn follow_members(&self, limits: InlineLimits) {
+        let mut writer = self.writer();
+        writer.members = Some(limits);
+        let running = Snapshot::clone(&self.load());
+        self.publish(&mut writer, running);
+        drop(writer);
+    }
+
+    /// Publish the running snapshot again when a snapshot segment of one of its flag sets was read again since its
+    /// publication, so that the changes of the flags that use it are told (semaphore `Engine.SnapshotChanged`); the
+    /// same members tell no change, and the set they replace is let go. Whether it did; false, at the cost of one
+    /// pointer comparison per segment, when no set was replaced.
+    pub fn retell_members(&self) -> bool {
+        let mut writer = self.writer();
+        let Writer {
+            members: Some(limits),
+            looked,
+            ..
+        } = &mut *writer
+        else {
+            return false;
+        };
+        let running = self.load();
+        let moved = looked.values().any(|looked| looked.replaced(limits));
+        if moved {
+            self.publish(&mut writer, Snapshot::clone(&running));
+        }
+        drop(writer);
+        moved
     }
 
     /// The admin keys of a bootstrap file that was read again; the running snapshot follows at once.
@@ -1145,6 +1217,9 @@ impl Registry {
         tell_conflicts(&mut writer.told_conflicts, &snapshot);
         if let Some(ledger) = &writer.usage {
             snapshot.attach_counters(ledger, &previous);
+        }
+        if let Some(limits) = &writer.members {
+            writer.looked = snapshot.capture(limits);
         }
         let current = Arc::new(snapshot);
         self.current.store(Arc::clone(&current));

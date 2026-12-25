@@ -18,6 +18,8 @@ use semaffore_eval::PreparedFlag;
 use semaffore_eval::schedule::{boundaries, changed_between};
 use tokio::sync::Notify;
 
+use crate::guard::guarded;
+use crate::inprocess::Captured;
 use crate::state::{FlagSetState, PUBLIC_NAME, Snapshot};
 
 /// What semaphore mixes the sums of the public flag sets with.
@@ -62,9 +64,10 @@ impl PartialEq for ContentSum {
 }
 
 impl FlagSetState {
-    /// The hash of the flags and of the segments they use, whatever their order (semaphore `FlagSet.Hash`).
-    fn content_sum(&self) -> u64 {
-        *self.content.0.get_or_init(|| {
+    /// The hash of the flags and of the segments they use, whatever their order (semaphore `FlagSet.Hash`). The members
+    /// of snapshot segments count when a publication captured them.
+    fn content_sum(&self, captured: Option<&Captured>) -> u64 {
+        let make = || {
             let flags = self.flags.iter().map(|(key, flag)| {
                 // semaphore hashes the checksum of the file and the key of a flag that JSON cannot carry: it may tell a
                 // change that is none, and misses none
@@ -76,20 +79,85 @@ impl FlagSetState {
             let segments = self
                 .terms
                 .keys()
-                .filter_map(|key| Some(hash_entry(key, self.definition_signature(key)?)));
+                .filter_map(|key| Some(hash_entry(key, self.told_signature(key, captured)?)));
             flags.chain(segments).fold(0, u64::wrapping_add)
-        })
+        };
+        if let Some(captured) = captured {
+            return captured.content_sum(make);
+        }
+        *self.content.0.get_or_init(make)
     }
 
-    fn told(&self, key: &str, flag: &Arc<PreparedFlag>) -> ToldFlag {
+    fn told(self: &Arc<Self>, side: &Side<'_>) -> ToldFlag {
+        let Side {
+            key,
+            flag,
+            captured,
+        } = *side;
+        let uses = self.terms.contains_key(key);
         ToldFlag {
             flag: Arc::clone(flag),
             at: None,
-            segments: self
-                .terms
-                .contains_key(key)
-                .then(|| self.definition_signature(key).unwrap_or(0)),
+            segments: uses.then(|| {
+                self.told_signature(key, captured.map(Arc::as_ref))
+                    .unwrap_or(0)
+            }),
+            set: uses.then(|| Arc::clone(self)),
+            captured: captured.filter(|_| uses).cloned(),
         }
+    }
+}
+
+/// One flag of one state of a flag set, with the members that the publication of that state captured.
+#[derive(Clone, Copy)]
+struct Side<'a> {
+    key: &'a str,
+    flag: &'a Arc<PreparedFlag>,
+    captured: Option<&'a Arc<Captured>>,
+}
+
+/// A state of a flag set as one publication serves it.
+#[derive(Clone, Copy)]
+struct State<'a> {
+    set: &'a Arc<FlagSetState>,
+    captured: Option<&'a Arc<Captured>>,
+}
+
+impl<'a> State<'a> {
+    fn of(snapshot: &'a Snapshot, name: &str) -> Option<Self> {
+        Some(Self {
+            set: snapshot.told_set(name)?,
+            captured: snapshot.captured(name),
+        })
+    }
+
+    fn told(self, key: &'a str, flag: &'a Arc<PreparedFlag>) -> ToldFlag {
+        self.set.told(&Side {
+            key,
+            flag,
+            captured: self.captured,
+        })
+    }
+
+    fn flags(
+        state: Option<Self>,
+    ) -> impl Iterator<Item = (&'a String, &'a Arc<PreparedFlag>, Self)> {
+        state.into_iter().flat_map(|state| {
+            state
+                .set
+                .flags
+                .iter()
+                .map(move |(key, flag)| (key, flag, state))
+        })
+    }
+
+    /// The same flags with the same members.
+    fn is(self, other: Self) -> bool {
+        Arc::ptr_eq(self.set, other.set)
+            && match (self.captured, other.captured) {
+                (Some(a), Some(b)) => a.same_members(b),
+                (a, b) => a.is_none() && b.is_none(),
+            }
     }
 }
 
@@ -101,15 +169,17 @@ impl FlagSetState {
 pub struct ContentTag(u64);
 
 impl ContentTag {
-    pub(crate) fn of(set: &FlagSetState) -> Self {
-        Self(set.content_sum())
+    pub(crate) fn of(set: &FlagSetState, captured: Option<&Captured>) -> Self {
+        Self(set.content_sum(captured))
     }
 
     /// The tag of the public flag set of `sets` (semaphore `mergePublic`).
-    pub(crate) fn merged<'a>(sets: impl Iterator<Item = &'a Arc<FlagSetState>>) -> Self {
-        Self(sets.fold(0, |sum, set| {
+    pub(crate) fn merged<'a>(
+        sets: impl Iterator<Item = (&'a Arc<FlagSetState>, Option<&'a Arc<Captured>>)>,
+    ) -> Self {
+        Self(sets.fold(0, |sum, (set, captured)| {
             sum.wrapping_mul(PUBLIC_FACTOR)
-                .wrapping_add(set.content_sum())
+                .wrapping_add(set.content_sum(captured.map(Arc::as_ref)))
         }))
     }
 }
@@ -141,6 +211,10 @@ pub struct ToldFlag {
     pub at: Option<i128>,
     /// For a flag that uses segments, the hash of what defines them.
     segments: Option<u64>,
+    /// For a flag that uses segments, the flag set of this side, which holds their members.
+    pub(crate) set: Option<Arc<FlagSetState>>,
+    /// The members that the publication of this side captured.
+    pub(crate) captured: Option<Arc<Captured>>,
 }
 
 /// The same flag with the same segments (semaphore `sameFlag`).
@@ -191,16 +265,16 @@ pub struct Difference {
 impl Difference {
     /// The difference of two flag sets; none is one with no flags. A flag that both hold by the same pointer is not
     /// looked into.
-    fn between(old: Option<&FlagSetState>, new: Option<&FlagSetState>) -> Self {
+    fn between(old: Option<State<'_>>, new: Option<State<'_>>) -> Self {
         let mut found = Self::default();
-        for (key, flag, set) in flags_of(new) {
-            let after = set.told(key, flag);
-            let held = old.and_then(|old| Some(old.told(key, old.flags.get(key)?)));
+        for (key, flag, state) in State::flags(new) {
+            let after = state.told(key, flag);
+            let held = old.and_then(|old| Some(old.told(key, old.set.flags.get(key)?)));
             found.put(key, (held, Some(after)));
         }
-        for (key, flag, set) in flags_of(old) {
-            if new.is_none_or(|new| !new.flags.contains_key(key)) {
-                found.deleted.insert(key.clone(), set.told(key, flag));
+        for (key, flag, state) in State::flags(old) {
+            if new.is_none_or(|new| !new.set.flags.contains_key(key)) {
+                found.deleted.insert(key.clone(), state.told(key, flag));
             }
         }
         found
@@ -272,13 +346,6 @@ impl Difference {
     }
 }
 
-fn flags_of(
-    set: Option<&FlagSetState>,
-) -> impl Iterator<Item = (&String, &Arc<PreparedFlag>, &FlagSetState)> {
-    set.into_iter()
-        .flat_map(|set| set.flags.iter().map(move |(key, flag)| (key, flag, set)))
-}
-
 /// What changed in one flag set (semaphore `flagruntime.Change`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Change {
@@ -315,13 +382,13 @@ pub(crate) fn tell(sink: &dyn ChangeSink, previous: &Snapshot, current: &Snapsho
     if !sink.is_listening() {
         return 0;
     }
-    let same = |name: &str, set| {
-        let other = previous.told_set(name);
-        other.is_some_and(|other| Arc::ptr_eq(other, set))
+    let same = |name: &str| {
+        let states = State::of(previous, name).zip(State::of(current, name));
+        states.is_some_and(|(before, after)| before.is(after))
     };
     let mut names: Vec<(&str, Option<&Arc<FlagSetState>>)> = current
         .told_sets()
-        .filter(|(name, set)| !same(name, set))
+        .filter(|(name, _)| !same(name))
         .map(|(name, set)| (name, Some(set)))
         .collect();
     let gone = previous
@@ -333,8 +400,7 @@ pub(crate) fn tell(sink: &dyn ChangeSink, previous: &Snapshot, current: &Snapsho
     let mut compared = 0_u64;
     for (name, now) in names {
         compared = compared.saturating_add(1);
-        let before = previous.told_set(name).map(AsRef::as_ref);
-        let difference = Difference::between(before, now.map(AsRef::as_ref));
+        let difference = Difference::between(State::of(previous, name), State::of(current, name));
         // another key or date of the same flags is no change of the flag set
         if difference.is_empty() {
             continue;
@@ -373,6 +439,10 @@ pub(crate) fn tell_dated(
     let mut told = 0_usize;
     for (name, set) in due {
         let mut difference = Difference::default();
+        let state = State {
+            set,
+            captured: current.captured(name),
+        };
         for key in &set.dated().keys {
             let Some(flag) = set.flags.get(key) else {
                 continue;
@@ -384,7 +454,7 @@ pub(crate) fn tell_dated(
             }
             let side = |at| ToldFlag {
                 at: Some(at),
-                ..set.told(key, flag)
+                ..state.told(key, flag)
             };
             let (before, after) = (side(from), side(now));
             difference
@@ -644,6 +714,31 @@ impl ChangeLane {
                 Ok(None) => self.0.wake.notified().await,
                 Err(Closed) => return None,
             }
+        }
+    }
+
+    /// Call `tell` with each change until the feed is closed. A change whose call panics is logged under `task` and
+    /// left out: the changes after it are still told.
+    ///
+    /// ```
+    /// use semaffore_core::changes::{ChangeFeed, Transport};
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let feed = ChangeFeed::new();
+    /// let lane = feed.subscribe(Transport::Sse);
+    /// feed.close();
+    /// lane.each("publisher", |_change| async {}).await;
+    /// # }
+    /// ```
+    pub async fn each<F>(mut self, task: &'static str, mut tell: impl FnMut(Change) -> F + Send)
+    where
+        F: Future<Output = ()> + Send,
+    {
+        while let Some(change) = self.next().await {
+            // the call is inside too: a closure may panic before it gives a future
+            let told = &mut tell;
+            guarded(task, async move { told(change).await }).await;
         }
     }
 

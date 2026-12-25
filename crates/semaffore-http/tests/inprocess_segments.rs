@@ -14,15 +14,19 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use semaffore_config::ApiKey;
+use semaffore_core::changes::{ChangeFeed, ChangeLane, Transport};
 use semaffore_core::inprocess::{Builds, InProcess, InlineLimits};
 use semaffore_core::segments::{
-    CallBound, ConnStates, Due, Normalize, SegmentSetup, Segments, Store, SystemTicker,
+    CallBound, ConnStates, Due, MetaRead, Normalize, SegmentSetup, Segments, Store, SystemTicker,
 };
-use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
+use semaffore_core::state::{
+    FlagSetState, PUBLIC_NAME, Registry, SegmentsHandle, Snapshot, Status,
+};
 use semaffore_eval::Queries;
 use semaffore_http::server::{
-    AppState, FLAG_CHANGE, FLAG_CONFIGURATION, Settings, StoreWait, router,
+    AppState, FLAG_CHANGE, FLAG_CONFIGURATION, Settings, StoreWait, ops_router, router,
 };
+use semaffore_http::ws::full_message;
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file, watch_pass};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -95,6 +99,7 @@ struct Relay {
     store: Arc<MemoryStore>,
     segments: Arc<Segments>,
     ticker: Arc<ManualTicker>,
+    states: ConnStates,
 }
 
 impl Relay {
@@ -106,8 +111,9 @@ impl Relay {
         )))
         .expect("segments");
         let connection: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
+        let connections = ConnStates::default();
         let setup = SegmentSetup {
-            states: ConnStates::default(),
+            states: connections.clone(),
             call: CallBound::default(),
             stores: [("audiences".to_owned(), connection)].into(),
             prefixes: BTreeMap::new(),
@@ -142,6 +148,7 @@ impl Relay {
             },
             store,
             segments,
+            states: connections,
             ticker,
         }
     }
@@ -869,4 +876,191 @@ async fn no_debug_output_shows_a_member() {
     let shown = format!("{set:?} {configuration:?}");
     // the text itself is not printed: it is what may hold a member or a credential
     assert!(!shown.contains("alice"), "a Debug text shows a member");
+}
+
+/// semaphore `SnapshotChanged`: new members of a snapshot segment are told as an update of the flags that use it, each
+/// side with the members it had, under a new tag; a flag set whose members did not move is told nothing.
+#[tokio::test]
+async fn new_members_of_a_snapshot_are_told_to_the_streams() {
+    let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
+    let shown = InProcess::default();
+    let registry = &relay.state.registry;
+    let feed = Arc::new(ChangeFeed::new());
+    registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+    registry.follow_members(shown.limits.clone());
+    let mut lanes = [Transport::Sse, Transport::WebSocket].map(|to| feed.subscribe(to));
+    let tag = || {
+        let snapshot = registry.load();
+        let set = snapshot.told_set("a").expect("the flag set");
+        snapshot.identity(set).tag.to_string()
+    };
+    let mut before = r#""semaphore_in_process_refused""#.to_owned();
+    for (version, members) in [
+        ("1", vec!["alice"]),
+        ("2", vec!["alice", "bob"]),
+        ("3", vec![]),
+    ] {
+        let old = tag();
+        relay.put("s", &members);
+        relay.store.put_version("ver", version);
+        if version == "1" {
+            relay.load().await;
+        } else {
+            assert_eq!(relay.poll().await, 0, "{version}");
+        }
+        // the load told it, with no look at the clock
+        let installed = tokio::time::timeout(Duration::ZERO, relay.states.members_installed());
+        assert!(installed.await.is_ok(), "{version}: woken");
+        assert!(registry.retell_members(), "{version}: told");
+        assert!(!registry.retell_members(), "{version}: told once");
+        assert_ne!(tag(), old, "{version}: tag");
+        let quoted: Vec<_> = members.iter().map(|id| format!("\\\"{id}\\\"")).collect();
+        let after = if members.is_empty() {
+            "and not".to_owned()
+        } else {
+            format!("targetingKey in [{}]", quoted.join(","))
+        };
+        for lane in &mut lanes {
+            assert_eq!(lane.waiting(), 1, "{version}");
+            let change = lane.next().await.expect("a change");
+            assert_eq!(change.flag_set, "a", "{version}");
+            assert_eq!(change.identity.tag.to_string(), tag(), "{version}");
+            let update = change.difference.updated.get("f").expect("the flag");
+            let [was, is] = [&update.before, &update.after].map(|side| {
+                let text = side.definition("f", &shown).expect("JSON");
+                String::from_utf8(text).expect("text")
+            });
+            assert!(was.contains(&before), "{version}: before {was}");
+            assert!(is.contains(&after), "{version}: after {is}");
+        }
+        before = after;
+    }
+    // the same members read again keep the held set (semaphore `Holder.Refresh`): nobody is woken or told
+    relay.put("s", &[]);
+    relay.store.put_version("ver", "4");
+    assert_eq!(relay.poll().await, 0);
+    let installed = tokio::time::timeout(Duration::ZERO, relay.states.members_installed());
+    assert!(installed.await.is_err(), "not woken");
+    assert!(!registry.retell_members(), "nothing to tell");
+    assert_eq!(lanes.each_ref().map(ChangeLane::waiting), [0, 0]);
+    assert_eq!(relay.segments.member_generations(), 1, "one copy held");
+}
+
+/// A set in a metadata format that is not read is not written for the in-process clients: the streams are told nothing
+/// of it and the definitions keep the members of the last read in a supported format, as semaphore's holder keeps them.
+/// A segment that was never read in such a format has no members to write.
+#[tokio::test]
+async fn a_set_in_an_unsupported_format_is_not_written_for_the_in_process_clients() {
+    const META: &str = "semaphore:segment:{s}:meta";
+    let relay = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
+    let registry = &relay.state.registry;
+    let feed = Arc::new(ChangeFeed::new());
+    registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+    relay.put("s", &["alice"]);
+    relay.load().await;
+    registry.follow_members(InProcess::default().limits);
+    // subscribed after what tells the first load
+    let mut lane = feed.subscribe(Transport::WebSocket);
+    // the wake of the first load
+    let _ = tokio::time::timeout(Duration::ZERO, relay.states.members_installed()).await;
+    let alice = json!(r#"(targetingKey in ["alice"])"#);
+
+    relay.store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    relay.put("s", &["dora"]);
+    assert_eq!(relay.poll().await, 0, "not pulled");
+    let installed = tokio::time::timeout(Duration::ZERO, relay.states.members_installed());
+    assert!(installed.await.is_err(), "not woken");
+    assert!(!registry.retell_members(), "nothing to tell");
+    assert_eq!(lane.waiting(), 0);
+    assert_eq!(relay.query().await, alice);
+
+    // the format is read again: the set is pulled and told
+    relay.store.put_meta(META, MetaRead::Absent);
+    assert_eq!(relay.poll().await, 0);
+    assert!(registry.retell_members(), "told");
+    let change = lane.next().await.expect("a change");
+    let text = full_message(&change.difference, &InProcess::default()).expect("JSON");
+    assert!(text.contains("dora"), "{text}");
+
+    let never = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
+    never.store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    never.put("s", &["alice"]);
+    never.segments.follow_meta().await;
+    assert_eq!(never.segments.refresh().await, 1, "not read");
+    let [(_, configuration), (_, change)] = never.answers(false).await;
+    assert!(!configuration.contains("alice"), "{configuration}");
+    assert!(!change.contains("alice"), "{change}");
+}
+
+/// `publications.snapshots` of `/info`.
+async fn published(relay: &Relay) -> u64 {
+    let request = Request::get("/info").body(Body::empty()).expect("request");
+    let response = match ops_router(relay.state.clone()).oneshot(request).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    };
+    let body = response.into_body().collect().await.expect("body");
+    let body: Value = serde_json::from_slice(&body.to_bytes()).expect("JSON");
+    body["publications"]["snapshots"].as_u64().expect("a count")
+}
+
+/// semaphore `Holder.Refresh` keeps the held set when a pull brings the same members, so a store with no version, which
+/// is read in full at every refresh, publishes nothing until the members differ.
+#[tokio::test]
+async fn an_unchanged_re_read_of_a_snapshot_with_no_version_publishes_nothing() {
+    let relay = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
+    let registry = &relay.state.registry;
+    relay.put("s", &["alice"]);
+    relay.load().await;
+    registry.follow_members(InProcess::default().limits);
+    // the wake of the first load
+    let _ = tokio::time::timeout(Duration::ZERO, relay.states.members_installed()).await;
+    let start = published(&relay).await;
+    for (step, members, publications) in [
+        ("the same", vec!["alice"], 0),
+        ("the same again", vec!["alice"], 0),
+        ("another", vec!["alice", "bob"], 1),
+        ("that again", vec!["alice", "bob"], 1),
+    ] {
+        relay.put("s", &members);
+        assert_eq!(relay.poll().await, 0, "{step}");
+        let installed = tokio::time::timeout(Duration::ZERO, relay.states.members_installed());
+        // as the task that follows the loads
+        if installed.await.is_ok() {
+            registry.retell_members();
+        }
+        assert_eq!(published(&relay).await - start, publications, "{step}");
+        assert_eq!(relay.segments.member_generations(), 1, "{step}");
+    }
+}
+
+/// A public flag set with a segment flag over the streams: a change of the members is told under the name of the flag
+/// set and the public name, and no message holds a member.
+#[tokio::test]
+async fn a_public_flag_with_a_segment_is_told_refused_and_without_members() {
+    let case = Case {
+        public: true,
+        ..Case::of(VERSIONED)
+    };
+    let relay = Relay::new(&case, Some(InProcess::default()));
+    let shown = InProcess::default();
+    let registry = &relay.state.registry;
+    let feed = Arc::new(ChangeFeed::new());
+    registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+    registry.follow_members(shown.limits.clone());
+    let mut lane = feed.subscribe(Transport::WebSocket);
+    relay.put("s", &["alice"]);
+    relay.store.put_version("ver", "1");
+    relay.load().await;
+    assert!(registry.retell_members());
+    let mut told = Vec::new();
+    while lane.waiting() > 0 {
+        let change = lane.next().await.expect("a change");
+        let text = full_message(&change.difference, &shown).expect("JSON");
+        assert!(!text.contains("alice"), "{text}");
+        assert!(text.contains("semaphore_in_process_refused"), "{text}");
+        told.push(change.flag_set);
+    }
+    told.sort();
+    assert_eq!(told, [PUBLIC_NAME, "a"]);
 }

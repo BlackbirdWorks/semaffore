@@ -468,11 +468,11 @@ async fn run_logged(
     // semaphore builds every file store at the start and refuses a root that is not a directory
     check_roots(&bootstrap).await?;
     let (telemetry, parts, hub) = wired(&bootstrap, variables, var.as_ref()).await?;
-    report_to(&telemetry, &parts);
+    report_to(&telemetry, &parts, hub.as_ref());
     tell_bounds(bounds_of(&parts));
     let ((registry, status), held) = (shared_state(&parts, &telemetry), held_stores(&parts));
     count_drops(&status, program);
-    let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
+    let (connections, members) = segment_followers(&parts);
     let (loader, places, clock, sources) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
         parts.config_sync_interval,
@@ -493,7 +493,7 @@ async fn run_logged(
     .await?;
     let (stop, stopped) = watch::channel(false);
     let traced = (telemetry.tracer.as_ref(), &parts.pass_trace);
-    let streams = crate::streaming::start(hub, &registry, telemetry.tracer.as_ref(), &stopped);
+    let streams = crate::streaming::start(hub, members, &registry, traced.0, &stopped);
     let (watchers, holder) = spawn_segment_work((connections, &registry), &stopped, traced);
     // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
     // the start
@@ -610,6 +610,16 @@ async fn bind_or_stop(
     }
 }
 
+/// The names of the segment connections, and what follows the members that their loads install.
+fn segment_followers(parts: &Parts) -> (Vec<String>, crate::streaming::Members) {
+    let setup = &parts.segment_setup;
+    let members = crate::streaming::Members {
+        in_process: parts.settings.in_process.clone(),
+        connections: setup.states.clone(),
+    };
+    (setup.stores.keys().cloned().collect(), members)
+}
+
 /// The bounds in force, as the start line names them.
 fn bounds_of(parts: &Parts) -> Bounds {
     Bounds {
@@ -625,7 +635,10 @@ fn bounds_of(parts: &Parts) -> Bounds {
 
 /// The usage flusher starts its spans in the tracer of the relay, and the counts of the change streams go out with its
 /// metrics, when these are on.
-fn report_to(telemetry: &Telemetry, parts: &Parts) {
+fn report_to(telemetry: &Telemetry, parts: &Parts, streams: Option<&crate::streaming::Clients>) {
+    if let (Some(metrics), Some(clients)) = (&telemetry.metrics, streams) {
+        crate::streaming::report(metrics, clients);
+    }
     if let Some(metrics) = &telemetry.metrics {
         parts.pass_trace.calls().set(metrics.call_timer());
     }
