@@ -17,6 +17,7 @@ use axum::routing::get;
 use base64::Engine;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use semaffore::logs;
+use semaffore::streaming::prepare;
 use semaffore_config::LogFormat;
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::state::{Registry, Snapshot, Status};
@@ -828,6 +829,69 @@ fn a_404_of_a_monitoring_path_is_a_debug_line() {
     let lines = parsed(&sink);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0]["level"], "DEBUG", "{lines:?}");
+}
+
+/// A stream that is off is a path with no route: a caller without a key, who picks the path, cannot fill the log with
+/// warnings by asking for it.
+#[tokio::test]
+async fn a_stream_that_is_off_is_logged_as_a_path_with_no_route() {
+    const SSE: &str = "/stream/v1/sse/flag/change";
+    const WS: &str = "/stream/v1/ws/flag/change";
+    struct Case {
+        name: &'static str,
+        streams: &'static str,
+        path: &'static str,
+        want: Value,
+    }
+    let case = |name, streams, path, want| Case {
+        name,
+        streams,
+        path,
+        want,
+    };
+    let cases = [
+        case("SSE on", "{}", SSE, json!(["DEBUG", SSE, 401])),
+        case("SSE off", "{sse: false}", SSE, json!(["DEBUG", "/", 404])),
+        case("WebSocket on", "{}", WS, json!(["DEBUG", WS, 401])),
+        case(
+            "WebSocket off",
+            "{websocket: false}",
+            WS,
+            json!(["DEBUG", "/", 404]),
+        ),
+        case(
+            "both off",
+            "{sse: false, websocket: false}",
+            SSE,
+            json!(["DEBUG", "/", 404]),
+        ),
+    ];
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for case in cases {
+        let bootstrap = semaffore_testhelpers::bootstrap(&format!(
+            "version: 2\nconnections:\n  f: {{type: file, path: /x}}\nflagSets:\n  sources: [{{connection: f, prefix: a/}}]\nserver:\n  listeners: [{{name: api, address: \":1031\"}}]\n  streams: {}\n",
+            case.streams
+        ))
+        .unwrap();
+        let mut settings = Settings::default();
+        let _clients = prepare(&bootstrap, &mut settings);
+        let state = AppState {
+            settings: Arc::new(settings),
+            ..state()
+        };
+        let sink = Sink::default();
+        let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
+        let request = asked("GET", case.path).body(Body::empty()).unwrap();
+        router(state).oneshot(request).await.unwrap();
+        let lines: Vec<Value> = parsed(&sink)
+            .iter()
+            .filter(|line| line.get("route").is_some())
+            .map(|line| json!([line["level"], line["route"], line["status"]]))
+            .collect();
+        got.push((case.name, lines));
+        want.push((case.name, vec![case.want]));
+    }
+    assert_eq!(got, want);
 }
 
 /// A reader of standard error that stops reading fills the pipe. Requests that write a line are still answered, and so

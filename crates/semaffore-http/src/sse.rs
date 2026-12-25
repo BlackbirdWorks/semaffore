@@ -1,0 +1,240 @@
+//! The change stream over server-sent events and what bulk answers say of it: port of semaphore
+//! `handler/semaphore/sse_flag_change.go`, `service/stream/sse.go` and `buildEventStreams`.
+
+use std::convert::Infallible;
+use std::fmt;
+use std::sync::Arc;
+
+use axum::extract::{Request, State};
+use axum::http::{HeaderValue, StatusCode, Version, header};
+use axum::response::sse::{Event, Sse};
+use axum::response::{IntoResponse, Response};
+use futures_util::FutureExt as _;
+use futures_util::stream::{self, StreamExt};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use semaffore_core::state::Registry;
+use semaffore_stream::hub::{Hub, Message, Subscription, config_of};
+use semaffore_stream::limiter::Slot;
+use serde::Serialize;
+use tokio::sync::watch;
+
+use crate::listen::{CutWrite, Streamed};
+use crate::server::AppState;
+use crate::streams::{OpenStream, StreamRefusal};
+
+/// The path of the change stream.
+pub const PATH: &str = "/stream/v1/sse/flag/change";
+
+/// The bytes that Go's `url.QueryEscape` escapes; a space is `+` there.
+const QUERY: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'~');
+
+/// What the route of the stream needs, next to the limiter.
+#[derive(Debug, Clone)]
+pub struct SseSettings {
+    /// The clients of the stream.
+    pub hub: Arc<Hub>,
+    /// Whether the relay logs at debug level: the 401 then carries the error, as in semaphore.
+    pub debug: bool,
+}
+
+/// The stream that bulk answers advertise (`server.ofrepEventStream`).
+pub struct Advertised {
+    url: String,
+    inactivity_delay_sec: Option<u64>,
+}
+
+impl fmt::Debug for Advertised {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Advertised").finish_non_exhaustive()
+    }
+}
+
+impl Advertised {
+    /// The stream under the public URL of the relay.
+    ///
+    /// ```
+    /// use semaffore_http::sse::Advertised;
+    ///
+    /// let stream = Advertised::new("https://flags.example.com/", Some(9));
+    /// let written = serde_json::to_string(&stream.of(Some(b"a key*")))?;
+    /// assert_eq!(
+    ///     written,
+    ///     r#"{"type":"sse","url":"https://flags.example.com/stream/v1/sse/flag/change?apiKey=a+key%2A","inactivityDelaySec":9}"#
+    /// );
+    /// # Ok::<(), serde_json::Error>(())
+    /// ```
+    #[must_use]
+    pub fn new(base_url: &str, inactivity_delay_sec: Option<u64>) -> Self {
+        Self {
+            url: format!("{}{PATH}", base_url.trim_end_matches('/')),
+            inactivity_delay_sec,
+        }
+    }
+
+    /// The entry for a caller: its URL holds the key of the caller, so it must never be logged.
+    #[must_use]
+    pub fn of(&self, key: Option<&[u8]>) -> EventStream<'_> {
+        let text = key.and_then(|key| std::str::from_utf8(key).ok());
+        let url = text.map_or_else(
+            || self.url.clone(),
+            |key| {
+                // a `%20` of the output can only stand for a space: a `%` of the key is written `%25`
+                let key = utf8_percent_encode(key, QUERY)
+                    .to_string()
+                    .replace("%20", "+");
+                format!("{}?apiKey={key}", self.url)
+            },
+        );
+        EventStream {
+            kind: "sse",
+            url: url.into(),
+            inactivity_delay_sec: self.inactivity_delay_sec,
+        }
+    }
+}
+
+/// One entry of `eventStreams`.
+#[derive(Serialize)]
+pub struct EventStream<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    url: std::borrow::Cow<'a, str>,
+    #[serde(rename = "inactivityDelaySec", skip_serializing_if = "Option::is_none")]
+    inactivity_delay_sec: Option<u64>,
+}
+
+impl fmt::Debug for EventStream<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EventStream").finish_non_exhaustive()
+    }
+}
+
+/// What one open stream holds until its client leaves or it is ended.
+struct Live {
+    client: Subscription,
+    stream: OpenStream,
+    slot: Arc<Slot>,
+    publications: watch::Receiver<u64>,
+    registry: Arc<Registry>,
+    /// The preamble and the event that catches the client up.
+    first: std::vec::IntoIter<Event>,
+}
+
+impl Live {
+    fn is_allowed(&self) -> bool {
+        self.stream.is_allowed(&self.registry.load())
+    }
+
+    /// The next frame; none ends the stream. The rights are looked at before each frame, so that a client whose
+    /// access ended gets nothing of what was published since.
+    async fn next(&mut self) -> Option<Event> {
+        if let Some(frame) = self.first.next() {
+            // the body is read after the handler returned: the access or the relay may have ended since
+            let ended = self.slot.ended().now_or_never().is_some();
+            return (!ended && self.is_allowed()).then_some(frame);
+        }
+        loop {
+            tokio::select! {
+                biased;
+                () = self.slot.ended() => return None,
+                changed = self.publications.changed() => {
+                    changed.ok()?;
+                    if !self.is_allowed() {
+                        return None;
+                    }
+                }
+                message = self.client.next() => {
+                    let message = message?;
+                    return self.is_allowed().then(|| match message {
+                        Message::Event(event) => frame(&event.id, &event.data),
+                        Message::Heartbeat => Event::default().comment("heartbeat"),
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// A write that the client holds back is cut as soon as its access ends (semaphore `DisconnectRevoked`).
+fn cut_on_revocation(registry: &Arc<Registry>, stream: &OpenStream) -> CutWrite {
+    let (registry, allowed) = (Arc::clone(registry), stream.access());
+    CutWrite::new(move || {
+        let (registry, allowed) = (Arc::clone(&registry), allowed.clone());
+        async move {
+            // watched before the look: what was published since the request was admitted counts
+            let mut publications = registry.watch_publications();
+            while allowed(&registry.load()) {
+                if publications.changed().await.is_err() {
+                    return std::future::pending().await;
+                }
+            }
+        }
+    })
+}
+
+fn frame(id: &str, data: &str) -> Event {
+    Event::default().id(id).data(data).event("message")
+}
+
+/// The handler of the stream. The key and the slot were checked ahead of the router.
+pub(crate) async fn events(State(state): State<AppState>, request: Request) -> Response {
+    let (Some(stream), Some(sse)) = (
+        request.extensions().get::<OpenStream>().cloned(),
+        state.settings.sse.as_ref(),
+    ) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    // in this order: what changes after the subscription reaches it, what changed before is in the state
+    let publications = state.registry.watch_publications();
+    let name = stream.flag_set_name();
+    let mut client = sse.hub.subscribe(name, stream.is_anonymous());
+    let snapshot = state.registry.load();
+    let Some(current) =
+        config_of(&snapshot, name, state.clock.now()).filter(|_| stream.is_allowed(&snapshot))
+    else {
+        return StreamRefusal::Key { debug: sse.debug }.respond();
+    };
+    // a value that is no text is no id of ours: the client is behind
+    let last = request
+        .headers()
+        .get("last-event-id")
+        .map(|value| String::from_utf8_lossy(value.as_bytes()));
+    let catch_up = client.begin(&current, last.as_deref());
+
+    let mut first = vec![Event::default().comment("connected")];
+    let slot = stream.slot();
+    if let Some(limiter) = state.settings.streams.as_deref() {
+        let delay = limiter.reconnect_delay();
+        if !delay.is_zero() {
+            first.push(Event::default().retry(delay));
+        }
+    }
+    first.extend(catch_up.map(|event| frame(&event.id, &event.data)));
+    let cut = cut_on_revocation(&state.registry, &stream);
+    let live = Live {
+        client,
+        stream,
+        slot,
+        publications,
+        registry: Arc::clone(&state.registry),
+        first: first.into_iter(),
+    };
+    let live = stream::unfold(live, |mut live| async move {
+        let event = live.next().await?;
+        Some((event, live))
+    });
+    let frames = live.map(Ok::<_, Infallible>);
+    let mut response = Sse::new(frames).into_response();
+    response.extensions_mut().insert(Streamed);
+    response.extensions_mut().insert(cut);
+    if request.version() < Version::HTTP_2 {
+        response
+            .headers_mut()
+            .insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
+    }
+    response
+}

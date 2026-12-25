@@ -21,6 +21,8 @@ pub mod pretag;
 pub mod request;
 pub mod server;
 pub mod spanattr;
+pub mod sse;
 pub mod streams;
 pub mod tls;
 pub mod traced;
+pub mod ws;

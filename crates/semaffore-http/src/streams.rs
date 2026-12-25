@@ -1,17 +1,19 @@
 //! What a request for a change stream passes ahead of its route: the key, then the cap on open streams. Port of
 //! semaphore `middleware.StreamAuthorizer`, `middleware.StreamLimiter` and `helper.StreamAPIKey`.
 //!
-//! No route of the relay is a stream yet: [`StreamGate`] is given the routes that are.
+//! [`StreamGate`] is given the routes that are streams.
 
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::ws::{Broadcaster, Closed};
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
-use semaffore_core::state::{FlagSetState, Registry};
+use semaffore_core::state::{KeyId, Registry, Snapshot};
+use semaffore_stream::hub::Hub;
 use semaffore_stream::limiter::{
     Caller, Limiter, PerReason, PerTransport, Reason, Slot, Transport,
 };
@@ -141,7 +143,7 @@ impl StreamRefusal {
 ///     let Some(stream) = request.extensions().get::<OpenStream>() else {
 ///         return StatusCode::NOT_FOUND;
 ///     };
-///     let (_slot, _set) = (stream.slot(), stream.flag_set());
+///     let (_slot, _set) = (stream.slot(), stream.flag_set_name());
 ///     StatusCode::OK
 /// }
 ///
@@ -153,7 +155,11 @@ impl StreamRefusal {
 #[derive(Clone)]
 pub struct OpenStream {
     slot: Arc<Slot>,
-    set: Arc<FlagSetState>,
+    /// The name of the flag set of the key: the state of the set holds its keys, so it is not kept.
+    set: Arc<str>,
+    /// The keyed identifier of the key of the request, to check its access again at each publication; none for a
+    /// caller without one. The key itself is not kept.
+    key: Option<KeyId>,
 }
 
 impl fmt::Debug for OpenStream {
@@ -171,11 +177,38 @@ impl OpenStream {
         Arc::clone(&self.slot)
     }
 
-    /// The flag set of the key.
+    /// The name of the flag set of the key.
     #[must_use]
-    pub const fn flag_set(&self) -> &Arc<FlagSetState> {
+    pub fn flag_set_name(&self) -> &str {
         &self.set
     }
+
+    /// Whether the caller has no key.
+    #[must_use]
+    pub const fn is_anonymous(&self) -> bool {
+        self.key.is_none()
+    }
+
+    /// [`Self::is_allowed`] on its own: it holds no slot and no flags, so it may outlive the stream.
+    pub(crate) fn access(&self) -> impl Fn(&Snapshot) -> bool + Clone + Send + Sync + 'static {
+        let (key, name) = (self.key, Arc::clone(&self.set));
+        move |snapshot| may_read(snapshot, key, &name)
+    }
+
+    /// Whether a request made now would still read the flag set of this stream: its key leads to it, or there are
+    /// public flags for a caller without one.
+    #[must_use]
+    pub fn is_allowed(&self, snapshot: &Snapshot) -> bool {
+        may_read(snapshot, self.key, &self.set)
+    }
+}
+
+/// Whether the caller behind `key` reads the flag set `name` of `snapshot`.
+fn may_read(snapshot: &Snapshot, key: Option<KeyId>, name: &str) -> bool {
+    key.map_or_else(
+        || snapshot.public().is_some_and(|set| set.name == name),
+        |key| snapshot.routes_to(key, name),
+    )
 }
 
 /// The check of the stream routes, ahead of the router.
@@ -241,6 +274,11 @@ impl StreamGate {
             .map_or_else(|| snapshot.public(), |key| resolve(&snapshot, key))
             .ok_or(StreamRefusal::Key { debug: self.debug })?;
         let caller = key.as_deref().map_or(Caller::Anonymous, Caller::Keyed);
+        // a key that was accepted is text
+        let held = key
+            .as_deref()
+            .and_then(|key| std::str::from_utf8(key).ok())
+            .map(|key| snapshot.key_id(key));
         let slot =
             self.limiter
                 .acquire(*transport, caller)
@@ -250,7 +288,8 @@ impl StreamGate {
                 })?;
         request.extensions_mut().insert(OpenStream {
             slot: Arc::new(slot),
-            set,
+            set: Arc::from(set.name.as_str()),
+            key: held,
         });
         Ok(())
     }
@@ -260,6 +299,8 @@ impl StreamGate {
 #[derive(Serialize)]
 struct TransportInfo {
     open: u64,
+    /// The clients that a change published now reaches (semaphore `Stats.Registered`).
+    registered: u64,
     refused: RefusedInfo,
 }
 
@@ -279,17 +320,27 @@ pub(crate) struct StreamInfo {
     max: u64,
     max_per_key: u64,
     max_anonymous: u64,
+    /// The events that a client skipped because a newer one took their place.
+    stale_events: u64,
+    /// The WebSocket connections that the relay closed for their own fault, when it serves that stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    websocket_closed: Option<Closed>,
     sse: TransportInfo,
     websocket: TransportInfo,
 }
 
 /// What `/info` says of the change streams.
-pub(crate) fn info(limiter: &Limiter) -> StreamInfo {
+pub(crate) fn info(
+    limiter: &Limiter,
+    hub: Option<&Hub>,
+    broadcaster: Option<&Broadcaster>,
+) -> StreamInfo {
     let (caps, stats) = (limiter.caps(), limiter.stats());
-    let of = |transport| {
+    let of = |transport, registered| {
         let refused: &PerReason<u64> = PerTransport::of(&stats.refused, transport);
         TransportInfo {
             open: *stats.open.of(transport),
+            registered: u64::try_from(registered).unwrap_or(u64::MAX),
             refused: RefusedInfo {
                 cap: refused.cap,
                 draining: refused.draining,
@@ -302,7 +353,12 @@ pub(crate) fn info(limiter: &Limiter) -> StreamInfo {
         max: caps.max.unwrap_or(0),
         max_per_key: caps.per_key.unwrap_or(0),
         max_anonymous: caps.anonymous.unwrap_or(0),
-        sse: of(Transport::Sse),
-        websocket: of(Transport::WebSocket),
+        stale_events: hub.map_or(0, Hub::stale),
+        websocket_closed: broadcaster.map(Broadcaster::closed),
+        sse: of(Transport::Sse, hub.map_or(0, Hub::clients)),
+        websocket: of(
+            Transport::WebSocket,
+            broadcaster.map_or(0, Broadcaster::clients),
+        ),
     }
 }

@@ -14,6 +14,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
+use arc_swap::ArcSwapOption;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{HeaderValue, StatusCode, Version, header};
 use axum::response::Response;
@@ -715,6 +716,52 @@ fn send_without_delay(stream: &TcpStream) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Streamed;
 
+/// Cuts a write of a [`Streamed`] answer.
+///
+/// Next to [`Streamed`] in the extensions of an answer: once it resolves, a write of the answer that waits for the client
+/// is cut, without waiting for [`Limits::stream_write`]. Over HTTP/1.1 the connection is closed, over HTTP/2 the stream
+/// is reset. An answer that writes freely ends through its body. semaphore does the same with a write deadline in the
+/// past, when the access of a caller ends.
+///
+/// The listener makes the future it waits on with [`CutWrite::signal`]. It is polled only while a write waits, and is
+/// kept until the connection moves on: it should hold nothing that has to be given back when the answer ends.
+///
+/// ```
+/// use futures_util::FutureExt as _;
+/// use semaffore_http::listen::CutWrite;
+///
+/// let cut = CutWrite::new(|| std::future::ready(()));
+/// assert!(cut.signal().now_or_never().is_some());
+/// ```
+#[derive(Clone)]
+pub struct CutWrite(Arc<dyn Fn() -> CutSignal + Send + Sync>);
+
+/// The future of a [`CutWrite`].
+type CutSignal = Pin<Box<dyn Future<Output = ()> + Send>>;
+
+impl CutWrite {
+    /// Cut once a future of `signal` resolves.
+    #[must_use]
+    pub fn new<F>(signal: impl Fn() -> F + Send + Sync + 'static) -> Self
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        Self(Arc::new(move || Box::pin(signal())))
+    }
+
+    /// A signal of its own, for the one that waits on it. A future is not [`Sync`], as the extensions of an answer have
+    /// to be, so the answer carries what makes it.
+    pub fn signal(&self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for CutWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CutWrite")
+    }
+}
+
 /// The request counts of the connections of a listener, held by its accept loop and summed at the hard stop only: no
 /// count that all requests write is kept.
 #[derive(Default)]
@@ -935,11 +982,25 @@ tokio::task_local! {
     /// Set for the tasks of [`Streams`] on a listener that serves streams. The body of the answer tells it of its writes,
     /// and the task looks at it: `hyper` polls a body for a frame first and then waits, without it, for the window.
     static STREAM_CLOCK: Cell<StreamClock>;
+    /// The [`CutWrite`] of the answer of that stream.
+    static STREAM_CUT: Cell<Option<CutSignal>>;
 }
 
 /// Tell the stream task of an answer body; outside such a task there is nothing to tell.
 fn set_stream_clock(clock: StreamClock) {
     let _ = STREAM_CLOCK.try_with(|cell| cell.set(clock));
+}
+
+/// Whether the signal in `cell` says to cut; it is put back while it does not.
+fn is_cut(cell: &Cell<Option<CutSignal>>, cx: &mut Context<'_>) -> bool {
+    let Some(mut signal) = cell.take() else {
+        return false;
+    };
+    let cut = signal.as_mut().poll(cx).is_ready();
+    if !cut {
+        cell.set(Some(signal));
+    }
+    cut
 }
 
 /// Resolves when the stream of this task is past its limit: `until`, or the end of a write once it is [`Streamed`].
@@ -949,7 +1010,11 @@ async fn overdue(until: Option<tokio::time::Instant>) {
         until.unwrap_or_else(tokio::time::Instant::now)
     ));
     std::future::poll_fn(|cx| {
-        let end = match STREAM_CLOCK.with(Cell::get) {
+        let clock = STREAM_CLOCK.with(Cell::get);
+        if matches!(clock, StreamClock::Writing(_)) && STREAM_CUT.with(|cell| is_cut(cell, cx)) {
+            return Poll::Ready(());
+        }
+        let end = match clock {
             StreamClock::Request => until,
             StreamClock::Quiet => None,
             StreamClock::Writing(end) => Some(end),
@@ -984,9 +1049,8 @@ where
                     () = overdue(until) => {}
                 }
             };
-            drop(tokio::spawn(
-                STREAM_CLOCK.scope(Cell::new(StreamClock::Request), bounded),
-            ));
+            let clocked = STREAM_CLOCK.scope(Cell::new(StreamClock::Request), bounded);
+            drop(tokio::spawn(STREAM_CUT.scope(Cell::new(None), clocked)));
             return;
         }
         match until {
@@ -1204,6 +1268,8 @@ struct Requests {
     writer: AtomicWaker,
     /// The listener closed a connection that was handed over.
     cut: AtomicBool,
+    /// HTTP/1.1: the [`CutWrite`] of the answer that is [`Streamed`], until the socket takes it.
+    cut_write: ArcSwapOption<CutWrite>,
     /// The socket is closed.
     closed: AtomicBool,
     /// The socket of a listener that serves streams, so it can close a connection that was handed over whatever its
@@ -1228,6 +1294,7 @@ impl Requests {
             streamed: AtomicBool::new(false),
             writer: AtomicWaker::new(),
             cut: AtomicBool::new(false),
+            cut_write: ArcSwapOption::empty(),
             closed: AtomicBool::new(false),
             socket: OnceLock::new(),
         }
@@ -1558,6 +1625,9 @@ struct Guarded<S> {
     /// The write limit being watched: the marker of its request, and its deadline, until the response is flushed.
     write_seen: u64,
     write: Option<Deadline>,
+    /// HTTP/1.1: what cuts a waiting write of a stream, and whether it did.
+    cut_write: Option<CutSignal>,
+    revoked: bool,
 }
 
 /// The HTTP/2 connection preface: what `hyper` asks for before it speaks HTTP/2 over cleartext.
@@ -1585,7 +1655,26 @@ impl<S> Guarded<S> {
             sniffed: Vec::new(),
             write_seen: 0,
             write: None,
+            cut_write: None,
+            revoked: false,
         }
+    }
+
+    /// Whether the waiting write of a stream is to be cut now.
+    fn poll_cut_write(&mut self, cx: &mut Context<'_>) -> bool {
+        if self.write_seen != EACH_WRITE {
+            return false;
+        }
+        if let Some(cut) = self.requests.cut_write.swap(None) {
+            self.cut_write = Some(cut.signal());
+        }
+        if let Some(signal) = &mut self.cut_write
+            && signal.as_mut().poll(cx).is_ready()
+        {
+            self.cut_write = None;
+            self.revoked = true;
+        }
+        self.revoked
     }
 
     fn arm(&mut self, limit: Duration) {
@@ -1628,7 +1717,11 @@ impl<S> Guarded<S> {
             return Ok(());
         }
         let marker = self.requests.write_until.load(Ordering::Acquire);
+        if self.revoked {
+            return Err(std::io::ErrorKind::ConnectionAborted.into());
+        }
         if marker != self.write_seen {
+            self.cut_write = None;
             self.write_seen = marker;
             self.write = match marker {
                 0 | EACH_WRITE | HANDED_OVER => None,
@@ -1674,6 +1767,9 @@ impl<S> Guarded<S> {
     ) -> Poll<std::io::Result<T>> {
         if self.h2 == Some(true) {
             return self.within_stream_socket(cx, polled);
+        }
+        if polled.is_pending() && self.poll_cut_write(cx) {
+            return Poll::Ready(Err(std::io::ErrorKind::ConnectionAborted.into()));
         }
         if polled.is_pending()
             && self
@@ -1908,10 +2004,13 @@ fn limit_of(
     if response.extensions().get::<Streamed>().is_none() {
         return BodyLimit::Whole(until);
     }
+    let cut = response.extensions().get::<CutWrite>();
     if h2 {
         set_stream_clock(StreamClock::Quiet);
+        let _ = STREAM_CUT.try_with(|cell| cell.set(cut.map(CutWrite::signal)));
         return BodyLimit::EachOverH2(each);
     }
+    requests.cut_write.store(cut.cloned().map(Arc::new));
     requests.write_until.store(EACH_WRITE, Ordering::Release);
     BodyLimit::EachOverH1
 }
