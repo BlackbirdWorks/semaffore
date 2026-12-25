@@ -1,7 +1,8 @@
 //! Segments made from the definitions of the segments files (port of semaphore's segment bindings).
 
-use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use semaffore_config::{
@@ -14,8 +15,9 @@ use crate::poll::{TimerWaiter, Waiter};
 
 use super::lru::DEFAULT_SHARDS;
 use super::{
-    BreakerTuning, DEFAULT_VERSION_INTERVAL, Definition, FileId, LookupSpec, Normalize, Segments,
-    SnapshotSpec, SnapshotVersion, Store, StoreCheck, Ticker, default_key, meta_key,
+    BreakerTuning, DEFAULT_VERSION_INTERVAL, Definition, FileId, LookupSpec, Normalize,
+    SegmentConflict, Segments, SnapshotSpec, SnapshotVersion, Store, StoreCheck, Ticker,
+    default_key, effective, meta_key,
 };
 
 /// Default time a member answer is cached.
@@ -139,10 +141,10 @@ impl std::fmt::Debug for SegmentSetup {
 }
 
 impl Segments {
-    /// Check the store once for each segments file and connection, shared with every flag set that holds the same
-    /// document (semaphore binds, and checks, a segments object once), not once for each flag set. `files` are in the
-    /// order of their definitions: a later one defines a name that an earlier one has too. The same [`FileId`] is one
-    /// file wherever it was parsed, which is what `/info` counts.
+    /// Take the segments of each file from the binding of that file, which every flag set that lists the same file
+    /// shares (semaphore keeps one state for each segments object): one held set, one cache of answers, one refresh and
+    /// one store check, whatever the number of flag sets. `files` are in the order of their definitions: the first one
+    /// that defines a name stands, and the others are [`Segments::conflicts`]. The same [`FileId`] is one file wherever it was parsed.
     ///
     /// ```
     /// use std::sync::Arc;
@@ -173,46 +175,97 @@ impl Segments {
         setup: &SegmentSetup,
         files: &[(FileId, Arc<SegmentsDocument>)],
     ) -> Self {
-        let mut checked: HashSet<&FileId> = HashSet::new();
+        let mut units: HashMap<&FileId, Arc<Self>> = HashMap::new();
+        let mut units_in_order = Vec::new();
         for (id, file) in files {
-            for def in &file.segments {
-                if let Some(snap) = self.snapshots.get_mut(&def.name) {
-                    snap.file = Some(id.clone());
-                }
-            }
-            if !checked.insert(id) {
+            if units.contains_key(id) {
                 continue;
             }
-            let checks = self.states.file_checks(file, || {
-                // only the reads are wanted: `build` of the whole has hashed the definitions
-                let own = setup.bind(&effective(&file.segments));
-                own.plans()
-                    .into_iter()
-                    .map(|(connection, plan)| StoreCheck {
-                        connection: connection.to_owned(),
-                        plan,
-                        probe: Arc::default(),
-                        file: None,
-                    })
-                    .collect()
-            });
-            self.checks
-                .extend(checks.into_iter().map(|check| StoreCheck {
-                    file: Some(id.clone()),
-                    ..check
-                }));
+            let unit = self.states.unit(id, || setup.unit(id, file));
+            units_in_order.push((id, Arc::clone(&unit)));
+            self.units.push(Arc::clone(&unit));
+            units.insert(id, unit);
+        }
+        self.conflicts = conflicts(files);
+        let one_at_a_time = self.states.adopting();
+        // the file whose definition stands, for each name
+        let standing: HashMap<&str, &FileId> = files
+            .iter()
+            .rev()
+            .flat_map(|(id, file)| file.segments.iter().map(move |d| (d.name.as_str(), id)))
+            .collect();
+        // the files and connections whose store these segments use
+        let mut used: HashSet<(&FileId, String)> = HashSet::new();
+        for (name, id) in standing {
+            let Some(unit) = units.get(id) else {
+                continue;
+            };
+            if let (Some(own), Some(shared)) = (self.lookups.get_mut(name), unit.lookups.get(name))
+            {
+                // no flag set holds it: nothing read before stands
+                if Arc::strong_count(shared) == 1 {
+                    unit.forget(name);
+                }
+                used.insert((id, shared.spec.connection.clone()));
+                shared.taken.store(true, Ordering::Release);
+                *own = Arc::clone(shared);
+            }
+            if let (Some(own), Some(shared)) =
+                (self.snapshots.get_mut(name), unit.snapshots.get(name))
+            {
+                if Arc::strong_count(shared) == 1 {
+                    unit.forget(name);
+                }
+                used.insert((id, shared.spec.connection.clone()));
+                shared.taken.store(true, Ordering::Release);
+                *own = Arc::clone(shared);
+            }
+            if let Some(own) = self.statics.get_mut(name) {
+                let mut shared = super::lock(&unit.shared_statics);
+                if let Some(set) = shared.get(name).and_then(Weak::upgrade) {
+                    *own = set;
+                } else {
+                    shared.insert(name.to_owned(), Arc::downgrade(own));
+                }
+            }
+        }
+        drop(one_at_a_time);
+        for (id, unit) in units_in_order {
+            let checks = unit.checks.iter();
+            self.checks.extend(
+                checks
+                    .filter(|check| used.contains(&(id, check.connection.clone())))
+                    .cloned(),
+            );
         }
         self
     }
 }
 
-/// The definition that stands for each name: the later one, whatever the two are.
-fn effective(definitions: &[SegmentDefinition]) -> BTreeMap<&str, &SegmentDefinition> {
-    definitions.iter().map(|d| (d.name.as_str(), d)).collect()
+/// The definitions of `files` that [`effective`] leaves out: each name with the file that stands and the one skipped.
+/// A file listed twice is one file.
+fn conflicts(files: &[(FileId, Arc<SegmentsDocument>)]) -> Vec<SegmentConflict> {
+    let mut read = HashSet::new();
+    let mut standing: HashMap<&str, &FileId> = HashMap::new();
+    let mut skipped = BTreeSet::new();
+    for (id, file) in files.iter().filter(|(id, _)| read.insert(id)) {
+        for definition in &file.segments {
+            if let Some(kept) = standing.get(definition.name.as_str()) {
+                skipped.insert(SegmentConflict {
+                    name: definition.name.clone(),
+                    kept: kept.label(),
+                    skipped: id.label(),
+                });
+            } else {
+                standing.insert(&definition.name, id);
+            }
+        }
+    }
+    skipped.into_iter().collect()
 }
 
 impl SegmentSetup {
-    /// The segments of a set of definitions; a later definition of a name replaces an earlier one.
+    /// The segments of a set of definitions; the first definition of a name stands.
     #[must_use]
     pub fn build(&self, definitions: &[SegmentDefinition]) -> Segments {
         let effective = effective(definitions);
@@ -230,6 +283,29 @@ impl SegmentSetup {
             );
         }
         segments
+    }
+
+    /// The binding of one segments file: its segments and the check of its store on each connection.
+    fn unit(&self, id: &FileId, file: &SegmentsDocument) -> Segments {
+        // only the reads are wanted: `build` of the whole has hashed the definitions
+        let mut stored = effective(&file.segments);
+        stored.retain(|_, def| def.connection.is_some() && def.members.is_none());
+        let mut unit = self.bind(&stored);
+        for snap in unit.snapshots.values_mut().filter_map(Arc::get_mut) {
+            snap.file = Some(id.clone());
+        }
+        unit.checks = unit
+            .plans()
+            .into_iter()
+            .map(|(connection, plan)| StoreCheck {
+                connection: connection.to_owned(),
+                plan,
+                probe: Arc::default(),
+                file: Some(id.clone()),
+            })
+            .collect();
+        unit.shared = true;
+        unit
     }
 
     /// The members and the store reads of the definitions, without what tells one definition from another.

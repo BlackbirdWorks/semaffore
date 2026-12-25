@@ -3,19 +3,17 @@
 //!
 //! The state of a connection (is the read denied, when is the next try, has the denial been told) belongs to the
 //! connection, as semaphore keeps it on the provider that every flag set shares: [`ConnStates`] hands one
-//! [`ConnState`] to every flag set that uses the connection. One read per connection covers the segments of all the
-//! flag sets ([`Segments::watch_pass_lines`]).
+//! [`ConnState`] to every flag set that uses the connection. One read per connection covers the segments of one
+//! segments file, whichever flag sets list it ([`Segments::watch_pass_lines`]); the metadata table is the file's too.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use semaffore_config::SegmentsDocument;
-
 use super::{
-    Class, DEFAULT_VERSION_INTERVAL, HeldSet, MetaRead, PassLine, PassLines, SdkMeta, Segments,
-    SnapshotVersion, StoreCheck, StoreError, WatchRead, bump, lock,
+    Class, DEFAULT_VERSION_INTERVAL, FileId, HeldSet, MetaRead, PassLine, PassLines, SdkMeta,
+    Segments, SnapshotVersion, StoreCheck, StoreError, WatchRead, bump, lock,
 };
 use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
 
@@ -181,40 +179,33 @@ impl ConnState {
 #[derive(Debug, Clone, Default)]
 pub struct ConnStates {
     conns: Arc<Mutex<HashMap<String, Arc<ConnState>>>>,
-    /// The store checks of each segments file that is still held.
-    files: Arc<Mutex<Vec<FileChecks>>>,
-}
-
-/// The store checks of one segments file.
-#[derive(Debug)]
-struct FileChecks {
-    file: Weak<SegmentsDocument>,
-    checks: Vec<StoreCheck>,
+    /// The binding of each segments file that a flag set still holds.
+    units: Arc<Mutex<HashMap<FileId, Weak<Segments>>>>,
+    /// See [`ConnStates::adopting`].
+    holders: Arc<Mutex<()>>,
 }
 
 impl ConnStates {
-    /// The checks of `file`, made by `make` the first time: one set for all the flag sets that hold the same document
-    /// (semaphore binds a segments object once), and a new one for a document that was read again.
-    pub(super) fn file_checks(
-        &self,
-        file: &Arc<SegmentsDocument>,
-        make: impl FnOnce() -> Vec<StoreCheck>,
-    ) -> Vec<StoreCheck> {
-        let mut files = lock(&self.files);
-        // a document nobody holds cannot be asked for again
-        files.retain(|held| held.file.strong_count() > 0);
-        if let Some(held) = files
-            .iter()
-            .find(|held| std::ptr::eq(held.file.as_ptr(), Arc::as_ptr(file)))
-        {
-            return held.checks.clone();
+    /// The binding of `file`, made by `make` the first time: one for all the flag sets that hold this file (semaphore
+    /// `flagdata.objectName`: connection, key and content), for as long as one of them holds it.
+    pub(super) fn unit(&self, file: &FileId, make: impl FnOnce() -> Segments) -> Arc<Segments> {
+        // a file whose content has no checksum cannot be told from another version of it
+        if !file.has_digest() {
+            return Arc::new(make());
         }
-        let checks = make();
-        files.push(FileChecks {
-            file: Arc::downgrade(file),
-            checks: checks.clone(),
-        });
-        checks
+        let mut units = lock(&self.units);
+        units.retain(|_, held| held.strong_count() > 0);
+        if let Some(unit) = units.get(file).and_then(Weak::upgrade) {
+            return unit;
+        }
+        let unit = Arc::new(make());
+        units.insert(file.clone(), Arc::downgrade(&unit));
+        unit
+    }
+
+    /// Held while a flag set takes or leaves segments of a binding, so that who holds what does not change beneath it.
+    pub(super) fn adopting(&self) -> MutexGuard<'_, ()> {
+        lock(&self.holders)
     }
 
     /// The state of a connection, made on first use.
@@ -291,7 +282,7 @@ pub(super) struct Watch {
     /// When the first poll is due (the first tick plus the spread).
     first: Duration,
     /// `lastOK`: when each snapshot set was last refreshed (or first seen failing), for the overdue rule.
-    last_ok: HashMap<String, Duration>,
+    pub(super) last_ok: HashMap<String, Duration>,
     /// `snapNext`: when the snapshot segments are refreshed again.
     snap_next: Duration,
     /// `lookupNext`: when the lookup segments are read again.
@@ -302,7 +293,7 @@ pub(super) struct Watch {
     /// `metaErr`: the text of the metadata failure told last (`failureNote`).
     meta_text: Option<String>,
     /// `lastClass`: the class of the failure told last for each snapshot segment.
-    classes: HashMap<String, Class>,
+    pub(super) classes: HashMap<String, Class>,
 }
 
 /// What one tick decided for a snapshot segment.
@@ -373,8 +364,8 @@ impl Segments {
     #[must_use]
     pub fn watch_plan(&self, connection: &str) -> Plan {
         let snapshots = self
-            .snapshots
-            .values()
+            .used_snapshots()
+            .map(|(_, snap)| snap)
             .filter(|snap| snap.spec.connection == connection)
             .map(|snap| match &snap.spec.version {
                 SnapshotVersion::Key(_) => snap.spec.interval,
@@ -382,8 +373,8 @@ impl Segments {
             })
             .min();
         let lookups = self
-            .lookups
-            .values()
+            .used_lookups()
+            .map(|(_, seg)| seg)
             .filter(|seg| seg.spec.connection == connection)
             .filter_map(|seg| {
                 if seg.spec.version_key.is_some() {
@@ -400,10 +391,9 @@ impl Segments {
     #[must_use]
     pub fn meta_connections(&self) -> Vec<String> {
         let mut names: Vec<String> = self
-            .snapshots
-            .values()
-            .map(|s| &s.spec.connection)
-            .chain(self.lookups.values().map(|s| &s.spec.connection))
+            .used_snapshots()
+            .map(|(_, s)| &s.spec.connection)
+            .chain(self.used_lookups().map(|(_, s)| &s.spec.connection))
             .filter(|connection| self.watch_plan(connection) != Plan::default())
             .cloned()
             .collect();
@@ -446,6 +436,8 @@ impl Segments {
         let Some(watch) = watches.get_mut(connection) else {
             return none;
         };
+        // a flag set may take or leave a segment of this binding between two ticks
+        watch.plan = self.watch_plan(connection);
         watch.now = now;
         if now < watch.first {
             return none;
@@ -453,7 +445,7 @@ impl Segments {
         let mut due = none;
         if let Some(every) = watch.plan.snapshots {
             let unloaded = now >= watch.retry_next
-                && self.snapshots.values().any(|snap| {
+                && self.used_snapshots().any(|(_, snap)| {
                     snap.spec.connection == connection && !snap.loaded.load(Ordering::Acquire)
                 });
             if now >= watch.snap_next || unloaded {
@@ -507,7 +499,7 @@ impl Segments {
         let Some(every) = watch.plan.snapshots else {
             return;
         };
-        for (name, snap) in &self.snapshots {
+        for (name, snap) in self.used_snapshots() {
             if snap.spec.connection != connection {
                 continue;
             }
@@ -545,7 +537,7 @@ impl Segments {
     fn watch_wants(&self, connection: &str, due: Due, versions: bool) -> Wants {
         let mut wants = Wants::default();
         if due.snapshots {
-            for (name, snap) in &self.snapshots {
+            for (name, snap) in self.used_snapshots() {
                 if snap.spec.connection != connection {
                     continue;
                 }
@@ -562,7 +554,7 @@ impl Segments {
             }
         }
         if due.lookups {
-            for (name, seg) in &self.lookups {
+            for (name, seg) in self.used_lookups() {
                 if seg.spec.connection != connection {
                     continue;
                 }
@@ -583,26 +575,43 @@ impl Segments {
     /// The first read of the metadata of the segment writer, as the provider does at load (`probeMeta`): the metadata
     /// only, no version key. Returns how many segments could not be read.
     pub async fn follow_meta(&self) -> usize {
+        if self.units.is_empty() {
+            return self.follow_own_meta().await.0;
+        }
         let mut unread = 0_usize;
+        for unit in &self.units {
+            // once for the binding, however many flag sets take it; the watcher reads it from then on. A read that
+            // was skipped, the connection being read, is left to a later build too
+            if !unit.followed_first.load(Ordering::Acquire) {
+                let (failed, ran) = unit.follow_own_meta().await;
+                unread = unread.saturating_add(failed);
+                unit.followed_first.store(ran, Ordering::Release);
+            }
+        }
+        unread
+    }
+
+    /// How many segments could not be read, and whether every connection was read: one that is being read is skipped.
+    async fn follow_own_meta(&self) -> (usize, bool) {
+        let mut unread = 0_usize;
+        let mut ran = true;
         for connection in self.meta_connections() {
             let mut lines = Vec::new();
-            unread = unread.saturating_add(
-                self.read(
-                    Tick {
-                        connection: &connection,
-                        due: Due::ALL,
-                        versions: false,
-                        tracer: None,
-                    },
-                    &mut lines,
-                )
-                .await,
-            );
+            let tick = Tick {
+                connection: &connection,
+                due: Due::ALL,
+                versions: false,
+                tracer: None,
+            };
+            match self.read(tick, &mut lines).await {
+                Some(failed) => unread = unread.saturating_add(failed),
+                None => ran = false,
+            }
             for line in lines {
                 line.write(&connection, false);
             }
         }
-        unread
+        (unread, ran)
     }
 
     /// One tick of the binding of these segments on a connection, for what is `due` (see [`Segments::watch_due`]).
@@ -643,7 +652,7 @@ impl Segments {
             versions: true,
             tracer,
         };
-        self.read(tick, &mut lines.0).await
+        self.read(tick, &mut lines.0).await.unwrap_or(0)
     }
 
     fn has_snapshots(&self, connection: &str) -> bool {
@@ -744,7 +753,8 @@ impl Segments {
         }
     }
 
-    async fn read(&self, tick: Tick<'_>, lines: &mut Vec<PassLine>) -> usize {
+    /// None when the connection is being read and this tick does not wait for its turn.
+    async fn read(&self, tick: Tick<'_>, lines: &mut Vec<PassLine>) -> Option<usize> {
         let Tick {
             connection,
             due,
@@ -753,9 +763,7 @@ impl Segments {
         } = tick;
         let wants = self.watch_wants(connection, due, versions);
         let state = self.states.of(connection);
-        let Some(_gate) = Self::turn(&state, versions).await else {
-            return 0;
-        };
+        let _gate = Self::turn(&state, versions).await?;
         let now = self.clock.elapsed();
         // taken also while off: a refusal left behind would turn the following off again after it came back
         if !wants.meta.is_empty()
@@ -840,7 +848,7 @@ impl Segments {
             },
             lines,
         );
-        lookup_failed.saturating_add(snapshot_failed)
+        Some(lookup_failed.saturating_add(snapshot_failed))
     }
 
     /// Refresh every snapshot segment of the connection, in name order (`refreshHolders`). Returns how many failed.
@@ -852,8 +860,7 @@ impl Segments {
     ) -> usize {
         let mut failed = 0_usize;
         let mut names: Vec<&String> = self
-            .snapshots
-            .iter()
+            .used_snapshots()
             .filter(|(_, snap)| snap.spec.connection == connection)
             .map(|(name, _)| name)
             .collect();
@@ -862,7 +869,12 @@ impl Segments {
             let Some(snap) = self.snapshots.get(name) else {
                 continue;
             };
-            let class = match self.decide(name, snap, results.remove(name.as_str())) {
+            let read = results.remove(name.as_str());
+            // taken by a flag set while the versions were read: this pass did not ask about it, the next one does
+            if read.is_none() && matches!(snap.spec.version, SnapshotVersion::Key(_)) {
+                continue;
+            }
+            let class = match self.decide(name, snap, read) {
                 Refresh::Current => None,
                 Refresh::Failed => Some(Class::Version),
                 Refresh::Pull(token) => {
@@ -1094,8 +1106,8 @@ impl Segments {
     ) -> Vec<(String, usize)> {
         let now = self.clock.elapsed();
         let mut connections: Vec<String> = self
-            .lookups
-            .values()
+            .used_lookups()
+            .map(|(_, seg)| seg)
             .filter(|seg| seg.holds() && !lock(&seg.hold_due).is_some_and(|due| now < due))
             .map(|seg| seg.spec.connection.clone())
             .collect();
@@ -1106,8 +1118,8 @@ impl Segments {
             let span = segment_span(tracer, "hold refresh", &connection);
             let mut conn_failed = 0_usize;
             for seg in self
-                .lookups
-                .values()
+                .used_lookups()
+                .map(|(_, seg)| seg)
                 .filter(|seg| seg.holds() && seg.spec.connection == connection)
             {
                 let step_now = self.clock.elapsed();
@@ -1138,6 +1150,7 @@ impl Segments {
                             members,
                             read_at: step_now,
                         })));
+                        seg.taken.store(true, Ordering::Release);
                     }
                 }
                 drop(due);

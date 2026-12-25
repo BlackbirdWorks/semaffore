@@ -1026,8 +1026,13 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does()
         std::fs::write(&config, yaml).unwrap();
         let mut running = Running(relay_process(&config));
         let want: serde_json::Value = serde_json::from_str(case.want).unwrap();
-        let got = info_when(ops, segment_fields, &want).await;
-        assert_eq!(got, want, "{}", case.name);
+        // `heldMembers` is this relay's own: semaphore's `segmentBindings` has no such key, so the recording is
+        // compared without it and it is asserted beside: the members of both snapshots, the shared sets counted once
+        let held = want["segmentBindings"]["snapshots"][0]["members"].clone();
+        let mut with_held = want.clone();
+        with_held["segmentBindings"]["heldMembers"] = held;
+        let got = info_when(ops, segment_fields, &with_held).await;
+        assert_eq!(got, with_held, "{}", case.name);
         // the background work of the segments is traced by the running relay, not only by its parts
         let mut missing = Vec::new();
         let _ = wait_until(
@@ -1051,11 +1056,11 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does()
             let listed = std::fs::read_dir(&flagsets).is_ok();
             let restarted = Running(relay_process(&config));
             let bindings = |info: &serde_json::Value| info["config"]["segmentBindings"].clone();
-            let got = info_when(ops, bindings, &want["segmentBindings"]).await;
+            let got = info_when(ops, bindings, &with_held["segmentBindings"]).await;
             drop(restarted);
             std::fs::set_permissions(&flagsets, std::fs::Permissions::from_mode(0o700)).unwrap();
             assert!(!listed, "{}: the modes are not enforced", case.name);
-            assert_eq!(got, want["segmentBindings"], "{}", case.name);
+            assert_eq!(got, with_held["segmentBindings"], "{}", case.name);
         }
     }
 }

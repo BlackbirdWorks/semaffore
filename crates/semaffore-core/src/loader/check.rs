@@ -14,6 +14,7 @@ use super::{
     FileKind, Loader, ObjectId, Problem, ProblemKind, REJECTED_DEFINITIONS, UNDEFINED_SEGMENT,
     told_as,
 };
+use crate::state::DEFINED_TWICE;
 
 /// How bad a [`Finding`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -183,6 +184,18 @@ impl Loader {
                 set,
                 format!("flag {flag}, segment {segment}: {UNDEFINED_SEGMENT}"),
             ));
+        }
+        for (set, state) in &self.served {
+            let conflicts = state.segments.iter().flat_map(|held| held.0.conflicts());
+            found.extend(conflicts.map(|c| {
+                Finding::warning(
+                    set,
+                    format!(
+                        "segment {}, kept {}, skipped {}: {DEFINED_TWICE}",
+                        c.name, c.kept, c.skipped
+                    ),
+                )
+            }));
         }
         for (set, rejected) in &self.told_rejected {
             found.insert(Finding::warning(

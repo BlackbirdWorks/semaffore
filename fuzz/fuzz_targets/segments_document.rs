@@ -7,6 +7,7 @@
 #[path = "../shared/marker.rs"]
 mod marker;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -118,7 +119,8 @@ fn reads_from_json(document: &SegmentsDocument) {
     }
 }
 
-/// Every definition is built and, asked, answers: a written member of a static segment is one.
+/// Every definition that stands (the first of its name) is built and, asked, answers: a written member of a static
+/// segment is one.
 fn builds_and_answers(definitions: &[SegmentDefinition]) {
     for def in definitions {
         if let Some(interval) = def.version.as_ref().and_then(|v| v.interval.as_deref()) {
@@ -145,9 +147,14 @@ fn builds_and_answers(definitions: &[SegmentDefinition]) {
         call: CallBound::default(),
     };
     let segments = setup.build(definitions);
-    let dynamic = definitions.iter().filter(|def| def.connection.is_some());
+    let mut names = HashSet::new();
+    let standing: Vec<&SegmentDefinition> = definitions
+        .iter()
+        .filter(|def| names.insert(def.name.as_str()))
+        .collect();
+    let dynamic = standing.iter().filter(|def| def.connection.is_some());
     assert_eq!(segments.connections().count(), dynamic.count());
-    let asked: Vec<(&str, &str)> = definitions
+    let asked: Vec<(&str, &str)> = standing
         .iter()
         .map(|def| {
             let member = def.members.iter().flatten().next();
@@ -162,7 +169,7 @@ fn builds_and_answers(definitions: &[SegmentDefinition]) {
     runtime.block_on(async {
         assert_eq!(segments.refresh().await, 0, "a snapshot does not load");
         let answers = segments.prefetch_traced(&asked, &Trace::off()).await;
-        for (def, (name, id)) in definitions.iter().zip(&asked) {
+        for (def, (name, id)) in standing.iter().zip(&asked) {
             let written = def.members.iter().flatten().any(|member| member == id);
             if written {
                 let state = answers.state(name, Some(&Value::from(*id)));
