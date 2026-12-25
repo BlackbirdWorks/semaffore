@@ -901,6 +901,9 @@ fn identified(
         .collect()
 }
 
+/// What stands for a flag set file that is not read again: a file, or nothing.
+struct HeldSet(Option<Arc<SetFile>>);
+
 #[derive(Debug, Clone)]
 struct CachedSetFile {
     /// The listed version that this answers for; none after its claims were given up, so that it is read again.
@@ -913,6 +916,8 @@ struct CachedSetFile {
     claims_only: Option<Arc<SetFile>>,
     /// Refused for `apiKeys` or `public`: it claims nothing and nothing of it is served, old content included.
     revoked: bool,
+    /// The date the read gave of the last good content.
+    modified: Option<jiff::Timestamp>,
 }
 
 /// What a build made that a later pass reads as what is served: it is kept only when the build is served.
@@ -991,7 +996,17 @@ struct SegmentCopy {
     /// The checksum that `/info` lists the file with.
     digest: Option<ContentDigest>,
     unknown: Option<UnknownFields>,
+    /// The date of the read, for a file that no listing dated.
+    modified: Option<jiff::Timestamp>,
 }
+
+/// The last read of a segments file: its version, content, whether only flag sets with API keys named it, and its date.
+type ReadSegments = (
+    Version,
+    Arc<SegmentsDocument>,
+    bool,
+    Option<jiff::Timestamp>,
+);
 
 /// The bytes of a file and when it changed.
 type DatedBody = (Arc<[u8]>, Option<jiff::Timestamp>);
@@ -1371,7 +1386,7 @@ pub struct Loader {
     segments_parsing: Parsing<SegmentsParsed>,
     segment_setup: Option<SegmentSetup>,
     // the last flag is `keyed`, as of `CachedFlags`
-    segment_files: HashMap<ObjectId, (Version, Arc<SegmentsDocument>, bool)>,
+    segment_files: HashMap<ObjectId, ReadSegments>,
     // the checksum and size of the content of each of them, for `/info`
     segment_digests: HashMap<ObjectId, ContentDigest>,
     // what a lane published after its last good listing
@@ -1526,8 +1541,16 @@ fn segments_key((connection, key): &ObjectId, version: &Version) -> String {
 
 /// The modification time of a listed object, none when the store does not say.
 fn modified_of(info: &ObjectInfo) -> Option<jiff::Timestamp> {
-    info.modified
-        .and_then(|at| jiff::Timestamp::try_from(at).ok())
+    info.modified.and_then(timestamp)
+}
+
+/// The date of an object that was read: what the listing says, else what the read says (semaphore `resolve`).
+fn date_of(info: &ObjectInfo, object: &Object) -> Option<jiff::Timestamp> {
+    modified_of(info).or_else(|| object.modified.and_then(timestamp))
+}
+
+fn timestamp(at: std::time::SystemTime) -> Option<jiff::Timestamp> {
+    jiff::Timestamp::try_from(at).ok()
 }
 
 /// A key a prefix listing picks: a YAML object that is no folder marker and whose name does not start with a dot (an
@@ -2185,6 +2208,7 @@ impl Loader {
                 body: Some(body.clone()),
                 digest: Some(ContentDigest::of(&body.0)),
                 unknown: None,
+                modified: body.1,
             };
             good.segments.insert(id.clone(), copy);
             self.segment_bodies.insert(id.clone(), body.clone());
@@ -2192,7 +2216,7 @@ impl Loader {
                 .insert(id.clone(), ContentDigest::of(&body.0));
             self.segment_files.insert(
                 id.clone(),
-                (Version::new("restored"), Arc::clone(doc), keyed),
+                (Version::new("restored"), Arc::clone(doc), keyed, body.1),
             );
         }
         self.good.insert(name.to_owned(), good);
@@ -2462,6 +2486,7 @@ impl Loader {
         (refused, claims_only, revoked): (Version, Option<Arc<SetFile>>, bool),
     ) {
         let digest = self.set_files.get(&id).and_then(|c| c.digest.clone());
+        let modified = self.set_files.get(&id).and_then(|c| c.modified);
         self.set_files.insert(
             id,
             CachedSetFile {
@@ -2471,6 +2496,7 @@ impl Loader {
                 revoked,
                 refused: Some(refused),
                 digest,
+                modified,
             },
         );
     }
@@ -2693,7 +2719,9 @@ impl Loader {
     ) -> Option<SegmentCopy> {
         let id = (connection.to_owned(), info.key.clone());
         self.touched.insert(id.clone());
+        let late = self.reads.take_late(&id, owner.keyed);
         if let Some(read) = self.read_segments(&id)
+            && !late
             && read.version == info.version
             && owner.may_take(read.keyed)
         {
@@ -2705,7 +2733,8 @@ impl Loader {
         let kept = previous.is_some();
         // content that was refused is judged once per version: it is not read again until it changes (semaphore: the
         // source reads an object once per version, `TestSource_Poll_UnchangedObjectsAreNotRead`)
-        if self.segment_refused.get(&id) == Some(&info.version)
+        if !late
+            && self.segment_refused.get(&id) == Some(&info.version)
             && let Some(reason) = self.refusals.get(&id).cloned()
         {
             self.note_child(owner, Child::segments(&id), invalid(reason), kept);
@@ -2740,6 +2769,7 @@ impl Loader {
                 return previous;
             }
         };
+        let modified = date_of(info, &object);
         let parse_of = parse_of(&id, &object);
         let key = info.key.clone();
         let (object, parsed) = self
@@ -2756,15 +2786,13 @@ impl Loader {
                 self.refusals.remove(&id);
                 self.segment_refused.remove(&id);
                 if self.recording {
-                    self.segment_bodies.insert(
-                        id.clone(),
-                        (object.body.as_slice().into(), modified_of(info)),
-                    );
+                    self.segment_bodies
+                        .insert(id.clone(), (object.body.as_slice().into(), modified));
                 }
                 self.segment_digests
                     .insert(id.clone(), ContentDigest::of(&object.body));
                 self.segment_files
-                    .insert(id.clone(), (object.version, doc, owner.keyed));
+                    .insert(id.clone(), (object.version, doc, owner.keyed, modified));
                 self.build_fresh = self.build_fresh.saturating_add(1);
                 self.read_segments(&id)
             }
@@ -2782,8 +2810,9 @@ impl Loader {
 
     /// The content that was read last of a segments file.
     fn read_segments(&self, id: &ObjectId) -> Option<SegmentCopy> {
-        let (version, doc, keyed) = self.segment_files.get(id)?;
+        let (version, doc, keyed, modified) = self.segment_files.get(id)?;
         Some(SegmentCopy {
+            modified: *modified,
             keyed: *keyed,
             version: version.clone(),
             doc: Arc::clone(doc),
@@ -3238,23 +3267,8 @@ impl Loader {
         let connection = spec.connection.as_str();
         let id = (connection.to_owned(), info.key.clone());
         self.set_read = SetRead::Fine;
-        if let Some(cached) = self
-            .set_files
-            .get(&id)
-            .filter(|c| c.version.as_ref() == Some(&info.version))
-        {
-            if let Some(claimed) = cached.claims_only.clone() {
-                self.set_read = SetRead::BadKeys;
-                if let Some(reason) = self.refusals.get(&id).cloned() {
-                    self.note_set(&id, ProblemKind::Invalid, reason, false);
-                }
-                return Some(claimed);
-            }
-            let (file, revoked) = (cached.file.clone(), cached.revoked);
-            if self.renote_refusal(&id, revoked, file.is_some()) && file.is_some() {
-                self.set_read = SetRead::Held;
-            }
-            return file;
+        if let Some(held) = self.unchanged_set(&id, info) {
+            return held.0;
         }
         let previous = self.set_files.get(&id).and_then(|c| c.file.clone());
         let claimed = self.set_files.get(&id).and_then(|c| c.claims_only.clone());
@@ -3300,6 +3314,7 @@ impl Loader {
                 return previous;
             }
         };
+        let modified = date_of(info, &object);
         let parse_of = parse_of(&id, &object);
         let key = info.key.clone();
         let (object, (parsed, claims_only)) = self
@@ -3322,6 +3337,7 @@ impl Loader {
                         revoked: false,
                         refused: None,
                         digest: Some(digest),
+                        modified,
                     },
                 );
                 Some(file)
@@ -3339,6 +3355,31 @@ impl Loader {
                 failures,
             ),
         }
+    }
+
+    /// What a flag set file that is not read again says: the listing names the content that is held, and no slow read
+    /// of it has answered since. None when it is to be read.
+    fn unchanged_set(&mut self, id: &ObjectId, info: &ObjectInfo) -> Option<HeldSet> {
+        let late = self.reads.take_late(id, false);
+        if let Some(cached) = self
+            .set_files
+            .get(id)
+            .filter(|c| !late && c.version.as_ref() == Some(&info.version))
+        {
+            if let Some(claimed) = cached.claims_only.clone() {
+                self.set_read = SetRead::BadKeys;
+                if let Some(reason) = self.refusals.get(id).cloned() {
+                    self.note_set(id, ProblemKind::Invalid, reason, false);
+                }
+                return Some(HeldSet(Some(claimed)));
+            }
+            let (file, revoked) = (cached.file.clone(), cached.revoked);
+            if self.renote_refusal(id, revoked, file.is_some()) && file.is_some() {
+                self.set_read = SetRead::Held;
+            }
+            return Some(HeldSet(file));
+        }
+        None
     }
 
     /// Note again why the unchanged flag set file at `id` is refused; false when it is not.
@@ -3454,10 +3495,11 @@ impl Loader {
         let previous = self.good_flags(owner, &id);
         let kept = previous.is_some();
         let stand_in = previous.map(|cached| (cached, false));
+        let late = self.reads.take_late(&id, owner.keyed);
         if let Some(cached) = self
             .flag_files
             .get(&id)
-            .filter(|c| c.version == info.version && owner.may_take(c.keyed))
+            .filter(|c| !late && c.version == info.version && owner.may_take(c.keyed))
         {
             let Some(reason) = self.refusals.get(&id).cloned() else {
                 return cached.good.then(|| (cached.clone(), true));
@@ -3491,6 +3533,7 @@ impl Loader {
                 return stand_in;
             }
         };
+        let modified = date_of(info, &object);
         let digest = ContentDigest::of(&object.body);
         let (object, parse) = self.parsed_flags(&id, object, digest.clone()).await;
         match parse.as_ref() {
@@ -3509,7 +3552,7 @@ impl Loader {
                     queries: Arc::clone(&parsed.queries),
                     refused: None,
                     body,
-                    modified: modified_of(info),
+                    modified,
                     digest: Some(digest),
                     parse: Some(parse),
                     refusal: None,
@@ -3625,6 +3668,18 @@ impl Loader {
         Some(def)
     }
 
+    /// The version and date of a flag set file: those of its listing, else (a key that was not described) those of
+    /// the content that was read last.
+    fn stamp_of_set(&self, id: &ObjectId, info: &ObjectInfo) -> (Version, Option<jiff::Timestamp>) {
+        if !info.version.as_str().is_empty() {
+            return (info.version.clone(), modified_of(info));
+        }
+        let read = self.set_files.get(id);
+        let version = read.and_then(|c| c.version.clone());
+        let modified = read.and_then(|c| c.modified);
+        (version.unwrap_or_else(|| info.version.clone()), modified)
+    }
+
     /// The flag set files a listing of the place found.
     fn note_set_files(&mut self, place: usize, listed: &[ObjectInfo], connection: &str) {
         self.forget_set_files(place, connection, listed);
@@ -3714,14 +3769,17 @@ impl Loader {
                             // the file defines another flag set now: what was taken over for it stands in for nothing
                             self.taken
                                 .retain(|name, (of, _)| *of != read || *name == named);
+                            // a named key that no `HeadObject` described: the read's version and date
+                            // stand for it, so that nothing is built anew while the content is the same
+                            let (object_version, modified) = self.stamp_of_set(&read, info);
                             found.push(SetDef {
                                 name: named,
                                 connection: spec.connection.clone(),
                                 api_keys: file.api_keys.clone(),
                                 entries: file.flags.clone(),
                                 segment_entries: file.segments.clone(),
-                                object_version: info.version.clone(),
-                                modified: modified_of(info),
+                                object_version,
+                                modified,
                                 label: label(&read),
                                 file: Some(read.clone()),
                                 standing: Standing::from(self.set_read),
@@ -3989,6 +4047,7 @@ impl Loader {
                         copy.version,
                         copy.doc,
                         copy.keyed,
+                        copy.modified,
                     ));
                     if let Some(digest) = copy.digest {
                         self.segment_digests.entry(id.clone()).or_insert(digest);
@@ -4067,6 +4126,9 @@ impl Loader {
                 {
                     if fresh {
                         self.build_fresh = self.build_fresh.saturating_add(1);
+                    }
+                    if info.modified.is_none() {
+                        self.build_modified = self.build_modified.max(cached.modified);
                     }
                     versions.push(Self::version_line(def, &connection, &info.key, &cached));
                     parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
@@ -4491,6 +4553,9 @@ impl Loader {
                     Box::pin(self.segments_file(owner, &connection, info, failures)).await
                 {
                     keyed |= copy.keyed;
+                    if info.modified.is_none() {
+                        self.build_modified = self.build_modified.max(copy.modified);
+                    }
                     versions.push(segments_key(&id, &copy.version));
                     definitions.extend(copy.doc.segments.iter().cloned());
                     read.push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));

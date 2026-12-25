@@ -98,6 +98,8 @@ struct Double {
     slow_prefix: Mutex<Option<&'static str>>,
     /// The key whose next read waits for `slow_gate` and then panics.
     panic_read: Mutex<Option<&'static str>>,
+    /// The flag set source names `sets/x.yaml` by its key, not the folder.
+    keyed_source: AtomicBool,
 }
 
 /// Held by a hung listing of a double with `hold_drop`.
@@ -144,6 +146,7 @@ impl Double {
             headed: Mutex::new(Vec::new()),
             slow_prefix: Mutex::new(None),
             panic_read: Mutex::new(None),
+            keyed_source: AtomicBool::new(false),
             files: Mutex::new(files),
             dates: Mutex::new(BTreeMap::new()),
             lists: watch::channel(0).0,
@@ -408,10 +411,17 @@ impl Source for Double {
             let text = held
                 .or_else(|| self.files().get(key).cloned())
                 .ok_or(SourceError::NotFound)?;
+            let modified = self
+                .dates
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(key)
+                .and_then(|at| std::time::UNIX_EPOCH.checked_add(Duration::from_secs(*at)));
             Ok(Object {
                 key: key.to_owned(),
                 version: Version::new(format!("{:x}", text.len())),
                 body: text.into_bytes(),
+                modified,
             })
         })
     }
@@ -463,10 +473,15 @@ impl Rig {
             unusable: BTreeMap::default(),
             set_sources: which
                 .iter()
-                .map(|i| SetSource {
-                    connection: format!("c{i}"),
-                    prefix: Some("sets/".to_owned()),
-                    key: None,
+                .map(|i| {
+                    let named = doubles
+                        .get(*i)
+                        .is_some_and(|double| double.keyed_source.load(Ordering::SeqCst));
+                    SetSource {
+                        connection: format!("c{i}"),
+                        prefix: (!named).then(|| "sets/".to_owned()),
+                        key: named.then(|| "sets/x.yaml".to_owned()),
+                    }
                 })
                 .collect(),
             default_set,
@@ -5354,6 +5369,11 @@ struct Hand {
 
 impl Hand {
     fn new(doubles: &[Arc<Double>]) -> Self {
+        Self::bounded(doubles, None)
+    }
+
+    /// The same with a time bound per read, which `reads` measures.
+    fn bounded(doubles: &[Arc<Double>], reads: Option<Arc<ManualWaiter>>) -> Self {
         let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
         let store = Arc::new(MemoryStore::new());
         let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
@@ -5369,6 +5389,10 @@ impl Hand {
                 max_id: 0,
                 normalize: semaffore_core::segments::Normalize::None,
             });
+        let loader = match reads {
+            Some(reads) => loader.with_read_bound(reads, Duration::from_secs(7)),
+            None => loader,
+        };
         let (gather, lanes) = loader.into_lanes();
         Self {
             gather,
@@ -7441,9 +7465,172 @@ async fn a_late_failure_wakes_no_pass_and_is_not_a_read() {
     rig.stopped().await;
 }
 
+/// Three contents of a flag file, one, two and three flags: the double versions a content by its length.
+const THREE: &str = "one:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\ntwo:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\nthree:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+
+/// semaphore `admit`: the answer of a slow read is taken by the next pass that asks for the object, whatever the listing
+/// says then, and is gone after that. An answer that was left for a later version would serve a withdrawn content
+/// when that version is pushed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_is_taken_by_the_next_pass_and_never_for_a_later_version() {
+    let sets = [
+        SET.to_owned(),
+        SET.replace("f.yaml", "g.yaml") + "\n",
+        SET.replace("f.yaml", "h.yaml") + "\n\n",
+    ];
+    for (key, [v1, v2, v3]) in [
+        ("f.yaml", [ONE, TWO, THREE]),
+        ("sets/x.yaml", [&sets[0], &sets[1], &sets[2]]),
+    ] {
+        let a = Double::new(SET, ONE);
+        a.put("g.yaml", TWO);
+        a.put("h.yaml", THREE);
+        let reads = Arc::new(ManualWaiter::new());
+        let mut hand = Hand::bounded(&[Arc::clone(&a)], Some(Arc::clone(&reads)));
+        hand.status.bootstrapped();
+        hand.read(0).await;
+        assert_eq!(hand.serves("x"), Some(1), "{key}");
+
+        *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some(key);
+        a.put(key, v2);
+        tokio::join!(hand.read(0), async {
+            a.parked().await;
+            reads.tick();
+        });
+        assert_eq!(hand.serves("x"), Some(1), "{key}");
+        // the change is withdrawn while the read of it still runs
+        a.put(key, v1);
+        a.slow_gate.add_permits(1);
+        while hand.status.slow_reads() > 0 {
+            tokio::task::yield_now().await;
+        }
+
+        hand.read(0).await;
+        assert_eq!(hand.serves("x"), Some(2), "{key}: as semaphore, applied");
+        hand.read(0).await;
+        assert_eq!(hand.serves("x"), Some(1), "{key}: what the store holds");
+        a.put(key, v3);
+        hand.read(0).await;
+        assert_eq!(hand.serves("x"), Some(3), "{key}: not the withdrawn one");
+    }
+}
+
+/// semaphore `boundedRead`: a late answer that the listing does not name wakes the next pass at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_that_the_listing_does_not_name_is_followed_by_a_pass() {
+    let a = Double::new(SET, ONE);
+    let reads = Arc::new(ManualWaiter::new());
+    let rig = Rig::start_bounded(
+        &[Arc::clone(&a)],
+        &[0],
+        None,
+        None,
+        Some(Arc::clone(&reads)),
+    );
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    a.put("f.yaml", TWO);
+    rig.schedule.tick();
+    a.parked().await;
+    reads.tick();
+    rig.passes(2).await;
+    a.put("f.yaml", ONE);
+    a.slow_gate.add_permits(1);
+    // the woken pass applies the late answer, and the one that it wakes reads what the store holds
+    rig.passes(4).await;
+    assert_eq!(rig.flags_of_x(), Some(1));
+    rig.stopped().await;
+}
+
+/// semaphore `startRead`: a read that a pass left has the pass timeout (five minutes here) from its start, so that a
+/// read that never ends does not keep its object from being read for good.
+#[tokio::test(start_paused = true)]
+async fn an_abandoned_read_ends_at_the_pass_timeout() {
+    let a = Double::new(SET, ONE);
+    let reads = Arc::new(ManualWaiter::new());
+    let mut hand = Hand::bounded(&[Arc::clone(&a)], Some(Arc::clone(&reads)));
+    hand.status.bootstrapped();
+    hand.read(0).await;
+
+    *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    a.put("f.yaml", TWO);
+    tokio::join!(hand.read(0), async {
+        a.parked().await;
+        reads.tick();
+    });
+    // short of the limit, the read runs on and no other starts
+    tokio::time::advance(Duration::from_secs(299)).await;
+    hand.read(0).await;
+    assert_eq!((hand.status.slow_reads(), asked(&a, "f.yaml")), (1, 2));
+
+    tokio::time::advance(Duration::from_secs(2)).await;
+    // the task of the read runs on this thread while it yields
+    for _ in 0..1000 {
+        tokio::task::yield_now().await;
+    }
+    hand.read(0).await;
+    assert_eq!((hand.status.slow_reads(), asked(&a, "f.yaml")), (0, 3));
+    assert_eq!(hand.serves("x"), Some(2), "the object is read again");
+}
+
 fn times(seen: &Mutex<Vec<String>>, key: &str) -> usize {
     let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
     seen.iter().filter(|name| *name == key).count()
+}
+
+/// A named object that `HeadObject` does not describe in time is read, and the answer of the read gives its version and
+/// date (semaphore `entry`: `ETag`, `modified`): content that did not change builds nothing and keeps its date, also
+/// when the read is slow too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_named_object_that_is_not_described_keeps_its_version_and_date() {
+    for (named, read_hangs) in [
+        ("sets/x.yaml", false),
+        ("sets/x.yaml", true),
+        ("f.yaml", false),
+        ("f.yaml", true),
+    ] {
+        let case = format!("{named}, read hangs: {read_hangs}");
+        let a = Double::new(SET, ONE);
+        a.keyed_source.store(true, Ordering::SeqCst);
+        // the object that is not described is the newest one, so its date is that of the flag set
+        a.date("sets/x.yaml", 1000);
+        a.date("f.yaml", 1000);
+        a.date(named, 2000);
+        let reads = Arc::new(ManualWaiter::new());
+        let rig = Rig::start_bounded(
+            &[Arc::clone(&a)],
+            &[0],
+            None,
+            None,
+            Some(Arc::clone(&reads)),
+        );
+        rig.status.bootstrapped();
+        rig.passes(1).await;
+        let served = || {
+            let snapshot = rig.registry.load();
+            let set = snapshot.sets().find(|set| set.name == "x").cloned();
+            set.map(|set| snapshot.identity(&set))
+        };
+        let first = served().unwrap_or_else(|| panic!("{case}: the flag set is served"));
+        let date = jiff::Timestamp::from_second(2000).unwrap();
+        assert_eq!(first.modified, Some(date), "{case}");
+
+        *a.hang_head.lock().unwrap_or_else(PoisonError::into_inner) = Some(named);
+        if read_hangs {
+            *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some(named);
+        }
+        rig.schedule.tick();
+        a.parked().await;
+        reads.tick();
+        if read_hangs {
+            a.parked_at(2).await;
+            reads.tick();
+        }
+        rig.passes(2).await;
+        assert_eq!(served(), Some(first), "{case}");
+        rig.stopped().await;
+    }
 }
 
 /// The `HeadObject` of a named key has the read bound: a store that stops answering for one object does not hold the

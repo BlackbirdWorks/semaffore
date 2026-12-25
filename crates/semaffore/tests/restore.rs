@@ -126,6 +126,7 @@ impl Source for Bucket {
                 } else {
                     text.into_bytes()
                 },
+                modified: None,
             })
         })
     }

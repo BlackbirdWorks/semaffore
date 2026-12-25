@@ -868,6 +868,7 @@ impl Source for S3Source {
                 return Err(SourceError::TooLarge);
             }
             let etag = output.e_tag().map(str::to_owned);
+            let modified = output.last_modified().and_then(whole_seconds);
             // the reported length, which is within the limit, is reserved at once: a body that grows chunk by chunk
             // is copied and can hold twice its size
             let reserve = reported.and_then(|len| usize::try_from(len).ok());
@@ -890,6 +891,7 @@ impl Source for S3Source {
                 key: key.to_owned(),
                 version,
                 body,
+                modified,
             })
         })
     }

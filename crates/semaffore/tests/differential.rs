@@ -2562,6 +2562,66 @@ async fn both_relays_count_a_read_past_its_bound_and_apply_its_late_answer() {
     }
 }
 
+/// Issue #250: a flag file named by its key, which `HeadObject` stops describing: it is read, the answer of the read
+/// dates it, and unchanged content changes nothing.
+#[tokio::test]
+async fn both_relays_keep_the_date_of_a_named_object_that_is_not_described() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    let mut answers = Vec::new();
+    for go in [true, false] {
+        behind.proxy.set(Fault::None);
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, THE_BLOCK_POLLED);
+        // the date is served by the flag configuration route, which the in process evaluation turns on
+        let file = dir
+            .path()
+            .join(if go { "go.yaml" } else { "semaffore.yaml" });
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.replacen("server:\n", "server:\n  inProcessEvaluation: true\n", 1);
+        std::fs::write(&file, text).unwrap();
+        behind.run(&side);
+        behind
+            .until(&side, "the first run", |s| s["flagSets"] == 1)
+            .await;
+        let url = format!("http://127.0.0.1:{}/v1/flag/configuration", side.api);
+        let http = behind.http.clone();
+        let date = async || {
+            let request = http.post(&url).header("content-type", "application/json");
+            let response = request.body("{}").send().await.unwrap();
+            assert_eq!(response.status().as_u16(), 200, "go: {go}");
+            let date = response.headers().get("last-modified").cloned();
+            date.and_then(|date| date.to_str().ok().map(str::to_owned))
+        };
+        let first = date().await;
+        assert!(first.is_some(), "a date is served, go: {go}");
+        let described = behind.seen(&side, &["generation", "flags"]).await;
+        let _ = behind.proxy.take_requests();
+        behind.proxy.set(Fault::FailHead("/diff/"));
+        // two more passes: the first of them may have begun before the fault
+        let passes = behind.sources(&side).await["passes"].as_u64().unwrap();
+        behind
+            .until(&side, "two passes", |s| {
+                s["passes"].as_u64().is_some_and(|n| n >= passes + 2)
+            })
+            .await;
+        let asked = behind.proxy.take_requests();
+        assert!(
+            asked.iter().any(|request| request.starts_with("HEAD ")),
+            "{asked:?}"
+        );
+        assert_eq!(date().await, first, "go: {go}");
+        let after = behind.seen(&side, &["generation", "flags"]).await;
+        assert_eq!(after, described, "go: {go}");
+        behind.halt(&side);
+        answers.push(after);
+    }
+    assert_eq!(answers[1], answers[0]);
+}
+
 /// Issue #278: a flag set source restored from `cacheDir` whose first pass fails is ready at once, long before the
 /// start bound.
 #[tokio::test]

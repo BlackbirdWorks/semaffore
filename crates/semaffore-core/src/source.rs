@@ -61,6 +61,9 @@ pub struct Object {
     pub version: Version,
     /// The bytes.
     pub body: Vec<u8>,
+    /// The modification time that the answer of the read reports (`Last-Modified`), none when it does not say. It
+    /// dates a named object that no listing or `HeadObject` described.
+    pub modified: Option<std::time::SystemTime>,
 }
 
 /// One page of the objects directly in a folder.

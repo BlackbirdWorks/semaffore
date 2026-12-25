@@ -811,6 +811,7 @@ impl semaffore_core::source::Source for CountingSource {
                 key: key.to_owned(),
                 version: semaffore_core::source::Version::new(format!("{:x}", text.len())),
                 body: text.into_bytes(),
+                modified: None,
             })
         })
     }

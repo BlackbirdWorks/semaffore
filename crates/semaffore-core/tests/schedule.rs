@@ -62,6 +62,7 @@ impl Source for Files {
                 key: key.to_owned(),
                 version: Version::new("1"),
                 body: body.into_bytes(),
+                modified: None,
             })
         })
     }

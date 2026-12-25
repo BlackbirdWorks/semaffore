@@ -14,7 +14,7 @@ use tracing::Instrument as _;
 use tracing::instrument::WithSubscriber as _;
 
 use super::{ObjectId, fetch, label};
-use crate::poll::Waiter;
+use crate::poll::{Waiter, pass_timeout_of};
 use crate::source::{Object, ObjectInfo, Source, SourceError};
 use crate::state::Status;
 use crate::trace::of_this_pass;
@@ -86,6 +86,8 @@ impl Flight {
 pub(super) struct Reads {
     // none: every read is waited for
     bound: Option<(Arc<dyn Waiter>, Duration)>,
+    // how long one read may take from its start, waited for or not (semaphore `startRead`: the pass timeout)
+    limit: Duration,
     flights: HashMap<ObjectId, Flight>,
     woken: Arc<Notify>,
     // the pass left a read unstarted: every reader was busy
@@ -105,6 +107,7 @@ pub(super) struct Ask<'a> {
 impl Reads {
     pub(super) fn set_bound(&mut self, waiter: Arc<dyn Waiter>, interval: Duration) {
         self.bound = Some((waiter, interval.clamp(MIN_BOUND, MAX_BOUND)));
+        self.limit = pass_timeout_of(interval);
     }
 
     /// What a request that is not a read, and that the pass can do without, is given up at.
@@ -123,6 +126,7 @@ impl Reads {
     pub(super) fn sibling(&self) -> Self {
         let mut sibling = Self::default();
         sibling.bound.clone_from(&self.bound);
+        sibling.limit = self.limit;
         sibling
     }
 
@@ -136,6 +140,23 @@ impl Reads {
         self.flights
             .get(id)
             .is_some_and(|flight| flight.task.is_finished() && flight.good.load(Ordering::Acquire))
+    }
+
+    /// Asked by a pass for an object that it would answer from what it holds: whether a slow read of it has answered,
+    /// so that the pass takes that answer instead, whatever the listing says (semaphore `admit`). Nothing is left for a
+    /// later pass: an answer that cannot be taken now is dropped, else it would stand for a later version.
+    pub(super) fn take_late(&mut self, id: &ObjectId, keyed: bool) -> bool {
+        let Some(flight) = self.flights.get(id) else {
+            return false;
+        };
+        if flight.state.load(Ordering::Acquire) != DONE {
+            return false;
+        }
+        if flight.good.load(Ordering::Acquire) && (keyed || !flight.keyed) {
+            return true;
+        }
+        self.flights.remove(id);
+        false
     }
 
     /// The start of a pass.
@@ -172,6 +193,11 @@ impl Reads {
                 if let Ok(Ok(object)) = answer
                     && (ask.keyed || !flight.keyed)
                 {
+                    // the listing names another content than the late one: the next pass reads it at once
+                    let listed = &ask.info.version;
+                    if !listed.as_str().is_empty() && object.version != *listed {
+                        self.woken.notify_one();
+                    }
                     self.tell_back(&ask.id);
                     return Ok(object);
                 }
@@ -191,14 +217,16 @@ impl Reads {
             status: Arc::clone(status),
             woken: Arc::clone(&self.woken),
         };
-        let (info, limit) = (ask.info.clone(), ask.limit);
+        let (info, limit, time_limit) = (ask.info.clone(), ask.limit, self.limit);
         let name = label(&ask.id);
         let task = tokio::spawn(
             of_this_pass(async move {
                 // caught here: a read that no pass waits for would else end with nothing told
-                let answer = AssertUnwindSafe(fetch(source.as_ref(), &info, limit))
-                    .catch_unwind()
+                let request = AssertUnwindSafe(fetch(source.as_ref(), &info, limit));
+                // the request is dropped at the limit, so that the object is read again
+                let answer = tokio::time::timeout(time_limit, request.catch_unwind())
                     .await
+                    .unwrap_or_else(|_| Ok(Err(SourceError::failed("timeout"))))
                     .unwrap_or_else(|_| {
                         tracing::error!(
                             object = %name,

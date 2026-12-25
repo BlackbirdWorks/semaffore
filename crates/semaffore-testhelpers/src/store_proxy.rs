@@ -3,7 +3,7 @@
 
 use axum::body::Body;
 use axum::extract::{Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{Method, StatusCode, header};
 use axum::response::Response;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -19,6 +19,8 @@ pub enum Fault {
     Hang(&'static str),
     /// Answered 403 `AccessDenied`.
     Refuse(&'static str),
+    /// A `HEAD` request is answered 500, every other request is passed on: an object that is read and not described.
+    FailHead(&'static str),
 }
 
 /// The proxy. Dropping it closes the listener; held requests are never answered.
@@ -123,6 +125,11 @@ async fn pass(State(inner): State<Inner>, request: Request) -> Response {
     let hangs = |fault: &Fault| matches!(fault, Fault::Hang(marker) if path.contains(marker));
     if fault.wait_for(|now| !hangs(now)).await.is_err() {
         return answer(StatusCode::BAD_GATEWAY, Body::empty());
+    }
+    if head.method == Method::HEAD
+        && matches!(&*fault.borrow(), Fault::FailHead(marker) if path.contains(marker))
+    {
+        return answer(StatusCode::INTERNAL_SERVER_ERROR, Body::empty());
     }
     if matches!(&*fault.borrow(), Fault::Refuse(marker) if path.contains(marker)) {
         return answer(
