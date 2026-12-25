@@ -501,3 +501,56 @@ fn the_stream_paths_have_their_route_templates() {
         assert_eq!(route_template(&Method::POST, path), None, "{path}");
     }
 }
+
+/// semaphore `StartWriteErrors`: a stream that ends before its first frames are taken is counted, one that got them
+/// and a `HEAD` request are not.
+#[tokio::test]
+async fn a_stream_that_ends_before_its_first_frames_is_counted() {
+    struct Case {
+        name: &'static str,
+        method: Method,
+        read: usize,
+        want: u64,
+    }
+    for case in [
+        Case {
+            name: "nothing taken",
+            method: Method::GET,
+            read: 0,
+            want: 1,
+        },
+        Case {
+            name: "the comment alone",
+            method: Method::GET,
+            read: 1,
+            want: 1,
+        },
+        Case {
+            name: "comment and retry",
+            method: Method::GET,
+            read: 2,
+            want: 0,
+        },
+        Case {
+            name: "no body",
+            method: Method::HEAD,
+            read: 0,
+            want: 0,
+        },
+    ] {
+        let rig = Rig::new();
+        let request = Request::builder()
+            .method(case.method)
+            .uri(PATH)
+            .header("X-API-Key", key(KEY_A_B64))
+            .body(Body::empty())
+            .unwrap_or_default();
+        let Ok(response) = router(rig.state.clone()).oneshot(request).await;
+        let mut body = response.into_body().into_data_stream();
+        for _ in 0..case.read {
+            assert!(frame(&mut body).await.is_some(), "{}", case.name);
+        }
+        drop(body);
+        assert_eq!(rig.hub.start_failures(), case.want, "{}", case.name);
+    }
+}

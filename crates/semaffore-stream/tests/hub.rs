@@ -6,7 +6,9 @@ use std::sync::Arc;
 use jiff::Timestamp;
 use semaffore_core::changes::{ChangeFeed, Transport};
 use semaffore_core::state::{FlagSetState, Registry, Snapshot};
-use semaffore_stream::hub::{Config, Hub, Message, Subscription, config_of, config_of_change};
+use semaffore_stream::hub::{
+    Config, Hub, Message, Subscription, config_of, config_of_change, publish_changes,
+};
 
 fn config(etag: &str, snapshot: u64) -> Config {
     Config {
@@ -210,4 +212,51 @@ fn dated() -> Result<FlagSetState, Box<dyn std::error::Error>> {
         "1".to_owned(),
         Arc::default(),
     ))
+}
+
+#[tokio::test]
+async fn a_panic_in_the_publisher_does_not_stop_the_later_changes() {
+    let registry = Registry::new();
+    let feed = Arc::new(ChangeFeed::new());
+    registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+    let serve = |version: &str| {
+        let flags = semaffore_testhelpers::flags(&format!(
+            "f: {{variations: {{v: {version}}}, defaultRule: {{variation: v}}}}"
+        ));
+        let set = semaffore_testhelpers::flag_set(
+            "set".to_owned(),
+            Vec::new(),
+            (flags.expect("flags").0, semaffore_eval::Queries::default()),
+            version.to_owned(),
+            Arc::default(),
+        );
+        let previous = registry.load();
+        registry.store(Snapshot::after(&previous, vec![set]));
+    };
+    serve("1");
+    let hub = Arc::new(Hub::default());
+    let mut client = hub.subscribe("set", false);
+    let lane = feed.subscribe(Transport::Sse);
+    let (called, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let now = move || {
+        if called.send(()).is_ok() && called.strong_count() > 0 {
+            static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+            assert!(
+                !FIRST.swap(false, std::sync::atomic::Ordering::Relaxed),
+                "the clock of the test fails once"
+            );
+        }
+        Timestamp::UNIX_EPOCH
+    };
+    let publisher = tokio::spawn(publish_changes(Arc::clone(&hub), lane, now));
+    serve("2");
+    assert!(calls.recv().await.is_some(), "the first change");
+    serve("3");
+    let wait = tokio::time::timeout(std::time::Duration::from_secs(60), client.next());
+    assert!(
+        matches!(wait.await, Ok(Some(Message::Event(_)))),
+        "the change after the panic is not told"
+    );
+    feed.close();
+    assert!(publisher.await.is_ok());
 }

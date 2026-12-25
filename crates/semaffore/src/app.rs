@@ -469,6 +469,9 @@ async fn run_logged(
     check_roots(&bootstrap).await?;
     let (telemetry, parts, hub) = wired(&bootstrap, variables, var.as_ref()).await?;
     report_to(&telemetry, &parts);
+    if let (Some(metrics), Some(clients)) = (&telemetry.metrics, &hub) {
+        crate::streaming::report(metrics, clients);
+    }
     tell_bounds(bounds_of(&parts));
     let ((registry, status), held) = (shared_state(&parts, &telemetry), held_stores(&parts));
     count_drops(&status, program);

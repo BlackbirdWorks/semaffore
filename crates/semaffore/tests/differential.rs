@@ -2248,11 +2248,22 @@ async fn sockets_alike(sockets: &mut [WebSocket], what: &str) {
 /// Both relays over one folder of files: the frames of the SSE stream for a change and for a scheduled date, the
 /// catch-up, the refusals, the heartbeat and `eventStreams` of a bulk answer, byte for byte.
 #[tokio::test]
+async fn both_relays_stream_changes_alike() {
+    stream_changes_alike(false).await;
+}
+
+/// The same with in-process evaluation on: a WebSocket message holds the definitions, in the form such a client gets
+/// them, also of a flag with a segment and of one with a number that it would read wrongly.
+#[tokio::test]
+async fn both_relays_stream_definitions_alike() {
+    stream_changes_alike(true).await;
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one run of the two relays, its steps in the order they happen"
 )]
-async fn both_relays_stream_changes_alike() {
+async fn stream_changes_alike(in_process: bool) {
     if !image_present(GO_RELAY_IMAGE) {
         assert!(
             std::env::var_os("CI").is_none(),
@@ -2273,9 +2284,31 @@ async fn both_relays_stream_changes_alike() {
     let flag = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
     replace_file(&flags, flag);
     replace_file(
-        &dir.path().join("flagsets/diff.yaml"),
-        &format!("name: diff\napiKeys: [{tenant}]\nflags:\n  - key: flags/main.yaml\n"),
+        &dir.path().join("flags/segments.yaml"),
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [u1, u2]}\n",
     );
+    replace_file(
+        &dir.path().join("flagsets/diff.yaml"),
+        &format!(
+            "name: diff\napiKeys: [{tenant}]\nflags:\n  - key: flags/main.yaml\nsegments:\n  - key: flags/segments.yaml\n"
+        ),
+    );
+    // a flag with a segment and one with a number of more than 32 bits, which change with each step below
+    let others = |value: u8| {
+        if in_process {
+            format!(
+                "s:\n  variations: {{a: {value}, b: 2}}\n  targeting:\n    - query: targetingKey in segment(\"beta\")\n      variation: b\n  defaultRule: {{variation: a}}\nw:\n  variations: {{a: 500000000{value}}}\n  defaultRule: {{variation: a}}\n"
+            )
+        } else {
+            String::new()
+        }
+    };
+    let extra = if in_process {
+        "  inProcessEvaluation: true\n"
+    } else {
+        ""
+    };
+    replace_file(&flags, &format!("{flag}{}", others(1)));
     let ports = [free_port(), free_port()];
     let host = dir.path().display().to_string();
     for (name, root, port) in [
@@ -2285,7 +2318,7 @@ async fn both_relays_stream_changes_alike() {
         replace_file(
             &dir.path().join(name),
             &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n  streams: {{reconnectMin: 2s, reconnectMax: 2s}}\n  ofrepEventStream: {{baseUrl: \"https://flags.example.com\", inactivityDelaySec: 9}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n{extra}  streams: {{reconnectMin: 2s, reconnectMax: 2s}}\n  ofrepEventStream: {{baseUrl: \"https://flags.example.com\", inactivityDelaySec: 9}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
             ),
         );
     }
@@ -2392,7 +2425,8 @@ async fn both_relays_stream_changes_alike() {
         replace_file(
             &flags,
             &format!(
-                "f:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: {due}\n      defaultRule: {{variation: b}}\n"
+                "f:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: {due}\n      defaultRule: {{variation: b}}\n{}",
+                others(2)
             ),
         );
         in_time = !sse_alike(&mut streams, "change").await.contains('~');

@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use arc_swap::ArcSwapOption;
 use semaffore_config::{Flag, Mode, Rule, ScheduledStep, Variations, gojson};
+use semaffore_eval::schedule::with_due_steps;
 use semaffore_rules::{go_quoted, number_literals};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -32,6 +33,7 @@ use inline::Inliner;
 
 pub use inline::InlineLimits;
 
+use crate::changes::ToldFlag;
 use crate::segments::Segments;
 use crate::state::{FlagSetState, SegmentsHandle};
 use crate::text::hex;
@@ -245,6 +247,8 @@ impl SegmentUse {
 struct Entry {
     /// `"key":{...}` in the body that lists every flag.
     member: Range<usize>,
+    /// The definition of the flag in the body, without its closing brace and the two members of segments.
+    definition: Range<usize>,
     /// The hash of the flag as it was loaded.
     plain: u64,
     /// Why its numbers are refused.
@@ -373,10 +377,12 @@ impl Configuration {
                 Some((_, Form::Refused(reason))) => Some(reason.as_ref()),
                 Some((_, Form::Written(_))) | None => wide.as_deref(),
             };
+            let value = body.len();
             body.append(&mut encode(&served(
                 written.as_ref().unwrap_or(flag),
                 reason,
             ))?);
+            let definition = value..body.len().saturating_sub(1);
             if let Some((used, form)) = &used {
                 let marks = encode(&Marks {
                     segments: &used.names,
@@ -389,6 +395,7 @@ impl Configuration {
             }
             let entry = Entry {
                 member: start..body.len(),
+                definition,
                 plain: mix(FNV_OFFSET, &encode(flag)?),
                 wide,
                 segments: used,
@@ -426,6 +433,14 @@ impl Configuration {
         )
     }
 
+    /// The flag `key` as [`served`] gives it, without the two members of segments.
+    fn definition(&self, key: &str) -> Option<Vec<u8>> {
+        let entry = self.entries.get(key)?;
+        let mut definition = self.whole.get(entry.definition.clone())?.to_vec();
+        definition.push(b'}');
+        Some(definition)
+    }
+
     /// The body that lists the flags of `wanted` (every flag when it is empty), and how many flags are in it. A name
     /// that the flag set does not hold is left out.
     #[must_use]
@@ -456,6 +471,29 @@ fn finish(body: &mut Vec<u8>, enrichment: &ShownEnrichment) {
         body.extend_from_slice(json);
     }
     body.extend_from_slice(b"}\n");
+}
+
+impl ToldFlag {
+    /// The JSON of this side of a change of the flag `key`, as a client that evaluates in its own process gets it
+    /// (semaphore `inProcessForms`). A flag with segments, or with a number that such a client reads wrongly, is in the
+    /// form of the flag configuration; any other is the flag as it is served at the date of this side.
+    ///
+    /// # Errors
+    /// [`EncodeError`] when a flag has no JSON form.
+    pub fn definition(&self, key: &str, in_process: &InProcess) -> Result<Vec<u8>, EncodeError> {
+        if let Some(set) = &self.set {
+            let made = set.flag_configuration(in_process)?;
+            return made.definition(key).ok_or(EncodeError);
+        }
+        let flag = self.flag.flag();
+        if let Some(reason) = wide_refusal(flag) {
+            return encode(&served(flag, Some(&reason)));
+        }
+        match self.at.and_then(|at| with_due_steps(flag, at)) {
+            Some(due) => encode(&due),
+            None => encode(flag),
+        }
+    }
 }
 
 /// The flag as an in-process provider gets it. It always says whether its events are tracked: a provider that reads the

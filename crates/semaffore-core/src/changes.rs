@@ -18,6 +18,7 @@ use semaffore_eval::PreparedFlag;
 use semaffore_eval::schedule::{boundaries, changed_between};
 use tokio::sync::Notify;
 
+use crate::guard::guarded;
 use crate::state::{FlagSetState, PUBLIC_NAME, Snapshot};
 
 /// What semaphore mixes the sums of the public flag sets with.
@@ -81,14 +82,13 @@ impl FlagSetState {
         })
     }
 
-    fn told(&self, key: &str, flag: &Arc<PreparedFlag>) -> ToldFlag {
+    fn told(self: &Arc<Self>, key: &str, flag: &Arc<PreparedFlag>) -> ToldFlag {
+        let uses = self.terms.contains_key(key);
         ToldFlag {
             flag: Arc::clone(flag),
             at: None,
-            segments: self
-                .terms
-                .contains_key(key)
-                .then(|| self.definition_signature(key).unwrap_or(0)),
+            segments: uses.then(|| self.definition_signature(key).unwrap_or(0)),
+            set: uses.then(|| Arc::clone(self)),
         }
     }
 }
@@ -141,6 +141,8 @@ pub struct ToldFlag {
     pub at: Option<i128>,
     /// For a flag that uses segments, the hash of what defines them.
     segments: Option<u64>,
+    /// For a flag that uses segments, the flag set of this side, which holds their members.
+    pub(crate) set: Option<Arc<FlagSetState>>,
 }
 
 /// The same flag with the same segments (semaphore `sameFlag`).
@@ -191,7 +193,7 @@ pub struct Difference {
 impl Difference {
     /// The difference of two flag sets; none is one with no flags. A flag that both hold by the same pointer is not
     /// looked into.
-    fn between(old: Option<&FlagSetState>, new: Option<&FlagSetState>) -> Self {
+    fn between(old: Option<&Arc<FlagSetState>>, new: Option<&Arc<FlagSetState>>) -> Self {
         let mut found = Self::default();
         for (key, flag, set) in flags_of(new) {
             let after = set.told(key, flag);
@@ -273,8 +275,8 @@ impl Difference {
 }
 
 fn flags_of(
-    set: Option<&FlagSetState>,
-) -> impl Iterator<Item = (&String, &Arc<PreparedFlag>, &FlagSetState)> {
+    set: Option<&Arc<FlagSetState>>,
+) -> impl Iterator<Item = (&String, &Arc<PreparedFlag>, &Arc<FlagSetState>)> {
     set.into_iter()
         .flat_map(|set| set.flags.iter().map(move |(key, flag)| (key, flag, set)))
 }
@@ -333,8 +335,7 @@ pub(crate) fn tell(sink: &dyn ChangeSink, previous: &Snapshot, current: &Snapsho
     let mut compared = 0_u64;
     for (name, now) in names {
         compared = compared.saturating_add(1);
-        let before = previous.told_set(name).map(AsRef::as_ref);
-        let difference = Difference::between(before, now.map(AsRef::as_ref));
+        let difference = Difference::between(previous.told_set(name), now);
         // another key or date of the same flags is no change of the flag set
         if difference.is_empty() {
             continue;
@@ -644,6 +645,31 @@ impl ChangeLane {
                 Ok(None) => self.0.wake.notified().await,
                 Err(Closed) => return None,
             }
+        }
+    }
+
+    /// Call `tell` with each change until the feed is closed. A change whose call panics is logged under `task` and
+    /// left out: the changes after it are still told.
+    ///
+    /// ```
+    /// use semaffore_core::changes::{ChangeFeed, Transport};
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// let feed = ChangeFeed::new();
+    /// let lane = feed.subscribe(Transport::Sse);
+    /// feed.close();
+    /// lane.each("publisher", |_change| async {}).await;
+    /// # }
+    /// ```
+    pub async fn each<F>(mut self, task: &'static str, mut tell: impl FnMut(Change) -> F + Send)
+    where
+        F: Future<Output = ()> + Send,
+    {
+        while let Some(change) = self.next().await {
+            // the call is inside too: a closure may panic before it gives a future
+            let told = &mut tell;
+            guarded(task, async move { told(change).await }).await;
         }
     }
 

@@ -115,6 +115,7 @@ pub struct Hub {
     groups: DashMap<Group, watch::Sender<Option<Arc<Event>>>>,
     beat: watch::Sender<()>,
     stale: AtomicU64,
+    start_failures: AtomicU64,
 }
 
 impl Default for Hub {
@@ -123,6 +124,7 @@ impl Default for Hub {
             groups: DashMap::new(),
             beat: watch::Sender::new(()),
             stale: AtomicU64::new(0),
+            start_failures: AtomicU64::new(0),
         }
     }
 }
@@ -206,6 +208,18 @@ impl Hub {
     #[must_use]
     pub fn clients(&self) -> usize {
         self.groups.iter().map(|group| group.receiver_count()).sum()
+    }
+
+    /// Record a stream that ended before its first frames were handed to the connection.
+    pub fn count_start_failure(&self) {
+        self.start_failures.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// The streams that ended before their first frames were written: the client left, or its access ended (semaphore
+    /// `StartWriteErrors`).
+    #[must_use]
+    pub fn start_failures(&self) -> u64 {
+        self.start_failures.load(Ordering::Relaxed)
     }
 
     /// How many events a client never got, because a newer one took their place.
@@ -367,16 +381,13 @@ pub fn config_of_change(change: &Change, now: Timestamp) -> Config {
 }
 
 /// Hand each change of `lane` to the clients of `hub`, until the feed is closed.
-pub async fn publish_changes(
-    hub: Arc<Hub>,
-    mut lane: ChangeLane,
-    now: impl Fn() -> Timestamp + Send,
-) {
-    while let Some(change) = lane.next().await {
+pub async fn publish_changes(hub: Arc<Hub>, lane: ChangeLane, now: impl Fn() -> Timestamp + Send) {
+    lane.each("change publisher", move |change| {
         // a flag set that is gone has no stream left to tell: the publication that removed it ends them
-        if change.removed {
-            continue;
+        if !change.removed {
+            hub.publish(&change.flag_set, &config_of_change(&change, now()));
         }
-        hub.publish(&change.flag_set, &config_of_change(&change, now()));
-    }
+        std::future::ready(())
+    })
+    .await;
 }

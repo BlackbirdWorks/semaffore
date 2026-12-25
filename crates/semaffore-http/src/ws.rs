@@ -17,7 +17,8 @@ use base64::engine::general_purpose::STANDARD;
 use dashmap::DashMap;
 use futures_util::FutureExt as _;
 use semaffore_config::normal_origin;
-use semaffore_core::changes::{Change, ChangeLane, Difference};
+use semaffore_core::changes::{Change, ChangeLane, Difference, ToldFlag};
+use semaffore_core::inprocess::{EncodeError, InProcess};
 use semaffore_core::state::Registry;
 use semaffore_stream::limiter::Slot;
 use serde::{Serialize, Serializer};
@@ -58,6 +59,8 @@ pub struct Broadcaster {
     queue_full: AtomicU64,
     write_timeouts: AtomicU64,
     write_errors: AtomicU64,
+    writes: AtomicU64,
+    stale: AtomicU64,
 }
 
 /// The connections that the relay closed for their own fault, since the start.
@@ -146,17 +149,46 @@ impl Broadcaster {
     /// assert_eq!(broadcaster.clients(), 0);
     /// ```
     pub fn publish(&self, change: &Change) {
-        let Some(group) = self.groups.get(&change.flag_set) else {
+        if !self.groups.contains_key(&change.flag_set) {
+            return;
+        }
+        if let Ok(text) = message(&change.difference) {
+            self.send(change, text);
+        }
+    }
+
+    async fn tell(&self, change: Change, in_process: Option<Arc<InProcess>>) {
+        // a flag set that is gone has no client left to tell: the publication that removed it ends them
+        if change.removed {
+            return;
+        }
+        let Some(in_process) = in_process else {
+            self.publish(&change);
             return;
         };
-        let Ok(text) = message(&change.difference) else {
+        if !self.groups.contains_key(&change.flag_set) {
             return;
-        };
-        // fails only with no client left
-        let _ = group.send(Notice {
-            snapshot: change.identity.number,
-            text: text.into(),
+        }
+        let made = tokio::task::spawn_blocking(move || {
+            let text = full_message(&change.difference, &in_process);
+            (change, text)
         });
+        match made.await {
+            Ok((change, Ok(text))) => self.send(&change, text),
+            Ok((_, Err(_))) | Err(_) => {
+                tracing::error!("a flag change could not be encoded for its streams");
+            }
+        }
+    }
+
+    fn send(&self, change: &Change, text: String) {
+        if let Some(group) = self.groups.get(&change.flag_set) {
+            // fails only with no client left
+            let _ = group.send(Notice {
+                snapshot: change.identity.number,
+                text: text.into(),
+            });
+        }
     }
 
     fn subscribe(&self, flag_set: &str) -> broadcast::Receiver<Notice> {
@@ -178,6 +210,24 @@ impl Broadcaster {
         self.groups.iter().map(|group| group.receiver_count()).sum()
     }
 
+    /// The change messages that clients took (semaphore `Writes`).
+    #[must_use]
+    pub fn writes(&self) -> u64 {
+        self.writes.load(Ordering::Relaxed)
+    }
+
+    /// The changes that a client did not get because the state it joined at already held them.
+    #[must_use]
+    pub fn stale(&self) -> u64 {
+        self.stale.load(Ordering::Relaxed)
+    }
+
+    /// The flag sets that have clients.
+    #[must_use]
+    pub fn flag_sets(&self) -> usize {
+        self.groups.len()
+    }
+
     /// The connections closed so far, by reason.
     #[must_use]
     pub fn closed(&self) -> Closed {
@@ -189,14 +239,79 @@ impl Broadcaster {
     }
 }
 
-/// Hand each change of `lane` to the clients of `broadcaster`, until the feed is closed.
-pub async fn publish_changes(broadcaster: Arc<Broadcaster>, mut lane: ChangeLane) {
-    while let Some(change) = lane.next().await {
-        // a flag set that is gone has no client left to tell: the publication that removed it ends them
-        if !change.removed {
-            broadcaster.publish(&change);
+/// The text of the message of `difference` with the definitions of the flags (semaphore `inProcessForms`).
+///
+/// ```
+/// use semaffore_core::changes::Difference;
+/// use semaffore_core::inprocess::InProcess;
+/// use semaffore_http::ws::full_message;
+///
+/// let text = full_message(&Difference::default(), &InProcess::default())?;
+/// assert_eq!(text, "{\"deleted\":{},\"added\":{},\"updated\":{}}\n");
+/// # Ok::<(), semaffore_core::inprocess::EncodeError>(())
+/// ```
+///
+/// # Errors
+/// [`EncodeError`] when a flag has no JSON form.
+pub fn full_message(
+    difference: &Difference,
+    in_process: &InProcess,
+) -> Result<String, EncodeError> {
+    let side = |(key, flag): (&String, &ToldFlag)| member(key, &flag.definition(key, in_process)?);
+    let updated = difference.updated.iter().map(|(key, update)| {
+        let mut sides = b"{\"old_value\":".to_vec();
+        sides.append(&mut update.before.definition(key, in_process)?);
+        sides.extend_from_slice(b",\"new_value\":");
+        sides.append(&mut update.after.definition(key, in_process)?);
+        sides.push(b'}');
+        member(key, &sides)
+    });
+    let mut text = b"{\"deleted\":".to_vec();
+    object(&mut text, difference.deleted.iter().map(side))?;
+    text.extend_from_slice(b",\"added\":");
+    object(&mut text, difference.added.iter().map(side))?;
+    text.extend_from_slice(b",\"updated\":");
+    object(&mut text, updated)?;
+    text.extend_from_slice(b"}\n");
+    // the serialiser writes text only
+    Ok(String::from_utf8_lossy(&text).into_owned())
+}
+
+/// `"key":value`.
+fn member(key: &str, value: &[u8]) -> Result<Vec<u8>, EncodeError> {
+    let mut member = semaffore_config::gojson::to_vec(&key).map_err(|_| EncodeError)?;
+    member.push(b':');
+    member.extend_from_slice(value);
+    Ok(member)
+}
+
+fn object(
+    text: &mut Vec<u8>,
+    members: impl Iterator<Item = Result<Vec<u8>, EncodeError>>,
+) -> Result<(), EncodeError> {
+    text.push(b'{');
+    for (at, member) in members.enumerate() {
+        if at > 0 {
+            text.push(b',');
         }
+        text.append(&mut member?);
     }
+    text.push(b'}');
+    Ok(())
+}
+
+/// Hand each change of `lane` to the clients of `broadcaster`, until the feed is closed. With `in_process` the message
+/// holds the definitions of the flags, which may write segment members into rules, so it is made on a blocking thread.
+pub async fn publish_changes(
+    broadcaster: Arc<Broadcaster>,
+    lane: ChangeLane,
+    in_process: Option<Arc<InProcess>>,
+) {
+    lane.each("change publisher", move |change| {
+        let (broadcaster, in_process) = (Arc::clone(&broadcaster), in_process.clone());
+        async move { broadcaster.tell(change, in_process).await }
+    })
+    .await;
 }
 
 /// What the route of the stream needs, next to the limiter.
@@ -425,11 +540,15 @@ impl Connection {
                 // one a second at most, so it holds back nothing below
                 _ = pings.tick() => Message::Ping(axum::body::Bytes::new()),
                 notice = notices.recv() => match notice {
-                    Ok(notice) if notice.snapshot < floor => continue,
+                    Ok(notice) if notice.snapshot < floor => {
+                        self.broadcaster.stale.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
                     Ok(notice) => {
                         if let Some(end) = self.send(Message::Text(notice.text)).await {
                             return end;
                         }
+                        self.broadcaster.writes.fetch_add(1, Ordering::Relaxed);
                         // what the client sent is read between two changes (semaphore reads beside its writers):
                         // changes that keep coming hold back neither its pong nor its close
                         let Some(received) = self.socket.recv().now_or_never() else {

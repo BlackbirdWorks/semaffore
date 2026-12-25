@@ -7,6 +7,7 @@ use jiff::Timestamp;
 use semaffore_config::Bootstrap;
 use semaffore_core::changes::{ChangeFeed, Transport};
 use semaffore_core::guard::{guarded, guarded_call};
+use semaffore_core::inprocess::InProcess;
 use semaffore_core::poll::{TimerWaiter, Waiter};
 use semaffore_core::ratelimit::Monotonic;
 use semaffore_core::scheduled::{SCHEDULE_TICK, Schedule};
@@ -16,6 +17,7 @@ use semaffore_eval::Clock;
 use semaffore_http::server::Settings;
 use semaffore_http::sse::{Advertised, SseSettings};
 use semaffore_http::ws::{self, Broadcaster, WsSettings};
+use semaffore_otel::{RuntimeMetrics, StreamCounts, TransportCounts, WebSocketCounts};
 use semaffore_stream::hub::{HEARTBEAT, Hub, publish_changes};
 use semaffore_stream::limiter::{Caps, Limiter, random_jitter};
 use tokio::sync::watch;
@@ -28,6 +30,8 @@ use crate::app::WallClock;
 pub struct Clients {
     sse: Option<Arc<Hub>>,
     ws: Option<Arc<Broadcaster>>,
+    /// Set while in-process evaluation is on: a WebSocket message then holds the definitions of the flags.
+    in_process: Option<Arc<InProcess>>,
 }
 
 /// Set what the listeners need of the change streams. The clients, when a stream is served.
@@ -45,6 +49,7 @@ pub fn prepare(bootstrap: &Bootstrap, settings: &mut Settings) -> Option<Clients
     let clients = Clients {
         sse: sse.then(Arc::default),
         ws: ws.then(Arc::default),
+        in_process: settings.in_process.clone(),
     };
     let debug = bootstrap
         .observability
@@ -67,6 +72,39 @@ pub fn prepare(bootstrap: &Bootstrap, settings: &mut Settings) -> Option<Clients
         debug,
     });
     Some(clients)
+}
+
+/// The counts of the clients of the streams go out with the metrics.
+pub(crate) fn report(metrics: &RuntimeMetrics, clients: &Clients) {
+    let clients = clients.clone();
+    metrics.observe_stream_clients(Arc::new(move || counts(&clients)));
+}
+
+fn counts(clients: &Clients) -> StreamCounts {
+    let of = |transport, registered: usize, stale| TransportCounts {
+        transport,
+        registered: u64::try_from(registered).unwrap_or(u64::MAX),
+        stale,
+    };
+    let (sse, ws) = (clients.sse.as_deref(), clients.ws.as_deref());
+    StreamCounts {
+        transports: sse
+            .map(|hub| of("sse", hub.clients(), hub.stale()))
+            .into_iter()
+            .chain(ws.map(|ws| of("websocket", ws.clients(), ws.stale())))
+            .collect(),
+        start_write_errors: sse.map(Hub::start_failures),
+        websocket: ws.map(|ws| {
+            let closed = ws.closed();
+            WebSocketCounts {
+                writes: ws.writes(),
+                flag_sets: u64::try_from(ws.flag_sets()).unwrap_or(u64::MAX),
+                queue_full: closed.queue_full,
+                write_timeouts: closed.write_timeouts,
+                write_errors: closed.write_errors,
+            }
+        }),
+    }
 }
 
 /// What the tasks of the streams work on.
@@ -109,7 +147,7 @@ pub fn start(
     }
     if let Some(broadcaster) = clients.ws {
         let lane = feed.subscribe(Transport::WebSocket);
-        let publishing = ws::publish_changes(broadcaster, lane);
+        let publishing = ws::publish_changes(broadcaster, lane, clients.in_process);
         tasks.push(tokio::spawn(publish(feed, publishing, stopped.clone())));
     }
     tasks.push(tokio::spawn(tick(served, stopped.clone())));

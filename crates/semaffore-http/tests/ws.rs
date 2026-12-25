@@ -14,6 +14,7 @@ mod rows {
     use futures_util::{SinkExt as _, StreamExt as _};
     use semaffore_config::ApiKey;
     use semaffore_core::changes::{Change, ChangeFeed, ConfigIdentity, Difference, Transport};
+    use semaffore_core::inprocess::InProcess;
     use semaffore_core::ratelimit::Monotonic;
     use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
     use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
@@ -89,6 +90,10 @@ mod rows {
 
     impl Rig {
         fn new() -> Self {
+            Self::with(None)
+        }
+
+        fn with(in_process: Option<Arc<InProcess>>) -> Self {
             let registry = Arc::new(Registry::new());
             let feed = Arc::new(ChangeFeed::new());
             registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
@@ -98,7 +103,7 @@ mod rows {
             ]));
             let broadcaster = Arc::new(Broadcaster::default());
             let lane = feed.subscribe(Transport::WebSocket);
-            tokio::spawn(publish_changes(Arc::clone(&broadcaster), lane));
+            tokio::spawn(publish_changes(Arc::clone(&broadcaster), lane, in_process));
             let limiter = Arc::new(Limiter::new(
                 Caps::default(),
                 Arc::new(Monotonic::start()),
@@ -241,6 +246,29 @@ mod rows {
 
     fn added(flag: &str) -> String {
         format!("{{\"deleted\":{{}},\"added\":{{\"{flag}\":{{}}}},\"updated\":{{}}}}\n")
+    }
+
+    #[tokio::test]
+    async fn with_in_process_evaluation_a_message_holds_the_definitions() {
+        let rig = Rig::with(Some(Arc::default()));
+        let mut a = rig.client(KEY_A_B64).await;
+        rig.store(&["g"], 2, 1);
+        let flag = |value| {
+            format!("{{\"variations\":{{\"v\":{value}}},\"defaultRule\":{{\"variation\":\"v\"}}}}")
+        };
+        let want: Result<String, Option<CloseCode>> = Ok(format!(
+            "{{\"deleted\":{{\"f\":{}}},\"added\":{{\"g\":{}}},\"updated\":{{}}}}\n",
+            flag(1),
+            flag(2)
+        ));
+        assert_eq!(next(&mut a).await, want);
+        rig.store(&["g"], 3, 1);
+        let want: Result<String, Option<CloseCode>> = Ok(format!(
+            "{{\"deleted\":{{}},\"added\":{{}},\"updated\":{{\"g\":{{\"old_value\":{},\"new_value\":{}}}}}}}\n",
+            flag(2),
+            flag(3)
+        ));
+        assert_eq!(next(&mut a).await, want);
     }
 
     #[tokio::test]

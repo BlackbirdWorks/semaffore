@@ -67,6 +67,158 @@ impl RuntimeMetrics {
     }
 }
 
+/// The clients of the change streams at one moment.
+#[derive(Debug, Clone, Default)]
+pub struct StreamCounts {
+    /// One entry for each transport that is served.
+    pub transports: Vec<TransportCounts>,
+    /// The SSE streams that ended before their first frames were written; none without SSE.
+    pub start_write_errors: Option<u64>,
+    /// None without the WebSocket stream.
+    pub websocket: Option<WebSocketCounts>,
+}
+
+/// The clients of one transport.
+#[derive(Debug, Clone, Default)]
+pub struct TransportCounts {
+    /// `sse` or `websocket`.
+    pub transport: &'static str,
+    /// The clients that a change published now reaches.
+    pub registered: u64,
+    /// The changes that a client did not get because it had a newer state.
+    pub stale: u64,
+}
+
+/// What the WebSocket clients took, and why the relay closed some.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct WebSocketCounts {
+    /// The change messages that clients took.
+    pub writes: u64,
+    /// The flag sets that have clients.
+    pub flag_sets: u64,
+    /// Clients closed with a full queue.
+    pub queue_full: u64,
+    /// Clients closed because a write did not end in time.
+    pub write_timeouts: u64,
+    /// Clients closed because a write failed.
+    pub write_errors: u64,
+}
+
+type ReadStreams = Arc<dyn Fn() -> StreamCounts + Send + Sync>;
+
+impl RuntimeMetrics {
+    /// Export the clients of the change streams as `read` counts them at each export (semaphore `semaphore_streams_*`,
+    /// next to [`Self::observe_streams`]). The only attributes are the transport and the reason, both closed sets.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    /// use semaffore_otel::{RuntimeMetrics, Settings, StreamCounts, Variables};
+    ///
+    /// # let settings = Settings {
+    /// #     endpoint: None, service_name: None, sampler: None, skip_paths: Vec::new(),
+    /// #     trusted_caller: false, version: "test".to_owned(), ca_pem: None, variables: Variables::default(),
+    /// # };
+    /// # let runtime = tokio::runtime::Runtime::new().unwrap();
+    /// let metrics = RuntimeMetrics::with_exporter(
+    ///     &settings,
+    ///     InMemoryMetricExporter::default(),
+    ///     None,
+    ///     runtime.handle(),
+    /// )
+    /// .unwrap();
+    /// metrics.observe_stream_clients(Arc::new(StreamCounts::default));
+    /// ```
+    pub fn observe_stream_clients(&self, read: Arc<dyn Fn() -> StreamCounts + Send + Sync>) {
+        let meter = self.meter_provider().meter("semaffore.streams");
+        transports(&meter, &read);
+        websocket(&meter, &read);
+        meter
+            .u64_observable_counter("semaphore.streams.start_write_errors")
+            .with_unit("{stream}")
+            .with_description("SSE streams that ended before their first frame was written")
+            .with_callback(move |observer| {
+                if let Some(count) = read().start_write_errors {
+                    observer.observe(count, &[]);
+                }
+            })
+            .build();
+    }
+}
+
+const TRANSPORT: &str = "transport";
+const REASON: &str = "reason";
+
+fn transports(meter: &Meter, read: &ReadStreams) {
+    let own = Arc::clone(read);
+    meter
+        .u64_observable_gauge("semaphore.streams.registered")
+        .with_unit("{stream}")
+        .with_description("Change streams that a change published now reaches, by transport")
+        .with_callback(move |observer| {
+            for counts in own().transports {
+                let attributes = [KeyValue::new(TRANSPORT, counts.transport)];
+                observer.observe(counts.registered, &attributes);
+            }
+        })
+        .build();
+    let read = Arc::clone(read);
+    meter
+        .u64_observable_counter("semaphore.streams.stale_events")
+        .with_unit("{event}")
+        .with_description("Change events not written to a client that had a newer state")
+        .with_callback(move |observer| {
+            for counts in read().transports {
+                let attributes = [KeyValue::new(TRANSPORT, counts.transport)];
+                observer.observe(counts.stale, &attributes);
+            }
+        })
+        .build();
+}
+
+fn websocket(meter: &Meter, read: &ReadStreams) {
+    let own = Arc::clone(read);
+    meter
+        .u64_observable_counter("semaphore.streams.websocket.writes")
+        .with_unit("{message}")
+        .with_description("Change messages that WebSocket clients took")
+        .with_callback(move |observer| {
+            if let Some(counts) = own().websocket {
+                observer.observe(counts.writes, &[]);
+            }
+        })
+        .build();
+    let own = Arc::clone(read);
+    meter
+        .u64_observable_gauge("semaphore.streams.websocket.flagsets")
+        .with_unit("{flagset}")
+        .with_description("Flag sets that have WebSocket clients")
+        .with_callback(move |observer| {
+            if let Some(counts) = own().websocket {
+                observer.observe(counts.flag_sets, &[]);
+            }
+        })
+        .build();
+    let read = Arc::clone(read);
+    meter
+        .u64_observable_counter("semaphore.streams.websocket.closed")
+        .with_unit("{client}")
+        .with_description("WebSocket clients that the relay closed, by reason")
+        .with_callback(move |observer| {
+            if let Some(counts) = read().websocket {
+                for (reason, count) in [
+                    ("queue_full", counts.queue_full),
+                    ("write_timeout", counts.write_timeouts),
+                    ("write_error", counts.write_errors),
+                ] {
+                    observer.observe(count, &[KeyValue::new(REASON, reason)]);
+                }
+            }
+        })
+        .build();
+}
+
 /// The places are those of the configuration, so the series are two counters and one gauge for each of them, the
 /// `flags` block included.
 fn passes(meter: &Meter, status: &Arc<Status>, clock: Arc<dyn Clock + Send + Sync>) {
