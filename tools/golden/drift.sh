@@ -34,7 +34,15 @@ echo "semaphore $version is $resolved"
 failed=0
 fail() {
   failed=1
-  echo "::error::$1"
+  echo "::error::$1" >&2
+}
+
+# into <file> <command>: the output of a tool that ran. A tool that failed leaves no file, so that --record cannot
+# write empty or partial rows over the recorded ones.
+into() {
+  local out=$1
+  shift
+  "$@" >"$out" || rm -f "$out"
 }
 
 # compare <recorded file> <new file>
@@ -59,7 +67,7 @@ module_tool() {
   shift
   cp -r "$tools/$tool" "$work/$tool"
   (cd "$work/$tool" && go get "$module@$resolved" >/dev/null 2>&1 && go mod tidy >/dev/null 2>&1 && go run . "$@") ||
-    fail "tools/golden/$tool did not run"
+    { fail "tools/golden/$tool did not run"; return 1; }
 }
 
 # tree_tool <dir> <args>: a tool without a go.mod, run inside the tree
@@ -68,7 +76,7 @@ tree_tool() {
   shift
   mkdir -p "$tree/zz_golden/$tool"
   cp "$tools/$tool"/*.go "$tree/zz_golden/$tool/"
-  (cd "$tree" && go run "./zz_golden/$tool" "$@") || fail "tools/golden/$tool did not run"
+  (cd "$tree" && go run "./zz_golden/$tool" "$@") || { fail "tools/golden/$tool did not run"; return 1; }
 }
 
 config="$root/crates/semaffore-config/tests/golden"
@@ -88,14 +96,14 @@ module_tool data_contract "$new"
 for file in segments.jsonl metadata.jsonl usage.jsonl; do
   compare "$root/crates/semaffore-valkey/tests/golden/data_contract/$file" "$new/$file"
 done
-module_tool numbers >"$new/numbers"
+into "$new/numbers" module_tool numbers
 compare "$rules/go_number_rows.json" "$new/numbers"
 for file in jsonlogic_generated_rows.jsonl jsonlogic_corpus.jsonl jsonlogic_fuzz_rows.jsonl jsonlogic_known_rows.jsonl; do
   rm -rf "$work/jsonlogic"
-  module_tool jsonlogic <"$rules/$file" >"$new/$file"
+  into "$new/$file" module_tool jsonlogic <"$rules/$file"
   compare "$rules/$file" "$new/$file"
 done
-module_tool flag_json "$config/flag_json.yaml" >"$new/flag_json.jsonl"
+into "$new/flag_json.jsonl" module_tool flag_json "$config/flag_json.yaml"
 compare "$config/flag_json.jsonl" "$new/flag_json.jsonl"
 
 # the flag routes and the in-process segments: tests that use what semaphore does not export
@@ -104,7 +112,7 @@ cp "$tools/inprocess_segments/record_test.go" "$runtime/zz_record_test.go"
 (cd "$tree" && CASES="$tools/inprocess_segments/cases.jsonl" ROWS="$new/inprocess_segments.jsonl" \
   FLAGS="$http/flag_routes_vectors/flags.yaml" OUT="$new" SOME='{"flags":["bool-flag","nope","obj-flag"]}' \
   go test -count=1 -run 'TestRecordInProcessSegments|TestRecordFlagRoutes' ./internal/relay/flagruntime) ||
-  fail "tools/golden/inprocess_segments did not run"
+  { fail "tools/golden/inprocess_segments did not run"; rm -f "$new"/inprocess_segments.jsonl "$new"/flag_*.json; }
 rm "$runtime/zz_record_test.go"
 compare "$http/flag_routes_vectors/inprocess_segments.jsonl" "$new/inprocess_segments.jsonl"
 for file in flag_change.json flag_configuration_all.json flag_configuration_some.json; do
@@ -119,31 +127,31 @@ cp "$tools/change_feed/record_test.go" "$runtime/zz_record_test.go"
 rm "$runtime/zz_record_test.go"
 compare "$relay/change_feed/rows.json" "$new/rows.json"
 
-tree_tool body >"$new/request_body_rows.json"
+into "$new/request_body_rows.json" tree_tool body
 compare "$http/request_body_rows.json" "$new/request_body_rows.json"
-tree_tool text >"$new/rule_text_rows.json"
+into "$new/rule_text_rows.json" tree_tool text
 compare "$rules/rule_text_rows.json" "$new/rule_text_rows.json"
-tree_tool rows "$tree/rules" >"$new/go_corpus_rows.json"
+into "$new/go_corpus_rows.json" tree_tool rows "$tree/rules"
 compare "$rules/go_corpus_rows.json" "$new/go_corpus_rows.json"
-tree_tool validate "$eval_rows/validation_rows.json" >"$new/validation_rows.json"
+into "$new/validation_rows.json" tree_tool validate "$eval_rows/validation_rows.json"
 compare "$eval_rows/validation_rows.json" "$new/validation_rows.json"
-tree_tool segments_reader >"$new/segments_reader.jsonl"
+into "$new/segments_reader.jsonl" tree_tool segments_reader
 compare "$config/segments_reader.jsonl" "$new/segments_reader.jsonl"
-tree_tool segments "$segment_rows/flags.yaml" "$segment_rows/members.json" "$new/segment_contexts.jsonl" \
-  >"$new/segment_eval.jsonl"
+into "$new/segment_eval.jsonl" tree_tool segments "$segment_rows/flags.yaml" "$segment_rows/members.json" \
+  "$new/segment_contexts.jsonl" || rm -f "$new/segment_contexts.jsonl"
 compare "$segment_rows/contexts.jsonl" "$new/segment_contexts.jsonl"
 compare "$segment_rows/eval.jsonl" "$new/segment_eval.jsonl"
 mkdir -p "$tree/zz_golden/eval"
 cp "$tools/main.go" "$tree/zz_golden/eval/"
 (cd "$tree" && go run ./zz_golden/eval "$eval_rows/flags.yaml" "$new/contexts.jsonl" >"$new/eval.jsonl") ||
-  fail "tools/golden/main.go did not run"
+  { fail "tools/golden/main.go did not run"; rm -f "$new/eval.jsonl" "$new/contexts.jsonl"; }
 compare "$eval_rows/contexts.jsonl" "$new/contexts.jsonl"
 compare "$eval_rows/eval.jsonl" "$new/eval.jsonl"
 mkdir -p "$tree/internal/relay/bootstrap/zz_golden"
 cp "$tools/bootstrap/main.go" "$tree/internal/relay/bootstrap/zz_golden/"
 (cd "$tree" && go run ./internal/relay/bootstrap/zz_golden "$config/bootstrap_base.json" \
   "$tools/bootstrap/literals.json" "$tools/bootstrap/extra_rows.json" >"$new/bootstrap_rows.jsonl") ||
-  fail "tools/golden/bootstrap did not run"
+  { fail "tools/golden/bootstrap did not run"; rm -f "$new/bootstrap_rows.jsonl"; }
 compare "$config/bootstrap_rows.jsonl" "$new/bootstrap_rows.jsonl"
 
 # rows that a running relay gives
