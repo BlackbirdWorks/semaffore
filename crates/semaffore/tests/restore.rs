@@ -1201,6 +1201,91 @@ async fn a_rotated_key_does_not_come_back_from_the_copy() {
     }
 }
 
+/// A save that failed can leave a copy from before a key was removed. A restart serves it until the flag set file is
+/// read and parses: that read refuses a key that is gone from it, whatever else cannot be read.
+#[tokio::test]
+async fn a_key_of_an_older_copy_is_refused_at_the_first_read_of_its_flag_set_file() {
+    struct Case {
+        name: &'static str,
+        /// The flag set file when the relay starts again, none when it is gone.
+        now: Option<&'static str>,
+        /// What else is wrong at that start.
+        break_it: fn(&Bucket),
+        want: &'static [&'static str],
+    }
+    const NEW: &str = "apiKeys: [set-new]\nflags:\n  - key: f.yaml\n";
+    let cases = [
+        Case {
+            name: "all else reads",
+            now: Some(NEW),
+            break_it: |_| {},
+            want: &["set-new"],
+        },
+        Case {
+            name: "the flag file does not parse",
+            now: Some(NEW),
+            break_it: |files| {
+                lock(&files.files).insert("f.yaml".to_owned(), "f: [".to_owned());
+            },
+            want: &["set-new"],
+        },
+        Case {
+            name: "the flag file is refused by the store",
+            now: Some(NEW),
+            break_it: |files| {
+                lock(&files.fails).insert("f.yaml", || SourceError::Denied);
+            },
+            want: &["set-new"],
+        },
+        Case {
+            name: "the request limit cuts the flag file",
+            now: Some(NEW),
+            break_it: |files| {
+                lock(&files.fails).insert("f.yaml", || SourceError::Throttled);
+            },
+            want: &["set-new"],
+        },
+        Case {
+            name: "the flag set file names a file that is not there",
+            now: Some("apiKeys: [set-new]\nflags:\n  - key: gone.yaml\n"),
+            break_it: |_| {},
+            want: &["set-new"],
+        },
+        Case {
+            name: "the flag set file does not parse: the copy stands, as before the restart",
+            now: Some("apiKeys: ["),
+            break_it: |_| {},
+            want: &["set-a"],
+        },
+        Case {
+            name: "the store refuses the flag set file",
+            now: Some(NEW),
+            break_it: |files| {
+                lock(&files.fails).insert("one/a.yaml", || SourceError::Denied);
+            },
+            want: &["set-a"],
+        },
+        Case {
+            name: "the flag set file is gone",
+            now: None,
+            break_it: |_| {},
+            want: &[],
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        run(&files, &cache, "").await;
+        assert_eq!(saved_keys(&cache), ["set-a"], "{}: the copy", case.name);
+        lock(&files.files).remove("one/a.yaml");
+        if let Some(text) = case.now {
+            lock(&files.files).insert("one/a.yaml".to_owned(), text.to_owned());
+        }
+        (case.break_it)(&files);
+        let looked = look(&files, &cache, "").await;
+        assert_eq!(seen(&looked).1, case.want, "{}: served", case.name);
+    }
+}
+
 #[tokio::test]
 async fn a_rotated_key_of_the_bootstrap_file_does_not_come_back_before_the_first_pass() {
     let [old, new] = ["a2V5LWFhYQ==", "a2V5LWJiYg=="]

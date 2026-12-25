@@ -3,6 +3,7 @@
 
 use semaffore_testhelpers::limited;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -1549,4 +1550,64 @@ async fn each_never_read_place_is_told_with_its_own_cause() {
         [("flags/p/", true, false), ("flags/q/", false, true)],
         "{text}"
     );
+}
+
+/// The clock of the test runtime, so that a wait for the limit takes no real time.
+struct Paused(tokio::time::Instant);
+
+#[cfg(test)]
+impl Elapsed for Paused {
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+/// `check` reads the files of a refused flag set file under the request limit as the store lets it: the limit is waited
+/// for, and only the store's own answer is told of a file.
+#[tokio::test(start_paused = true)]
+async fn a_check_waits_for_the_limit_and_tells_why_a_file_cannot_be_read() {
+    let files = Arc::new(Files::default());
+    let keys = ["a.yaml", "b.yaml", "c.yaml", "d.yaml"];
+    for key in keys {
+        files.put(key, FLAGS);
+    }
+    files.denied.lock().unwrap().insert("d.yaml".to_owned());
+    let mut set_file = "public: true\ncolour: red\nflags:\n".to_owned();
+    for key in keys.iter().chain(&["gone.yaml"]) {
+        writeln!(set_file, "  - key: {key}").unwrap();
+    }
+    files.put("flagsets/s.yaml", &set_file);
+    // the listing and the set file of the pass use both requests of the first second
+    let source = limited(Shared(files), 2, Paused(tokio::time::Instant::now()));
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![SetSource {
+            connection: "flags".to_owned(),
+            prefix: "flagsets/".to_owned(),
+        }],
+        default_set: None,
+    };
+    let shared: Arc<dyn Source> = Arc::new(source);
+    let mut loader = Loader::new(
+        config,
+        BTreeMap::from([("flags".to_owned(), shared)]),
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    );
+    let told: Vec<(String, String)> = loader
+        .check()
+        .await
+        .into_iter()
+        .filter(|found| found.file != "flags/flagsets/s.yaml")
+        .map(|found| (found.file, found.text))
+        .collect();
+    let unread = |file: &str, why: &str| {
+        let text = format!("cannot be read: {why} (named by flagsets/s.yaml)");
+        (file.to_owned(), text)
+    };
+    let want = [
+        unread("d.yaml", "the store refuses the object (denied)"),
+        unread("gone.yaml", "the object does not exist"),
+    ];
+    assert_eq!(told, want);
 }

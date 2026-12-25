@@ -387,7 +387,7 @@ fn refusal_cases() -> Vec<Case> {
             files: one("f:\n  variations: {a: 2030-01-01, b: x}\n  defaultRule: {variation: a}\n"),
             code: 1,
             err: &[
-                "error: flags/a.yaml: the object is not valid: 1 problems, first problem: invalid-value, in flags \"f\"",
+                "error: flags/a.yaml: f.variations.a: invalid-value at line 2",
             ],
         },
         Case {
@@ -697,7 +697,7 @@ fn every_fault_rows() -> Vec<EveryFault> {
             code: 1,
             want: vec![
                 "error: flags/a.yaml: line 4: nodefault.defaultRule: missing default rule (named by flagsets/a.yaml)",
-                r#"error: flags/a.yaml: the object is not valid: 1 problems, first problem: invalid-value, in flags "stamp" (named by flagsets/a.yaml)"#,
+                "error: flags/a.yaml: stamp.variations.a: invalid-value at line 2 (named by flagsets/a.yaml)",
             ],
         },
         EveryFault {
@@ -751,11 +751,40 @@ fn every_fault_rows() -> Vec<EveryFault> {
     ]
 }
 
+/// The files that a refused flag set file names, each told as a load would tell it.
+fn refused_set_rows() -> Vec<EveryFault> {
+    vec![
+        EveryFault {
+            name: "a refused flag set file hides no refused value of a file it names",
+            files: vec![
+                (
+                    "flagsets/a.yaml",
+                    "public: true\ncolour: red\nflags:\n  - key: flags/a.yaml\n  - key: gone.yaml\n"
+                        .to_owned(),
+                ),
+                (
+                    "flags/a.yaml",
+                    "one:\n  variations: {a: 2030-01-01, b: x}\n  defaultRule: {variation: a}\ntwo:\n  variations: {a: 2030-01-01}\n  defaultRule: {variation: a}\nsound:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n"
+                        .to_owned(),
+                ),
+            ],
+            code: 1,
+            want: vec![
+                "error: control/flagsets/a.yaml: the object is not a valid document: decode error at line 2",
+                "error: control/flagsets/a.yaml: yaml: unknown field `colour`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 2 column 1",
+                "error: flags/a.yaml: one.variations.a: invalid-value at line 2 (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: two.variations.a: invalid-value at line 5 (named by flagsets/a.yaml)",
+                "error: gone.yaml: cannot be read: the object does not exist (named by flagsets/a.yaml)",
+            ],
+        },
+    ]
+}
+
 /// Each row: the files, and every line the check writes for them, sorted.
 #[test]
 fn check_tells_every_fault_of_every_file_by_line_and_key() {
     let marker = marker();
-    for row in every_fault_rows() {
+    for row in every_fault_rows().into_iter().chain(refused_set_rows()) {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in &row.files {
             write(dir.path(), name, text);
@@ -773,6 +802,29 @@ fn check_tells_every_fault_of_every_file_by_line_and_key() {
         assert_eq!(ran.code, Some(row.code), "{}", row.name);
         assert!(!ran.err.contains(&marker), "{}: the marker", row.name);
     }
+}
+
+/// Broken rules of one flag are cut as its decode faults are, and a line says so; the next flag is told still.
+#[test]
+fn check_cuts_the_broken_rules_of_one_flag_at_twenty() {
+    let rules = "    - {query: a eq 1, variation: zz}\n".repeat(25);
+    let flags = format!(
+        "f:\n  variations: {{a: 1}}\n  targeting:\n{rules}  defaultRule: {{variation: a}}\ng:\n  variations: {{a: 1}}\n"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in one(&flags) {
+        write(dir.path(), name, &text);
+    }
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let count = |part: &str| ran.err.lines().filter(|line| line.contains(part)).count();
+    let got = [
+        count("f.targeting["),
+        count("f: more faults are not told (named by flagsets/a.yaml)"),
+        count("g.defaultRule: missing default rule"),
+    ];
+    assert_eq!(got, [20, 1, 1], "{}", ran.err);
 }
 
 #[test]

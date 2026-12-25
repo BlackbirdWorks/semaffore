@@ -14,7 +14,7 @@ mod events;
 mod json;
 mod yamltree;
 
-pub use yamltree::UnknownKeys;
+pub use yamltree::{MAX_FAULTS, UnknownKeys};
 
 /// What a rule does when its query fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -459,8 +459,7 @@ impl Flags {
     }
 
     /// Each flag decoded on its own: the flags that decode, to be judged by the flag check, and the faults of the
-    /// others as [`Self::read_faults`] tells them. No fault is listed when all the decoder refuses is what the flag
-    /// check refuses (the pass names the flag of that itself).
+    /// others as [`Self::read_faults`] tells them, a value that only the flag check refuses among them.
     ///
     /// # Examples
     ///
@@ -484,13 +483,12 @@ impl Flags {
             Err(error) => return failed(error),
         };
         let mut faults = Vec::new();
-        let mut decoder = false;
         if let Some(parts) = tree.root_parts(false) {
             for (name, part) in parts {
                 let judged = yamltree::judge::<Flag>(&mut tree, &part);
                 let sound = judged.faults.is_empty();
                 let more = judged.more.then(|| yamltree::more_faults(&part));
-                tell(&mut faults, &mut decoder, judged.faults);
+                faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
                 if let Some(flag) = judged.value.filter(|_| sound) {
                     flags.insert(name, flag);
                 }
@@ -501,21 +499,9 @@ impl Flags {
             }
         } else if let Some(whole) = tree.whole() {
             let judged = yamltree::judge::<Self>(&mut tree, &whole);
-            tell(&mut faults, &mut decoder, judged.faults);
-        }
-        if !decoder {
-            faults.clear();
+            faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
         }
         (Self(flags), faults)
-    }
-}
-
-/// Add the lines of `marked` to `faults`; `decoder` is set once one of them is the decoder's own.
-fn tell(faults: &mut Vec<String>, decoder: &mut bool, marked: Vec<yamltree::Marked>) {
-    for marked in marked {
-        let (line, refused) = yamltree::fault_line(marked);
-        *decoder |= refused;
-        faults.push(line);
     }
 }
 
@@ -619,7 +605,7 @@ impl SegmentsDocument {
                 return judged
                     .faults
                     .into_iter()
-                    .map(|marked| yamltree::fault_line(marked).0)
+                    .map(yamltree::fault_line)
                     .collect();
             }
         }
@@ -633,7 +619,7 @@ impl SegmentsDocument {
                     if let Some(refused) = refused.get_mut(usize::from(name == "kind")) {
                         *refused = !judged.faults.is_empty();
                     }
-                    faults.extend(judged.faults.into_iter().map(|m| yamltree::fault_line(m).0));
+                    faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
                 }
                 "segments" => list = Some(part),
                 _ => {}
@@ -657,7 +643,7 @@ impl SegmentsDocument {
         };
         let Some(items) = tree.item_parts(&list) else {
             let judged = yamltree::judge::<Option<Vec<Value>>>(&mut tree, &list);
-            faults.extend(judged.faults.into_iter().map(|m| yamltree::fault_line(m).0));
+            faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
             return faults;
         };
         for (index, part) in items.iter().enumerate() {
@@ -665,7 +651,7 @@ impl SegmentsDocument {
             let lines: Vec<String> = judged
                 .faults
                 .into_iter()
-                .map(|marked| yamltree::fault_line(marked).0)
+                .map(yamltree::fault_line)
                 .collect();
             if let Some(definition) = &judged.value {
                 faults.extend(definition_rules(&tree, part, index, definition, &lines));

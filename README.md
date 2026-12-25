@@ -516,7 +516,7 @@ OpenTelemetry settings that are not supported. A rule that uses a segment nobody
 of the start. A segment definition that its connection cannot serve is a problem (exit code 1), although the start
 serves the rest and only warns: the segment would be silently missing. A file that does not decode has each flag and each segment definition judged on its own,
 so a fault of one hides no fault of another; the files that a refused flag set file names are looked at too. A rejected
-definition is also told by its file, line and key path. A file may still have more faults than are told: at most 20 of
+definition is also told by its file, line and key path. A file may still have more faults than are told: at most 20 faults or broken rules of
 one flag, definition or flag set file (a line says when there are more), a flag or definition with a value that does not
 decode is not checked against every rule, a flag set file that loses its name is not read further, and only the first
 ten unknown keys of a file are told. So run it again after a fix. A key that no field knows is named

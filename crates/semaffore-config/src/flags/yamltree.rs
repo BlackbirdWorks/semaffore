@@ -1344,7 +1344,7 @@ pub(super) fn read<'a, T: Deserialize<'a>>(tree: &'a Tree) -> Result<Option<T>, 
 }
 
 /// How many faults of one entry (a flag, a definition, a flag set file) are told.
-const MAX_FAULTS: usize = 20;
+pub const MAX_FAULTS: usize = 20;
 
 /// A node of the document and where it stands: each is decoded and judged on its own.
 #[derive(Debug, Clone)]
@@ -1421,13 +1421,13 @@ pub(super) fn more_faults(part: &Part) -> String {
     format!("{path}{lead}more faults are not told")
 }
 
-/// One fault of a flag or segments file: the path of keys and the line, never a value. The flag says whether the
-/// decoder refused it, rather than the flag check.
-pub(super) fn fault_line(marked: Marked) -> (String, bool) {
+/// One fault of a flag or segments file: the path of keys and the line, never a value.
+pub(super) fn fault_line(marked: Marked) -> String {
     let mut path = String::new();
     push_capped(&mut path, &path_text(&marked.path));
+    let at = marked.at.map(|(line, _)| line).filter(|line| *line > 0);
     let error = ConfigError::from(ReadError::Marked(Box::new(marked)));
-    let decoder = !matches!(error, ConfigError::Read(ReadFault::Value { .. }));
+    let checked = matches!(error, ConfigError::Read(ReadFault::Value { .. }));
     let line = match error {
         ConfigError::Read(ReadFault::Decode { .. } | ReadFault::Value { .. })
             if !path.is_empty() =>
@@ -1436,7 +1436,11 @@ pub(super) fn fault_line(marked: Marked) -> (String, bool) {
         }
         other => other.to_string(),
     };
-    (line, decoder)
+    // the reader of a load says no line for a value that the flag check refuses
+    match at {
+        Some(at) if checked => format!("{line} at line {at}"),
+        Some(_) | None => line,
+    }
 }
 
 impl Tree {
