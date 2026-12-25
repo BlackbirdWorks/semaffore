@@ -56,6 +56,10 @@ impl LogLine {
     }
 }
 
+/// The fields that hold a list of strings. A `tracing` event has no list value, so their call sites write the list as
+/// a JSON array, which is read back here.
+const LIST_FIELDS: [&str; 2] = ["flagSets", "fields"];
+
 /// The message and the fields of one event, in the order they were given.
 #[derive(Default)]
 struct Fields {
@@ -67,6 +71,11 @@ impl Fields {
     fn take(&mut self, field: &Field, value: Value) {
         match (field.name(), value) {
             ("message", Value::String(message)) => self.message = message,
+            (name, Value::String(text)) if LIST_FIELDS.contains(&name) => {
+                let list = serde_json::from_str::<Vec<String>>(&text)
+                    .map_or(Value::String(text), Value::from);
+                self.rest.push((name, list));
+            }
             (name, value) => self.rest.push((name, value)),
         }
     }
@@ -115,8 +124,13 @@ const fn level_name(level: Level) -> &'static str {
 }
 
 /// `value` as logfmt writes it: as it is, unless a space, `=`, a quote, a backslash or a control character needs the
-/// quotes and escapes of a JSON string.
+/// quotes and escapes of a JSON string. A list of strings is comma separated (semaphore `appendStrings`).
 fn logfmt_value(value: &Value) -> Result<String, serde_json::Error> {
+    if let Value::Array(items) = value
+        && let Some(texts) = items.iter().map(Value::as_str).collect::<Option<Vec<_>>>()
+    {
+        return logfmt_value(&Value::from(texts.join(",")));
+    }
     match value {
         Value::String(text) => {
             let quoted = text

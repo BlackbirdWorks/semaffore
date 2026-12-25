@@ -3,20 +3,23 @@
 //!
 //! semaphore has these facts in its Prometheus metrics and `/info`; here they go out over OTLP.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::{Meter, MeterProvider as _};
+use semaffore_core::segments::{ConnectionCounts, connection_counts};
 use semaffore_core::state::{Registry, Status};
 use semaffore_eval::Clock;
 
 use crate::RuntimeMetrics;
 
 const FLAG_SET: &str = "semaphore.flagset.name";
+const CONNECTION: &str = "semaphore.segment.connection";
 
 impl RuntimeMetrics {
-    /// Export the flag source passes, the flag sets served and refused, the rejected reloads, the failed rules and the
-    /// queue of the usage exporter.
+    /// Export the flag source passes, the flag sets served and refused, the rejected reloads, the failed rules, the
+    /// queue of the usage exporter and the segment counts of each connection.
     pub fn observe_relay(
         &self,
         registry: &Arc<Registry>,
@@ -28,6 +31,7 @@ impl RuntimeMetrics {
         flag_sets(&meter, status);
         rules(&meter, registry);
         usage(&meter, status);
+        segments(&meter, registry);
     }
 }
 
@@ -147,6 +151,78 @@ fn usage(meter: &Meter, status: &Arc<Status>) {
             if let Some(state) = read.exporter().map(semaffore_core::flush::Flusher::state) {
                 let lost = u64::try_from(state.usage_lost).unwrap_or(0);
                 observer.observe(lost, &attributes(state.name, state.kind));
+            }
+        })
+        .build();
+}
+
+/// The segment counts by connection, read from the flag sets that are served. No request waits for it.
+fn segment_counts(registry: &Registry) -> BTreeMap<String, ConnectionCounts> {
+    let snapshot = registry.load();
+    connection_counts(snapshot.sets().flat_map(|set| {
+        set.segments
+            .iter()
+            .chain(set.flag_segments.values())
+            .map(|handle| &handle.0)
+    }))
+}
+
+type Count = fn(&ConnectionCounts) -> u64;
+
+fn segments(meter: &Meter, registry: &Arc<Registry>) {
+    let counters: [(&str, &str, &str, Count); 3] = [
+        (
+            "semaffore.segment.lookups",
+            "{lookup}",
+            "Ids looked up in lookup segments",
+            |counts| counts.lookups,
+        ),
+        (
+            "semaffore.segment.cache_hits",
+            "{lookup}",
+            "Lookups answered from the memory of the relay",
+            |counts| counts.cache_hits,
+        ),
+        (
+            "semaffore.segment.store_errors",
+            "{error}",
+            "Failed lookup calls and snapshot pulls",
+            |counts| counts.store_errors,
+        ),
+    ];
+    for (name, unit, description, count) in counters {
+        let read = Arc::clone(registry);
+        meter
+            .u64_observable_counter(name)
+            .with_unit(unit)
+            .with_description(description)
+            .with_callback(move |observer| {
+                for (connection, counts) in segment_counts(&read) {
+                    observer.observe(count(&counts), &[KeyValue::new(CONNECTION, connection)]);
+                }
+            })
+            .build();
+    }
+    let read = Arc::clone(registry);
+    meter
+        .u64_observable_gauge("semaffore.segment.breakers")
+        .with_unit("{segment}")
+        .with_description("Lookup segments by the state of their circuit breaker")
+        .with_callback(move |observer| {
+            for (connection, counts) in segment_counts(&read) {
+                for (state, count) in [
+                    ("closed", counts.closed),
+                    ("open", counts.open),
+                    ("half_open", counts.half_open),
+                ] {
+                    observer.observe(
+                        count,
+                        &[
+                            KeyValue::new(CONNECTION, connection.clone()),
+                            KeyValue::new("semaphore.segment.breaker.state", state),
+                        ],
+                    );
+                }
             }
         })
         .build();

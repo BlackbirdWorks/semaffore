@@ -734,7 +734,9 @@ fn tell_conflicts(told: &mut BTreeSet<SegmentConflict>, snapshot: &Snapshot) {
     let mut new = affected.iter().filter(|(c, _)| !told.contains(*c));
     for (conflict, sets) in new.by_ref().take(MAX_CONFLICT_LINES) {
         let named = sets.get(..MAX_CONFLICT_SETS).unwrap_or(sets);
-        tracing::warn!(segment = %conflict.name, kept = %conflict.kept, skipped = %conflict.skipped, flagSetCount = sets.len(), flagSets = ?named, "{DEFINED_TWICE}");
+        // a list: the log line writes it as an array
+        let named = serde_json::to_string(named).unwrap_or_default();
+        tracing::warn!(segment = %conflict.name, kept = %conflict.kept, skipped = %conflict.skipped, flagSetCount = sets.len(), flagSets = %named, "{DEFINED_TWICE}");
     }
     let not_listed = new.count();
     if not_listed > 0 {

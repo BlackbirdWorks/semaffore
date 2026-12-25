@@ -611,3 +611,26 @@ async fn a_refused_key_builds_no_line_below_debug() {
         assert_eq!(got, case.want, "{}", case.name);
     }
 }
+
+/// A list attribute is an array in JSON and comma separated in logfmt, as semaphore writes `flagSets` of the line of a
+/// segment name defined twice.
+#[test]
+fn a_list_attribute_is_written_as_semaphore_writes_a_string_slice() {
+    for (name, format, want) in [
+        ("json", LogFormat::Json, r#""flagSetCount":2,"flagSets":["pub","s00"]"#),
+        ("logfmt", LogFormat::Text, "flagSetCount=2 flagSets=pub,s00"),
+    ] {
+        let sink = Sink::default();
+        let subscriber = tracing_subscriber::fmt()
+            .fmt_fields(tracing_subscriber::fmt::format::JsonFields::new())
+            .event_format(LogLine::new(format, Arc::new(FixedClock::epoch())))
+            .with_writer(sink.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            let sets = serde_json::to_string(&["pub", "s00"]).unwrap();
+            tracing::warn!(flagSetCount = 2, flagSets = %sets, "twice");
+        });
+        let text = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains(want), "{name}: {text}");
+    }
+}

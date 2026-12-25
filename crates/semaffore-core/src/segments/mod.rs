@@ -36,7 +36,7 @@ use lru::ShardedLru;
 
 pub use breaker::{Breaker, BreakerState, BreakerTuning, Outcome};
 pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
-pub use info::{Bindings, HeldSets, SegmentStates, SnapshotState, Stores, VersionSource};
+pub use info::{ConnectionCounts, connection_counts, Bindings, HeldSets, SegmentStates, SnapshotState, Stores, VersionSource};
 pub use lru::Lru;
 pub use meta::{ConnState, ConnStates, Due, Plan};
 pub use probe::{MAX_INIT_PROBES, PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
@@ -169,6 +169,44 @@ pub struct LookupSpec {
     pub version_key: Option<String>,
     /// How often the declared version key is read (`version.interval`).
     pub interval: Duration,
+}
+
+/// The least time between two lines about ids over the limit, for one segment (semaphore `OversizeLogInterval`).
+const OVERSIZE_LOG_INTERVAL: Duration = Duration::from_secs(60);
+
+/// The line about an id over the limit, at most once each [`OVERSIZE_LOG_INTERVAL`] for one segment: such an id arrives
+/// with the request, so a caller could send millions of them (semaphore `OversizeLog`).
+#[derive(Debug, Default)]
+struct OversizeLog {
+    /// The clock of the last line in nanoseconds plus one; 0 for none.
+    last: AtomicU64,
+}
+
+impl OversizeLog {
+    /// The line names the segment, the length and the limit, never the id.
+    fn note(&self, segment: &str, length: usize, limit: usize, clock: &dyn Ticker) {
+        let nanos = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX - 1);
+        let now = nanos(clock.elapsed());
+        let last = self.last.load(Ordering::Relaxed);
+        if last != 0 && now.saturating_sub(last - 1) < nanos(OVERSIZE_LOG_INTERVAL) {
+            return;
+        }
+        let taken = self.last.compare_exchange(
+            last,
+            now.saturating_add(1),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        );
+        if taken.is_ok() {
+            tracing::warn!(
+                segment,
+                length,
+                limit,
+                "a segment lookup id is longer than segments.resolver.maxIdBytes: it is not a member of any segment \
+                 (a longer id can never be stored); this line is written at most once a minute for each segment"
+            );
+        }
+    }
 }
 
 /// Counters that tests and later metrics read.
@@ -365,6 +403,9 @@ struct LookupSegment {
     state: Arc<ConnState>,
     /// A flag set took it since it was last forgotten ([`Segments::release_unheld`]).
     taken: AtomicBool,
+    /// The store's last answer was that it has no such set, and `missingKey` is `unknown`: told once for each change.
+    absent: AtomicBool,
+    oversize: OversizeLog,
 }
 
 /// The leave of a breaker for one call. A call that is dropped before its end records nothing about the store, and a
@@ -468,6 +509,7 @@ struct SnapshotSegment {
     first: Mutex<Arc<tokio::sync::OnceCell<Result<(), StoreError>>>>,
     /// As [`LookupSegment::state`].
     state: Arc<ConnState>,
+    oversize: OversizeLog,
 }
 
 /// Every segment of the relay.
@@ -1413,6 +1455,8 @@ impl Segments {
                 followed: Mutex::new(None),
                 epoch: AtomicU64::new(0),
                 taken: AtomicBool::new(false),
+                absent: AtomicBool::new(false),
+                oversize: OversizeLog::default(),
             }),
         );
     }
@@ -1436,6 +1480,7 @@ impl Segments {
                 failing: AtomicBool::new(false),
                 broken: AtomicBool::new(false),
                 overdue: AtomicBool::new(false),
+                oversize: OversizeLog::default(),
             }),
         );
     }
@@ -1655,7 +1700,10 @@ impl Segments {
         let state = &snap.state;
         match &read {
             Ok(_) => state.record(true),
-            Err(error) => state.observe_call(&snap.spec.connection, Err(error.clone())),
+            Err(error) => {
+                state.count_store_error();
+                state.observe_call(&snap.spec.connection, Err(error.clone()));
+            }
         }
         let set = read?;
         let missing = set.is_none();
@@ -1749,7 +1797,7 @@ impl Segments {
                 out.answers.insert(name, raw, answer);
             } else if let Some(snap) = self.snapshots.get(name) {
                 out.answers
-                    .insert(name, raw, self.snapshot_state(snap, raw));
+                    .insert(name, raw, self.snapshot_state(name, snap, raw));
             } else if let Some(seg) = self.lookups.get(name) {
                 match self.cached_or_miss(name, seg, raw, now) {
                     Ok(Settled::Cached(state)) => {
@@ -1801,6 +1849,7 @@ impl Segments {
                     let cached = seg.cache.get(&miss.id, now);
                     if let Some(state) = cached {
                         out.tally.hits = out.tally.hits.saturating_add(1);
+                        seg.state.count_late_hit();
                         lead.publish(Told::answered(state));
                         out.answers.insert(&miss.segment, miss.raw, healthy(state));
                         continue;
@@ -1859,8 +1908,10 @@ impl Segments {
         left
     }
 
-    fn snapshot_state(&self, snap: &SnapshotSegment, raw: &str) -> SegmentAnswer {
+    fn snapshot_state(&self, name: &str, snap: &SnapshotSegment, raw: &str) -> SegmentAnswer {
         let Ok(id) = normalize_id(snap.spec.normalize, raw, self.max_id) else {
+            snap.oversize
+                .note(name, raw.len(), self.max_id, self.clock.as_ref());
             return healthy(SegmentState::NotMember);
         };
         // Go `normalized.Answer`: under trim-lower an id with no key, the empty id too, is not asked of the set
@@ -1901,6 +1952,8 @@ impl Segments {
         now: Duration,
     ) -> Result<Settled, Miss<'w>> {
         let Ok(id) = normalize_id(seg.spec.normalize, raw, self.max_id) else {
+            seg.oversize
+                .note(name, raw.len(), self.max_id, self.clock.as_ref());
             return Ok(Settled::Unsent); // over the limit
         };
         // Go `segState.normalize`: an id that trims to nothing names no member, so the store is not asked for ""
@@ -1909,14 +1962,17 @@ impl Segments {
         }
         if let Some(state) = Self::held_answer(seg, &id, now) {
             bump(&self.stats.hits, 1);
+            seg.state.count_lookup(true);
             return Ok(Settled::Cached(state));
         }
         let hit = seg.cache.get(&id, now);
         if let Some(state) = hit {
             bump(&self.stats.hits, 1);
+            seg.state.count_lookup(true);
             return Ok(Settled::Cached(state));
         }
         bump(&self.stats.misses, 1);
+        seg.state.count_lookup(false);
         Err(Miss {
             segment: name.to_owned(),
             raw,
@@ -1995,6 +2051,7 @@ impl Segments {
             .map_or(true, |replies| replies.iter().any(Result::is_err))
         {
             tally.failed = true;
+            seg.state.count_store_error();
         }
         // every failure is looked at: a timeout of any command is the timeout of the call, wherever it stands
         // (semaphore `LookupError`: the most severe class)
@@ -2104,6 +2161,12 @@ impl Segments {
                     seg.epoch.load(Ordering::Acquire) == miss.epoch
                 });
             }
+            Self::note_absent(
+                &miss.segment,
+                seg,
+                state,
+                absent.get(at) == Some(&true),
+            );
             // a missing set is a healthy answer only while its call succeeded (semaphore `deliver`)
             let failed = state == SegmentState::Unknown
                 && (call_failed || !absent.get(at).copied().unwrap_or(false));
@@ -2123,6 +2186,36 @@ impl Segments {
             );
         }
         out
+    }
+
+    /// The line when the store changes its answer for a segment: a warning when it is first found missing (with
+    /// `missingKey` `unknown`, so its lookups stay unknown), an info line when it is found again (semaphore
+    /// `noteAbsent`). One line for each change of a segment, however many flag sets hold it. It carries no id.
+    fn note_absent(name: &str, seg: &LookupSegment, state: SegmentState, missing: bool) {
+        // an answer that is unknown for another reason says nothing of the set
+        let absent = match (state, missing) {
+            (SegmentState::Unknown, true) => true,
+            (SegmentState::Unknown, false) => return,
+            (SegmentState::Member | SegmentState::NotMember, _) => false,
+        };
+        // the common case writes nothing: one load
+        if seg.absent.load(Ordering::Relaxed) == absent
+            || seg.absent.swap(absent, Ordering::Relaxed) == absent
+        {
+            return;
+        }
+        if absent {
+            tracing::warn!(
+                segment = name,
+                "a segment does not exist in the store and says missingKey unknown: its lookups stay unknown and \
+                 the failure policy (onError) of the segment applies"
+            );
+        } else {
+            tracing::info!(
+                segment = name,
+                "a segment that was missing exists in the store again"
+            );
+        }
     }
 
     /// Lets an open breaker probe at once when the store has opened its lost connection again since the breaker last
