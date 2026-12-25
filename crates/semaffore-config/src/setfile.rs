@@ -273,7 +273,7 @@ impl SetFile {
     /// ```
     #[must_use]
     pub fn partial(text: &str) -> Option<Self> {
-        ConfigError::partial(text, false)
+        ConfigError::partial(text)
     }
 
     /// The line of the deepest part of each path (`flags[1].connection`) that the text writes.

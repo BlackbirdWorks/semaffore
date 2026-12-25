@@ -237,13 +237,13 @@ fn share_finding(rule: &Rule) -> Option<FindingKind> {
 }
 
 /// The place, in the list as it was read, of the element of `list` that `path` names by its place in the file.
-fn read_place(lost: &BTreeSet<&str>, list: &str, path: &str) -> Option<usize> {
+fn read_place(lost: &BTreeSet<&str>, elements: &str, path: &str) -> Option<usize> {
     let at = path
-        .strip_prefix(list)?
+        .strip_prefix(elements)?
         .strip_prefix('[')?
         .strip_suffix(']')?;
     let written: usize = at.parse().ok()?;
-    let gone = (0..written).filter(|index| lost.contains(format!("{list}[{index}]").as_str()));
+    let gone = (0..written).filter(|index| lost.contains(format!("{elements}[{index}]").as_str()));
     Some(written.saturating_sub(gone.count()))
 }
 

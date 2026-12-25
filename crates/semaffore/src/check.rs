@@ -490,7 +490,14 @@ fn repeats(fault: &wire::WireError, told: &[String], lost: &[String]) -> bool {
         wire::WireError::Listeners(_) | wire::WireError::Tls(_) | wire::WireError::Key(_) => {
             named("server.listeners".to_owned())
         }
-        _ => false,
+        // the build errors of S3 and Valkey are open to new variants in their own crates
+        wire::WireError::S3(_)
+        | wire::WireError::Valkey(_)
+        | wire::WireError::SourceNotBuilt(_)
+        | wire::WireError::NoRoot(_)
+        | wire::WireError::AdminKey(_)
+        | wire::WireError::Enrichment
+        | wire::WireError::TlsSecret { .. } => false,
     }
 }
 

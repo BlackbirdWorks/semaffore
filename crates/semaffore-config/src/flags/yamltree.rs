@@ -1563,10 +1563,6 @@ pub(super) fn judge<T: de::DeserializeOwned>(tree: &mut Tree, part: &Part) -> Ju
             marked.path.extend(part.path.iter().cloned());
             judged.faults.push(marked);
         }
-        // the decoder stops at the first field a mapping lacks: it is given one, so that the next is told too
-        if tree.bootstrap && !judged.stop && tree.supply(lacking, &message) {
-            continue;
-        }
         if judged.stop || !node.is_some_and(|node| tree.skipped.insert(node)) {
             return judged;
         }
@@ -2122,17 +2118,17 @@ impl Tree {
 impl ConfigError {
     /// Read `T` from the bootstrap file through the same tree, with the loader's extra rules.
     pub(crate) fn read_bootstrap<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
-        Self::read_config(text, schema::BOOTSTRAP, false)
+        Self::read_config(text, schema::BOOTSTRAP, false, true)
     }
 
     /// Read `T` from a flag set file or document; `None` for a text without a document.
     pub(crate) fn read_yaml<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
-        Self::read_config(text, schema::FLAG_SET_DOCUMENT, false)
+        Self::read_config(text, schema::FLAG_SET_DOCUMENT, false, false)
     }
 
     /// As [`ConfigError::read_yaml`] for a flag set file, which semaphore reads one document of.
     pub(crate) fn read_set_file<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
-        Self::read_config(text, schema::SET_FILE, true)
+        Self::read_config(text, schema::SET_FILE, true, false)
     }
 
     /// Every refusal is a reading error with its reason, the path to the node and its
@@ -2141,6 +2137,7 @@ impl ConfigError {
         text: &str,
         schema: &'static schema::Node,
         loose_tail: bool,
+        bootstrap: bool,
     ) -> Result<Option<T>, Self> {
         let mut tree = Tree::parse_as(text, loose_tail).map_err(|error| match error {
             // the reasons of the tree are no fault of a flag variation here
@@ -2151,7 +2148,6 @@ impl ConfigError {
             | Self::SetFileKeys { .. }
             | Self::Many(_)) => other,
         })?;
-        let bootstrap = std::ptr::eq(schema, schema::BOOTSTRAP);
         tree.bootstrap = bootstrap;
         tree.schema = Some(schema);
         tree.deserializer()
@@ -2165,21 +2161,11 @@ impl ConfigError {
 
     /// Every fault of a flag set file that does not decode, as [`ConfigError::read_set_file`] words them.
     pub(crate) fn set_file_faults<T: de::DeserializeOwned>(text: &str) -> Vec<String> {
-        Self::config_faults::<T>(text, schema::SET_FILE, true)
-    }
-
-    fn config_faults<T: de::DeserializeOwned>(
-        text: &str,
-        schema: &'static schema::Node,
-        loose_tail: bool,
-    ) -> Vec<String> {
-        let mut tree = match Tree::parse_as(text, loose_tail) {
+        let mut tree = match Tree::parse_as(text, true) {
             Ok(tree) => tree,
             Err(error) => return vec![whole_fault(text, &error)],
         };
-        let bootstrap = std::ptr::eq(schema, schema::BOOTSTRAP);
-        tree.bootstrap = bootstrap;
-        tree.schema = Some(schema);
+        tree.schema = Some(schema::SET_FILE);
         // a bootstrap file and a flag set file hold secrets
         let mut faults = tree.drop_repeated_hiding(true);
         let Some(whole) = tree.whole() else {
@@ -2191,7 +2177,7 @@ impl ConfigError {
             more_faults(&whole, untold.saturating_sub(judged.faults.len()).max(1))
         });
         let told = judged.faults.into_iter();
-        faults.extend(told.map(|marked| told_fault(marked, bootstrap, tree.schema).to_string()));
+        faults.extend(told.map(|marked| told_fault(marked, false, tree.schema).to_string()));
         faults.extend(more);
         faults
     }
@@ -2236,10 +2222,9 @@ impl ConfigError {
         })
     }
 
-    /// What `T` reads of a flag set file or bootstrap file without the values it refuses.
-    pub(crate) fn partial<T: de::DeserializeOwned>(text: &str, bootstrap: bool) -> Option<T> {
-        let mut tree = Tree::parse_as(text, !bootstrap).ok()?;
-        tree.bootstrap = bootstrap;
+    /// What `T` reads of a flag set file without the values it refuses.
+    pub(crate) fn partial<T: de::DeserializeOwned>(text: &str) -> Option<T> {
+        let mut tree = Tree::parse_as(text, true).ok()?;
         tree.drop_repeated();
         let whole = tree.whole()?;
         let judged = judge::<T>(&mut tree, &whole);
