@@ -479,11 +479,7 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
     let tally = &report.tally;
     let places = unlisted_places(report);
     let first = places.first();
-    // the pass that the bound cut has told what it found of the block: that stands for the cut read
-    let cut = cut_block(status).filter(|cut| {
-        let told = &report.place.invalid;
-        told.iter().all(|file| file.file != cut.file)
-    });
+    let cut = cut_block(status).filter(|_| !report.place.cut_told);
     let cut_count = usize::from(cut.is_some());
     let mut invalid: Vec<Invalid> = report
         .place

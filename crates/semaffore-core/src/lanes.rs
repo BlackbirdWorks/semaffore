@@ -1036,7 +1036,8 @@ impl Gather {
                 out.entries.clear();
                 out.modified.clear();
                 // an entry that cannot be listed is a problem that semaphore tells all the same
-                if out.missed != Missed::Entries {
+                out.report.cut_told = out.missed == Missed::Entries;
+                if !out.report.cut_told {
                     out.report.invalid.clear();
                 }
                 (out.unread, out.degraded) = (true, true);
@@ -1559,6 +1560,7 @@ impl Gather {
                 .extend(out.report.incomplete.iter().cloned());
             let entries = out.report.incomplete_entries.iter().cloned();
             place.incomplete_entries.extend(entries);
+            place.cut_told |= out.report.cut_told;
         }
         // semaphore `Consumer.apply`: the files are in the order of their names, and the first ones are listed
         // semaphore: a file is one flag set file, whatever number of places hold it; one that lost a claim and has a

@@ -272,6 +272,9 @@ pub struct PlaceReport {
     /// The ones of `incomplete` that are entries of flag sets, not places: semaphore names no such source, so
     /// `/info` leaves them out.
     pub incomplete_entries: Vec<IncompleteSource>,
+    /// The pass of the `flags` block that the start bound cut has told what it found of the block, among `invalid` and
+    /// in their count: it stands for the cut read.
+    pub cut_told: bool,
     /// Set when the place listed its flag set files and the source gave none of them.
     pub unread_files: Option<UnreadFiles>,
     /// The places whose first look has not ended, at most ten and then how many more (semaphore `waitingOf`).
