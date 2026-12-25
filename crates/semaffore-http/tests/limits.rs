@@ -1113,6 +1113,7 @@ mod rows {
         }
         drop(server.stop);
         server.task.await.expect("ends");
+        drop(held);
         assert_eq!(
             logs.lines_with("in_flight_requests=3"),
             1,
