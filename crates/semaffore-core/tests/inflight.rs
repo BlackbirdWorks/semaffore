@@ -7,9 +7,10 @@ use semaffore_testhelpers::watch_pass;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use semaffore_core::segments::{
-    Command, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
+    Bindings, Command, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::Trace;
@@ -92,6 +93,11 @@ fn announced(version: i64) -> MetaRead {
 
 #[cfg(test)]
 fn rig(yaml: &str) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
+    rig_on(yaml, &Arc::new(ManualTicker::default()))
+}
+
+#[cfg(test)]
+fn rig_on(yaml: &str, clock: &Arc<ManualTicker>) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
     let inner = Arc::new(MemoryStore::new());
     inner.put_set(SET, &["alice"]);
     inner.put_meta(META, announced(1));
@@ -108,7 +114,7 @@ fn rig(yaml: &str) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
         call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("v".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
+        clock: Arc::<ManualTicker>::clone(clock),
         lru: None,
         max_id: 0,
         normalize: semaffore_core::segments::Normalize::None,
@@ -174,6 +180,69 @@ async fn a_held_set_read_across_a_version_change_is_not_kept() {
     );
 }
 
+/// A held set that is installed starts a new generation, as semaphore `RefreshHeld` does: an answer that was asked
+/// before it is neither cached nor joined, so it cannot come back when the set stops being held.
+#[tokio::test]
+async fn an_answer_older_than_a_held_set_does_not_come_back() {
+    struct Case {
+        name: &'static str,
+        /// The old call ends before the set stops being held; else a later lookup finds it still on its way.
+        ends_first: bool,
+    }
+    for case in [
+        Case {
+            name: "the late answer is not cached",
+            ends_first: true,
+        },
+        Case {
+            name: "the old call is not joined",
+            ends_first: false,
+        },
+    ] {
+        let clock = Arc::new(ManualTicker::default());
+        let (segments, store, gated) = rig_on(
+            "segments:\n  - {name: s, connection: v, mode: lookup, lru: {maxEntries: 3}}\n",
+            &clock,
+        );
+        let spawn = || {
+            let segments = Arc::clone(&segments);
+            tokio::spawn(async move { ask(&segments, "alice").await })
+        };
+        gated.armed.store(true, Ordering::SeqCst);
+        let early = spawn();
+        gated.entered.notified().await;
+        store.put_set(SET, &["bob"]);
+        assert_eq!(refresh_held(&segments, None).await, 0, "{}", case.name);
+        let held = ask(&segments, "alice").await;
+        let (ended, running) = if case.ends_first {
+            gated.release.notify_one();
+            (Some(early.await.unwrap()), None)
+        } else {
+            (None, Some(early))
+        };
+        // over the limit: the set is not held any more
+        store.put_set(SET, &["bob", "carol", "dave", "erin"]);
+        clock.advance(Duration::from_secs(5));
+        assert_eq!(refresh_held(&segments, None).await, 0, "{}", case.name);
+        let later = spawn();
+        let first = match running {
+            Some(early) => {
+                // the runtime has one thread: the yield lets the later lookup ask or join
+                tokio::task::yield_now().await;
+                gated.release.notify_one();
+                Some(early.await.unwrap())
+            }
+            None => ended,
+        };
+        assert_eq!(
+            (first, held, later.await.unwrap()),
+            (Some(Member), NotMember, NotMember),
+            "{}",
+            case.name
+        );
+    }
+}
+
 /// One watcher tick and one flag pass, as the relay runs them (the metadata is read off the flag pass).
 async fn pass(segments: &Segments) -> usize {
     let mut unread = 0_usize;
@@ -231,4 +300,33 @@ async fn a_retry_after_a_version_change_joins_the_newer_call() {
         (Member, Member)
     );
     assert_eq!(gated.calls.load(Ordering::SeqCst), 2);
+}
+
+/// The entries of a cache are told as they are now: one for each distinct id, never more than `maxEntries`, none after
+/// a new generation.
+#[tokio::test]
+async fn the_entries_of_a_cache_are_counted() {
+    let (segments, store, _gated) = rig(
+        "segments:\n  - {name: s, connection: v, mode: lookup, lru: {hold: false, maxEntries: 2, shards: 1}}\n",
+    );
+    assert_eq!(pass(&segments).await, 0);
+    let counted = || {
+        let mut bindings = Bindings::default();
+        bindings.add(&segments);
+        let listed: Vec<usize> = bindings.lookups().iter().map(|seg| seg.entries).collect();
+        (segments.stats().entries, listed)
+    };
+    let mut got = vec![counted()];
+    for id in ["alice", "alice", "bob", "carol"] {
+        ask(&segments, id).await;
+        got.push(counted());
+    }
+    store.put_meta(META, announced(2));
+    assert_eq!(pass(&segments).await, 0);
+    got.push(counted());
+    let want: Vec<(u64, Vec<usize>)> = [0, 1, 1, 2, 2, 0]
+        .into_iter()
+        .map(|n: u8| (u64::from(n), vec![usize::from(n)]))
+        .collect();
+    assert_eq!(got, want);
 }

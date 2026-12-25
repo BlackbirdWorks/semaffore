@@ -38,8 +38,8 @@ use lru::ShardedLru;
 pub use breaker::{Breaker, BreakerState, BreakerTuning, Outcome};
 pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
 pub use info::{
-    Bindings, ConnectionCounts, HeldSets, SegmentStates, SnapshotState, Stores, VersionSource,
-    connection_counts,
+    Bindings, ConnectionCounts, HeldSets, LookupEntries, SegmentStates, SnapshotState, Stores,
+    VersionSource, connection_counts,
 };
 pub use lru::Lru;
 pub use meta::{ConnState, ConnStates, Due, Plan};
@@ -226,7 +226,7 @@ pub struct Stats {
     member_lists: AtomicU64,
 }
 
-/// A copy of the counters.
+/// A copy of the counters, and the answers held now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatsView {
     /// Store calls made for lookups.
@@ -243,6 +243,8 @@ pub struct StatsView {
     pub snapshot_loads: u64,
     /// Calls that read the metadata of the segments of one connection (one call per connection and interval).
     pub meta_reads: u64,
+    /// Answers held by the caches of the lookup segments now; an expired one counts until it is asked for or evicted.
+    pub entries: u64,
 }
 
 impl Stats {
@@ -255,6 +257,7 @@ impl Stats {
             lru_misses: self.misses.load(Ordering::Relaxed),
             snapshot_loads: self.snapshot_loads.load(Ordering::Relaxed),
             meta_reads: self.meta_reads.load(Ordering::Relaxed),
+            entries: 0,
         }
     }
 }
@@ -394,7 +397,8 @@ struct LookupSegment {
     hold_due: Mutex<Option<Duration>>,
     /// The version token that was last applied from the metadata; `None` while the segment is not followed.
     followed: Mutex<Option<String>>,
-    /// The generation of the cached answers: a change of version starts a new one (semaphore `segState.epoch`). It is
+    /// The generation of the cached answers: a change of version and an install of a held set each start a new one
+    /// (semaphore `segState.epoch`), as does forgetting the segment. It is
     /// bumped before the shards of `cache` are cleared and read under the lock of the shard that is written, so an answer that was asked in an older generation is told to its
     /// evaluation and never cached (the newest change wins).
     epoch: AtomicU64,
@@ -1570,7 +1574,13 @@ impl Segments {
     #[must_use]
     pub fn stats(&self) -> StatsView {
         // lookups are counted here, the background reads by the bindings, which flag sets share
-        self.units.iter().fold(self.stats.view(), |mut sum, unit| {
+        let mut view = self.stats.view();
+        view.entries = self
+            .lookups
+            .values()
+            .map(|seg| count_u64(seg.cache.len()))
+            .fold(0, u64::saturating_add);
+        self.units.iter().fold(view, |mut sum, unit| {
             let unit = unit.stats.view();
             sum.snapshot_loads = sum.snapshot_loads.saturating_add(unit.snapshot_loads);
             sum.meta_reads = sum.meta_reads.saturating_add(unit.meta_reads);
@@ -2261,7 +2271,7 @@ impl Segments {
                 } else {
                     seg.spec.negative_ttl
                 };
-                // a version change since the lookup began: the answer is for this evaluation only
+                // a new generation since the lookup began: the answer is for this evaluation only
                 seg.cache.put_if(&miss.id, state, (now, ttl), || {
                     seg.epoch.load(Ordering::Acquire) == miss.epoch
                 });
