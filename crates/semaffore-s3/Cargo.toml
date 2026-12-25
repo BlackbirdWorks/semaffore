@@ -21,7 +21,6 @@ semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
 thiserror.workspace = true
 tokio = { workspace = true, features = ["fs", "time"] }
-tracing.workspace = true
 
 [dev-dependencies]
 base64.workspace = true

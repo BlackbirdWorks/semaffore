@@ -1,12 +1,15 @@
 //! The probes while a `startup: wait` connection has not answered (Go: `TestStartup_GatedConnection`).
 
 #![cfg(test)]
+#[path = "common/serve.rs"]
+pub mod common_serve;
+
 use std::sync::Arc;
 
+use common_serve::serve;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, Settings, router};
+use semaffore_http::{AppState, Settings, router};
 use semaffore_testhelpers::FixedClock;
-use semaffore_testhelpers::serve;
 use tokio::net::TcpListener;
 
 async fn start(status: Arc<Status>) -> (String, tokio::sync::oneshot::Sender<()>) {

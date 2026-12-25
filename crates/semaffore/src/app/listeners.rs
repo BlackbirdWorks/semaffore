@@ -2,10 +2,10 @@
 
 use semaffore_core::poll::TimerWaiter;
 use semaffore_core::trace::SharedTracer;
-use semaffore_http::listen::{Counted, Limits, TlsListener, serve_any};
-use semaffore_http::server::{AppState, Settings, ops_router, router};
-use semaffore_http::tls::Identity;
-use semaffore_http::traced::Traced;
+use semaffore_http::Identity;
+use semaffore_http::Traced;
+use semaffore_http::{AppState, Settings, ops_router, router};
+use semaffore_http::{Counted, ListenLimits, TlsListener, serve_any};
 use socket2::{Domain, Protocol, Socket, Type};
 use std::future::Future;
 use std::io;
@@ -22,14 +22,14 @@ pub(super) const fn limits(
     settings: &Settings,
     h2c: (bool, bool),
     bound: Duration,
-) -> (Limits, Limits) {
-    let main = Limits::api(h2c.0, bound);
+) -> (ListenLimits, ListenLimits) {
+    let main = ListenLimits::api(h2c.0, bound);
     let main = if settings.streams.is_some() {
         main.with_streams()
     } else {
         main
     };
-    (main, Limits::ops(h2c.1, bound))
+    (main, ListenLimits::ops(h2c.1, bound))
 }
 
 /// Bind a listener; the error names the role and the address.
@@ -93,7 +93,7 @@ pub(super) async fn bind_all(
     address: &str,
     ops_address: Option<&str>,
     (main_tls, ops_tls): (Option<Identity>, Option<Identity>),
-    (main_limits, ops_limits): (Limits, Limits),
+    (main_limits, ops_limits): (ListenLimits, ListenLimits),
 ) -> Result<Listeners, RunError> {
     let listener = bind("main", address).await?;
     let (tls, protocols) = protocols_of(main_tls.as_ref(), main_limits.h2c);
@@ -124,8 +124,8 @@ async fn bind_ops(
 
 /// The bound listeners with their addresses, for the error text.
 pub(super) struct Listeners {
-    main: (TcpListener, String, Option<Identity>, Limits),
-    ops: Option<(TcpListener, String, Option<Identity>, Limits)>,
+    main: (TcpListener, String, Option<Identity>, ListenLimits),
+    ops: Option<(TcpListener, String, Option<Identity>, ListenLimits)>,
 }
 
 /// Serve the main listener and, when there is one, the ops listener; both drain on the one signal. When either fails,

@@ -1,6 +1,14 @@
 //! The HTTP server of the main port: the OFREP routes, the health and the probes, and the headers every answer carries.
 
+mod cors;
+
+use crate::cleanpath::clean_path;
+use crate::{Admitted, Panicked, StreamRefusal};
+use crate::{Message, StreamInfo, json_body};
+use axum::http::Uri;
+use axum::http::uri::PathAndQuery;
 use semaffore_core::rulefail::RuleStats;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::{Future, Ready, ready};
@@ -26,20 +34,17 @@ use serde::Serialize;
 use tower_service::Service;
 use tracing::Instrument as _;
 
-use crate::access::{self, Line, Port};
-use crate::auth::{Admitted, Refusal};
-use crate::cleanpath;
+use crate::access::{Line, Port};
+use crate::auth::Refusal;
 use crate::collect::{self, COLLECT};
 use crate::config_info::{ConfigInfo, config_info};
-use crate::cors;
-use crate::flag_routes;
 use crate::listen::{Connections, Streamed};
 use crate::ofrep;
 use crate::otel_info::OpenTelemetryInfo;
 use crate::pretag::TagMemo;
 use crate::spanattr::SpanEntries;
 use crate::sse;
-use crate::streams::{self, StreamGate, StreamRefusal};
+use crate::streams::StreamGate;
 use crate::tls::{CertRegistry, ListenerInfo};
 use crate::ws;
 use semaffore_core::events::EventIntake;
@@ -53,7 +58,7 @@ use semaffore_core::usage::UsageLedger;
 use semaffore_stream::limiter::{Limiter, Transport};
 
 /// Default largest request body of an evaluation (semaphore `helper.DefaultEvaluationMaxBodyBytes`).
-pub const DEFAULT_MAX_BODY_BYTES: u64 = 64 * 1024;
+const DEFAULT_MAX_BODY_BYTES: u64 = 64 * 1024;
 
 /// A wait of `/readyz` for the segments: for the first dial of their stores (semaphore `segments.waitForStores`), or
 /// for the snapshot segments that the in-process providers are given.
@@ -198,7 +203,7 @@ pub struct Settings {
     /// The tags of the bulk answers that need no evaluation to be answered 304.
     pub tag_memo: Arc<TagMemo>,
     /// The limits of a request of the data collector (`server.collector`).
-    pub collector: collect::Limits,
+    pub collector: collect::CollectLimits,
     /// The bytes that the bodies of the data collector hold, all requests together.
     pub collector_budget: Arc<collect::Budget>,
     /// Where the events of the data collector go; the default has no exporter of events.
@@ -282,7 +287,7 @@ impl Default for Settings {
             store_wait: Arc::new(StoreWait::off()),
             snapshot_wait: Arc::new(StoreWait::off()),
             tag_memo: Arc::new(TagMemo::default()),
-            collector: collect::Limits::default(),
+            collector: collect::CollectLimits::default(),
             collector_budget: Arc::default(),
             events: Arc::new(EventIntake::default()),
             streams: None,
@@ -355,10 +360,6 @@ enum Routed<F> {
     /// The future of the inner service.
     Future(F),
 }
-
-/// Marks the answer of a handler that panicked, for the server span.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Panicked;
 
 const PANIC_BODY: &str = "{\"message\":\"Internal Server Error\"}\n";
 
@@ -481,16 +482,6 @@ pub struct MainService<S> {
 }
 
 impl<S> MainService<S> {
-    /// Wrap `inner` with the headers of the main port and its panic catch. [`router`] uses it; a test may wrap a service
-    /// of its own.
-    #[must_use]
-    pub fn new(inner: S, state: &AppState) -> Self {
-        Self {
-            inner,
-            shared: Arc::new(Shared::of(state)),
-        }
-    }
-
     /// Check the stream routes of `gate` ahead of the inner service: the key first, then the cap on open streams.
     ///
     /// ```
@@ -504,8 +495,8 @@ impl<S> MainService<S> {
     /// use semaffore_core::ratelimit::Monotonic;
     /// use semaffore_core::state::{Registry, Status};
     /// use semaffore_testhelpers::FixedClock;
-    /// use semaffore_http::server::{AppState, MainService, Settings};
-    /// use semaffore_http::streams::StreamGate;
+    /// use semaffore_http::{AppState, MainService, Settings};
+    /// use semaffore_http::StreamGate;
     /// use semaffore_stream::limiter::{Caps, Limiter, Transport, random_jitter};
     /// use tower::ServiceExt as _;
     ///
@@ -522,7 +513,7 @@ impl<S> MainService<S> {
     /// let limiter = Arc::new(Limiter::new(Caps::default(), clock, random_jitter()));
     /// let gate = StreamGate::new(vec![("/events", Transport::Sse)], limiter);
     /// let routes = Router::new().route("/events", get(|| async { "events" }));
-    /// let service = MainService::new(routes, &state).with_streams(&state, gate);
+    /// let service = MainService::keyed(routes, &state).with_streams(&state, gate);
     /// let request = Request::get("/events").body(Body::empty()).unwrap();
     /// let response = service.oneshot(request).await.unwrap();
     /// assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -540,8 +531,8 @@ impl<S> MainService<S> {
         }
     }
 
-    /// As [`MainService::new`], and a request of a keyed route with no accepted key of `state` is refused before it
-    /// reaches `inner`.
+    /// Wrap `inner` with the headers of the main port and its panic catch; a request of a keyed route with no accepted
+    /// key of `state` is refused before it reaches `inner`. [`router`] uses it.
     #[must_use]
     pub fn keyed(inner: S, state: &AppState) -> Self {
         Self {
@@ -564,7 +555,7 @@ struct Pending {
 impl Drop for Pending {
     fn drop(&mut self) {
         if let Some(line) = self.line.take() {
-            line.write(self.clock.elapsed(), access::CLIENT_CLOSED, 0, None);
+            line.write(self.clock.elapsed(), Line::CLIENT_CLOSED, 0, None);
         }
     }
 }
@@ -575,7 +566,7 @@ fn told(line: &Line, clock: &dyn Elapsed, response: &Response) {
     let error = if response.extensions().get::<Panicked>().is_some() {
         Some("panic recovered")
     } else {
-        access::class_of(status)
+        class_of(status)
     };
     let size = response.body().size_hint().exact().unwrap_or(0);
     line.write(clock.elapsed(), status.as_u16(), size, error);
@@ -610,14 +601,14 @@ where
 
     fn call(&mut self, mut request: Request) -> Self::Future {
         // before anything that decides on the path: the key check, the headers and the router
-        cleanpath::rewrite(&mut request);
+        rewrite(&mut request);
         let health = HEALTH_PATHS.contains(&request.uri().path());
         // CORS (semaphore `browserPolicy`): a request without `Origin` costs one header lookup and nothing else
         let cors = cors::of(request.headers(), request.method());
         // read before the request moves into the router
         let unread_body = has_body(&request);
         // with debug off a refused key writes no line, so nothing is read or built for one ahead of the check
-        let detailed = access::detailed();
+        let detailed = Line::detailed();
         let begun = detailed.then(|| self.shared.clock.elapsed());
         let shared = &self.shared;
         let started = || begun.unwrap_or_else(|| shared.clock.elapsed());
@@ -651,7 +642,7 @@ where
                             Routed::Future(id_span.in_scope(|| self.inner.call(request)))
                         }
                         Err(Refused::Evaluation(refusal)) => {
-                            let response = ofrep::refused(refusal);
+                            let response = Refusal::response(refusal);
                             if detailed || response.status() != StatusCode::UNAUTHORIZED {
                                 line = Some(Line::of(&request, started(), port));
                             }
@@ -846,12 +837,12 @@ async fn fallback(method: Method) -> Response {
     if method == Method::HEAD {
         return StatusCode::NOT_FOUND.into_response();
     }
-    ofrep::not_found()
+    not_found()
 }
 
 /// The route templates of the main port, the ones the router is built from: the span of a request names its route from
 /// this table (`http.route`).
-pub const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
+const EVALUATE_ONE: &str = "/ofrep/v1/evaluate/flags/{flagKey}";
 /// The route template of the bulk evaluation.
 pub const EVALUATE_BULK: &str = "/ofrep/v1/evaluate/flags";
 /// The route of the hashes that tell a client that a flag changed.
@@ -875,7 +866,7 @@ fn is_keyed_path(path: &str) -> bool {
 /// [`MainRoute::FlagConfiguration`] only when [`Settings::in_process`] is set.
 ///
 /// ```
-/// use semaffore_http::server::{EVALUATE_BULK, MainRoute};
+/// use semaffore_http::{EVALUATE_BULK, MainRoute};
 ///
 /// assert_eq!(MainRoute::EvaluateBulk.path(), EVALUATE_BULK);
 /// assert!(MainRoute::ALL.contains(&MainRoute::EvaluateBulk));
@@ -936,9 +927,9 @@ impl MainRoute {
         match self {
             Self::EvaluateOne => post(ofrep::evaluate_one),
             Self::EvaluateBulk => post(ofrep::evaluate_bulk),
-            Self::Collect => post(collect::collect),
-            Self::FlagChange => get(flag_routes::flag_change),
-            Self::FlagConfiguration => post(flag_routes::flag_configuration),
+            Self::Collect => post(AppState::collect),
+            Self::FlagChange => get(AppState::flag_change),
+            Self::FlagConfiguration => post(AppState::flag_configuration),
             Self::Health => get(health),
             Self::Livez => get(livez),
             Self::Readyz => get(readyz),
@@ -972,27 +963,11 @@ pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
         .or_else(|| match (method, path) {
             (&Method::GET | &Method::HEAD, FLAG_CHANGE) => Some(FLAG_CHANGE),
             (&Method::POST, FLAG_CONFIGURATION) => Some(FLAG_CONFIGURATION),
-            (&Method::GET | &Method::HEAD, _) => [sse::PATH, ws::PATH]
+            (&Method::GET | &Method::HEAD, _) => [sse::SSE_PATH, ws::WS_PATH]
                 .into_iter()
                 .find(|stream| *stream == path),
             _ => None,
         })
-}
-
-/// Whether the main port has the route of `template`: the access log and the server span name no route of a request
-/// for one that is off.
-pub(crate) fn is_installed(
-    template: &str,
-    configuration: bool,
-    sse: bool,
-    websocket: bool,
-) -> bool {
-    match template {
-        FLAG_CONFIGURATION => configuration,
-        sse::PATH => sse,
-        ws::PATH => websocket,
-        _ => true,
-    }
 }
 
 /// The service of the main port.
@@ -1021,12 +996,12 @@ pub fn router(state: AppState) -> MainService<Router> {
         .or_else(|| sse.as_ref().map(|sse| sse.debug))
         .unwrap_or_default();
     if sse.is_some() {
-        routes = routes.route(sse::PATH, get(sse::events).fallback(fallback));
-        streams.push((sse::PATH, Transport::Sse));
+        routes = routes.route(sse::SSE_PATH, get(AppState::sse_events).fallback(fallback));
+        streams.push((sse::SSE_PATH, Transport::Sse));
     }
     if ws.is_some() {
-        routes = routes.route(ws::PATH, get(ws::events).fallback(fallback));
-        streams.push((ws::PATH, Transport::WebSocket));
+        routes = routes.route(ws::WS_PATH, get(AppState::ws_events).fallback(fallback));
+        streams.push((ws::WS_PATH, Transport::WebSocket));
     }
     let service = MainService::keyed(routes.fallback(fallback).with_state(state), &keys);
     match limiter.filter(|_| !streams.is_empty()) {
@@ -1113,7 +1088,7 @@ struct Info<'a> {
     listeners: Vec<ListenerInfo>,
     /// Not in semaphore, whose stream counts are in its Prometheus metrics alone.
     #[serde(skip_serializing_if = "Option::is_none")]
-    streams: Option<streams::StreamInfo>,
+    streams: Option<StreamInfo>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     connections: Vec<ConnectionsInfo>,
     /// Not in semaphore: the rules that failed or were costly. Left out while there is none.
@@ -1171,7 +1146,7 @@ async fn info(State(state): State<AppState>) -> Response {
         streams: state.settings.streams.as_deref().map(|limiter| {
             let sse = state.settings.sse.as_ref();
             let ws = state.settings.ws.as_ref();
-            streams::info(
+            StreamInfo::of(
                 limiter,
                 sse.map(|sse| &*sse.hub),
                 ws.map(|ws| &*ws.broadcaster),
@@ -1215,7 +1190,7 @@ async fn ops_access_layer(
     next: Next,
 ) -> Response {
     // before the line and before the router of the routes, which both see the cleaned path
-    cleanpath::rewrite(&mut request);
+    rewrite(&mut request);
     let clock = Arc::clone(&state.settings.access_clock.0);
     let line = Line::of(&request, clock.elapsed(), Port::Ops);
     let mut pending = Pending {
@@ -1240,4 +1215,65 @@ pub fn ops_service(routes: Router, state: AppState) -> Router {
             ops_headers_layer,
         ))
         .layer(middleware::from_fn_with_state(state, ops_access_layer))
+}
+
+impl AppState {
+    /// Whether the main port has the route of `template`: the access log and the server span name no route of a request
+    /// for one that is off.
+    pub(crate) fn is_installed(
+        template: &str,
+        configuration: bool,
+        sse: bool,
+        websocket: bool,
+    ) -> bool {
+        match template {
+            FLAG_CONFIGURATION => configuration,
+            sse::SSE_PATH => sse,
+            ws::WS_PATH => websocket,
+            _ => true,
+        }
+    }
+}
+
+/// The class of the error of an answer with that status: a fixed text, never the text of the failure.
+#[must_use]
+fn class_of(status: StatusCode) -> Option<&'static str> {
+    // semaphore records no error for a refused key (`helper.WriteRefusal`), so its line has none
+    let failed = status.is_client_error() || status.is_server_error();
+    (failed && status != StatusCode::UNAUTHORIZED)
+        .then(|| status.canonical_reason().unwrap_or("request failed"))
+}
+
+/// Give the request the cleaned path, the query as it was, so that everything behind sees one path.
+fn rewrite(request: &mut Request) {
+    if request.method() == Method::CONNECT {
+        return;
+    }
+    let Cow::Owned(mut target) = clean_path(request.uri().path()) else {
+        return;
+    };
+    if let Some(query) = request.uri().query() {
+        target.push('?');
+        target.push_str(query);
+    }
+    // the segments are the ones of a parsed path, so it parses again
+    let Ok(path_and_query) = PathAndQuery::try_from(target) else {
+        return;
+    };
+    let mut parts = request.uri().clone().into_parts();
+    parts.path_and_query = Some(path_and_query);
+    if let Ok(uri) = Uri::from_parts(parts) {
+        *request.uri_mut() = uri;
+    }
+}
+
+/// The 404 answer of a path that is no route.
+#[must_use]
+fn not_found() -> Response {
+    json_body(
+        StatusCode::NOT_FOUND,
+        &Message {
+            message: "Not Found",
+        },
+    )
 }

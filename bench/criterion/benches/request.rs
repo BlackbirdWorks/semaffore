@@ -14,7 +14,7 @@ use semaffore_config::{ApiKey, Layout};
 use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store, default_key};
 use semaffore_core::state::{Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_eval::Queries;
-use semaffore_http::server::{AppState, MainService, Settings, router};
+use semaffore_http::{AppState, MainService, Settings, router};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file};
 use tokio::runtime::Runtime;
 use tower::ServiceExt;

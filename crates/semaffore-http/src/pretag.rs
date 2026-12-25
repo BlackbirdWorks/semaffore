@@ -10,6 +10,7 @@
 //! them all. The API key is one only when an event stream is advertised, whose URL is where the answer
 //! holds it.
 
+use crate::Key;
 use std::collections::BTreeSet;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
@@ -29,16 +30,12 @@ use semaffore_eval::Context;
 /// # Examples
 ///
 /// ```
-/// assert_eq!(semaffore_http::pretag::DEFAULT_BULK_TAG_MEMO, 8192);
+/// assert_eq!(semaffore_http::DEFAULT_BULK_TAG_MEMO, 8192);
 /// ```
 pub const DEFAULT_BULK_TAG_MEMO: usize = 8192;
 
 const SHARD_ENTRIES: usize = 512;
 const MAX_SHARDS: usize = 16;
-
-/// The 128-bit hash of everything that decides the body of a bulk answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct Key([u64; 2]);
 
 /// The tags of the last bulk answers, by the hash of their inputs.
 ///
@@ -65,7 +62,7 @@ impl TagMemo {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_http::pretag::TagMemo;
+    /// use semaffore_http::TagMemo;
     ///
     /// assert_eq!(TagMemo::new(8).hits(), 0);
     /// ```
@@ -93,7 +90,7 @@ impl TagMemo {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_http::pretag::TagMemo;
+    /// use semaffore_http::TagMemo;
     ///
     /// let memo = TagMemo::default();
     /// assert_eq!(memo.hits(), 0);
@@ -152,9 +149,9 @@ impl TagMemo {
         }
         let tag = self
             .get(key)
-            .filter(|tag| crate::ofrep::matches_tag(headers, tag.as_bytes()))?;
+            .filter(|tag| crate::matches_tag(headers, tag.as_bytes()))?;
         self.hits.fetch_add(1, Ordering::Relaxed);
-        let mut response = crate::ofrep::bulk_response(StatusCode::NOT_MODIFIED, Body::empty());
+        let mut response = crate::bulk_response(StatusCode::NOT_MODIFIED, Body::empty());
         response.headers_mut().insert(header::ETAG, tag);
         Some(response)
     }

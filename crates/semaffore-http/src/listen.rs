@@ -2,6 +2,7 @@
 //!
 //! Go to Rust map: `Server.serve` / `Server.ServeTLS` of `net/http` as `internal/relay/api` `serve` sets them up.
 
+use crate::{BodyRead, OverTls};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -35,11 +36,13 @@ use tokio::time::Sleep;
 use tokio_rustls::TlsAcceptor;
 use tower_service::Service;
 
-use crate::tls::{DEFAULT_INTERVAL, Identity, TlsError};
+use crate::tls::{Identity, TlsError};
 
+/// The time between two looks at the certificate files (`tlscert.DefaultInterval`).
+const DEFAULT_INTERVAL: Duration = Duration::from_secs(30);
 /// How long a client has to finish the TLS handshake: the Go server sets the read deadline (`ReadTimeout`, 30 seconds)
 /// before the handshake.
-pub const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// `ReadHeaderTimeout` of the Go relay (`defaultReadHeaderTimeout`): the time to send the request line and the headers.
 pub const READ_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
@@ -77,7 +80,7 @@ pub const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The time limits and the protocols of one listener.
 #[derive(Debug, Clone, Copy)]
-pub struct Limits {
+pub struct ListenLimits {
     /// Time to send the request line and the headers; a connection that is slower is closed, with no status. HTTP/1.1
     /// only: the `http2` server of Go has no header limit either, an h2 connection has the idle limit.
     pub read_header: Duration,
@@ -106,7 +109,7 @@ pub struct Limits {
     pub stream_write: Option<Duration>,
 }
 
-impl Limits {
+impl ListenLimits {
     /// The limits of the main listener.
     #[must_use]
     pub const fn api(h2c: bool, drain: Duration) -> Self {
@@ -124,9 +127,9 @@ impl Limits {
     /// These limits on a listener that serves streams.
     ///
     /// ```
-    /// use semaffore_http::listen::{DEFAULT_DRAIN, Limits, STREAM_WRITE_TIMEOUT};
+    /// use semaffore_http::{DEFAULT_DRAIN, ListenLimits, STREAM_WRITE_TIMEOUT};
     ///
-    /// let limits = Limits::api(false, DEFAULT_DRAIN);
+    /// let limits = ListenLimits::api(false, DEFAULT_DRAIN);
     /// assert_eq!(limits.stream_write, None);
     /// assert_eq!(limits.with_streams().stream_write, Some(STREAM_WRITE_TIMEOUT));
     /// ```
@@ -157,7 +160,7 @@ impl Limits {
 /// ```
 /// use std::num::NonZeroUsize;
 ///
-/// use semaffore_http::listen::Connections;
+/// use semaffore_http::Connections;
 ///
 /// let connections = Connections::new(NonZeroUsize::new(100));
 /// assert_eq!((connections.open(), connections.max()), (0, NonZeroUsize::new(100)));
@@ -197,7 +200,7 @@ impl Connections {
     /// one should.
     ///
     /// ```
-    /// use semaffore_http::listen::Connections;
+    /// use semaffore_http::Connections;
     ///
     /// assert_eq!(Connections::new(None).accepted_without_delay(), 0);
     /// ```
@@ -253,7 +256,7 @@ pub struct TlsListener {
 }
 
 impl TlsListener {
-    /// A listener that looks at the certificate files every [`DEFAULT_INTERVAL`] on `waiter`.
+    /// A listener that looks at the certificate files every 30 seconds on `waiter`.
     #[must_use]
     pub fn new(identity: Identity, waiter: Arc<dyn Waiter>) -> Self {
         Self {
@@ -629,7 +632,7 @@ pub async fn serve_any<S>(
     listener: impl Into<Counted>,
     service: S,
     tls: Option<TlsListener>,
-    limits: Limits,
+    limits: ListenLimits,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()>
 where
@@ -656,7 +659,7 @@ pub async fn serve_tls<S>(
     listener: impl Into<Counted>,
     service: S,
     tls: TlsListener,
-    limits: Limits,
+    limits: ListenLimits,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError>
 where
@@ -701,13 +704,13 @@ fn send_without_delay(stream: &TcpStream) -> bool {
 
 /// In the extensions of an answer that is a stream.
 ///
-/// Its body may stay open for as long as it likes, and each write of it has to end within [`Limits::stream_write`]. A
+/// Its body may stay open for as long as it likes, and each write of it has to end within [`ListenLimits::stream_write`]. A
 /// listener that serves no streams ignores the mark.
 ///
 /// ```
 /// use axum::body::Body;
 /// use axum::response::Response;
-/// use semaffore_http::listen::Streamed;
+/// use semaffore_http::Streamed;
 ///
 /// let mut answer = Response::new(Body::empty());
 /// answer.extensions_mut().insert(Streamed);
@@ -719,7 +722,7 @@ pub struct Streamed;
 /// Cuts a write of a [`Streamed`] answer.
 ///
 /// Next to [`Streamed`] in the extensions of an answer: once it resolves, a write of the answer that waits for the client
-/// is cut, without waiting for [`Limits::stream_write`]. Over HTTP/1.1 the connection is closed, over HTTP/2 the stream
+/// is cut, without waiting for [`ListenLimits::stream_write`]. Over HTTP/1.1 the connection is closed, over HTTP/2 the stream
 /// is reset. An answer that writes freely ends through its body. semaphore does the same with a write deadline in the
 /// past, when the access of a caller ends.
 ///
@@ -728,7 +731,7 @@ pub struct Streamed;
 ///
 /// ```
 /// use futures_util::FutureExt as _;
-/// use semaffore_http::listen::CutWrite;
+/// use semaffore_http::CutWrite;
 ///
 /// let cut = CutWrite::new(|| std::future::ready(()));
 /// assert!(cut.signal().now_or_never().is_some());
@@ -796,7 +799,7 @@ async fn accept_loop<S>(
     counted: Counted,
     service: S,
     entry: Option<Arc<Entry>>,
-    limits: Limits,
+    limits: ListenLimits,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()>
 where
@@ -1082,7 +1085,7 @@ fn http1_builder() -> http1::Builder {
 }
 
 /// The explicit bounds of both protocols.
-fn builder(limits: &Limits, speaks: Speaks) -> Builder<Streams> {
+fn builder(limits: &ListenLimits, speaks: Speaks) -> Builder<Streams> {
     let mut builder = Builder::new(Streams {
         write: limits.write,
         each: limits.stream_write,
@@ -1149,10 +1152,6 @@ fn headers_refused() -> Response {
 #[error("the request exceeded the write limit of the connection")]
 struct Cut;
 
-/// In the extensions of each request: whether its body was read to the end.
-#[derive(Clone)]
-pub(crate) struct BodyRead(pub(crate) Arc<AtomicBool>);
-
 /// A request body under the read limit, that says when it was read to the end.
 ///
 /// Past the limit a read fails and the handler answers for it, as in semaphore, where `ReadTimeout` of `net/http` fails
@@ -1171,12 +1170,6 @@ enum WatchedError {
     Late,
     #[error("the request body failed")]
     Body(#[source] hyper::Error),
-}
-
-/// Whether the read of a request body failed because its time was over.
-pub(crate) fn is_late(error: &(dyn std::error::Error + 'static)) -> bool {
-    std::iter::successors(Some(error), |inner| inner.source())
-        .any(|inner| matches!(inner.downcast_ref(), Some(WatchedError::Late)))
 }
 
 impl Body for Watched {
@@ -1320,7 +1313,7 @@ impl Requests {
     fn begin(
         &self,
         started: tokio::time::Instant,
-        limits: &Limits,
+        limits: &ListenLimits,
     ) -> (Duration, Option<tokio::time::Instant>) {
         let read_left = self.take_read_from().map_or(limits.read, |from| {
             limits
@@ -1611,7 +1604,7 @@ struct Guarded<S> {
     inner: S,
     requests: Arc<Requests>,
     ended: usize,
-    limits: Limits,
+    limits: ListenLimits,
     phase: Phase,
     /// The read deadline of the phase. `timer` is at or before it: it is moved only when the deadline comes before it,
     /// or when it fires early, not with each request.
@@ -1634,7 +1627,7 @@ struct Guarded<S> {
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
 impl<S> Guarded<S> {
-    fn new(inner: S, requests: Arc<Requests>, limits: Limits, h2: Option<bool>) -> Self {
+    fn new(inner: S, requests: Arc<Requests>, limits: ListenLimits, h2: Option<bool>) -> Self {
         // a cleartext listener with HTTP/2 off speaks HTTP/1.1, whatever the client sends
         let h2 = h2.or_else(|| (!limits.h2c).then_some(false));
         if h2 == Some(true) {
@@ -1967,10 +1960,6 @@ where
     }
 }
 
-/// In the extensions of each request that came over TLS.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct OverTls;
-
 /// An accepted connection ready to be served: its stream, its peer, and whether TLS already settled HTTP/2.
 struct Conn<I> {
     stream: I,
@@ -1981,7 +1970,7 @@ struct Conn<I> {
 /// What every accepted connection of a listener shares.
 struct Served {
     requests: Arc<Requests>,
-    limits: Limits,
+    limits: ListenLimits,
     drained: watch::Receiver<bool>,
 }
 
@@ -1990,7 +1979,7 @@ struct Served {
 fn limit_of(
     response: &Response,
     requests: &Requests,
-    limits: &Limits,
+    limits: &ListenLimits,
     until: Option<tokio::time::Instant>,
     h2: bool,
 ) -> BodyLimit {
@@ -2149,5 +2138,13 @@ where
 fn log_end<E: std::fmt::Display>(ended: Result<(), E>) {
     if let Err(error) = ended {
         tracing::debug!(error = %error, "a connection ended with an error");
+    }
+}
+
+impl BodyRead {
+    /// Whether the read of a request body failed because its time was over.
+    pub(crate) fn is_late(error: &(dyn std::error::Error + 'static)) -> bool {
+        std::iter::successors(Some(error), |inner| inner.source())
+            .any(|inner| matches!(inner.downcast_ref(), Some(WatchedError::Late)))
     }
 }

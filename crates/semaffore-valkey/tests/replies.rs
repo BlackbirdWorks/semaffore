@@ -20,9 +20,9 @@ use semaffore_core::usage::{Settlement, UsageError, UsageLedger, UsageRecord, Us
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{ManualWaiter, watch_pass};
-use semaffore_valkey::reply::{MAX_SCAN_PAGES, Scan, Step};
-use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue, slot_of};
+use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
+use semaffore_valkey::{MAX_SCAN_PAGES, Scan, Step};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 

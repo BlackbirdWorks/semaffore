@@ -5,16 +5,14 @@
 //! the caller chose: the route is the template of the router, never the path, the method is one of the standard names,
 //! and the error is a fixed class. No key, flag key, id, query, header value or client address is in it.
 
+use crate::server::AppState;
 use std::time::Duration;
 
 use axum::extract::Request;
-use axum::http::{Method, StatusCode, Uri};
+use axum::http::{Method, Uri};
 use tracing::Level;
 
-use crate::server::{is_installed, route_template};
-
-/// The status of a request whose client went away before there was an answer (Go `requestlog.StatusClientClosed`).
-pub const CLIENT_CLOSED: u16 = 499;
+use crate::server::route_template;
 
 /// The paths of monitoring, which are logged only with the debug level on (Go `IsQuietPath`).
 const QUIET_PATHS: [&str; 6] = [
@@ -29,16 +27,10 @@ const QUIET_PATHS: [&str; 6] = [
 /// The route of a request that no route serves (the fallback pattern of semaphore).
 const UNMATCHED: &str = "/";
 
-/// Whether the debug level is on, so that the quiet lines (success, a refused key, a probe) are written.
-#[must_use]
-pub fn detailed() -> bool {
-    tracing::enabled!(Level::DEBUG)
-}
-
 /// The listener of a request, whose routes its line names.
 ///
 /// ```
-/// use semaffore_http::access::Port;
+/// use semaffore_http::Port;
 ///
 /// let port = Port::Main {
 ///     configuration: false,
@@ -69,7 +61,7 @@ pub enum Port {
 ///
 /// use axum::body::Body;
 /// use axum::extract::Request;
-/// use semaffore_http::access::{Line, Port};
+/// use semaffore_http::{Line, Port};
 ///
 /// let request = Request::get("/health").body(Body::empty()).unwrap();
 /// let line = Line::of(&request, Duration::ZERO, Port::Ops);
@@ -98,7 +90,7 @@ impl Line {
     pub fn write(&self, now: Duration, status: u16, size: u64, error: Option<&'static str>) {
         let path = self.uri.path();
         let quiet = QUIET_PATHS.iter().find(|quiet| **quiet == path).copied();
-        if quiet.is_some() && !detailed() {
+        if quiet.is_some() && !Self::detailed() {
             return;
         }
         let route = || {
@@ -109,8 +101,9 @@ impl Line {
                         configuration,
                         sse,
                         websocket,
-                    } => route_template(&method, path)
-                        .filter(|route| is_installed(route, configuration, sse, websocket)),
+                    } => route_template(&method, path).filter(|route| {
+                        AppState::is_installed(route, configuration, sse, websocket)
+                    }),
                     Port::Ops => None,
                 }
                 .unwrap_or(UNMATCHED)
@@ -154,7 +147,7 @@ fn level_of(status: u16, unmatched: impl FnOnce() -> bool) -> Level {
         500.. => Level::ERROR,
         // a refused key is expected traffic (the keys are shipped in clients), and a caller without a key picks the
         // path of an unmatched request: a warning for each would let a client flood the log
-        CLIENT_CLOSED | 401 => Level::DEBUG,
+        Line::CLIENT_CLOSED | 401 => Level::DEBUG,
         404 if unmatched() => Level::DEBUG,
         400.. => Level::WARN,
         _ => Level::DEBUG,
@@ -177,19 +170,13 @@ const fn method_name(method: &Method) -> &'static str {
     }
 }
 
-/// The class of the error of an answer with that status: a fixed text, never the text of the failure.
-///
-/// ```
-/// use axum::http::StatusCode;
-/// use semaffore_http::access::class_of;
-///
-/// assert_eq!(class_of(StatusCode::BAD_REQUEST), Some("Bad Request"));
-/// assert_eq!(class_of(StatusCode::UNAUTHORIZED), None);
-/// ```
-#[must_use]
-pub fn class_of(status: StatusCode) -> Option<&'static str> {
-    // semaphore records no error for a refused key (`helper.WriteRefusal`), so its line has none
-    let failed = status.is_client_error() || status.is_server_error();
-    (failed && status != StatusCode::UNAUTHORIZED)
-        .then(|| status.canonical_reason().unwrap_or("request failed"))
+impl Line {
+    /// The status of a request whose client went away before there was an answer (Go `requestlog.StatusClientClosed`).
+    pub(crate) const CLIENT_CLOSED: u16 = 499;
+
+    /// Whether the debug level is on, so that the quiet lines (success, a refused key, a probe) are written.
+    #[must_use]
+    pub(crate) fn detailed() -> bool {
+        tracing::enabled!(Level::DEBUG)
+    }
 }

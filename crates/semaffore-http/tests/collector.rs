@@ -24,9 +24,11 @@ use semaffore_core::events::{ClientEvent, EventCounts, EventIntake, EventKind, E
 use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
 use semaffore_core::usage::UsageLedger;
 use semaffore_eval::Queries;
-use semaffore_http::collect::{Admission, Budget, COLLECT, CollectError, Limits, decode_events};
-use semaffore_http::listen::{self, Connections, Counted, serve_any};
-use semaffore_http::server::{AppState, MainService, Settings, router};
+use semaffore_http::{
+    Admission, Budget, COLLECT, CollectError, CollectLimits, ListenLimits, decode_events,
+};
+use semaffore_http::{AppState, MainService, Settings, router};
+use semaffore_http::{Connections, Counted, serve_any};
 use semaffore_testhelpers::capture_logs;
 use semaffore_testhelpers::{FixedClock, capture_all_logs};
 use serde_json::{Map, Value, json};
@@ -154,7 +156,7 @@ fn named_flag_set(name: &str, keys: Vec<ApiKey>) -> FlagSetState {
     )
 }
 
-fn relay(sink: Option<Arc<Recorder>>, limits: Limits, keys: Vec<ApiKey>) -> Relay {
+fn relay(sink: Option<Arc<Recorder>>, limits: CollectLimits, keys: Vec<ApiKey>) -> Relay {
     let registry = Arc::new(Registry::new());
     let ledger = Arc::new(UsageLedger::new());
     let events = Arc::new(sink.map_or_else(EventIntake::default, |sink| EventIntake::new(sink)));
@@ -206,8 +208,8 @@ fn ingested(count: u64) -> String {
     format!("{{\"ingestedContentCount\":{count}}}\n")
 }
 
-fn events(limit: u64) -> Limits {
-    Limits {
+fn events(limit: u64) -> CollectLimits {
+    CollectLimits {
         events: limit,
         // room for more events than the default takes, so that only their number refuses
         body_bytes: 16 << 20,
@@ -483,9 +485,9 @@ async fn the_limit_of_the_body_and_its_type() {
             (!rest.is_empty()).then(|| Ok::<_, std::io::Error>(rest.split_to(rest.len().min(1000))))
         })))
     };
-    let small = Limits {
+    let small = CollectLimits {
         body_bytes: 4096,
-        ..Limits::default()
+        ..CollectLimits::default()
     };
     let json = Some("application/json");
     let ok = (StatusCode::OK, ingested(0));
@@ -498,7 +500,7 @@ async fn the_limit_of_the_body_and_its_type() {
     // `DefaultCollectorMaxBodyBytes` of semaphore
     let default = 16 << 20;
     assert_eq!(
-        Limits::default().body_bytes,
+        CollectLimits::default().body_bytes,
         u64::try_from(default).unwrap()
     );
     let cases = [
@@ -533,14 +535,14 @@ async fn the_limit_of_the_body_and_its_type() {
         ),
         (
             "the default limit",
-            Limits::default(),
+            CollectLimits::default(),
             json,
             Body::from(sized(default)),
             &ok,
         ),
         (
             "over the default limit",
-            Limits::default(),
+            CollectLimits::default(),
             json,
             Body::from(sized(default + 1)),
             &large,
@@ -584,9 +586,9 @@ async fn the_limit_of_the_body_and_its_type() {
 async fn a_body_over_the_limit_is_read_no_further() {
     let relay = relay(
         None,
-        Limits {
+        CollectLimits {
             body_bytes: 2500,
-            ..Limits::default()
+            ..CollectLimits::default()
         },
         Vec::new(),
     );
@@ -631,7 +633,7 @@ async fn the_answer_counts_what_was_taken() {
     ];
     for (name, sink, batch, want) in cases {
         let sink = sink.map(|(room, only)| Recorder::new(room, only));
-        let relay = relay(sink, Limits::default(), Vec::new());
+        let relay = relay(sink, CollectLimits::default(), Vec::new());
         let got = answer(&relay, post(list(&batch))).await;
         assert_eq!(got, (StatusCode::OK, ingested(want)), "{name}");
         let counts = relay.events.counts();
@@ -715,7 +717,11 @@ async fn an_event_over_a_bound_is_dropped_and_counted() {
     ];
     for (name, event, oversized) in cases {
         let sink = Recorder::new(u64::MAX, None);
-        let relay = relay(Some(Arc::clone(&sink)), Limits::default(), Vec::new());
+        let relay = relay(
+            Some(Arc::clone(&sink)),
+            CollectLimits::default(),
+            Vec::new(),
+        );
         // no `meta`: the one of the request would take the place of the metadata of the event
         let body = format!(r#"{{"events":[{event},{FEATURE}]}}"#);
         let want = 2 - oversized;
@@ -772,7 +778,7 @@ fn events_that_go_nowhere_are_not_kept() {
 /// Collected events are not usage, as in semaphore: only what the relay evaluated is.
 #[tokio::test]
 async fn collected_events_are_not_counted_as_usage() {
-    let relay = relay(None, Limits::default(), Vec::new());
+    let relay = relay(None, CollectLimits::default(), Vec::new());
     let got = answer(&relay, post(list(&[FEATURE, TRACKED]))).await;
     assert_eq!(got, (StatusCode::OK, ingested(0)));
     assert_eq!(relay.ledger.drain(), Vec::new());
@@ -807,7 +813,7 @@ async fn a_key_revoked_during_the_body_is_refused() {
         let sink = Recorder::new(u64::MAX, None);
         let relay = relay(
             Some(Arc::clone(&sink)),
-            Limits::default(),
+            CollectLimits::default(),
             vec![ApiKey::from(key.clone())],
         );
         let registry = Arc::clone(&relay.registry);
@@ -880,7 +886,7 @@ async fn a_client_that_leaves_stops_the_hand_over() {
             released: Mutex::new(false),
             release: Condvar::new(),
         });
-        let mut relay = relay(None, Limits::default(), Vec::new());
+        let mut relay = relay(None, CollectLimits::default(), Vec::new());
         let shared: Arc<dyn EventSink> = Arc::<Stopper>::clone(&sink);
         let events = Arc::new(EventIntake::new(shared));
         let budget = Arc::clone(&relay.budget);
@@ -890,7 +896,7 @@ async fn a_client_that_leaves_stops_the_hand_over() {
             status: Arc::new(Status::new()),
             clock: Arc::new(FixedClock::epoch()),
             settings: Arc::new(Settings {
-                collector: Limits::default(),
+                collector: CollectLimits::default(),
                 events: Arc::clone(&events),
                 collector_budget: Arc::clone(&budget),
                 ..Settings::default()
@@ -903,10 +909,10 @@ async fn a_client_that_leaves_stops_the_hand_over() {
             Counted::new(listener, Arc::clone(&connections)),
             relay.app.clone(),
             None,
-            listen::Limits::api(false, Duration::from_secs(1)),
+            ListenLimits::api(false, Duration::from_secs(1)),
             std::future::pending::<()>(),
         ));
-        let whole = Limits::default().body_bytes;
+        let whole = CollectLimits::default().body_bytes;
         let free = budget.free(whole);
         let mut client = tokio::net::TcpStream::connect(address).await.unwrap();
         let head = format!(
@@ -944,7 +950,11 @@ async fn nothing_of_the_body_is_told() {
     );
     let wrong = format!(r#"{{"kind":"tracking","key":5,"userKey":"{MARK}"}}"#);
     let sink = Recorder::new(u64::MAX, None);
-    let relay = relay(Some(Arc::clone(&sink)), Limits::default(), Vec::new());
+    let relay = relay(
+        Some(Arc::clone(&sink)),
+        CollectLimits::default(),
+        Vec::new(),
+    );
     for (body, status) in [
         (list(&[&event, &wrong]), StatusCode::OK),
         (
@@ -973,7 +983,7 @@ async fn nothing_of_the_body_is_told() {
 /// The route answers to its method and path only.
 #[tokio::test]
 async fn other_methods_and_paths_are_not_found() {
-    let relay = relay(None, Limits::default(), Vec::new());
+    let relay = relay(None, CollectLimits::default(), Vec::new());
     let not_found = "{\"message\":\"Not Found\"}\n".to_owned();
     for (method, path) in [
         ("GET", COLLECT.to_owned()),
@@ -1000,9 +1010,9 @@ async fn other_methods_and_paths_are_not_found() {
 async fn bodies_in_flight_share_one_bound() {
     const ROOM: u64 = 2500;
     let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
-    let limits = Limits {
+    let limits = CollectLimits {
         body_bytes: ROOM,
-        ..Limits::default()
+        ..CollectLimits::default()
     };
     let relay = relay(None, limits, vec![ApiKey::from(key.clone())]);
     let keyed = |body: Body| keyed(&key, body);
@@ -1072,9 +1082,9 @@ async fn a_slow_caller_blocks_no_other_flag_set() {
     let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
     // one more set for each stalled caller, and one for the caller that comes last
     let keys: Vec<String> = (0..5).map(|n| format!("{key}{n}")).collect();
-    let limits = Limits {
+    let limits = CollectLimits {
         body_bytes: ROOM,
-        ..Limits::default()
+        ..CollectLimits::default()
     };
     let relay = relay(None, limits, Vec::new());
     relay.registry.store(Snapshot::new(
@@ -1211,9 +1221,9 @@ fn an_event_whose_copy_does_not_fit_is_oversized() {
 async fn a_body_waits_for_the_one_being_decoded() {
     const ROOM: u64 = 100 << 10;
     let sink = Recorder::gated();
-    let limits = Limits {
+    let limits = CollectLimits {
         body_bytes: ROOM,
-        ..Limits::default()
+        ..CollectLimits::default()
     };
     let relay = relay(Some(Arc::clone(&sink)), limits, Vec::new());
     let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
@@ -1291,9 +1301,9 @@ async fn the_buffer_of_a_body_is_charged_by_its_capacity() {
         ("a declared length", Some("1500"), 1000, 1500),
         ("near the limit", None, 2000, 2500),
     ] {
-        let limits = Limits {
+        let limits = CollectLimits {
             body_bytes: ROOM,
-            ..Limits::default()
+            ..CollectLimits::default()
         };
         let relay = relay(None, limits, vec![ApiKey::from(key.clone())]);
         let (arrived, taken) = oneshot::channel::<()>();
@@ -1539,9 +1549,9 @@ fn a_repeated_member_stays_bounded() {
 async fn a_buffer_near_a_full_share_grows_by_a_step() {
     const ROOM: u64 = 100 << 10;
     let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
-    let limits = Limits {
+    let limits = CollectLimits {
         body_bytes: ROOM,
-        ..Limits::default()
+        ..CollectLimits::default()
     };
     let relay = relay(None, limits, vec![ApiKey::from(key.clone())]);
     let (request, taken, release) = stalled(&key, " ".repeat(50_000));
@@ -1578,9 +1588,9 @@ async fn a_buffer_near_a_full_share_grows_by_a_step() {
 async fn a_body_over_its_declared_length_is_charged() {
     const ROOM: u64 = 2500;
     let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
-    let limits = Limits {
+    let limits = CollectLimits {
         body_bytes: ROOM,
-        ..Limits::default()
+        ..CollectLimits::default()
     };
     let relay = relay(None, limits, vec![ApiKey::from(key.clone())]);
 
@@ -1619,9 +1629,9 @@ async fn a_body_over_its_declared_length_is_charged() {
 async fn charged(held: usize, chunks: Vec<usize>, declared: Option<usize>) {
     const ROOM: u64 = 2500;
     let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
-    let limits = Limits {
+    let limits = CollectLimits {
         body_bytes: ROOM,
-        ..Limits::default()
+        ..CollectLimits::default()
     };
     let relay = relay(None, limits, vec![ApiKey::from(key.clone())]);
     let (rest_of_share, holds, let_go) = stalled(&key, " ".repeat(held));
@@ -1702,7 +1712,7 @@ proptest! {
 /// A body that breaks off is answered 500, as semaphore answers one that it cannot read.
 #[tokio::test]
 async fn a_body_that_cannot_be_read_is_answered_500() {
-    let relay = relay(None, Limits::default(), Vec::new());
+    let relay = relay(None, CollectLimits::default(), Vec::new());
     let broken = futures_util::stream::iter([
         Ok(Bytes::from_static(b"{")),
         Err(std::io::Error::other("broken")),
@@ -1744,7 +1754,7 @@ async fn the_log_line_counts_every_oversized_event() {
     let long = "k".repeat(4096);
     let event = format!(r#"{{"kind":"feature","key":"pub","source":"{long}"}}"#);
     let sink = Recorder::new(u64::MAX, None);
-    let relay = relay(Some(sink), Limits::default(), Vec::new());
+    let relay = relay(Some(sink), CollectLimits::default(), Vec::new());
     let logs = capture_logs();
     let got = answer(&relay, post(list(&[&event, FEATURE, &event]))).await;
     assert_eq!(got, (StatusCode::OK, ingested(1)));
@@ -1754,7 +1764,7 @@ async fn the_log_line_counts_every_oversized_event() {
 
 /// The relay of the hand-over rows, with `sink` behind the data collector.
 fn relay_over(sink: Arc<dyn EventSink>) -> Relay {
-    let mut relay = relay(None, Limits::default(), Vec::new());
+    let mut relay = relay(None, CollectLimits::default(), Vec::new());
     let events = Arc::new(EventIntake::new(sink));
     relay.events = Arc::clone(&events);
     relay.app = router(AppState {
@@ -1762,7 +1772,7 @@ fn relay_over(sink: Arc<dyn EventSink>) -> Relay {
         status: Arc::new(Status::new()),
         clock: Arc::new(FixedClock::epoch()),
         settings: Arc::new(Settings {
-            collector: Limits::default(),
+            collector: CollectLimits::default(),
             events,
             collector_budget: Arc::clone(&relay.budget),
             ..Settings::default()
@@ -1875,7 +1885,7 @@ async fn a_client_that_leaves_stops_the_hand_over_of_a_small_body() {
         Counted::new(listener, Arc::clone(&connections)),
         relay.app.clone(),
         None,
-        listen::Limits::api(false, Duration::from_secs(1)),
+        ListenLimits::api(false, Duration::from_secs(1)),
         std::future::pending::<()>(),
     ));
     let mut client = std::net::TcpStream::connect(address).unwrap();

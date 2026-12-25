@@ -23,8 +23,8 @@ use semaffore_core::usage::{
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{capture_logs, conformance, install_logs};
-use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideError, GlideOptions, ValkeyStore, WriteError, classify, slot_of};
+use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
 use serde_json::Value;
 
 // valkey 9.1

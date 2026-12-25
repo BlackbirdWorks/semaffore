@@ -40,7 +40,7 @@ pub fn decode_context(body: &[u8]) -> Result<Option<Map<String, Value>>, BodyErr
 /// # Examples
 ///
 /// ```
-/// use semaffore_http::request::{BodyError, decode_flag_list};
+/// use semaffore_http::{BodyError, decode_flag_list};
 ///
 /// assert_eq!(decode_flag_list(br#"{"flags":["b","a"]}"#), Ok(vec!["b".to_owned(), "a".to_owned()]));
 /// assert_eq!(decode_flag_list(br#"{"flags":3}"#), Err(BodyError));
@@ -50,39 +50,14 @@ pub fn decode_flag_list(body: &[u8]) -> Result<Vec<String>, BodyError> {
 }
 
 fn decode<T>(body: &[u8], shape: impl for<'de> Visitor<'de, Value = T>) -> Result<T, BodyError> {
-    let text = utf8_lossy_per_byte(body);
-    let text = mend_surrogates(&text);
+    let text = BodyError::utf8_lossy_per_byte(body);
+    let text = BodyError::mend_surrogates(&text);
     let mut deserializer = serde_json::Deserializer::from_str(&text);
     let request = (&mut deserializer)
         .deserialize_any(shape)
         .map_err(|_| BodyError)?;
     deserializer.end().map_err(|_| BodyError)?;
     Ok(request)
-}
-
-/// Every invalid byte is one U+FFFD, as Go decodes a string (`utf8.DecodeRune` gives width 1 for an invalid byte),
-/// where `String::from_utf8_lossy` replaces a cut sequence by one.
-pub(crate) fn utf8_lossy_per_byte(bytes: &[u8]) -> Cow<'_, str> {
-    // checked once: a body that is text is borrowed as it is
-    let first = match std::str::from_utf8(bytes) {
-        Ok(text) => return Cow::Borrowed(text),
-        Err(first) => first,
-    };
-    let mut out = String::with_capacity(bytes.len());
-    let mut rest = bytes;
-    let mut error = Some(first);
-    while let Some(err) = error.take() {
-        let (valid, after) = rest
-            .split_at_checked(err.valid_up_to())
-            .unwrap_or((rest, &[]));
-        out.push_str(&String::from_utf8_lossy(valid));
-        let bad = err.error_len().unwrap_or(after.len());
-        out.extend(std::iter::repeat_n('\u{FFFD}', bad));
-        rest = after.get(bad..).unwrap_or(&[]);
-        error = std::str::from_utf8(rest).err();
-    }
-    out.push_str(&String::from_utf8_lossy(rest));
-    Cow::Owned(out)
 }
 
 /// The code of a `\uXXXX` escape at the start of `text`.
@@ -92,54 +67,6 @@ fn unicode_escape(text: &[u8]) -> Option<u32> {
         let value = char::from(*digit).to_digit(16)?;
         code.checked_mul(16)?.checked_add(value)
     })
-}
-
-/// A surrogate escape that has no partner becomes `�`, as Go reads it; a pair stays. Only strings are looked at.
-pub(crate) fn mend_surrogates(text: &str) -> Cow<'_, str> {
-    if !text.contains("\\u") {
-        return Cow::Borrowed(text);
-    }
-    let bytes = text.as_bytes();
-    let mut out = String::new();
-    let mut copied = 0;
-    let (mut i, mut in_string) = (0, false);
-    while let Some(&byte) = bytes.get(i) {
-        match byte {
-            b'"' => in_string = !in_string,
-            b'\\' if in_string => {
-                let escape = bytes.get(i..).and_then(unicode_escape);
-                let lone = match escape {
-                    Some(0xD800..=0xDBFF) => !matches!(
-                        bytes.get(i.saturating_add(6)..).and_then(unicode_escape),
-                        Some(0xDC00..=0xDFFF)
-                    ),
-                    Some(0xDC00..=0xDFFF) => true,
-                    _ => false,
-                };
-                if lone {
-                    out.push_str(text.get(copied..i).unwrap_or(""));
-                    out.push_str("\\ufffd");
-                    i = i.saturating_add(6);
-                    copied = i;
-                    continue;
-                }
-                // a pair keeps both escapes; any other escape keeps the character it escapes
-                i = i.saturating_add(if matches!(escape, Some(0xD800..=0xDBFF)) {
-                    12
-                } else {
-                    2
-                });
-                continue;
-            }
-            _ => {}
-        }
-        i = i.saturating_add(1);
-    }
-    if out.is_empty() {
-        return Cow::Borrowed(text);
-    }
-    out.push_str(text.get(copied..).unwrap_or(""));
-    Cow::Owned(out)
 }
 
 /// The body: an object or `null`.
@@ -301,5 +228,80 @@ impl<'de> Visitor<'de> for Merge<'_> {
             access.next_value_seed(Merge(slot))?;
         }
         Ok(())
+    }
+}
+
+impl BodyError {
+    /// Every invalid byte is one U+FFFD, as Go decodes a string (`utf8.DecodeRune` gives width 1 for an invalid byte),
+    /// where `String::from_utf8_lossy` replaces a cut sequence by one.
+    pub(crate) fn utf8_lossy_per_byte(bytes: &[u8]) -> Cow<'_, str> {
+        // checked once: a body that is text is borrowed as it is
+        let first = match std::str::from_utf8(bytes) {
+            Ok(text) => return Cow::Borrowed(text),
+            Err(first) => first,
+        };
+        let mut out = String::with_capacity(bytes.len());
+        let mut rest = bytes;
+        let mut error = Some(first);
+        while let Some(err) = error.take() {
+            let (valid, after) = rest
+                .split_at_checked(err.valid_up_to())
+                .unwrap_or((rest, &[]));
+            out.push_str(&String::from_utf8_lossy(valid));
+            let bad = err.error_len().unwrap_or(after.len());
+            out.extend(std::iter::repeat_n('\u{FFFD}', bad));
+            rest = after.get(bad..).unwrap_or(&[]);
+            error = std::str::from_utf8(rest).err();
+        }
+        out.push_str(&String::from_utf8_lossy(rest));
+        Cow::Owned(out)
+    }
+
+    /// A surrogate escape that has no partner becomes `�`, as Go reads it; a pair stays. Only strings are looked at.
+    pub(crate) fn mend_surrogates(text: &str) -> Cow<'_, str> {
+        if !text.contains("\\u") {
+            return Cow::Borrowed(text);
+        }
+        let bytes = text.as_bytes();
+        let mut out = String::new();
+        let mut copied = 0;
+        let (mut i, mut in_string) = (0, false);
+        while let Some(&byte) = bytes.get(i) {
+            match byte {
+                b'"' => in_string = !in_string,
+                b'\\' if in_string => {
+                    let escape = bytes.get(i..).and_then(unicode_escape);
+                    let lone = match escape {
+                        Some(0xD800..=0xDBFF) => !matches!(
+                            bytes.get(i.saturating_add(6)..).and_then(unicode_escape),
+                            Some(0xDC00..=0xDFFF)
+                        ),
+                        Some(0xDC00..=0xDFFF) => true,
+                        _ => false,
+                    };
+                    if lone {
+                        out.push_str(text.get(copied..i).unwrap_or(""));
+                        out.push_str("\\ufffd");
+                        i = i.saturating_add(6);
+                        copied = i;
+                        continue;
+                    }
+                    // a pair keeps both escapes; any other escape keeps the character it escapes
+                    i = i.saturating_add(if matches!(escape, Some(0xD800..=0xDBFF)) {
+                        12
+                    } else {
+                        2
+                    });
+                    continue;
+                }
+                _ => {}
+            }
+            i = i.saturating_add(1);
+        }
+        if out.is_empty() {
+            return Cow::Borrowed(text);
+        }
+        out.push_str(text.get(copied..).unwrap_or(""));
+        Cow::Owned(out)
     }
 }

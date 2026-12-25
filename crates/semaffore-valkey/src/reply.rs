@@ -72,7 +72,7 @@ impl Scan {
     ///
     /// ```
     /// use semaffore_valkey::ValkeyValue;
-    /// use semaffore_valkey::reply::{Scan, Step};
+    /// use semaffore_valkey::{Scan, Step};
     ///
     /// let page = ValkeyValue::Array(vec![
     ///     ValkeyValue::SimpleString("0".to_owned()),
@@ -147,7 +147,7 @@ fn cursor_of(value: &ValkeyValue) -> Option<u64> {
 /// ```
 /// use semaffore_core::segments::{Command, Reply};
 /// use semaffore_valkey::ValkeyValue;
-/// use semaffore_valkey::reply::decode_replies;
+/// use semaffore_valkey::decode_replies;
 ///
 /// let commands = [Command::Exists { key: "k".to_owned() }];
 /// let got = decode_replies(&commands, vec![Ok(ValkeyValue::Int(1))]);
@@ -213,7 +213,7 @@ fn version_token(bytes: &[u8]) -> String {
 ///
 /// ```
 /// use semaffore_valkey::ValkeyValue;
-/// use semaffore_valkey::reply::decode_version;
+/// use semaffore_valkey::decode_version;
 ///
 /// assert_eq!(decode_version(&ValkeyValue::Nil), Ok(None));
 /// ```
@@ -271,7 +271,7 @@ fn is_rfc3339(text: &str) -> bool {
 /// ```
 /// use semaffore_core::segments::MetaRead;
 /// use semaffore_valkey::ValkeyValue;
-/// use semaffore_valkey::reply::{META_FIELDS, decode_meta};
+/// use semaffore_valkey::{META_FIELDS, decode_meta};
 ///
 /// let reply = ValkeyValue::Array(vec![ValkeyValue::Nil; META_FIELDS.len()]);
 /// assert_eq!(decode_meta(&reply), MetaRead::Absent);
@@ -399,7 +399,7 @@ fn hints(fields: [&Option<String>; 5]) -> WriterHints {
 ///
 /// ```
 /// use semaffore_valkey::ValkeyValue;
-/// use semaffore_valkey::reply::slot_ranges;
+/// use semaffore_valkey::slot_ranges;
 ///
 /// assert_eq!(slot_ranges(&ValkeyValue::Okay), Vec::new());
 /// ```

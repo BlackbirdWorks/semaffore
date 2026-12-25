@@ -4,6 +4,8 @@
 //! This is a wrapper that the wiring puts around the main service only when a tracer is configured: with no tracer the
 //! relay serves the bare service and no code of this module runs.
 
+use crate::server::AppState;
+use crate::{BodyRead, OverTls, Panicked};
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::future::Future;
@@ -14,8 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
 use crate::cleanpath;
-use crate::listen::{BodyRead, OverTls};
-use crate::server::{Panicked, is_installed, route_template};
+use crate::server::route_template;
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{Version, header};
@@ -220,8 +221,9 @@ where
         let shown_agent = text("user-agent").map(bound);
         let start = ServerStart {
             method: &shown_method,
-            route: route_template(request.method(), &cleanpath::clean(path))
-                .filter(|route| is_installed(route, self.in_process, self.sse, self.websocket)),
+            route: route_template(request.method(), &cleanpath::clean_path(path)).filter(|route| {
+                AppState::is_installed(route, self.in_process, self.sse, self.websocket)
+            }),
             path: &shown_path,
             host: &shown_host,
             peer,

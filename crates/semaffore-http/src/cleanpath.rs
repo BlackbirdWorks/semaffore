@@ -3,10 +3,6 @@
 
 use std::borrow::Cow;
 
-use axum::extract::Request;
-use axum::http::uri::PathAndQuery;
-use axum::http::{Method, Uri};
-
 fn is_dot(segment: &str) -> bool {
     segment == "." || segment.eq_ignore_ascii_case("%2e")
 }
@@ -36,14 +32,14 @@ fn is_clean(path: &str) -> bool {
 /// The cleaned form of an escaped path (Go `cleanpath.Clean` with `KeepSlash`).
 ///
 /// ```
-/// use semaffore_http::cleanpath::clean;
+/// use semaffore_http::clean_path;
 ///
-/// assert_eq!(clean("//ofrep/./v1/x/%2E%2e/evaluate/"), "/ofrep/v1/evaluate/");
-/// assert_eq!(clean("/a%2F..%2Fb"), "/a%2F..%2Fb");
-/// assert_eq!(clean("/a/b/.."), "/a");
+/// assert_eq!(clean_path("//ofrep/./v1/x/%2E%2e/evaluate/"), "/ofrep/v1/evaluate/");
+/// assert_eq!(clean_path("/a%2F..%2Fb"), "/a%2F..%2Fb");
+/// assert_eq!(clean_path("/a/b/.."), "/a");
 /// ```
 #[must_use]
-pub fn clean(path: &str) -> Cow<'_, str> {
+pub fn clean_path(path: &str) -> Cow<'_, str> {
     if is_clean(path) {
         return Cow::Borrowed(path);
     }
@@ -60,38 +56,4 @@ pub fn clean(path: &str) -> Cow<'_, str> {
         cleaned.push('/');
     }
     Cow::Owned(cleaned)
-}
-
-/// Give the request the cleaned path, the query as it was, so that everything behind sees one path.
-///
-/// ```
-/// use axum::body::Body;
-/// use axum::extract::Request;
-/// use semaffore_http::cleanpath::rewrite;
-///
-/// let mut request = Request::new(Body::empty());
-/// *request.uri_mut() = "http://relay//info/.?x=1".parse().expect("uri");
-/// rewrite(&mut request);
-/// assert_eq!(request.uri(), "http://relay/info?x=1");
-/// ```
-pub fn rewrite(request: &mut Request) {
-    if request.method() == Method::CONNECT {
-        return;
-    }
-    let Cow::Owned(mut target) = clean(request.uri().path()) else {
-        return;
-    };
-    if let Some(query) = request.uri().query() {
-        target.push('?');
-        target.push_str(query);
-    }
-    // the segments are the ones of a parsed path, so it parses again
-    let Ok(path_and_query) = PathAndQuery::try_from(target) else {
-        return;
-    };
-    let mut parts = request.uri().clone().into_parts();
-    parts.path_and_query = Some(path_and_query);
-    if let Ok(uri) = Uri::from_parts(parts) {
-        *request.uri_mut() = uri;
-    }
 }

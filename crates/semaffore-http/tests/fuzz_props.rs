@@ -6,8 +6,8 @@ use std::fmt::Write as _;
 use std::time::Duration;
 
 use proptest::prelude::*;
-use semaffore_http::configsync::Target;
-use semaffore_http::request::decode_context;
+use semaffore_http::Target;
+use semaffore_http::decode_context;
 use semaffore_testhelpers::gofuzz;
 use serde_json::{Map, Value, json};
 
