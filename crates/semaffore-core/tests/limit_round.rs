@@ -1186,6 +1186,57 @@ async fn a_named_key_of_the_flags_block_is_read_and_judged_without_a_listing() {
     assert_eq!(not_usable(), 3, "{}", log.text());
 }
 
+#[derive(Clone, Copy)]
+enum Broken {
+    Read,
+    Listing,
+    Object,
+    EntryAndRead,
+}
+
+const NAMED: &str = "k:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+
+/// The files of the places of a pass line row.
+fn put_places(rig: &Rig, broken: Broken, by_key: bool) {
+    let set = "name: a\napiKeys: [key-of-a]\nflags:\n  - key: f.yaml\n";
+    let with_entry = "name: a\napiKeys: [key-of-a]\nflags:\n  - key: f.yaml\n  - prefix: extra/\n";
+    rig.files.put("k.yaml", if by_key { NAMED } else { set });
+    rig.files.put(
+        "flagsets/s00.yaml",
+        match broken {
+            Broken::EntryAndRead => with_entry,
+            Broken::Read | Broken::Listing | Broken::Object => set,
+        },
+    );
+    rig.files.put("extra/x.yaml", NAMED);
+    rig.files.put("f.yaml", NAMED);
+}
+
+/// Break what the row breaks; the sets of `files.denied` and `files.failing` undo it.
+fn break_places(files: &Files, broken: Broken) {
+    let (held, key) = match broken {
+        Broken::Read => (&files.failing, "k.yaml"),
+        Broken::Listing => (&files.denied, "flagsets/"),
+        Broken::Object => (&files.denied, "k.yaml"),
+        Broken::EntryAndRead => (&files.denied, "extra/"),
+    };
+    held.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key.to_owned());
+    if matches!(broken, Broken::EntryAndRead) {
+        // a new version, so that it is read again, and the read fails
+        files.put(
+            "f.yaml",
+            "j:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+        );
+        files
+            .failing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert("f.yaml".to_owned());
+    }
+}
+
 /// semaphore `lane.failed`: a pass that could not read all it needs is told once until what it lacks changes, and the
 /// first pass that reads it all again is told. A problem of one object (refused) is no failed pass.
 #[tokio::test]
@@ -1194,13 +1245,6 @@ async fn a_failed_pass_and_its_recovery_are_told_once() {
         "flag source: part of the pass failed, what could not be read stays as it was";
     const WHOLE: &str = "flag source: the pass failed, the previous state stays";
     const RECOVERED: &str = "flag source recovered";
-    #[derive(Clone, Copy)]
-    enum Broken {
-        Read,
-        Listing,
-        Object,
-        EntryAndRead,
-    }
     struct Case {
         name: &'static str,
         by_key: bool,
@@ -1244,38 +1288,12 @@ async fn a_failed_pass_and_its_recovery_are_told_once() {
         } else {
             rig_of(100, 0)
         };
-        let set = "name: a\napiKeys: [key-of-a]\nflags:\n  - key: f.yaml\n";
-        let named = "k:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
-        rig.files
-            .put("k.yaml", if case.by_key { named } else { set });
-        let with_entry =
-            "name: a\napiKeys: [key-of-a]\nflags:\n  - key: f.yaml\n  - prefix: extra/\n";
-        let listed = match case.broken {
-            Broken::EntryAndRead => with_entry,
-            Broken::Read | Broken::Listing | Broken::Object => set,
-        };
-        rig.files.put("flagsets/s00.yaml", listed);
-        rig.files.put("extra/x.yaml", named);
-        rig.files.put("f.yaml", named);
+        put_places(&rig, case.broken, case.by_key);
         rig.pass().await;
         let told = |line: &str| log.lines_with(line);
         assert_eq!((told(PART), told(WHOLE), told(RECOVERED)), (0, 0, 0));
         let files = Arc::clone(&rig.files);
-        let (held, key) = match case.broken {
-            Broken::Read => (&files.failing, "k.yaml"),
-            Broken::Listing => (&files.denied, "flagsets/"),
-            Broken::Object => (&files.denied, "k.yaml"),
-            Broken::EntryAndRead => (&files.denied, "extra/"),
-        };
-        if matches!(case.broken, Broken::EntryAndRead) {
-            // a new version, so that it is read again, and the read fails
-            files.put(
-                "f.yaml",
-                "j:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
-            );
-            files.failing.lock().unwrap().insert("f.yaml".to_owned());
-        }
-        held.lock().unwrap().insert(key.to_owned());
+        break_places(&files, case.broken);
         for _ in 0..3 {
             rig.pass().await;
         }
@@ -1301,7 +1319,7 @@ async fn a_failed_pass_and_its_recovery_are_told_once() {
                 case.name
             );
         }
-        held.lock().unwrap().clear();
+        files.denied.lock().unwrap().clear();
         files.failing.lock().unwrap().clear();
         for _ in 0..3 {
             rig.pass().await;
