@@ -100,8 +100,6 @@ struct Double {
     throttled: Mutex<Option<&'static str>>,
     /// The key whose next read waits for `slow_gate` and then panics.
     panic_read: Mutex<Option<&'static str>>,
-    /// The flag set source names `sets/x.yaml` by its key, not the folder.
-    keyed_source: AtomicBool,
     /// Every `HeadObject` says nothing, as a store that answers it with an error.
     unseen_heads: AtomicBool,
     /// The listing of this prefix never answers.
@@ -153,7 +151,6 @@ impl Double {
             slow_prefix: Mutex::new(None),
             throttled: Mutex::new(None),
             panic_read: Mutex::new(None),
-            keyed_source: AtomicBool::new(false),
             unseen_heads: AtomicBool::new(false),
             hang_list: Mutex::new(None),
             files: Mutex::new(files),
@@ -508,15 +505,9 @@ impl Rig {
             unusable: BTreeMap::default(),
             set_sources: which
                 .iter()
-                .map(|i| {
-                    let named = doubles
-                        .get(*i)
-                        .is_some_and(|double| double.keyed_source.load(Ordering::SeqCst));
-                    SetSource {
-                        connection: format!("c{i}"),
-                        prefix: (!named).then(|| "sets/".to_owned()),
-                        key: named.then(|| "sets/x.yaml".to_owned()),
-                    }
+                .map(|i| SetSource {
+                    connection: format!("c{i}"),
+                    prefix: "sets/".to_owned(),
                 })
                 .collect(),
             default_set,
@@ -680,8 +671,7 @@ impl Rig {
     fn respell(&self) {
         self.sources.send_replace(vec![SetSource {
             connection: "c0".to_owned(),
-            prefix: Some("sets".to_owned()),
-            key: None,
+            prefix: "sets".to_owned(),
         }]);
     }
 
@@ -1188,8 +1178,7 @@ async fn a_changed_source_list_replaces_the_lanes_of_the_places_that_changed() {
             .iter()
             .map(|(i, prefix)| SetSource {
                 connection: format!("c{i}"),
-                prefix: Some((*prefix).to_owned()),
-                key: None,
+                prefix: (*prefix).to_owned(),
             })
             .collect();
         rig.sources.send_replace(next);
@@ -1293,8 +1282,7 @@ async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file() {
         }
         rig.sources.send_replace(vec![SetSource {
             connection: "c0".to_owned(),
-            prefix: Some("sets".to_owned()),
-            key: None,
+            prefix: "sets".to_owned(),
         }]);
         // one report of the change itself, one of the new place
         rig.passes(3).await;
@@ -1455,16 +1443,14 @@ async fn a_flag_set_file_that_lost_a_claim_is_degraded() {
         }
         let rig = Rig::start(&doubles);
         if case.overlap {
-            let place = |prefix: Option<&str>, key: Option<&str>| SetSource {
+            let place = |prefix: &str| SetSource {
                 connection: "c0".to_owned(),
-                prefix: prefix.map(str::to_owned),
-                key: key.map(str::to_owned),
+                prefix: prefix.to_owned(),
             };
             rig.passes(1).await;
-            rig.sources.send_replace(vec![
-                place(Some("sets/"), None),
-                place(None, Some("sets/x.yaml")),
-            ]);
+            // two places that hold one file, as a folder inside a folder does
+            rig.sources
+                .send_replace(vec![place("sets/"), place("sets/x")]);
             // the report of the change itself, then each of the two places
             rig.passes(4).await;
         }
@@ -1906,8 +1892,7 @@ fn three(set: &str) -> Arc<Double> {
 fn source_of(place: usize) -> SetSource {
     SetSource {
         connection: format!("c{place}"),
-        prefix: Some("sets/".to_owned()),
-        key: None,
+        prefix: "sets/".to_owned(),
     }
 }
 
@@ -2026,8 +2011,7 @@ async fn a_place_that_takes_over_keeps_what_it_cannot_read_yet() {
         // another spelling of the prefix: a new place that covers the flag set file
         rig.sources.send_replace(vec![SetSource {
             connection: "c0".to_owned(),
-            prefix: Some("sets".to_owned()),
-            key: None,
+            prefix: "sets".to_owned(),
         }]);
         // one report of the change itself, one of the new place
         rig.passes(before.saturating_add(2)).await;
@@ -2085,8 +2069,7 @@ async fn a_taken_over_flag_set_stands_in_for_its_own_file_only() {
         // another spelling of the prefix: a new place that covers the flag set file
         rig.sources.send_replace(vec![SetSource {
             connection: "c0".to_owned(),
-            prefix: Some("sets".to_owned()),
-            key: None,
+            prefix: "sets".to_owned(),
         }]);
         // one report of the change itself, one of the new place
         rig.passes(before.saturating_add(2)).await;
@@ -2411,8 +2394,7 @@ async fn a_taken_over_flag_set_does_not_hold_back_another_file_of_its_name() {
     let before = rig.status.passes();
     rig.sources.send_replace(vec![SetSource {
         connection: "c0".to_owned(),
-        prefix: Some("sets/".to_owned()),
-        key: None,
+        prefix: "sets/".to_owned(),
     }]);
     rig.passes(before.saturating_add(2)).await;
     assert_eq!(rig.serves("x"), Some(2), "the earlier file is served");
@@ -2632,8 +2614,7 @@ async fn a_taken_over_flag_set_kept_unread_hands_its_content_on() {
         let before = rig.status.passes();
         rig.sources.send_replace(vec![SetSource {
             connection: "c0".to_owned(),
-            prefix: Some(prefix.to_owned()),
-            key: None,
+            prefix: prefix.to_owned(),
         }]);
         rig.passes(before.saturating_add(2)).await;
         assert_eq!(rig.serves("x"), Some(2), "kept at {prefix}");
@@ -2714,8 +2695,7 @@ async fn a_taken_over_flag_set_yields_while_its_file_cannot_be_used() {
         let before = rig.status.passes();
         let sources = (0..doubles.len()).map(|at| SetSource {
             connection: format!("c{at}"),
-            prefix: Some(if at == 0 { "sets" } else { "sets/" }.to_owned()),
-            key: None,
+            prefix: if at == 0 { "sets" } else { "sets/" }.to_owned(),
         });
         rig.sources.send_replace(sources.collect());
         // the change publishes once, then the new place and each place that stays publish a pass each, in any order: the
@@ -2878,11 +2858,18 @@ async fn a_segments_prefix_that_cannot_be_listed_is_told() {
             "{}: /info",
             case.name
         );
+        // semaphore's line with its fields
         assert_eq!(
-            logs.lines_with("a flag source could not be listed"),
-            1,
-            "{}: log",
-            case.name
+            (
+                logs.lines_with(
+                    "flag data: a source could not be listed, its flag sets stay as they are"
+                ),
+                logs.lines_with("source=c0/seg/ reason=\"unavailable\" detail="),
+            ),
+            (1, 1),
+            "{}: log: {}",
+            case.name,
+            logs.text()
         );
         rig.stopped().await;
     }
@@ -3275,13 +3262,11 @@ async fn a_losing_build_is_not_taken_over_by_a_new_place() {
     rig.sources.send_replace(vec![
         SetSource {
             connection: "c0".to_owned(),
-            prefix: Some("sets/".to_owned()),
-            key: None,
+            prefix: "sets/".to_owned(),
         },
         SetSource {
             connection: "c1".to_owned(),
-            prefix: Some("sets".to_owned()),
-            key: None,
+            prefix: "sets".to_owned(),
         },
     ]);
     rig.passes(before.saturating_add(2)).await;
@@ -3886,13 +3871,11 @@ async fn a_failed_pass_after_a_commit_hands_on_what_was_served() {
     rig.sources.send_replace(vec![
         SetSource {
             connection: "c0".to_owned(),
-            prefix: Some("sets/".to_owned()),
-            key: None,
+            prefix: "sets/".to_owned(),
         },
         SetSource {
             connection: "c1".to_owned(),
-            prefix: Some("sets".to_owned()),
-            key: None,
+            prefix: "sets".to_owned(),
         },
     ]);
     let mut parked = doubles[1].parked.subscribe();
@@ -4177,13 +4160,11 @@ async fn a_held_build_hands_on_what_the_release_served() {
     rig.sources.send_replace(vec![
         SetSource {
             connection: "c0".to_owned(),
-            prefix: Some("sets/".to_owned()),
-            key: None,
+            prefix: "sets/".to_owned(),
         },
         SetSource {
             connection: "c1".to_owned(),
-            prefix: Some("sets".to_owned()),
-            key: None,
+            prefix: "sets".to_owned(),
         },
     ]);
     let mut parked = doubles[1].parked.subscribe();
@@ -4238,13 +4219,11 @@ async fn a_last_read_hands_on_the_current_api_keys() {
     rig.sources.send_replace(vec![
         SetSource {
             connection: "c0".to_owned(),
-            prefix: Some("sets/".to_owned()),
-            key: None,
+            prefix: "sets/".to_owned(),
         },
         SetSource {
             connection: "c1".to_owned(),
-            prefix: Some("sets".to_owned()),
-            key: None,
+            prefix: "sets".to_owned(),
         },
     ]);
     rig.passes(before.saturating_add(2)).await;
@@ -4360,15 +4339,13 @@ async fn a_refused_flag_set_file_is_degraded_and_counted() {
         let rig = Rig::start(&[Double::new(case.set, ONE)]);
         rig.passes(1).await;
         if case.overlap {
-            let place = |prefix: Option<&str>, key: Option<&str>| SetSource {
+            let place = |prefix: &str| SetSource {
                 connection: "c0".to_owned(),
-                prefix: prefix.map(str::to_owned),
-                key: key.map(str::to_owned),
+                prefix: prefix.to_owned(),
             };
-            rig.sources.send_replace(vec![
-                place(Some("sets/"), None),
-                place(None, Some("sets/x.yaml")),
-            ]);
+            // two places that hold one file, as a folder inside a folder does
+            rig.sources
+                .send_replace(vec![place("sets/"), place("sets/x")]);
             // the report of the change itself, then each of the two places
             rig.passes(4).await;
         }
@@ -6610,8 +6587,7 @@ async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> 
             .iter()
             .map(|i| SetSource {
                 connection: format!("c{i}"),
-                prefix: Some("sets/".to_owned()),
-                key: None,
+                prefix: "sets/".to_owned(),
             })
             .collect(),
         default_set: None,
@@ -7336,31 +7312,6 @@ async fn a_read_started_under_keys_alone_is_not_given_to_a_public_set_that_names
 
 /// A named flag set file that `HeadObject` does not describe has no listed version: one that was refused as too large
 /// is read again.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_oversized_named_set_file_that_is_not_described_is_read_again() {
-    let a = Double::new(SET, ONE);
-    a.keyed_source.store(true, Ordering::SeqCst);
-    a.put("g.yaml", &ONE.replace("one:", "other:"));
-    let rig = Rig::start(&[Arc::clone(&a)]);
-    rig.status.bootstrapped();
-    rig.passes(1).await;
-    assert_eq!(rig.flags_of_x(), Some(1));
-
-    *a.list_fails.lock().unwrap_or_else(PoisonError::into_inner) =
-        Some(|| SourceError::Unseen { down: false });
-    *a.set_fails.lock().unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::TooLarge);
-    rig.schedule.tick();
-    rig.passes(2).await;
-    assert_eq!(rig.flags_of_x(), Some(1), "the last good version stays");
-
-    a.put("sets/x.yaml", &format!("{SET}  - key: g.yaml\n"));
-    *a.set_fails.lock().unwrap_or_else(PoisonError::into_inner) = None;
-    rig.schedule.tick();
-    rig.passes(3).await;
-    assert_eq!(rig.flags_of_x(), Some(2), "the fixed file");
-    rig.stopped().await;
-}
-
 /// semaphore `Consumer.decide`: a source that the cache directory brought back and whose first pass fails does not keep
 /// the first pull open (issue #278).
 #[tokio::test(flavor = "multi_thread")]
@@ -7531,8 +7482,7 @@ async fn a_place_added_by_a_reload_has_the_read_bound() {
     rig.status.pass_start_deadline();
     let place = |index: usize| SetSource {
         connection: format!("c{index}"),
-        prefix: Some("sets/".to_owned()),
-        key: None,
+        prefix: "sets/".to_owned(),
     };
     rig.sources.send_replace(vec![place(0), place(1)]);
     b.parked().await;
@@ -7782,14 +7732,22 @@ fn times(seen: &Mutex<Vec<String>>, key: &str) -> usize {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_named_object_that_is_not_described_keeps_its_version_and_date() {
     for (named, read_hangs) in [
-        ("sets/x.yaml", false),
-        ("sets/x.yaml", true),
         ("f.yaml", false),
         ("f.yaml", true),
+        // a segments file is dated by its read too
+        ("seg/s.yaml", false),
     ] {
         let case = format!("{named}, read hangs: {read_hangs}");
-        let a = Double::new(SET, ONE);
-        a.keyed_source.store(true, Ordering::SeqCst);
+        let segmented = named.starts_with("seg/");
+        let set =
+            "name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n";
+        let a = Double::new(if segmented { set } else { SET }, ONE);
+        if segmented {
+            let file =
+                "apiVersion: semaphore/v1\nkind: Segments\nsegments: [{name: s, members: [u]}]\n";
+            a.put("seg/s.yaml", file);
+            a.date("seg/s.yaml", 1000);
+        }
         // the object that is not described is the newest one, so its date is that of the flag set
         a.date("sets/x.yaml", 1000);
         a.date("f.yaml", 1000);
@@ -8058,6 +8016,7 @@ async fn a_listing_of_the_block_cut_at_the_start_bound_is_counted_as_a_pass() {
 /// semaphore `failPrefix`: a listing that the request limit refused is told by the text of the limit.
 #[tokio::test]
 async fn a_prefix_that_the_request_limit_refuses_to_list_is_told_as_semaphore_tells_it() {
+    let log = capture_logs();
     let double = Double::new(SET, ONE);
     double.put("p/f.yaml", ONE);
     double.put("sets/x.yaml", BY_PREFIX);
@@ -8067,11 +8026,24 @@ async fn a_prefix_that_the_request_limit_refuses_to_list_is_told_as_semaphore_te
         .unwrap_or_else(PoisonError::into_inner) = Some("p/");
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
+    // one pass may be a cut of a round: nothing is logged yet
+    assert_eq!(log.lines_with("a flag set file is not usable"), 0);
     assert_eq!(
         info_of_the_sources(&rig)["invalid"],
         serde_json::json!([
             "flags: request rate limit reached: connection \"c0\" allows 7 requests per second"
         ])
+    );
+    for pass in 2..=4 {
+        rig.schedule.tick();
+        rig.passes(pass).await;
+    }
+    // a refusal that lasts is logged, once
+    assert_eq!(
+        log.lines_with("a flag set file is not usable"),
+        1,
+        "{}",
+        log.text()
     );
     rig.stopped().await;
 }

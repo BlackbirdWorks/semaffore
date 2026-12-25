@@ -173,8 +173,12 @@ share on a Valkey server:
 
 - `segments.jsonl`: a segment definition and a key prefix, the member key and the metadata key, and the commands of the Go
   relay for a lookup, a snapshot and the metadata.
-- `metadata.jsonl`: the fields of a metadata hash and what the reader makes of them (`absent`, `bad` or `found`). `format`
-  and the settings of the writer are ignored today.
+- `metadata.jsonl`: the fields of a metadata hash and what the reader makes of them (`absent`, `bad`, `found` or
+  `unsupported`, with the number of the format when it is one). The settings of the writer are read from the fields and
+  compared with the relay's.
+
+`crates/semaffore-valkey/tests/golden/contract/v1/` holds copies of semaphore's own contract vectors
+(`sdk/v1/segments/testdata/contract/v1`: `keys`, `meta`, `usage`), replayed by the same test; `drift.sh` compares them.
 - `usage.jsonl`: counts and the commands of the Go usage exporter, the retentions note first. `INSTANCE` stands for the
   random name of an exporter.
 

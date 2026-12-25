@@ -1059,6 +1059,7 @@ async fn a_scanned_member_is_never_rewritten_and_must_be_a_string() {
             normalize: semaffore_core::segments::Normalize::None,
         }
         .build(&definitions);
+        segments.follow_meta().await;
         assert_eq!(segments.refresh().await, row.failed, "{}", row.name);
         let (seen, _) = ask(&segments, &[("held", "\u{fffd}"), ("held", "ada")]).await;
         let got: Vec<SegmentState> = seen.into_iter().map(|(_, (state, _))| state).collect();
@@ -1134,6 +1135,8 @@ async fn a_refused_scan_page_keeps_the_last_good_members() {
             ..Script::default()
         });
         let segments = unversioned(connected(store(fake.port, "").await).await);
+        // as the relay: the metadata is read first
+        segments.follow_meta().await;
         assert_eq!(segments.refresh().await, 0, "{}", row.name);
         let scans = Arc::new(AtomicUsize::new(0));
         fake.set(Script {
@@ -1240,7 +1243,7 @@ async fn a_metadata_time_is_read_as_go_reads_it() {
     let keys = ["m".to_owned()];
     for row in rows {
         let hash = format!(
-            "*1\r\n*6\r\n$1\r\n3\r\n${}\r\n{}\r\n$-1\r\n$3\r\nset\r\n$8\r\nsnapshot\r\n$-1\r\n",
+            "*1\r\n*10\r\n$1\r\n3\r\n${}\r\n{}\r\n$-1\r\n$3\r\nset\r\n$8\r\nsnapshot\r\n$-1\r\n$-1\r\n$-1\r\n$-1\r\n$-1\r\n",
             row.time.len(),
             row.time
         );

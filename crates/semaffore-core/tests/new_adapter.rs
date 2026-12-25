@@ -147,8 +147,7 @@ async fn a_new_source_and_store_load_and_evaluate() {
         unusable: BTreeMap::new(),
         set_sources: vec![SetSource {
             connection: "mine".to_owned(),
-            prefix: Some("sets/".to_owned()),
-            key: None,
+            prefix: "sets/".to_owned(),
         }],
         default_set: None,
     };

@@ -132,8 +132,7 @@ fn relay(files: &Arc<Files>) -> (Steps, Arc<Status>) {
         unusable: BTreeMap::new(),
         set_sources: vec![SetSource {
             connection: "c".to_owned(),
-            prefix: Some("sets/".to_owned()),
-            key: None,
+            prefix: "sets/".to_owned(),
         }],
         default_set: None,
     };
@@ -208,7 +207,7 @@ async fn the_lines_of_a_pass_carry_its_ids_and_its_source_counts_it() {
     let text = written.text();
     let line = text
         .lines()
-        .find(|line| line.contains("could not be listed"))
+        .find(|line| line.contains("has never been read"))
         .unwrap();
     let ids = format!("trace_id={} span_id={}", "ab".repeat(16), "cd".repeat(8));
     assert!(line.contains(&ids), "{line}");
@@ -355,8 +354,7 @@ async fn a_publication_without_a_pass_is_not_timed_from_an_older_one() {
     let clock = Arc::new(Moved::default());
     let places = ["sets/", "more/"].map(|prefix| SetSource {
         connection: "c".to_owned(),
-        prefix: Some(prefix.to_owned()),
-        key: None,
+        prefix: prefix.to_owned(),
     });
     let source: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&files)));
     let loader = Loader::new(

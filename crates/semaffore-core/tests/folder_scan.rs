@@ -255,8 +255,7 @@ impl Rig {
             unusable: BTreeMap::default(),
             set_sources: vec![SetSource {
                 connection: "c".to_owned(),
-                prefix: Some("sets/".to_owned()),
-                key: None,
+                prefix: "sets/".to_owned(),
             }],
             default_set: None,
         };

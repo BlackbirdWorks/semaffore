@@ -17,7 +17,7 @@ use semaffore_config::ApiKey;
 use semaffore_core::changes::{ChangeFeed, ChangeLane, Transport};
 use semaffore_core::inprocess::{Builds, InProcess, InlineLimits};
 use semaffore_core::segments::{
-    CallBound, ConnStates, Due, Normalize, SegmentSetup, Segments, Store, SystemTicker,
+    CallBound, ConnStates, Due, MetaRead, Normalize, SegmentSetup, Segments, Store, SystemTicker,
 };
 use semaffore_core::state::{
     FlagSetState, PUBLIC_NAME, Registry, SegmentsHandle, Snapshot, Status,
@@ -159,6 +159,8 @@ impl Relay {
     }
 
     async fn load(&self) {
+        // as a build: the metadata is read first
+        self.segments.follow_meta().await;
         assert_eq!(self.segments.refresh().await, 0, "each segment is read");
     }
 
@@ -942,6 +944,52 @@ async fn new_members_of_a_snapshot_are_told_to_the_streams() {
     assert!(!registry.retell_members(), "nothing to tell");
     assert_eq!(lanes.each_ref().map(ChangeLane::waiting), [0, 0]);
     assert_eq!(relay.segments.member_generations(), 1, "one copy held");
+}
+
+/// A set in a metadata format that is not read is not written for the in-process clients: the streams are told nothing
+/// of it and the definitions keep the members of the last read in a supported format, as semaphore's holder keeps them.
+/// A segment that was never read in such a format has no members to write.
+#[tokio::test]
+async fn a_set_in_an_unsupported_format_is_not_written_for_the_in_process_clients() {
+    const META: &str = "semaphore:segment:{s}:meta";
+    let relay = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
+    let registry = &relay.state.registry;
+    let feed = Arc::new(ChangeFeed::new());
+    registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+    relay.put("s", &["alice"]);
+    relay.load().await;
+    registry.follow_members(InProcess::default().limits);
+    // subscribed after what tells the first load
+    let mut lane = feed.subscribe(Transport::WebSocket);
+    // the wake of the first load
+    let _ = tokio::time::timeout(Duration::ZERO, relay.states.members_installed()).await;
+    let alice = json!(r#"(targetingKey in ["alice"])"#);
+
+    relay.store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    relay.put("s", &["dora"]);
+    assert_eq!(relay.poll().await, 0, "not pulled");
+    let installed = tokio::time::timeout(Duration::ZERO, relay.states.members_installed());
+    assert!(installed.await.is_err(), "not woken");
+    assert!(!registry.retell_members(), "nothing to tell");
+    assert_eq!(lane.waiting(), 0);
+    assert_eq!(relay.query().await, alice);
+
+    // the format is read again: the set is pulled and told
+    relay.store.put_meta(META, MetaRead::Absent);
+    assert_eq!(relay.poll().await, 0);
+    assert!(registry.retell_members(), "told");
+    let change = lane.next().await.expect("a change");
+    let text = full_message(&change.difference, &InProcess::default()).expect("JSON");
+    assert!(text.contains("dora"), "{text}");
+
+    let never = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
+    never.store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    never.put("s", &["alice"]);
+    never.segments.follow_meta().await;
+    assert_eq!(never.segments.refresh().await, 1, "not read");
+    let [(_, configuration), (_, change)] = never.answers(false).await;
+    assert!(!configuration.contains("alice"), "{configuration}");
+    assert!(!change.contains("alice"), "{change}");
 }
 
 /// `publications.snapshots` of `/info`.

@@ -1,4 +1,4 @@
-{"semaphore":"v1.15.1-0.20261223202542-2ec9cb5020fe"}
+{"semaphore":"v1.15.1-0.20261225015332-960b05e8efa9"}
 {"name":"no hash","fields":{},"read":"absent"}
 {"name":"valid","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
 {"name":"valid, a lookup keys segment","fields":{"layout":"keys","members":"2","mode":"lookup","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
@@ -30,5 +30,12 @@
 {"name":"a time with nanoseconds","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00.123456789Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00.123456789Z","members":2,"pending":false}}
 {"name":"a time with milliseconds","fields":{"layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00.120Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00.12Z","members":2,"pending":false}}
 {"name":"format 1","fields":{"format":"1","layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
-{"name":"format 2, ignored today","fields":{"format":"2","layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
-{"name":"the settings of the writer, ignored today","fields":{"format":"1","layout":"set","maxIdBytes":"512","members":"2","mode":"snapshot","normalize":"trimLower","updatedAt":"2026-12-20T10:00:00Z","version":"3","writer":"v1.15.0"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}
+{"name":"format 2","fields":{"format":"2","layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"unsupported","format":2}
+{"name":"format 2 and nothing else","fields":{"format":"2"},"read":"unsupported","format":2}
+{"name":"format 2 with a change begun","fields":{"format":"2","layout":"set","members":"2","mode":"snapshot","pending":"change-one","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"unsupported","format":2}
+{"name":"a format with a leading zero","fields":{"format":"01","layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"unsupported"}
+{"name":"a format that is no number","fields":{"format":"two","layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"unsupported"}
+{"name":"format 0","fields":{"format":"0","layout":"set","members":"2","mode":"snapshot","updatedAt":"2026-12-20T10:00:00Z","version":"3"},"read":"unsupported"}
+{"name":"format 1 and nothing else","fields":{"format":"1"},"read":"bad"}
+{"name":"only the writer","fields":{"writer":"v1.16.0"},"read":"bad"}
+{"name":"the settings of the writer","fields":{"format":"1","layout":"set","maxIdBytes":"512","members":"2","mode":"snapshot","normalize":"trimLower","updatedAt":"2026-12-20T10:00:00Z","version":"3","writer":"v1.15.0"},"read":"found","meta":{"version":3,"updatedAt":"2026-12-20T10:00:00Z","members":2,"pending":false}}

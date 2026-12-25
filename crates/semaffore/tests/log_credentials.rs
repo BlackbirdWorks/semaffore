@@ -359,7 +359,7 @@ fn a_refused_assume_role_logs_no_role_and_no_external_id() {
     // the relay's line comes after the SDK gave up, so whatever the SDK logs is already there
     let named = || {
         out.text().lines().any(|line| {
-            line.contains("could not be listed") && line.contains("\"connection\":\"flagstore\"")
+            line.contains("has never been read") && line.contains("\"source\":\"flagstore/")
         })
     };
     let told = runtime.block_on(semaffore_testhelpers::wait_until(

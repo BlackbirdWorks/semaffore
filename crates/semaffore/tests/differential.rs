@@ -3007,13 +3007,14 @@ impl Behind {
             docker(&["start", id]);
             return;
         }
+        let log = std::fs::File::create(side.dir.join("semaffore.log")).unwrap();
         self.rig.child = Some(
             Command::new(env!("CARGO_BIN_EXE_semaffore"))
                 .env("SEMAPHORE_CONFIG", side.dir.join("semaffore.yaml"))
                 .env("DIFF_AK", WORD_B64)
                 .env("DIFF_SK", WORD_B64)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stdout(Stdio::from(log.try_clone().unwrap()))
+                .stderr(Stdio::from(log))
                 .spawn()
                 .unwrap(),
         );
@@ -3086,6 +3087,38 @@ impl Behind {
             "readyz": status, "body": body, "eval": answered, "value": value["value"], "info": info,
         })
     }
+}
+
+/// The level and message of each line the relay of `side` wrote of a failed pass or of its end.
+fn lines_of(side: &Side, wanted: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+    let text = side.go.as_ref().map_or_else(
+        || std::fs::read_to_string(side.dir.join("semaffore.log")).unwrap_or_default(),
+        |id| {
+            let out = Command::new("docker").args(["logs", id]).output().unwrap();
+            String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
+        },
+    );
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|line| {
+            // semaphore names the message `msg`, this relay `message`
+            let message = line.get("msg").or_else(|| line.get("message"))?;
+            let message = message.as_str()?;
+            wanted(message).then(|| {
+                // semaphore writes the level in lower case
+                let level = line["level"].as_str().unwrap_or_default();
+                (level.to_ascii_uppercase(), message.to_owned())
+            })
+        })
+        .collect()
+}
+
+fn pass_lines(side: &Side) -> Vec<(String, String)> {
+    lines_of(side, |message| {
+        message.starts_with("flag source: part of the pass failed")
+            || message.starts_with("flag source: the pass failed")
+            || message == "flag source recovered"
+    })
 }
 
 /// A directory that the Go image can use.
@@ -3280,6 +3313,78 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
     }
 }
 
+/// Issue #261: a store that fails the read of a named flag file, then answers again, is told by both relays with the
+/// same level and message.
+#[tokio::test]
+async fn both_relays_tell_a_failed_pass_and_its_recovery_alike() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    let mut told = Vec::new();
+    for go in [true, false] {
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, THE_BLOCK_POLLED);
+        behind.proxy.set(Fault::None);
+        behind.run(&side);
+        behind
+            .until(&side, "the first run", |s| s["flagSets"] == 1)
+            .await;
+        behind.proxy.set(Fault::Fail("/diff/flags.yaml"));
+        wait_for("the failed pass", String::new, async || {
+            !pass_lines(&side).is_empty()
+        })
+        .await;
+        behind.proxy.set(Fault::None);
+        wait_for("the recovery", String::new, async || {
+            pass_lines(&side).len() >= 2
+        })
+        .await;
+        told.push(pass_lines(&side));
+        behind.halt(&side);
+    }
+    assert_eq!(told[1], told[0]);
+}
+
+/// semaphore `noteIncomplete`: a place that could never be listed is an error, not the warning of one that was.
+#[tokio::test]
+async fn both_relays_tell_a_source_that_was_never_read_as_an_error() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(
+        &behind.admin,
+        "sets/a.yaml",
+        "public: true\nflags: [{key: flags.yaml}]\n",
+    )
+    .await;
+    // the listing is refused; the listing works and the read of the only flag set file is refused
+    for fault in ["prefix=sets", "/diff/sets/a.yaml"] {
+        let mut told = Vec::new();
+        for go in [true, false] {
+            let dir = shared_dir();
+            let side = behind.side(dir.path(), go, ONE_SOURCE_POLLED);
+            behind.proxy.set(Fault::Refuse(fault));
+            behind.run(&side);
+            let unlisted = || {
+                lines_of(&side, |message| {
+                    message.starts_with("flag data: a flag source cannot be read")
+                        || message.starts_with("flag data: a source could not be listed")
+                })
+            };
+            wait_for("the refused source", String::new, async || {
+                !unlisted().is_empty()
+            })
+            .await;
+            told.push(unlisted());
+            behind.halt(&side);
+        }
+        assert_eq!(told[1], told[0], "{fault}");
+    }
+}
+
 /// Issue #250: a read past its bound is counted in `slowReads`, the last good content serves, and the late answer is
 /// applied.
 #[tokio::test]
@@ -3442,6 +3547,36 @@ async fn both_relays_are_ready_at_once_with_a_restored_source_whose_first_pass_f
         behind.halt(&side);
     }
     assert_eq!(answers[1], answers[0]);
+}
+
+/// semaphore `normalize`: a source with neither `prefix` nor `key` is the whole connection.
+#[tokio::test]
+async fn both_relays_read_the_whole_connection_of_a_source_with_no_prefix() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    put(
+        &behind.admin,
+        "s.yaml",
+        "name: s\npublic: true\nflags:\n  - key: flags.yaml\n",
+    )
+    .await;
+    let mut answers = Vec::new();
+    for go in [true, false] {
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, "flagSets: {sources: [{connection: s}]}\n");
+        behind.run(&side);
+        behind
+            .until(&side, "the first run", |s| s["flagSets"] == 1)
+            .await;
+        // the flag file is read as a set file too, and is none
+        answers.push(behind.seen(&side, &["flagSets", "invalidCount"]).await);
+        behind.halt(&side);
+    }
+    assert_eq!(answers[1], answers[0]);
+    assert_eq!(answers[0]["info"]["invalidCount"], 1, "{:?}", answers[0]);
 }
 
 /// The requests for the objects of `names` among `requests`, sorted: a listing by its prefix, else the method and path.
