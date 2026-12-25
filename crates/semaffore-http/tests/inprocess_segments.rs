@@ -14,7 +14,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use semaffore_config::ApiKey;
-use semaffore_core::changes::{ChangeFeed, Transport};
+use semaffore_core::changes::{ChangeFeed, ChangeLane, Transport};
 use semaffore_core::inprocess::{Builds, InProcess, InlineLimits};
 use semaffore_core::segments::{
     CallBound, ConnStates, Due, Normalize, SegmentSetup, Segments, Store, SystemTicker,
@@ -108,9 +108,9 @@ impl Relay {
         )))
         .expect("segments");
         let connection: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
-        let states = ConnStates::default();
+        let connections = ConnStates::default();
         let setup = SegmentSetup {
-            states: states.clone(),
+            states: connections.clone(),
             call: CallBound::default(),
             stores: [("audiences".to_owned(), connection)].into(),
             prefixes: BTreeMap::new(),
@@ -145,7 +145,7 @@ impl Relay {
             },
             store,
             segments,
-            states,
+            states: connections,
             ticker,
         }
     }
@@ -935,6 +935,6 @@ async fn new_members_of_a_snapshot_are_told_to_the_streams() {
     relay.store.put_version("ver", "4");
     assert_eq!(relay.poll().await, 0);
     assert!(registry.retell_members(), "captured afresh");
-    assert_eq!(lanes.each_ref().map(|lane| lane.waiting()), [0, 0]);
+    assert_eq!(lanes.each_ref().map(ChangeLane::waiting), [0, 0]);
     assert_eq!(relay.segments.member_generations(), 1, "one copy held");
 }

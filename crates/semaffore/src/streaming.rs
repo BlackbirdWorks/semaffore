@@ -33,6 +33,16 @@ pub struct Clients {
     ws: Option<Arc<Broadcaster>>,
     /// Set while in-process evaluation is on: a WebSocket message then holds the definitions of the flags.
     in_process: Option<Arc<InProcess>>,
+    /// The segment connections, whose loads tell of new snapshot members.
+    connections: ConnStates,
+}
+
+impl Clients {
+    /// These clients, told of the loads of `connections`.
+    pub(crate) fn on(mut self, connections: &ConnStates) -> Self {
+        self.connections = connections.clone();
+        self
+    }
 }
 
 /// Set what the listeners need of the change streams. The clients, when a stream is served.
@@ -51,6 +61,7 @@ pub fn prepare(bootstrap: &Bootstrap, settings: &mut Settings) -> Option<Clients
         sse: sse.then(Arc::default),
         ws: ws.then(Arc::default),
         in_process: settings.in_process.clone(),
+        connections: ConnStates::default(),
     };
     let debug = bootstrap
         .observability
@@ -122,7 +133,6 @@ pub fn start(
     clients: Option<Clients>,
     registry: &Arc<Registry>,
     tracer: Option<&SharedTracer>,
-    connections: &ConnStates,
     stopped: &watch::Receiver<bool>,
 ) -> Vec<JoinHandle<()>> {
     let Some(clients) = clients else {
@@ -140,7 +150,7 @@ pub fn start(
     }
     let mut tasks = Vec::new();
     if clients.in_process.is_some() {
-        let task = retell(Arc::clone(registry), connections.clone(), stopped.clone());
+        let task = retell(Arc::clone(registry), clients.connections, stopped.clone());
         tasks.push(tokio::spawn(task));
     }
     if let Some(hub) = clients.sse {

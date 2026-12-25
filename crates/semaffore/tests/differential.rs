@@ -2044,12 +2044,10 @@ async fn block_only_ready(
     }
     let info = answer(&format!("http://127.0.0.1:{ops}/info")).await;
     let info = info.2.unwrap_or_default();
-    let sources = serde_json::from_str::<Value>(&info)
-        .map(|info| info["config"]["flagSources"].clone())
-        .unwrap_or_default();
-    seen.lock()
-        .unwrap()
-        .push_str(&format!(" /info flagSources: {sources}"));
+    let info: Value = serde_json::from_str(&info).unwrap_or_default();
+    let sources = &info["config"]["flagSources"];
+    let said = seen.lock().unwrap().clone();
+    *seen.lock().unwrap() = format!("{said} /info flagSources: {sources}");
     sources["startTimedOut"] == true
 }
 
