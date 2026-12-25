@@ -407,6 +407,30 @@ impl Flags {
         Ok((Self(flags), unknown))
     }
 
+    /// Each of `paths` (`flag.targeting[2].disable`, as [`Flags::read_faults`] tells one) with its place in a list
+    /// counted as the flag check counts it: without the null items before it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    ///
+    /// let text = "f:\n  targeting: [~, {variation: a}]\n";
+    /// let paths = Flags::counted_places(text, vec!["f.targeting[1]".to_owned()]);
+    /// assert_eq!(paths, ["f.targeting[0]"]);
+    /// ```
+    #[must_use]
+    pub fn counted_places(text: &str, paths: Vec<String>) -> Vec<String> {
+        let Ok(mut tree) = yamltree::Tree::parse(text) else {
+            return paths;
+        };
+        tree.drop_repeated();
+        paths
+            .into_iter()
+            .map(|path| tree.without_null_items(&path))
+            .collect()
+    }
+
     /// The line each flag of a flag file starts on, from 1; empty when the text does not read.
     ///
     /// # Examples

@@ -756,7 +756,7 @@ impl Loader {
         if faults.is_empty() {
             faults.push(reason.to_owned());
         }
-        let lost = partial::lost(&faults);
+        let lost = Flags::counted_places(text, partial::lost(&faults));
         faults.extend(Self::broken_flags(&flags, text, &lost));
         faults
     }

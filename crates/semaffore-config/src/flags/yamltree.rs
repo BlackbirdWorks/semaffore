@@ -1699,6 +1699,33 @@ impl Tree {
             .collect()
     }
 
+    /// `path` of a value below a flag, its place in a list counted as the findings of the flag check count it: without
+    /// the null items before it.
+    pub(super) fn without_null_items(&self, path: &str) -> String {
+        let flags = self
+            .root
+            .and_then(|root| self.entries(root, Keys::Scalars, 0, false).ok())
+            .unwrap_or_default();
+        let found = flags.into_iter().find_map(|(name, flag, ..)| {
+            let below = path.strip_prefix(name)?.strip_prefix('.')?;
+            let (list, rest) = below.split_once('[')?;
+            let (at, tail) = rest.split_once(']')?;
+            let at: usize = at.parse().ok()?;
+            let entries = self.entries(flag, Keys::Scalars, 0, false).ok()?;
+            let (_, value, ..) = entries.into_iter().find(|entry| entry.0 == list)?;
+            let Some(Node::Seq(items, _)) = self.nodes.get(self.target(value)) else {
+                return None;
+            };
+            let nulls = items
+                .iter()
+                .take(at)
+                .filter(|item| self.is_null(self.target(**item)))
+                .count();
+            Some(format!("{name}.{list}[{}]{tail}", at.saturating_sub(nulls)))
+        });
+        found.unwrap_or_else(|| path.to_owned())
+    }
+
     fn line_below(&self, mut at: Id, mut line: usize, path: &str, nulls_left_out: bool) -> usize {
         for part in path.split('.') {
             let (name, index) = part.split_once('[').map_or((part, None), |(name, rest)| {

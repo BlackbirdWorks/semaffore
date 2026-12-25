@@ -2241,6 +2241,23 @@ fn check_tells_the_fault_the_start_stops_at() {
 fn whole_cases() -> Vec<Whole> {
     vec![
         Whole {
+            name: "a null and a refused rule move no later place",
+            files: &[
+                (
+                    "flagsets/a.yaml",
+                    "public: true\nflags:\n  - key: flags/a.yaml\n",
+                ),
+                (
+                    "flags/a.yaml",
+                    "k:\n  variations: {a: 1}\n  targeting:\n    - ~\n    - 9\n    - {query: 'x eq 1', variation: zz}\n  defaultRule: {variation: a}\n",
+                ),
+            ],
+            want: &[
+                "error: flags/a.yaml: k.targeting[1]: decode error at line 5 (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 6: k.targeting[1]: invalid variation: it does not exist (named by flagsets/a.yaml)",
+            ],
+        },
+        Whole {
             name: "one valkey connection with five faults",
             files: &[(
                 "bootstrap.yaml",
