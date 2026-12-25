@@ -819,13 +819,13 @@ impl std::fmt::Debug for MetaWatch {
 
 /// Read what the segments of one connection follow, off the flag pass, until `stop` turns true.
 ///
-/// Port of semaphore `segmentruntime` `RunVersions`: the loop wakes at a constant tick ([`META_TICK`]); time is the sum
+/// Port of semaphore `segmentruntime` `RunVersions`: the loop wakes at a constant tick (100 ms); time is the sum
 /// of the ticks it waited (so a test that drives the [`Waiter`] drives the reads, and the time goes on while a read
 /// runs). Each tick it marks the sets that no refresh reached for three intervals (they answer STALE), and, when no
 /// pass of the connection runs, starts ONE pass in a task of its own for the bindings that are due: the loop never
 /// waits for a pass, and a connection whose pass still runs is skipped, so a store that hangs delays no other
 /// connection and there is at most one pass for each connection. A pass that runs for more than twice
-/// [`PULL_TIMEOUT`] is hung: it is logged once. Each binding is one [`crate::segments::Segments`] object (one flag set's segments); a
+/// one minute is hung: it is logged once. Each binding is one [`crate::segments::Segments`] object (one flag set's segments); a
 /// pass reads its bindings in order, with ONE call each. The due times are absolute and live with the segments
 /// ([`crate::segments::Segments::watch_due`]), so a reload that keeps the segments moves nothing. `jitter(limit)` is the spread of the
 /// first poll of a binding, in `[0, limit)`; `on_pass(true)` is called when a pass starts and `on_pass(false)` when it

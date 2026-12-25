@@ -6,7 +6,9 @@
 //! # Examples
 //!
 //! ```
-//! use semaffore_core::{IncompleteSource, InvalidFile, LoadReport, ObjectKind, PlaceReport, ServedObject, SetReport, Tally};
+//! use semaffore_core::{
+//!     IncompleteSource, InvalidFile, LoadReport, ObjectKind, PlaceReport, ServedObject, SetReport, Tally,
+//! };
 //! use semaffore_core::Status;
 //!
 //! let status = Status::new();

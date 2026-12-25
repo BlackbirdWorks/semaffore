@@ -253,7 +253,7 @@ impl ConnState {
     }
 }
 
-/// The [`ConnState`] of every connection, by name.
+/// The state of every connection, by name.
 ///
 /// Cloning shares it: the bootstrap wiring makes one and hands it to the [`super::SegmentSetup`], so every flag set sees
 /// the same state and a reload keeps it. The bootstrap file is read once, so a connection lives as long as the relay.
@@ -463,7 +463,7 @@ pub(super) fn segment_span(
 }
 
 impl Segments {
-    /// What the segments of a connection follow, and how often (see [`Plan`]). Every snapshot segment counts: with a
+    /// What the segments of a connection follow, and how often. Every snapshot segment counts: with a
     /// declared key its interval, otherwise the default (`bindObject`).
     #[must_use]
     pub fn watch_plan(&self, connection: &str) -> Plan {

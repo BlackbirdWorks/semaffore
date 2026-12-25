@@ -305,7 +305,7 @@ impl Flusher {
         self.panicked.store(true, Ordering::Relaxed);
     }
 
-    /// The task of the flusher ended: [`ExporterState::state`] says `stopped` from now on.
+    /// The task of the flusher ended: the state of the exporter says `stopped` from now on.
     pub fn stopped(&self) {
         self.stopped.store(true, Ordering::Relaxed);
     }

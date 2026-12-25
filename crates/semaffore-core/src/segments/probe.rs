@@ -54,7 +54,7 @@ pub struct ProbePlan {
 
 impl ProbePlan {
     /// The plan of the segments of one connection: the probes of the namespaces, then the snapshot reads, within
-    /// [`MAX_INIT_PROBES`] (`PlanProbes`).
+    /// 16 (`PlanProbes`).
     ///
     /// # Examples
     ///

@@ -110,7 +110,7 @@ pub fn default_key(prefix: &str, name: &str, layout: Layout) -> String {
 
 /// The key of the metadata hash of a segment: `<prefix>{<name>}:meta` (semaphore `redisproto.MetaKey`).
 ///
-/// An empty prefix is [`DEFAULT_KEY_PREFIX`]. The name is the hash tag, so the metadata of a segment with the default key lands
+/// An empty prefix is `semaphore:segment:`. The name is the hash tag, so the metadata of a segment with the default key lands
 /// in the cluster slot of its set; for the keys layout it is outside the prefix of the member keys.
 #[must_use]
 pub fn meta_key(prefix: &str, name: &str) -> String {

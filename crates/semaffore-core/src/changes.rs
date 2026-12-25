@@ -592,7 +592,7 @@ impl Lane {
     }
 }
 
-/// The changes for those who tell the clients, a lane for each of them. See the [module](self).
+/// The changes for those who tell the clients, a lane for each of them.
 ///
 /// # Examples
 ///

@@ -36,7 +36,7 @@ pub struct ObjectRecord {
 pub struct SetRecord {
     /// Name of the flag set.
     pub name: String,
-    /// Connection of the flag set file, [`BOOTSTRAP_CONNECTION`] for the flag set `default`.
+    /// Connection of the flag set file, `$bootstrap` for the flag set `default`.
     pub connection: String,
     /// Identifies the flag set file (see [`set_id`]).
     pub id: String,
