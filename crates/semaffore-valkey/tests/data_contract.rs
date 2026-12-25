@@ -346,11 +346,14 @@ async fn a_metadata_hash_is_read_as_semaphore_reads_it() {
                 updated_at: meta.updated_at,
                 members: meta.members,
                 pending: meta.pending,
+                writer: Default::default(),
             }),
             (read, _) => panic!("{}: {read} is no answer of a reader", row.name),
         };
         server.hold(row.fields);
-        assert_eq!(store.metadata(&key).await, Ok(vec![want]), "{}", row.name);
+        let read = store.metadata(&key).await;
+        let read = read.map(|all| all.into_iter().map(without_hints).collect::<Vec<_>>());
+        assert_eq!(read, Ok(vec![want]), "{}", row.name);
     }
 }
 
@@ -465,13 +468,35 @@ fn semaphores_metadata_vectors_are_read_as_they_say() {
                 updated_at: vector.want_updated_at,
                 members: vector.want_members,
                 pending: vector.want_pending,
+                writer: Default::default(),
             }),
             other => panic!("{}: {other} is no answer of a reader", vector.name),
         };
-        assert_eq!(decode_meta(&reply), want, "{}", vector.name);
+        let read = decode_meta(&reply);
+        if let MetaRead::Found(meta) = &read {
+            let recorded = |name: &str| vector.hash.get(name).filter(|text| !text.is_empty());
+            assert_eq!(meta.writer.layout.as_ref(), recorded("layout"));
+            assert_eq!(meta.writer.mode.as_ref(), recorded("mode"));
+            assert_eq!(meta.writer.normalize.as_ref(), recorded("normalize"));
+            assert_eq!(meta.writer.format.as_ref(), recorded("format"));
+            let max = recorded("maxIdBytes").and_then(|text| text.parse().ok());
+            assert_eq!(meta.writer.max_id_bytes, max, "{}", vector.name);
+        }
+        assert_eq!(without_hints(read), want, "{}", vector.name);
         replayed += 1;
     }
     assert_eq!(replayed, 12);
+}
+
+/// The rows of the golden files and vectors record no writer hint.
+fn without_hints(read: MetaRead) -> MetaRead {
+    match read {
+        MetaRead::Found(meta) => MetaRead::Found(SdkMeta {
+            writer: Default::default(),
+            ..meta
+        }),
+        other => other,
+    }
 }
 
 fn vectors<T: serde::de::DeserializeOwned>(text: &str) -> Vec<T> {

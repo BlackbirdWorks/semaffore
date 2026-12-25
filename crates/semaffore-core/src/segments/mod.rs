@@ -42,6 +42,7 @@ pub use meta::{ConnState, ConnStates, Due, Plan};
 pub use probe::{MAX_INIT_PROBES, PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
 pub use store::{
     Command, DialState, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead,
+    WriterHints,
 };
 
 use crate::poll;
@@ -741,6 +742,20 @@ struct MetaTable {
     bad: HashSet<String>,
     /// The formats told as not read, to tell each change once.
     unsupported: HashMap<String, Option<u64>>,
+    /// The writer settings that differ, as told, to tell each change once.
+    mismatched: HashMap<String, String>,
+}
+
+/// A setting of the segment writer that differs from the relay's (semaphore `SettingMismatch`): a hint for the
+/// operator, which changes no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingMismatch {
+    /// `layout`, `maxIdBytes`, `mode` or `normalize`.
+    pub field: &'static str,
+    /// What the writer recorded, `invalid` when it is no such setting.
+    pub writer: String,
+    /// What the relay is configured with.
+    pub relay: String,
 }
 
 /// The metadata of a segment as the relay last read it, with `stale` set while the last read failed.
@@ -1549,15 +1564,81 @@ impl Segments {
     /// for a segment with no metadata (written by hand, a declared version, or the read is denied).
     #[must_use]
     pub fn meta_of(&self, name: &str) -> Option<MetaStatus> {
-        // of the binding whose definition these segments took, not of one that was skipped
+        self.of_binding(name, |unit| unit.own_meta_of(name))
+    }
+
+    /// What `read` finds here or in the binding whose definition these segments took, not in one that was skipped.
+    fn of_binding<T>(&self, name: &str, read: impl Fn(&Self) -> Option<T>) -> Option<T> {
         let takes = |unit: &&Arc<Self>| {
             let lookup = self.lookups.get(name).zip(unit.lookups.get(name));
             let snapshot = self.snapshots.get(name).zip(unit.snapshots.get(name));
             lookup.is_some_and(|(own, of)| Arc::ptr_eq(own, of))
                 || snapshot.is_some_and(|(own, of)| Arc::ptr_eq(own, of))
         };
-        self.own_meta_of(name)
-            .or_else(|| self.units.iter().find(takes)?.own_meta_of(name))
+        read(self).or_else(|| read(self.units.iter().find(takes)?))
+    }
+
+    /// The writer settings of `meta` that differ from those of the segment (semaphore `segmentMismatches`), in the
+    /// order of the names of the fields.
+    fn mismatches(&self, name: &str, meta: &SdkMeta) -> Vec<SettingMismatch> {
+        let (layout, mode, normalize) = if let Some(seg) = self.lookups.get(name) {
+            (seg.spec.layout, "lookup", seg.spec.normalize)
+        } else if let Some(snap) = self.snapshots.get(name) {
+            (Layout::Set, "snapshot", snap.spec.normalize)
+        } else {
+            return Vec::new();
+        };
+        // nothing is told of a hash that records no version
+        if meta.version.is_none() {
+            return Vec::new();
+        }
+        let layout = match layout {
+            Layout::Set => "set",
+            Layout::Keys => "keys",
+        };
+        let normalize = match normalize {
+            Normalize::None => "none",
+            Normalize::TrimLower => "trimLower",
+        };
+        let hints = &meta.writer;
+        let max_id = self.max_id.to_string();
+        let max_written = hints.max_id_bytes.map(|bytes| bytes.to_string());
+        [
+            ("layout", hints.layout.as_deref(), layout, ["set", "keys"]),
+            (
+                "maxIdBytes",
+                max_written.as_deref(),
+                max_id.as_str(),
+                [""; 2],
+            ),
+            ("mode", hints.mode.as_deref(), mode, ["snapshot", "lookup"]),
+            (
+                "normalize",
+                hints.normalize.as_deref(),
+                normalize,
+                ["none", "trimLower"],
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(field, writer, relay, known)| {
+            let writer = writer.filter(|writer| *writer != relay)?;
+            let shown = field == "maxIdBytes" || known.contains(&writer);
+            Some(SettingMismatch {
+                field,
+                writer: if shown { writer } else { "invalid" }.to_owned(),
+                relay: relay.to_owned(),
+            })
+        })
+        .collect()
+    }
+
+    /// The label of the format of a segment that is not read for it, and whether the last read failed.
+    fn own_unsupported_of(&self, name: &str) -> Option<(String, bool)> {
+        let table = lock(&self.meta);
+        table.unsupported.get(name).map(|format| {
+            let label = format.map_or_else(|| "invalid".to_owned(), |n| n.to_string());
+            (label, table.failed.contains(name))
+        })
     }
 
     fn own_meta_of(&self, name: &str) -> Option<MetaStatus> {

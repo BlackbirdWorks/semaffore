@@ -474,6 +474,7 @@ async fn the_metadata_of_a_skipped_definition_is_not_told() {
             updated_at: None,
             members: None,
             pending: false,
+            writer: Default::default(),
         }),
     );
     let shared: Arc<dyn Store> = other;

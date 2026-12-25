@@ -50,6 +50,7 @@ fn announced(version: i64) -> MetaRead {
         updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
         members: Some(1),
         pending: false,
+        writer: Default::default(),
     })
 }
 
@@ -89,6 +90,7 @@ async fn a_snapshot_pulls_again_when_the_metadata_version_changes() {
             updated_at: Some("2026-12-20T11:00:00Z".to_owned()),
             members: None,
             pending: false,
+            writer: Default::default(),
         }),
     );
     assert_eq!(pass(&segments).await, 0);
@@ -113,6 +115,7 @@ async fn no_metadata_is_unmanaged_and_behaves_as_before() {
             updated_at: None,
             members: None,
             pending: true,
+            writer: Default::default(),
         }),
     );
     assert_eq!(pass(&segments).await, 0);
@@ -325,4 +328,52 @@ async fn an_unsupported_format_stops_lookups_without_a_store_call_and_drops_cach
     store.remove_meta(META);
     assert_eq!(pass(&segments).await, 0);
     assert_eq!(ask(&segments, "s", "alice").await, Member);
+}
+
+#[tokio::test]
+async fn writer_settings_that_differ_are_told_once_and_shown_until_they_match() {
+    let logs = semaffore_testhelpers::capture_logs();
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    let written = |version: i64, mode: &str, normalize: &str, max: i64| {
+        let MetaRead::Found(mut meta) = announced(version) else {
+            unreachable!()
+        };
+        meta.writer.format = Some("1".to_owned());
+        meta.writer.layout = Some("set".to_owned());
+        meta.writer.mode = Some(mode.to_owned());
+        meta.writer.normalize = Some(normalize.to_owned());
+        meta.writer.max_id_bytes = Some(max);
+        MetaRead::Found(meta)
+    };
+    store.put_meta(META, written(1, "lookup", "shout", 7));
+    let (segments, _) = rig(SNAPSHOT, &store);
+    let told = |line: &str| logs.text().matches(line).count();
+    for _ in 0..2 {
+        assert_eq!(pass(&segments).await, 0);
+    }
+    assert_eq!(
+        told("a segment writer setting differs"),
+        1,
+        "{}",
+        logs.text()
+    );
+    assert!(
+        logs.text()
+            .contains("maxIdBytes:7!=512,mode:lookup!=snapshot,normalize:invalid!=none"),
+        "{}",
+        logs.text()
+    );
+    let shown = segments.info().snapshots.remove(0);
+    assert_eq!(shown.mismatches.len(), 3);
+    assert_eq!(shown.unsupported, None);
+    store.put_meta(META, written(2, "snapshot", "none", 512));
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(told("segment writer settings match"), 1);
+    assert_eq!(segments.info().snapshots.remove(0).mismatches, []);
+    // a format that is not read is shown with its label
+    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    assert_eq!(pass(&segments).await, 0);
+    let shown = segments.info().snapshots.remove(0);
+    assert_eq!(shown.unsupported, Some(("2".to_owned(), false)));
 }

@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use semaffore_core::segments::{Command, MetaRead, Reply, SdkMeta, StoreError};
+use semaffore_core::segments::{Command, MetaRead, Reply, SdkMeta, StoreError, WriterHints};
 
 use crate::{ValkeyValue, reply_error};
 
@@ -338,6 +338,7 @@ pub fn decode_meta(value: &ValkeyValue) -> MetaRead {
                 updated_at: None,
                 members: None,
                 pending,
+                writer: WriterHints::default(),
             })
         } else {
             MetaRead::Absent
@@ -367,7 +368,19 @@ pub fn decode_meta(value: &ValkeyValue) -> MetaRead {
         updated_at: Some(updated.to_string()),
         members,
         pending,
+        writer: WriterHints {
+            format: format.clone(),
+            layout: written(layout.as_ref()),
+            mode: written(mode.as_ref()),
+            normalize: written(normalize.as_ref()),
+            max_id_bytes: max_id_bytes.as_deref().and_then(|text| text.parse().ok()),
+        },
     })
+}
+
+/// A hint of the writer: an empty one says nothing.
+fn written(field: Option<&String>) -> Option<String> {
+    field.filter(|text| !text.is_empty()).cloned()
 }
 
 /// The slot ranges of a `CLUSTER SLOTS` reply and the address of the primary of each. A range that cannot be read is

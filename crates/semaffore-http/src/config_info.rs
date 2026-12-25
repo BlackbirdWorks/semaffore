@@ -204,9 +204,22 @@ struct SdkInfo {
     updated_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     members: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    format: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    mismatches: Vec<Mismatch>,
     version: i64,
     pending: bool,
     stale: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    format_unsupported: bool,
+}
+
+#[derive(Serialize)]
+struct Mismatch {
+    field: &'static str,
+    writer: String,
+    relay: String,
 }
 
 #[derive(Serialize)]
@@ -265,12 +278,24 @@ struct UnknownFields {
 }
 
 fn snapshot_version(state: SnapshotState) -> SnapshotVersionInfo {
-    let (version_source, sdk) = match state.source {
+    let mismatches: Vec<Mismatch> = state
+        .mismatches
+        .into_iter()
+        .map(|m| Mismatch {
+            field: m.field,
+            writer: m.writer,
+            relay: m.relay,
+        })
+        .collect();
+    let (version_source, mut sdk) = match state.source {
         VersionSource::Unversioned => (None, None),
         VersionSource::Key => (Some("key"), None),
         VersionSource::Sdk { meta, stale } => (
             meta.version.map(|_| "sdk"),
             Some(SdkInfo {
+                format: meta.writer.format,
+                mismatches,
+                format_unsupported: false,
                 updated_at: meta.updated_at,
                 members: meta.members,
                 version: meta.version.unwrap_or_default(),
@@ -279,6 +304,19 @@ fn snapshot_version(state: SnapshotState) -> SnapshotVersionInfo {
             }),
         ),
     };
+    // semaphore: a format that is not read is no source of a version
+    if let Some((format, stale)) = state.unsupported {
+        sdk = Some(SdkInfo {
+            format: Some(format),
+            mismatches: Vec::new(),
+            format_unsupported: true,
+            updated_at: None,
+            members: None,
+            version: 0,
+            pending: false,
+            stale,
+        });
+    }
     SnapshotVersionInfo {
         name: state.name,
         version_source,

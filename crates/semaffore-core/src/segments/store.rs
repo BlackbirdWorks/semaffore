@@ -44,6 +44,23 @@ pub struct SdkMeta {
     pub members: Option<i64>,
     /// A change is begun and not yet announced.
     pub pending: bool,
+    /// The settings the writer says it wrote under: told, never used for an answer.
+    pub writer: WriterHints,
+}
+
+/// The settings of the segment writer as it recorded them; `None` for one it did not record.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WriterHints {
+    /// The format of the metadata, `1` when it is written.
+    pub format: Option<String>,
+    /// `set` or `keys`.
+    pub layout: Option<String>,
+    /// `snapshot` or `lookup`.
+    pub mode: Option<String>,
+    /// `none` or `trimLower`.
+    pub normalize: Option<String>,
+    /// The limit of an id in bytes.
+    pub max_id_bytes: Option<i64>,
 }
 
 impl SdkMeta {
@@ -60,6 +77,7 @@ impl SdkMeta {
     ///     updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
     ///     members: Some(42),
     ///     pending: false,
+    ///     writer: Default::default(),
     /// };
     /// assert_eq!(meta.token().as_deref(), Some("m:3:2026-12-20T10:00:00Z"));
     /// ```

@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use super::{
-    BreakerState, FileId, SdkMeta, SegmentConflict, Segments, SnapshotSegment, SnapshotVersion,
-    Store,
+    BreakerState, FileId, SdkMeta, SegmentConflict, Segments, SettingMismatch, SnapshotSegment,
+    SnapshotVersion, Store,
 };
 
 /// The segment stores of the connections, by name.
@@ -48,6 +48,10 @@ pub struct SnapshotState {
     pub name: String,
     /// Where its version comes from.
     pub source: VersionSource,
+    /// The writer settings that differ from the relay's.
+    pub mismatches: Vec<SettingMismatch>,
+    /// The format of its metadata when it is not read, and whether the last read failed.
+    pub unsupported: Option<(String, bool)>,
 }
 
 /// The served dynamic segments of one flag set by state (semaphore `View.Health` and `SnapshotStatus`).
@@ -249,6 +253,13 @@ impl Segments {
             .iter()
             .map(|(name, snap)| SnapshotState {
                 name: name.clone(),
+                mismatches: snap
+                    .spec
+                    .meta_key
+                    .as_ref()
+                    .and_then(|_| self.meta_of(name))
+                    .map_or_else(Vec::new, |status| self.mismatches(name, &status.meta)),
+                unsupported: self.of_binding(name, |unit| unit.own_unsupported_of(name)),
                 source: match snap.spec.version {
                     SnapshotVersion::Key(_) => VersionSource::Key,
                     SnapshotVersion::Fixed | SnapshotVersion::Always => snap

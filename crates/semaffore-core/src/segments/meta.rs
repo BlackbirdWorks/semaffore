@@ -1092,6 +1092,24 @@ impl Segments {
                 }
             }
         }
+        // as for the format, a read that failed says nothing of the writer's settings
+        for (name, _) in segs.iter().filter(|(name, _)| !failed.contains(name)) {
+            let differ = seen.get(name).map(|meta| self.mismatches(name, meta));
+            let told = differ
+                .unwrap_or_default()
+                .iter()
+                .map(|m| format!("{}:{}!={}", m.field, m.writer, m.relay))
+                .collect::<Vec<_>>()
+                .join(",");
+            if told.is_empty() {
+                let recorded = seen.get(name).is_some_and(|meta| meta.version.is_some());
+                if table.mismatched.remove(name).is_some() && recorded {
+                    tracing::info!(connection = %connection, segment = %name, "segment writer settings match the relay configuration again");
+                }
+            } else if table.mismatched.insert(name.clone(), told.clone()).as_ref() != Some(&told) {
+                tracing::warn!(connection = %connection, segment = %name, mismatches = %told, "a segment writer setting differs from the relay configuration");
+            }
+        }
         for (name, _) in segs {
             table.seen.remove(name);
             table.failed.remove(name);
