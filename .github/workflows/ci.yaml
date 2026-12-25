@@ -15,8 +15,8 @@ concurrency:
 env:
   # The toolkit release every toolkit action downloads, and the SHA-256 of its checksums.txt.
   # To update both: docs/releasing.md, "The toolkit pin".
-  TOOLKIT_VERSION: v0.2.2
-  TOOLKIT_CHECKSUMS_SHA256: d38d29f3102ccc0224c344e53ee249a33a898c94954d3330439145902239f08e
+  TOOLKIT_VERSION: v0.2.3
+  TOOLKIT_CHECKSUMS_SHA256: 10e940430dc0e1607bbb3018ae203d669c42d8823b97fdbd4e1c0d2ba69384d6
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
@@ -106,7 +106,7 @@ jobs:
         run: rustup component add llvm-tools-preview
       # into the cargo bin folder: cargo looks there first, also before a copy the cache restored
       - name: Install cargo-llvm-cov
-        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        uses: BlackbirdWorks/toolkit/actions/tool-install@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -152,7 +152,7 @@ jobs:
         run: rustup component add llvm-tools-preview
       # into the cargo bin folder: cargo looks there first, also before a copy the cache restored
       - name: Install cargo-llvm-cov
-        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        uses: BlackbirdWorks/toolkit/actions/tool-install@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -219,7 +219,7 @@ jobs:
         run: rustup component add llvm-tools-preview
       # into the cargo bin folder: cargo looks there first, also before a copy the cache restored
       - name: Install cargo-llvm-cov
-        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        uses: BlackbirdWorks/toolkit/actions/tool-install@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -227,11 +227,18 @@ jobs:
           manifest: .github/tools.yaml
           tools: cargo-llvm-cov
           dest: /home/runner/.cargo/bin
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Pull the images
         run: |
           # gopherstack 1.10.4 and valkey 9.1, by digest
-          docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
-          docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
+          toolkit docker pull --fail-on-error \
+            ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302 \
+            docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Test against the emulators
         run: .github/ci-scripts/coverage.sh emulator "$RUNNER_TEMP/lcov.info"
       - name: Keep the line coverage for the job `coverage`
@@ -265,7 +272,7 @@ jobs:
         run: rustup component add llvm-tools-preview
       # into the cargo bin folder: cargo looks there first, also before a copy the cache restored
       - name: Install cargo-llvm-cov
-        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        uses: BlackbirdWorks/toolkit/actions/tool-install@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -279,12 +286,19 @@ jobs:
         with:
           go-version-file: tools/sdkwriter/go.mod
           cache-dependency-path: tools/sdkwriter/go.sum
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Pull the images
         run: |
           # semaphore v1.15.0, gopherstack 1.10.4 and valkey 9.1, by digest
-          docker pull ghcr.io/blackbirdworks/semaphore@sha256:d610110b56daf391af9ac65ae1cd695f08247ae6eee61db6aaa0b9ecc3a40523
-          docker pull ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302
-          docker pull docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
+          toolkit docker pull --fail-on-error \
+            ghcr.io/blackbirdworks/semaphore@sha256:d610110b56daf391af9ac65ae1cd695f08247ae6eee61db6aaa0b9ecc3a40523 \
+            ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302 \
+            docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Compare the two relays
         run: .github/ci-scripts/coverage.sh differential "$RUNNER_TEMP/lcov.info"
       - name: Keep the line coverage for the job `coverage`
@@ -310,7 +324,7 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Install cargo-deny
-        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        uses: BlackbirdWorks/toolkit/actions/tool-install@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -341,7 +355,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install gitleaks
-        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        uses: BlackbirdWorks/toolkit/actions/tool-install@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -389,7 +403,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install actionlint
-        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        uses: BlackbirdWorks/toolkit/actions/tool-install@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -398,8 +412,6 @@ jobs:
           tools: actionlint
       - name: Lint the workflows
         run: actionlint -color
-      - name: Test the repo-specific scripts (pgo-train, pgo-step, pgo-report)
-        run: bash .github/ci-scripts/test-release-scripts.sh
 
   # Workflow security audit; offline, so it needs no token.
   zizmor:
@@ -414,7 +426,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install zizmor
-        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        uses: BlackbirdWorks/toolkit/actions/tool-install@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -424,7 +436,7 @@ jobs:
       - name: Audit the workflows
         run: zizmor --offline --no-progress .github
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        uses: BlackbirdWorks/toolkit/actions/setup@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -456,7 +468,7 @@ jobs:
       - name: Check fuzz formatting
         run: cargo +nightly fmt --manifest-path fuzz/Cargo.toml --all --check
       - name: Install cargo-fuzz
-        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        uses: BlackbirdWorks/toolkit/actions/tool-install@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -473,7 +485,7 @@ jobs:
       # fuzz/ is an excluded workspace whose path dependencies track crates/*; omitting --locked avoids breaking
       # unrelated PRs that add dependencies to workspace crates, while fuzz/Cargo.lock stays checked in for Dependabot.
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        uses: BlackbirdWorks/toolkit/actions/setup@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -510,7 +522,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        uses: BlackbirdWorks/toolkit/actions/setup@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -561,7 +573,7 @@ jobs:
     permissions: {}
     steps:
       - name: Require every job to have succeeded
-        uses: BlackbirdWorks/toolkit/actions/ci-ok@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        uses: BlackbirdWorks/toolkit/actions/ci-ok@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}

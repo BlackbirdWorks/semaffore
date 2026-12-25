@@ -31,7 +31,7 @@ public is refused. Only when `publish` failed, re-run the failed job of the same
 
 A release builds each binary with profile-guided optimisation (PGO). The profile comes from a fixed training workload
 against a relay with an S3 emulator and Valkey: `bench/compare/train.py` holds the request mix.
-No profile is committed: each release gathers its own (`.github/ci-scripts/pgo-train.sh`).
+`toolkit rust pgo` runs it as `.github/pgo-workload.yaml` says. No profile is committed: each release gathers its own.
 
 | Binary | Instrumented build | Training run | Optimised build | Optimised binary answers the workload |
 |---|---|---|---|---|
@@ -42,8 +42,8 @@ Both builds of a target use the same builder (`cargo zigbuild` in a release) on 
 scripts and procedural macros get other metadata hashes from another builder or host, and so do the symbol names of
 the crates that use them. Such a profile matches nothing, and the compiler says nothing by default.
 
-The optimised build therefore counts the workspace functions that have no record in the profile. Above the limit in the
-script the build counts as failed, and the plain binary ships.
+The optimised build therefore counts the workspace functions that have no record in the profile. Above 200 of them
+the build counts as failed, and the plain binary ships.
 
 The plain build is made first, and only a finished, checked optimised binary replaces it. The amd64 one is replaced
 when the optimised build has answered the whole training workload. The arm64 one cannot run where it is built: the
@@ -66,7 +66,7 @@ builds and checks the same way and publishes nothing; it lists the size and SHA-
 optimised binary is not bit-for-bit reproducible, because each profile run differs a little; signatures, attestations
 and SBOMs are made of the file that is published.
 
-To build one yourself (Docker, the aws CLI and `rustup component add llvm-tools-preview`):
+To build one yourself (`toolkit` of the pinned version, Docker, the aws CLI and `rustup component add llvm-tools-preview`):
 
 ```sh
 task pgo    # fresh profile and optimised binary for this machine in target/pgo
