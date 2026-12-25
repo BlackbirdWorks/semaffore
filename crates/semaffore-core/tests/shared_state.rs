@@ -11,7 +11,7 @@ use std::time::Duration;
 use semaffore_core::poll::{MetaWatch, run_meta_watch};
 use semaffore_core::segments::{
     Bindings, CallBound, ConnStates, Due, FileId, MetaRead, Normalize, PassLines, SdkMeta,
-    SegmentSetup, Segments, Store, VersionSource,
+    SegmentSetup, Segments, Store, VersionSource, WriterHints,
 };
 use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
 use semaffore_core::trace::Trace;
@@ -474,7 +474,7 @@ async fn the_metadata_of_a_skipped_definition_is_not_told() {
             updated_at: None,
             members: None,
             pending: false,
-            writer: semaffore_core::segments::WriterHints::default(),
+            writer: WriterHints::default(),
         }),
     );
     let shared: Arc<dyn Store> = other;
@@ -572,7 +572,6 @@ async fn flag_sets_that_become_ready_at_once_load_a_shared_snapshot_once() {
         },
     ] {
         let rig = rig();
-        rig.store.set_down(case.down);
         let body = semaffore_testhelpers::segments_file(
             "segments:\n  - {name: snap, connection: v, mode: snapshot}\n",
         );
@@ -584,6 +583,10 @@ async fn flag_sets_that_become_ready_at_once_load_a_shared_snapshot_once() {
                 .checked_by_object(&rig.setup, &files)
         };
         let (first, second) = (build(), build());
+        // as a build does: the metadata is read first; the store fails for the sets only
+        first.follow_meta().await;
+        second.follow_meta().await;
+        rig.store.set_down(case.down);
         let failed = tokio::join!(first.refresh(), second.refresh());
         assert_eq!(rig.store.set_reads(), 1, "{}", case.name);
         assert_eq!(failed, (case.failed, case.failed), "{}", case.name);
@@ -880,4 +883,84 @@ async fn a_failed_first_metadata_read_is_counted_besides_a_skipped_one() {
     rig.store.let_go();
     reader.await.unwrap();
     assert_eq!(unread, 1);
+}
+
+#[tokio::test]
+async fn a_segment_that_is_taken_again_is_told_of_what_its_metadata_says_again() {
+    struct Case {
+        name: &'static str,
+        meta: MetaRead,
+        line: &'static str,
+    }
+    let other_mode = MetaRead::Found(SdkMeta {
+        version: Some(1),
+        updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
+        members: Some(1),
+        pending: false,
+        writer: WriterHints {
+            mode: Some("snapshot".to_owned()),
+            ..WriterHints::default()
+        },
+    });
+    for case in [
+        Case {
+            name: "an unsupported format",
+            meta: MetaRead::Unsupported(Some(2)),
+            line: "a segment uses an unsupported metadata format",
+        },
+        Case {
+            name: "a writer setting that differs",
+            meta: other_mode,
+            line: "a segment writer setting differs from the relay configuration",
+        },
+    ] {
+        let rig = rig();
+        rig.store
+            .put_meta("semaphore:segment:{held}:meta", case.meta);
+        let logs = semaffore_testhelpers::capture_logs();
+        let kept = listing(&rig.setup, &[("a.yaml", STATIC), ("b.yaml", FILE)]).await;
+        let registry = Arc::new(Registry::new());
+        let waiter = Arc::new(ManualWaiter::default());
+        let passes = Arc::new(Passes::default());
+        let (stop, stopped) = watch::channel(false);
+        let watched = MetaWatch {
+            connection: "v".to_owned(),
+            registry: Arc::clone(&registry),
+            on_pass: passes.hook(),
+            tracer: None,
+        };
+        let task = tokio::spawn({
+            let waiter = Arc::clone(&waiter);
+            async move {
+                run_meta_watch(watched, waiter.as_ref(), |_| Duration::ZERO, stopped).await;
+            }
+        });
+        while waiter.waits() < 1 {
+            tokio::task::yield_now().await;
+        }
+        for (holding, told) in [("first holder", 1), ("after the release", 2)] {
+            let holder = listing(&rig.setup, &[("b.yaml", FILE)]).await;
+            for served in [serving(&[&kept, &holder]), serving(&[&kept])] {
+                registry.store(served);
+                for _ in 0..120 {
+                    let next = waiter.waits().saturating_add(1);
+                    waiter.tick();
+                    while waiter.waits() < next {
+                        tokio::task::yield_now().await;
+                    }
+                    passes.idle().await;
+                }
+            }
+            assert_eq!(
+                logs.lines_with(case.line),
+                told,
+                "{}, {holding}: {}",
+                case.name,
+                logs.text()
+            );
+            drop(holder);
+        }
+        stop.send(true).unwrap();
+        task.await.unwrap();
+    }
 }

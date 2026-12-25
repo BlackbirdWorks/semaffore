@@ -5104,7 +5104,7 @@ impl Loader {
 
     /// semaphore `polling`, `lane.failed` and the end of a good pass: a pass that could not read all of its places is
     /// told once until what it lacks changes, and the first pass that reads all of them again is told too.
-    fn tell_pass(&mut self) {
+    fn tell_pass(&mut self, nothing_listed: bool) {
         let places = self.unlisted.iter().zip(&self.listing_failures);
         let mut trouble: Vec<String> = places
             // an entry of a flag set is a problem of that flag set, not a place of the pass
@@ -5123,7 +5123,7 @@ impl Loader {
         if self.unread.told.as_ref() == Some(&error) {
             return;
         }
-        if self.nothing_listed() {
+        if nothing_listed {
             tracing::warn!(
                 component = "flagsource",
                 error = %error,
@@ -5985,7 +5985,7 @@ impl Loader {
         }
         let mut out = self.published.clone()?;
         self.tell_listing_failures();
-        self.tell_pass();
+        self.tell_pass(self.nothing_listed());
         let (unread, degraded) = self.health(failures);
         out.unread = unread;
         out.degraded = degraded;
@@ -6244,7 +6244,8 @@ impl Loader {
         }
         self.revoked_names = revoked_names;
         self.end_round();
-        self.tell_pass();
+        // as asked after discovery: an entry that fails later is no place of the pass
+        self.tell_pass(unlisted);
         // a revoked file was read and has no flag set: what another owner holds for it goes too
         let revoked = self.set_files.iter().filter(|(_, c)| c.revoked);
         skipped.extend(revoked.map(|(id, _)| id.clone()));

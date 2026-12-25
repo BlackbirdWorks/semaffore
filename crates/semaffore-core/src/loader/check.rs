@@ -11,8 +11,8 @@ use semaffore_config::{
 use semaffore_eval::{FindingKind, validate_flag_file};
 
 use super::{
-    FileKind, Loader, ObjectId, Problem, ProblemKind, REJECTED_DEFINITIONS, UNDEFINED_SEGMENT,
-    is_listed, told_as,
+    FileKind, Loader, MAX_PREFIX_KEYS, ObjectId, Problem, ProblemKind, REJECTED_DEFINITIONS,
+    UNDEFINED_SEGMENT, is_listed, told_as,
 };
 use crate::state::DEFINED_TWICE;
 
@@ -356,11 +356,17 @@ impl Loader {
             } else {
                 let mut prefix = entry.prefix.unwrap_or_default();
                 as_folder(&mut prefix);
-                let Ok(objects) = source.list(&prefix).await else {
+                // under the bound of a load: a prefix over it refuses the set, and none of its files is read
+                let Ok(objects) = source.list_bounded(&prefix, MAX_PREFIX_KEYS).await.0 else {
                     let text = format!("{list}: a prefix of the list cannot be listed");
                     found.push(Finding::problem(&self.file_of(set), text));
                     continue;
                 };
+                if objects.len() > MAX_PREFIX_KEYS {
+                    let text = format!("{list}: a prefix holds more than {MAX_PREFIX_KEYS} keys");
+                    found.push(Finding::problem(&self.file_of(set), text));
+                    continue;
+                }
                 // as the relay lists a prefix: no hidden file, nothing that is not named as YAML
                 objects
                     .into_iter()

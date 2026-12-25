@@ -789,6 +789,8 @@ struct MetaTable {
     unsupported: HashMap<String, Option<u64>>,
     /// The writer settings that differ, as told, to tell each change once.
     mismatched: HashMap<String, String>,
+    /// Segments whose metadata read was answered at least once: until then the format of a set is not known.
+    answered: HashSet<String>,
 }
 
 /// A setting of the segment writer that differs from the relay's (semaphore `SettingMismatch`): a hint for the
@@ -1167,11 +1169,15 @@ impl Segments {
         let Some(connection) = connection else {
             return;
         };
+        self.set_unsupported(name, false);
         {
             let mut table = lock(&self.meta);
             table.seen.remove(name);
             table.failed.remove(name);
             table.bad.remove(name);
+            table.unsupported.remove(name);
+            table.mismatched.remove(name);
+            table.answered.remove(name);
         }
         if let Some(watch) = lock(&self.watch).get_mut(connection) {
             watch.last_ok.remove(name);
@@ -1700,13 +1706,6 @@ impl Segments {
     /// The version token of a segment that follows the metadata: `None` when it has no announced metadata, the error
     /// when the read of the last pass failed (what was read before is never a fresh token).
     fn meta_version(&self, name: &str) -> Result<Option<String>, StoreError> {
-        // a connection that denies the read keeps no token (semaphore `disableMeta` clears the state of every segment
-        // of the provider): the set is read in full, also for a flag set that did not see the denial itself
-        if let Some(snap) = self.snapshots.get(name)
-            && snap.state.is_off()
-        {
-            return Ok(None);
-        }
         let table = lock(&self.meta);
         if table.failed.contains(name) {
             return Err(StoreError::Unavailable);
@@ -1747,7 +1746,7 @@ impl Segments {
                 };
                 store.version(key).await?
             }
-            SnapshotVersion::Always if snap.spec.meta_key.is_some() => self.meta_version(name)?,
+            SnapshotVersion::Always if snap.spec.meta_key.is_some() => self.snapshot_token(name)?,
             SnapshotVersion::Always | SnapshotVersion::Fixed => None,
         };
         self.load_snapshot(snap, version).await

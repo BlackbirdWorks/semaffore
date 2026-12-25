@@ -1572,3 +1572,30 @@ async fn a_source_with_only_a_connection_is_the_whole_connection() {
         "{invalid:?}"
     );
 }
+
+/// A prefix that a refused flag set file names is read under the bound of a load: over it none of its files is read.
+#[test]
+fn check_reads_no_file_of_a_prefix_of_a_refused_set_file_that_is_over_the_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "flagsets/a.yaml",
+        "apiKeys: []\ncolour: red\nflags:\n  - prefix: more\n",
+    );
+    for at in 0..=1000 {
+        write(dir.path(), &format!("more/{at}.yaml"), "f: 7\n");
+    }
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let of_prefix: Vec<&str> = ran
+        .err
+        .lines()
+        .filter(|line| line.contains("more"))
+        .collect();
+    assert_eq!(
+        of_prefix,
+        ["error: flagsets/a.yaml: flags: a prefix holds more than 1000 keys"]
+    );
+    assert_eq!(ran.code, Some(1));
+}

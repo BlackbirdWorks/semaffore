@@ -1199,6 +1199,7 @@ async fn a_failed_pass_and_its_recovery_are_told_once() {
         Read,
         Listing,
         Object,
+        EntryAndRead,
     }
     struct Case {
         name: &'static str,
@@ -1229,6 +1230,13 @@ async fn a_failed_pass_and_its_recovery_are_told_once() {
             line: "",
             error: "",
         },
+        Case {
+            name: "a prefix of a set file cannot be listed and an object cannot be read",
+            by_key: false,
+            broken: Broken::EntryAndRead,
+            line: PART,
+            error: "polling: pass failed: cannot read the connection flags: ",
+        },
     ] {
         let log = capture_logs();
         let mut rig = if case.by_key {
@@ -1240,7 +1248,15 @@ async fn a_failed_pass_and_its_recovery_are_told_once() {
         let named = "k:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
         rig.files
             .put("k.yaml", if case.by_key { named } else { set });
-        rig.files.put("flagsets/s00.yaml", set);
+        let with_entry =
+            "name: a\napiKeys: [key-of-a]\nflags:\n  - key: f.yaml\n  - prefix: extra/\n";
+        let listed = match case.broken {
+            Broken::EntryAndRead => with_entry,
+            Broken::Read | Broken::Listing | Broken::Object => set,
+        };
+        rig.files.put("flagsets/s00.yaml", listed);
+        rig.files.put("extra/x.yaml", named);
+        rig.files.put("f.yaml", named);
         rig.pass().await;
         let told = |line: &str| log.lines_with(line);
         assert_eq!((told(PART), told(WHOLE), told(RECOVERED)), (0, 0, 0));
@@ -1249,7 +1265,16 @@ async fn a_failed_pass_and_its_recovery_are_told_once() {
             Broken::Read => (&files.failing, "k.yaml"),
             Broken::Listing => (&files.denied, "flagsets/"),
             Broken::Object => (&files.denied, "k.yaml"),
+            Broken::EntryAndRead => (&files.denied, "extra/"),
         };
+        if matches!(case.broken, Broken::EntryAndRead) {
+            // a new version, so that it is read again, and the read fails
+            files.put(
+                "f.yaml",
+                "j:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+            );
+            files.failing.lock().unwrap().insert("f.yaml".to_owned());
+        }
         held.lock().unwrap().insert(key.to_owned());
         for _ in 0..3 {
             rig.pass().await;
@@ -1277,6 +1302,7 @@ async fn a_failed_pass_and_its_recovery_are_told_once() {
             );
         }
         held.lock().unwrap().clear();
+        files.failing.lock().unwrap().clear();
         for _ in 0..3 {
             rig.pass().await;
         }

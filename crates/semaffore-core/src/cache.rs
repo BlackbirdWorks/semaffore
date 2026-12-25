@@ -201,8 +201,10 @@ pub(crate) async fn run_writer(
         // valid or without its claim leaves the copy although another source is unread. A source that is down takes
         // nothing away while its restored flag sets are served. The `flags` block is the exception: cut at the start
         // bound, it is served no more and leaves the copy too, as in semaphore. Only a save that fails leaves an older
-        // copy, and it is tried again after each pass and at the stop. (semaphore does not wait for an unread source
-        // either, #838.)
+        // copy: it is tried again after 0, 1, 3, 7 ... passes, at most `MOST_PASSES` apart, while the content stays the
+        // same, at once when the content changes and always at the stop; content that no try can save waits for a
+        // change. So an older copy, which may still accept an API key that was removed, can stay on disk for up to
+        // `MOST_PASSES` passes after the disk works again. (semaphore does not wait for an unread source either, #838.)
         let now: Vec<Arc<SetRecord>> = registry
             .load()
             .sets()

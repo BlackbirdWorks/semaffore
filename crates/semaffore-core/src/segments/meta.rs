@@ -616,7 +616,8 @@ impl Segments {
         for unit in &self.units {
             // once for the binding, however many flag sets take it; the watcher reads it from then on. A read that
             // was skipped, the connection being read, is left to a later build too
-            if !unit.followed_first.load(Ordering::Acquire) {
+            // and again while the format of one of its snapshot sets is not known
+            if !unit.followed_first.load(Ordering::Acquire) || unit.has_unanswered_snapshot() {
                 let (failed, ran) = unit.follow_own_meta().await;
                 unread = unread.saturating_add(failed);
                 unit.followed_first.store(ran, Ordering::Release);
@@ -911,7 +912,9 @@ impl Segments {
                 continue;
             }
             // taken by a flag set while the versions were read: this pass did not ask about it, the next one does
-            if read.is_none() && matches!(snap.spec.version, SnapshotVersion::Key(_)) {
+            if (read.is_none() && matches!(snap.spec.version, SnapshotVersion::Key(_)))
+                || !self.metadata_asked(name, snap)
+            {
                 continue;
             }
             let class = match self.decide(name, snap, read) {
@@ -956,7 +959,7 @@ impl Segments {
                 Some(Ok(token)) => token,
                 Some(Err(_)) | None => return Refresh::Failed,
             },
-            (SnapshotVersion::Always, Some(_)) => match self.meta_version(name) {
+            (SnapshotVersion::Always, Some(_)) => match self.snapshot_token(name) {
                 Ok(Some(token)) => Some(token),
                 Ok(None) => return Refresh::Pull(None),
                 Err(_) => return Refresh::Failed,
@@ -971,6 +974,46 @@ impl Segments {
         } else {
             Refresh::Pull(token)
         }
+    }
+
+    /// Whether the metadata of a snapshot segment that follows it has a say on the set: it was answered, its read
+    /// failed, or the connection denies it.
+    fn metadata_asked(&self, name: &str, snap: &super::SnapshotSegment) -> bool {
+        if !matches!(snap.spec.version, SnapshotVersion::Always) || snap.spec.meta_key.is_none() {
+            return true;
+        }
+        if snap.state.is_off() {
+            return true;
+        }
+        let table = lock(&self.meta);
+        table.answered.contains(name) || table.failed.contains(name)
+    }
+
+    fn has_unanswered_snapshot(&self) -> bool {
+        self.used_snapshots()
+            .any(|(name, snap)| !self.metadata_asked(name, snap))
+    }
+
+    /// The version token a snapshot segment that follows the metadata is pulled under. An error, so that nothing is
+    /// pulled, while the format of the set is not known to be one that is read here: not answered yet (the build skips
+    /// a connection that is being read), a failed read, or an unsupported format.
+    pub(super) fn snapshot_token(&self, name: &str) -> Result<Option<String>, StoreError> {
+        // a connection that denies the read keeps no token: the set is read in full (semaphore `disableMeta`)
+        if self
+            .snapshots
+            .get(name)
+            .is_some_and(|snap| snap.state.is_off())
+        {
+            return Ok(None);
+        }
+        let table = lock(&self.meta);
+        if table.unsupported.contains_key(name) {
+            return Err(StoreError::Protocol);
+        }
+        if table.failed.contains(name) || !table.answered.contains(name) {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(table.seen.get(name).and_then(SdkMeta::token))
     }
 
     /// The lines of the failures of a tick, each told once as often as semaphore does.
@@ -1146,6 +1189,9 @@ impl Segments {
             table.seen.remove(name);
             table.failed.remove(name);
             table.bad.remove(name);
+            if !failed.contains(name) {
+                table.answered.insert(name.clone());
+            }
         }
         table.seen.extend(seen);
         table.failed.extend(failed);
@@ -1154,7 +1200,7 @@ impl Segments {
 
     /// A segment in a format that is not read drops what was answered and held for it, so nothing of it is served;
     /// once the format is read again its held set is due at once. A snapshot keeps its last good set.
-    fn set_unsupported(&self, name: &str, unsupported: bool) {
+    pub(super) fn set_unsupported(&self, name: &str, unsupported: bool) {
         if let Some(snap) = self.snapshots.get(name) {
             snap.unsupported.store(unsupported, Ordering::Release);
         }
