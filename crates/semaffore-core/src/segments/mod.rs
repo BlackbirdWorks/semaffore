@@ -753,33 +753,95 @@ pub struct Prefetched {
     tally: Tally,
 }
 
-/// Answers by id, then by segment name, so a lookup borrows both and an id, which comes from the request, is held once
-/// however many segments are asked about it.
-#[derive(Debug, Default)]
-struct Answers(HashMap<String, HashMap<String, SegmentAnswer>>);
+/// Up to this many answers are kept in a list and found by a scan, as semaphore's `smallBatch`: the few lookups of one
+/// flag cost no hashed collection.
+const SMALL_BATCH: usize = 8;
+
+/// The answers of one prefetch. A list while they are few; above [`SMALL_BATCH`] by id, then by segment name, so a
+/// lookup borrows both and an id, which comes from the request, is held once however many segments are asked about it.
+#[derive(Debug)]
+enum Answers {
+    Few(Vec<(String, String, SegmentAnswer)>),
+    Many(HashMap<String, HashMap<String, SegmentAnswer>>),
+}
+
+impl Default for Answers {
+    fn default() -> Self {
+        Self::Few(Vec::new())
+    }
+}
 
 impl Answers {
     fn get(&self, segment: &str, id: &str) -> Option<&SegmentAnswer> {
-        self.0.get(id)?.get(segment)
+        match self {
+            Self::Few(list) => list
+                .iter()
+                .find(|(of, name, _)| of == id && name == segment)
+                .map(|(_, _, answer)| answer),
+            Self::Many(map) => map.get(id)?.get(segment),
+        }
     }
 
     fn insert(&mut self, segment: &str, id: &str, answer: SegmentAnswer) {
-        if let Some(segments) = self.0.get_mut(id) {
-            segments.insert(segment.to_owned(), answer);
-        } else {
-            let segments = HashMap::from([(segment.to_owned(), answer)]);
-            self.0.insert(id.to_owned(), segments);
+        match self {
+            Self::Few(list) => {
+                if let Some(held) = list
+                    .iter_mut()
+                    .find(|(of, name, _)| of == id && name == segment)
+                {
+                    held.2 = answer;
+                } else if list.len() < SMALL_BATCH {
+                    list.push((id.to_owned(), segment.to_owned(), answer));
+                } else {
+                    let mut map: HashMap<String, HashMap<String, SegmentAnswer>> = HashMap::new();
+                    for (of, name, answer) in list.drain(..) {
+                        map.entry(of).or_default().insert(name, answer);
+                    }
+                    *self = Self::Many(map);
+                    self.insert(segment, id, answer);
+                }
+            }
+            Self::Many(map) => {
+                if let Some(segments) = map.get_mut(id) {
+                    segments.insert(segment.to_owned(), answer);
+                } else {
+                    let segments = HashMap::from([(segment.to_owned(), answer)]);
+                    map.insert(id.to_owned(), segments);
+                }
+            }
         }
     }
 
     fn extend(&mut self, other: Self) {
-        for (id, segments) in other.0 {
-            self.0.entry(id).or_default().extend(segments);
+        match other {
+            Self::Few(list) => {
+                for (id, segment, answer) in list {
+                    self.insert(&segment, &id, answer);
+                }
+            }
+            Self::Many(map) => {
+                for (id, segments) in map {
+                    for (segment, answer) in segments {
+                        self.insert(&segment, &id, answer);
+                    }
+                }
+            }
         }
     }
 
     fn values(&self) -> impl Iterator<Item = &SegmentAnswer> {
-        self.0.values().flat_map(HashMap::values)
+        let (few, many) = match self {
+            Self::Few(list) => (Some(list), None),
+            Self::Many(map) => (None, Some(map)),
+        };
+        few.into_iter()
+            .flatten()
+            .map(|(_, _, answer)| answer)
+            .chain(
+                many.into_iter()
+                    .flat_map(HashMap::values)
+                    .flat_map(HashMap::values),
+            )
     }
 }
 
@@ -1486,6 +1548,25 @@ impl Segments {
         ctx: &EvalContext<'_>,
         trace: &Trace,
     ) -> Prefetched {
+        let terms: Vec<&SegmentTerm> = terms.into_iter().collect();
+        let id_of = |path| subject_of(ctx, path).as_ref().and_then(segment_id);
+        // a few terms are compared with each other: no hashed collection for the usual single flag
+        if terms.len() <= SMALL_BATCH {
+            let mut ids: Vec<(&str, String)> = Vec::with_capacity(terms.len());
+            for term in terms {
+                if !self.defines(&term.name) {
+                    continue;
+                }
+                if let Some(id) = id_of(&term.path)
+                    && !ids.iter().any(|(name, of)| *name == term.name && *of == id)
+                {
+                    ids.push((&term.name, id));
+                }
+            }
+            let wanted: Vec<(&str, &str)> =
+                ids.iter().map(|(name, id)| (*name, id.as_str())).collect();
+            return self.prefetch_traced(&wanted, trace).await;
+        }
         // many flags name the same term, and many segments the same attribute: each attribute is read once
         let mut seen: HashSet<&SegmentTerm> = HashSet::new();
         let mut subjects = HashMap::new();
@@ -1494,7 +1575,7 @@ impl Segments {
             if seen.insert(term) && self.defines(&term.name) {
                 subjects
                     .entry(&term.path)
-                    .or_insert_with(|| subject_of(ctx, &term.path).as_ref().and_then(segment_id));
+                    .or_insert_with(|| id_of(&term.path));
                 named.push(term);
             }
         }

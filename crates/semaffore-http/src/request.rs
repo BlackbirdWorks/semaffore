@@ -63,8 +63,10 @@ fn decode<T>(body: &[u8], shape: impl for<'de> Visitor<'de, Value = T>) -> Resul
 /// Every invalid byte is one U+FFFD, as Go decodes a string (`utf8.DecodeRune` gives width 1 for an invalid byte),
 /// where `String::from_utf8_lossy` replaces a cut sequence by one.
 pub(crate) fn utf8_lossy_per_byte(bytes: &[u8]) -> Cow<'_, str> {
-    let Err(first) = std::str::from_utf8(bytes) else {
-        return String::from_utf8_lossy(bytes);
+    // checked once: a body that is text is borrowed as it is
+    let first = match std::str::from_utf8(bytes) {
+        Ok(text) => return Cow::Borrowed(text),
+        Err(first) => first,
     };
     let mut out = String::with_capacity(bytes.len());
     let mut rest = bytes;
