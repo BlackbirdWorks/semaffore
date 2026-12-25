@@ -1423,11 +1423,14 @@ async fn the_bound_on_the_conflict_lines_is_over_all_flag_sets() {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "f.yaml", FLAG_A);
     let twice = |names: std::ops::Range<usize>| {
-        let defined: String = names
+        let defined: Vec<String> = names
             .flat_map(|at| [at, at])
             .map(|at| format!("  - {{name: s{at}, members: [u]}}\n"))
             .collect();
-        format!("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n{defined}")
+        format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n{}",
+            defined.concat()
+        )
     };
     // two flag sets, each with its own file: the second one's names are first in order
     for (set, names) in [("one", 30..45), ("two", 10..25)] {
