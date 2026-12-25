@@ -542,13 +542,11 @@ fn the_defaults_and_the_given_values() {
 }
 
 #[test]
-fn the_keys_are_still_named_as_not_applied() {
+fn the_keys_of_the_streams_are_applied() {
     let file = read("  streams: {sse: true, websocket: true}\n  collector: {maxEvents: 5}\n  inProcessEvaluation: true\n  ofrepEventStream: {baseUrl: \"https://f.example.com\", inactivityDelaySec: 3}")
         .expect("a good file");
-    let mut keys: Vec<String> = file.ignored.iter().map(ToString::to_string).collect();
-    keys.sort_unstable();
-    // the SSE stream and its advertisement are served; the WebSocket is not
-    assert_eq!(keys, ["server.streams.websocket"]);
+    // both streams and the advertisement are served
+    assert!(file.ignored.is_empty());
     let stream = file.server.ofrep_event_stream;
     assert_eq!(
         (stream.base_url(), stream.inactivity_delay_sec()),

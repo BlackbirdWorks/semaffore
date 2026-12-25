@@ -319,8 +319,9 @@ pub(crate) struct StreamInfo {
     max_anonymous: u64,
     /// The events that a client skipped because a newer one took their place.
     stale_events: u64,
-    /// The WebSocket connections that the relay closed for their own fault.
-    websocket_closed: Closed,
+    /// The WebSocket connections that the relay closed for their own fault, when it serves that stream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    websocket_closed: Option<Closed>,
     sse: TransportInfo,
     websocket: TransportInfo,
 }
@@ -349,7 +350,7 @@ pub(crate) fn info(
         max_per_key: caps.per_key.unwrap_or(0),
         max_anonymous: caps.anonymous.unwrap_or(0),
         stale_events: hub.map_or(0, Hub::stale),
-        websocket_closed: broadcaster.map_or_default(Broadcaster::closed),
+        websocket_closed: broadcaster.map(Broadcaster::closed),
         sse: of(Transport::Sse),
         websocket: of(Transport::WebSocket),
     }
