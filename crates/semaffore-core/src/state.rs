@@ -26,7 +26,7 @@ use crate::pretag::PreTags;
 use crate::report::ContentDigest;
 use crate::report::{LoadReport, RequestLimit};
 use crate::rulefail::RuleFailureLog;
-use crate::segments::{Segments, Stores};
+use crate::segments::{SegmentConflict, Segments, Stores};
 use crate::usage::{SetCounters, UsageLedger};
 use tokio::sync::watch;
 
@@ -709,12 +709,51 @@ impl Snapshot {
     }
 }
 
+/// What is warned of a skipped definition of a segment name; `check` says the same words.
+pub(crate) const DEFINED_TWICE: &str =
+    "a segment name is defined twice: the first definition stands, the later one is not loaded";
+
+/// The lines that one publication writes for new conflicts, over all flag sets (semaphore `MaxSegmentConflicts`).
+const MAX_CONFLICT_LINES: usize = 20;
+
+/// The flag sets that the line of a conflict names (semaphore `maxConflictFlagSets`).
+const MAX_CONFLICT_SETS: usize = 5;
+
+/// semaphore `noteConflicts`: one line for each skipped definition, however many flag sets have it, with their count
+/// and the first names. It is not told again while one of them has it; one that none has is forgotten, so that a
+/// conflict that returns is told. Names and files only.
+fn tell_conflicts(told: &mut BTreeSet<SegmentConflict>, snapshot: &Snapshot) {
+    let mut affected: BTreeMap<&SegmentConflict, Vec<&str>> = BTreeMap::new();
+    // the flag sets come in the order of their names
+    for set in snapshot.sets() {
+        for conflict in set.segments.iter().flat_map(|held| held.0.conflicts()) {
+            affected.entry(conflict).or_default().push(&set.name);
+        }
+    }
+    // the bound is on the new ones: a conflict that was told before takes no place
+    let mut new = affected.iter().filter(|(c, _)| !told.contains(*c));
+    for (conflict, sets) in new.by_ref().take(MAX_CONFLICT_LINES) {
+        let named = sets.get(..MAX_CONFLICT_SETS).unwrap_or(sets);
+        tracing::warn!(segment = %conflict.name, kept = %conflict.kept, skipped = %conflict.skipped, flagSetCount = sets.len(), flagSets = ?named, "{DEFINED_TWICE}");
+    }
+    let not_listed = new.count();
+    if not_listed > 0 {
+        tracing::warn!(
+            notListed = not_listed,
+            "more segment names are defined twice than are listed: the later definitions are not loaded"
+        );
+    }
+    *told = affected.into_keys().cloned().collect();
+}
+
 /// What only the publishers of snapshots touch.
 #[derive(Debug, Default)]
 struct Writer {
     admin: Arc<Vec<ApiKey>>,
     /// The collisions that were told.
     told: (BTreeSet<String>, usize),
+    /// The skipped segment definitions that were told.
+    told_conflicts: BTreeSet<SegmentConflict>,
     /// Where the answers are counted, when a usage exporter is configured.
     usage: Option<Arc<UsageLedger>>,
     /// Who is told what each publication changed; without one no difference is computed.
@@ -979,6 +1018,7 @@ impl Registry {
         snapshot.number = previous.number.saturating_add(1);
         snapshot.guard(Arc::clone(&writer.admin));
         self.tell_collisions(&mut writer.told, &snapshot);
+        tell_conflicts(&mut writer.told_conflicts, &snapshot);
         if let Some(ledger) = &writer.usage {
             snapshot.attach_counters(ledger, &previous);
         }

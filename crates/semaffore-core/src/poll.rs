@@ -605,7 +605,17 @@ impl Resting {
     }
 }
 
-/// One round of the holder. Each flag set is guarded on its own.
+/// The segment bindings of the served flag sets, each once however many flag sets take it.
+fn bindings(snapshot: &Snapshot) -> impl Iterator<Item = &Arc<Segments>> {
+    let mut seen = std::collections::HashSet::new();
+    snapshot
+        .sets()
+        .filter_map(|state| state.segments.as_ref())
+        .flat_map(|handle| handle.0.bindings())
+        .filter(move |set| seen.insert(Arc::as_ptr(set).addr()))
+}
+
+/// One round of the holder. Each binding is guarded on its own.
 async fn hold_round(
     registry: &Registry,
     tracer: Option<&crate::trace::SharedTracer>,
@@ -614,22 +624,20 @@ async fn hold_round(
     let snapshot = registry.load();
     // detail for the connections that are down, as every failure of a pass is (semaphore `reportErrors`)
     let (mut told, mut quiet) = (0_usize, 0_usize);
-    for state in snapshot.sets() {
-        if let Some(handle) = &state.segments {
-            if resting.holds(&handle.0) {
-                continue;
-            }
-            let read = handle.0.refresh_held_by_connection(tracer);
-            let Some(failed) = crate::guard::guarded("segment holder", read).await else {
-                resting.add(&handle.0);
-                continue;
-            };
-            for (connection, failed) in failed {
-                if connection_down(&connection, &snapshot) {
-                    quiet = quiet.saturating_add(failed);
-                } else {
-                    told = told.saturating_add(failed);
-                }
+    for set in bindings(&snapshot) {
+        if resting.holds(set) {
+            continue;
+        }
+        let read = set.refresh_held_by_connection(tracer);
+        let Some(failed) = crate::guard::guarded("segment holder", read).await else {
+            resting.add(set);
+            continue;
+        };
+        for (connection, failed) in failed {
+            if connection_down(&connection, &snapshot) {
+                quiet = quiet.saturating_add(failed);
+            } else {
+                told = told.saturating_add(failed);
             }
         }
     }
@@ -793,36 +801,33 @@ pub async fn run_meta_watch(
             now = now.saturating_add(META_TICK);
             resting.round();
             let snapshot = registry.load();
-            for state in snapshot.sets() {
-                if let Some(handle) = &state.segments
-                    && !resting.holds(&handle.0)
+            for set in bindings(&snapshot) {
+                if !resting.holds(set)
                     && crate::guard::guarded_call("segment watcher", || {
-                        handle.0.watch_overdue(&connection, now);
+                        set.release_unheld();
+                        set.watch_overdue(&connection, now);
                     })
                     .is_none()
                 {
-                    resting.add(&handle.0);
+                    resting.add(set);
                 }
             }
             if running.is_none() {
                 let mut work = Vec::new();
-                for state in snapshot.sets() {
-                    let Some(handle) = &state.segments else {
-                        continue;
-                    };
-                    if resting.holds(&handle.0) {
+                for set in bindings(&snapshot) {
+                    if resting.holds(set) {
                         continue;
                     }
                     let asked = crate::guard::guarded_call("segment watcher", || {
-                        let due = handle.0.watch_due(&connection, now, &mut jitter);
-                        (due, handle.0.watch_probe(&connection, now))
+                        let due = set.watch_due(&connection, now, &mut jitter);
+                        (due, set.watch_probe(&connection, now))
                     });
                     let Some((due, checks)) = asked else {
-                        resting.add(&handle.0);
+                        resting.add(set);
                         continue;
                     };
                     if due.snapshots || due.lookups || !checks.is_empty() {
-                        work.push((Arc::clone(&handle.0), due, checks));
+                        work.push((Arc::clone(set), due, checks));
                     }
                 }
                 if !work.is_empty() {

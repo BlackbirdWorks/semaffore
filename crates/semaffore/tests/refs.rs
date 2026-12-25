@@ -384,7 +384,7 @@ fn two_files(
 }
 
 #[tokio::test]
-async fn the_later_definition_of_a_name_stands() {
+async fn the_first_definition_of_a_name_stands() {
     let fixed = "{name: vip, members: [alice]}";
     let dynamic = "{name: vip, connection: nowhere, mode: lookup, onError: member}";
     for case in [
@@ -392,14 +392,14 @@ async fn the_later_definition_of_a_name_stands() {
             "static then dynamic",
             fixed,
             dynamic,
-            "deny=in:NOT_CONFIGURED plain=out:NOT_CONFIGURED",
+            "deny=out:- plain=in:-",
             "serving",
         ),
         two_files(
             "dynamic then static",
             dynamic,
             fixed,
-            "deny=out:- plain=in:-",
+            "deny=in:NOT_CONFIGURED plain=out:NOT_CONFIGURED",
             "serving",
         ),
     ] {

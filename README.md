@@ -47,6 +47,24 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   `semaffore.segment.refused_while_dialing`.
 - `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
 
+## Segments
+
+- One segment is held once. Every flag set that lists the same segments file (same connection, key and content) shares
+  its held set, its cache of answers, its snapshot, its refresh reads and its store check, as in semaphore; a file with
+  other content is another one. Flags, rules and definitions stay with their flag set. A public flag set that lists the
+  same file as a flag set with API keys reuses the members already in memory. What no flag set keeps any more is released
+  by the segment watcher (a request releases nothing), and the state goes when no flag set lists the file.
+- A segment name belongs to a flag set. When the listed files define it twice, the first definition stands, in the order
+  of the `segments` list, of the keys under a prefix and of each file; the later one is not loaded. It costs no store
+  command and nothing of it is read from a store, unless another flag set that lists the file keeps it. The flag set
+  keeps its state. One `warn` line tells each skipped definition, however many flag sets have it: `segment`, `kept`,
+  `skipped`, `flagSetCount` and `flagSets` (the first 5 names). It is not written again while a flag set has the
+  conflict. At most 20 new lines are written at a change, and one more gives the number of the others (`notListed`), as
+  in semaphore. `semaffore check` warns of it in the same words.
+- `/info`: `config.flagSets[].segments.conflicts` (`name`, `kept`, `skipped`, at most 20) and `conflictCount`, both left
+  out without a conflict; `config.segmentBindings.heldMembers`, the members in lookup held sets and snapshots with a
+  shared one counted once; members written in files are not counted (left out at zero).
+
 ## Flag set files
 
 **Upgrading (breaking change).** A flag set file with no API keys and no `public: true` used to be served without a
@@ -245,6 +263,9 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 - The line of a stream is written when its answer starts, not when the stream ends.
 - A log line of a flag source pass has no `trace_id` or `span_id`.
 - semaphore has no OpenTelemetry metrics of its own state; the metrics above are an addition of this relay.
+- A segment name defined twice: the released semaphore takes the later of two files and refuses a file that defines a
+  name twice; here the first definition stands and the flag set is served, as on semaphore `main` (see Segments;
+  semaphore pull request 856, not yet in a release).
 
 - The binary takes no command line flags but `--version`: every setting is in the bootstrap file.
 - There is no manifest route, no pprof and no API that reads the usage counts.
