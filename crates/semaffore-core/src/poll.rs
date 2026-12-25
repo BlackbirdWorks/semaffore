@@ -623,14 +623,22 @@ struct HeldPass {
 }
 
 /// The connections with due held sets and no round running, each with its bindings, the longest waiting one first.
+/// Each binding is guarded on its own.
 fn held_work(
     snapshot: &Snapshot,
     busy: &HashSet<String>,
-    resting: &Resting,
+    resting: &mut Resting,
 ) -> BTreeMap<String, Vec<(Duration, Arc<Segments>)>> {
     let mut work: BTreeMap<String, Vec<(Duration, Arc<Segments>)>> = BTreeMap::new();
-    for set in bindings(snapshot).filter(|set| !resting.holds(set)) {
-        for (connection, due) in set.held_due() {
+    for set in bindings(snapshot) {
+        if resting.holds(set) {
+            continue;
+        }
+        let Some(due_sets) = crate::guard::guarded_call("segment holder", || set.held_due()) else {
+            resting.add(set);
+            continue;
+        };
+        for (connection, due) in due_sets {
             if busy.contains(connection) {
                 continue;
             }
@@ -711,7 +719,7 @@ pub async fn run_holder_traced(
             // a set whose read panicked is still due, and is read again after its rest
             crate::guard::guarded_call("segment holder", || {
                 let snapshot = registry.load();
-                for (connection, sets) in held_work(&snapshot, &busy, &resting) {
+                for (connection, sets) in held_work(&snapshot, &busy, &mut resting) {
                     busy.insert(connection.clone());
                     let round = hold_round(connection, sets, Arc::clone(&snapshot), tracer.clone());
                     rounds.push(Box::pin(round));
