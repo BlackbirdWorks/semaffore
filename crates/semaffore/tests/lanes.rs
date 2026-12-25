@@ -7001,6 +7001,22 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
     assert_eq!(rig.flags_of_x(), Some(1), "the last good version stays");
     let cut = "flags c0/f.yaml: the read took longer than 7s and still runs";
     assert_eq!(slow_of_info(&rig), serde_json::json!([1, [cut]]));
+    // every key that is served now, `slowReads` among them, is one of semaphore's model
+    let model: BTreeMap<String, Vec<String>> = serde_json::from_str(include_str!(
+        "../../semaffore-http/tests/golden/info_model.json"
+    ))
+    .unwrap();
+    let served = rig.registry.load();
+    let info =
+        semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+    let info = serde_json::to_value(&info).unwrap();
+    let sources = info["flagSources"].as_object().unwrap();
+    assert!(sources.contains_key("slowReads"));
+    assert!(
+        sources
+            .keys()
+            .all(|key| model["FlagSourceInfo"].contains(key))
+    );
 
     a.put("g.yaml", &ONE.replace("one:", "other:"));
     a.put(
