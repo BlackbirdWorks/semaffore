@@ -1,9 +1,10 @@
 //! The cap on open change streams: port of semaphore `stream.Limiter`.
 //!
 //! A stream takes a [`Slot`] for as long as it is open. The slot is given back when it is dropped, so every way a stream
-//! can end (the client left, a write failed, a handler panicked) releases it. Opening and closing a stream take no
-//! lock: each count is an atomic that is reserved with a compare and swap, so no cap is passed, and the open streams
-//! are in a lock-free map that [`Limiter::drain`] and [`Limiter::end_all`] walk at the shutdown.
+//! can end (the client left, a write failed, a handler panicked) releases it. Each count of the relay is an atomic that
+//! is reserved with a compare and swap, so no cap is passed. The open streams and the counts of the keys are in sharded
+//! maps (`DashMap`, a lock of one shard for one step, never across a wait) that [`Limiter::drain`] and
+//! [`Limiter::end_all`] walk at the shutdown.
 
 use std::fmt;
 use std::hash::{BuildHasher, RandomState};
@@ -11,7 +12,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::time::Duration;
 
-use crossbeam_skiplist::SkipMap;
+use dashmap::DashMap;
+use dashmap::mapref::entry::Entry;
 use semaffore_config::Streams;
 use semaffore_core::poll::{Spread, Waiter};
 use semaffore_core::ratelimit::Elapsed;
@@ -156,13 +158,10 @@ impl fmt::Debug for Caller<'_> {
 /// The holder of a slot as the limiter counts it.
 enum Holder {
     Unscoped,
-    /// The seeded hash of the key and the count of its streams.
-    Keyed(u64, Arc<AtomicU64>),
+    /// The seeded hash of the key.
+    Keyed(u64),
     Anonymous,
 }
-
-/// The count of a key that is leaving the map: whoever finds it takes a new one.
-const RETIRED: u64 = u64::MAX;
 
 /// The limits of the open streams.
 ///
@@ -271,10 +270,10 @@ pub struct Limiter {
     jitter: Jitter,
     hasher: RandomState,
     /// The open streams.
-    slots: SkipMap<u64, Arc<End>>,
+    slots: DashMap<u64, Arc<End>>,
     next: AtomicU64,
     /// The open streams of each key by its hash; a key with no stream is not in the map.
-    keys: SkipMap<u64, Arc<AtomicU64>>,
+    keys: DashMap<u64, u64>,
     anonymous: AtomicU64,
     /// The places of the cap that are taken.
     total: AtomicU64,
@@ -307,9 +306,9 @@ impl Limiter {
             clock,
             jitter,
             hasher: RandomState::new(),
-            slots: SkipMap::new(),
+            slots: DashMap::new(),
             next: AtomicU64::new(0),
-            keys: SkipMap::new(),
+            keys: DashMap::new(),
             anonymous: AtomicU64::new(0),
             total: AtomicU64::new(0),
             sse: AtomicU64::new(0),
@@ -391,48 +390,36 @@ impl Limiter {
     }
 
     fn take_of_key(&self, id: u64) -> Result<Holder, Reason> {
-        loop {
-            let entry = self.keys.get_or_insert_with(id, Arc::default);
-            let held = entry.value();
-            match held.try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
-                let full = self.caps.per_key.is_some_and(|most| held >= most);
-                (held != RETIRED && !full).then(|| held.saturating_add(1))
-            }) {
-                Ok(_) => return Ok(Holder::Keyed(id, Arc::clone(held))),
-                // its last stream has not taken it out yet
-                Err(RETIRED) => {
-                    entry.remove();
-                }
-                Err(_) => {
-                    self.retire(id, held);
-                    return Err(Reason::KeyCap);
-                }
-            }
+        // the entry holds the shard of the key, so the look and the count are one step
+        let entry = self.keys.entry(id);
+        let held = match &entry {
+            Entry::Occupied(held) => *held.get(),
+            Entry::Vacant(_) => 0,
+        };
+        if self.caps.per_key.is_some_and(|most| held >= most) {
+            return Err(Reason::KeyCap);
         }
+        entry.insert(held.saturating_add(1));
+        Ok(Holder::Keyed(id))
     }
 
     fn give_back(&self, holder: &Holder) {
         match holder {
             Holder::Unscoped => {}
-            Holder::Keyed(id, held) => {
-                held.fetch_sub(1, Ordering::AcqRel);
-                self.retire(*id, held);
+            Holder::Keyed(id) => {
+                // a key with no stream leaves the map
+                if let Entry::Occupied(mut held) = self.keys.entry(*id) {
+                    match held.get().saturating_sub(1) {
+                        0 => {
+                            held.remove();
+                        }
+                        left => *held.get_mut() = left,
+                    }
+                }
             }
             Holder::Anonymous => {
                 self.anonymous.fetch_sub(1, Ordering::AcqRel);
             }
-        }
-    }
-
-    /// Take the key out of the map if it holds no stream.
-    fn retire(&self, id: u64, held: &Arc<AtomicU64>) {
-        if held
-            .compare_exchange(0, RETIRED, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-            && let Some(entry) = self.keys.get(&id)
-            && Arc::ptr_eq(entry.value(), held)
-        {
-            entry.remove();
         }
     }
 
@@ -637,7 +624,7 @@ impl Limiter {
     /// ```
     pub fn end_all(&self) {
         self.refuse_new();
-        for slot in &self.slots {
+        for slot in self.slots.iter() {
             slot.value().tell();
         }
     }
