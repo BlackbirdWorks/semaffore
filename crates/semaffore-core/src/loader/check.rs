@@ -447,6 +447,66 @@ impl Loader {
         found
     }
 
+    /// What the entries of a flag set file on the connection `own` break, told into `report` (the file, the broken
+    /// rules by key path, the other findings), and the entries whose files are read.
+    fn entry_faults(
+        &self,
+        own: &str,
+        entries: Vec<(EntryAt, Entry)>,
+        unread_entries: &BTreeMap<EntryAt, UnreadEntry>,
+        (file, ruled, found): (&str, &mut Vec<(String, String)>, &mut Vec<Finding>),
+    ) -> Vec<(EntryAt, Entry)> {
+        let broken_entries = entry_rules(entries.iter().map(|(at, entry)| (*at, entry)));
+        let mut broken = BTreeSet::new();
+        for (at, reason) in broken_entries {
+            match at {
+                Some(at) => {
+                    broken.insert(at);
+                    let path = format!("{}[{}]", at.0, at.1);
+                    // the key path says the list already
+                    let what = reason
+                        .split_once(": ")
+                        .map_or(reason.as_str(), |(_, what)| what);
+                    ruled.push((path, what.to_owned()));
+                }
+                None => found.push(Finding::problem(file, reason)),
+            }
+        }
+        // an entry that names nothing sound is itself the fault: nothing is read for it
+        let mut sound = entries;
+        sound.retain(|(at, _)| !broken.contains(at));
+        for (at, entry) in &sound {
+            if unread_entries
+                .get(at)
+                .is_some_and(|unread| unread.connection)
+            {
+                continue;
+            }
+            let connection = named_connection(entry, own);
+            let reason = match self.cfg.unusable.get(connection) {
+                Some(kind) => unusable_reason(connection, kind),
+                None if !self.sources.contains_key(connection) => without_files_reason(connection),
+                None => continue,
+            };
+            ruled.push((format!("{}[{}].connection", at.0, at.1), reason));
+        }
+        // a file that an entry names and that is not read is said, whether the entry breaks a rule or not
+        for (at, unread) in unread_entries {
+            let why = if unread.connection {
+                "connection"
+            } else {
+                "key or prefix"
+            };
+            let text = format!(
+                "not checked: {}[{}]: the files it names are not read, for its {why} is not read",
+                at.0, at.1
+            );
+            found.push(Finding::warning(file, text));
+        }
+        sound.retain(|(at, _)| !unread_entries.contains_key(at));
+        sound
+    }
+
     async fn audit_set(
         &self,
         set: &ObjectId,
@@ -456,19 +516,7 @@ impl Loader {
             return Vec::new();
         };
         let file = label(set);
-        let [flags, segments] = SetFile::sound_entries(&text);
-        let mut unread_entries: BTreeMap<EntryAt, UnreadEntry> = BTreeMap::new();
-        let lists = [("flags", flags), ("segments", segments)];
-        let entries: Vec<(EntryAt, Entry)> = lists
-            .into_iter()
-            .flat_map(|(list, sound)| sound.into_iter().map(move |one| (list, one)))
-            .map(|(list, one)| {
-                if one.unread != UnreadEntry::default() {
-                    unread_entries.insert((list, one.at), one.unread);
-                }
-                ((list, one.at), one.entry)
-            })
-            .collect();
+        let (entries, unread_entries) = listed(&text);
         // each rule that is broken: its key path and what it says; the lines are found once, at the end
         let mut ruled: Vec<(String, String)> = Vec::new();
         let mut found = Vec::new();
@@ -517,54 +565,8 @@ impl Loader {
             );
             ruled.extend(repeated_keys(keys.iter().map(|(at, key)| (*at, key))));
         }
-        let broken_entries = entry_rules(entries.iter().map(|(at, entry)| (*at, entry)));
-        let mut broken = BTreeSet::new();
-        for (at, reason) in broken_entries {
-            match at {
-                Some(at) => {
-                    broken.insert(at);
-                    let path = format!("{}[{}]", at.0, at.1);
-                    // the key path says the list already
-                    let what = reason
-                        .split_once(": ")
-                        .map_or(reason.as_str(), |(_, what)| what);
-                    ruled.push((path, what.to_owned()));
-                }
-                None => found.push(Finding::problem(&file, reason)),
-            }
-        }
-        // an entry that names nothing sound is itself the fault: nothing is read for it
-        let mut sound = entries;
-        sound.retain(|(at, _)| !broken.contains(at));
-        for (at, entry) in &sound {
-            if unread_entries
-                .get(at)
-                .is_some_and(|unread| unread.connection)
-            {
-                continue;
-            }
-            let connection = named_connection(entry, &set.0);
-            let reason = match self.cfg.unusable.get(connection) {
-                Some(kind) => unusable_reason(connection, kind),
-                None if !self.sources.contains_key(connection) => without_files_reason(connection),
-                None => continue,
-            };
-            ruled.push((format!("{}[{}].connection", at.0, at.1), reason));
-        }
-        // a file that an entry names and that is not read is said, whether the entry breaks a rule or not
-        for (at, unread) in &unread_entries {
-            let why = if unread.connection {
-                "connection"
-            } else {
-                "key or prefix"
-            };
-            let text = format!(
-                "not checked: {}[{}]: the files it names are not read, for its {why} is not read",
-                at.0, at.1
-            );
-            found.push(Finding::warning(&file, text));
-        }
-        sound.retain(|(at, _)| !unread_entries.contains_key(at));
+        let report = (file.as_str(), &mut ruled, &mut found);
+        let sound = self.entry_faults(&set.0, entries, &unread_entries, report);
         // cut before the lines are looked up: each look-up walks the file
         let untold = ruled.len().saturating_sub(MAX_FAULTS);
         if untold > 0 {
@@ -859,6 +861,24 @@ impl Loader {
             }))
             .collect()
     }
+}
+
+/// The entries of a flag set file as far as they read, and what of each is written and not read.
+fn listed(text: &str) -> (Vec<(EntryAt, Entry)>, BTreeMap<EntryAt, UnreadEntry>) {
+    let [flags, segments] = SetFile::sound_entries(text);
+    let mut unread_entries = BTreeMap::new();
+    let lists = [("flags", flags), ("segments", segments)];
+    let entries = lists
+        .into_iter()
+        .flat_map(|(list, sound)| sound.into_iter().map(move |one| (list, one)))
+        .map(|(list, one)| {
+            if one.unread != UnreadEntry::default() {
+                unread_entries.insert((list, one.at), one.unread);
+            }
+            ((list, one.at), one.entry)
+        })
+        .collect();
+    (entries, unread_entries)
 }
 
 /// A set file that does not decode is told value by value, so the one line of the pass for it says nothing more.

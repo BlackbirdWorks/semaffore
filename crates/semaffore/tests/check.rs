@@ -2855,7 +2855,14 @@ const WHOLE_CASES: &[Whole] = &[
 fn check_of_a_thousand_faulty_entries_tells_every_rule_and_no_false_line() {
     let sources = "    - {connection: control, prefix: flagsets/, colour: red}\n".repeat(1000);
     let connections: String = (0..1000)
-        .map(|at| format!("  c{at}: {{type: file, path: ., colour: red}}\n"))
+        .map(|at| {
+            [
+                "  c",
+                &at.to_string(),
+                ": {type: file, path: ., colour: red}\n",
+            ]
+            .concat()
+        })
         .collect();
     let many = [
         (

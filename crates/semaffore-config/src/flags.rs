@@ -820,11 +820,11 @@ impl SegmentsDocument {
         for (index, part) in items.unwrap_or_default().iter().enumerate() {
             let line = tree.line_in(part, "connection");
             let judged = yamltree::judge::<SegmentDefinition>(&mut tree, part);
-            let mut definition = judged.value;
-            if !judged.faults.is_empty() && !judged.stop {
-                let fields = yamltree::fields_of::<SegmentDefinition>(&mut tree, part);
-                definition = fields.value;
-            }
+            let definition = if !judged.faults.is_empty() && !judged.stop {
+                yamltree::fields_of::<SegmentDefinition>(&mut tree, part).value
+            } else {
+                judged.value
+            };
             read.extend(definition.map(|definition| (index, line, definition)));
             if judged.stop {
                 break;

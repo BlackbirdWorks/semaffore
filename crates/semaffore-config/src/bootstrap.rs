@@ -1266,17 +1266,8 @@ impl Bootstrap {
             .flatten()
             .filter_map(|(name, _)| name.as_str())
             .collect();
-        // of the reading with stand-ins only the rules of what is written together are taken
-        let mut written = standing.unwrap_or_else(|| parsed.clone());
-        let (_, written_sources) = overrides.apply(&mut written);
-        let (refused, rules) = written.validate_all(true, &declared);
-        let together: Vec<String> = refused
-            .into_iter()
-            .chain(rules)
-            .map(|error| error.naming(&written_sources).to_string())
-            .map(|line| written_places(&line, &rule_places))
-            .filter(|line| of_presence(line) && !line.contains(UNWRITTEN))
-            .collect();
+        let written = standing.unwrap_or_else(|| parsed.clone());
+        let together = written.together(overrides, &declared, &rule_places);
         let (overridden, sources) = overrides.apply(&mut parsed);
         errs.extend(overridden);
         let (refused, rules) = parsed.validate_all(true, &declared);
@@ -1340,6 +1331,25 @@ impl Bootstrap {
             lost,
             places,
         }
+    }
+
+    /// The broken rules of what is written together, of a reading where every refused value has a stand-in: the other
+    /// rules of such a reading would judge the stand-ins.
+    fn together(
+        mut self,
+        overrides: &Overrides,
+        declared: &BTreeSet<&str>,
+        places: &BTreeMap<String, Vec<usize>>,
+    ) -> Vec<String> {
+        let (_, sources) = overrides.apply(&mut self);
+        let (refused, rules) = self.validate_all(true, declared);
+        refused
+            .into_iter()
+            .chain(rules)
+            .map(|error| error.naming(&sources).to_string())
+            .map(|line| written_places(&line, places))
+            .filter(|line| of_presence(line) && !line.contains(UNWRITTEN))
+            .collect()
     }
 
     /// Every value of a bootstrap file that does not decode, with its key path and line, never a value; empty for a
