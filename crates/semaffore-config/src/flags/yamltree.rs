@@ -1297,9 +1297,9 @@ impl<'de> de::MapAccess<'de> for Entries<'de> {
         };
         self.value = Some((value, key, aliased, key_id));
         let key: StrDeserializer<'_, ReadError> = key.into_deserializer();
-        seed.deserialize(key).map(Some).map_err(|error: ReadError| {
-            error.in_node(value).at(self.parent.tree.place(key_id))
-        })
+        seed.deserialize(key)
+            .map(Some)
+            .map_err(|error: ReadError| error.in_node(value).at(self.parent.tree.place(key_id)))
     }
 
     fn next_value_seed<T: de::DeserializeSeed<'de>>(
@@ -1425,11 +1425,9 @@ impl Tree {
         let (_, mut at, _, key) = entry(self.root?, flag)?;
         let mut line = self.place(key).0;
         for part in path.split('.') {
-            let (name, index) = part
-                .split_once('[')
-                .map_or((part, None), |(name, rest)| {
-                    (name, rest.trim_end_matches(']').parse::<usize>().ok())
-                });
+            let (name, index) = part.split_once('[').map_or((part, None), |(name, rest)| {
+                (name, rest.trim_end_matches(']').parse::<usize>().ok())
+            });
             let Some((_, value, _, key)) = entry(at, name) else {
                 break;
             };
@@ -1489,8 +1487,7 @@ impl ConfigError {
         tree.deserializer()
             .map(|reader| {
                 let at = tree.place(reader.id);
-                T::deserialize(reader)
-                    .map_err(|error| told_fault(error.at(at).marked(), bootstrap))
+                T::deserialize(reader).map_err(|error| told_fault(error.at(at).marked(), bootstrap))
             })
             .transpose()
     }

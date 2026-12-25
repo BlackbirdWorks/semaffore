@@ -1114,7 +1114,11 @@ fn rig_by_unlisted_key() -> Rig {
         Arc::clone(&rig.registry),
         Arc::clone(&rig.status),
     ));
-    rig.files.unlisted.lock().unwrap().insert("k.yaml".to_owned());
+    rig.files
+        .unlisted
+        .lock()
+        .unwrap()
+        .insert("k.yaml".to_owned());
     rig
 }
 
@@ -1122,13 +1126,16 @@ fn rig_by_unlisted_key() -> Rig {
 /// content is applied, and a file that stops reading keeps its last good content and is told once.
 #[tokio::test]
 async fn a_source_by_key_is_read_and_judged_without_a_listing() {
-    let set = |name: &str| format!("name: {name}\napiKeys: [key-of-{name}]\nflags:\n  - key: f.yaml\n");
+    let set =
+        |name: &str| format!("name: {name}\napiKeys: [key-of-{name}]\nflags:\n  - key: f.yaml\n");
     let log = capture_logs();
     let lines = |what: &str| log.text().lines().filter(|l| l.contains(what)).count();
     let not_usable = "a flag set file is not usable";
     let names = |rig: &Rig| {
         let sets = rig.registry.load();
-        sets.sets().map(|set| set.name.to_string()).collect::<Vec<_>>()
+        sets.sets()
+            .map(|set| set.name.to_string())
+            .collect::<Vec<_>>()
     };
     let invalid = |rig: &Rig| rig.status.report().place.invalid.len();
 
@@ -1162,7 +1169,11 @@ async fn a_source_by_key_is_read_and_judged_without_a_listing() {
         for _ in 0..4 {
             rig.pass().await;
         }
-        assert_eq!((names(&rig), invalid(&rig)), (vec!["b".to_owned()], 1), "{state}");
+        assert_eq!(
+            (names(&rig), invalid(&rig)),
+            (vec!["b".to_owned()], 1),
+            "{state}"
+        );
         assert_eq!(lines(not_usable), told, "{state}: {}", log.text());
     }
 }

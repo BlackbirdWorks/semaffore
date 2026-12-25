@@ -5,8 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
 use semaffore_config::{
-    ConfigError, Flags, SegmentsDocument, SetFile, UnknownKeys, check_span_header,
-    require_yaml,
+    ConfigError, Flags, SegmentsDocument, SetFile, UnknownKeys, check_span_header, require_yaml,
 };
 use semaffore_eval::{FindingKind, validate_flag_file};
 
@@ -295,13 +294,11 @@ impl Loader {
             && let Some(text) = self.text_of(id).await
         {
             match of {
-                FileKind::Segments => {
-                    match SegmentsDocument::from_yaml_noting(&text) {
-                        Err(ConfigError::Read(_)) => faults = SegmentsDocument::read_faults(&text),
-                        Err(error) => faults.push(error.to_string()),
-                        Ok(_) => {}
-                    }
-                }
+                FileKind::Segments => match SegmentsDocument::from_yaml_noting(&text) {
+                    Err(ConfigError::Read(_)) => faults = SegmentsDocument::read_faults(&text),
+                    Err(error) => faults.push(error.to_string()),
+                    Ok(_) => {}
+                },
                 FileKind::Flags => faults = Self::flag_faults(&text),
                 FileKind::Set | FileKind::Connection => {}
             }

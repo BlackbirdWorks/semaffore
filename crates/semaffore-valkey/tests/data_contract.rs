@@ -11,7 +11,7 @@ use std::time::Duration;
 use semaffore_config::{Connection, Layout as SegmentLayout};
 use semaffore_core::segments::{
     CallBound, ConnStates, MetaRead, Normalize, SdkMeta, SegmentSetup, Segments, Store,
-    SystemTicker, default_key, meta_key,
+    SystemTicker, default_key, meta_key, normalize_id,
 };
 use semaffore_core::trace::Trace;
 use semaffore_core::usage::{UsageRecord, UsageSink};
@@ -555,4 +555,50 @@ fn semaphores_usage_key_vectors_are_built_as_they_say() {
             assert_eq!(row.want[field], Value::from(key), "{}: {field}", row.name);
         }
     }
+}
+
+/// `ids.jsonl` of the same vectors: the id as it is looked up. A request is JSON, so an id of semaffore is always UTF-8:
+/// the rows of raw bytes that are not cannot be asked (semaphore keeps them under `none` and refuses them under
+/// `trimLower`).
+#[test]
+fn semaphores_id_vectors_are_normalised_as_they_say() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Vector {
+        name: String,
+        normalize: String,
+        max_id_bytes: usize,
+        raw: Option<String>,
+        raw_hex: Option<String>,
+        want: String,
+        want_key: Option<String>,
+    }
+    let rows: Vec<Vector> = vectors(include_str!("golden/contract/v1/ids.jsonl"));
+    assert_eq!(rows.len(), 19);
+    let mut unaskable = 0_usize;
+    for row in rows {
+        let Some(raw) = row.raw else {
+            let hex = row.raw_hex.unwrap();
+            let bytes: Vec<u8> = (0..hex.len())
+                .step_by(2)
+                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+                .collect();
+            assert!(String::from_utf8(bytes).is_err(), "{}", row.name);
+            unaskable += 1;
+            continue;
+        };
+        let norm = match row.normalize.as_str() {
+            "none" => Normalize::None,
+            "trimLower" => Normalize::TrimLower,
+            other => panic!("{}: {other} is no normalisation", row.name),
+        };
+        let got = normalize_id(norm, &raw, row.max_id_bytes);
+        match row.want.as_str() {
+            "ok" => assert_eq!(got.ok(), row.want_key, "{}", row.name),
+            "empty" => assert_eq!(got.ok().as_deref(), Some(""), "{}", row.name),
+            "tooLong" => assert!(got.is_err(), "{}", row.name),
+            other => panic!("{}: {other} is no answer for an id of UTF-8", row.name),
+        }
+    }
+    assert_eq!(unaskable, 2);
 }

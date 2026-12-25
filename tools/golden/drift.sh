@@ -61,7 +61,7 @@ done
 
 # semaphore's own contract vectors, copied beside the rows (still in the data_contract copy, which has the version)
 vectors="$(go list -m -f '{{.Dir}}' "$module")/sdk/v1/segments/testdata/contract/v1"
-for file in keys.jsonl meta.jsonl usage.jsonl; do
+for file in ids.jsonl keys.jsonl meta.jsonl usage.jsonl; do
   compare "$root/crates/semaffore-valkey/tests/golden/contract/v1/$file" "$vectors/$file"
 done
 
