@@ -2123,6 +2123,14 @@ impl Blocks {
     }
 }
 
+/// Whether the stream ends with nothing more on it, up to a far bound.
+async fn ends(mut blocks: Blocks) -> bool {
+    let rest = async { while let Ok(Some(_)) = blocks.response.chunk().await {} };
+    tokio::time::timeout(Duration::from_secs(60), rest)
+        .await
+        .is_ok()
+}
+
 /// The headers of an answer that a client of the stream acts on.
 fn stream_headers(response: &reqwest::Response) -> Vec<(&'static str, Vec<String>)> {
     [
@@ -2332,4 +2340,17 @@ async fn both_relays_stream_changes_alike() {
     let ours = streams[1].next("heartbeat").await;
     assert_eq!(ours, go, "heartbeat");
     assert_eq!(go, ": heartbeat\n\n");
+
+    // a stop ends the open streams of both
+    docker(&["kill", "--signal=TERM", &id]);
+    if let Some(child) = &rig.child {
+        let pid = child.id().to_string();
+        let sent = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
+        assert!(sent.success());
+    }
+    for (who, blocks) in ["go", "semaffore"].into_iter().zip(streams) {
+        assert!(ends(blocks).await, "{who}: the stream stays open at a stop");
+    }
+    let stopped = rig.child.as_mut().unwrap().wait().unwrap();
+    assert!(stopped.success(), "semaffore: {stopped}");
 }
