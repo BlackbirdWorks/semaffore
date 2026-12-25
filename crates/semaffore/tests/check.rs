@@ -376,6 +376,57 @@ fn refusal_cases() -> Vec<Case> {
             err: &["segments[0].name: not 1 to 64", "segments[1]: needs a connection"],
         },
         Case {
+            name: "every broken rule of one segment definition",
+            files: vec![
+                (
+                    "flagsets/a.yaml",
+                    format!("apiKeys: [{marker}]\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: segs.yaml\n"),
+                ),
+                ("flags/a.yaml", FLAG.to_owned()),
+                (
+                    "segs.yaml",
+                    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: Beta, members: [u, u, ''], key: k, mode: lookup}\n  - {name: Gamma, connection: Main, layout: keys, version: {value: v, key: k}, lru: {maxEntries: 0, shards: 0}}\n"
+                        .to_owned(),
+                ),
+            ],
+            code: 1,
+            err: &[
+                "segments[0].name: not 1 to 64",
+                "segments[0].mode: is for a dynamic segment",
+                "segments[0].key: is for a dynamic segment",
+                "segments[0].members[1]: is a duplicate",
+                "segments[0].members[2]: is empty",
+                "segments[1].name: not 1 to 64",
+                "segments[1].connection: does not match",
+                "segments[1].layout: the keys layout is lookup-only",
+                "segments[1].version: value and key are mutually exclusive",
+                "segments[1].lru: applies to lookup mode only",
+                "segments[1].lru.maxEntries: must be at least 1",
+                "segments[1].lru.shards: must be at least 1",
+            ],
+        },
+        Case {
+            name: "an unknown word of a segment hides no broken rule",
+            files: vec![
+                (
+                    "flagsets/a.yaml",
+                    format!("apiKeys: [{marker}]\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: segs.yaml\n"),
+                ),
+                ("flags/a.yaml", FLAG.to_owned()),
+                (
+                    "segs.yaml",
+                    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: Beta, connection: main, mode: sometimes, layout: keys, onError: maybe}\n"
+                        .to_owned(),
+                ),
+            ],
+            code: 1,
+            err: &[
+                "segments[0].mode: decode error at line 4",
+                "segments[0].onError: decode error at line 4",
+                "segments[0].name: not 1 to 64",
+            ],
+        },
+        Case {
             name: "a finding carries the line of its rule",
             files: one(
                 "f:\n  variations: {a: 1}\n  targeting:\n    - query: a eq 1\n      variation: a\n    -\n    - query: a eq 2\n      variation: b\n  defaultRule:\n    variation: c\n",

@@ -224,50 +224,61 @@ impl SegmentsDocument {
 
     fn validate(&self) -> Result<(), ConfigError> {
         // a name defined twice is not refused: the first definition stands and the relay warns of the later one
-        self.validations().collect()
+        self.validations().next().map_or(Ok(()), Err)
     }
 
-    /// The check of each definition: its first broken rule.
-    fn validations(&self) -> impl Iterator<Item = Result<(), ConfigError>> {
-        self.segments.iter().enumerate().map(|(index, seg)| {
+    /// Every broken rule of every definition, in the order of `flagspec.checkSegments`.
+    fn validations(&self) -> impl Iterator<Item = ConfigError> {
+        self.segments.iter().enumerate().flat_map(|(index, seg)| {
             let path = format!("segments[{index}]");
+            let mut broken = Broken(Vec::new());
             if !valid_name(&seg.name) {
-                return Err(ConfigError::invalid(
+                broken.add(
                     format!("{path}.name"),
                     "not 1 to 64 characters of a-z, 0-9, _ and -",
-                ));
+                );
             }
             match (&seg.connection, &seg.members) {
-                (Some(_), Some(_)) => {
-                    return Err(ConfigError::invalid(
-                        path,
-                        "has both a connection (dynamic) and members (static): give one",
-                    ));
-                }
-                (None, None) => {
-                    return Err(ConfigError::invalid(
-                        path,
-                        "needs a connection (dynamic segment) or members (static segment)",
-                    ));
-                }
-                (None, Some(members)) => validate_static(&path, seg, members)?,
-                (Some(_), None) => validate_dynamic(&path, seg)?,
+                (Some(_), Some(_)) => broken.add(
+                    path,
+                    "has both a connection (dynamic) and members (static): give one",
+                ),
+                (None, None) => broken.add(
+                    path,
+                    "needs a connection (dynamic segment) or members (static segment)",
+                ),
+                (None, Some(members)) => validate_static(&mut broken, &path, seg, members),
+                (Some(_), None) => validate_dynamic(&mut broken, &path, seg),
             }
-            Ok(())
+            broken.0
         })
     }
 
-    /// Every broken rule of a file that decodes: of the header, then the first of each definition. Empty for a file
-    /// that does not decode.
+    /// Every broken rule of a file that decodes: of the header, then of each definition. Empty for a file that does
+    /// not decode.
     pub(crate) fn broken_rules(text: &str) -> Vec<String> {
         let Ok((doc, _, header)) = Self::read(text) else {
             return Vec::new();
         };
-        std::iter::once(require_header(&header))
+        Self::rules_of(&doc, &header)
+    }
+
+    pub(crate) fn rules_of(doc: &Self, header: &Header) -> Vec<String> {
+        require_header(header)
+            .err()
+            .into_iter()
             .chain(doc.validations())
-            .filter_map(Result::err)
             .map(|error| error.to_string())
             .collect()
+    }
+}
+
+/// The broken rules of one definition.
+struct Broken(Vec<ConfigError>);
+
+impl Broken {
+    fn add(&mut self, path: impl Into<String>, reason: &'static str) {
+        self.0.push(ConfigError::invalid(path, reason));
     }
 }
 
@@ -349,10 +360,11 @@ fn valid_name(name: &str) -> bool {
 }
 
 fn validate_static(
+    broken: &mut Broken,
     path: &str,
     seg: &SegmentDefinition,
     members: &[String],
-) -> Result<(), ConfigError> {
+) {
     for (field, set) in [
         ("mode", seg.mode.is_some()),
         ("key", seg.key.is_some()),
@@ -362,123 +374,104 @@ fn validate_static(
         ("lru", seg.lru.is_some()),
     ] {
         if set {
-            return Err(ConfigError::invalid(
+            broken.add(
                 format!("{path}.{field}"),
                 "is for a dynamic segment: a static segment has members",
-            ));
+            );
         }
     }
     if members.len() > MAX_MEMBERS {
-        return Err(ConfigError::invalid(
-            format!("{path}.members"),
-            "too many members",
-        ));
+        broken.add(format!("{path}.members"), "too many members");
+    }
+    let mut seen = BTreeSet::new();
+    for (index, member) in members.iter().enumerate() {
+        if member.is_empty() || member.len() > MAX_MEMBER_LEN {
+            broken.add(
+                format!("{path}.members[{index}]"),
+                "is empty or longer than 4096 bytes",
+            );
+        }
+        if !seen.insert(member.as_str()) {
+            broken.add(
+                format!("{path}.members[{index}]"),
+                "is a duplicate of an earlier member",
+            );
+        }
     }
     if members
         .iter()
         .fold(0_usize, |total, member| total.saturating_add(member.len()))
         > MAX_MEMBER_BYTES
     {
-        return Err(ConfigError::invalid(
-            format!("{path}.members"),
-            "more than 4 MiB of members",
-        ));
+        broken.add(format!("{path}.members"), "more than 4 MiB of members");
     }
-    let mut seen = BTreeSet::new();
-    for (index, member) in members.iter().enumerate() {
-        let here = format!("{path}.members[{index}]");
-        if member.is_empty() || member.len() > MAX_MEMBER_LEN {
-            return Err(ConfigError::invalid(
-                here,
-                "is empty or longer than 4096 bytes",
-            ));
-        }
-        if !seen.insert(member.as_str()) {
-            return Err(ConfigError::invalid(
-                here,
-                "is a duplicate of an earlier member",
-            ));
-        }
-    }
-    Ok(())
 }
 
-fn validate_dynamic(path: &str, seg: &SegmentDefinition) -> Result<(), ConfigError> {
+fn validate_dynamic(broken: &mut Broken, path: &str, seg: &SegmentDefinition) {
     if !seg
         .connection
         .as_deref()
         .is_some_and(crate::bootstrap::valid_name)
     {
-        return Err(ConfigError::invalid(
+        broken.add(
             format!("{path}.connection"),
             "does not match ^[a-z][a-z0-9-]{0,62}$",
-        ));
+        );
     }
     let mode = seg.mode.unwrap_or(Mode::Snapshot);
     if seg.layout == Some(Layout::Keys) && mode == Mode::Snapshot {
-        return Err(ConfigError::invalid(
-            format!("{path}.layout"),
-            "the keys layout is lookup-only",
-        ));
+        broken.add(format!("{path}.layout"), "the keys layout is lookup-only");
     }
     if seg.key.as_deref().is_some_and(|k| k.len() > MAX_KEY_LEN) {
-        return Err(ConfigError::invalid(
-            format!("{path}.key"),
-            "is longer than 512 bytes",
-        ));
+        broken.add(format!("{path}.key"), "is longer than 512 bytes");
     }
     if let Some(version) = &seg.version {
-        let here = format!("{path}.version");
-        if [&version.value, &version.key]
-            .into_iter()
-            .flatten()
-            .any(|text| text.len() > MAX_KEY_LEN)
-        {
-            return Err(ConfigError::invalid(
-                here,
-                "value or key is longer than 512 bytes",
-            ));
+        validate_version(broken, &format!("{path}.version"), version);
+    }
+    if let Some(lru) = &seg.lru {
+        let here = format!("{path}.lru");
+        if mode != Mode::Lookup {
+            broken.add(
+                here.clone(),
+                "applies to lookup mode only: a snapshot segment holds its set in memory",
+            );
         }
-        if version.value.is_some() && version.key.is_some() {
-            return Err(ConfigError::invalid(
-                here,
-                "value and key are mutually exclusive",
-            ));
+        for (key, number) in [("maxEntries", lru.max_entries), ("shards", lru.shards)] {
+            if number.is_some_and(|n| n < 1) {
+                broken.add(format!("{here}.{key}"), "must be at least 1");
+            }
         }
-        if version.interval.is_some() && version.key.is_none() {
-            return Err(ConfigError::invalid(
-                format!("{here}.interval"),
-                "needs a key",
-            ));
-        }
-        if let Some(interval) = &version.interval {
-            let parsed: Duration = interval.parse().map_err(|_| {
-                ConfigError::invalid(format!("{here}.interval"), "is not a duration such as 5s")
-            })?;
+    }
+}
+
+fn validate_version(broken: &mut Broken, path: &str, version: &SegmentVersion) {
+    if version.value.is_some() && version.key.is_some() {
+        broken.add(path, "value and key are mutually exclusive");
+    }
+    if [&version.value, &version.key]
+        .into_iter()
+        .flatten()
+        .any(|text| text.len() > MAX_KEY_LEN)
+    {
+        broken.add(path, "value or key is longer than 512 bytes");
+    }
+    let Some(interval) = &version.interval else {
+        return;
+    };
+    let here = format!("{path}.interval");
+    if version.key.is_none() {
+        broken.add(here, "needs a key");
+        return;
+    }
+    match interval.parse::<Duration>() {
+        Err(_) => broken.add(here, "is not a duration such as 5s"),
+        Ok(parsed) => {
             let span = parsed.get();
             if span < std::time::Duration::from_millis(100)
                 || span > std::time::Duration::from_hours(24)
             {
-                return Err(ConfigError::invalid(
-                    format!("{here}.interval"),
-                    "must be between 100ms and 24h",
-                ));
+                broken.add(here, "must be between 100ms and 24h");
             }
         }
     }
-    if seg.lru.is_some() && mode != Mode::Lookup {
-        return Err(ConfigError::invalid(
-            format!("{path}.lru"),
-            "applies to lookup mode only: a snapshot segment holds its set in memory",
-        ));
-    }
-    if let Some(lru) = &seg.lru
-        && (lru.max_entries.is_some_and(|n| n < 1) || lru.shards.is_some_and(|n| n < 1))
-    {
-        return Err(ConfigError::invalid(
-            format!("{path}.lru"),
-            "must be at least 1",
-        ));
-    }
-    Ok(())
 }

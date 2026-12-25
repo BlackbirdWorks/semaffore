@@ -497,7 +497,7 @@ impl SegmentsDocument {
     }
 
     /// Every fault of a segments file that does not decode, as [`Flags::read_faults`] tells those of a flag file; of
-    /// one that decodes, every broken rule, one for each definition.
+    /// one that decodes, every broken rule of every definition.
     ///
     /// # Examples
     ///
@@ -515,11 +515,40 @@ impl SegmentsDocument {
                 if faults.is_empty() {
                     Self::broken_rules(text)
                 } else {
-                    faults
+                    // `tree` now holds the document without the values it refused
+                    let rules = Self::rules_beside(&tree, &faults);
+                    faults.into_iter().chain(rules).collect()
                 }
             }
             Err(error) => vec![error.to_string()],
         }
+    }
+
+    /// The rules broken beside the faults of words (`mode`, `layout`, `missingKey`, `onError`): semaphore keeps those
+    /// as text and judges them with its other rules, so they hide none. Nothing when another value did not decode.
+    fn rules_beside(tree: &yamltree::Tree, faults: &[String]) -> Vec<String> {
+        let words = faults.iter().all(|fault| {
+            fault.split_once(": ").is_some_and(|(path, _)| {
+                [".mode", ".layout", ".missingKey", ".onError"]
+                    .iter()
+                    .any(|word| path.ends_with(word))
+            })
+        });
+        if !words {
+            return Vec::new();
+        }
+        let Ok(Some(doc)) = yamltree::read::<Self>(tree) else {
+            return Vec::new();
+        };
+        let mut rules = Self::rules_of(&doc, &tree.written_at_root(["apiVersion", "kind"]));
+        // without its mode a definition reads as a snapshot one, which would refuse the keys layout
+        rules.retain(|rule| {
+            !rule.split_once(".layout: ").is_some_and(|(seg, _)| {
+                let mode = format!("{seg}.mode: ");
+                faults.iter().any(|fault| fault.starts_with(&mode))
+            })
+        });
+        rules
     }
 
     fn tree(text: &str) -> Result<yamltree::Tree, ConfigError> {
