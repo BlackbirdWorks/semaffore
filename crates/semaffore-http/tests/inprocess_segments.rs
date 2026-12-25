@@ -96,6 +96,7 @@ struct Relay {
     store: Arc<MemoryStore>,
     segments: Arc<Segments>,
     ticker: Arc<ManualTicker>,
+    states: ConnStates,
 }
 
 impl Relay {
@@ -107,8 +108,9 @@ impl Relay {
         )))
         .expect("segments");
         let connection: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
+        let states = ConnStates::default();
         let setup = SegmentSetup {
-            states: ConnStates::default(),
+            states: states.clone(),
             call: CallBound::default(),
             stores: [("audiences".to_owned(), connection)].into(),
             prefixes: BTreeMap::new(),
@@ -143,6 +145,7 @@ impl Relay {
             },
             store,
             segments,
+            states,
             ticker,
         }
     }
@@ -900,6 +903,9 @@ async fn new_members_of_a_snapshot_are_told_to_the_streams() {
         } else {
             assert_eq!(relay.poll().await, 0, "{version}");
         }
+        // the load told it, with no look at the clock
+        let installed = tokio::time::timeout(Duration::ZERO, relay.states.members_installed());
+        assert!(installed.await.is_ok(), "{version}: woken");
         assert!(registry.retell_members(), "{version}: told");
         assert!(!registry.retell_members(), "{version}: told once");
         assert_ne!(tag(), old, "{version}: tag");

@@ -22,7 +22,7 @@ Evaluate such a flag on the relay.
 | `maxInlinedFlagSetBytes` | 8MiB |
 
 When a snapshot segment gets other members, the configuration tag changes and the [change streams](streams.md) tell the
-flags that use it, within about a second. A WebSocket message then holds the definitions of the flags, in the form above.
+flags that use it, as soon as the load has put them in place. A WebSocket message then holds the definitions of the flags, in the form above.
 
 ## Example
 

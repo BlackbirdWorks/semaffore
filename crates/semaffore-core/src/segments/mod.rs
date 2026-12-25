@@ -1842,6 +1842,7 @@ impl Segments {
         *seen = version;
         snap.loaded.store(true, Ordering::Release);
         drop(seen);
+        self.states.tell_installed();
         // released while it was read: the next release looks at it again
         snap.taken.store(true, Ordering::Release);
         // a load that worked ends the failure, whichever path made it (semaphore `Holder.Refresh` stores a fresh state)

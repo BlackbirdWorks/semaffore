@@ -11,6 +11,7 @@ use semaffore_core::inprocess::InProcess;
 use semaffore_core::poll::{TimerWaiter, Waiter};
 use semaffore_core::ratelimit::Monotonic;
 use semaffore_core::scheduled::{SCHEDULE_TICK, Schedule};
+use semaffore_core::segments::ConnStates;
 use semaffore_core::state::Registry;
 use semaffore_core::trace::{Attr, Component, SharedTracer, SpanEnd};
 use semaffore_eval::Clock;
@@ -121,6 +122,7 @@ pub fn start(
     clients: Option<Clients>,
     registry: &Arc<Registry>,
     tracer: Option<&SharedTracer>,
+    connections: &ConnStates,
     stopped: &watch::Receiver<bool>,
 ) -> Vec<JoinHandle<()>> {
     let Some(clients) = clients else {
@@ -137,6 +139,10 @@ pub fn start(
         registry.follow_members(in_process.limits.clone());
     }
     let mut tasks = Vec::new();
+    if clients.in_process.is_some() {
+        let task = retell(Arc::clone(registry), connections.clone(), stopped.clone());
+        tasks.push(tokio::spawn(task));
+    }
     if let Some(hub) = clients.sse {
         let lane = feed.subscribe(Transport::Sse);
         let clock = Arc::clone(&served.clock);
@@ -180,6 +186,21 @@ async fn beat(hub: Arc<Hub>, mut stopped: watch::Receiver<bool>) {
     }
 }
 
+/// semaphore `SnapshotChanged`: the streams are told of new snapshot members once a load has put them in place.
+async fn retell(
+    registry: Arc<Registry>,
+    connections: ConnStates,
+    mut stopped: watch::Receiver<bool>,
+) {
+    loop {
+        tokio::select! {
+            _ = stopped.wait_for(|stop| *stop) => return,
+            () = connections.members_installed() => {}
+        }
+        guarded_call("snapshot members", || registry.retell_members());
+    }
+}
+
 /// semaphore `runSchedule`: the first tick runs at once, and only a tick that found a change has a span.
 async fn tick(served: Served, mut stopped: watch::Receiver<bool>) {
     let mut schedule = Schedule::default();
@@ -187,8 +208,6 @@ async fn tick(served: Served, mut stopped: watch::Receiver<bool>) {
         let now = served.clock.now();
         let tracer = served.tracer.as_ref();
         tick_once(&mut schedule, &served.registry, now, tracer);
-        // semaphore `SnapshotChanged`: the streams are told of new snapshot members within one tick
-        guarded_call("snapshot members", || served.registry.retell_members());
         tokio::select! {
             _ = stopped.wait_for(|stop| *stop) => return,
             () = TimerWaiter.wait(SCHEDULE_TICK) => {}

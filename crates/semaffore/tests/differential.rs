@@ -2022,22 +2022,35 @@ fn write_block_only(dir: &std::path::Path, start: &str, store_port: u16, ports: 
 }
 
 /// Is the relay ready, with `timed_out` also saying on `/info` that the start bound passed? At that bound a relay can
-/// answer ready before `/info` says so.
-async fn block_only_ready(http: &reqwest::Client, url: &str, ops: u16, timed_out: bool) -> bool {
-    let ready = http.get(url).send().await;
-    if !ready.is_ok_and(|r| r.status().is_success()) {
+/// answer ready before `/info` says so. `seen` keeps the answers, for the message of a wait that fails.
+async fn block_only_ready(
+    http: &reqwest::Client,
+    url: &str,
+    ops: u16,
+    timed_out: bool,
+    seen: &std::sync::Mutex<String>,
+) -> bool {
+    let answer = async |url: &str| match http.get(url).send().await {
+        Ok(r) => (r.status().is_success(), r.status().as_u16(), r.text().await),
+        Err(e) => (false, 0, Err(e)),
+    };
+    let ready = answer(url).await;
+    *seen.lock().unwrap() = format!("/readyz: {} {:?}", ready.1, ready.2);
+    if !ready.0 {
         return false;
     }
     if !timed_out {
         return true;
     }
-    let info_url = format!("http://127.0.0.1:{ops}/info");
-    let Ok(info) = http.get(info_url).send().await else {
-        return false;
-    };
-    let info = info.text().await.unwrap_or_default();
-    serde_json::from_str::<Value>(&info)
-        .is_ok_and(|info| info["config"]["flagSources"]["startTimedOut"] == true)
+    let info = answer(&format!("http://127.0.0.1:{ops}/info")).await;
+    let info = info.2.unwrap_or_default();
+    let sources = serde_json::from_str::<Value>(&info)
+        .map(|info| info["config"]["flagSources"].clone())
+        .unwrap_or_default();
+    seen.lock()
+        .unwrap()
+        .push_str(&format!(" /info flagSources: {sources}"));
+    sources["startTimedOut"] == true
 }
 
 /// What both relays say of one run: the `/readyz` status and body, and the `/info` fields an operator reads.
@@ -2095,10 +2108,12 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
     let mut answers = Vec::new();
     for (who, (api, ops)) in ["go", "semaffore"].into_iter().zip(ports) {
         let url = format!("http://127.0.0.1:{api}/readyz");
+        let seen = std::sync::Mutex::new(String::new());
         let diag = || {
             let out = Command::new("docker").args(["logs", &id]).output().unwrap();
             format!(
-                "go: {}{}\nsemaffore: {}",
+                "last answers: {}\ngo: {}{}\nsemaffore: {}",
+                seen.lock().unwrap(),
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr),
                 std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default()
@@ -2106,7 +2121,7 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
         };
         let timed_out = matches!(read, BlockRead::Silent);
         wait_for(&format!("{who} relay /readyz"), diag, async || {
-            block_only_ready(&http, &url, ops, timed_out).await
+            block_only_ready(&http, &url, ops, timed_out, &seen).await
         })
         .await;
         let ready = http.get(&url).send().await.unwrap();
@@ -2355,10 +2370,12 @@ async fn stream_pair(
     let http = reqwest::Client::new();
     let bases = ports.map(|port| format!("http://127.0.0.1:{port}"));
     for base in &bases {
+        let seen = std::sync::Mutex::new(String::new());
         let diag = || {
             let out = Command::new("docker").args(["logs", &id]).output().unwrap();
             format!(
-                "go: {}{}\nsemaffore: {}",
+                "last answers: {}\ngo: {}{}\nsemaffore: {}",
+                seen.lock().unwrap(),
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr),
                 std::fs::read_to_string(dir.join("semaffore.log")).unwrap_or_default()
