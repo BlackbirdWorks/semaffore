@@ -131,6 +131,9 @@ release:
   # Created as a draft: the last job of the release workflow publishes it after the signatures and attestations were
   # verified. The image is pushed under a staging tag only.
   draft: true
+  header: |
+    Change streams over SSE (`/stream/v1/sse/flag/change`) and WebSocket (`/stream/v1/ws/flag/change`) are both on by
+    default. Switch them off with `server.streams.sse: false` and `server.streams.websocket: false`.
   # A rerun deletes the draft of the same name first (a REST lookup by tag never finds a draft, so without this a rerun
   # creates a second draft with the same tag).
   replace_existing_draft: true

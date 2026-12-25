@@ -266,3 +266,241 @@ async fn ticks_that_waited_are_one_update_although_the_flag_is_as_before()
     }
     Ok(())
 }
+
+/// A flag set of the flags of `text`.
+fn flag_set(
+    text: &str,
+    name: &str,
+    key: Option<&str>,
+) -> Result<FlagSetState, Box<dyn std::error::Error>> {
+    let flags = semaffore_testhelpers::flags(text)?.0;
+    let queries = Queries::for_flags(flags.values());
+    let terms: std::collections::BTreeMap<_, _> = flags
+        .iter()
+        .map(|(key, flag)| (key.clone(), queries.segment_terms(flag)))
+        .filter(|(_, terms)| !terms.is_empty())
+        .collect();
+    let flags: FlagMap = flags
+        .into_iter()
+        .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries))))
+        .collect();
+    Ok(FlagSetState::shared(
+        name.to_owned(),
+        key.map(|key| ApiKey::from(key.to_owned()))
+            .into_iter()
+            .collect(),
+        (Arc::new(flags), Arc::new(queries)),
+        "1".to_owned(),
+        Arc::default(),
+    )
+    .with_segments(terms, None))
+}
+
+/// The flag set `name` of the flags of `text`, with its name as its key.
+fn keyed(text: &str, name: &str) -> Result<FlagSetState, Box<dyn std::error::Error>> {
+    flag_set(text, name, Some(name))
+}
+
+/// The flag sets of `FLAGS`-like texts, one for each name with its key, all with the same flags.
+fn serve(
+    text: &str,
+    sets: &[(&str, Option<&str>)],
+) -> Result<(Registry, Arc<ChangeFeed>, ChangeLane), Box<dyn std::error::Error>> {
+    let sets = sets
+        .iter()
+        .map(|(name, key)| flag_set(text, name, *key))
+        .collect::<Result<Vec<_>, _>>()?;
+    let (registry, feed) = (Registry::new(), Arc::new(ChangeFeed::new()));
+    registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+    registry.store(Snapshot::new(sets));
+    let lane = feed.subscribe(Transport::WebSocket);
+    Ok((registry, feed, lane))
+}
+
+/// The changes that wait, by flag set, each with the flags it names.
+async fn waiting(lane: &mut ChangeLane) -> Result<Vec<(String, String)>, &'static str> {
+    let mut told = Vec::new();
+    while lane.waiting() > 0 {
+        let change = lane.next().await.ok_or("closed")?;
+        let flags: Vec<&str> = change
+            .difference
+            .updated
+            .keys()
+            .map(String::as_str)
+            .collect();
+        told.push((change.flag_set.clone(), flags.join(",")));
+    }
+    told.sort();
+    Ok(told)
+}
+
+/// semaphore `schedule_herd_test.go` and `schedule_public_test.go`: one change for each flag set that stepped, the
+/// public one included, with every flag that stepped, and none a second time.
+#[tokio::test]
+async fn flag_sets_that_step_at_once_are_told_once_each() -> Result<(), Box<dyn std::error::Error>>
+{
+    let flags = ["step-0", "step-1", "step-2"].map(|name| {
+        format!("{name}:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: 2030-01-01T12:00:00Z\n      defaultRule: {{variation: b}}\n")
+    });
+    let flags = flags.concat();
+    let all = "step-0,step-1,step-2";
+    let named = |names: &[&str]| -> Vec<(String, String)> {
+        let told = names.iter();
+        told.map(|name| ((*name).to_owned(), all.to_owned()))
+            .collect()
+    };
+    for (row, sets, want) in [
+        (
+            "many keyed",
+            vec![("a", Some("a")), ("b", Some("b")), ("c", Some("c"))],
+            named(&["a", "b", "c"]),
+        ),
+        (
+            "a public one is told by its name and as public",
+            vec![("pub", None)],
+            named(&["pub", semaffore_core::state::PUBLIC_NAME]),
+        ),
+    ] {
+        let (registry, _feed, mut lane) = serve(&flags, &sets)?;
+        let mut schedule = Schedule::default();
+        for (name, now, told) in [
+            ("the first tick", "11:59:00", &[][..]),
+            ("the date", "12:00:00", &want[..]),
+            ("the next second", "12:00:01", &[]),
+            ("much later", "13:30:00", &[]),
+        ] {
+            assert_eq!(
+                schedule.tick(&registry, at(now)?),
+                told.len(),
+                "{row}: {name}"
+            );
+            let mut told = told.to_vec();
+            told.sort();
+            assert_eq!(waiting(&mut lane).await?, told, "{row}: {name}");
+        }
+    }
+    Ok(())
+}
+
+/// semaphore `schedule_refused_test.go`: a step of a flag that uses segments is told with both sides as the
+/// configuration route serves them, the stored flag refused: nothing of the step.
+#[tokio::test]
+async fn a_step_of_a_segment_flag_is_shown_as_stored() -> Result<(), Box<dyn std::error::Error>> {
+    const SEGMENT: &str = "seg:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {name: members, query: 'targetingKey in segment(\"crowd\")', variation: a}\n  defaultRule: {variation: a}\n  version: stored\n  metadata: {origin: stored}\n  trackEvents: true\n  scheduledRollout:\n    - date: 2030-01-01T12:00:00Z\n      defaultRule: {variation: b}\n      version: stepped\n      metadata: {origin: stepped}\n      trackEvents: false\n";
+    let (registry, _feed, mut lane) = serve(SEGMENT, &[("a", Some("a"))])?;
+    let mut schedule = Schedule::default();
+    assert_eq!(schedule.tick(&registry, at("10:00:00")?), 0);
+    assert_eq!(schedule.tick(&registry, at("12:00:00")?), 1);
+    let change = lane.next().await.ok_or("closed")?;
+    let update = change.difference.updated.get("seg").ok_or("no update")?;
+    let shown = semaffore_core::inprocess::InProcess::default();
+    for (side, told) in [("before", &update.before), ("after", &update.after)] {
+        let text = String::from_utf8(told.definition("seg", &shown)?)?;
+        for wanted in [
+            r#""version":"stored""#,
+            r#""trackEvents":true"#,
+            r#""origin":"stored""#,
+            r#""semaphore_in_process_refused":"#,
+        ] {
+            assert!(text.contains(wanted), "{side}: {wanted} in {text}");
+        }
+        for unwanted in ["stepped", "scheduledRollout", "targeting"] {
+            assert!(!text.contains(&format!("\"{unwanted}\"")), "{side}: {text}");
+        }
+    }
+    Ok(())
+}
+
+fn utc(text: &str) -> Result<Timestamp, jiff::Error> {
+    text.parse()
+}
+
+/// The one change that waits, with no other behind it.
+async fn the_change(
+    lane: &mut ChangeLane,
+) -> Result<semaffore_core::changes::Change, &'static str> {
+    assert_eq!(lane.waiting(), 1, "one change, not several");
+    lane.next().await.ok_or("closed")
+}
+
+/// semaphore `TestEngine_ScheduleTick_TwoTicksKeepTheLaterStamp`: two ticks and a swap that nobody read are one
+/// change, and its stamp is the one of the later tick, also after the range of 64-bit nanoseconds.
+#[tokio::test]
+async fn two_ticks_keep_the_later_stamp() -> Result<(), Box<dyn std::error::Error>> {
+    for year in [2030, 2600] {
+        let flags = format!(
+            "s:\n  variations: {{a: 1, b: 2, c: 3}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: {year}-01-01T12:00:00Z\n      defaultRule: {{variation: b}}\n    - date: {year}-01-02T12:00:00Z\n      defaultRule: {{variation: c}}\n"
+        );
+        let extra =
+            format!("{flags}extra:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n");
+        let (registry, _feed, mut lane) = serve(&flags, &[("a", Some("a"))])?;
+        let mut schedule = Schedule::default();
+        let day = |time: &str| utc(&format!("{year}-01-{time}Z"));
+        assert_eq!(schedule.tick(&registry, day("01T11:00:00")?), 0);
+        assert_eq!(schedule.tick(&registry, day("01T12:30:00")?), 1, "{year}");
+        registry.store(Snapshot::after(&registry.load(), vec![keyed(&extra, "a")?]));
+        assert_eq!(schedule.tick(&registry, day("02T12:30:00")?), 1, "{year}");
+        let change = the_change(&mut lane).await?;
+        let served = change.served.ok_or("served")?;
+        let stamp = served.stamp(day("02T12:30:00")?);
+        assert_eq!(
+            stamp,
+            Some(stamp_of(day("02T12:00:00")?.as_nanosecond())),
+            "{year}"
+        );
+        assert_ne!(stamp, served.stamp(day("01T12:30:00")?), "{year}");
+    }
+    Ok(())
+}
+
+/// semaphore `TestEngine_ScheduleTick_FirstTick`, "first tick after elapsed dates".
+#[tokio::test]
+async fn a_first_tick_after_elapsed_dates_tells_nothing() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (registry, _feed, mut lane) = rig()?;
+    let mut schedule = Schedule::default();
+    assert_eq!(schedule.tick(&registry, at("12:30:00")?), 0);
+    assert_eq!(lane.waiting(), 0);
+    assert_eq!(schedule.tick(&registry, at("13:00:00.000000001")?), 1);
+    let change = the_change(&mut lane).await?;
+    assert_eq!(change.difference.updated.keys().collect::<Vec<_>>(), ["e"]);
+    Ok(())
+}
+
+/// semaphore `TestEngine_ScheduleTick_SwapAndStepInTheSameWindow`: the stepped flag's own definition changes in the
+/// window. One change, from what was served before the window, with the stamp of the latest date.
+#[tokio::test]
+async fn a_new_definition_of_the_stepped_flag_is_one_change_with_the_step()
+-> Result<(), Box<dyn std::error::Error>> {
+    for year in [2030, 2600] {
+        let flags = |variation: &str| {
+            format!(
+                "s:\n  variations: {{a: 1, b: 2, c: 3}}\n  defaultRule: {{variation: {variation}}}\n  scheduledRollout:\n    - date: {year}-01-01T12:00:00Z\n      defaultRule: {{variation: b}}\n"
+            )
+        };
+        let (registry, _feed, mut lane) = serve(&flags("a"), &[("a", Some("a"))])?;
+        let mut schedule = Schedule::default();
+        let day = |time: &str| utc(&format!("{year}-01-01T{time}Z"));
+        assert_eq!(schedule.tick(&registry, day("11:59:00")?), 0);
+        assert_eq!(schedule.tick(&registry, day("12:30:00")?), 1, "{year}");
+        let next = keyed(&flags("c"), "a")?;
+        registry.store(Snapshot::after(&registry.load(), vec![next]));
+        let change = the_change(&mut lane).await?;
+        let updated = &change.difference.updated;
+        assert_eq!(updated.keys().collect::<Vec<_>>(), ["s"], "{year}");
+        let before = updated.get("s").ok_or("no update")?;
+        let shown = semaffore_core::inprocess::InProcess::default();
+        let before = String::from_utf8(before.before.definition("s", &shown)?)?;
+        assert!(
+            before.contains(r#""defaultRule":{"variation":"a"}"#),
+            "{year}: {before}"
+        );
+        let served = change.served.ok_or("served")?;
+        assert_eq!(
+            served.stamp(day("12:30:00")?),
+            Some(stamp_of(day("12:00:00")?.as_nanosecond())),
+            "{year}"
+        );
+    }
+    Ok(())
+}

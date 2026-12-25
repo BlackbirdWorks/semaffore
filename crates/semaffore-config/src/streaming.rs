@@ -13,7 +13,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::bootstrap::Server;
 use crate::error::ConfigError;
-use crate::rules::{has_user, http_url, invalid, web_url};
+use crate::rules::{http_url, invalid, web_url};
 use crate::scalar::{ByteSize, DelayOrZero};
 use http::uri::Authority;
 
@@ -368,17 +368,26 @@ fn origin_problem(origin: &str) -> Option<String> {
     if origin == "*" {
         return None;
     }
-    let Some(url) = web_url(origin) else {
+    // the parts as written: a URL parser reads `https:h` and `https://h/.` as origins, which no browser sends
+    let Some((scheme, rest)) = origin.split_once("://") else {
         return Some(FORM.to_owned());
     };
-    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
-        return Some(format!("no path, query or fragment: {FORM}"));
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Some(FORM.to_owned());
     }
-    // the parsed path of an http URL is `/` with or without it, and a browser sends an origin without it
-    if origin.ends_with('/') {
+    if rest
+        .strip_suffix('/')
+        .is_some_and(|host| !host.contains('/'))
+    {
         return Some(format!("no trailing slash: {FORM}"));
     }
-    has_user(&url).then(|| FORM.to_owned())
+    if rest.contains(['/', '?', '#']) {
+        return Some(format!("no path, query or fragment: {FORM}"));
+    }
+    if rest.contains(['@', ' ', '\t', '\r', '\n']) || web_url(origin).is_none() {
+        return Some(FORM.to_owned());
+    }
+    None
 }
 
 /// The `server.ofrepEventStream` block.

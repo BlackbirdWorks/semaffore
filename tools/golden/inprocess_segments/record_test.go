@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strconv"
 	"testing"
 
@@ -119,4 +120,52 @@ func record(t *testing.T, row *recordCase) {
 
 	row.Awaited, row.Configuration, row.Change = len(set.AwaitedSnapshots()), string(body), string(change)
 	row.Tag = `"cfg-` + strconv.FormatUint(tag, 16) + `"`
+}
+
+// TestRecordFlagRoutes builds the flag set of $FLAGS and writes to the directory $OUT the flag change answer and the
+// flag configuration, of every flag and of the flags of $SOME, and to tags.txt the three tags.
+func TestRecordFlagRoutes(t *testing.T) {
+	flags, err := os.ReadFile(os.Getenv("FLAGS"))
+	require.NoError(t, err)
+
+	var some struct {
+		Flags []string `json:"flags"`
+	}
+
+	require.NoError(t, json.Unmarshal([]byte(os.Getenv("SOME")), &some))
+
+	svc := newService(t)
+	builder := flagruntime.NewBuilder(svc, flagruntime.BuilderOptions{})
+	set := buildAndCommit(t, builder, content(1, objs{
+		"f1": obj(flagruntime.KindFlags, flags),
+		setsName: setsObj(t, flagspec.FlagSet{
+			Name: "a", Sources: src("f1"), APIKeys: []string{keyA},
+		}),
+	})).Runtime.FlagSets["a"]
+	require.NotNil(t, set)
+
+	write := func(name string, data []byte) {
+		require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("OUT"), name), data, 0o600))
+	}
+	eval := flagruntime.NewEvaluator(svc, nil)
+	tags := &bytes.Buffer{}
+
+	for _, answer := range []struct {
+		name string
+		list []string
+	}{{name: "flag_configuration_all.json"}, {name: "flag_configuration_some.json", list: some.Flags}} {
+		body, _, ok := eval.ConfigBody(set, answer.list)
+		require.True(t, ok, answer.name)
+
+		tag, ok := eval.ConfigTag(set, answer.list)
+		require.True(t, ok, answer.name)
+
+		write(answer.name, body)
+		tags.WriteString(`cfg-` + strconv.FormatUint(tag, 16) + "\n")
+	}
+
+	change, err := set.ChangeBody()
+	require.NoError(t, err)
+	write("flag_change.json", change)
+	write("tags.txt", tags.Bytes())
 }

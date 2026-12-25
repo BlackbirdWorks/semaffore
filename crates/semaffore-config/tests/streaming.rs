@@ -622,7 +622,7 @@ fn a_url_setting_holds_what_the_url_library_read() {
         endpoint: |\n      HTTP://Minio.Local:80\n    credentials:\n      type: assumeRole\n      roleArn: a\n      \
         stsEndpoint: \" https:/Sts.Local \"\nflagSets:\n  sources:\n    - {connection: c, prefix: flagsets/}\nserver:\n  \
         ofrepEventStream:\n    baseUrl: |\n      HTTPS://Flags.Example.com:443/base\n  \
-        streams: {allowedOrigins: [\"*\", \" HTTPS:App.Example.com:443\"]}\n";
+        streams: {allowedOrigins: [\"*\", \"HTTPS://App.Example.com:443\"]}\n";
     let file = semaffore_testhelpers::bootstrap(file).expect("a good file");
     let Some(semaffore_config::Connection::S3(s3)) = file.connections.get("s") else {
         panic!("no S3 connection");
@@ -745,4 +745,61 @@ fn an_allowed_origin_is_kept_as_semaphore_writes_it() {
             "https://app.example:8443"
         ]
     );
+}
+
+/// semaphore `originProblem` cuts the entry at `://` before any URL library reads it, so the forms that a parser
+/// would repair are refused.
+#[test]
+fn an_origin_that_semaphore_refuses_is_refused() {
+    const FORM: &str = "expected scheme://host[:port] with the scheme http or https, or a single *";
+    struct Case {
+        origin: &'static str,
+        problem: &'static str,
+    }
+    for Case { origin, problem } in [
+        Case {
+            origin: "HTTPS:h:443",
+            problem: "",
+        },
+        Case {
+            origin: " https://h",
+            problem: "",
+        },
+        Case {
+            origin: "https:/h",
+            problem: "",
+        },
+        Case {
+            origin: "https://h ",
+            problem: "",
+        },
+        Case {
+            origin: "https://h/.",
+            problem: "no path, query or fragment: ",
+        },
+        Case {
+            origin: "https://h?",
+            problem: "no path, query or fragment: ",
+        },
+        Case {
+            origin: "https://h#",
+            problem: "no path, query or fragment: ",
+        },
+        Case {
+            origin: "https://h/",
+            problem: "no trailing slash: ",
+        },
+    ] {
+        let file = format!(
+            "version: 2\nflags: {{sources: [{{connection: f, key: a.yaml}}]}}\nconnections: {{f: {{type: file, path: d}}}}\nserver:\n  streams: {{allowedOrigins: [\"{origin}\"]}}\n"
+        );
+        let got = semaffore_testhelpers::bootstrap(&file)
+            .err()
+            .map(|error| error.to_string());
+        let want = format!("entry 1 \"{origin}\": {problem}{FORM}");
+        assert!(
+            got.as_deref().is_some_and(|got| got.contains(&want)),
+            "{origin}: {got:?}"
+        );
+    }
 }

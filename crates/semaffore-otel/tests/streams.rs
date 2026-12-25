@@ -6,7 +6,9 @@ use std::sync::Arc;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
 use semaffore_core::ratelimit::Monotonic;
-use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+use semaffore_otel::{
+    RuntimeMetrics, Settings, StreamCounts, TransportCounts, Variables, WebSocketCounts,
+};
 use semaffore_stream::limiter::{Caller, Caps, Limiter, Transport, random_jitter};
 
 fn labels<'a>(attributes: impl Iterator<Item = &'a opentelemetry::KeyValue>) -> String {
@@ -46,6 +48,21 @@ async fn the_counts_of_the_streams_are_exported() {
         random_jitter(),
     ));
     metrics.observe_streams(&limiter);
+    metrics.observe_stream_clients(Arc::new(|| StreamCounts {
+        transports: vec![TransportCounts {
+            transport: "websocket",
+            registered: 3,
+            stale: 4,
+        }],
+        start_write_errors: Some(5),
+        websocket: Some(WebSocketCounts {
+            writes: 6,
+            flag_sets: 7,
+            queue_full: 8,
+            write_timeouts: 9,
+            write_errors: 10,
+        }),
+    }));
     let anonymous = limiter.acquire(Transport::Sse, Caller::Anonymous);
     let share = limiter.acquire(Transport::WebSocket, Caller::Anonymous);
     let second = limiter.acquire(Transport::Sse, Caller::Unscoped);
@@ -88,6 +105,14 @@ async fn the_counts_of_the_streams_are_exported() {
         ("semaphore.streams.refused draining,websocket", 0),
         ("semaphore.streams.refused key_cap,sse", 0),
         ("semaphore.streams.refused key_cap,websocket", 0),
+        ("semaphore.streams.registered websocket", 3),
+        ("semaphore.streams.stale_events websocket", 4),
+        ("semaphore.streams.start_write_errors ", 5),
+        ("semaphore.streams.websocket.closed queue_full", 8),
+        ("semaphore.streams.websocket.closed write_error", 10),
+        ("semaphore.streams.websocket.closed write_timeout", 9),
+        ("semaphore.streams.websocket.flagsets ", 7),
+        ("semaphore.streams.websocket.writes ", 6),
     ];
     let want: BTreeMap<String, u64> = want
         .into_iter()

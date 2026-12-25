@@ -15,6 +15,7 @@ mod variables;
 
 pub use metrics::{RuntimeMetrics, metrics_enabled, ticks_to_f64};
 pub use propagator::{build_propagator, propagator_fields, supported_propagators};
+pub use relay_metrics::{StreamCounts, TransportCounts, WebSocketCounts};
 pub use resource::{build_resource, parse_resource_attributes};
 pub use sampler::SamplerChoice;
 pub use tracer::{OtelTracer, Settings, enabled, signal_on};

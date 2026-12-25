@@ -21,23 +21,23 @@ const KNOWN_DIFFERENCES: &[(&str, &[Listed])] = &[
     (
         "any number of slashes after the scheme",
         &[
-            ("http:h", "ok", "ok"),
-            ("http:/h", "ok", "ok"),
-            ("http:///h", "ok", "ok"),
-            ("HTTPS:h", "ok", "ok"),
-            ("HTTPS:/h", "ok", "ok"),
-            ("HTTPS:///h", "ok", "ok"),
+            ("http:h", "ok", "bad"),
+            ("http:/h", "ok", "bad"),
+            ("http:///h", "ok", "path"),
+            ("HTTPS:h", "ok", "bad"),
+            ("HTTPS:/h", "ok", "bad"),
+            ("HTTPS:///h", "ok", "path"),
         ],
     ),
     (
         "spaces, tabs and line ends are removed",
         &[
-            (" http://h", "ok", "ok"),
-            ("http://h ", "ok", "ok"),
-            ("ht\ttp://h", "ok", "ok"),
-            ("http://h\n", "ok", "ok"),
-            (" http://localhost:9000", "ok", "ok"),
-            ("http://localhost:9000 ", "ok", "ok"),
+            (" http://h", "ok", "bad"),
+            ("http://h ", "ok", "bad"),
+            ("ht\ttp://h", "ok", "bad"),
+            ("http://h\n", "ok", "bad"),
+            (" http://localhost:9000", "ok", "bad"),
+            ("http://localhost:9000 ", "ok", "bad"),
         ],
     ),
     (
@@ -80,11 +80,11 @@ const KNOWN_DIFFERENCES: &[(&str, &[Listed])] = &[
     ),
     (
         "a backslash that the library reads as a slash is refused wherever it stands",
-        &[("http://h/\\", "bad", "bad")],
+        &[("http://h/\\", "bad", "path")],
     ),
     (
         "an empty user part is none",
-        &[("base64:aHR0cDovL0Bo", "ok", "ok")],
+        &[("base64:aHR0cDovL0Bo", "ok", "bad")],
     ),
     (
         "a user part that Go cannot read",
@@ -108,10 +108,6 @@ const KNOWN_DIFFERENCES: &[(&str, &[Listed])] = &[
             ("https://h:65536", "bad", "bad"),
             ("https://[::1]:65536", "bad", "bad"),
         ],
-    ),
-    (
-        "dot segments are resolved",
-        &[("http://h/.", "ok", "ok"), ("http://h/%2e", "ok", "ok")],
     ),
     (
         "escapes after the host are not checked",
