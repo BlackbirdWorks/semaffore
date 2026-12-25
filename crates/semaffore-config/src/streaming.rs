@@ -15,6 +15,7 @@ use crate::bootstrap::Server;
 use crate::error::ConfigError;
 use crate::rules::{has_user, http_url, invalid, web_url};
 use crate::scalar::{ByteSize, DelayOrZero};
+use http::uri::Authority;
 
 const DEFAULT_MAX_STREAMS: i64 = 10_000;
 const DEFAULT_RECONNECT_MIN: time::Duration = time::Duration::from_secs(1);
@@ -227,7 +228,10 @@ impl Streams {
     /// Each origin as a browser sends it: no path, no default port, scheme and host in lower case.
     pub(crate) fn as_read(&mut self) {
         for origin in self.allowed_origins.iter_mut().flatten() {
-            if let Some(url) = web_url(origin) {
+            // the URL library only for a form that it takes and Go's normaliser leaves as it is
+            if let Some(normal) = normal_origin(origin) {
+                *origin = normal;
+            } else if let Some(url) = web_url(origin) {
                 *origin = url.origin().ascii_serialization();
             }
         }
@@ -309,6 +313,53 @@ impl Streams {
             ));
         }
     }
+}
+
+/// `origin` as a browser writes it (semaphore `normalizeOrigin`).
+///
+/// For the shape `scheme://host[:port]` with `http` or `https`: scheme and host in lower case, without the default port
+/// of the scheme. `None` for any other text.
+///
+/// The host and the port are compared as written, not as an address or a number.
+///
+/// ```
+/// use semaffore_config::normal_origin;
+///
+/// assert_eq!(
+///     normal_origin("HTTPS://App.example:443").as_deref(),
+///     Some("https://app.example")
+/// );
+/// assert_eq!(normal_origin("https://app.example/."), None);
+/// ```
+#[must_use]
+pub fn normal_origin(origin: &str) -> Option<String> {
+    let (scheme, rest) = origin.split_once("://")?;
+    let (scheme, default_port) = [("http", "80"), ("https", "443")]
+        .into_iter()
+        .find(|(known, _)| scheme.eq_ignore_ascii_case(known))?;
+    // Go's parser reads an empty fragment and an empty query as none
+    let rest = rest.strip_suffix('#').unwrap_or(rest);
+    let rest = rest.strip_suffix('?').unwrap_or(rest);
+    if rest.contains(['/', '?', '#', '@']) {
+        return None;
+    }
+    let authority: Authority = rest.parse().ok()?;
+    // the port as written: read as a number, `0443` would be the default one
+    let port = authority.as_str().strip_prefix(authority.host())?;
+    let port = if port.is_empty() {
+        port
+    } else {
+        port.strip_prefix(':')?
+    };
+    if authority.host().is_empty() || !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let host = authority.host().to_ascii_lowercase();
+    Some(if port.is_empty() || port == default_port {
+        format!("{scheme}://{host}")
+    } else {
+        format!("{scheme}://{host}:{port}")
+    })
 }
 
 /// What is wrong with an allowed origin (`originProblem`), `None` when it is valid.

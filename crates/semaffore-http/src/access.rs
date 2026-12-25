@@ -11,7 +11,7 @@ use axum::extract::Request;
 use axum::http::{Method, StatusCode, Uri};
 use tracing::Level;
 
-use crate::server::{FLAG_CONFIGURATION, route_template};
+use crate::server::{is_installed, route_template};
 
 /// The status of a request whose client went away before there was an answer (Go `requestlog.StatusClientClosed`).
 pub const CLIENT_CLOSED: u16 = 499;
@@ -42,15 +42,21 @@ pub fn detailed() -> bool {
 ///
 /// let port = Port::Main {
 ///     configuration: false,
+///     sse: true,
+///     websocket: true,
 /// };
 /// assert!(matches!(port, Port::Main { .. }));
 /// ```
 #[derive(Debug, Clone, Copy)]
 pub enum Port {
-    /// The main port; `configuration` when it serves the flag configuration of the in-process evaluation.
+    /// The main port, with the routes that it has only when they are on.
     Main {
-        /// Whether that route is installed.
+        /// Whether it serves the flag configuration of the in-process evaluation.
         configuration: bool,
+        /// Whether it serves the change stream over SSE.
+        sse: bool,
+        /// Whether it serves the change stream over a WebSocket.
+        websocket: bool,
     },
     /// The ops port: the probes and `/info`, all of them monitoring paths.
     Ops,
@@ -99,8 +105,12 @@ impl Line {
             quiet.unwrap_or_else(|| {
                 let method = Method::from_bytes(self.method.as_bytes()).unwrap_or_default();
                 match self.port {
-                    Port::Main { configuration } => route_template(&method, path)
-                        .filter(|route| configuration || *route != FLAG_CONFIGURATION),
+                    Port::Main {
+                        configuration,
+                        sse,
+                        websocket,
+                    } => route_template(&method, path)
+                        .filter(|route| is_installed(route, configuration, sse, websocket)),
                     Port::Ops => None,
                 }
                 .unwrap_or(UNMATCHED)

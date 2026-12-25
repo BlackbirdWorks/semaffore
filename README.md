@@ -183,6 +183,29 @@ server:
 - semaphore has no such key, and neither has an older version of this relay: both refuse a file that uses it. Remove the
   key before you go back.
 
+## Change stream
+
+`GET /stream/v1/sse/flag/change` tells an OFREP client to fetch its evaluations again when its flag set changes or a
+scheduled date passes, as semaphore does. It is on by default; `server.streams.sse: false` removes the route (404).
+The key is read from `X-API-Key`, the bearer token or the query `apiKey`. With `server.ofrepEventStream.baseUrl` set,
+bulk answers hold `eventStreams` with a URL that carries the key of the caller. `server.streams` also sets the caps of
+open streams and the reconnect window; `/info` of the ops listener shows the counts under `streams`.
+
+- Each client has at most one waiting event, the newest. A client that takes no write for 10 s is closed.
+- A stream whose key was removed gets no further event and ends at once, also when a write to it waits.
+
+`GET /stream/v1/ws/flag/change` sends the names of the changed flags over a WebSocket, as semaphore does. It is on by
+default; `server.streams.websocket: false` removes the route. semaphore's deprecated `/ws/v1/flag/change` is not
+served.
+
+- A browser may connect from the relay's own origin and from those of `server.streams.allowedOrigins` (`*` for all).
+- The relay pings every second and closes a client that sends no pong for 60 s, one that takes no write for 10 s, one
+  that 64 changes wait for, and one that sends a message above 512 bytes. `/info` counts under
+  `streams.websocketClosed` those closed for a full queue, a write that timed out or a write that failed.
+- With `server.inProcessEvaluation` on, the message still holds the names only; semaphore then sends the definitions.
+
+With `server.streams.sse: false` and `server.streams.websocket: false` no stream route exists and no stream task runs.
+
 ## Logs
 
 The relay writes its log on standard error. `observability.logging.level` is `debug`, `info` (default), `warn` or
@@ -277,7 +300,7 @@ The calls to the stores are timed under the names of semaphore's client librarie
 
 ## Non-goals
 
-- JSON and TOML documents, other connection types, other retriever and exporter kinds, notifiers, streams.
+- JSON and TOML documents, other connection types, other retriever and exporter kinds, and notifiers.
 - A bootstrap key that semaphore knows and semaffore does not implement is ignored, and one warning at the start names
   it. The start is refused when the relay cannot run without the setting: flags or usage counts through a connection of
   a type with no adapter, Sentinel, a unix socket, `tls.serverName`, an S3 `caBundleFile`.

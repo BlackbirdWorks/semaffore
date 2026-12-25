@@ -17,6 +17,7 @@ fnv = "1"
 # a faster hasher than SipHash, only for maps whose keys come from configuration (already in the tree through `lru`)
 foldhash = "0.2"
 jiff.workspace = true
+radix_fmt = "1"
 semaffore-config = { path = "../semaffore-config" }
 semaffore-eval = { path = "../semaffore-eval" }
 semaffore-rules = { path = "../semaffore-rules" }

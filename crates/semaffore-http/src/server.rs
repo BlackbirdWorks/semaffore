@@ -33,13 +33,15 @@ use crate::collect::{self, COLLECT};
 use crate::config_info::{ConfigInfo, config_info};
 use crate::cors;
 use crate::flag_routes;
-use crate::listen::Connections;
+use crate::listen::{Connections, Streamed};
 use crate::ofrep;
 use crate::otel_info::OpenTelemetryInfo;
 use crate::pretag::TagMemo;
 use crate::spanattr::SpanEntries;
+use crate::sse;
 use crate::streams::{self, StreamGate, StreamRefusal};
 use crate::tls::{CertRegistry, ListenerInfo};
+use crate::ws;
 use semaffore_core::events::EventIntake;
 use semaffore_core::inprocess::{Builds, InProcess};
 use semaffore_core::ratelimit::{Elapsed, Monotonic};
@@ -48,7 +50,7 @@ use semaffore_core::state::Snapshot;
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::trace::{Trace, ids_span};
 use semaffore_core::usage::UsageLedger;
-use semaffore_stream::limiter::Limiter;
+use semaffore_stream::limiter::{Limiter, Transport};
 
 /// Default largest request body of an evaluation (semaphore `helper.DefaultEvaluationMaxBodyBytes`).
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 64 * 1024;
@@ -205,6 +207,12 @@ pub struct Settings {
     pub events: Arc<EventIntake>,
     /// The cap on open change streams, when the relay serves streams: `/info` shows its counts.
     pub streams: Option<Arc<Limiter>>,
+    /// The route of the change stream over SSE, with [`Self::streams`]; none: the route is not there.
+    pub sse: Option<sse::SseSettings>,
+    /// The routes of the change stream over WebSocket, with [`Self::streams`]; none: they are not served.
+    pub ws: Option<ws::WsSettings>,
+    /// What bulk answers say of the change stream (`server.ofrepEventStream`); none: nothing is advertised.
+    pub event_stream: Option<Arc<sse::Advertised>>,
     /// The connections of each listener; `/info` says those of a listener with a limit
     /// (`server.listeners[].maxConnections`).
     pub connections: ListenerConnections,
@@ -280,6 +288,9 @@ impl Default for Settings {
             collector_budget: Arc::default(),
             events: Arc::new(EventIntake::default()),
             streams: None,
+            sse: None,
+            ws: None,
+            event_stream: None,
             connections: ListenerConnections::default(),
             in_process: None,
             builds: Builds::default(),
@@ -306,6 +317,7 @@ const VARY: HeaderValue = HeaderValue::from_static("Authorization, X-API-Key, Or
 const VARY_ORIGIN: HeaderValue = HeaderValue::from_static("Origin");
 const NO_SNIFF: HeaderValue = HeaderValue::from_static("nosniff");
 const PRIVATE: HeaderValue = HeaderValue::from_static("private, no-store");
+const NO_CACHE: HeaderValue = HeaderValue::from_static("no-cache");
 const CLOSE: HeaderValue = HeaderValue::from_static("close");
 const VERSION_HEADERS: [HeaderName; 2] = [
     HeaderName::from_static("x-semaphore-version"),
@@ -321,6 +333,9 @@ struct Shared {
     streams: Option<StreamGate>,
     /// The flag configuration route is there.
     configuration: bool,
+    /// The routes of the change streams are there, over SSE and over a WebSocket.
+    sse: bool,
+    websocket: bool,
     /// The clock of the `latency` of the access log.
     clock: Arc<dyn Elapsed>,
 }
@@ -431,6 +446,12 @@ impl Shared {
             cors::Request::Preflight(_) => cors::vary_preflight(headers),
             cors::Request::None => {}
         }
+        // a stream says `no-cache` too, next to what the port says (semaphore `setSSEHeaders`)
+        if self.streams.is_some() && response.extensions().get::<Streamed>().is_some() {
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, NO_CACHE);
+        }
     }
 
     fn of(state: &AppState) -> Self {
@@ -439,6 +460,9 @@ impl Shared {
             registry: None,
             streams: None,
             configuration: settings.in_process.is_some(),
+            // as `router` installs them: a stream without the limiter has no route
+            sse: settings.streams.is_some() && settings.sse.is_some(),
+            websocket: settings.streams.is_some() && settings.ws.is_some(),
             clock: Arc::clone(&settings.access_clock.0),
             version: settings
                 .version_header
@@ -606,6 +630,8 @@ where
         let mut traced = None;
         let port = Port::Main {
             configuration: shared.configuration,
+            sse: shared.sse,
+            websocket: shared.websocket,
         };
         // the panic catch of the main port (semaphore's recovery middleware): a handler that panics, while it is called or
         // while its future runs, becomes a 500 under the headers below and the process keeps serving
@@ -945,11 +971,30 @@ pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
     [EVALUATE_ONE, EVALUATE_BULK, COLLECT]
         .into_iter()
         .find(|template| method == Method::POST && matches(template))
-        .or(match (method, path) {
+        .or_else(|| match (method, path) {
             (&Method::GET | &Method::HEAD, FLAG_CHANGE) => Some(FLAG_CHANGE),
             (&Method::POST, FLAG_CONFIGURATION) => Some(FLAG_CONFIGURATION),
+            (&Method::GET | &Method::HEAD, _) => [sse::PATH, ws::PATH]
+                .into_iter()
+                .find(|stream| *stream == path),
             _ => None,
         })
+}
+
+/// Whether the main port has the route of `template`: the access log and the server span name no route of a request
+/// for one that is off.
+pub(crate) fn is_installed(
+    template: &str,
+    configuration: bool,
+    sse: bool,
+    websocket: bool,
+) -> bool {
+    match template {
+        FLAG_CONFIGURATION => configuration,
+        sse::PATH => sse,
+        ws::PATH => websocket,
+        _ => true,
+    }
 }
 
 /// The service of the main port.
@@ -958,16 +1003,41 @@ pub fn router(state: AppState) -> MainService<Router> {
         state.registry.count_into(Arc::clone(ledger));
     }
     let keys = state.clone();
+    let settings = &state.settings;
+    let limiter = settings.streams.clone();
+    let sse = settings.sse.clone().filter(|_| limiter.is_some());
+    let ws = settings.ws.clone().filter(|_| limiter.is_some());
     let in_process = state.settings.in_process.is_some();
     let routes = MainRoute::ALL
         .into_iter()
         .filter(|route| in_process || *route != MainRoute::FlagConfiguration)
         .fold(Router::new(), |routes, route| {
             routes.route(route.path(), route.handler().fallback(fallback))
-        })
-        .fallback(fallback)
-        .with_state(state);
-    MainService::keyed(routes, &keys)
+        });
+    // a stream that is off has no route, and the gate does not know its path
+    let mut streams = Vec::new();
+    let mut routes = routes;
+    let debug = ws
+        .as_ref()
+        .map(|ws| ws.debug)
+        .or_else(|| sse.as_ref().map(|sse| sse.debug))
+        .unwrap_or_default();
+    if sse.is_some() {
+        routes = routes.route(sse::PATH, get(sse::events).fallback(fallback));
+        streams.push((sse::PATH, Transport::Sse));
+    }
+    if ws.is_some() {
+        routes = routes.route(ws::PATH, get(ws::events).fallback(fallback));
+        streams.push((ws::PATH, Transport::WebSocket));
+    }
+    let service = MainService::keyed(routes.fallback(fallback).with_state(state), &keys);
+    match limiter.filter(|_| !streams.is_empty()) {
+        Some(limiter) => {
+            let gate = StreamGate::new(streams, limiter);
+            service.with_streams(&keys, gate.with_debug(debug))
+        }
+        None => service,
+    }
 }
 
 const REFUSED_CROSS_SITE: &str = "{\"message\":\"Cross-site requests are refused: open this address directly in the browser (not from a link of another site) or call it with curl\"}\n";
@@ -1100,7 +1170,15 @@ async fn info(State(state): State<AppState>) -> Response {
         config: config_info(&state.status, &snapshot, state.clock.now()),
         open_telemetry: state.settings.open_telemetry.as_deref(),
         listeners: state.settings.certificates.snapshot(),
-        streams: state.settings.streams.as_deref().map(streams::info),
+        streams: state.settings.streams.as_deref().map(|limiter| {
+            let sse = state.settings.sse.as_ref();
+            let ws = state.settings.ws.as_ref();
+            streams::info(
+                limiter,
+                sse.map(|sse| &*sse.hub),
+                ws.map(|ws| &*ws.broadcaster),
+            )
+        }),
         connections: state.settings.connections.limited(),
         rules: rules_info(state.registry.rule_failure_log().stats()),
         publications: PublicationsInfo {

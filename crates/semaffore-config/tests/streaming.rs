@@ -542,12 +542,12 @@ fn the_defaults_and_the_given_values() {
 }
 
 #[test]
-fn the_keys_are_still_named_as_not_applied() {
-    let file = read("  streams: {sse: true}\n  collector: {maxEvents: 5}\n  inProcessEvaluation: true\n  ofrepEventStream: {baseUrl: \"https://f.example.com\", inactivityDelaySec: 3}")
+fn the_keys_of_the_streams_are_applied() {
+    let file = read("  streams: {sse: true, websocket: true}\n  collector: {maxEvents: 5}\n  inProcessEvaluation: true\n  ofrepEventStream: {baseUrl: \"https://f.example.com\", inactivityDelaySec: 3}")
         .expect("a good file");
-    let mut keys: Vec<String> = file.ignored.iter().map(ToString::to_string).collect();
-    keys.sort_unstable();
-    assert_eq!(keys, ["server.ofrepEventStream", "server.streams",]);
+    // both streams and the advertisement are served
+    let keys: Vec<String> = file.ignored.iter().map(ToString::to_string).collect();
+    assert_eq!(keys, Vec::<String>::new());
     let stream = file.server.ofrep_event_stream;
     assert_eq!(
         (stream.base_url(), stream.inactivity_delay_sec()),
@@ -728,4 +728,21 @@ fn a_list_for_in_process_evaluation_is_told_with_the_faults_after_it() {
     assert_eq!(got.len(), 2, "{got:?}");
     assert_eq!(got[0], "server.inProcessEvaluation: expected struct");
     assert!(got[1].contains("server.collector.maxEvents"), "{got:?}");
+}
+
+/// Semaphore `normalizeOrigin`: the host is compared as written, so it is kept as written and not read as an address.
+#[test]
+fn an_allowed_origin_is_kept_as_semaphore_writes_it() {
+    let file = "version: 2\nconnections:\n  c: {type: file, path: flags}\nflagSets:\n  sources:\n    \
+        - {connection: c, prefix: flagsets/}\nserver:\n  \
+        streams: {allowedOrigins: [\"HTTP://127.1:80\", \"https://[::0001]:443\", \"https://App.Example:8443\"]}\n";
+    let file = semaffore_testhelpers::bootstrap(file).expect("a good file");
+    assert_eq!(
+        file.server.streams.allowed_origins(),
+        [
+            "http://127.1",
+            "https://[::0001]",
+            "https://app.example:8443"
+        ]
+    );
 }

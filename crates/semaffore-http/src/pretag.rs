@@ -7,7 +7,7 @@
 //! evaluated. Tags and bodies are the ones clients always got.
 //!
 //! An input that reaches the body and not the hash would give the tag of another body: the key of [`TagMemo`] has
-//! them all. The API key is none of them: this relay advertises no event stream, whose URL is where semaphore's answer
+//! them all. The API key is one only when an event stream is advertised, whose URL is where the answer
 //! holds it.
 
 use std::collections::BTreeSet;
@@ -111,6 +111,7 @@ impl TagMemo {
         set: Option<&FlagSetState>,
         ctx: &Context,
         wanted: &BTreeSet<String>,
+        caller: Option<&[u8]>,
     ) -> Option<Key> {
         if self.shards.is_empty() {
             return None;
@@ -118,7 +119,14 @@ impl TagMemo {
         let generation = set?.pre_tag(wanted)?;
         // the JSON text and not the `Hash` of the values: a JSON number hashes its raw bytes alone, so a float, a
         // negative integer and a large unsigned one of the same bytes would be one input
-        let inputs = (generation, &ctx.key, ctx.anonymous, &ctx.attributes, wanted);
+        let inputs = (
+            generation,
+            &ctx.key,
+            ctx.anonymous,
+            &ctx.attributes,
+            wanted,
+            caller,
+        );
         let text = serde_json::to_vec(&inputs).ok()?;
         let [low, high] = &self.seeds;
         Some(Key([low.hash_one(&text), high.hash_one(&text)]))

@@ -178,3 +178,70 @@ pub fn with_due_steps(flag: &Flag, now: i128) -> Option<Flag> {
     }
     Some(copy)
 }
+
+/// Whether how the flag serves changes with the date in steps.
+///
+/// That is: it has scheduled steps or an experimentation window (semaphore `DependsOnDate`). A progressive rollout
+/// moves with the date too, but with no step to announce.
+///
+/// ```
+/// use semaffore_config::Flags;
+/// use semaffore_eval::schedule::{boundaries, changed_between, depends_on_date};
+///
+/// let yaml = "f: {variations: {a: 1}, defaultRule: {variation: a}, experimentation: {end: 1970-01-01T00:00:01Z}}";
+/// let flags = Flags::from_yaml_noting(yaml)?.0;
+/// let flag = flags.0.get("f").ok_or("missing flag")?;
+/// assert!(depends_on_date(flag));
+/// assert_eq!(boundaries(flag).collect::<Vec<_>>(), [1_000_000_000]);
+/// // the window is open at its last instant and closed after it
+/// assert!(!changed_between(flag, 0, 1_000_000_000));
+/// assert!(changed_between(flag, 1_000_000_000, 1_000_000_001));
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[must_use]
+pub const fn depends_on_date(flag: &Flag) -> bool {
+    flag.scheduled_rollout.is_some() || flag.experimentation.is_some()
+}
+
+/// Each date at which the flag may be served differently, in nanoseconds since the epoch.
+///
+/// These are the date of each scheduled step, and the ends of the experimentation window of the flag and of its steps
+/// (semaphore `Boundaries`).
+pub fn boundaries(flag: &Flag) -> impl Iterator<Item = i128> {
+    let steps = flag.scheduled_rollout.iter().flatten();
+    let windows = flag
+        .experimentation
+        .into_iter()
+        .chain(steps.clone().filter_map(|step| step.experimentation));
+    windows
+        .flat_map(|window| [window.start, window.end])
+        .chain(steps.map(|step| step.date))
+        .filter_map(|date| Some(date?.unix_nanos()))
+}
+
+fn experiment_over(flag: &Flag, at: i128) -> bool {
+    flag.experimentation.is_some_and(|window| {
+        window.start.is_some_and(|start| at < start.unix_nanos())
+            || window.end.is_some_and(|end| at > end.unix_nanos())
+    })
+}
+
+/// The flag as it is served at `at`, with an empty list of rules as none, which a merge of a step leaves.
+fn served_at(flag: &Flag, at: i128) -> Flag {
+    let mut served = with_due_steps(flag, at).unwrap_or_else(|| flag.clone());
+    if served.targeting.as_ref().is_some_and(Vec::is_empty) {
+        served.targeting = None;
+    }
+    served
+}
+
+/// Whether the flag is served differently at the two dates.
+///
+/// A step that is due at the later one and not at the earlier one changes what the flag does, or the experimentation
+/// window opens or closes in between (semaphore `ChangedBetween`).
+#[must_use]
+pub fn changed_between(flag: &Flag, earlier: i128, later: i128) -> bool {
+    let (before, after) = (served_at(flag, earlier), served_at(flag, later));
+    experiment_over(&before, earlier) != experiment_over(&after, later)
+        || !before.same_definition(&after)
+}
