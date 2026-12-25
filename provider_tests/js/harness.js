@@ -129,6 +129,10 @@ function bootstrapText(port, opsPort, store, opts) {
     .replace('address: ":2031"', `address: ":${opsPort}"`)
     .replace('path: ./openfeature/provider_tests/store', `path: ${store.dir}`)
     .replace('pollInterval: 1s', `pollInterval: ${opts.poll || '1s'}`);
+  if (opts.eventStreams) {
+    // bulk answers then hold `eventStreams`, at this address
+    text = text.replace('server:\n', `server:\n  ofrepEventStream: {baseUrl: "http://127.0.0.1:${port}"}\n`);
+  }
   if (opts.adminKeys && opts.adminKeys.length > 0) {
     text += `auth:\n  adminKeys: [${opts.adminKeys.join(', ')}]\n`;
   }
@@ -223,7 +227,8 @@ function exitError(code, log) {
   return Object.assign(err, { fatal: true, portTaken: log.includes(PORT_TAKEN) });
 }
 
-// startRelay starts a relay that follows the store: opts.poll (manifest poll interval), opts.adminKeys.
+// startRelay starts a relay that follows the store: opts.poll (manifest poll interval), opts.adminKeys,
+// opts.eventStreams.
 async function startRelay(store, opts = {}) {
   let lastErr;
   for (let attempt = 0; attempt < START_ATTEMPTS; attempt += 1) {

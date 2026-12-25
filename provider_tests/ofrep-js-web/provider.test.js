@@ -177,7 +177,8 @@ describe('scenarios, one evaluation context each', () => {
 });
 
 
-// The sequences that need the flag change stream, which this relay does not serve: they are not run here.
+// The sequences whose `connect` and `event` steps this runner does not have: they are not run here. The provider's own
+// use of the stream is the test `eventStreams` below.
 // `cargo test -p semaffore --test provider_scenarios` sends their requests without the stream.
 const NOT_SERVED = [
   'a replica that is behind answers a change-triggered refetch from the new configuration',
@@ -338,7 +339,7 @@ describe('sequences', () => {
       cleanups.push(() => store.close());
       store.publish(seq.store);
       for (const [name, opts] of specs) {
-        // a relay that notifies is one of NOT_SERVED
+        // a relay that notifies is one of NOT_SERVED (no runner steps)
         expect(opts.stream).toBeUndefined();
         const relay = await startRelay(store, opts);
         cleanups.push(relay.stop);
@@ -494,3 +495,35 @@ async function settle(probe) {
     }
   }
 }
+
+// The provider reads `eventStreams` of the answer and opens the stream. It does not poll here, so the only way to the
+// new values is the event of the stream and the refetch after it.
+describe('eventStreams', () => {
+  let store;
+  let relay;
+  let probe;
+
+  beforeAll(async () => {
+    store = new LiveStore(sequenceFile.documents);
+    store.publish([{ name: 'set-a', document: 'v1', keys: [CONTEXT_KEY] }]);
+    relay = await startRelay(store, { eventStreams: true });
+    probe = new Probe('event-streams', relay.url, CONTEXT_KEY, { targetingKey: 'u1' }, 0);
+    await probe.start();
+  });
+
+  afterAll(async () => {
+    await OpenFeature.clearProviders();
+    await relay.stop();
+    store.close();
+  });
+
+  test('a published change reaches a provider that does not poll', async () => {
+    expect(probe.answers.at(-1).body.eventStreams).toEqual([expect.objectContaining({ type: 'sse' })]);
+    const before = probe.answers.at(-1).body.flags.map((flag) => JSON.stringify(flag)).sort();
+    store.publish([{ name: 'set-a', document: 'v2-greeting-changed', keys: [CONTEXT_KEY] }]);
+    await waitUntil(() => expect(probe.events.length).toBeGreaterThan(0));
+    const after = probe.answers.at(-1).body.flags.map((flag) => JSON.stringify(flag)).sort();
+    expect(after).not.toEqual(before);
+    probe.assertEvents();
+  });
+});

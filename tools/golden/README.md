@@ -202,6 +202,12 @@ the test lists each row that it judges unlike semaphore under a named reason.
 `differential.sh` compares the engine with the library on the inputs of the fuzz target `jsonlogic_differential`, and
 with `--record` writes `crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl` again (see `fuzz/README.md`).
 
-`drift.sh [version]` records the rows of `segment_ids`, `data_contract`, `numbers`, `jsonlogic` and `urls` again at another
-semaphore version (`main` when left out) and compares them with the tree; the nightly workflow runs it. When it finds a
-difference: look at the change in semaphore, move the pin of the tool, record the rows, and change this relay to match.
+`drift.sh [version]` records every row that a tool of this directory makes, and compares the copied answers of
+semaphore, at another semaphore version (`main` when left out); the nightly workflow runs it. It needs Go and Python 3,
+and fetches the version from GitHub (`SEMAPHORE_REPO` names another repository). `drift.sh --record` writes what differs
+into the tree. When it finds a difference: look at the change in semaphore, move the pin of the tool, record the rows,
+and change this relay to match.
+
+No program records these files, so the drift check does not see them: `go_evaluate_rows.json` and `jsonlogic_rows.json`
+of `semaffore-rules`, `golden/collector_rows.jsonl` and `golden/info_model.json` of `semaffore-http`, and
+`fixtures/auth_states.jsonl` of `semaffore`.
