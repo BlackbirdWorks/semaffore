@@ -21,11 +21,13 @@ use serde_json::{Map, Number, Value};
 
 use semaffore_config::gojson;
 
+use crate::auth::header_key;
 use crate::auth::{Admitted, Refusal, authenticate};
 use crate::configsync;
 use crate::etag;
 use crate::request::utf8_lossy_per_byte;
 use crate::server::{AppState, EVALUATE_BULK};
+use crate::sse;
 use semaffore_core::evaluation;
 use semaffore_core::state::{FlagSetState, Snapshot};
 use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
@@ -139,6 +141,8 @@ impl Serialize for Metadata<'_> {
 #[derive(Serialize)]
 struct Bulk<'a> {
     flags: Items<'a>,
+    #[serde(rename = "eventStreams", skip_serializing_if = "Option::is_none")]
+    event_streams: Option<[sse::EventStream<'a>; 1]>,
 }
 
 /// The items of a bulk answer, each made as the writer reaches it: no second list beside the outcomes.
@@ -788,7 +792,10 @@ pub async fn evaluate_bulk(
         .record_request(&mut span, &headers);
     // Go `answerNotModified`, `noteNotModified`: a client that holds the tag of this answer costs no evaluation
     let memo = &state.settings.tag_memo;
-    let memo_key = memo.key(set.as_deref(), &ctx, &wanted);
+    // the advertised URL carries the key of the caller, so two keys of one flag set have two bodies
+    let advertised = state.settings.event_stream.as_deref();
+    let caller = advertised.and_then(|_| header_key(&headers).map(|(key, _)| key));
+    let memo_key = memo.key(set.as_deref(), &ctx, &wanted, caller);
     if let (Some(set), Some(key)) = (set.as_deref(), memo_key)
         && let Some(response) = memo.not_modified(key, &headers)
     {
@@ -812,7 +819,11 @@ pub async fn evaluate_bulk(
         outcomes: &outcomes,
         legacy_only,
     };
-    let mut bytes = gojson::to_vec_sized(&Bulk { flags }, room).unwrap_or_default();
+    let bulk = Bulk {
+        flags,
+        event_streams: advertised.map(|stream| [stream.of(caller)]),
+    };
+    let mut bytes = gojson::to_vec_sized(&bulk, room).unwrap_or_default();
     bytes.push(b'\n');
     let tag = tag_of(&bytes);
     let tag_value =

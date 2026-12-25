@@ -8,15 +8,19 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
-crossbeam-skiplist = "0.1"
+jiff.workspace = true
+dashmap = "6"
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }
-tokio = { workspace = true, features = ["sync"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+semaffore-eval = { path = "../semaffore-eval" }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync"] }
 yaml_serde.workspace = true

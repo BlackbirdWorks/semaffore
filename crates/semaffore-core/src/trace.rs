@@ -20,6 +20,8 @@ pub enum Component {
     Segments,
     /// The check of the sources that a client behind the served configuration asks for.
     ConfigSync,
+    /// The tick of the changes that time makes (Go `ComponentSchedule`).
+    Schedule,
 }
 
 impl Component {
@@ -41,6 +43,7 @@ impl Component {
             Self::Exporter => "exporter",
             Self::Segments => "segments",
             Self::ConfigSync => "configsync",
+            Self::Schedule => "schedule",
         }
     }
 }
@@ -498,7 +501,7 @@ impl Following {
                     pass: self.pass.clone(),
                 })
             }
-            Component::Exporter | Component::ConfigSync => span,
+            Component::Exporter | Component::ConfigSync | Component::Schedule => span,
         }
     }
 }

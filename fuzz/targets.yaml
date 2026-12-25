@@ -22,6 +22,7 @@ targets:
   if_none_match: { max_len: 4096 }
   otel_parsers: { max_len: 4096 }
   stream_key_query: { max_len: 4096 }
+  last_event_id: { max_len: 4096 }
   config_sync_query: { max_len: 4096, seconds: 60 }
   dates_durations: { max_len: 4096, seconds: 60 }
   percentage_rollout: { max_len: 4096, seconds: 30 }
