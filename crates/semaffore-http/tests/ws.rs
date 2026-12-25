@@ -469,3 +469,21 @@ fn the_origin_rows_of_semaphore() {
         assert_eq!(got, want, "{origin:?} {allowed:?}");
     }
 }
+
+/// With the stream off the paths are not there, whatever the request carries.
+#[tokio::test]
+async fn with_the_stream_off_both_paths_are_not_found() {
+    let state = AppState {
+        registry: Arc::new(Registry::new()),
+        status: Arc::new(Status::new()),
+        clock: Arc::new(FixedClock::epoch()),
+        settings: Arc::new(Settings::default()),
+    };
+    for path in [PATH, LEGACY_PATH] {
+        let request = axum::extract::Request::get(path)
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let answer = tower::ServiceExt::oneshot(router(state.clone()), request).await;
+        assert_eq!(answer.expect("infallible").status(), 404, "{path}");
+    }
+}
