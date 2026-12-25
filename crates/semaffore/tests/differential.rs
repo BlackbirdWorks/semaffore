@@ -3898,6 +3898,83 @@ async fn both_relays_take_a_prefix_for_a_folder() {
     assert_eq!(answers[1], answers[0]);
 }
 
+/// Two files of one source name one flag set. The one that lost the name served before; when the winner goes while the
+/// flag file of the other does not parse, both relays serve what the other served (semaphore keeps the last good content
+/// of each file).
+#[tokio::test]
+async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
+    if without_go_image() {
+        return;
+    }
+    let flag = |value: &str| {
+        format!("f:\n  variations: {{v: {value}}}\n  defaultRule: {{variation: v}}\n")
+    };
+    let set = |file: &str| format!("name: s\npublic: true\nflags:\n  - key: f/{file}.yaml\n");
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "f/hi.yaml", &flag("hi")).await;
+    let mut answers = Vec::new();
+    for go in [true, false] {
+        put(&behind.admin, "f/lo.yaml", &flag("lo")).await;
+        put(&behind.admin, "sets/b.yaml", &set("lo")).await;
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, ONE_SOURCE_POLLED);
+        behind.run(&side);
+        behind.serves(&side, "the only file", "lo").await;
+        put(&behind.admin, "sets/a.yaml", &set("hi")).await;
+        behind.serves(&side, "the winner", "hi").await;
+        put(&behind.admin, "f/lo.yaml", "f: [").await;
+        let passes = behind.sources(&side).await["passes"]
+            .as_u64()
+            .unwrap_or_default();
+        behind
+            .until(&side, "the broken file is seen", |s| {
+                s["passes"].as_u64().unwrap_or_default() >= passes + 2
+            })
+            .await;
+        behind
+            .admin
+            .delete_object()
+            .bucket("diff")
+            .key("sets/a.yaml")
+            .send()
+            .await
+            .unwrap();
+        answers.push(behind.serves(&side, "the winner is gone", "lo").await);
+        behind.halt(&side);
+    }
+    assert_eq!(answers[1], answers[0]);
+}
+
+impl Behind {
+    /// Waits until the flag of the public flag set has the value, and gives the status and the value.
+    async fn serves(&self, side: &Side, what: &str, value: &str) -> (u16, Value) {
+        let mut got = (0, Value::Null);
+        let met = wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(90),
+            async || {
+                // nothing answers until the relay listens
+                let url = format!("http://127.0.0.1:{}/ofrep/v1/evaluate/flags/f", side.api);
+                let request = self
+                    .http
+                    .post(url)
+                    .header("content-type", "application/json");
+                let sent = request.body(r#"{"context":{"targetingKey":"u"}}"#).send();
+                if let Ok(reply) = sent.await {
+                    let status = reply.status().as_u16();
+                    let body: Value = serde_json::from_str(&reply.text().await.unwrap_or_default())
+                        .unwrap_or_default();
+                    got = (status, body["value"].clone());
+                }
+                got.1 == value
+            },
+        )
+        .await;
+        assert!(met, "{what}: {got:?}, want {value}");
+        got
+    }
+}
+
 /// What a relay shows of the segment names defined twice: `conflictCount` and `conflicts`, null when `/info` has none.
 fn conflicts_of(info: &Value) -> Value {
     match info {
