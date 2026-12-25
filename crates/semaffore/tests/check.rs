@@ -2274,6 +2274,55 @@ fn check_tells_the_fault_the_start_stops_at() {
 
 const WHOLE_CASES: &[Whole] = &[
     Whole {
+        name: "a refused name or credentials type hides only the rules that read it",
+        files: &[(
+            "bootstrap.yaml",
+            "version: 2\nconnections:\n  control: {type: file, path: .}\n  s: {type: s3, bucket: b, region: r, credentials: {type: [1], roleArn: [1], sessionName: [1], externalId: {}}}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nserver:\n  listeners:\n    - {name: [1], address: nope, maxConnections: -1}\n",
+        )],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: server.listeners[0].address: invalid value: expected host:port such as :1031 (line 10)",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.s: invalid value, expected a string at line 4 column 6 (connections.s.credentials.roleArn, line 4)",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.s: invalid value, expected a string at line 4 column 6 (connections.s.credentials.sessionName, line 4)",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.s: invalid value, expected string or map at line 4 column 6 (connections.s.credentials.type, line 4)",
+            "error: bootstrap.yaml: bootstrap file: yaml: server.listeners[0].name: invalid value, expected a string at line 10 column 14",
+            "error: bootstrap.yaml: server.listeners[0].maxConnections: expected zero (no cap) or more (line 10)",
+            "warning: bootstrap.yaml: not checked: connections.s.credentials: the secret is not resolved",
+            "warning: bootstrap.yaml: not checked: connections.s: the bucket is not read and no credentials are looked up",
+            "warning: bootstrap.yaml: not checked: the files of the folder: the file declares several flag connections (control, s); give each its folder with --connection-folder NAME=FOLDER",
+        ],
+    },
+    Whole {
+        name: "a refused rule name or variation called name hides no other fault of its flag",
+        files: &[
+            ("flagsets/a.yaml", "public: true\nflags:\n  - key: flags/a.yaml\n"),
+            (
+                "flags/a.yaml",
+                "f:\n  variations: {a: 1}\n  targeting:\n    - {name: [1], query: 'a eq 1', variation: nope}\n  defaultRule: {name: {a: 1}, percentage: {}}\ng:\n  variations: {name: 2030-01-01, a: 1}\n  defaultRule: {variation: nope}\n",
+            ),
+        ],
+        want: &[
+            "error: flags/a.yaml: f.defaultRule.name: decode error at line 5 (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: f.targeting[0].name: decode error at line 4 (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: g.variations.name: invalid-value at line 7 (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: line 4: f.targeting[0]: invalid variation: it does not exist (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: line 5: f.defaultRule: invalid percentages: should not be empty (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: line 8: g.defaultRule: invalid variation: it does not exist (named by flagsets/a.yaml)",
+        ],
+    },
+    Whole {
+        name: "a connection name that holds a value after a colon is told without it",
+        files: &[(
+            "bootstrap.yaml",
+            "version: 2\nconnections:\n  control: {type: file, path: .}\n  \"password:MARKER\": {type: valkey, addresses: ['h:1']}\n  \"token:MARKER\": {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n    - {connection: \"token:MARKER\", prefix: flagsets/}\n",
+        )],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: connections.password: name does not match ^[a-z][a-z0-9-]{0,62}$ (line 2)",
+            "error: bootstrap.yaml: connections.token: name does not match ^[a-z][a-z0-9-]{0,62}$ (line 2)",
+            "warning: bootstrap.yaml: not checked: connections.password: the store is not dialled",
+            "warning: bootstrap.yaml: not checked: the files of the folder: the file declares several flag connections (control, token); give each its folder with --connection-folder NAME=FOLDER",
+        ],
+    },
+    Whole {
         name: "a refused value of the bootstrap file still counts as written for the rules of what goes together",
         files: &[(
             "bootstrap.yaml",
@@ -2504,7 +2553,7 @@ const WHOLE_CASES: &[Whole] = &[
         want: &[
             "error: bootstrap.yaml: bootstrap file: S3 connection `bk`: caBundleFile is not supported",
             "error: bootstrap.yaml: bootstrap file: connections.bk.endpoint: expected an http or https URL (line 7)",
-            "error: bootstrap.yaml: bootstrap file: yaml: connections.bk: invalid value, expected one of ``, `chain`, `static`, `assumeRole`, `webIdentity` at line 5 column 5 (connections.bk.credentials, line 6)",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.bk: invalid value, expected one of ``, `chain`, `static`, `assumeRole`, `webIdentity` at line 5 column 5 (connections.bk.credentials.type, line 6)",
             "error: bootstrap.yaml: bootstrap file: yaml: connections.bk: missing field `region` at line 5 column 5",
             "error: bootstrap.yaml: flagSets.sources[1].connection: connection \"bk\" sets no bucket (line 12)",
             "warning: bootstrap.yaml: not checked: connections.bk: the bucket is not read and no credentials are looked up",

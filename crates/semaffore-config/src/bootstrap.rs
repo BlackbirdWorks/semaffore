@@ -1294,6 +1294,9 @@ impl Bootstrap {
             .collect();
         let lines = ConfigError::lines_of_paths(text, unknown.iter().map(String::as_str));
         let mut unknown = unknown.into_iter().zip(lines);
+        // a rule that reads the credential type is not one of the file when the type is refused
+        let mut together = together;
+        together.retain(|line| !reads_refused_type(line, &lost));
         let no_connections = lost.iter().any(|path| path == "connections");
         let mut rules: Vec<String> = errs
             .into_iter()
@@ -1324,12 +1327,40 @@ impl Bootstrap {
         if let Some(tree) = &tree {
             parsed.finish(tree);
         }
+        parsed.names_as_told();
         Checked {
             faults,
             rules,
             part: Some(parsed),
             lost,
             places,
+        }
+    }
+
+    /// Every connection and exporter name, and every reference to one, as a finding may tell it: a refused file can
+    /// hold `password:value` as a name, and what a check says of the rest of such a file names its connections.
+    fn names_as_told(&mut self) {
+        fn renamed<T>(map: &mut BTreeMap<String, T>) {
+            *map = std::mem::take(map)
+                .into_iter()
+                .map(|(name, value)| (shown_key(&name), value))
+                .collect();
+        }
+        renamed(&mut self.connections);
+        renamed(&mut self.exporters);
+        renamed(&mut self.unusable_connections);
+        let flags = self.flags.iter_mut();
+        let entries = flags.flat_map(|flags| flags.sources.iter_mut().chain(&mut flags.segments));
+        let sets = self.flag_sets.iter_mut();
+        let sources = sets.flat_map(|sets| sets.sources.iter_mut());
+        let exporters = self.exporters.values_mut();
+        let used = exporters.flat_map(|one| one.connection.iter_mut().chain(&mut one.read_connection));
+        for name in entries
+            .map(|entry| &mut entry.connection)
+            .chain(sources.map(|source| &mut source.connection))
+            .chain(used)
+        {
+            *name = shown_key(name);
         }
     }
 
@@ -1976,6 +2007,17 @@ fn refused_paths(faults: &[String]) -> Vec<String> {
 fn within(path: &str, part: &str) -> bool {
     path.strip_prefix(part)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+/// Does `line` judge credentials by their type, of a connection whose `credentials.type` is refused?
+fn reads_refused_type(line: &str, lost: &[String]) -> bool {
+    line.contains("Type ")
+        && lost.iter().any(|at| {
+            at.strip_suffix(".type")
+                .is_some_and(|credentials| {
+                    credentials.ends_with(".credentials") && line.starts_with(credentials)
+                })
+        })
 }
 
 /// Is `line` of a rule that reads only which values are written together, so that it holds whatever they are?

@@ -359,7 +359,7 @@ impl<'t> Reading<'t> {
         let named = told.split_once(": ").map_or("", |(path, _)| path);
         let buffered = !named.is_empty()
             && !named.contains(' ')
-            && path.len() > named.len()
+            && (path.len() > named.len() || matches!(here, At::Cut))
             && path.starts_with(named)
             && !told.contains("unknown field");
         if buffered {
