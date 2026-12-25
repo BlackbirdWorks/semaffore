@@ -260,3 +260,22 @@ async fn a_panic_in_the_publisher_does_not_stop_the_later_changes() {
     feed.close();
     assert!(publisher.await.is_ok());
 }
+
+/// semaphore `sse_window_test.go` and `sse_newest_test.go`: what is published after the client subscribed and before it
+/// read the state it connects at is kept when it is of that state or newer, and dropped when it is older; an event with
+/// no order is older than any state.
+#[tokio::test]
+async fn an_event_that_waits_for_the_state_is_told_unless_the_state_is_newer() {
+    for (name, snapshot, want) in [
+        ("no order", 0, &[][..]),
+        ("older than the state", 1, &[]),
+        ("the swap of the state, with no id held", 2, &["waiting"]),
+        ("newer than the state", 3, &["waiting"]),
+    ] {
+        let hub = Arc::new(Hub::default());
+        let mut client = hub.subscribe("set", false);
+        hub.publish("set", &config("waiting", snapshot));
+        assert!(client.begin(&config("now", 2), None).is_none(), "{name}");
+        assert_eq!(waiting(&hub, &mut client).await, want, "{name}");
+    }
+}
