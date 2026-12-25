@@ -80,14 +80,16 @@ fn main() -> ExitCode {
         }
     };
     // kept until the runtime is gone: its drop writes the lines that are still queued
-    let mut log = None;
+    let mut program = app::Program {
+        allocator: Some(ALLOCATOR_NAME),
+        log: None,
+    };
     let result = runtime.block_on(Box::pin(app::run_announcing(
-        ALLOCATOR_NAME,
+        &mut program,
         &config,
         &resolved.overrides,
         &resolved.telemetry,
         std::sync::Arc::new(|name: &str| std::env::var(name).ok()),
-        &mut log,
     )));
     if let Err(err) = &result {
         tracing::error!(error = %err, "the relay stopped");
@@ -104,9 +106,10 @@ fn main() -> ExitCode {
     // logging is not set up when the bootstrap file is refused, so the reason goes to stderr as well; with a log it goes
     // through its queue, so that a stalled reader does not hold the exit
     let report = format!("semaffore: {}\n", err.report());
-    let _ = match &log {
-        Some(output) => output.writer().write_all(report.as_bytes()),
-        None => std::io::stderr().write_all(report.as_bytes()),
+    let Some(output) = &program.log else {
+        let _ = std::io::stderr().write_all(report.as_bytes());
+        return ExitCode::FAILURE;
     };
+    let _ = output.writer().write_all(report.as_bytes());
     ExitCode::FAILURE
 }

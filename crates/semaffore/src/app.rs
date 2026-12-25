@@ -181,7 +181,7 @@ const OTEL_TARGETS: [&str; 7] = [
     "opentelemetry_proto",
 ];
 
-fn logging(bootstrap: &Bootstrap, log: &mut Option<logs::Output>) {
+fn logging(bootstrap: &Bootstrap, program: &mut Program) {
     let level = match bootstrap
         .observability
         .logging
@@ -205,7 +205,17 @@ fn logging(bootstrap: &Bootstrap, log: &mut Option<logs::Output>) {
         .with(logs::layer(format, output.writer()).with_filter(log_filter(level)))
         .try_init();
     if set.is_ok() {
-        *log = Some(output);
+        program.log = Some(output);
+    }
+    if let Some(allocator) = program.allocator {
+        tracing::info!(allocator, "memory allocator");
+    }
+}
+
+/// `/info` and the metrics tell the lines that the writer of the log dropped.
+fn count_drops(status: &Status, program: &Program) {
+    if let Some(output) = &program.log {
+        status.set_line_drops(output.drops());
     }
 }
 
@@ -329,29 +339,27 @@ pub async fn run_with(
     var: Arc<Lookup>,
 ) -> Result<(), RunError> {
     // a caller of the library chose its own allocator, which the relay cannot see
-    let mut log = None;
-    Box::pin(run_logged(
-        None, config, overrides, variables, var, &mut log,
-    ))
-    .await
+    let mut program = Program::default();
+    Box::pin(run_logged(&mut program, config, overrides, variables, var)).await
 }
 
-/// [`run_with`], saying in the start log which global allocator the program runs on. `log` gets the writer of the log:
-/// the caller keeps it until nothing logs any more, and dropping it writes the lines that are still queued.
+/// [`run_with`] for a program: the start log names its allocator, and it keeps the writer of the log.
 ///
 /// ```no_run
 /// use semaffore_config::Overrides;
 /// use semaffore_otel::Variables;
 ///
 /// # async fn serve() -> Result<(), semaffore::app::RunError> {
-/// let mut log = None;
+/// let mut program = semaffore::app::Program {
+///     allocator: Some("system"),
+///     log: None,
+/// };
 /// semaffore::app::run_announcing(
-///     "system",
+///     &mut program,
 ///     std::path::Path::new("bootstrap.yaml"),
 ///     &Overrides::default(),
 ///     &Variables::default(),
 ///     std::sync::Arc::new(|_: &str| None),
-///     &mut log,
 /// )
 /// .await
 /// # }
@@ -360,39 +368,40 @@ pub async fn run_with(
 /// # Errors
 /// As [`run_with`].
 pub async fn run_announcing(
-    allocator: &'static str,
+    program: &mut Program,
     config: &Path,
     overrides: &Overrides,
     variables: &Variables,
     var: Arc<Lookup>,
-    log: &mut Option<logs::Output>,
 ) -> Result<(), RunError> {
-    Box::pin(run_logged(
-        Some(allocator),
-        config,
-        overrides,
-        variables,
-        var,
-        log,
-    ))
-    .await
+    Box::pin(run_logged(program, config, overrides, variables, var)).await
 }
 
-/// The run of [`run_with`] and [`run_announcing`]; the start log names the allocator when the program said it.
+/// What the program that runs the relay says of itself, and what the relay hands back to it.
+///
+/// ```
+/// assert!(semaffore::app::Program::default().log.is_none());
+/// ```
+#[derive(Default)]
+pub struct Program {
+    /// The global allocator, for the start log; none when the caller did not say.
+    pub allocator: Option<&'static str>,
+    /// The writer of the log, once the relay set the log up. Keep it until nothing logs any more: dropping it writes the
+    /// lines that are still queued.
+    pub log: Option<logs::Output>,
+}
+
+/// The run of [`run_with`] and [`run_announcing`].
 async fn run_logged(
-    allocator: Option<&'static str>,
+    program: &mut Program,
     config: &Path,
     overrides: &Overrides,
     variables: &Variables,
     var: Arc<Lookup>,
-    log: &mut Option<logs::Output>,
 ) -> Result<(), RunError> {
     let text = tokio::fs::read_to_string(config).await?;
     let bootstrap = Bootstrap::from_yaml_with(&text, overrides)?;
-    logging(&bootstrap, log);
-    if let Some(allocator) = allocator {
-        tracing::info!(allocator, "memory allocator");
-    }
+    logging(&bootstrap, program);
     // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
     let hangup = signal(SignalKind::hangup());
     offline_rules(&bootstrap).await?;
@@ -402,9 +411,7 @@ async fn run_logged(
     report_to(&telemetry, &parts);
     tell_bounds(bounds_of(&parts));
     let ((registry, status), held) = (shared_state(&parts, &telemetry), held_stores(&parts));
-    if let Some(output) = log {
-        status.set_line_drops(output.drops());
-    }
+    count_drops(&status, program);
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock, sources) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),

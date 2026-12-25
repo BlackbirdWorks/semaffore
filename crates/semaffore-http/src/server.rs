@@ -602,8 +602,8 @@ where
         let mut line = None;
         // the IDs of the lines of this request, when it is traced: made only once it is known to write one, so that a
         // refused key builds no span
-        let link = request.extensions().get::<Trace>().and_then(Trace::link);
-        let mut ids = None;
+        let trace_link = request.extensions().get::<Trace>().and_then(Trace::link);
+        let mut traced = None;
         let port = Port::Main {
             configuration: shared.configuration,
         };
@@ -623,8 +623,8 @@ where
                     match self.shared.admit(&mut request) {
                         Ok(()) => {
                             line = Some(Line::of(&request, started(), port));
-                            let ids = ids.insert(ids_span(link));
-                            Routed::Future(ids.in_scope(|| self.inner.call(request)))
+                            let id_span = traced.insert(ids_span(trace_link));
+                            Routed::Future(id_span.in_scope(|| self.inner.call(request)))
                         }
                         Err(Refused::Evaluation(refusal)) => {
                             let response = ofrep::refused(refusal);
@@ -644,8 +644,8 @@ where
         };
         // every line logged while the request runs, is answered or is dropped carries the IDs
         let written = line.is_some() || matches!(routed, Routed::Panicked | Routed::Future(_));
-        let ids = ids
-            .or_else(|| written.then(|| ids_span(link)))
+        let ids = traced
+            .or_else(|| written.then(|| ids_span(trace_link)))
             .unwrap_or_else(tracing::Span::none);
         let future = match routed {
             Routed::Answered(mut response) => {

@@ -656,6 +656,14 @@ fn the_flag_set_of_the_bootstrap_file_is_kept_over_a_restart() {
         assert!(relay.readyz_says("degraded"), "{}", site.log());
         // semaphore `notePublic`: the block has no keys, so it is named as public, once. The source may answer before
         // the block is read, and then its set, public until it loses, was named too
+        assert!(
+            until(|| site
+                .log()
+                .contains("the flags section of the bootstrap file")),
+            "{}: {}",
+            case.name,
+            site.log()
+        );
         let log = site.log();
         let named: Vec<&str> = log
             .lines()

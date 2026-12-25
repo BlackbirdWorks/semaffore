@@ -239,9 +239,8 @@ async fn the_lines_of_a_pass_carry_its_ids_and_its_source_counts_it() {
 
 /// The counts of one line, from `objects.ok` to `objects.invalid`.
 fn objects(line: &str) -> &str {
-    let from = line.find("objects.ok=").unwrap();
-    let to = line.find(" rejected=").unwrap();
-    &line[from..to]
+    let (counts, _) = line.split_once(" rejected=").unwrap();
+    counts.get(counts.find("objects.ok=").unwrap()..).unwrap()
 }
 
 fn reloads(text: &str) -> Vec<&str> {

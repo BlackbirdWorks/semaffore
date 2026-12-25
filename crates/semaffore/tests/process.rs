@@ -1086,6 +1086,14 @@ fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
         assert!(matched, "{}: {got:?}\n{}", case.name, relay.output());
         assert_eq!(status(port, "/readyz"), Some(200), "{}", case.name);
         assert_eq!(invalid(), refused, "{}", case.name);
+        // the log is written by a thread of its own: wait for the lines
+        if case.warned > 0 {
+            assert!(
+                relay.has_logged_times(PUBLIC, times + case.warned),
+                "{}",
+                case.name
+            );
+        }
         let output = relay.output();
         assert_eq!(
             output.matches(PUBLIC).count(),
@@ -1574,6 +1582,8 @@ fn the_start_log_names_the_allocator() {
     } else {
         "\"allocator\":\"mimalloc\""
     };
+    // the log is written by a thread of its own: wait for the line
+    assert!(relay.has_logged(want), "{want} in {}", relay.output());
     let output = relay.output();
     assert!(output.contains(want), "{want} in {output}");
 }
@@ -2654,6 +2664,12 @@ fn the_start_says_what_telemetry_is_on() {
         let env: Vec<(&str, &str)> = env.iter().map(|(n, v)| (*n, v.as_str())).collect();
         let mut relay = Relay::start(site.dir.path(), &[], &env);
         assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
+        // the log is written by a thread of its own: wait for the line
+        assert!(
+            relay.has_logged("\"message\":\"OpenTelemetry\""),
+            "{}",
+            case.name
+        );
         let output = relay.output();
         let line = output
             .lines()
@@ -2881,6 +2897,14 @@ fn info_says_which_exporters_run_and_holds_no_value_of_a_variable() {
             "{}: {got}",
             case.name
         );
+        // the log is written by a thread of its own: wait for the line
+        if case.failed.is_some() {
+            assert!(
+                relay.has_logged("exporter cannot be built"),
+                "{}",
+                case.name
+            );
+        }
         let output = relay.output();
         let errors: Vec<&str> = output
             .lines()

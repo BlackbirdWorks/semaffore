@@ -427,6 +427,31 @@ impl CallTimer for Told {
     }
 }
 
+/// A server that takes the connection and never answers: the exchange that the request timeout ends is timed, with no
+/// status.
+#[tokio::test]
+async fn an_exchange_that_is_never_answered_is_timed() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let told = Arc::new(Told::default());
+    let pass = PassTrace::default();
+    pass.calls().set(Arc::<Told>::clone(&told));
+    let settings = "    timeouts: {request: 200ms}\n    retry: {maxAttempts: 1}\n";
+    let source = source(&format!("http://127.0.0.1:{port}"), settings)
+        .await
+        .with_pass_trace(pass);
+    assert_eq!(
+        source.read("f.json").await.err(),
+        Some(SourceError::failed("timeout"))
+    );
+    assert_eq!(
+        *told.0.lock().unwrap(),
+        [format!(
+            "Http {{ method: \"GET\", status: None, scheme: \"http\", host: \"127.0.0.1\", port: Some({port}) }}"
+        )]
+    );
+}
+
 /// Go `otelhttp` on the transport of the S3 client: each HTTP exchange is timed, a retried one too.
 #[tokio::test]
 async fn each_http_exchange_is_timed() {
