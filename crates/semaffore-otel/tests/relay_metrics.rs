@@ -4,10 +4,12 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use jiff::Timestamp;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
+use semaffore_core::calls::Call;
 use semaffore_core::flush::{FlushSettings, Flusher};
 use semaffore_core::report::{LoadReport, SetReport};
 use semaffore_core::rulefail::MAX_FLAG_SERIES;
@@ -168,4 +170,72 @@ async fn the_state_of_the_relay_is_exported() {
         .collect();
     assert_eq!(rules.len(), MAX_FLAG_SERIES + 1, "{rules:?}");
     assert_eq!(found["semaffore.rules.failures true"], 2);
+}
+
+/// The durations of the calls to the stores, under the names of the client libraries of semaphore.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_calls_to_the_stores_are_timed() {
+    let settings = Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: None,
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+        variables: Variables::default(),
+    };
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &settings,
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let timer = metrics.call_timer();
+    let took = Duration::from_millis(3);
+    let http = |status| Call::Http {
+        method: "GET",
+        status,
+        scheme: "https",
+        host: "store.example",
+        port: None,
+    };
+    timer.ran(&http(Some(200)), took);
+    timer.ran(&http(None), took);
+    timer.ran(&Call::Command { failed: false }, took);
+    timer.ran(&Call::Command { failed: true }, took);
+    metrics.meter_provider().force_flush().unwrap();
+    let mut got = BTreeMap::new();
+    for batch in exporter.get_finished_metrics().unwrap() {
+        for metric in batch.scope_metrics().flat_map(ScopeMetrics::metrics) {
+            match metric.data() {
+                AggregatedMetrics::F64(MetricData::Histogram(histogram)) => {
+                    for point in histogram.data_points() {
+                        let key = format!("{}|{}", metric.name(), labels(point.attributes()));
+                        got.insert(key, point.count());
+                    }
+                }
+                AggregatedMetrics::U64(MetricData::Sum(sum))
+                    if metric.name() == "valkey_command_errors" =>
+                {
+                    for point in sum.data_points() {
+                        got.insert(metric.name().to_owned(), point.value());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let want = want(&[
+        (
+            "http.client.request.duration|200,GET,https,store.example",
+            1,
+        ),
+        ("http.client.request.duration|GET,https,store.example", 1),
+        ("valkey_command_duration_seconds|", 2),
+        ("valkey_command_errors", 1),
+    ]);
+    assert_eq!(got, want);
 }

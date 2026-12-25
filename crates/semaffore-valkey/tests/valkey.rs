@@ -3871,3 +3871,27 @@ async fn metadata_and_version_reads_of_a_store_that_goes_away_are_unavailable() 
         assert_eq!(got, Some(StoreError::Unavailable), "{name}");
     }
 }
+
+/// The calls told to the relay's timer, without their durations.
+#[derive(Debug, Default)]
+struct Told(std::sync::Mutex<Vec<String>>);
+
+impl semaffore_core::calls::CallTimer for Told {
+    fn ran(&self, call: &semaffore_core::calls::Call<'_>, _: Duration) {
+        self.0.lock().unwrap().push(format!("{call:?}"));
+    }
+}
+
+/// Go `valkeyotel`: each command or pipeline of a lookup is timed.
+#[tokio::test]
+async fn each_call_of_a_lookup_is_timed() {
+    let server = Server::start("timed").await;
+    let told = Arc::new(Told::default());
+    let options = GlideOptions::default();
+    options.pass_trace.calls().set(Arc::<Told>::clone(&told));
+    let store = connect(&[server.address()], "", &options).await;
+    let segments = segments(store, DEFS);
+    told.0.lock().unwrap().clear();
+    state(&segments, "s", "alice").await;
+    assert_eq!(*told.0.lock().unwrap(), ["Command { failed: false }"]);
+}

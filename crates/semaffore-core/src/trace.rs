@@ -386,6 +386,7 @@ pub type SharedTracer = Arc<dyn Tracer>;
 pub struct PassTrace {
     open: Arc<Mutex<OpenPasses>>,
     next: Arc<AtomicU64>,
+    calls: crate::calls::Calls,
 }
 
 /// The open root spans of each task, the oldest first: a connection pass of the segments has two at once, and its one
@@ -393,6 +394,12 @@ pub struct PassTrace {
 type OpenPasses = HashMap<Option<tokio::task::Id>, Vec<(u64, Component, Trace)>>;
 
 impl PassTrace {
+    /// The timer of the calls of the stores that hold this handle: they are the ones that trace under it.
+    #[must_use]
+    pub const fn calls(&self) -> &crate::calls::Calls {
+        &self.calls
+    }
+
     /// The handle that starts children of the pass of this task.
     #[must_use]
     pub fn current(&self) -> Trace {
@@ -691,7 +698,9 @@ pub fn current_span() -> Option<SpanLink> {
     CURRENT.with(std::cell::Cell::get)
 }
 
-/// Run `work` with `link` as the [`current_span`] of this thread; the earlier one is back afterwards, also on a panic.
+/// Run `work` with `link` as the [`current_span`] of this thread.
+///
+/// The earlier one is back afterwards, also on a panic.
 /// It is for synchronous work: a future moves between threads at each await, so it is run with [`InSpan`].
 ///
 /// ```
@@ -712,8 +721,9 @@ pub fn within_span<T>(link: Option<SpanLink>, work: impl FnOnce() -> T) -> T {
     work()
 }
 
-/// A future that runs inside a span, as `tracing::Instrument` does for a `tracing` span: the span is the
-/// [`current_span`] while the future is polled and while it is dropped, and at no other time.
+/// A future that runs inside a span, as `tracing::Instrument` does for a `tracing` span.
+///
+/// The span is the [`current_span`] while the future is polled and while it is dropped, and at no other time.
 ///
 /// ```
 /// use semaffore_core::trace::{InSpan, SpanLink, current_span};
@@ -750,10 +760,11 @@ impl<F: Future> Future for InSpan<F> {
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<F::Output> {
         let link = self.link;
-        match self.future.as_mut() {
-            Some(future) => within_span(link, || future.as_mut().poll(cx)),
-            None => std::task::Poll::Pending,
-        }
+        self.future
+            .as_mut()
+            .map_or(std::task::Poll::Pending, |future| {
+                within_span(link, || future.as_mut().poll(cx))
+            })
     }
 }
 

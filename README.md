@@ -168,14 +168,14 @@ The relay writes its log on standard error. `observability.logging.level` is `de
 - `json` writes one flat object a line, as semaphore does: `level`, `ts` (seconds since the epoch), `caller`, `msg`,
   then the fields of the line.
 - `text` writes logfmt: `ts`, `level`, `caller`, `msg`, then the fields.
-- A line logged while a traced request runs has `trace_id` and `span_id`.
+- A line logged while a traced request, a usage flush or a flag source check runs has its `trace_id` and `span_id`.
 
 ### Access log
 
 One line for each request, on both listeners. The fields are `method`, `route` (the route template, never the path;
 `/` for a request that no route serves), `status`, `latency`, `size` (the response body, 0 when its length is not known
 in advance) and, for a failed request, `error` (the status text, or `panic recovered`). No key, flag key, id, query,
-header value or client address is in it. The messages are `Success`, `Redirection`, `Client error` and `Server error`.
+header value or client address is in it. A refused key (401) has no `error`, as in semaphore. The messages are `Success`, `Redirection`, `Client error` and `Server error`.
 
 | Answer | Level |
 |---|---|
@@ -201,6 +201,16 @@ the metrics are exported; requests do nothing for them. Attributes hold names of
 | `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Failed rule evaluations; 100 flags at most, the others share the series `otel.metric.overflow=true` |
 | `semaffore.usage.queued` | gauge | `{record}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Usage records not written yet |
 | `semaffore.usage.lost` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses refused for good, or sent and never confirmed |
+
+The calls to the stores are timed under the names of semaphore's client libraries, also with traces off:
+
+| Name | Kind | Unit | Attributes | Meaning |
+|---|---|---|---|---|
+| `http.client.request.duration` | histogram | `s` | `http.request.method`, `url.scheme`, `server.address`, `server.port` (when the endpoint writes one), `http.response.status_code` (when there is an answer) | Each HTTP exchange with S3 |
+| `valkey_command_duration_seconds` | histogram | `s` | | Each command or pipeline of the Valkey flag source and segment store |
+| `valkey_command_errors` | counter | | | Those that ended with an error |
+
+Calls of the usage exporters are not timed.
 
 ## Non-goals
 
@@ -233,7 +243,7 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 - The access log has fewer fields than semaphore's: no `remote_ip`, `host`, `request` (path and query), `user_agent`
   or `request_id`. It names the route template instead. A method that is not a standard one is written `_OTHER`.
 - The line of a stream is written when its answer starts, not when the stream ends.
-- A log line of background work (a flag source pass, a usage flush) has no `trace_id` or `span_id`.
+- A log line of a flag source pass has no `trace_id` or `span_id`.
 - semaphore has no OpenTelemetry metrics of its own state; the metrics above are an addition of this relay.
 
 - The binary takes no command line flags but `--version`: every setting is in the bootstrap file.

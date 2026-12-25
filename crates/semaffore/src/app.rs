@@ -543,6 +543,9 @@ fn bounds_of(parts: &Parts) -> Bounds {
 /// The usage flusher starts its spans in the tracer of the relay, and the counts of the change streams go out with its
 /// metrics, when these are on.
 fn report_to(telemetry: &Telemetry, parts: &Parts) {
+    if let Some(metrics) = &telemetry.metrics {
+        parts.pass_trace.calls().set(metrics.call_timer());
+    }
     if let Some(flusher) = &parts.flusher
         && let Some(tracer) = &telemetry.tracer
     {

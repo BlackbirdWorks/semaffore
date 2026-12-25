@@ -419,7 +419,7 @@ async fn every_line_of_interleaved_requests_has_the_ids_of_its_request() {
         open: Arc::new(std::array::from_fn(|_| Notify::new())),
     };
     let routes = Router::new()
-        .route("/gate/{request}", get(gated))
+        .route("/gate/{index}", get(gated))
         .with_state(gates.clone());
     let service = traced(routes);
     let trace_of = |request: usize| format!("{:032x}", request + 1);

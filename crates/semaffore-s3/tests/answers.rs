@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use common::{answer, connection, server};
+use semaffore_core::calls::{Call, CallTimer};
 use semaffore_core::ratelimit::{Limit, Monotonic};
 use semaffore_core::source::{MAX_OBJECT_BYTES, ObjectInfo, Source, SourceError, Version};
+use semaffore_core::trace::PassTrace;
 use semaffore_s3::S3Source;
 
 /// The variable that the static credentials of these rows name; any value: the server checks no signature.
@@ -330,4 +332,33 @@ async fn an_endpoint_reaches_the_client_as_the_url_library_read_it() {
             "{name}: {request}"
         );
     }
+}
+
+/// The calls told to the relay's timer, without their durations.
+#[derive(Debug, Default)]
+struct Told(std::sync::Mutex<Vec<String>>);
+
+impl CallTimer for Told {
+    fn ran(&self, call: &Call<'_>, _: Duration) {
+        self.0.lock().unwrap().push(format!("{call:?}"));
+    }
+}
+
+/// Go `otelhttp` on the transport of the S3 client: each HTTP exchange is timed, a retried one too.
+#[tokio::test]
+async fn each_http_exchange_is_timed() {
+    let steps = vec![answer(500, "", ""), answer(200, "", "{}")];
+    let (endpoint, _requests) = server(steps).await;
+    let told = Arc::new(Told::default());
+    let pass = PassTrace::default();
+    pass.calls().set(Arc::<Told>::clone(&told));
+    let source = source(&endpoint, "").await.with_pass_trace(pass);
+    source.read("f.json").await.unwrap();
+    let port = endpoint.rsplit(':').next().unwrap().trim_end_matches('/');
+    let want = [500, 200].map(|status| {
+        format!(
+            "Http {{ method: \"GET\", status: Some({status}), scheme: \"http\", host: \"127.0.0.1\", port: Some({port}) }}"
+        )
+    });
+    assert_eq!(*told.0.lock().unwrap(), want);
 }

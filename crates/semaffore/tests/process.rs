@@ -2881,3 +2881,61 @@ fn info_says_which_exporters_run_and_holds_no_value_of_a_variable() {
         }
     }
 }
+
+/// The running relay joins its S3 client and its meter provider: a listing of a flag source is in the exported
+/// `http.client.request.duration` (Go `otelhttp` on the S3 transport).
+#[test]
+fn an_s3_call_is_in_the_exported_client_duration_metric() {
+    let store = TcpListener::bind("127.0.0.1:0").unwrap();
+    let s3 = format!("http://{}", store.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in store.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut head = [0; 4096];
+            let _ = stream.read(&mut head);
+            let body = "<ListBucketResult></ListBucketResult>";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let collector = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", collector.local_addr().unwrap());
+    let (exports, exported) = mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in collector.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let _ = exports.send(export(&mut stream));
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("bootstrap.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "version: 2\nconnections:\n  store: {{type: s3, bucket: b, region: us-east-1, endpoint: \"{s3}\", pathStyle: true, \
+             credentials: {{type: static, accessKeyId: {{fromEnv: ANY}}, secretAccessKey: {{fromEnv: ANY}}}}}}\n\
+             flagSets:\n  sources:\n    - {{connection: store, prefix: flagsets/}}\ncacheDir: {}\n\
+             server:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{}\"}}\n\
+             observability:\n  tracing: {{otlpEndpoint: \"{endpoint}\"}}\n",
+            dir.path().join("cache").display(),
+            free_port(),
+        ),
+    )
+    .unwrap();
+    let env = [
+        ("SEMAPHORE_CONFIG", config.to_str().unwrap()),
+        ("ANY", "any"),
+        ("OTEL_METRIC_EXPORT_INTERVAL", "100"),
+    ];
+    let relay = Relay::start(dir.path(), &[], &env);
+    loop {
+        let request = exported.recv_timeout(scaled(BOUND));
+        let request = request.unwrap_or_else(|_| panic!("no export: {}", relay.output()));
+        if holds(&request, b"http.client.request.duration") {
+            break;
+        }
+    }
+}

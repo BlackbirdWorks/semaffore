@@ -34,6 +34,7 @@ use glide::{
 };
 use reply::{META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version};
 use semaffore_config::ValkeyConnection;
+use semaffore_core::calls;
 use semaffore_core::poll::{Check, Class, TimerWaiter, Waiter};
 use semaffore_core::secret::Lookup;
 use semaffore_core::segments::{
@@ -165,6 +166,21 @@ impl GlideOptions {
 /// ```
 #[derive(Clone)]
 pub struct RetryWaiter(pub Arc<dyn Waiter>);
+
+/// One call to the store, told when it ends. A call that its bound drops ends as failed.
+struct Timed<'a> {
+    timer: &'a dyn calls::CallTimer,
+    started: Instant,
+    failed: bool,
+}
+
+impl Drop for Timed<'_> {
+    fn drop(&mut self) {
+        let failed = self.failed;
+        self.timer
+            .ran(&calls::Call::Command { failed }, self.started.elapsed());
+    }
+}
 
 /// The tracer of the background work of a store: the dial of the connection and the recheck of the transaction.
 ///
@@ -1281,6 +1297,25 @@ impl ValkeyStore {
         shard: Option<&shards::Shard<shards::GlideNode>>,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
         self.phases.ready().await?;
+        let mut timed = self.pass_trace.calls().timer().map(|timer| Timed {
+            timer,
+            started: Instant::now(),
+            failed: true,
+        });
+        let result = self.send(pipeline, inline, shard).await;
+        if let Some(timed) = &mut timed {
+            timed.failed = result.is_err();
+        }
+        result
+    }
+
+    /// The pipeline of [`Self::run_mode`] on the shard or the client.
+    async fn send(
+        &self,
+        pipeline: &glide::pipeline::Pipeline,
+        inline: bool,
+        shard: Option<&shards::Shard<shards::GlideNode>>,
+    ) -> Result<Vec<ValkeyValue>, GlideError> {
         if let Some(shard) = shard {
             match shard.send(pipeline).await {
                 shards::Sent::Answer(answer) => return answer,

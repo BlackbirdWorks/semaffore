@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use crate::export_state::StateMetricExporter;
 use opentelemetry::KeyValue;
-use opentelemetry::metrics::MeterProvider as _;
+use opentelemetry::metrics::{Counter, Histogram, Meter, MeterProvider as _};
 use opentelemetry_otlp::{MetricExporter, WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use semaffore_config::Tracing;
+use semaffore_core::calls::{Call, CallTimer};
 use semaffore_core::events::EventIntake;
 use semaffore_core::segments::Store;
 use semaffore_stream::limiter::{Limiter, Reason, Transport};
@@ -69,7 +70,7 @@ pub fn ticks_to_f64(count: u64) -> f64 {
     f64::from(high).mul_add(4_294_967_296.0, f64::from(low))
 }
 
-fn process_instruments(meter: &opentelemetry::metrics::Meter) {
+fn process_instruments(meter: &Meter) {
     meter
         .i64_observable_up_down_counter("process.memory.usage")
         .with_unit("By")
@@ -273,6 +274,13 @@ impl RuntimeMetrics {
             .build();
     }
 
+    /// Where the adapters tell how long their calls to the stores take: `http.client.request.duration` and
+    /// `valkey_command_duration_seconds` with `valkey_command_errors`.
+    #[must_use]
+    pub fn call_timer(&self) -> Arc<dyn CallTimer> {
+        timer(&self.provider.meter("semaffore.calls"))
+    }
+
     /// Export the counts of the change streams: the open ones by `transport`, the refused ones by `transport` and
     /// `reason`, and the cap (0 for none). Semaphore has the same three in its Prometheus metrics.
     ///
@@ -456,5 +464,78 @@ impl RuntimeMetrics {
         self.provider
             .shutdown_with_timeout(bound)
             .map_err(|error| ShutdownError::Provider(error.to_string()))
+    }
+}
+
+// The durations of the calls to the stores, under the names that semaphore's client libraries write: `otelhttp` for
+// HTTP (the OpenTelemetry semantic conventions) and `valkeyotel` for Valkey.
+
+/// The buckets of `otelhttp`, in seconds.
+const HTTP_BOUNDARIES: &[f64] = &[
+    0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5, 10.0,
+];
+
+/// The default buckets of `valkeyotel`, in seconds.
+const COMMAND_BOUNDARIES: &[f64] = &[
+    0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0,
+];
+
+#[derive(Debug)]
+struct Instruments {
+    http: Histogram<f64>,
+    command: Histogram<f64>,
+    errors: Counter<u64>,
+}
+
+fn timer(meter: &Meter) -> Arc<dyn CallTimer> {
+    Arc::new(Instruments {
+        http: meter
+            .f64_histogram("http.client.request.duration")
+            .with_unit("s")
+            .with_description("Duration of HTTP client requests.")
+            .with_boundaries(HTTP_BOUNDARIES.to_vec())
+            .build(),
+        command: meter
+            .f64_histogram("valkey_command_duration_seconds")
+            .with_unit("s")
+            .with_boundaries(COMMAND_BOUNDARIES.to_vec())
+            .build(),
+        errors: meter.u64_counter("valkey_command_errors").build(),
+    })
+}
+
+impl CallTimer for Instruments {
+    fn ran(&self, call: &Call<'_>, took: Duration) {
+        match *call {
+            Call::Http {
+                method,
+                status,
+                scheme,
+                host,
+                port,
+            } => {
+                let mut labels = vec![
+                    KeyValue::new("http.request.method", method.to_owned()),
+                    KeyValue::new("url.scheme", scheme.to_owned()),
+                    KeyValue::new("server.address", host.to_owned()),
+                ];
+                if let Some(port) = port {
+                    labels.push(KeyValue::new("server.port", i64::from(port)));
+                }
+                if let Some(status) = status {
+                    labels.push(KeyValue::new(
+                        "http.response.status_code",
+                        i64::from(status),
+                    ));
+                }
+                self.http.record(took.as_secs_f64(), &labels);
+            }
+            Call::Command { failed } => {
+                self.command.record(took.as_secs_f64(), &[]);
+                if failed {
+                    self.errors.add(1, &[]);
+                }
+            }
+        }
     }
 }
