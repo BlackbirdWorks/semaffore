@@ -212,6 +212,40 @@ and fetches the version from GitHub (`SEMAPHORE_REPO` names another repository).
 into the tree. When it finds a difference: look at the change in semaphore, move the pin of the tool, record the rows,
 and change this relay to match.
 
-No program records these files, so the drift check does not see them: `go_evaluate_rows.json` and `jsonlogic_rows.json`
-of `semaffore-rules`, `golden/collector_rows.jsonl` and `golden/info_model.json` of `semaffore-http`, and
-`fixtures/auth_states.jsonl` of `semaffore`.
+`manifest.txt` names every file under `crates/*/tests` that is no Rust source: the recorder of the directory that
+records it from semaphore, or why it is written by hand. `manifest.py` fails on a file that no line names, on a line
+that matches no file, and, at the end of `drift.sh`, on a recorded file that was not compared. Answers of semaphore that
+are written into Rust sources are not files of this kind and are not covered.
+
+`semaphore.pin` is the semaphore commit at which the recorded files are what the recorders give. The pull request job
+`vectors` runs `drift.sh` at that commit, so a vector that was edited by hand (but for the fields named at the end of
+this file), or a recorder that no longer runs, fails there; the nightly job runs it at `main`, so a change of semaphore shows there. To move the pin: record at the new
+commit (`drift.sh --record <commit>`), change this relay to match, and write the commit into `semaphore.pin`.
+
+`jsonlogic/rows.go` records `go_evaluate_rows.json` and `jsonlogic_rows.json`, `collector/record_test.go` records
+`collector_rows.jsonl` from the bodies that semaphore keeps, `info_model` records `info_model.json` from semaphore's
+`openapi.json`, and `http/http_parity.py` records `auth_states.jsonl`.
+
+## Rows recorded from a running relay or from the readers
+
+- `flag_rows/flag_rows.py` (a built Go relay): `flag_file_rows.jsonl`, `variation_rows.jsonl` and
+  `flag_file_faults.jsonl`. The recorded file gives the cases; a new case is a new row with any answer.
+- `after_document/main.go` (run inside the semaphore tree): `after_document_rows.jsonl`, the same way.
+- `info_config/info_config.py` (a built Go relay, and Docker for a Valkey server): `info_config/*.json` and
+  `info_otel_*.json`.
+- `cache/cache.py` (a built Go relay): the cache directories `cache-go` and `cache-go-sets`.
+
+The last two compare without what changes by run, and keep the recorded bytes when nothing else differs. A hand-edited
+vector fails the `vectors` job, except in what the recorders keep as recorded:
+
+- `info_config/*.json` and `info_otel_*.json`: the value (not its type) of `lastPass`, `lastConfirmed`,
+  `lastSuccessfulReload`, `at`, `lastErrorAt`, `ageSeconds`, `passes`, `passesSeen`, `contentChecksum` and `reason`,
+  and, in a `flagSets` document, of `checksum`, `checksumHeld`, `checksumListed` and `size`.
+- `cache-go` and `cache-go-sets`: the `generation`, `createdAt` and `modified` lines of the manifest, and the `etag`
+  and `digest` values of `snapshot.json`.
+- In the files above and in the rows of `flag_rows/` and `after_document/`: layout that reads the same (spacing, the
+  order of JSON members).
+- In every file: a line that starts `{"semaphore":`, which `drift.sh` does not compare.
+
+The inputs of a row that a recorder reads from the recorded file (flag texts, request states) are cases, not answers: an
+edited one is recorded as a new case and fails only if its answer differs.

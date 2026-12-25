@@ -54,8 +54,9 @@ func ofrepRelayBinary(t *testing.T) string {
 	return bin
 }
 
-// writeOFREPStore writes a file store: the flag file, and the flag set file that serves it to the key ofrepKey.
-func writeOFREPStore(t *testing.T, flagsYAML string) string {
+// writeOFREPStore writes a file store: the flag file, and the flag set file that serves it to the key ofrepKey, with
+// the segments file when one is given.
+func writeOFREPStore(t *testing.T, flagsYAML string, segmentsYAML ...string) string {
 	t.Helper()
 
 	dir := t.TempDir()
@@ -66,8 +67,14 @@ func writeOFREPStore(t *testing.T, flagsYAML string) string {
 	}
 
 	put("flags/integration.yaml", flagsYAML)
-	put("flagsets/integration.yaml",
-		"name: integration\napiKeys: ["+ofrepKey+"]\nflags:\n  - {key: flags/integration.yaml}\n")
+	set := "name: integration\napiKeys: [" + ofrepKey + "]\nflags:\n  - {key: flags/integration.yaml}\n"
+
+	for _, segments := range segmentsYAML {
+		put("segments/integration.yaml", segments)
+		set += "segments:\n  - {key: segments/integration.yaml}\n"
+	}
+
+	put("flagsets/integration.yaml", set)
 
 	return dir
 }
@@ -87,11 +94,12 @@ func freePort(t *testing.T) int {
 	return addr.Port
 }
 
-// startOFREPRelay starts the relay binary on a free loopback port, serving flagsYAML, and returns its base URL.
-func startOFREPRelay(t *testing.T, flagsYAML string) string {
+// startOFREPRelay starts the relay binary on a free loopback port, serving flagsYAML (and the segments file, when one
+// is given), and returns its base URL.
+func startOFREPRelay(t *testing.T, flagsYAML string, segmentsYAML ...string) string {
 	t.Helper()
 
-	store := writeOFREPStore(t, flagsYAML)
+	store := writeOFREPStore(t, flagsYAML, segmentsYAML...)
 
 	raw, err := os.ReadFile(filepath.Join("..", "bootstrap.yaml"))
 	require.NoError(t, err)

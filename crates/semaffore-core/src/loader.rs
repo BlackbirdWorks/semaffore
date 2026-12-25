@@ -320,6 +320,7 @@ fn redact_fault(fault: &ReadFault) -> String {
                 flag_name(flag)
             )
         }
+        ReadFault::Unchecked => "the object is not valid".to_owned(),
         ReadFault::Value { flag: None } => {
             "the object is not valid: 1 problems, first problem: invalid-value".to_owned()
         }

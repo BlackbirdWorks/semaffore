@@ -62,6 +62,8 @@
         "name": "always",
         "versionSource": "sdk",
         "sdk": {
+          "format": "1",
+          "formatUnsupported": false,
           "updatedAt": "2026-12-20T08:00:00.5Z",
           "members": 7,
           "version": 4,

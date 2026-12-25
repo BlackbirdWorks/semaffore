@@ -11,6 +11,7 @@ fn told(fault: &ReadFault) -> String {
     match fault {
         ReadFault::Value { flag } => format!("invalid-value:{}", flag.as_deref().unwrap_or("")),
         ReadFault::Decode { .. } | ReadFault::Date { .. } => fault.to_string(),
+        ReadFault::Unchecked => "the object is not valid".to_owned(),
     }
 }
 

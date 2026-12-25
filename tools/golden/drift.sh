@@ -48,6 +48,7 @@ into() {
 
 # compare <recorded file> <new file>
 compare() {
+  echo "${1#"$root"/}" >>"$work/compared"
   if [[ ! -f $2 ]]; then
     fail "no rows were recorded for ${1#"$root"/}"
   elif diff -u --label "recorded ${1#"$root"/}" --label "semaphore $resolved" \
@@ -194,12 +195,30 @@ if (cd "$tree" && go build -o "$work/relay" ./cmd/relayproxy); then
   compare "$eval_rows/flag_matrix_rows.jsonl" "$new/flag_matrix_rows.jsonl"
   python3 -I -B "$tools/http/http_parity.py" "$work/relay" "$work/http" "$new/http" ||
     { fail "tools/golden/http did not run"; rm -rf "$new/http"; }
-  for file in if_none_match.jsonl unauthorized.jsonl; do
+  for file in if_none_match.jsonl unauthorized.jsonl auth_states.jsonl; do
     compare "$relay/$file" "$new/http/$file"
   done
 else
   fail "the relay of semaphore did not build"
 fi
+
+# the rows of the rules tests: the recorded files give the queries and contexts, semaphore the answers
+for rows in go_evaluate_rows.json: jsonlogic_rows.json:" "; do
+  file="${rows%%:*}"
+  rm -rf "$work/jsonlogic"
+  into "$new/$file" module_tool jsonlogic "$rules/$file" "${rows#*:}"
+  compare "$rules/$file" "$new/$file"
+done
+into "$new/info_model.json" tree_tool info_model "$tree/internal/relay/api/testdata/fixtures/openapi.json"
+compare "$http/golden/info_model.json" "$new/info_model.json"
+# the collector rows: a test that uses the test types and the recorded bodies of semaphore
+collector="$tree/internal/relay/handler/semaphore"
+cp "$tools/collector/record_test.go" "$collector/zz_record_test.go"
+(cd "$tree" && ROWS="$new/collector_rows.jsonl" \
+  go test -count=1 -run TestRecordCollector ./internal/relay/handler/semaphore) ||
+  { fail "tools/golden/collector did not run"; rm -f "$new/collector_rows.jsonl"; }
+rm "$collector/zz_record_test.go"
+compare "$http/golden/collector_rows.jsonl" "$new/collector_rows.jsonl"
 
 # the answers that semaphore keeps as its own test data, and that are copied here
 answers="$tree/internal/relay/corehttp/testdata/fixtures/answers"
@@ -207,10 +226,47 @@ same=0
 for file in "$relay"/answers/*.txt; do
   if cmp -s "$file" "$answers/$(basename "$file")"; then
     same=$((same + 1))
+    echo "${file#"$root"/}" >>"$work/compared"
   else
     compare "$file" "$answers/$(basename "$file")"
   fi
 done
 echo "same: $same files of crates/semaffore/tests/fixtures/answers"
+
+# compare_tree <recorded dir> <new dir>: every file of either of the two, a README left out
+compare_tree() {
+  local file
+  for file in $( { [[ -d $2 ]] && (cd "$2" && find . -type f); (cd "$1" && find . -type f ! -name README.md); } | sort -u); do
+    if [[ -f $1/${file#./} ]]; then
+      compare "$1/${file#./}" "$2/${file#./}"
+    else
+      fail "semaphore $version writes ${1#"$root"/}/${file#./}, which the tree does not hold"
+    fi
+  done
+}
+
+# rows and files that need a running relay, or the readers of semaphore: the recorded files give the cases
+if [[ -x $work/relay ]]; then
+  fixtures="$root/crates/semaffore-config/tests/fixtures"
+  python3 -I -B "$tools/flag_rows/flag_rows.py" "$work/relay" "$work/flag_rows" "$fixtures" "$new/flag_rows" ||
+    { fail "tools/golden/flag_rows did not run"; rm -rf "$new/flag_rows"; }
+  for file in flag_file_rows.jsonl variation_rows.jsonl flag_file_faults.jsonl; do
+    compare "$fixtures/$file" "$new/flag_rows/$file"
+  done
+  python3 -I -B "$tools/info_config/info_config.py" "$work/relay" "$work/info" "$relay/info_config" "$new/info" ||
+    { fail "tools/golden/info_config did not run"; rm -rf "$new/info"; }
+  for file in "$relay"/info_config/*.json "$relay"/info_otel_*.json; do
+    compare "$file" "$new/info/$(basename "$file")"
+  done
+  python3 -I -B "$tools/cache/cache.py" "$work/relay" "$work/cache" "$relay" "$new/cache" ||
+    { fail "tools/golden/cache did not run"; rm -rf "$new/cache"; }
+  compare_tree "$relay/cache-go" "$new/cache/cache-go"
+  compare_tree "$relay/cache-go-sets" "$new/cache/cache-go-sets"
+fi
+into "$new/after_document_rows.jsonl" tree_tool after_document "$config/after_document_rows.jsonl"
+compare "$config/after_document_rows.jsonl" "$new/after_document_rows.jsonl"
+
+# every file that the manifest says is recorded was compared above, and nothing else was
+python3 -I -B "$tools/manifest.py" --compared "$work/compared" || failed=1
 
 exit "$failed"

@@ -146,6 +146,7 @@ impl Tree {
             depth: 0,
             top: Values::Plain,
             aliased: false,
+            passed: None,
         }
     }
 

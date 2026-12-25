@@ -20,14 +20,14 @@ import (
 )
 
 type row struct {
-	Name  string `json:"name"`
-	Doc   *string `json:"doc,omitempty"`
-	Op    string `json:"op,omitempty"`
-	Path  []any  `json:"path,omitempty"`
-	Value any    `json:"value,omitempty"`
-	Go    string `json:"go"`
+	Name  string   `json:"name"`
+	Doc   *string  `json:"doc,omitempty"`
+	Op    string   `json:"op,omitempty"`
+	Path  []any    `json:"path,omitempty"`
+	Value any      `json:"value,omitempty"`
+	Go    string   `json:"go"`
 	Paths []string `json:"paths,omitempty"`
-	Text  string `json:"text,omitempty"`
+	Text  string   `json:"text,omitempty"`
 }
 
 func decode(raw []byte) any {
@@ -145,13 +145,13 @@ func collect(err error, paths *[]string) {
 func run(doc string) (string, []string, string) {
 	opts := bootstrap.LoadOptions{
 		AllowInlineSecrets: false,
-		LookupEnv:          func(name string) (string, bool) {
+		LookupEnv: func(name string) (string, bool) {
 			if len(name) == 1 {
 				return "x", true
 			}
 			return "", false
 		},
-		ReadFile:           func(string) ([]byte, error) { return []byte("x"), nil },
+		ReadFile: func(string) ([]byte, error) { return []byte("x"), nil },
 	}
 	cfg, err := bootstrap.Parse([]byte(doc), nil, opts)
 	if err == nil && !cfg.HasFlagSources() {
