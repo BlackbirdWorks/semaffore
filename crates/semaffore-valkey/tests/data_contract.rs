@@ -11,12 +11,13 @@ use std::time::Duration;
 use semaffore_config::{Connection, Layout as SegmentLayout};
 use semaffore_core::segments::{
     CallBound, ConnStates, MetaRead, Normalize, SdkMeta, SegmentSetup, Segments, Store,
-    SystemTicker, default_key, meta_key,
+    SystemTicker, default_key, meta_key, normalize_id,
 };
 use semaffore_core::trace::Trace;
 use semaffore_core::usage::{UsageRecord, UsageSink};
+use semaffore_valkey::reply::{META_FIELDS, decode_meta};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
-use semaffore_valkey::{GlideOptions, ValkeyStore};
+use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -328,14 +329,16 @@ async fn a_metadata_hash_is_read_as_semaphore_reads_it() {
         fields: BTreeMap<String, String>,
         read: String,
         meta: Option<Meta>,
+        format: Option<u64>,
     }
     let rows: Vec<Row> = rows(include_str!("golden/data_contract/metadata.jsonl"));
-    assert!(rows.len() >= 33, "rows: {}", rows.len());
+    assert!(rows.len() >= 40, "rows: {}", rows.len());
     let server = Recorder::start().await;
     let store = server.store().await;
     let key = [meta_key("", "beta")];
     for row in rows {
         let want = match (row.read.as_str(), row.meta) {
+            ("unsupported", None) => MetaRead::Unsupported(row.format),
             ("absent", None) => MetaRead::Absent,
             ("bad", None) => MetaRead::Bad,
             ("found", Some(meta)) => MetaRead::Found(SdkMeta {
@@ -343,11 +346,14 @@ async fn a_metadata_hash_is_read_as_semaphore_reads_it() {
                 updated_at: meta.updated_at,
                 members: meta.members,
                 pending: meta.pending,
+                writer: semaffore_core::segments::WriterHints::default(),
             }),
             (read, _) => panic!("{}: {read} is no answer of a reader", row.name),
         };
         server.hold(row.fields);
-        assert_eq!(store.metadata(&key).await, Ok(vec![want]), "{}", row.name);
+        let read = store.metadata(&key).await;
+        let read = read.map(|all| all.into_iter().map(without_hints).collect::<Vec<_>>());
+        assert_eq!(read, Ok(vec![want]), "{}", row.name);
     }
 }
 
@@ -412,4 +418,217 @@ async fn usage_is_written_with_the_keys_and_commands_of_semaphore() {
         assert_eq!(sink.export(&records, 0).await, Ok(()), "{}", row.name);
         assert_eq!(server.take(), row.commands, "{}", row.name);
     }
+}
+
+/// semaphore's own contract vectors (`sdk/v1/segments/testdata/contract/v1/meta.jsonl`, copied from `960b05e8e`): the
+/// Valkey rows of the metadata hash.
+#[test]
+fn semaphores_metadata_vectors_are_read_as_they_say() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Vector {
+        name: String,
+        store: String,
+        #[serde(default)]
+        hash: BTreeMap<String, String>,
+        want: String,
+        want_format_label: Option<String>,
+        want_version: Option<i64>,
+        want_updated_at: Option<String>,
+        want_members: Option<i64>,
+        #[serde(default)]
+        want_pending: bool,
+        want_max_id_bytes: Option<i64>,
+    }
+    let vectors: Vec<Vector> = include_str!("golden/contract/v1/meta.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut replayed = 0_usize;
+    for vector in vectors.into_iter().filter(|v| v.store == "valkey") {
+        let reply = ValkeyValue::Array(
+            META_FIELDS
+                .iter()
+                .map(|field| {
+                    vector.hash.get(*field).map_or(ValkeyValue::Nil, |value| {
+                        ValkeyValue::BulkString(value.clone().into_bytes().into())
+                    })
+                })
+                .collect(),
+        );
+        let want = match vector.want.as_str() {
+            "absent" => MetaRead::Absent,
+            "badMeta" => MetaRead::Bad,
+            "unsupportedFormat" => MetaRead::Unsupported(
+                vector
+                    .want_format_label
+                    .and_then(|label| label.parse().ok()),
+            ),
+            "ok" | "pendingOnly" => MetaRead::Found(SdkMeta {
+                version: vector.want_version,
+                updated_at: vector.want_updated_at,
+                members: vector.want_members,
+                pending: vector.want_pending,
+                writer: semaffore_core::segments::WriterHints::default(),
+            }),
+            other => panic!("{}: {other} is no answer of a reader", vector.name),
+        };
+        let read = decode_meta(&reply);
+        if let MetaRead::Found(meta) = &read {
+            let recorded = |name: &str| vector.hash.get(name).filter(|text| !text.is_empty());
+            assert_eq!(meta.writer.layout.as_ref(), recorded("layout"));
+            assert_eq!(meta.writer.mode.as_ref(), recorded("mode"));
+            assert_eq!(meta.writer.normalize.as_ref(), recorded("normalize"));
+            assert_eq!(meta.writer.format.as_ref(), recorded("format"));
+            assert_eq!(
+                meta.writer.max_id_bytes, vector.want_max_id_bytes,
+                "{}",
+                vector.name
+            );
+        }
+        assert_eq!(without_hints(read), want, "{}", vector.name);
+        replayed += 1;
+    }
+    assert_eq!(replayed, 12);
+}
+
+/// The rows of the golden files and vectors record no writer hint.
+fn without_hints(read: MetaRead) -> MetaRead {
+    match read {
+        MetaRead::Found(meta) => MetaRead::Found(SdkMeta {
+            writer: semaffore_core::segments::WriterHints::default(),
+            ..meta
+        }),
+        other => other,
+    }
+}
+
+fn vectors<T: serde::de::DeserializeOwned>(text: &str) -> Vec<T> {
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// `keys.jsonl` of the same vectors: the member key of a definition with no key of its own, and its metadata key.
+#[test]
+fn semaphores_key_vectors_are_built_as_they_say() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Vector {
+        name: String,
+        prefix: String,
+        segment: String,
+        key: Option<String>,
+        layout: String,
+        want_member_key: String,
+        want_meta_key: String,
+    }
+    let rows: Vec<Vector> = vectors(include_str!("golden/contract/v1/keys.jsonl"));
+    assert_eq!(rows.len(), 5);
+    for row in rows {
+        let layout = match row.layout.as_str() {
+            "set" => SegmentLayout::Set,
+            "keys" => SegmentLayout::Keys,
+            other => panic!("{}: {other} is no layout", row.name),
+        };
+        let member = row
+            .key
+            .unwrap_or_else(|| default_key(&row.prefix, &row.segment, layout));
+        assert_eq!(member, row.want_member_key, "{}", row.name);
+        assert_eq!(
+            meta_key(&row.prefix, &row.segment),
+            row.want_meta_key,
+            "{}",
+            row.name
+        );
+    }
+}
+
+/// `usage.jsonl` of the same vectors: the keys of the usage store.
+#[test]
+fn semaphores_usage_key_vectors_are_built_as_they_say() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Vector {
+        name: String,
+        prefix: String,
+        #[serde(default)]
+        flag_set: String,
+        at: Option<jiff::Timestamp>,
+        #[serde(default)]
+        instance: String,
+        #[serde(default)]
+        want_invalid_prefix: bool,
+        #[serde(flatten)]
+        want: BTreeMap<String, Value>,
+    }
+    let rows: Vec<Vector> = vectors(include_str!("golden/contract/v1/usage.jsonl"));
+    assert_eq!(rows.len(), 4);
+    for row in rows {
+        let layout = Layout::new(&row.prefix);
+        assert_eq!(layout.is_err(), row.want_invalid_prefix, "{}", row.name);
+        let (Ok(layout), Some(at)) = (layout, row.at) else {
+            continue;
+        };
+        let keys = [
+            ("wantHourKey", layout.hour_key(&row.flag_set, at)),
+            ("wantDayKey", layout.day_key(&row.flag_set, at)),
+            ("wantLastKey", layout.last_key(&row.flag_set)),
+            (
+                "wantMarkerKey",
+                layout.marker_key(&row.flag_set, &row.instance),
+            ),
+            ("wantRetentionKey", layout.retention_key()),
+        ];
+        for (field, key) in keys {
+            assert_eq!(row.want[field], Value::from(key), "{}: {field}", row.name);
+        }
+    }
+}
+
+/// `ids.jsonl` of the same vectors: the id as it is looked up. A request is JSON, so an id of semaffore is always UTF-8:
+/// the rows of raw bytes that are not cannot be asked (semaphore keeps them under `none` and refuses them under
+/// `trimLower`).
+#[test]
+fn semaphores_id_vectors_are_normalised_as_they_say() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Vector {
+        name: String,
+        normalize: String,
+        max_id_bytes: usize,
+        raw: Option<String>,
+        raw_hex: Option<String>,
+        want: String,
+        want_key: Option<String>,
+    }
+    let rows: Vec<Vector> = vectors(include_str!("golden/contract/v1/ids.jsonl"));
+    assert_eq!(rows.len(), 19);
+    let mut unaskable = 0_usize;
+    for row in rows {
+        let Some(raw) = row.raw else {
+            let hex = row.raw_hex.unwrap();
+            let bytes: Vec<u8> = hex
+                .as_bytes()
+                .chunks(2)
+                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+                .collect();
+            assert!(String::from_utf8(bytes).is_err(), "{}", row.name);
+            unaskable += 1;
+            continue;
+        };
+        let norm = match row.normalize.as_str() {
+            "none" => Normalize::None,
+            "trimLower" => Normalize::TrimLower,
+            other => panic!("{}: {other} is no normalisation", row.name),
+        };
+        let got = normalize_id(norm, &raw, row.max_id_bytes);
+        match row.want.as_str() {
+            "ok" => assert_eq!(got.ok(), row.want_key, "{}", row.name),
+            "empty" => assert_eq!(got.ok().as_deref(), Some(""), "{}", row.name),
+            "tooLong" => assert!(got.is_err(), "{}", row.name),
+            other => panic!("{}: {other} is no answer for an id of UTF-8", row.name),
+        }
+    }
+    assert_eq!(unaskable, 2);
 }

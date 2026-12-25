@@ -14,7 +14,10 @@ use semaffore_core::calls::Call;
 use semaffore_core::flush::{FlushSettings, Flusher};
 use semaffore_core::report::{LoadReport, SetReport, SourceReport};
 use semaffore_core::rulefail::MAX_FLAG_SERIES;
-use semaffore_core::segments::{LookupSpec, Normalize, Segments, Stores};
+use semaffore_core::segments::{
+    CallBound, ConnStates, Due, LookupSpec, MetaRead, Normalize, PassLines, SegmentSetup, Segments,
+    Store, Stores,
+};
 use semaffore_core::state::{FlagSetState, LineDrops, Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_core::trace::Trace;
 use semaffore_core::usage::{UsageError, UsageLedger};
@@ -379,6 +382,7 @@ async fn the_segment_counts_are_exported_by_connection() {
             ("semaffore.segment.breakers closed,main-valkey", closed),
             ("semaffore.segment.breakers half_open,main-valkey", 0),
             ("semaffore.segment.breakers main-valkey,open", open),
+            ("semaffore.segment.unsupported_format main-valkey", 0),
         ])
     };
 
@@ -388,6 +392,7 @@ async fn the_segment_counts_are_exported_by_connection() {
         "semaffore.segment.cache_hits semaphore.segment.connection",
         "semaffore.segment.lookups semaphore.segment.connection",
         "semaffore.segment.store_errors semaphore.segment.connection",
+        "semaffore.segment.unsupported_format semaphore.segment.connection",
     ];
     let mut found = names(&exporter);
     found.retain(|name| name.starts_with("semaffore.segment."));
@@ -405,4 +410,78 @@ async fn the_segment_counts_are_exported_by_connection() {
             .await;
     }
     assert_eq!(of_segments(), rows(8, 2, 5, 0, 1));
+}
+
+/// semaphore `semaphore_segment_unsupported_format`: the segments of each connection whose metadata format is not read,
+/// each name once.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_segments_in_an_unsupported_format_are_counted_by_connection() {
+    let settings = Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: None,
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+        variables: Variables::default(),
+    };
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &settings,
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let store = Arc::new(MemoryStore::new());
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        call: CallBound::default(),
+        stores: BTreeMap::from([("v".to_owned(), shared)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        normalize: Normalize::None,
+    };
+    let body = semaffore_testhelpers::segments_file(
+        "segments:\n  - {name: snap, connection: v, mode: snapshot}\n  - {name: look, connection: v, mode: lookup}\n",
+    );
+    let doc = semaffore_testhelpers::segments_document(&body).unwrap();
+    let segments = Arc::new(setup.build(&doc.segments));
+    let registry = Arc::new(Registry::new());
+    let flag_sets = ["one", "two"].map(|name| {
+        FlagSetState::shared(
+            name.to_owned(),
+            Vec::new(),
+            (Arc::default(), Arc::default()),
+            String::new(),
+            registry.rule_failure_log(),
+        )
+        .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))))
+    });
+    registry.store(Snapshot::new(flag_sets.into()));
+    metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(Epoch));
+    for (round, meta, count) in [
+        ("both unsupported", Some(MetaRead::Unsupported(Some(2))), 2),
+        ("read again", None, 0),
+    ] {
+        for name in ["snap", "look"] {
+            let key = semaffore_core::segments::meta_key("", name);
+            match &meta {
+                Some(meta) => store.put_meta(&key, meta.clone()),
+                None => store.remove_meta(&key),
+            }
+        }
+        let mut lines = PassLines::default();
+        segments
+            .watch_pass_lines("v", Due::ALL, None, &mut lines)
+            .await;
+        let got = exported(&metrics, &exporter)
+            .get("semaffore.segment.unsupported_format v")
+            .copied();
+        assert_eq!(got, Some(count), "{round}");
+    }
 }

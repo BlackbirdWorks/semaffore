@@ -32,6 +32,19 @@ const OVERDUE_AFTER: u32 = 3;
 const META_RECHECK_FIRST: Duration = Duration::from_mins(1);
 const META_RECHECK_MAX: Duration = Duration::from_mins(15);
 
+/// The answer of a metadata read about a snapshot set.
+#[derive(Debug, Clone)]
+enum Said {
+    /// A format that is read, with its version token.
+    Token(Option<String>),
+    Unsupported,
+}
+
+/// What was last said of one metadata key of a snapshot. The segments that follow the key hold it, so it is gone
+/// with the last of them: nothing is pulled by an answer the relay no longer follows.
+#[derive(Debug, Default)]
+pub(super) struct SaidCell(Mutex<Option<Said>>);
+
 /// What one connection remembers about the metadata read, whatever the flag set.
 #[derive(Debug, Default)]
 pub struct ConnState {
@@ -41,6 +54,9 @@ pub struct ConnState {
     /// One read of the connection at a time (the first read at build and the watcher): the decision to read and what the
     /// read found are one step for the state, as semaphore reads through one provider.
     gate: tokio::sync::Mutex<()>,
+    /// What the last answered read of each metadata key of a snapshot said, for any binding of the connection that
+    /// follows the key ([`SaidCell`]). A build that skips the read pulls by it.
+    said: Mutex<HashMap<String, Weak<SaidCell>>>,
     /// The last call of any kind failed (semaphore `Provider.Health`).
     failing: AtomicBool,
     /// The last call of a lookup failed: what `/info` says of the lookup segments (semaphore's resolver `Health`).
@@ -111,6 +127,28 @@ struct Tick<'a> {
 }
 
 impl ConnState {
+    /// The cell of `key`: the one its followers hold, or an empty one when it has none.
+    pub(super) fn said_of(&self, key: &str) -> Arc<SaidCell> {
+        let mut said = lock(&self.said);
+        if let Some(cell) = said.get(key).and_then(Weak::upgrade) {
+            return cell;
+        }
+        // dead cells are dropped only when the map is full, and room is made: not one scan for each new key
+        if said.len() == said.capacity() {
+            said.retain(|_, cell| cell.strong_count() > 0);
+            let live = said.len().saturating_add(1);
+            said.reserve(live);
+        }
+        let cell = Arc::default();
+        said.insert(key.to_owned(), Arc::downgrade(&cell));
+        cell
+    }
+
+    /// The cell of `key` when a snapshot follows it.
+    fn live_said(&self, key: &str) -> Option<Arc<SaidCell>> {
+        lock(&self.said).get(key).and_then(Weak::upgrade)
+    }
+
     /// Keeps how the last call ended.
     pub(super) fn record(&self, ok: bool) {
         self.failing.store(!ok, Ordering::Release);
@@ -258,6 +296,8 @@ struct MetaPass {
     seen: HashMap<String, SdkMeta>,
     failed: HashSet<String>,
     bad: HashSet<String>,
+    /// With the number of the format, when it is one.
+    unsupported: HashMap<String, Option<u64>>,
     denied: bool,
     /// At least one key was answered (a set hash, no hash, or a key of another kind), so the store did read it.
     answered: bool,
@@ -614,7 +654,8 @@ impl Segments {
         for unit in &self.units {
             // once for the binding, however many flag sets take it; the watcher reads it from then on. A read that
             // was skipped, the connection being read, is left to a later build too
-            if !unit.followed_first.load(Ordering::Acquire) {
+            // and again while the format of one of its snapshot sets is not known
+            if !unit.followed_first.load(Ordering::Acquire) || unit.has_unanswered_snapshot() {
                 let (failed, ran) = unit.follow_own_meta().await;
                 unread = unread.saturating_add(failed);
                 unit.followed_first.store(ran, Ordering::Release);
@@ -902,8 +943,16 @@ impl Segments {
                 continue;
             };
             let read = results.remove(name.as_str());
+            if snap.unsupported.load(Ordering::Acquire) {
+                // not pulled: the last good set answers as stale, and the change of format was told when it was read
+                snap.failing.store(true, Ordering::Release);
+                self.refreshed(connection, name, snap, false);
+                continue;
+            }
             // taken by a flag set while the versions were read: this pass did not ask about it, the next one does
-            if read.is_none() && matches!(snap.spec.version, SnapshotVersion::Key(_)) {
+            if (read.is_none() && matches!(snap.spec.version, SnapshotVersion::Key(_)))
+                || !self.metadata_asked(name, snap)
+            {
                 continue;
             }
             let class = match self.decide(name, snap, read) {
@@ -923,6 +972,11 @@ impl Segments {
                         })
                 }
             };
+            // the format turned while it was pulled: as for a set that is not pulled, and no line of its own
+            if snap.unsupported.load(Ordering::Acquire) {
+                self.refreshed(connection, name, snap, false);
+                continue;
+            }
             if class.is_some() {
                 failed = failed.saturating_add(1);
             }
@@ -948,7 +1002,7 @@ impl Segments {
                 Some(Ok(token)) => token,
                 Some(Err(_)) | None => return Refresh::Failed,
             },
-            (SnapshotVersion::Always, Some(_)) => match self.meta_version(name) {
+            (SnapshotVersion::Always, Some(_)) => match self.snapshot_token(name) {
                 Ok(Some(token)) => Some(token),
                 Ok(None) => return Refresh::Pull(None),
                 Err(_) => return Refresh::Failed,
@@ -962,6 +1016,58 @@ impl Segments {
             Refresh::Current
         } else {
             Refresh::Pull(token)
+        }
+    }
+
+    /// Whether the metadata of a snapshot segment that follows it has a say on the set: it was answered, its read
+    /// failed, or the connection denies it.
+    fn metadata_asked(&self, name: &str, snap: &super::SnapshotSegment) -> bool {
+        if !matches!(snap.spec.version, SnapshotVersion::Always) || snap.spec.meta_key.is_none() {
+            return true;
+        }
+        if snap.state.is_off() {
+            return true;
+        }
+        let table = lock(&self.meta);
+        table.answered.contains(name) || table.failed.contains(name)
+    }
+
+    fn has_unanswered_snapshot(&self) -> bool {
+        self.used_snapshots()
+            .any(|(name, snap)| !self.metadata_asked(name, snap))
+    }
+
+    /// The version token a snapshot segment that follows the metadata is pulled under. An error, so that nothing is
+    /// pulled, while the format of the set is not known to be one that is read here: not answered yet (the build skips
+    /// a connection that is being read), a failed read, or an unsupported format.
+    pub(super) fn snapshot_token(&self, name: &str) -> Result<Option<String>, StoreError> {
+        // a connection that denies the read keeps no token: the set is read in full (semaphore `disableMeta`)
+        if self
+            .snapshots
+            .get(name)
+            .is_some_and(|snap| snap.state.is_off())
+        {
+            return Ok(None);
+        }
+        let table = lock(&self.meta);
+        if table.unsupported.contains_key(name) {
+            return Err(StoreError::Protocol);
+        }
+        if table.failed.contains(name) {
+            return Err(StoreError::Unavailable);
+        }
+        if table.answered.contains(name) {
+            return Ok(table.seen.get(name).and_then(SdkMeta::token));
+        }
+        drop(table);
+        // not asked by this binding yet (an edited segments file built while the connection is read): what another
+        // binding was last told of the same key
+        let snap = self.snapshots.get(name).ok_or(StoreError::Unavailable)?;
+        let key = snap.spec.meta_key.as_ref();
+        match key.and_then(|key| lock(&snap.said(key).0).clone()) {
+            Some(Said::Token(token)) => Ok(token),
+            Some(Said::Unsupported) => Err(StoreError::Protocol),
+            None => Err(StoreError::Unavailable),
         }
     }
 
@@ -1033,6 +1139,10 @@ impl Segments {
                     pass.answered = true;
                     pass.bad.insert(name);
                 }
+                MetaRead::Unsupported(format) => {
+                    pass.answered = true;
+                    pass.unsupported.insert(name, format);
+                }
                 MetaRead::Denied => pass.denied = true,
                 MetaRead::Failed => {
                     pass.failed.insert(name);
@@ -1058,6 +1168,7 @@ impl Segments {
             mut seen,
             failed,
             mut bad,
+            unsupported,
             ..
         } = pass;
         let mut table = lock(&self.meta);
@@ -1068,6 +1179,8 @@ impl Segments {
                     table.seen.remove(name);
                     table.failed.remove(name);
                     table.bad.remove(name);
+                    table.unsupported.remove(name);
+                    self.set_unsupported(name, false);
                 }
                 return;
             }
@@ -1088,14 +1201,112 @@ impl Segments {
                 tracing::warn!(connection = %connection, segment = %name, "the metadata of the segment is malformed: read as a segment with no metadata");
             }
         }
+        // a read that failed says nothing of the format: what the last good read said stands
+        for (name, _) in segs.iter().filter(|(name, _)| !failed.contains(name)) {
+            let found = unsupported.get(name);
+            let before = match found {
+                Some(format) => table.unsupported.insert(name.clone(), *format),
+                None => table.unsupported.remove(name),
+            };
+            if before.as_ref() == found {
+                continue;
+            }
+            self.set_unsupported(name, found.is_some());
+            match found {
+                Some(format) => {
+                    let format = format.map_or_else(|| "invalid".to_owned(), |n| n.to_string());
+                    tracing::warn!(connection = %connection, segment = %name, format = %format, supportedFormat = 1, "a segment uses an unsupported metadata format");
+                }
+                None => {
+                    tracing::info!(connection = %connection, segment = %name, supportedFormat = 1, "a segment metadata format is supported again");
+                }
+            }
+        }
+        // as for the format, a read that failed says nothing of the writer's settings
+        for (name, _) in segs.iter().filter(|(name, _)| !failed.contains(name)) {
+            let differ = seen.get(name).map(|meta| self.mismatches(name, meta));
+            let told = differ
+                .unwrap_or_default()
+                .iter()
+                .map(|m| format!("{}:{}!={}", m.field, m.writer, m.relay))
+                .collect::<Vec<_>>()
+                .join(",");
+            if told.is_empty() {
+                let recorded = seen.get(name).is_some_and(|meta| meta.version.is_some());
+                if table.mismatched.remove(name).is_some() && recorded {
+                    tracing::info!(connection = %connection, segment = %name, "segment writer settings match the relay configuration again");
+                }
+            } else if table.mismatched.insert(name.clone(), told.clone()).as_ref() != Some(&told) {
+                tracing::warn!(connection = %connection, segment = %name, mismatches = %told, "a segment writer setting differs from the relay configuration");
+            }
+        }
         for (name, _) in segs {
             table.seen.remove(name);
             table.failed.remove(name);
             table.bad.remove(name);
+            if !failed.contains(name) {
+                table.answered.insert(name.clone());
+            }
         }
+        self.keep_said(segs, &failed, &unsupported, &seen);
         table.seen.extend(seen);
         table.failed.extend(failed);
         table.bad.extend(bad);
+    }
+
+    /// Keeps what a read of the metadata answered for the snapshots that follow each key: what a lookup read is as
+    /// new as what a snapshot read.
+    fn keep_said(
+        &self,
+        segs: &Keys,
+        failed: &HashSet<String>,
+        unsupported: &HashMap<String, Option<u64>>,
+        seen: &HashMap<String, SdkMeta>,
+    ) {
+        for (name, key) in segs.iter().filter(|(name, _)| !failed.contains(name)) {
+            let cell = self.snapshots.get(name).map_or_else(
+                || {
+                    let lookup = self.lookups.get(name)?;
+                    lookup.state.live_said(key)
+                },
+                |snap| Some(snap.said(key)),
+            );
+            if let Some(cell) = cell {
+                let said = if unsupported.contains_key(name) {
+                    Said::Unsupported
+                } else {
+                    Said::Token(seen.get(name).and_then(SdkMeta::token))
+                };
+                *lock(&cell.0) = Some(said);
+            }
+        }
+    }
+
+    /// A segment in a format that is not read drops what was answered and held for it, so nothing of it is served;
+    /// once the format is read again its held set is due at once. A snapshot keeps its last good set.
+    pub(super) fn set_unsupported(&self, name: &str, unsupported: bool) {
+        if let Some(snap) = self.snapshots.get(name) {
+            let publish = lock(&snap.seen_version);
+            if snap.unsupported.swap(unsupported, Ordering::AcqRel) != unsupported {
+                snap.format_changes.fetch_add(1, Ordering::AcqRel);
+                // stale at once, not at the next pass of the watcher: only a pull that works ends it
+                if unsupported && snap.loaded.load(Ordering::Acquire) {
+                    snap.failing.store(true, Ordering::Release);
+                }
+            }
+            drop(publish);
+        }
+        let Some(seg) = self.lookups.get(name) else {
+            return;
+        };
+        let mut due = lock(&seg.hold_due);
+        if seg.unsupported.swap(unsupported, Ordering::AcqRel) == unsupported {
+            return;
+        }
+        seg.epoch.fetch_add(1, Ordering::AcqRel);
+        seg.cache.clear();
+        seg.held.store(Arc::new(None));
+        *due = None;
     }
 
     /// Apply the versions the read found to the lookup segments of the connection. A denied connection keeps what its
@@ -1117,11 +1328,116 @@ impl Segments {
         unread
     }
 
+    /// The connections with a held set that is due, each with the time its longest waiting set became due.
+    pub(crate) fn held_due(&self) -> Vec<(&str, Duration)> {
+        let now = self.clock.elapsed();
+        self.used_lookups()
+            .map(|(_, seg)| seg)
+            .filter(|seg| seg.holds() && !seg.unsupported.load(Ordering::Acquire))
+            .filter_map(|seg| {
+                let due = lock(&seg.hold_due).unwrap_or_default();
+                (due <= now).then_some((seg.spec.connection.as_str(), due))
+            })
+            .collect()
+    }
+
+    /// Read the due held sets of one connection, the one that waits longest first. The round ends at the first call
+    /// the store does not answer: the sets after it stay due, and are read before it in a later round.
+    pub(crate) async fn refresh_held_of(
+        &self,
+        connection: &str,
+        tracer: Option<&SharedTracer>,
+    ) -> (usize, bool, bool) {
+        let now = self.clock.elapsed();
+        let mut due_sets: Vec<(Duration, &str, &Arc<super::LookupSegment>)> = self
+            .used_lookups()
+            .filter(|(_, seg)| seg.holds() && seg.spec.connection == connection)
+            .filter(|(_, seg)| !seg.unsupported.load(Ordering::Acquire))
+            .filter_map(|(name, seg)| {
+                let due = lock(&seg.hold_due).unwrap_or_default();
+                (due <= now).then_some((due, name.as_str(), seg))
+            })
+            .collect();
+        // the sets that could not be read, and whether the store did not answer
+        let (mut failed, mut silent) = (0_usize, false);
+        if due_sets.is_empty() {
+            return (failed, silent, false);
+        }
+        let mut reads = 0_usize;
+        due_sets.sort_by_key(|(due, ..)| *due);
+        let span = segment_span(tracer, "hold refresh", connection);
+        for (_, name, seg) in due_sets {
+            let step_now = self.clock.elapsed();
+            // under the lock that a change of format and of version take: one that came while the sets before this one
+            // were read is seen here (semaphore `refreshHeldOne`)
+            let Some(epoch) = seg.due_epoch(step_now) else {
+                continue;
+            };
+            let read = self.read_whole(seg).await;
+            reads = reads.saturating_add(1);
+            let mut due = lock(&seg.hold_due);
+            if seg.epoch.load(Ordering::Acquire) != epoch {
+                // the members are of an older set; a call that failed still counts, and ends the round
+                if let Err(error) = &read {
+                    failed = failed.saturating_add(1);
+                    silent = unanswered(error);
+                }
+                drop(due);
+                if silent {
+                    break;
+                }
+                continue;
+            }
+            *due = Some(step_now.saturating_add(seg.hold_period()));
+            match read {
+                Err(error) => {
+                    failed = failed.saturating_add(1);
+                    let expired = (**seg.held.load())
+                        .as_ref()
+                        .is_some_and(|held| step_now.saturating_sub(held.read_at) >= seg.spec.ttl);
+                    if expired {
+                        seg.held.store(Arc::new(None));
+                    }
+                    silent = unanswered(&error);
+                }
+                Ok(None) => seg.held.store(Arc::new(None)),
+                Ok(Some(members)) => {
+                    // a new generation (semaphore `RefreshHeld`): a lookup still on its way is older than the set,
+                    // so it is neither cached nor joined
+                    seg.epoch.fetch_add(1, Ordering::AcqRel);
+                    seg.cache.clear();
+                    seg.held.store(Arc::new(Some(HeldSet {
+                        members,
+                        read_at: step_now,
+                    })));
+                    seg.taken.store(true, Ordering::Release);
+                    Self::note_present(name, seg);
+                }
+            }
+            drop(due);
+            if silent {
+                break;
+            }
+        }
+        span.finish(failed > 0);
+        // whether the failure is news (semaphore `holdErr.repeats`): told once until a round reads all it asks
+        let news = if failed > 0 {
+            lock(&self.hold_failing).insert(connection.to_owned())
+        } else {
+            if reads > 0 {
+                lock(&self.hold_failing).remove(connection);
+            }
+            false
+        };
+        (failed, silent, news)
+    }
+
     /// One step of the holder: every lookup segment that may hold its set and is due reads it whole (a count first)
-    /// and holds it when it fits in `max_entries`; a read that fails keeps the old set until it is a ttl old.
+    /// and holds it when it fits in `max_entries`; a read that fails keeps the old set until it is a ttl old. A store
+    /// that does not answer ends the step of its connection.
     ///
-    /// Returns how many segments failed on each connection with a failure. A `segments hold refresh` root span is started per connection with due held
-    /// sets when `tracer` is set.
+    /// Returns how many segments failed on each connection with a failure. A `segments hold refresh` root span is
+    /// started per connection with due held sets when `tracer` is set.
     ///
     /// ```
     /// use std::sync::Arc;
@@ -1136,65 +1452,25 @@ impl Segments {
         &self,
         tracer: Option<&SharedTracer>,
     ) -> Vec<(String, usize)> {
-        let now = self.clock.elapsed();
-        let mut connections: Vec<String> = self
-            .used_lookups()
-            .map(|(_, seg)| seg)
-            .filter(|seg| seg.holds() && !lock(&seg.hold_due).is_some_and(|due| now < due))
-            .map(|seg| seg.spec.connection.clone())
-            .collect();
+        let mut connections: Vec<&str> =
+            self.held_due().into_iter().map(|(name, _)| name).collect();
         connections.sort_unstable();
         connections.dedup();
         let mut failed = Vec::new();
         for connection in connections {
-            let span = segment_span(tracer, "hold refresh", &connection);
-            let mut conn_failed = 0_usize;
-            for (name, seg) in self
-                .used_lookups()
-                .filter(|(_, seg)| seg.holds() && seg.spec.connection == connection)
-            {
-                let step_now = self.clock.elapsed();
-                if lock(&seg.hold_due).is_some_and(|due| step_now < due) {
-                    continue;
-                }
-                let epoch = seg.epoch.load(Ordering::Acquire);
-                let read = self.read_whole(seg).await;
-                let mut due = lock(&seg.hold_due);
-                if seg.epoch.load(Ordering::Acquire) != epoch {
-                    continue;
-                }
-                *due = Some(step_now.saturating_add(seg.hold_period()));
-                match read {
-                    Err(_) => {
-                        conn_failed = conn_failed.saturating_add(1);
-                        let expired = (**seg.held.load()).as_ref().is_some_and(|held| {
-                            step_now.saturating_sub(held.read_at) >= seg.spec.ttl
-                        });
-                        if expired {
-                            seg.held.store(Arc::new(None));
-                        }
-                    }
-                    Ok(None) => seg.held.store(Arc::new(None)),
-                    Ok(Some(members)) => {
-                        // a new generation (semaphore `RefreshHeld`): a lookup still on its way is older than the set,
-                        // so it is neither cached nor joined
-                        seg.epoch.fetch_add(1, Ordering::AcqRel);
-                        seg.cache.clear();
-                        seg.held.store(Arc::new(Some(HeldSet {
-                            members,
-                            read_at: step_now,
-                        })));
-                        seg.taken.store(true, Ordering::Release);
-                        Self::note_present(name, seg);
-                    }
-                }
-                drop(due);
-            }
-            span.finish(conn_failed > 0);
-            if conn_failed > 0 {
-                failed.push((connection, conn_failed));
+            let (unread, ..) = self.refresh_held_of(connection, tracer).await;
+            if unread > 0 {
+                failed.push((connection.to_owned(), unread));
             }
         }
         failed
+    }
+}
+
+/// A store that answered about one key (another type, a bad reply) still answers the next call.
+const fn unanswered(error: &StoreError) -> bool {
+    match error {
+        StoreError::Unavailable | StoreError::Unreached(_) | StoreError::Timeout => true,
+        StoreError::ReadOnly | StoreError::Protocol | StoreError::WrongType => false,
     }
 }

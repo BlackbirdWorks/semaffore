@@ -188,7 +188,7 @@ fn file_cases() -> Vec<Case> {
             name: "a flag file that does not fit the model",
             files: one("f:\n  variations: 7\n"),
             code: 1,
-            err: &["error: flags/a.yaml: decode error at line 2"],
+            err: &["error: flags/a.yaml: f.variations: decode error at line 2"],
         },
         Case {
             name: "a flag set file with an unknown key",
@@ -320,6 +320,64 @@ fn terminal_cases() -> Vec<Case> {
     }]
 }
 
+/// Every broken rule of a segment definition is told, as `flagspec.checkSegments` collects them.
+fn definition_cases() -> Vec<Case> {
+    let marker = marker();
+    vec![
+        Case {
+            name: "every broken rule of one segment definition",
+            files: vec![
+                (
+                    "flagsets/a.yaml",
+                    format!("apiKeys: [{marker}]\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: segs.yaml\n"),
+                ),
+                ("flags/a.yaml", FLAG.to_owned()),
+                (
+                    "segs.yaml",
+                    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: Beta, members: [u, u, ''], key: k, mode: lookup}\n  - {name: Gamma, connection: Main, layout: keys, version: {value: v, key: k}, lru: {maxEntries: 0, shards: 0}}\n"
+                        .to_owned(),
+                ),
+            ],
+            code: 1,
+            err: &[
+                "segments[0].name: not 1 to 64",
+                "segments[0].mode: is for a dynamic segment",
+                "segments[0].key: is for a dynamic segment",
+                "segments[0].members[1]: is a duplicate",
+                "segments[0].members[2]: is empty",
+                "segments[1].name: not 1 to 64",
+                "segments[1].connection: does not match",
+                "segments[1].layout: the keys layout is lookup-only",
+                "segments[1].version: value and key are mutually exclusive",
+                "segments[1].lru: applies to lookup mode only",
+                "segments[1].lru.maxEntries: must be at least 1",
+                "segments[1].lru.shards: must be at least 1",
+            ],
+        },
+        Case {
+            name: "an unknown word of a segment hides no broken rule",
+            files: vec![
+                (
+                    "flagsets/a.yaml",
+                    format!("apiKeys: [{marker}]\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: segs.yaml\n"),
+                ),
+                ("flags/a.yaml", FLAG.to_owned()),
+                (
+                    "segs.yaml",
+                    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: Beta, connection: main, mode: sometimes, layout: keys, onError: maybe}\n"
+                        .to_owned(),
+                ),
+            ],
+            code: 1,
+            err: &[
+                "segments[0].mode: decode error at line 4",
+                "segments[0].onError: decode error at line 4",
+                "segments[0].name: not 1 to 64",
+            ],
+        },
+    ]
+}
+
 /// A file refused for what it is, and a key where a field name belongs.
 fn refusal_cases() -> Vec<Case> {
     let marker = marker();
@@ -329,7 +387,61 @@ fn refusal_cases() -> Vec<Case> {
             files: one("f:\n  variations: {a: 2030-01-01, b: x}\n  defaultRule: {variation: a}\n"),
             code: 1,
             err: &[
-                "error: flags/a.yaml: the object is not valid: 1 problems, first problem: invalid-value, in flags \"f\"",
+                "error: flags/a.yaml: f.variations.a: invalid-value at line 2",
+            ],
+        },
+        Case {
+            name: "every fault of a flag file that does not decode",
+            files: one(&format!(
+                "f:\n  variations: {{a: 1}}\n  targeting: {marker}\ng:\n  variations: {{a: 1}}\n  targeting:\n    - disable: [{marker}]\n    - trackEvents: true\n      percentage: {marker}\n  defaultRule: {{variation: a}}\nh:\n  disable: {{x: {marker}}}\n"
+            )),
+            code: 1,
+            err: &[
+                "f.targeting: decode error at line 3",
+                "g.targeting[0].disable: decode error at line 7",
+                "g.targeting[1].percentage: decode error at line 9",
+                "h.disable: decode error at line 12",
+            ],
+        },
+        Case {
+            name: "every fault of a flag set file that does not decode",
+            files: vec![(
+                "flagsets/a.yaml",
+                format!("colour: red\nshape: {marker}\nflags: 1\n"),
+            )],
+            code: 1,
+            err: &[
+                "unknown field `colour`, expected one of",
+                "unknown field `shape`, expected one of",
+                "flags: invalid value",
+            ],
+        },
+        Case {
+            name: "every broken segment definition",
+            files: vec![
+                (
+                    "flagsets/a.yaml",
+                    format!("apiKeys: [{marker}]\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: segs.yaml\n"),
+                ),
+                ("flags/a.yaml", FLAG.to_owned()),
+                (
+                    "segs.yaml",
+                    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: Beta, members: [u]}\n  - {name: gamma}\n"
+                        .to_owned(),
+                ),
+            ],
+            code: 1,
+            err: &["segments[0].name: not 1 to 64", "segments[1]: needs a connection"],
+        },
+        Case {
+            name: "a finding carries the line of its rule",
+            files: one(
+                "f:\n  variations: {a: 1}\n  targeting:\n    - query: a eq 1\n      variation: a\n    -\n    - query: a eq 2\n      variation: b\n  defaultRule:\n    variation: c\n",
+            ),
+            code: 1,
+            err: &[
+                "line 7: f.targeting[1]: invalid variation: it does not exist",
+                "line 9: f.defaultRule: invalid variation: it does not exist",
             ],
         },
         Case {
@@ -396,9 +508,10 @@ fn segment_cases() -> Vec<Case> {
         Case {
             name: "a definition of a connection that is not there",
             files: segmented("  - {name: beta, connection: typo, mode: lookup}\n"),
-            code: 0,
+            code: 1,
             err: &[
-                "warning: a: dynamic segment definitions rejected: the connections cannot serve them, the others are applied (rejected: 1)",
+                "error: a: dynamic segment definitions rejected: the connections cannot serve them, the others are applied (rejected: 1)",
+                "error: segments/a.yaml: line 4: segments[0].connection: the connection cannot serve this definition",
             ],
         },
         Case {
@@ -471,6 +584,7 @@ async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
         .chain(terminal_cases())
         .chain(segment_cases())
         .chain(refusal_cases())
+        .chain(definition_cases())
     {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in &case.files {
@@ -507,7 +621,14 @@ async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
             .count();
         let at_root = BOOTSTRAP.replace("path: .", &format!("path: {root}"));
         let (accepts, invalid, logged) = Box::pin(relay_accepts(&at_root, sets)).await;
-        assert_eq!(accepts, case.code == 0, "{}: the relay", case.name);
+        // a rejected definition is the one problem the relay serves without: it starts, and a segment is missing
+        let served_without = logged.contains(REJECTED_DEFINITIONS);
+        assert_eq!(
+            accepts,
+            case.code == 0 || served_without,
+            "{}: the relay",
+            case.name
+        );
         for line in invalid.iter().filter(|line| line.contains("/flagsets/")) {
             // a set refused for one of its objects is listed under its own name; a check names the object, with
             // every fault of it
@@ -529,6 +650,182 @@ async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
             );
         }
     }
+}
+
+struct EveryFault {
+    name: &'static str,
+    files: Vec<(&'static str, String)>,
+    code: i32,
+    want: Vec<&'static str>,
+}
+
+fn every_fault_rows() -> Vec<EveryFault> {
+    let marker = marker();
+    let segments =
+        |body: &str| format!("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n{body}");
+    let with_segments = |body: &str| {
+        vec![
+            (
+                "flagsets/a.yaml",
+                format!(
+                    "{}segments:\n  - key: segs.yaml\n",
+                    set(PUBLIC, "flags/a.yaml")
+                ),
+            ),
+            ("flags/a.yaml", FLAG.to_owned()),
+            ("segs.yaml", segments(body)),
+        ]
+    };
+    vec![
+        EveryFault {
+            name: "a wrong type in one flag hides no fault of another",
+            files: one(
+                "dec:\n  variations: {a: 1}\n  disable: [1]\nunknownvar:\n  variations: {a: 1}\n  defaultRule: {variation: zz}\nbadquery:\n  variations: {a: 1}\n  targeting:\n    - query: a eq\n      variation: a\n  defaultRule: {variation: a}\n",
+            ),
+            code: 1,
+            want: vec![
+                "error: flags/a.yaml: dec.disable: decode error at line 3 (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 10: badquery.targeting[0]: invalid query (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 6: unknownvar.defaultRule: invalid variation: it does not exist (named by flagsets/a.yaml)",
+            ],
+        },
+        EveryFault {
+            name: "a refused variation value hides no fault of another flag",
+            files: one(
+                "stamp:\n  variations: {a: 2030-01-01, b: x}\n  defaultRule: {variation: a}\nnodefault:\n  variations: {a: 1}\n",
+            ),
+            code: 1,
+            want: vec![
+                "error: flags/a.yaml: line 4: nodefault.defaultRule: missing default rule (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: stamp.variations.a: invalid-value at line 2 (named by flagsets/a.yaml)",
+            ],
+        },
+        EveryFault {
+            name: "a decode fault hides no broken rule of a segments file",
+            files: with_segments(
+                "  - {name: a, members: text}\n  - {name: BadName, members: [u]}\n  - {name: c, connection: main, mode: sometimes}\n  - name: D\n    members:\n      - u\n      - u\n    lru: 7\n",
+            ),
+            code: 1,
+            want: vec![
+                "error: segs.yaml: line 10: segments[3].members[1]: is a duplicate of an earlier member (named by flagsets/a.yaml)",
+                "error: segs.yaml: line 5: segments[1].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
+                "error: segs.yaml: line 6: segments[2].connection: the connection cannot serve this definition",
+                "error: segs.yaml: line 7: segments[3].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
+                "error: segs.yaml: segments[0].members: decode error at line 4 (named by flagsets/a.yaml)",
+                "error: segs.yaml: segments[2].mode: decode error at line 6 (named by flagsets/a.yaml)",
+                "error: segs.yaml: segments[3].lru: decode error at line 11 (named by flagsets/a.yaml)",
+            ],
+        },
+        EveryFault {
+            name: "a flag set file with several wrong fields, and the files it names",
+            files: vec![
+                (
+                    "flagsets/a.yaml",
+                    format!(
+                        "apiKeys: {marker}\npublic: [{marker}]\ncolour: red\nflags:\n  - key: flags/a.yaml\n  - key: [1]\n  - prefix: more\nsegments:\n  - key: segs.yaml\n"
+                    ),
+                ),
+                ("flags/a.yaml", "f:\n  variations: {a: 1}\n".to_owned()),
+                ("more/notes.txt", "not a flag file".to_owned()),
+                ("segs.yaml", segments("  - {name: Beta, members: [u]}\n")),
+            ],
+            code: 1,
+            want: vec![
+                "error: control/flagsets/a.yaml: not a flag set file: line 1: wrong type",
+                "error: control/flagsets/a.yaml: yaml: apiKeys: wrong type at line 1 column 10",
+                "error: control/flagsets/a.yaml: yaml: flags[1].key: invalid value, expected a string at line 6 column 10",
+                "error: control/flagsets/a.yaml: yaml: public: wrong type at line 2 column 9",
+                "error: control/flagsets/a.yaml: yaml: unknown field `colour`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 3 column 1",
+                "error: flags/a.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/a.yaml)",
+                "error: segs.yaml: line 4: segments[0].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
+            ],
+        },
+        EveryFault {
+            name: "a definition of a connection that is not there",
+            files: with_segments("  - {name: beta, connection: typo, mode: lookup}\n"),
+            code: 1,
+            want: vec![
+                "error: a: dynamic segment definitions rejected: the connections cannot serve them, the others are applied (rejected: 1)",
+                "error: segs.yaml: line 4: segments[0].connection: the connection cannot serve this definition",
+            ],
+        },
+    ]
+}
+
+/// The files that a refused flag set file names, each told as a load would tell it.
+fn refused_set_rows() -> Vec<EveryFault> {
+    vec![
+        EveryFault {
+            name: "a refused flag set file hides no refused value of a file it names",
+            files: vec![
+                (
+                    "flagsets/a.yaml",
+                    "public: true\ncolour: red\nflags:\n  - key: flags/a.yaml\n  - key: gone.yaml\n"
+                        .to_owned(),
+                ),
+                (
+                    "flags/a.yaml",
+                    "one:\n  variations: {a: 2030-01-01, b: x}\n  defaultRule: {variation: a}\ntwo:\n  variations: {a: 2030-01-01}\n  defaultRule: {variation: a}\nsound:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n"
+                        .to_owned(),
+                ),
+            ],
+            code: 1,
+            want: vec![
+                "error: control/flagsets/a.yaml: the object is not a valid document: decode error at line 2",
+                "error: control/flagsets/a.yaml: yaml: unknown field `colour`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 2 column 1",
+                "error: flags/a.yaml: one.variations.a: invalid-value at line 2 (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: two.variations.a: invalid-value at line 5 (named by flagsets/a.yaml)",
+                "error: gone.yaml: cannot be read: the object does not exist (named by flagsets/a.yaml)",
+            ],
+        },
+    ]
+}
+
+/// Each row: the files, and every line the check writes for them, sorted.
+#[test]
+fn check_tells_every_fault_of_every_file_by_line_and_key() {
+    let marker = marker();
+    for row in every_fault_rows().into_iter().chain(refused_set_rows()) {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in &row.files {
+            write(dir.path(), name, text);
+        }
+        write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+        let root = dir.path().to_str().unwrap();
+        let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+        let mut told: Vec<&str> = ran
+            .err
+            .lines()
+            .filter(|line| !line.contains("not checked:"))
+            .collect();
+        told.sort_unstable();
+        assert_eq!(told, row.want, "{}", row.name);
+        assert_eq!(ran.code, Some(row.code), "{}", row.name);
+        assert!(!ran.err.contains(&marker), "{}: the marker", row.name);
+    }
+}
+
+/// Broken rules of one flag are cut as its decode faults are, and a line says so; the next flag is told still.
+#[test]
+fn check_cuts_the_broken_rules_of_one_flag_at_twenty() {
+    let rules = "    - {query: a eq 1, variation: zz}\n".repeat(25);
+    let flags = format!(
+        "f:\n  variations: {{a: 1}}\n  targeting:\n{rules}  defaultRule: {{variation: a}}\ng:\n  variations: {{a: 1}}\n"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in one(&flags) {
+        write(dir.path(), name, &text);
+    }
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let count = |part: &str| ran.err.lines().filter(|line| line.contains(part)).count();
+    let got = [
+        count("f.targeting["),
+        count("f: more faults are not told (named by flagsets/a.yaml)"),
+        count("g.defaultRule: missing default rule"),
+    ];
+    assert_eq!(got, [20, 1, 1], "{}", ran.err);
 }
 
 #[test]
@@ -738,7 +1035,9 @@ async fn check_refuses_the_bootstrap_file_with_the_message_of_the_start() {
         let ran = run(&[file.to_str().unwrap()]);
         let want = Box::pin(start_refusal(&file)).await;
         assert_eq!(ran.code, Some(1), "{name}: {}", ran.err);
-        assert!(ran.err.contains(&want), "{name}: {want}: {}", ran.err);
+        for line in want.lines() {
+            assert!(ran.err.contains(line), "{name}: {line}: {}", ran.err);
+        }
         assert!(!ran.err.contains(&marker), "{name}: {}", ran.err);
         assert!(
             ran.err
@@ -1305,4 +1604,357 @@ fn check_tells_that_no_store_is_dialled() {
             ran.err
         );
     }
+}
+
+/// semaphore `normalize`: a source with neither `prefix` nor `key` is the whole connection, so every file of it is read
+/// as a flag set file.
+#[tokio::test]
+async fn a_source_with_only_a_connection_is_the_whole_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in one(FLAG) {
+        write(dir.path(), name, &text);
+    }
+    let whole = BOOTSTRAP.replace(", prefix: flagsets/", "");
+    assert_ne!(whole, BOOTSTRAP);
+    let root = dir.path().to_str().unwrap();
+    let at_root = whole.replace("path: .", &format!("path: {root}"));
+    // outside the connection, or it would be a set file too
+    let beside = tempfile::tempdir().unwrap();
+    write(beside.path(), "bootstrap.yaml", &at_root);
+    let file = beside.path().join("bootstrap.yaml");
+    let ran = run(&[file.to_str().unwrap(), root]);
+    assert!(
+        ran.err.contains("flags/a.yaml: "),
+        "the flag file is a set file of the whole connection: {}",
+        ran.err
+    );
+    let (_, invalid, _) = Box::pin(relay_accepts(&at_root, 2)).await;
+    assert!(
+        invalid.iter().any(|line| line.contains("flags/a.yaml"))
+            && !invalid.iter().any(|line| line.contains("flagsets/a.yaml")),
+        "{invalid:?}"
+    );
+}
+
+/// A prefix that a refused flag set file names is read under the bound of a load: over it none of its files is read.
+#[test]
+fn check_reads_no_file_of_a_prefix_of_a_refused_set_file_that_is_over_the_bound() {
+    let dir = tempfile::tempdir().unwrap();
+    write(
+        dir.path(),
+        "flagsets/a.yaml",
+        "apiKeys: []\ncolour: red\nflags:\n  - prefix: more\n",
+    );
+    for at in 0..=1000 {
+        write(dir.path(), &format!("more/{at}.yaml"), "f: 7\n");
+    }
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let of_prefix: Vec<&str> = ran
+        .err
+        .lines()
+        .filter(|line| line.contains("more"))
+        .collect();
+    assert_eq!(
+        of_prefix,
+        ["error: control/flagsets/a.yaml: line 4: flags[0]: a prefix holds more than 1000 keys"]
+    );
+    assert_eq!(ran.code, Some(1));
+}
+
+/// One row of the matrix: a kind of file with faults of several classes, and everything a check tells of it.
+struct Matrix {
+    name: &'static str,
+    files: Vec<(&'static str, String)>,
+    want: &'static [&'static str],
+}
+
+fn bootstrap_matrix(marker: &str) -> Vec<Matrix> {
+    let file = |text: String| vec![("bootstrap.yaml", text)];
+    vec![
+        Matrix {
+            name: "bootstrap file: values that do not decode",
+            files: file(format!(
+                "version: 2\ncolour: {marker}\nconnections:\n  control: {{type: file, path: .}}\nflagSets:\n  jitter: {marker}\n  maxObjects: [{marker}]\n  sources:\n    - {{connection: control, prefix: flagsets/}}\nversion: 3\n"
+            )),
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: version: the key is written twice at line 10",
+                "error: bootstrap.yaml: bootstrap file: yaml: flagSets.jitter: invalid value, expected f64 at line 6 column 11",
+                "error: bootstrap.yaml: bootstrap file: yaml: flagSets.maxObjects: expected an integer at line 7 column 15",
+                "error: bootstrap.yaml: bootstrap file: yaml: unknown field `colour`, expected one of `connections`, `exporters`, `cacheDir`, `startTimeout`, `flags`, `flagSets`, `segments`, `server`, `observability`, `evaluation`, `auth`, `notifiers`, `version` at line 2 column 1",
+            ],
+        },
+        Matrix {
+            name: "bootstrap file: broken rules",
+            files: file(format!(
+                "version: 1\nconnections:\n  control: {{type: file, path: .}}\nflagSets:\n  jitter: 7\n  sources:\n    - {{connection: nowhere, prefix: flagsets/}}\n    - {{connection: control, prefix: /x}}\nauth:\n  adminKeys: ['', {marker}]\n"
+            )),
+            want: &[
+                "error: bootstrap.yaml: auth.adminKeys[0]: an admin key is not empty (line 10)",
+                "error: bootstrap.yaml: bootstrap file: version: version 2 required (line 1)",
+                "error: bootstrap.yaml: connection: \"nowhere\" is not a connection of the file (flagSets.sources[0].connection, line 7)",
+                "error: bootstrap.yaml: flagSets.jitter: expected a number from 0 up to, not including, 1 (line 5)",
+                "error: bootstrap.yaml: flagSets.sources[1].prefix: expected a key prefix without a leading slash and without .. (line 8)",
+            ],
+        },
+        Matrix {
+            name: "bootstrap file: a missing field beside a refused value",
+            files: file(format!(
+                "version: 2\nconnections:\n  control: {{type: file, path: .}}\nflagSets:\n  jitter: {marker}\nflags:\n  sources:\n    - {{key: a.yaml}}\n    - {{connection: control, key: b.yaml, colour: {marker}}}\n    - {{key: c.yaml}}\n"
+            )),
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: yaml: flagSets.jitter: invalid value, expected f64 at line 5 column 11",
+                "error: bootstrap.yaml: bootstrap file: yaml: flags.sources[0]: missing field `connection` at line 8 column 7",
+                "error: bootstrap.yaml: bootstrap file: yaml: flags.sources[1]: unknown field `colour`, expected one of `connection`, `key`, `prefix` at line 9 column 42",
+                "error: bootstrap.yaml: bootstrap file: yaml: flags.sources[2]: missing field `connection` at line 10 column 7",
+            ],
+        },
+    ]
+}
+
+fn set_file_matrix(marker: &str) -> Vec<Matrix> {
+    let flags = |body: &str| body.to_owned();
+    vec![
+        Matrix {
+            name: "flag set file: broken rules and the files it names",
+            files: vec![
+                (
+                    "flagsets/b.yaml",
+                    format!(
+                        "name: Bad Name\napiKeys: [{marker}, {marker}]\npublic: true\nflags:\n  - key: bad.yaml\n  - key: none.yaml\n  - {{key: a.yaml, prefix: b}}\n  - {{connection: nowhere, key: c.yaml}}\n  - key: /abs.yaml\nsegments:\n  - {{}}\n"
+                    ),
+                ),
+                ("bad.yaml", flags("f:\n  variations: {a: 1}\n")),
+            ],
+            want: &[
+                "error: bad.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/b.yaml)",
+                "error: control/flagsets/b.yaml: line 11: segments[0]: each entry sets exactly one of key and prefix",
+                "error: control/flagsets/b.yaml: line 1: name: the flag set name \"Bad Name\" does not match ^[a-z][a-z0-9-]{0,62}$",
+                "error: control/flagsets/b.yaml: line 2: apiKeys[1]: documents[0].flagSets[0].apiKeys[1]: duplicate of documents[0].flagSets[0].apiKeys[0]",
+                "error: control/flagsets/b.yaml: line 3: public: public: true cannot be combined with apiKeys",
+                "error: control/flagsets/b.yaml: line 7: flags[2]: each entry sets exactly one of key and prefix",
+                "error: control/flagsets/b.yaml: line 8: flags[3].connection: connection \"nowhere\" is not one that holds files",
+                "error: control/flagsets/b.yaml: line 9: flags[4]: a key or prefix must not start with a slash",
+                "error: control/flagsets/b.yaml: the flag set name \"Bad Name\" does not match ^[a-z][a-z0-9-]{0,62}$",
+                "error: none.yaml: cannot be read: the object does not exist (named by flagsets/b.yaml)",
+            ],
+        },
+        Matrix {
+            name: "flag set file: a value that does not decode, broken rules and unrelated files",
+            files: vec![
+                (
+                    "flagsets/b.yaml",
+                    format!(
+                        "name: Bad\npublic: maybe\ncolour: {marker}\nflags:\n  - {{connection: control}}\n  - {{}}\n  - {{connection: nowhere, key: c.yaml}}\n"
+                    ),
+                ),
+                ("deploy/values.yaml", format!("image: {marker}\n")),
+            ],
+            want: &[
+                "error: control/flagsets/b.yaml: line 1: name: the flag set name \"Bad\" does not match ^[a-z][a-z0-9-]{0,62}$",
+                "error: control/flagsets/b.yaml: line 5: flags[0]: each entry sets exactly one of key and prefix",
+                "error: control/flagsets/b.yaml: line 6: flags[1]: each entry sets exactly one of key and prefix",
+                "error: control/flagsets/b.yaml: line 7: flags[2].connection: connection \"nowhere\" is not one that holds files",
+                "error: control/flagsets/b.yaml: not a flag set file: line 2: wrong type",
+                "error: control/flagsets/b.yaml: yaml: public: wrong type at line 2 column 9",
+                "error: control/flagsets/b.yaml: yaml: unknown field `colour`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 3 column 1",
+            ],
+        },
+        Matrix {
+            name: "flag set file: unknown keys hide no rule",
+            files: vec![(
+                "flagsets/b.yaml",
+                format!("colour: {marker}\nshape: 1\nflags: []\n"),
+            )],
+            want: &[
+                "error: control/flagsets/b.yaml: apiKeys: flag set has no API keys (add apiKeys or set public: true)",
+                "error: control/flagsets/b.yaml: line 3: flags: needs at least one source",
+                "error: control/flagsets/b.yaml: the object is not a valid document: decode error at line 1",
+                "error: control/flagsets/b.yaml: yaml: unknown field `colour`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 1 column 1",
+                "error: control/flagsets/b.yaml: yaml: unknown field `shape`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 2 column 1",
+            ],
+        },
+        Matrix {
+            name: "flag set file: a name that another file has, and its own files",
+            files: vec![
+                ("flagsets/a.yaml", "name: same\npublic: true\n".to_owned()),
+                (
+                    "flagsets/b.yaml",
+                    "name: same\npublic: true\nflags:\n  - key: bad.yaml\n  - key: none.yaml\n"
+                        .to_owned(),
+                ),
+                ("bad.yaml", flags("f:\n  variations: {a: 1}\n")),
+            ],
+            want: &[
+                "error: bad.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/b.yaml)",
+                "error: control/flagsets/a.yaml: flag set: flagspec: invalid document: documents[0].flagSets[0].sources: needs at least one source",
+                "error: control/flagsets/a.yaml: flags: needs at least one source",
+                "error: control/flagsets/b.yaml: line 1: name: the flag set name \"same\" is claimed by control/flagsets/a.yaml, which comes first by its object key",
+                "error: control/flagsets/b.yaml: the flag set name \"same\" is claimed by control/flagsets/a.yaml, which comes first by its object key",
+                "error: none.yaml: cannot be read: the object does not exist (named by flagsets/b.yaml)",
+            ],
+        },
+    ]
+}
+
+fn document_matrix(marker: &str) -> Vec<Matrix> {
+    let header = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n";
+    let with = |flags: String, segments: String| {
+        vec![
+            (
+                "flagsets/a.yaml",
+                "public: true\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: segs.yaml\n"
+                    .to_owned(),
+            ),
+            ("flags/a.yaml", flags),
+            ("segs.yaml", segments),
+        ]
+    };
+    vec![
+        Matrix {
+            name: "flag file: a repeated flag, broken rules, a refused value and unknown keys",
+            files: with(
+                format!(
+                    "one:\n  variations: {{a: {marker}}}\ntwo:\n  variations: {{a: 1}}\n  disable: {marker}\n  extra: {marker}\n  defaultRule: {{variation: a}}\nthree:\n  variations: {{a: 2030-01-01}}\n  defaultRule: {{variation: a}}\none:\n  variations: {{a: 1}}\n"
+                ),
+                format!("{header}  - {{name: s, members: [u]}}\n"),
+            ),
+            want: &[
+                "error: flags/a.yaml: line 1: one.defaultRule: missing default rule (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: one: the key is written twice at line 11 (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: three.variations.a: invalid-value at line 9 (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: two.disable: decode error at line 5 (named by flagsets/a.yaml)",
+                "warning: flags/a.yaml: unknown key two.extra is ignored",
+            ],
+        },
+        Matrix {
+            name: "flag file: an alias that names no anchor, beside faults of the segments file",
+            files: with(
+                format!("f:\n  variations: {{a: {marker}}}\n  defaultRule: *none\n"),
+                format!(
+                    "{header}  - {{name: B, members: [{marker}]}}\n  - {{name: c, connection: nowhere}}\n"
+                ),
+            ),
+            want: &[
+                "error: flags/a.yaml: line 3: variations: an alias names no anchor (named by flagsets/a.yaml)",
+                "error: segs.yaml: line 4: segments[0].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
+                "error: segs.yaml: line 5: segments[1].connection: the connection cannot serve this definition",
+            ],
+        },
+        Matrix {
+            name: "segments file: header, decode, rule, repeated key, unknown key and connection",
+            files: with(
+                FLAG.to_owned(),
+                format!(
+                    "apiVersion: semaphore/v9\nkind: Segments\nsegments:\n  - {{name: B, memberz: {marker}, members: [{marker}]}}\n  - {{name: c, members: {marker}}}\n  - name: ghost\n    connection: nowhere\n    connection: {marker}\n  - {{members: [{marker}]}}\n"
+                ),
+            ),
+            want: &[
+                "error: segs.yaml: line 1: apiVersion: unsupported apiVersion (named by flagsets/a.yaml)",
+                "error: segs.yaml: line 4: segments[0].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
+                "error: segs.yaml: line 7: segments[2].connection: the connection cannot serve this definition",
+                "error: segs.yaml: segments[1].members: decode error at line 5 (named by flagsets/a.yaml)",
+                "error: segs.yaml: segments[2].connection: the key is written twice at line 8 (named by flagsets/a.yaml)",
+                "error: segs.yaml: line 9: segments[3].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
+                "warning: segs.yaml: unknown key segments[0].memberz is ignored",
+            ],
+        },
+        Matrix {
+            name: "definitions of an unknown connection beside a broken rule and a broken flag file",
+            files: with(
+                format!("f:\n  variations: {{a: {marker}}}\n"),
+                format!(
+                    "{header}  - {{name: ghost, connection: nowhere}}\n  - {{name: BadName, members: [{marker}]}}\n  - {{name: gone, connection: elsewhere}}\n"
+                ),
+            ),
+            want: &[
+                "error: flags/a.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/a.yaml)",
+                "error: segs.yaml: line 4: segments[0].connection: the connection cannot serve this definition",
+                "error: segs.yaml: line 5: segments[1].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
+                "error: segs.yaml: line 6: segments[2].connection: the connection cannot serve this definition",
+            ],
+        },
+        Matrix {
+            name: "flags block of the bootstrap file: rejected definitions beside a broken flag file",
+            files: vec![
+                (
+                    "bootstrap.yaml",
+                    "version: 2\nconnections:\n  control: {type: file, path: .}\nflags:\n  sources:\n    - {connection: control, key: flags/a.yaml}\n  segments:\n    - {connection: control, key: segs.yaml}\n"
+                        .to_owned(),
+                ),
+                ("flags/a.yaml", format!("f:\n  variations: {{a: {marker}}}\n")),
+                (
+                    "segs.yaml",
+                    format!(
+                        "{header}  - {{name: ghost, connection: nowhere}}\n  - {{name: ok, members: [{marker}], extra: 1}}\n"
+                    ),
+                ),
+            ],
+            want: &[
+                "error: flags/a.yaml: line 1: f.defaultRule: missing default rule",
+                "error: segs.yaml: line 4: segments[0].connection: the connection cannot serve this definition",
+                "warning: segs.yaml: unknown key segments[1].extra is ignored",
+            ],
+        },
+    ]
+}
+
+#[test]
+fn check_cuts_the_broken_rules_of_a_flag_set_file_at_twenty() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let entries = "  - {}\n".repeat(25);
+    let set = format!("public: true\nflags:\n{entries}");
+    write(dir.path(), "flagsets/a.yaml", &set);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    assert_eq!(ran.code, Some(1), "{}", ran.err);
+    let told = ran.err.replace(&format!("{root}/"), "");
+    let mut told: Vec<&str> = told
+        .lines()
+        .filter(|line| line.contains("flags[") || line.contains("more faults"))
+        .collect();
+    told.sort_unstable();
+    let mut want: Vec<String> = (0..20)
+        .map(|at| {
+            let line = at + 3;
+            format!("error: control/flagsets/a.yaml: line {line}: flags[{at}]: each entry sets exactly one of key and prefix")
+        })
+        .collect();
+    want.push("error: control/flagsets/a.yaml: more faults are not told".to_owned());
+    want.sort_unstable();
+    assert_eq!(told, want);
+}
+
+/// The proof of "every problem of every file, with line and key path": each row holds faults of several classes, and
+/// its whole output is compared.
+#[test]
+fn check_tells_every_fault_class_of_every_file_kind() {
+    let marker = marker();
+    let rows = bootstrap_matrix(&marker)
+        .into_iter()
+        .chain(set_file_matrix(&marker))
+        .chain(document_matrix(&marker));
+    let mut wrong = Vec::new();
+    for row in rows {
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+        for (name, text) in &row.files {
+            write(dir.path(), name, text);
+        }
+        let root = dir.path().to_str().unwrap();
+        let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+        assert_eq!(ran.code, Some(1), "{}: {}", row.name, ran.err);
+        assert!(!ran.err.contains(&marker), "{}: {}", row.name, ran.err);
+        let told = ran.err.replace(&format!("{root}/"), "");
+        let mut told: Vec<&str> = told.lines().collect();
+        told.sort_unstable();
+        let mut want = row.want.to_vec();
+        want.sort_unstable();
+        if told != want {
+            wrong.push(format!("== {}\n{}", row.name, told.join("\n")));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

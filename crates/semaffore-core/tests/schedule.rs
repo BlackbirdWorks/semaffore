@@ -93,8 +93,7 @@ async fn a_pass_prepares_the_dates_that_follow() {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
             connection: "flags".to_owned(),
-            prefix: Some("flagsets/".to_owned()),
-            key: None,
+            prefix: "flagsets/".to_owned(),
         }],
         default_set: None,
     };

@@ -328,8 +328,7 @@ struct Info {
 fn source(connection: &str, prefix: &str) -> SetSource {
     SetSource {
         connection: connection.to_owned(),
-        prefix: Some(prefix.to_owned()),
-        key: None,
+        prefix: prefix.to_owned(),
     }
 }
 

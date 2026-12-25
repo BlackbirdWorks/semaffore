@@ -132,6 +132,48 @@ pub trait SnapshotCache: Send + Sync {
 
     /// Save the flag sets that are served now; false when that failed.
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool>;
+
+    /// True when the last save failed because the content is over a limit of the place: no retry can work before the
+    /// content changes.
+    fn over_limit(&self) -> bool {
+        false
+    }
+}
+
+/// The most passes that go by between two tries of a save that keeps failing.
+const MOST_PASSES: u32 = 64;
+
+/// What a failing save holds back: each try builds and hashes the whole content.
+#[derive(Default)]
+struct Backoff {
+    /// The content that the last failed try was made of.
+    content: Vec<Arc<SetRecord>>,
+    failures: u32,
+    /// The passes still to go by.
+    left: u32,
+    hopeless: bool,
+}
+
+impl Backoff {
+    fn holds(&self, content: &[Arc<SetRecord>]) -> bool {
+        self.failures > 0 && self.content == content && (self.hopeless || self.left > 0)
+    }
+
+    /// The first retry is at the next pass, then 1, 3, 7 passes go by, up to one try in [`MOST_PASSES`].
+    fn failed(&mut self, content: Vec<Arc<SetRecord>>, hopeless: bool) {
+        if self.content != content {
+            self.failures = 0;
+        }
+        let span = 1_u32.checked_shl(self.failures).unwrap_or(MOST_PASSES);
+        self.left = span.min(MOST_PASSES).saturating_sub(1);
+        self.failures = self.failures.saturating_add(1);
+        self.content = content;
+        self.hopeless = hopeless;
+    }
+
+    const fn passed(&mut self) {
+        self.left = self.left.saturating_sub(1);
+    }
 }
 
 /// Save what is served after each change until the stop; the last state is written before this returns. The channels
@@ -149,6 +191,7 @@ pub(crate) async fn run_writer(
     let mut passes = status.subscribe();
     // a dropped sender is a stop too: without this the wait below returns at once on every turn
     let mut abandoned = false;
+    let mut backoff = Backoff::default();
     loop {
         let stopping = abandoned || *stop.borrow();
         published.mark_unchanged();
@@ -158,14 +201,17 @@ pub(crate) async fn run_writer(
         // valid or without its claim leaves the copy although another source is unread. A source that is down takes
         // nothing away while its restored flag sets are served. The `flags` block is the exception: cut at the start
         // bound, it is served no more and leaves the copy too, as in semaphore. Only a save that fails leaves an older
-        // copy, and it is tried again after each pass and at the stop. (semaphore does not wait for an unread source
-        // either, #838.)
+        // copy: it is tried again after 0, 1, 3, 7 ... passes, at most `MOST_PASSES` apart, while the content stays the
+        // same, at once when the content changes and always at the stop; content that no try can save waits for a
+        // change. So an older copy, which may still accept an API key that was removed, can stay on disk for up to
+        // `MOST_PASSES` passes after the disk works again. (semaphore does not wait for an unread source either, #838.)
         let now: Vec<Arc<SetRecord>> = registry
             .load()
             .sets()
             .filter_map(|set| set.record.clone())
             .collect();
-        if now != saved {
+        // the stop writes the last state, whatever came before
+        if now != saved && (stopping || !backoff.holds(&now)) {
             // as every background task: a panic is told and the writer goes on (the next try may work)
             let worked = AssertUnwindSafe(async { cache.save(&now).await })
                 .catch_unwind()
@@ -175,9 +221,11 @@ pub(crate) async fn run_writer(
                     false
                 });
             status.saved(worked);
-            // a failed save is tried again after the next pass, and at the stop
             if worked {
                 saved = now;
+                backoff = Backoff::default();
+            } else {
+                backoff.failed(now, cache.over_limit());
             }
         }
         if stopping {
@@ -185,7 +233,7 @@ pub(crate) async fn run_writer(
         }
         tokio::select! {
             changed = published.changed() => if changed.is_err() { return },
-            changed = passes.changed() => if changed.is_err() { return },
+            changed = passes.changed() => if changed.is_err() { return } else { backoff.passed() },
             stopped = stop.wait_for(|stopped| *stopped) => abandoned = stopped.is_err(),
         }
     }

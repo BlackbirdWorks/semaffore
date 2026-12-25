@@ -6,6 +6,7 @@ use std::time::Duration;
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, StreamExt};
 use semaffore_config::FlagSets;
+use std::collections::{BTreeMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use tokio::sync::watch;
 
@@ -611,7 +612,7 @@ impl Resting {
 
 /// The segment bindings of the served flag sets, each once however many flag sets take it.
 fn bindings(snapshot: &Snapshot) -> impl Iterator<Item = &Arc<Segments>> {
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     snapshot
         .sets()
         .filter_map(|state| state.segments.as_ref())
@@ -619,48 +620,94 @@ fn bindings(snapshot: &Snapshot) -> impl Iterator<Item = &Arc<Segments>> {
         .filter(move |set| seen.insert(Arc::as_ptr(set).addr()))
 }
 
-/// One round of the holder. Each binding is guarded on its own.
-async fn hold_round(
-    registry: &Registry,
-    tracer: Option<&crate::trace::SharedTracer>,
+/// The round of the holder on one connection, and the bindings whose read panicked in it.
+struct HeldPass {
+    connection: String,
+    panicked: Vec<Arc<Segments>>,
+}
+
+/// The connections with due held sets and no round running, each with its bindings, the longest waiting one first.
+/// Each binding is guarded on its own.
+fn held_work(
+    snapshot: &Snapshot,
+    busy: &HashSet<String>,
     resting: &mut Resting,
-) {
-    let snapshot = registry.load();
-    // detail for the connections that are down, as every failure of a pass is (semaphore `reportErrors`)
-    let (mut told, mut quiet) = (0_usize, 0_usize);
-    for set in bindings(&snapshot) {
+) -> BTreeMap<String, Vec<(Duration, Arc<Segments>)>> {
+    let mut work: BTreeMap<String, Vec<(Duration, Arc<Segments>)>> = BTreeMap::new();
+    for set in bindings(snapshot) {
         if resting.holds(set) {
             continue;
         }
-        let read = set.refresh_held_by_connection(tracer);
-        let Some(failed) = crate::guard::guarded("segment holder", read).await else {
+        let Some(due_sets) = crate::guard::guarded_call("segment holder", || set.held_due()) else {
             resting.add(set);
             continue;
         };
-        for (connection, failed) in failed {
-            if connection_down(&connection, &snapshot) {
-                quiet = quiet.saturating_add(failed);
-            } else {
-                told = told.saturating_add(failed);
+        for (connection, due) in due_sets {
+            if busy.contains(connection) {
+                continue;
+            }
+            let sets = work.entry(connection.to_owned()).or_default();
+            match sets.iter_mut().find(|(_, held)| Arc::ptr_eq(held, set)) {
+                Some((first, _)) => *first = (*first).min(due),
+                None => sets.push((due, Arc::clone(set))),
             }
         }
     }
-    if told > 0 {
-        tracing::warn!(
-            failed = told,
-            "held segment sets could not be read, the last set keeps answering until its ttl"
-        );
-    } else if quiet > 0 {
-        tracing::debug!(
-            failed = quiet,
-            "held segment sets could not be read, the last set keeps answering until its ttl"
-        );
+    for sets in work.values_mut() {
+        sets.sort_by_key(|(due, _)| *due);
+    }
+    work
+}
+
+/// One round of the holder on one connection. Each binding is guarded on its own.
+async fn hold_round(
+    connection: String,
+    sets: Vec<(Duration, Arc<Segments>)>,
+    snapshot: Arc<Snapshot>,
+    tracer: Option<crate::trace::SharedTracer>,
+) -> HeldPass {
+    let mut failed = 0_usize;
+    let mut news = false;
+    let mut panicked = Vec::new();
+    for (_, set) in sets {
+        let read = set.refresh_held_of(&connection, tracer.as_ref());
+        let Some((unread, silent, new)) = crate::guard::guarded("segment holder", read).await
+        else {
+            panicked.push(set);
+            continue;
+        };
+        failed = failed.saturating_add(unread);
+        news |= new;
+        if silent {
+            break;
+        }
+    }
+    // detail for the connections that are down, as every failure of a pass is (semaphore `reportErrors`)
+    if news {
+        if connection_down(&connection, &snapshot) {
+            tracing::debug!(
+                failed,
+                "held segment sets could not be read, the last set keeps answering until its ttl"
+            );
+        } else {
+            tracing::warn!(
+                failed,
+                "held segment sets could not be read, the last set keeps answering until its ttl"
+            );
+        }
+    }
+    HeldPass {
+        connection,
+        panicked,
     }
 }
 
 /// Read again the held sets of lookup segments until `stop` turns true.
 ///
-/// Each set is read when it is due. A step that fails is retried at the next due time; the failure is logged once per step, with no names or ids. A `segments hold refresh` root span is started per connection with due held sets when `tracer` is set.
+/// Each set is read when it is due, and each connection has its own round (semaphore polls each binding apart), so a
+/// store that does not answer delays no other connection; its round ends at that call. Turning `stop` true drops the
+/// rounds that run. A step that fails is retried at the next due time; the failure is logged once until a round reads all it
+/// asks, with no names or ids. A `segments hold refresh` root span is started per connection with due held sets when `tracer` is set.
 pub async fn run_holder_traced(
     registry: Arc<Registry>,
     waiter: &dyn Waiter,
@@ -668,14 +715,36 @@ pub async fn run_holder_traced(
     tracer: Option<crate::trace::SharedTracer>,
 ) {
     let mut resting = Resting::default();
+    let mut busy: HashSet<String> = HashSet::new();
+    let mut rounds: FuturesUnordered<BoxFuture<'static, HeldPass>> = FuturesUnordered::new();
+    let mut due = true;
+    let mut tick = waiter.wait(HOLD_STEP);
     loop {
-        resting.round();
-        // a set whose read panicked is still due, and is read again after its rest
-        let round = hold_round(&registry, tracer.as_ref(), &mut resting);
-        crate::guard::guarded("segment holder", round).await;
+        if due {
+            due = false;
+            resting.round();
+            // a set whose read panicked is still due, and is read again after its rest
+            crate::guard::guarded_call("segment holder", || {
+                let snapshot = registry.load();
+                for (connection, sets) in held_work(&snapshot, &busy, &mut resting) {
+                    busy.insert(connection.clone());
+                    let round = hold_round(connection, sets, Arc::clone(&snapshot), tracer.clone());
+                    rounds.push(Box::pin(round));
+                }
+            });
+        }
         tokio::select! {
-            () = waiter.wait(HOLD_STEP) => {}
+            () = &mut tick => {
+                tick = waiter.wait(HOLD_STEP);
+                due = true;
+            }
             _ = stop.changed() => {}
+            Some(pass) = rounds.next(), if !rounds.is_empty() => {
+                busy.remove(&pass.connection);
+                for set in &pass.panicked {
+                    resting.add(set);
+                }
+            }
         }
         if *stop.borrow() {
             return;

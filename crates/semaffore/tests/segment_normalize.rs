@@ -28,13 +28,16 @@ async fn segments(resolver: &str, store: &Arc<MemoryStore>) -> Segments {
     let store: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
     setup.stores.insert("v".to_owned(), store);
     let definitions = "segments:\n  - {name: looked, connection: v, mode: lookup, lru: {enabled: false}}\n  - {name: held, connection: v, mode: snapshot}\n  - {name: listed, members: [ada, \" Bob \", adas]}\n";
-    setup.build(
+    let built = setup.build(
         &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
             definitions,
         ))
         .unwrap()
         .segments,
-    )
+    );
+    // as a build: the metadata is read first
+    built.follow_meta().await;
+    built
 }
 
 async fn state(segments: &Segments, name: &str, id: &str) -> SegmentState {

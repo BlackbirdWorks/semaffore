@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use semaffore_core::segments::{Command, MetaRead, Reply, SdkMeta, StoreError};
+use semaffore_core::segments::{Command, MetaRead, Reply, SdkMeta, StoreError, WriterHints};
 
 use crate::{ValkeyValue, reply_error};
 
@@ -13,14 +13,20 @@ use crate::{ValkeyValue, reply_error};
 pub const MAX_SCAN_PAGES: usize = 1 << 20;
 /// The fields a reader asks of the metadata hash, in the order [`decode_meta`] reads them (semaphore
 /// `redisproto.MetaReadFields`).
-pub const META_FIELDS: [&str; 6] = [
+pub const META_FIELDS: [&str; 10] = [
     "version",
     "updatedAt",
     "members",
     "layout",
     "mode",
     "pending",
+    "format",
+    "normalize",
+    "maxIdBytes",
+    "writer",
 ];
+/// The one metadata format that is read (semaphore `segment.MetaFormat`); a hash without the field has it.
+const META_FORMAT: &str = "1";
 /// What the version key value is prefixed with, so it never equals the token of an absent key.
 const VERSION_PREFIX: &str = "v:";
 /// The prefix of the token of a version value that is not UTF-8, so it equals no token of a value that is.
@@ -220,6 +226,20 @@ pub fn decode_version(value: &ValkeyValue) -> Result<Option<String>, StoreError>
     }
 }
 
+/// A number hint as semaphore takes it (`parseNonNegativeCanonical`): digits alone, no sign and no leading zero.
+fn hint_number(text: &str) -> Option<i64> {
+    let canonical =
+        (text == "0" || !text.starts_with('0')) && text.bytes().all(|byte| byte.is_ascii_digit());
+    canonical.then(|| text.parse().ok()).flatten()
+}
+
+/// The number of a format that is not read, when it is written as a positive decimal number with no leading zero: the
+/// stored text itself is never told (semaphore `parseFormat`).
+fn format_number(text: &str) -> Option<u64> {
+    let canonical = !text.starts_with('0') && text.bytes().all(|byte| byte.is_ascii_digit());
+    canonical.then(|| text.parse().ok()).flatten()
+}
+
 /// The shape that Go's `time.Parse(time.RFC3339Nano, ...)` accepts and `jiff` takes more than: `T` between date and
 /// time, colons in the time, no second 60 (`jiff` reads it as 59), and `Z` or `+hh:mm`.
 fn is_rfc3339(text: &str) -> bool {
@@ -242,7 +262,8 @@ fn is_rfc3339(text: &str) -> bool {
 
 /// One `HMGET` reply of [`META_FIELDS`] as the metadata it holds (semaphore `redisproto.DecodeMetaReply`).
 ///
-/// None of the fields is absent; only the pending mark is a segment written for the first time; the version, the time,
+/// `format` is looked at first: any value but `1` is unsupported, whatever else the hash has or lacks. None of the fields
+/// is absent; only the pending mark is a segment written for the first time; the version, the time,
 /// the layout and the mode must all be there and well formed (the count of members is optional), or the hash is bad.
 ///
 /// # Examples
@@ -284,15 +305,39 @@ pub fn decode_meta(value: &ValkeyValue) -> MetaRead {
             _ => return MetaRead::Bad,
         }
     }
-    let [version, updated, members, layout, mode, pending] = fields.as_slice() else {
+    let [
+        version,
+        updated,
+        members,
+        layout,
+        mode,
+        pending,
+        format,
+        normalize,
+        max_id_bytes,
+        writer,
+    ] = fields.as_slice()
+    else {
         return MetaRead::Bad;
     };
+    if let Some(format) = format.as_deref().filter(|format| *format != META_FORMAT) {
+        return MetaRead::Unsupported(format_number(format));
+    }
     let pending = pending.is_some();
-    if version.is_none()
-        && updated.is_none()
-        && members.is_none()
-        && layout.is_none()
-        && mode.is_none()
+    // the writer's hints count: a hash that has one of them alone is not an absent one, it is malformed
+    if [
+        version,
+        updated,
+        members,
+        layout,
+        mode,
+        format,
+        normalize,
+        max_id_bytes,
+        writer,
+    ]
+    .iter()
+    .all(|field| field.is_none())
     {
         return if pending {
             MetaRead::Found(SdkMeta {
@@ -300,6 +345,7 @@ pub fn decode_meta(value: &ValkeyValue) -> MetaRead {
                 updated_at: None,
                 members: None,
                 pending,
+                writer: WriterHints::default(),
             })
         } else {
             MetaRead::Absent
@@ -329,7 +375,21 @@ pub fn decode_meta(value: &ValkeyValue) -> MetaRead {
         updated_at: Some(updated.to_string()),
         members,
         pending,
+        writer: hints([format, layout, mode, normalize, max_id_bytes]),
     })
+}
+
+/// The hints of the writer: an empty one says nothing.
+fn hints(fields: [&Option<String>; 5]) -> WriterHints {
+    let [format, layout, mode, normalize, max_id_bytes] =
+        fields.map(|field| field.clone().filter(|text| !text.is_empty()));
+    WriterHints {
+        format,
+        layout,
+        mode,
+        normalize,
+        max_id_bytes: max_id_bytes.and_then(|text| hint_number(&text)),
+    }
 }
 
 /// The slot ranges of a `CLUSTER SLOTS` reply and the address of the primary of each. A range that cannot be read is
