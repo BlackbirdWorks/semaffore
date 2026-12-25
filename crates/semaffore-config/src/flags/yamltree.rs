@@ -1771,7 +1771,11 @@ fn told_fault(
     });
     if kept < marked.path.len() {
         // innermost first: what is kept is the tail
-        message = path_text(&marked.path.split_off(marked.path.len().saturating_sub(kept)));
+        message = path_text(
+            &marked
+                .path
+                .split_off(marked.path.len().saturating_sub(kept)),
+        );
         YamlError::KEY_NOT_ALLOWED.clone_into(&mut told);
     }
     if !message.is_empty() {

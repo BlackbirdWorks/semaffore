@@ -1354,7 +1354,8 @@ impl Bootstrap {
         let sets = self.flag_sets.iter_mut();
         let sources = sets.flat_map(|sets| sets.sources.iter_mut());
         let exporters = self.exporters.values_mut();
-        let used = exporters.flat_map(|one| one.connection.iter_mut().chain(&mut one.read_connection));
+        let used =
+            exporters.flat_map(|one| one.connection.iter_mut().chain(&mut one.read_connection));
         for name in entries
             .map(|entry| &mut entry.connection)
             .chain(sources.map(|source| &mut source.connection))
@@ -2013,10 +2014,9 @@ fn within(path: &str, part: &str) -> bool {
 fn reads_refused_type(line: &str, lost: &[String]) -> bool {
     line.contains("Type ")
         && lost.iter().any(|at| {
-            at.strip_suffix(".type")
-                .is_some_and(|credentials| {
-                    credentials.ends_with(".credentials") && line.starts_with(credentials)
-                })
+            at.strip_suffix(".type").is_some_and(|credentials| {
+                credentials.ends_with(".credentials") && line.starts_with(credentials)
+            })
         })
 }
 

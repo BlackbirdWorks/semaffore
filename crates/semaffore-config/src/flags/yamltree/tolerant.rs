@@ -38,7 +38,7 @@ impl At {
     }
 
     /// The keys that say which kind the mapping here is.
-    fn kinds(self) -> &'static [&'static str] {
+    const fn kinds(self) -> &'static [&'static str] {
         match self {
             Self::Free => &KINDS,
             Self::Known(schema::Node::Struct { tag: Some(tag), .. }) => std::slice::from_ref(tag),
@@ -327,10 +327,7 @@ impl<'t> Reading<'t> {
             *step = shown_key(step);
         }
         let schema = self.tree.schema;
-        written_places(
-            &told_fault(marked, true, schema).to_string(),
-            &self.places,
-        )
+        written_places(&told_fault(marked, true, schema).to_string(), &self.places)
     }
 
     /// A line says its path and place, so only one told twice is left out.

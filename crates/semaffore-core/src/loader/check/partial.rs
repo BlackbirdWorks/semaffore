@@ -113,8 +113,9 @@ pub(super) fn stands<T>(
                             .any(|part| part == "percentage" || part == "progressiveRollout")
                 })
         }
-        FindingKind::PercentagesEmpty
-        | FindingKind::PercentageSumZero => !refused(&["percentage", "progressiveRollout"]),
+        FindingKind::PercentagesEmpty | FindingKind::PercentageSumZero => {
+            !refused(&["percentage", "progressiveRollout"])
+        }
         FindingKind::NoVariations => !lost.iter().any(|path| within(path, "variations")),
         FindingKind::InvalidVariation(name)
         | FindingKind::PercentageVariationUnknown(name)

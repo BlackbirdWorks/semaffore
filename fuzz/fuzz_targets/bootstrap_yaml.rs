@@ -27,6 +27,15 @@ fuzz_target!(|data: &[u8]| {
     if let (Err(a), Err(b)) = (&first, &second) {
         assert_eq!(a.to_string(), b.to_string());
     }
+    if let Some(marked) = secrets::nested_key(text) {
+        let checked = Bootstrap::check_rules(&marked.text, &Overrides::default());
+        for lines in [&checked.faults, &checked.rules, &checked.lost] {
+            secrets::check_told(&marked, &lines.join(" "));
+        }
+        if let Err(error) = Bootstrap::from_yaml_with(&marked.text, &Overrides::default()) {
+            secrets::check_told(&marked, &format!("{error} {error:?}"));
+        }
+    }
     for marked in [marker::Marked::of(text), secrets::secret_setting(text)]
         .into_iter()
         .flatten()

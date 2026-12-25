@@ -2,6 +2,7 @@
 //! so a setting added to it is covered at once; a setting missing from it fails the field list test.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 
 use semaffore_config::schema::{BOOTSTRAP, Node, SET_FILE};
 use semaffore_config::{Bootstrap, Overrides, SetFile};
@@ -28,7 +29,7 @@ impl Place {
     fn document(&self, value: &str, root: &Node) -> String {
         let mut text = value.to_owned();
         for (depth, step) in self.steps.iter().enumerate().rev() {
-            let here = depth + 1;
+            let here = depth.saturating_add(1);
             if let Some((_, tag, kind)) = self.kinds.iter().find(|(at, ..)| *at == here) {
                 let inner = text.strip_prefix('{').and_then(|t| t.strip_suffix('}'));
                 if let Some(inner) = inner {
@@ -143,10 +144,7 @@ fn keys_below_a_value_are_never_told() {
     for root in [BOOTSTRAP, SET_FILE] {
         for place in places(root) {
             // a key directly in a mapping of settings or of names is told; a secret reference and `auth` tell none
-            let silent = matches!(
-                place.node,
-                Node::Value | Node::Struct { open: false, .. }
-            );
+            let silent = matches!(place.node, Node::Value | Node::Struct { open: false, .. });
             if !silent {
                 continue;
             }
@@ -167,13 +165,21 @@ fn keys_below_a_value_are_never_told() {
 fn keys_below_a_mistyped_setting_and_under_schema_words_are_never_told() {
     let twice = format!("{{{MARK}: 1, {MARK}: 2}}");
     let mut documents = Vec::new();
-    for name in ["passwd", "Password", "adminKey", "apikeys", "headers", "secret"] {
+    for name in [
+        "passwd", "Password", "adminKey", "apikeys", "headers", "secret",
+    ] {
         documents.push(format!("{{version: 2, {name}: {twice}}}"));
         documents.push(format!(
             "{{version: 2, connections: {{v: {{type: valkey, {name}: {twice}}}}}}}"
         ));
     }
-    for name in ["connections", "exporters", "x.exporters", "x.connections", "a[0]"] {
+    for name in [
+        "connections",
+        "exporters",
+        "x.exporters",
+        "x.connections",
+        "a[0]",
+    ] {
         for setting in ["password", "endpoint", "addresses", "client"] {
             documents.push(format!(
                 "{{version: 2, connections: {{\"{name}\": {{type: valkey, {setting}: {twice}}}}}}}"
@@ -256,7 +262,7 @@ fn a_reading_of_multiplying_aliases_ends() {
     let mut text = "version: 2\nevaluation:\n  contextEnrichment:\n    a0: &a0 []\n".to_owned();
     for at in 1..31 {
         let below = at - 1;
-        text.push_str(&format!("    a{at}: &a{at} [*a{below}, *a{below}]\n"));
+        let _ = writeln!(text, "    a{at}: &a{at} [*a{below}, *a{below}]");
     }
     let checked = Bootstrap::check_rules(&text, &Overrides::default());
     let cut = "parts of the file hold more values than are read and are not checked";

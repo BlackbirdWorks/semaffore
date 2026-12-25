@@ -1,5 +1,6 @@
 //! The marker written where a bootstrap file holds a secret, in the right shape or a wrong one.
 
+use semaffore_config::schema::{BOOTSTRAP, Node};
 use yaml_serde::{Mapping, Value};
 
 use crate::marker::{MARKER, Marked};
@@ -24,6 +25,66 @@ pub fn secret_setting(text: &str) -> Option<Marked> {
     });
     let text = yaml_serde::to_string(&document).ok()?;
     Some(Marked { text, secret: true })
+}
+
+/// `text`, a bootstrap file, with the marker written as a key below one of its settings that takes no mapping of
+/// settings, at some depth. No line about the file may name it. `None` without such a setting.
+pub fn nested_key(text: &str) -> Option<Marked> {
+    if text.contains('*') && text.contains('&') {
+        return None;
+    }
+    let mut document: Value = yaml_serde::from_str(text).ok()?;
+    let count = values(&mut document, BOOTSTRAP, &mut |_| {});
+    let sum: usize = text.bytes().map(usize::from).sum();
+    let wanted = sum.checked_rem(count)?;
+    let form = sum / count;
+    let mut at = 0;
+    values(&mut document, BOOTSTRAP, &mut |value| {
+        if at == wanted {
+            let keyed = |inner: Value| {
+                Value::Mapping(Mapping::from_iter([(
+                    Value::String(MARKER.to_owned()),
+                    inner,
+                )]))
+            };
+            *value = match form % 4 {
+                0 => keyed(Value::Null),
+                1 => keyed(keyed(Value::Null)),
+                2 => Value::Sequence(vec![keyed(Value::Null)]),
+                _ => Value::Mapping(Mapping::from_iter([(
+                    Value::String("a".to_owned()),
+                    keyed(Value::Null),
+                )])),
+            };
+        }
+        at += 1;
+    });
+    let text = yaml_serde::to_string(&document).ok()?;
+    Some(Marked { text, secret: true })
+}
+
+/// Visit every value of the document that the schema says takes no mapping of settings; how many there are.
+fn values(value: &mut Value, node: &'static Node, visit: &mut impl FnMut(&mut Value)) -> usize {
+    if matches!(node, Node::Value) {
+        visit(value);
+        return 1;
+    }
+    match value {
+        Value::Mapping(map) => map
+            .iter_mut()
+            .filter(|(key, _)| key.as_str() != Some("<<"))
+            .filter_map(|(key, item)| Some((node.below(key.as_str()?)?, item)))
+            .map(|(below, item)| values(item, below, visit))
+            .sum(),
+        Value::Sequence(items) => match node.below("[0]") {
+            Some(below) => items
+                .iter_mut()
+                .map(|item| values(item, below, visit))
+                .sum(),
+            None => 0,
+        },
+        _ => 0,
+    }
 }
 
 /// A text the relay logs about an accepted document holds no secret.
