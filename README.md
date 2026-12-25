@@ -18,6 +18,8 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
 - YAML configuration only; the same files that semaphore loads load unchanged.
 - Flag sources: S3. Segments: static, YAML, Valkey (lookup and snapshot).
 - Client API: OFREP (single and bulk evaluation, API keys, flag sets, ETag, probes) and the data collector.
+- Change streams over SSE and WebSocket, both on by default (`server.streams.sse: false` and
+  `server.streams.websocket: false` switch them off): see [change streams](docs/streams.md).
 - `POST /v1/data/collector` takes the evaluations and tracking events that GO Feature Flag providers send, with the
   limits of `server.collector` (`maxBodySize`, 16MiB; `maxEvents`, 20000). This relay has no exporter of such events, so
   they are checked and dropped, and the answer is `{"ingestedContentCount":0}`, as from semaphore with a usage exporter
@@ -245,7 +247,11 @@ served.
 - The relay pings every second and closes a client that sends no pong for 60 s, one that takes no write for 10 s, one
   that 64 changes wait for, and one that sends a message above 512 bytes. `/info` counts under
   `streams.websocketClosed` those closed for a full queue, a write that timed out or a write that failed.
-- With `server.inProcessEvaluation` on, the message still holds the names only; semaphore then sends the definitions.
+- With `server.inProcessEvaluation` on, a message holds the definitions of the flags, as semaphore sends them; with it
+  off, names only.
+
+Guides, each with a full example: [change streams](docs/streams.md), [stream limits](docs/stream-limits.md),
+[in-process evaluation](docs/in-process-evaluation.md).
 
 With `server.streams.sse: false` and `server.streams.websocket: false` no stream route exists and no stream task runs.
 

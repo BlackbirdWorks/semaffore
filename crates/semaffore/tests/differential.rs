@@ -27,6 +27,8 @@ const VALKEY_IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf25
 /// Base64 of the API keys and of the emulator word, so that no key-shaped literal is in the file.
 const TENANT_B64: &str = "dGVuYW50LWtleS1kaWZm";
 const WRONG_B64: &str = "d3Jvbmcta2V5LWRpZmY=";
+const SECOND_B64: &str = "c2Vjb25kLWtleS1kaWZm";
+const THIRD_B64: &str = "dGhpcmQta2V5LWRpZmY=";
 const WORD_B64: &str = "dGVzdA==";
 
 /// Headers that are not compared, one reason each. Everything else a client sees is compared.
@@ -2019,23 +2021,49 @@ fn write_block_only(dir: &std::path::Path, start: &str, store_port: u16, ports: 
     }
 }
 
-/// Is the relay ready, with `timed_out` also saying on `/info` that the start bound passed? At that bound a relay can
-/// answer ready before `/info` says so.
-async fn block_only_ready(http: &reqwest::Client, url: &str, ops: u16, timed_out: bool) -> bool {
-    let ready = http.get(url).send().await;
-    if !ready.is_ok_and(|r| r.status().is_success()) {
-        return false;
-    }
-    if !timed_out {
-        return true;
-    }
-    let info_url = format!("http://127.0.0.1:{ops}/info");
-    let Ok(info) = http.get(info_url).send().await else {
-        return false;
+/// What `/info` says once the start bound passed, which a wait for it looks for.
+#[derive(Clone, Copy)]
+enum Bound {
+    /// The relay says `startTimedOut`.
+    Said,
+    /// The read that the bound cut is named. semaphore says `startTimedOut` only when its timer comes before the pass
+    /// that the same deadline ended (`Consumer.expire` returns once that pass made the relay ready), so it may never.
+    Cut,
+}
+
+/// Is the relay ready, and with a `bound` does `/info` show that it passed? At that bound a relay can answer ready
+/// before `/info` says so. `seen` keeps the answers, for the message of a wait that fails.
+async fn block_only_ready(
+    http: &reqwest::Client,
+    url: &str,
+    ops: u16,
+    bound: Option<Bound>,
+    seen: &std::sync::Mutex<String>,
+) -> bool {
+    let answer = async |url: &str| match http.get(url).send().await {
+        Ok(r) => (r.status().is_success(), r.status().as_u16(), r.text().await),
+        Err(e) => (false, 0, Err(e)),
     };
-    let info = info.text().await.unwrap_or_default();
-    serde_json::from_str::<Value>(&info)
-        .is_ok_and(|info| info["config"]["flagSources"]["startTimedOut"] == true)
+    let ready = answer(url).await;
+    *seen.lock().unwrap() = format!("/readyz: {} {:?}", ready.1, ready.2);
+    if !ready.0 {
+        return false;
+    }
+    let Some(bound) = bound else {
+        return true;
+    };
+    let info = answer(&format!("http://127.0.0.1:{ops}/info")).await;
+    let info = info.2.unwrap_or_default();
+    let info: Value = serde_json::from_str(&info).unwrap_or_default();
+    let sources = &info["config"]["flagSources"];
+    let said = seen.lock().unwrap().clone();
+    *seen.lock().unwrap() = format!("{said} /info flagSources: {sources}");
+    match bound {
+        Bound::Said => sources["startTimedOut"] == true,
+        Bound::Cut => sources["invalid"][0]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.ends_with(semaffore_core::state::START_CUT)),
+    }
 }
 
 /// What both relays say of one run: the `/readyz` status and body, and the `/info` fields an operator reads.
@@ -2093,18 +2121,24 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
     let mut answers = Vec::new();
     for (who, (api, ops)) in ["go", "semaffore"].into_iter().zip(ports) {
         let url = format!("http://127.0.0.1:{api}/readyz");
+        let seen = std::sync::Mutex::new(String::new());
         let diag = || {
             let out = Command::new("docker").args(["logs", &id]).output().unwrap();
             format!(
-                "go: {}{}\nsemaffore: {}",
+                "last answers: {}\ngo: {}{}\nsemaffore: {}",
+                seen.lock().unwrap(),
                 String::from_utf8_lossy(&out.stdout),
                 String::from_utf8_lossy(&out.stderr),
                 std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default()
             )
         };
-        let timed_out = matches!(read, BlockRead::Silent);
+        let bound = matches!(read, BlockRead::Silent).then_some(if who == "go" {
+            Bound::Cut
+        } else {
+            Bound::Said
+        });
         wait_for(&format!("{who} relay /readyz"), diag, async || {
-            block_only_ready(&http, &url, ops, timed_out).await
+            block_only_ready(&http, &url, ops, bound, &seen).await
         })
         .await;
         let ready = http.get(&url).send().await.unwrap();
@@ -2135,6 +2169,23 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
     answers.try_into().unwrap()
 }
 
+/// Takes `startTimedOut` out of what `/info` says of the flag sources. A relay says `true` or leaves it out (semaphore:
+/// `omitzero`); anything else is no answer of a relay.
+fn said_timed_out(sources: &mut Value) -> bool {
+    match sources.as_object_mut().unwrap().remove("startTimedOut") {
+        // `block_only_answers` writes null for a field that `/info` left out
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(true)) => true,
+        Some(other) => panic!("startTimedOut: {other}"),
+    }
+}
+
+#[test]
+#[should_panic(expected = "startTimedOut: false")]
+fn a_start_timed_out_that_no_relay_writes_is_refused() {
+    said_timed_out(&mut serde_json::json!({"startTimedOut": false}));
+}
+
 /// A relay with a `flags` block alone whose first read fails, or never answers: both relays are ready, `degraded`, and
 /// say the same of it on `/info`. Not compared, all older than the rule and no part of it: the name and reason of the
 /// `invalid` entry of a failed listing (semaphore names the section of the bootstrap file, semaffore the flag set), and
@@ -2154,12 +2205,15 @@ async fn both_relays_are_ready_degraded_with_a_flags_block_that_cannot_be_read()
         ("the first listing fails", BlockRead::Refused, false),
         ("the read never answers", BlockRead::Silent, true),
     ] {
-        let [go, semaffore] = block_only_answers(read).await;
+        let [mut go, mut semaffore] = block_only_answers(read).await;
+        // semaphore may leave it out, see `Bound::Cut`
+        let [theirs, ours] = [&mut go, &mut semaffore].map(|answer| said_timed_out(&mut answer.2));
+        assert_eq!(ours, timed_out, "{name}");
+        assert!(timed_out || !theirs, "{name}");
         assert_eq!(semaffore, go, "{name}");
         assert_eq!(go.0, 200, "{name}");
         assert_eq!(go.1, r#"{"state":"degraded","ready":true}"#, "{name}");
         assert_eq!(go.2["invalidCount"], 1, "{name}");
-        assert_eq!(go.2["startTimedOut"] == true, timed_out, "{name}");
     }
 }
 
@@ -2187,7 +2241,44 @@ impl Blocks {
             .unwrap_or_else(|_| panic!("{what}: no block"))
             .unwrap_or_else(|| panic!("{what}: the stream ended"))
     }
+
+    /// The next block that is no heartbeat.
+    async fn next_event(&mut self, what: &str) -> String {
+        first_event(what, async || self.next(what).await).await
+    }
 }
+
+/// The first block of `next` that is no heartbeat. The bound is on the whole wait: heartbeats do not renew it.
+async fn first_event(what: &str, mut next: impl AsyncFnMut() -> String) -> String {
+    let event = async {
+        loop {
+            let block = next().await;
+            if block != HEARTBEAT {
+                return block;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(90), event)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: heartbeats alone"))
+}
+
+/// On the paused clock: the heartbeats come every 30 s of it and never end.
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "quiet stream: heartbeats alone")]
+async fn a_stream_of_heartbeats_alone_ends_the_wait_for_an_event() {
+    let mut beats = tokio::time::interval(Duration::from_secs(30));
+    let endless = first_event("quiet stream", async || {
+        beats.tick().await;
+        HEARTBEAT.to_owned()
+    });
+    tokio::time::timeout(Duration::from_secs(3600), endless)
+        .await
+        .expect("the wait has no bound");
+}
+
+/// The block that keeps a quiet stream open.
+const HEARTBEAT: &str = ": heartbeat\n\n";
 
 /// Whether the stream ends with nothing more on it, up to a far bound.
 async fn ends(mut blocks: Blocks) -> bool {
@@ -2225,8 +2316,10 @@ fn replace_file(path: &std::path::Path, text: &str) {
 
 /// The next event of the stream of each relay, the same on both: its id.
 async fn sse_alike(streams: &mut [Blocks], what: &str) -> String {
-    let go = streams[0].next(what).await;
-    let ours = streams[1].next(what).await;
+    let [go, ours] = [
+        streams[0].next_event(what).await,
+        streams[1].next_event(what).await,
+    ];
     assert_eq!(ours, go, "{what}");
     assert!(go.contains("refetchEvaluation"), "{what}: {go}");
     go.lines()
@@ -2237,22 +2330,275 @@ async fn sse_alike(streams: &mut [Blocks], what: &str) -> String {
 
 /// The next message of each socket, the same from both relays.
 async fn sockets_alike(sockets: &mut [WebSocket], what: &str) {
+    sockets_told(sockets, what, "f").await;
+}
+
+/// The next message of each socket, the same from both relays, and about `flag`.
+async fn sockets_told(sockets: &mut [WebSocket], what: &str, flag: &str) {
     let mut told = Vec::new();
     for socket in sockets {
         told.push(web_socket_text(socket, what).await);
     }
     assert_eq!(told[1], told[0], "{what}");
-    assert!(told[0].contains("\"f\""), "{what}: {}", told[0]);
+    assert!(
+        told[0].contains(&format!("\"{flag}\"")),
+        "{what}: {}",
+        told[0]
+    );
 }
 
 /// Both relays over one folder of files: the frames of the SSE stream for a change and for a scheduled date, the
 /// catch-up, the refusals, the heartbeat and `eventStreams` of a bulk answer, byte for byte.
 #[tokio::test]
+async fn both_relays_stream_changes_alike() {
+    stream_changes_alike(false).await;
+}
+
+/// How far ahead the scheduled step of a comparison lies: the limit for both relays to load the file that holds it.
+const SCHEDULE_LEAD_SECS: i64 = 30;
+
+/// The same with in-process evaluation on: a WebSocket message holds the definitions, in the form such a client gets
+/// them, also of a flag with a segment and of one with a number that it would read wrongly.
+#[tokio::test]
+async fn both_relays_stream_definitions_alike() {
+    stream_changes_alike(true).await;
+}
+
+/// A Valkey server whose snapshot segment `snap` the Go SDK writes.
+struct Audience {
+    // held for its container
+    _rig: Rig,
+    port: u16,
+    writer: SdkWriter,
+}
+
+impl Audience {
+    async fn start() -> Self {
+        let mut rig = Rig::default();
+        let port = free_port();
+        let id = docker(&[
+            "run",
+            "--label",
+            &semaffore_testhelpers::containers::owned(),
+            "--rm",
+            "-d",
+            "--network",
+            "host",
+            VALKEY_IMAGE,
+            "valkey-server",
+            "--bind",
+            "127.0.0.1",
+            "--port",
+            &port.to_string(),
+        ]);
+        assert!(!id.is_empty(), "no valkey container");
+        rig.containers.push(id.clone());
+        let audience = Self {
+            _rig: rig,
+            port,
+            writer: SdkWriter::build(),
+        };
+        // the client of the writer connects once the server answers
+        wait_for("valkey", String::new, async || {
+            docker(&["exec", &id, "valkey-cli", "-p", &port.to_string(), "PING"]) == "PONG"
+        })
+        .await;
+        audience.put(&["alice"]);
+        audience
+    }
+
+    fn put(&self, members: &[&str]) {
+        let step = serde_json::json!(
+            {"op": "set", "segment": "snap", "mode": "snapshot", "members": members}
+        );
+        assert_eq!(self.writer.run(self.port, &[step]).len(), 1, "one answer");
+    }
+}
+
+/// The Go relay in its container and semaffore, both ready, over the `go.yaml` and `semaffore.yaml` of `dir`, at
+/// `ports`: the processes, the container of the Go relay, a client and the two base URLs.
+async fn stream_pair(
+    dir: &std::path::Path,
+    ports: [u16; 2],
+) -> (Rig, String, reqwest::Client, [String; 2]) {
+    let mut rig = Rig::default();
+    let id = docker(&[
+        "run",
+        "--label",
+        &semaffore_testhelpers::containers::owned(),
+        "-d",
+        "--network",
+        "host",
+        "-v",
+        &format!("{}:/cfg:ro", dir.display()),
+        GO_RELAY_IMAGE,
+        "--config",
+        "/cfg/go.yaml",
+    ]);
+    assert!(!id.is_empty(), "the Go relay container did not start");
+    rig.containers.push(id.clone());
+    let log = std::fs::File::create(dir.join("semaffore.log")).unwrap();
+    rig.child = Some(
+        Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .env("SEMAPHORE_CONFIG", dir.join("semaffore.yaml"))
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .unwrap(),
+    );
+    let http = reqwest::Client::new();
+    let bases = ports.map(|port| format!("http://127.0.0.1:{port}"));
+    for base in &bases {
+        let seen = std::sync::Mutex::new(String::new());
+        let diag = || {
+            let out = Command::new("docker").args(["logs", &id]).output().unwrap();
+            format!(
+                "last answers: {}\ngo: {}{}\nsemaffore: {}",
+                seen.lock().unwrap(),
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+                std::fs::read_to_string(dir.join("semaffore.log")).unwrap_or_default()
+            )
+        };
+        wait_for(&format!("{base}/readyz"), diag, async || {
+            let ready = http.get(format!("{base}/readyz")).send().await;
+            ready.is_ok_and(|r| r.status().is_success())
+        })
+        .await;
+    }
+    (rig, id, http, bases)
+}
+
+/// What a stream still gets until it ends, its heartbeats left out.
+async fn rest_of(mut blocks: Blocks, what: &str) -> String {
+    let read = async {
+        while let Ok(Some(chunk)) = blocks.response.chunk().await {
+            blocks.held.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        blocks.held.replace(": heartbeat\n\n", "")
+    };
+    tokio::time::timeout(Duration::from_secs(90), read)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: the stream stays open"))
+}
+
+/// The messages a socket still gets until the relay closes it, and the code it closes it with.
+async fn rest_of_socket(mut socket: WebSocket, what: &str) -> (Vec<String>, Option<u16>) {
+    use futures_util::StreamExt as _;
+    use tokio_tungstenite::tungstenite::Message;
+    let read = async {
+        let mut texts = Vec::new();
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => texts.push(text.to_string()),
+                Some(Ok(Message::Close(frame))) => {
+                    return (texts, frame.map(|frame| u16::from(frame.code)));
+                }
+                Some(Ok(_)) => {}
+                _ => return (texts, None),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(90), read)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: the socket stays open"))
+}
+
+/// Both relays over one folder: a removed key, a removed flag set and a withdrawn public set end the streams they held,
+/// with the same bytes and close code on both.
+#[tokio::test]
+async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
+    if !image_present(GO_RELAY_IMAGE) {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+        );
+        eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
+        return;
+    }
+    let [tenant, second, third] = [TENANT_B64, SECOND_B64, THIRD_B64].map(decode);
+    let dir = tempfile::tempdir().unwrap();
+    let readable: std::fs::Permissions = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    for folder in ["", "flagsets", "flags"] {
+        let folder = dir.path().join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, readable.clone()).unwrap();
+    }
+    replace_file(
+        &dir.path().join("flags/main.yaml"),
+        "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n",
+    );
+    let set = |name: &str, keys: &str| {
+        replace_file(
+            &dir.path().join(format!("flagsets/{name}.yaml")),
+            &format!("name: {name}\n{keys}flags:\n  - key: flags/main.yaml\n"),
+        );
+    };
+    set("diff", &format!("apiKeys: [{tenant}, {second}]\n"));
+    set("gone", &format!("apiKeys: [{third}]\n"));
+    set("open", "public: true\n");
+    let ports = [free_port(), free_port()];
+    let host = dir.path().display().to_string();
+    for (name, root, port) in [
+        ("go.yaml", "/cfg", ports[0]),
+        ("semaffore.yaml", host.as_str(), ports[1]),
+    ] {
+        replace_file(
+            &dir.path().join(name),
+            &format!(
+                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n  streams: {{reconnectMin: 2s, reconnectMax: 2s}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+            ),
+        );
+    }
+    let (_rig, _id, http, bases) = stream_pair(dir.path(), ports).await;
+    for (what, key) in [
+        ("removed key", second.as_str()),
+        ("removed flag set", third.as_str()),
+        ("withdrawn public set", ""),
+    ] {
+        let mut streams = Vec::new();
+        let mut sockets = Vec::new();
+        for (base, port) in bases.iter().zip(ports) {
+            let request = http.get(format!("{base}/stream/v1/sse/flag/change"));
+            let request = if key.is_empty() {
+                request
+            } else {
+                request.header("X-API-Key", key)
+            };
+            let answer = request.send().await.unwrap();
+            assert!(answer.status().is_success(), "{what}: {}", answer.status());
+            let mut blocks = Blocks {
+                response: answer,
+                held: String::new(),
+            };
+            blocks.next(what).await;
+            blocks.next(what).await;
+            streams.push(blocks);
+            sockets.push(web_socket(port, key, None).await.expect("connected"));
+        }
+        match what {
+            "removed key" => set("diff", &format!("apiKeys: [{tenant}]\n")),
+            "removed flag set" => {
+                std::fs::remove_file(dir.path().join("flagsets/gone.yaml")).unwrap();
+            }
+            _ => set("open", &format!("apiKeys: [{third}]\n")),
+        }
+        let mut told = Vec::new();
+        for (blocks, socket) in streams.into_iter().zip(sockets) {
+            told.push((
+                rest_of(blocks, what).await,
+                rest_of_socket(socket, what).await,
+            ));
+        }
+        assert_eq!(told[1], told[0], "{what}");
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one run of the two relays, its steps in the order they happen"
 )]
-async fn both_relays_stream_changes_alike() {
+async fn stream_changes_alike(in_process: bool) {
     if !image_present(GO_RELAY_IMAGE) {
         assert!(
             std::env::var_os("CI").is_none(),
@@ -2272,10 +2618,49 @@ async fn both_relays_stream_changes_alike() {
     let flags = dir.path().join("flags/main.yaml");
     let flag = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
     replace_file(&flags, flag);
+    // with in-process evaluation on, also a snapshot segment, whose members a Valkey server holds
+    let audience = if in_process {
+        Some(Audience::start().await)
+    } else {
+        None
+    };
+    let snapshot = if in_process {
+        "  - {name: snap, connection: audiences, mode: snapshot}\n"
+    } else {
+        ""
+    };
+    replace_file(
+        &dir.path().join("flags/segments.yaml"),
+        &format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: beta, members: [u1, u2]}}\n{snapshot}"
+        ),
+    );
+    let audiences = audience.as_ref().map_or_else(String::new, |audience| {
+        let port = audience.port;
+        format!("  audiences: {{type: valkey, addresses: [\"127.0.0.1:{port}\"]}}\n")
+    });
     replace_file(
         &dir.path().join("flagsets/diff.yaml"),
-        &format!("name: diff\napiKeys: [{tenant}]\nflags:\n  - key: flags/main.yaml\n"),
+        &format!(
+            "name: diff\napiKeys: [{tenant}]\nflags:\n  - key: flags/main.yaml\nsegments:\n  - key: flags/segments.yaml\n"
+        ),
     );
+    // a flag with a segment and one with a number of more than 32 bits, which change with each step below
+    let others = |value: u8| {
+        if in_process {
+            format!(
+                "z:\n  variations: {{a: 1, b: 2}}\n  targeting:\n    - query: targetingKey in segment(\"snap\")\n      variation: b\n  defaultRule: {{variation: a}}\ns:\n  variations: {{a: {value}, b: 2}}\n  targeting:\n    - query: targetingKey in segment(\"beta\")\n      variation: b\n  defaultRule: {{variation: a}}\nw:\n  variations: {{a: 500000000{value}}}\n  defaultRule: {{variation: a}}\n"
+            )
+        } else {
+            String::new()
+        }
+    };
+    let extra = if in_process {
+        "  inProcessEvaluation: true\n"
+    } else {
+        ""
+    };
+    replace_file(&flags, &format!("{flag}{}", others(1)));
     let ports = [free_port(), free_port()];
     let host = dir.path().display().to_string();
     for (name, root, port) in [
@@ -2285,53 +2670,12 @@ async fn both_relays_stream_changes_alike() {
         replace_file(
             &dir.path().join(name),
             &format!(
-                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n  streams: {{reconnectMin: 2s, reconnectMax: 2s}}\n  ofrepEventStream: {{baseUrl: \"https://flags.example.com\", inactivityDelaySec: 9}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\n{audiences}flagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n{extra}  streams: {{reconnectMin: 2s, reconnectMax: 2s}}\n  ofrepEventStream: {{baseUrl: \"https://flags.example.com\", inactivityDelaySec: 9}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
             ),
         );
     }
-    let mut rig = Rig::default();
-    let id = docker(&[
-        "run",
-        "--label",
-        &semaffore_testhelpers::containers::owned(),
-        "-d",
-        "--network",
-        "host",
-        "-v",
-        &format!("{host}:/cfg:ro"),
-        GO_RELAY_IMAGE,
-        "--config",
-        "/cfg/go.yaml",
-    ]);
-    assert!(!id.is_empty(), "the Go relay container did not start");
-    rig.containers.push(id.clone());
-    let log = std::fs::File::create(dir.path().join("semaffore.log")).unwrap();
-    rig.child = Some(
-        Command::new(env!("CARGO_BIN_EXE_semaffore"))
-            .env("SEMAPHORE_CONFIG", dir.path().join("semaffore.yaml"))
-            .stdout(Stdio::from(log.try_clone().unwrap()))
-            .stderr(Stdio::from(log))
-            .spawn()
-            .unwrap(),
-    );
-    let http = reqwest::Client::new();
-    let bases = ports.map(|port| format!("http://127.0.0.1:{port}"));
-    for base in &bases {
-        let diag = || {
-            let out = Command::new("docker").args(["logs", &id]).output().unwrap();
-            format!(
-                "go: {}{}\nsemaffore: {}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr),
-                std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default()
-            )
-        };
-        wait_for(&format!("{base}/readyz"), diag, async || {
-            let ready = http.get(format!("{base}/readyz")).send().await;
-            ready.is_ok_and(|r| r.status().is_success())
-        })
-        .await;
-    }
+    let (rig, id, http, bases) = stream_pair(dir.path(), ports).await;
+    let mut rig = rig;
     let path = "/stream/v1/sse/flag/change";
     let open = async |base: &str, key: &str, last: Option<&str>| {
         let request = http.get(format!("{base}{path}")).header("X-API-Key", key);
@@ -2384,24 +2728,28 @@ async fn both_relays_stream_changes_alike() {
     }
     assert_eq!(refusals[1], refusals[0], "WebSocket refusals");
 
-    // a relay that loads the file after its date has passed stamps the change and has no step left to tell: the run is
-    // made again with a fresh date until both loaded it in time
-    let mut in_time = false;
-    for _ in 0..3 {
-        let due = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + 12).unwrap();
-        replace_file(
-            &flags,
-            &format!(
-                "f:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: {due}\n      defaultRule: {{variation: b}}\n"
-            ),
-        );
-        in_time = !sse_alike(&mut streams, "change").await.contains('~');
-        sockets_alike(&mut sockets, "change").await;
-        if in_time {
-            break;
-        }
-    }
-    assert!(in_time, "the file was never loaded ahead of its date");
+    // the one step that depends on the wall clock: both relays are processes of their own, so no date can be given to
+    // them. Each step below is waited for as its message; the date only has to lie ahead when both relays load the file
+    let due = jiff::Timestamp::from_second(
+        jiff::Timestamp::now()
+            .as_second()
+            .saturating_add(SCHEDULE_LEAD_SECS),
+    )
+    .unwrap();
+    replace_file(
+        &flags,
+        &format!(
+            "f:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: {due}\n      defaultRule: {{variation: b}}\n{}",
+            others(2)
+        ),
+    );
+    // a relay that loads the file after its date stamps the change itself and has no step left to tell
+    let change = sse_alike(&mut streams, "change").await;
+    assert!(
+        !change.contains('~'),
+        "the file was not loaded ahead of its date"
+    );
+    sockets_alike(&mut sockets, "change").await;
     let last_id = sse_alike(&mut streams, "scheduled date").await;
     assert!(last_id.contains('~'), "the date has a stamp: {last_id}");
     sockets_alike(&mut sockets, "scheduled date").await;
@@ -2423,6 +2771,18 @@ async fn both_relays_stream_changes_alike() {
             told.push(seen);
         }
         assert_eq!(told[1], told[0], "{what}");
+    }
+
+    // other members of the snapshot segment are a change on both (semaphore `SnapshotChanged`)
+    if let Some(audience) = &audience {
+        audience.put(&["alice", "bob"]);
+        let mut told = Vec::new();
+        for blocks in &mut streams {
+            told.push(blocks.next_event("snapshot members").await);
+        }
+        assert_eq!(told[1], told[0], "snapshot members");
+        assert!(told[0].contains("refetchEvaluation"), "{}", told[0]);
+        sockets_told(&mut sockets, "snapshot members", "z").await;
     }
 
     let mut bulks = Vec::new();

@@ -369,6 +369,81 @@ async fn the_drain_ends_a_stream_and_refuses_a_new_one() {
     assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// semaphore `TestSSEServiceCloseDuringAHeldWriteDoesNotWait`: a stop does not wait for a client that takes nothing.
+/// The idle stream ends at once; the held one keeps its place until its write ends, and ends then. The window of the
+/// held client takes the preamble and one byte of the event, and it gives nothing back: once that byte is in, the write
+/// of the event is pending.
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
+    let rig = Rig::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("address");
+    let mut limits = Limits::api(true, DEFAULT_DRAIN).with_streams();
+    // the write is not to be ended by its limit
+    limits.stream_write = Some(DUE * 60);
+    let served = tokio::spawn(serve_any(
+        listener,
+        router(rig.state.clone()),
+        None,
+        limits,
+        std::future::pending(),
+    ));
+    let preamble = ": connected\n\nretry: 2000\n\n";
+    let window = preamble.len() + 1;
+    let socket = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("connect");
+    let (send, connection) = h2::client::Builder::new()
+        .initial_window_size(u32::try_from(window).expect("window"))
+        .handshake::<_, axum::body::Bytes>(socket)
+        .await
+        .expect("handshake");
+    tokio::spawn(connection);
+    let request = Request::get(format!("http://x{PATH}"))
+        .header("X-API-Key", key(KEY_A_B64))
+        .body(())
+        .expect("request");
+    let mut send = send.ready().await.expect("ready");
+    let (response, _) = send.send_request(request, true).expect("send");
+    let mut held = response.await.expect("head").into_body();
+    let mut idle = rig.stream(Some(KEY_A_B64)).await;
+    rig.publish("a");
+    let event = rig.event("a");
+    let mut read = Vec::new();
+    while read.len() < window {
+        let next = tokio::time::timeout(DUE, held.data()).await.expect("due");
+        read.extend_from_slice(&next.expect("a frame").expect("no reset"));
+    }
+    let whole = format!("{preamble}{event}").into_bytes();
+    assert_eq!(read.len(), window);
+    assert!(whole.starts_with(&read), "the event has begun");
+    assert_eq!(frame(&mut idle).await, Some(event.clone()));
+
+    rig.limiter.end_all();
+    assert_eq!(frame(&mut idle).await, None);
+    drop(idle);
+    assert_eq!(rig.limiter.open(), 1, "the held one");
+
+    held.flow_control()
+        .release_capacity(window)
+        .expect("release");
+    while let Some(next) = tokio::time::timeout(DUE, held.data())
+        .await
+        .expect("an end")
+    {
+        let bytes = next.expect("no reset");
+        held.flow_control()
+            .release_capacity(bytes.len())
+            .expect("release");
+        read.extend_from_slice(&bytes);
+    }
+    assert_eq!(read, whole);
+    assert_eq!(rig.limiter.open(), 0);
+    served.abort();
+}
+
 #[tokio::test]
 async fn no_key_of_a_flag_set_and_no_setting_give_no_stream() {
     let rig = Rig::new();
@@ -499,5 +574,75 @@ fn the_stream_paths_have_their_route_templates() {
             assert_eq!(route_template(&method, path), Some(path), "{method} {path}");
         }
         assert_eq!(route_template(&Method::POST, path), None, "{path}");
+    }
+}
+
+/// semaphore `StartWriteErrors`: a stream that ends before its first frames are written is counted, one that got them
+/// and a `HEAD` request are not.
+#[tokio::test]
+async fn a_stream_that_ends_before_its_first_frames_is_counted() {
+    struct Case {
+        name: &'static str,
+        method: Method,
+        read: usize,
+        /// The connection asks for what follows, as it does once what it took has left.
+        asked: bool,
+        want: u64,
+    }
+    for case in [
+        Case {
+            name: "nothing taken",
+            method: Method::GET,
+            read: 0,
+            asked: false,
+            want: 1,
+        },
+        Case {
+            name: "the comment alone",
+            method: Method::GET,
+            read: 1,
+            asked: false,
+            want: 1,
+        },
+        Case {
+            name: "the last first frame not yet written",
+            method: Method::GET,
+            read: 2,
+            asked: false,
+            want: 1,
+        },
+        Case {
+            name: "comment and retry written",
+            method: Method::GET,
+            read: 2,
+            asked: true,
+            want: 0,
+        },
+        Case {
+            name: "no body",
+            method: Method::HEAD,
+            read: 0,
+            asked: false,
+            want: 0,
+        },
+    ] {
+        let rig = Rig::new();
+        let request = Request::builder()
+            .method(case.method)
+            .uri(PATH)
+            .header("X-API-Key", key(KEY_A_B64))
+            .body(Body::empty())
+            .unwrap_or_default();
+        let Ok(response) = router(rig.state.clone()).oneshot(request).await;
+        let mut body = response.into_body().into_data_stream();
+        for _ in 0..case.read {
+            assert!(frame(&mut body).await.is_some(), "{}", case.name);
+        }
+        if case.asked {
+            // nothing is published, so the frame that follows is not there yet
+            assert!(body.next().now_or_never().is_none(), "{}", case.name);
+        }
+        drop(body);
+        assert_eq!(rig.hub.start_failures(), case.want, "{}", case.name);
     }
 }

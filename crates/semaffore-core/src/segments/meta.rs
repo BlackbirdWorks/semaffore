@@ -253,9 +253,30 @@ pub struct ConnStates {
     units: Arc<Mutex<HashMap<FileId, Weak<Segments>>>>,
     /// See [`ConnStates::adopting`].
     holders: Arc<Mutex<()>>,
+    /// See [`ConnStates::members_installed`].
+    installed: Arc<tokio::sync::Notify>,
 }
 
 impl ConnStates {
+    /// Waits until a snapshot segment of one of these connections gets the members of a load (semaphore
+    /// `Engine.SnapshotChanged`). A load that ends while nothing waits is kept for the next wait, several as one. For
+    /// one reader.
+    ///
+    /// ```
+    /// use semaffore_core::segments::ConnStates;
+    ///
+    /// let states = ConnStates::default();
+    /// let _next_load = states.members_installed();
+    /// ```
+    pub async fn members_installed(&self) {
+        self.installed.notified().await;
+    }
+
+    /// The members of a load are in place.
+    pub(super) fn tell_installed(&self) {
+        self.installed.notify_one();
+    }
+
     /// The binding of `file`, made by `make` the first time: one for all the flag sets that hold this file (semaphore
     /// `flagdata.objectName`: connection, key and content), for as long as one of them holds it.
     pub(super) fn unit(&self, file: &FileId, make: impl FnOnce() -> Segments) -> Arc<Segments> {

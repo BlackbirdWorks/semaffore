@@ -9,6 +9,7 @@ use base64::engine::general_purpose::STANDARD;
 use proptest::prelude::*;
 use semaffore_config::ApiKey;
 use semaffore_core::changes::{Change, ChangeFeed, ChangeLane, Transport};
+use semaffore_core::inprocess::InProcess;
 use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::state::{FlagMap, FlagSetState, PUBLIC_NAME, Registry, Snapshot};
 use semaffore_eval::{PreparedFlag, Queries};
@@ -367,5 +368,83 @@ fn a_key_identifier_holds_for_the_publications_of_its_registry() {
         assert!(published.routes_to(id, "a"), "{name}");
         assert!(published.resolve(&key).is_some(), "{name}");
         assert!(!other.load().routes_to(id, "a"), "{name}: another registry");
+    }
+}
+
+/// semaphore `ws_notice_refused_test.go` and `ws_notice_wide_test.go`: a side that an in-process client cannot
+/// evaluate is in its refused form, without its rules, and the other side is the flag as it is.
+#[tokio::test]
+async fn a_side_that_an_in_process_client_cannot_evaluate_is_refused() {
+    const PLAIN: &str = "{variations: {a: 1}, defaultRule: {variation: a}}";
+    const SEGMENT: &str = "{variations: {a: 2}, targeting: [{query: 'targetingKey in segment(\"beta\")', variation: a}], defaultRule: {variation: a}}";
+    const WIDE: &str = "{variations: {a: 5000000000}, defaultRule: {variation: a}}";
+    struct Case {
+        name: &'static str,
+        before: &'static str,
+        after: &'static str,
+        refused: [bool; 2],
+    }
+    for case in [
+        Case {
+            name: "gains a segment",
+            before: PLAIN,
+            after: SEGMENT,
+            refused: [false, true],
+        },
+        Case {
+            name: "loses a segment",
+            before: SEGMENT,
+            after: PLAIN,
+            refused: [true, false],
+        },
+        Case {
+            name: "becomes wide",
+            before: PLAIN,
+            after: WIDE,
+            refused: [false, true],
+        },
+        Case {
+            name: "becomes narrow",
+            before: WIDE,
+            after: PLAIN,
+            refused: [true, false],
+        },
+    ] {
+        let rig = Rig::new();
+        let serve = |text: &str| {
+            let prepared = flag(text);
+            let queries = Queries::for_flags([prepared.flag()]);
+            let terms: BTreeMap<_, _> =
+                std::iter::once(("k".to_owned(), queries.segment_terms(&prepared)))
+                    .filter(|(_, terms)| !terms.is_empty())
+                    .collect();
+            let set = FlagSetState::shared(
+                "a".to_owned(),
+                vec![ApiKey::from("a".to_owned())],
+                (
+                    Arc::new(FlagMap::from([("k".to_owned(), prepared)])),
+                    Arc::new(queries),
+                ),
+                "1".to_owned(),
+                Arc::clone(&rig.failures),
+            )
+            .with_segments(terms, None);
+            let previous = rig.registry.load();
+            rig.registry.store(Snapshot::after(&previous, vec![set]));
+        };
+        serve(case.before);
+        let mut lane = rig.feed.subscribe(Transport::WebSocket);
+        serve(case.after);
+        let change = lane.next().await.expect("a change");
+        let update = change.difference.updated.get("k").expect(case.name);
+        let shown = [&update.before, &update.after].map(|side| {
+            let text = side
+                .definition("k", &InProcess::default())
+                .expect("JSON form");
+            let text = String::from_utf8_lossy(&text).into_owned();
+            assert!(!text.contains("segment(\\\"beta"), "{}: {text}", case.name);
+            text.contains("semaphore_in_process_refused")
+        });
+        assert_eq!(shown, case.refused, "{}", case.name);
     }
 }
