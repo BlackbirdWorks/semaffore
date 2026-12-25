@@ -307,7 +307,7 @@ impl Loader {
         self.folders.forget_missing();
     }
 
-    /// One pass of a lane: discover the flag sets and load what changed. What it serves is ready for the [`Gather`]
+    /// One pass of a lane: discover the flag sets and load what changed. What it serves is ready for the [`Gather`](crate::lanes::Gather)
     /// ([`Loader::take_out`]), which decides the claims, publishes and tells the readiness. Whoever drops the pass at a
     /// bound sets `abandoned` first, for the span.
     ///

@@ -17,7 +17,7 @@ pub(super) fn count_u64(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
 }
 
-/// What a store calls the things it sends, for the client spans of its calls ([`Store::span_names`]).
+/// What a store calls the things it sends, for the client spans of its calls ([`Store::span_names`](super::Store::span_names)).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpanNames {
     /// The `db.system` of the span.
