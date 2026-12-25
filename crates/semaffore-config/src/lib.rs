@@ -12,6 +12,7 @@ mod ignored;
 mod overrides;
 pub mod rules;
 mod scalar;
+pub mod schema;
 mod segments;
 mod setfile;
 mod spanattr;

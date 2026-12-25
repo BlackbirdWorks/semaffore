@@ -27,7 +27,7 @@ mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
 use crate::error::{ConfigError, ReadFault, YamlError};
-use crate::{ANY_KEYS, ENRICHMENT, MEMBER, UNWRITTEN, shown_key};
+use crate::{ANY_KEYS, ENRICHMENT, MEMBER, UNWRITTEN, schema, shown_key};
 pub(super) use json::is_json;
 
 /// The alias ratio of `yaml.v3` (`allowedAliasRatio`): up to this many decodes a document may take 99% of them from alias
@@ -308,6 +308,8 @@ pub(super) struct Tree {
     /// The bootstrap file is stricter than `yaml.v3`: semaphore's loader takes no merge key, no empty list entry and no
     /// fraction for an integer, and a null is not the zero of a number or a flag.
     bootstrap: bool,
+    /// What the settings of the document are, where a finding may name only those (see [`crate::schema`]).
+    schema: Option<&'static schema::Node>,
     /// Values already told as faulty, read as if they were not written (see [`faults`]).
     skipped: BTreeSet<Id>,
     /// A repeated key was told: the path of every unknown key is kept, to take back what stands below one.
@@ -595,6 +597,7 @@ impl Tree {
             notes: RefCell::default(),
             tagged_null_collections_kept: false,
             bootstrap: false,
+            schema: None,
             skipped: BTreeSet::new(),
             repeats: false,
         }
@@ -1750,7 +1753,11 @@ impl Tree {
 }
 
 /// A fault of a file that is read with its reason told: the path, the reason without the value, and the place.
-fn told_fault(mut marked: Marked, bootstrap: bool) -> ConfigError {
+fn told_fault(
+    mut marked: Marked,
+    bootstrap: bool,
+    schema: Option<&'static schema::Node>,
+) -> ConfigError {
     // names of the bootstrap file can hold a secret (`password:value`); flag keys keep their `:`
     if bootstrap {
         for step in &mut marked.path {
@@ -1759,9 +1766,12 @@ fn told_fault(mut marked: Marked, bootstrap: bool) -> ConfigError {
     }
     let mut message = path_text(&marked.path);
     let mut told = YamlError::told(&message, &marked.error.to_string());
-    let (kept, cut) = YamlError::below_secret(&message);
-    if cut {
-        message = kept.to_owned();
+    let kept = schema.map_or(marked.path.len(), |root| {
+        root.told(marked.path.iter().rev().map(String::as_str))
+    });
+    if kept < marked.path.len() {
+        // innermost first: what is kept is the tail
+        message = path_text(&marked.path.split_off(marked.path.len().saturating_sub(kept)));
         YamlError::KEY_NOT_ALLOWED.clone_into(&mut told);
     }
     if !message.is_empty() {
@@ -1966,12 +1976,12 @@ impl Tree {
                         } else {
                             let line = self.place(*key).0;
                             let path = self.path_of(&steps, above, (*key, hidden));
-                            let (path, fault) = match YamlError::below_secret(&path) {
-                                (kept, true) if hidden => {
-                                    (kept, "a key there is not allowed: it is written twice")
-                                }
-                                _ => (path.as_str(), "the key is written twice"),
+                            let fault = if path.1 {
+                                "a key there is not allowed: it is written twice"
+                            } else {
+                                "the key is written twice"
                             };
+                            let path = path.0;
                             told.push(format!("{path}: {fault} at line {line}"));
                         }
                     }
@@ -1988,13 +1998,14 @@ impl Tree {
         told
     }
 
-    /// The path of the key `key` below the steps that end at `above`, cut as every told path is.
+    /// The path of the key `key` below the steps that end at `above`, cut as every told path is: before the first key
+    /// that the schema of the document does not let be told, and whether one was cut.
     fn path_of(
         &self,
         steps: &[(Option<usize>, Step)],
         above: Option<usize>,
         (key, hidden): (Id, bool),
-    ) -> String {
+    ) -> (String, bool) {
         let name = |step: Step| match step {
             Step::Index(at) => format!("[{at}]"),
             Step::Key(key) => {
@@ -2014,33 +2025,38 @@ impl Tree {
             path.push(name(step));
             at = parent;
         }
+        let kept = self.schema.map_or(path.len(), |root| {
+            root.told(path.iter().rev().map(String::as_str))
+        });
+        let cut = kept < path.len();
+        let kept = path.split_off(path.len().saturating_sub(kept));
         let mut shown = String::new();
-        push_capped(&mut shown, &path_text(&path));
-        shown
+        push_capped(&mut shown, &path_text(&kept));
+        (shown, cut)
     }
 }
 
 impl ConfigError {
     /// Read `T` from the bootstrap file through the same tree, with the loader's extra rules.
     pub(crate) fn read_bootstrap<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
-        Self::read_config(text, true, false)
+        Self::read_config(text, schema::BOOTSTRAP, false)
     }
 
     /// Read `T` from a flag set file or document; `None` for a text without a document.
     pub(crate) fn read_yaml<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
-        Self::read_config(text, false, false)
+        Self::read_config(text, schema::FLAG_SET_DOCUMENT, false)
     }
 
     /// As [`ConfigError::read_yaml`] for a flag set file, which semaphore reads one document of.
     pub(crate) fn read_set_file<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
-        Self::read_config(text, false, true)
+        Self::read_config(text, schema::SET_FILE, true)
     }
 
     /// Every refusal is a reading error with its reason, the path to the node and its
     /// place, never a value.
     fn read_config<T: de::DeserializeOwned>(
         text: &str,
-        bootstrap: bool,
+        schema: &'static schema::Node,
         loose_tail: bool,
     ) -> Result<Option<T>, Self> {
         let mut tree = Tree::parse_as(text, loose_tail).map_err(|error| match error {
@@ -2052,30 +2068,35 @@ impl ConfigError {
             | Self::SetFileKeys { .. }
             | Self::Many(_)) => other,
         })?;
+        let bootstrap = std::ptr::eq(schema, schema::BOOTSTRAP);
         tree.bootstrap = bootstrap;
+        tree.schema = Some(schema);
         tree.deserializer()
             .map(|reader| {
                 let at = tree.place(reader.id);
-                T::deserialize(reader).map_err(|error| told_fault(error.at(at).marked(), bootstrap))
+                T::deserialize(reader)
+                    .map_err(|error| told_fault(error.at(at).marked(), bootstrap, tree.schema))
             })
             .transpose()
     }
 
     /// Every fault of a flag set file that does not decode, as [`ConfigError::read_set_file`] words them.
     pub(crate) fn set_file_faults<T: de::DeserializeOwned>(text: &str) -> Vec<String> {
-        Self::config_faults::<T>(text, false, true)
+        Self::config_faults::<T>(text, schema::SET_FILE, true)
     }
 
     fn config_faults<T: de::DeserializeOwned>(
         text: &str,
-        bootstrap: bool,
+        schema: &'static schema::Node,
         loose_tail: bool,
     ) -> Vec<String> {
         let mut tree = match Tree::parse_as(text, loose_tail) {
             Ok(tree) => tree,
             Err(error) => return vec![whole_fault(text, &error)],
         };
+        let bootstrap = std::ptr::eq(schema, schema::BOOTSTRAP);
         tree.bootstrap = bootstrap;
+        tree.schema = Some(schema);
         // a bootstrap file and a flag set file hold secrets
         let mut faults = tree.drop_repeated_hiding(true);
         let Some(whole) = tree.whole() else {
@@ -2087,7 +2108,7 @@ impl ConfigError {
             more_faults(&whole, untold.saturating_sub(judged.faults.len()).max(1))
         });
         let told = judged.faults.into_iter();
-        faults.extend(told.map(|marked| told_fault(marked, bootstrap).to_string()));
+        faults.extend(told.map(|marked| told_fault(marked, bootstrap, tree.schema).to_string()));
         faults.extend(more);
         faults
     }

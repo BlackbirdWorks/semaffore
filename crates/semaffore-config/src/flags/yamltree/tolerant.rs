@@ -13,10 +13,39 @@ use super::{
 };
 use crate::error::{ConfigError, YamlError};
 use crate::rules::{Tolerant, written_places};
-use crate::{UNWRITTEN, shown_key};
+use crate::{UNWRITTEN, schema, shown_key};
 
-/// The keys that say which kind a mapping is: nothing else of it can be judged without them.
-const KINDS: [&str; 4] = ["type", "kind", "version", "name"];
+/// The keys that say which kind a mapping of a document without a schema is: nothing else of it can be judged without
+/// them. A file with a schema names the one of each mapping there.
+const KINDS: [&str; 3] = ["type", "kind", "version"];
+
+/// Where a reading is in the schema of its document.
+#[derive(Clone, Copy)]
+enum At {
+    /// The document has none: every key is told.
+    Free,
+    Known(&'static schema::Node),
+    /// Below a key that is not told.
+    Cut,
+}
+
+impl At {
+    fn below(self, step: &str) -> Self {
+        match self {
+            Self::Known(node) => node.below(step).map_or(Self::Cut, Self::Known),
+            Self::Free | Self::Cut => self,
+        }
+    }
+
+    /// The keys that say which kind the mapping here is.
+    fn kinds(self) -> &'static [&'static str] {
+        match self {
+            Self::Free => &KINDS,
+            Self::Known(schema::Node::Struct { tag: Some(tag), .. }) => std::slice::from_ref(tag),
+            Self::Known(_) | Self::Cut => &[],
+        }
+    }
+}
 
 /// Each entry is judged in a document that holds nothing but the mappings around it, so a reading costs one decode for
 /// each value. The bound, this many decodes for each node of the file, only stops aliases that multiply.
@@ -47,6 +76,8 @@ struct Reading<'t> {
     probes: usize,
     cut: bool,
     stand_in: bool,
+    /// Where `root` is in the schema of the document.
+    at: At,
 }
 
 /// One entry of the original document: its key, or none for a list element, its value and its place in the list.
@@ -79,6 +110,7 @@ impl ConfigError {
             }
         };
         tree.bootstrap = true;
+        tree.schema = Some(schema::BOOTSTRAP);
         answer.faults = tree.drop_repeated_hiding(true);
         let Some(root) = tree.root else {
             return (answer, None);
@@ -89,6 +121,7 @@ impl ConfigError {
         });
         let mut reading = Reading::new(&mut tree, root);
         reading.stand_in = stand_in;
+        reading.at = At::Known(schema::BOOTSTRAP);
         answer.value = reading.run::<T>();
         let more = reading.found.len().saturating_sub(MAX_FAULTS);
         reading.found.truncate(MAX_FAULTS);
@@ -182,6 +215,7 @@ impl<'t> Reading<'t> {
             probes: 0,
             cut: false,
             stand_in: false,
+            at: At::Free,
         }
     }
 
@@ -253,7 +287,7 @@ impl<'t> Reading<'t> {
         if whole.refused.is_some() {
             let at = self.tree.places.get(original).copied().unwrap_or_default();
             self.root = self.tree.add(empty, at);
-            self.fill_from::<T>(self.tree.target(original), self.root, "", 0);
+            self.fill_from::<T>(self.tree.target(original), self.root, ("", self.at), 0);
         }
         let last: Probe<T> = self.probe(true);
         for missing in last.missing {
@@ -284,7 +318,11 @@ impl<'t> Reading<'t> {
         for step in &mut marked.path {
             *step = shown_key(step);
         }
-        written_places(&told_fault(marked, true).to_string(), &self.places)
+        let schema = self.tree.schema;
+        written_places(
+            &told_fault(marked, true, schema).to_string(),
+            &self.places,
+        )
     }
 
     /// A line says its path and place, so only one told twice is left out.
@@ -303,7 +341,7 @@ impl<'t> Reading<'t> {
 
     /// A fault of the field at `path`. The reader of a block that says its own kind names no path below it, so the
     /// field is named.
-    fn tell_field(&mut self, marked: Option<Marked>, path: &str, at: Id) {
+    fn tell_field(&mut self, marked: Option<Marked>, (path, here): (&str, At), at: Id) {
         let Some(marked) = marked else {
             return;
         };
@@ -317,8 +355,7 @@ impl<'t> Reading<'t> {
             && path.starts_with(named)
             && !told.contains("unknown field");
         if buffered {
-            let (path, cut) = YamlError::below_secret(path);
-            let not = if cut {
+            let not = if matches!(here, At::Cut) {
                 format!(": {}", YamlError::KEY_NOT_ALLOWED)
             } else {
                 String::new()
@@ -328,7 +365,7 @@ impl<'t> Reading<'t> {
         self.push(fault);
     }
 
-    fn items(&self, original: Id) -> Vec<Item> {
+    fn items(&self, original: Id, kinds: &[&str]) -> Vec<Item> {
         match self.tree.nodes.get(original) {
             Some(Node::Seq(items, _)) => items
                 .iter()
@@ -357,7 +394,7 @@ impl<'t> Reading<'t> {
                     !item
                         .key
                         .as_ref()
-                        .is_some_and(|(name, _)| KINDS.contains(&name.as_str()))
+                        .is_some_and(|(name, _)| kinds.contains(&name.as_str()))
                 });
                 items
             }
@@ -366,19 +403,19 @@ impl<'t> Reading<'t> {
     }
 
     /// An empty collection of the kind of `id`, with the keys that say which kind it is.
-    fn shell(&mut self, id: Id) -> Option<Id> {
+    fn shell(&mut self, id: Id, kinds: &[&str]) -> Option<Id> {
         let node = match self.tree.nodes.get(id)? {
             Node::Seq(_, tag) => Node::Seq(Vec::new(), tag.clone()),
             Node::Map(pairs, tag) => {
-                let kinds = pairs
+                let kept = pairs
                     .iter()
                     .filter(|(key, _)| {
                         matches!(self.tree.nodes.get(self.tree.target(*key)),
-                            Some(Node::Scalar(key)) if KINDS.contains(&key.text.as_str()))
+                            Some(Node::Scalar(key)) if kinds.contains(&key.text.as_str()))
                     })
                     .copied()
                     .collect();
-                Node::Map(kinds, tag.clone())
+                Node::Map(kept, tag.clone())
             }
             Node::Open | Node::Scalar(_) | Node::Alias(_) => return None,
         };
@@ -431,12 +468,15 @@ impl<'t> Reading<'t> {
         &mut self,
         original: Id,
         into: Id,
-        path: &str,
+        (path, at): (&str, At),
         depth: usize,
     ) {
         let holds = |tree: &Tree, key: Id| matches!(tree.nodes.get(into), Some(Node::Map(pairs, _)) if pairs.iter().any(|(k, _)| *k == key));
+        let kinds = at.kinds();
+        // the places of a list below a cut path would be taken for those of the setting it stands below
+        let placed = !matches!(at, At::Cut);
         let items: Vec<Item> = self
-            .items(original)
+            .items(original, kinds)
             .into_iter()
             .filter(|item| {
                 !item
@@ -454,23 +494,23 @@ impl<'t> Reading<'t> {
                 break;
             }
             // the only element of the probe stands for the one of this place in the file
-            if list {
+            if list && placed {
                 self.places.insert(path.to_owned(), vec![item.at]);
             }
-            if let Some(value) = self.fill_one::<T>(into, item, (path, depth)) {
+            if let Some(value) = self.fill_one::<T>(into, item, (path, at), depth) {
                 // what says the kind of the mapping stays for the entries after it
-                if says_kind(item) {
+                if says_kind(item, kinds) {
                     self.put(into, item, value);
                 }
                 good.push((item, value));
             }
         }
-        if list {
+        if list && placed {
             self.places.remove(path);
         }
         let rest: Vec<(&Item, Id)> = good
             .iter()
-            .filter(|(item, _)| !says_kind(item))
+            .filter(|(item, _)| !says_kind(item, kinds))
             .copied()
             .collect();
         for (item, value) in &rest {
@@ -491,14 +531,14 @@ impl<'t> Reading<'t> {
                 if let Some(fault) = self.refuses::<T>() {
                     self.take_back(into, item);
                     good.retain(|(kept, _)| kept.at != item.at);
-                    let here = here_of(path, item, self.tree.bootstrap);
-                    let at = item.key.as_ref().map_or(item.value, |(_, key)| *key);
-                    self.tell_field(Some(fault), &here, at);
+                    let (here, below) = here_of((path, at), item, self.tree.bootstrap);
+                    let node = item.key.as_ref().map_or(item.value, |(_, key)| *key);
+                    self.tell_field(Some(fault), (&here, below), node);
                     self.lost.push(here);
                 }
             }
         }
-        if list && good.len() < items.len() {
+        if list && placed && good.len() < items.len() {
             let mut kept: Vec<usize> = good.iter().map(|(item, _)| item.at).collect();
             kept.sort_unstable();
             self.places.insert(path.to_owned(), kept);
@@ -510,9 +550,10 @@ impl<'t> Reading<'t> {
         &mut self,
         into: Id,
         item: &Item,
-        (path, depth): (&str, usize),
+        (path, at): (&str, At),
+        depth: usize,
     ) -> Option<Id> {
-        let here = here_of(path, item, self.tree.bootstrap);
+        let (here, below) = here_of((path, at), item, self.tree.bootstrap);
         // a field that no value written here gives is told at the end, not held against this one
         let taken = |probe: &Probe<T>| {
             probe
@@ -521,11 +562,11 @@ impl<'t> Reading<'t> {
                 .is_none_or(|fault| fault.error.to_string().contains(LACKS))
         };
         let value = self.tree.target(item.value);
-        if let Some(shell) = self.shell(value) {
+        if let Some(shell) = self.shell(value, below.kinds()) {
             self.put(into, item, shell);
             let probe: Probe<T> = self.probe(false);
             if probe.refused.is_none() {
-                self.fill_from::<T>(value, shell, &here, depth.saturating_add(1));
+                self.fill_from::<T>(value, shell, (&here, below), depth.saturating_add(1));
                 self.take_back(into, item);
                 return Some(shell);
             }
@@ -539,10 +580,10 @@ impl<'t> Reading<'t> {
         if probe.refused.is_none() || (self.tree.shell_less(value) && taken(&probe)) {
             return Some(item.value);
         }
-        let at = item.key.as_ref().map_or(item.value, |(_, key)| *key);
-        self.tell_field(probe.refused, &here, at);
+        let node = item.key.as_ref().map_or(item.value, |(_, key)| *key);
+        self.tell_field(probe.refused, (&here, below), node);
         self.lost.push(here);
-        if self.stand_in && !says_kind(item) {
+        if self.stand_in && !says_kind(item, at.kinds()) {
             return self.stand_in_for::<T>(into, item);
         }
         None
@@ -581,24 +622,34 @@ impl<'t> Reading<'t> {
     }
 }
 
-fn says_kind(item: &Item) -> bool {
+fn says_kind(item: &Item, kinds: &[&str]) -> bool {
     item.key
         .as_ref()
-        .is_some_and(|(name, _)| KINDS.contains(&name.as_str()))
+        .is_some_and(|(name, _)| kinds.contains(&name.as_str()))
 }
 
-fn here_of(path: &str, item: &Item, hidden: bool) -> String {
-    let name = item.key.as_ref().map(|(name, _)| {
-        // names of the bootstrap file can hold a secret
-        if hidden {
-            shown_key(name)
-        } else {
-            name.clone()
-        }
-    });
-    match name {
-        Some(name) if path.is_empty() => name,
-        Some(name) => format!("{path}.{name}"),
-        None => format!("{path}[{}]", item.at),
+/// The path of `item` below `path` as it may be told, and where that is in the schema: the path stops above a key that
+/// is not told.
+fn here_of((path, at): (&str, At), item: &Item, hidden: bool) -> (String, At) {
+    let step = item
+        .key
+        .as_ref()
+        .map_or_else(|| format!("[{}]", item.at), |(name, _)| name.clone());
+    let below = at.below(&step);
+    if matches!(below, At::Cut) {
+        return (path.to_owned(), below);
     }
+    // names of the bootstrap file can hold a secret
+    let here = match &item.key {
+        Some(_) => {
+            let name = if hidden { shown_key(&step) } else { step };
+            if path.is_empty() {
+                name
+            } else {
+                format!("{path}.{name}")
+            }
+        }
+        None => format!("{path}{step}"),
+    };
+    (here, below)
 }

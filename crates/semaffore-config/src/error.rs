@@ -108,26 +108,6 @@ const UNKNOWN_FIELD: &str = "unknown field";
 /// `auth`, where a mis-indented admin key is a key (semaphore tells no name there either).
 const BESIDE_SECRETS: [&str; 2] = ["one of `fromEnv`, `fromEnvB64`, `fromFile`", "`adminKeys`"];
 
-/// The settings that hold a secret, or an address that can carry one, and `tls.key` beside them: what is written below
-/// one is the caller's data, a key name too, and no path names it.
-const SECRET_SETTINGS: [&str; 12] = [
-    "apiKeys",
-    "adminKeys",
-    "auth",
-    "password",
-    "accessKeyId",
-    "secretAccessKey",
-    "sessionToken",
-    "externalId",
-    "endpoint",
-    "stsEndpoint",
-    "otlpEndpoint",
-    "addresses",
-];
-
-/// The names of semaffore's own that stand below one: the fields of a secret reference and of `auth`.
-const SECRET_FIELDS: [&str; 4] = ["fromEnv", "fromEnvB64", "fromFile", "adminKeys"];
-
 /// A YAML reading error whose text never holds a value of the document: only the position and the key names are shown,
 /// in `Display` and in `Debug`.
 pub struct YamlError {
@@ -138,27 +118,6 @@ pub struct YamlError {
 impl YamlError {
     /// What a finding says in place of a key below a secret setting.
     pub(crate) const KEY_NOT_ALLOWED: &str = "a key there is not allowed";
-
-    /// `path` as it may be told, cut before the first key that stands below a secret setting; and whether one was cut.
-    pub(crate) fn below_secret(path: &str) -> (&str, bool) {
-        let mut secret = false;
-        let mut above = "";
-        let mut end = 0_usize;
-        for piece in path.split('.') {
-            let name = piece.split_once('[').map_or(piece, |(name, _)| name);
-            if secret && !SECRET_FIELDS.contains(&name) {
-                return (path.get(..end).unwrap_or_default(), true);
-            }
-            // the name of a connection or an exporter is not a setting
-            secret |= !matches!(above, "connections" | "exporters")
-                && (SECRET_SETTINGS.contains(&name) || (name == "key" && above.starts_with("tls")));
-            above = name;
-            end = end
-                .saturating_add(usize::from(end > 0))
-                .saturating_add(piece.len());
-        }
-        (path, false)
-    }
 
     /// `message` holds no value: a fixed text, or one that went through [`YamlError::without_value`].
     pub(crate) fn new(message: &str, at: Option<(usize, usize)>) -> Self {
