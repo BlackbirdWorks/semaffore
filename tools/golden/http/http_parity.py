@@ -17,7 +17,13 @@ import sys
 import time
 
 binary, work, out = sys.argv[1], sys.argv[2], sys.argv[3]
-port = int(sys.argv[4]) if len(sys.argv) > 4 else 18740
+if len(sys.argv) > 4:
+    port = int(sys.argv[4])
+else:
+    # a port the system gives as free now, so that two runs on one machine do not clash
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
 b64 = lambda data: base64.b64encode(data).decode()
 KEY = b64(b"tenant-key")
 FLAGS = "f:\n  variations:\n    a: 1\n  defaultRule:\n    variation: a\n"
