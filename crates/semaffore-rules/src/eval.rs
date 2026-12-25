@@ -430,7 +430,7 @@ impl<'a> Resolved<'a> {
 }
 
 /// The value a `segment()` term looks up, borrowed from the context: nothing is copied for it.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Subject<'a> {
     /// The targeting key, or an attribute that is a string.
     Text(&'a str),
@@ -496,9 +496,10 @@ struct Notes<'a, 'f> {
     status: Option<SegmentStatus>,
 }
 
-/// The lower-cased forms of the attributes that comparisons had to copy, by the text they are of, so that the terms,
-/// rules and flags of one request that read one attribute fold it once. ASCII that is in lower case is not copied and not
-/// kept. It borrows the context and lives no longer than the request.
+/// The attributes that comparisons had to copy in lower case, so that each is folded once.
+///
+/// The terms, rules and flags of one request that read one attribute share the copy. ASCII that is in lower case is not
+/// copied and not kept. It borrows the context and lives no longer than the request.
 ///
 /// # Examples
 ///

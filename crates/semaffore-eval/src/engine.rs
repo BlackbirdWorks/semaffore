@@ -502,8 +502,7 @@ impl Tally {
 fn rule_matches<'c>(
     stage: &Stage,
     (rule_index, rule): (usize, &Rule),
-    ctx: &'c Context,
-    folds: &mut Folds<'c>,
+    (ctx, folds): (&'c Context, &mut Folds<'c>),
     inputs: EvalInputs<'_>,
     tally: &mut Tally,
 ) -> bool {
@@ -719,22 +718,20 @@ pub fn evaluate_folding<'a, 'c>(
             original,
             original.loaded(),
             flag_key,
-            (ctx, None),
+            (ctx, None, folds),
             inputs,
-            folds,
         );
     };
     if let Some(stage) = original.at(now) {
-        return on_stage(original, stage, flag_key, (ctx, Some(now)), inputs, folds);
+        return on_stage(original, stage, flag_key, (ctx, Some(now), folds), inputs);
     }
     let stepped = original.stepped(now);
     on_stage(
         original,
         &stepped,
         flag_key,
-        (ctx, Some(now)),
+        (ctx, Some(now), folds),
         inputs,
-        folds,
     )
     .into_owned(original.metadata())
 }
@@ -744,9 +741,8 @@ fn on_stage<'a, 'c>(
     original: &PreparedFlag,
     stage: &'a Stage,
     flag_key: &str,
-    (ctx, now): (&'c Context, Option<i128>),
+    (ctx, now, folds): (&'c Context, Option<i128>, &mut Folds<'c>),
     inputs: EvalInputs<'_>,
-    folds: &mut Folds<'c>,
 ) -> Outcome<'a> {
     let flag = &stage.flag;
     let Some(key) = bucketing_key(original, ctx) else {
@@ -775,7 +771,13 @@ fn on_stage<'a, 'c>(
             return failed(stage, ErrorCode::FlagConfig, tally);
         }
         if rule.disable.unwrap_or(false)
-            || !rule_matches(stage, (rule_index, rule), ctx, folds, inputs, &mut tally)
+            || !rule_matches(
+                stage,
+                (rule_index, rule),
+                (ctx, &mut *folds),
+                inputs,
+                &mut tally,
+            )
         {
             continue;
         }

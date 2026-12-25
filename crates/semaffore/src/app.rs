@@ -359,8 +359,7 @@ pub async fn run_with(
     // the logger of the process stays after this returns, so its writer is standard error itself: a writer thread would
     // be stopped with the return, and every later line of the caller lost
     Box::pin(run_logged(
-        &mut program,
-        LogWriter::Caller,
+        (&mut program, LogWriter::Caller),
         config,
         overrides,
         variables,
@@ -402,8 +401,7 @@ pub async fn run_announcing(
     var: Arc<Lookup>,
 ) -> Result<(), RunError> {
     Box::pin(run_logged(
-        program,
-        LogWriter::Queued,
+        (program, LogWriter::Queued),
         config,
         overrides,
         variables,
@@ -428,8 +426,7 @@ pub struct Program {
 
 /// The run of [`run_with`] and [`run_announcing`].
 async fn run_logged(
-    program: &mut Program,
-    writer: LogWriter,
+    (program, writer): (&mut Program, LogWriter),
     config: &Path,
     overrides: &Overrides,
     variables: &Variables,
