@@ -859,8 +859,7 @@ impl Segments {
     ) -> usize {
         let mut failed = 0_usize;
         let mut names: Vec<&String> = self
-            .snapshots
-            .iter()
+            .used_snapshots()
             .filter(|(_, snap)| snap.spec.connection == connection)
             .map(|(name, _)| name)
             .collect();

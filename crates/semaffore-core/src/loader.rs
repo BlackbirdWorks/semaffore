@@ -4106,7 +4106,7 @@ impl Loader {
     /// One line for each definition that is skipped, when it was not skipped at the last build. Names and files only.
     fn tell_conflicts(&mut self, set: &str, conflicts: &[SegmentConflict]) {
         let told = self.told_conflicts.remove(set).unwrap_or_default();
-        let mut new = conflicts.iter().filter(|c| !told.contains(c));
+        let mut new = conflicts.iter().filter(|c| told.binary_search(c).is_err());
         for conflict in new.by_ref().take(MAX_PROBLEMS) {
             tracing::warn!(flagSet = %set, segment = %conflict.name, kept = %conflict.kept, skipped = %conflict.skipped, "{DEFINED_TWICE}");
         }

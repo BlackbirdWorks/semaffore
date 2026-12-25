@@ -488,3 +488,16 @@ async fn the_metadata_of_a_skipped_definition_is_not_told() {
         .collect();
     assert_eq!(sources, [true, false]);
 }
+
+// a skipped snapshot beside a kept one of the same file: the due times of the kept one do not read it
+#[tokio::test]
+async fn a_skipped_snapshot_is_not_pulled_with_the_others_of_its_file() {
+    let two = "segments:\n  - {name: held, connection: v, mode: snapshot}\n  - {name: snap, connection: v, mode: snapshot}\n";
+    let one = "segments:\n  - {name: snap, connection: v, mode: snapshot}\n";
+    let alone = work_of(&[&[("b.yaml", one)]], false).await;
+    let beside = work_of(&[&[("a.yaml", STATIC_HELD), ("b.yaml", two)]], false).await;
+    assert_eq!(
+        (beside.set_reads, beside.members_held),
+        (alone.set_reads, 1)
+    );
+}
