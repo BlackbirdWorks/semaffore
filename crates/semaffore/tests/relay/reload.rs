@@ -1870,6 +1870,29 @@ impl Clock for Movable {
     }
 }
 
+/// The rejected definitions of a flag set that left are forgotten: they are told again when the set comes back.
+#[tokio::test]
+async fn rejected_definitions_are_told_again_for_a_flag_set_that_came_back() {
+    let sink = capture();
+    let mem = segments_bucket();
+    mem.put("f.yaml", RULED);
+    mem.put(
+        "segs.yaml",
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - name: beta\n    connection: nowhere\n",
+    );
+    mem.put("sets/s.yaml", SEGMENTS_SET);
+    let mut rig = segments_rig(&mem);
+    let told = || sink.count("dynamic segment definitions rejected");
+    rig.loader.pass().await;
+    rig.loader.pass().await;
+    assert_eq!(told(), 1, "while it is there");
+    mem.delete("sets/s.yaml");
+    rig.loader.pass().await;
+    mem.put("sets/s.yaml", SEGMENTS_SET);
+    rig.loader.pass().await;
+    assert_eq!(told(), 2, "after it left and came back");
+}
+
 /// The Go relay builds only what it serves: a refused build says nothing of its rules and definitions.
 #[tokio::test]
 async fn a_refused_build_warns_of_no_rule_and_no_definition() {

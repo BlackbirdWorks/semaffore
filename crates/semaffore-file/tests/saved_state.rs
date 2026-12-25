@@ -128,3 +128,29 @@ fn what_was_saved_reads_back_equal() {
         })
         .unwrap();
 }
+
+/// A save that keeps failing for one reason is logged when it starts, and the recovery once (semaphore `statedir`).
+#[tokio::test]
+async fn a_failing_save_is_logged_when_it_changes() {
+    let log = semaffore_testhelpers::capture_logs();
+    let dir = tempfile::tempdir().unwrap();
+    let mut copy = state_dir(dir.path());
+    let sets = [record("s", &[b"f".to_vec()], &[])];
+    assert!(copy.save(&sets).await);
+    let lines = |what: &str| log.text().lines().filter(|l| l.contains(what)).count();
+    let changed = [record("s", &[b"g".to_vec()], &[])];
+    // a file where the objects belong: no save can work
+    std::fs::remove_dir_all(dir.path().join("objects")).unwrap();
+    std::fs::write(dir.path().join("objects"), b"").unwrap();
+    for _ in 0..3 {
+        assert!(!copy.save(&changed).await);
+    }
+    assert_eq!(lines("cache directory: save failed"), 1, "{}", log.text());
+    assert_eq!(lines("cache directory: saved again"), 0);
+    std::fs::remove_file(dir.path().join("objects")).unwrap();
+    std::fs::create_dir(dir.path().join("objects")).unwrap();
+    for _ in 0..2 {
+        assert!(copy.save(&changed).await);
+    }
+    assert_eq!(lines("cache directory: saved again"), 1, "{}", log.text());
+}
