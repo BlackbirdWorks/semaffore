@@ -494,8 +494,7 @@ jobs:
       - name: Put the optimised arm64 binary beside the optimised amd64 one
         # its summary line says what a release ships, which a dry run does not decide: it is dropped
         run: GITHUB_STEP_SUMMARY=/dev/null toolkit rust pgo adopt --optimised "$RUNNER_TEMP/dry-unchecked" --prebuilt "$RUNNER_TEMP/dry-prebuilt" --name semaffore --triple aarch64-unknown-linux-gnu
-      # this link and the commit time below repeat the job `release`: toolkit has no command for them yet (issue draft
-      # "Write the release notes footer and prepare a prebuilt GoReleaser run")
+      # this link and the commit time below repeat the job `release`: toolkit has no command for them yet (BlackbirdWorks/toolkit#31)
       - name: Name toolkit as the build tool of GoReleaser
         run: ln -s "$(command -v toolkit)" "$(dirname "$(command -v toolkit)")/toolkit-import-binary"
       - name: Pack the optimised binaries as a release does (nothing is published)
@@ -642,8 +641,7 @@ jobs:
         id: measure
         continue-on-error: true
         timeout-minutes: 15
-        # the copy for the release notes (issue draft "Write the release notes footer and prepare a prebuilt GoReleaser
-        # run")
+        # the copy for the release notes (BlackbirdWorks/toolkit#31)
         run: .github/ci-scripts/pgo-train.sh measure "$RUNNER_TEMP/pgo-plain/x86_64-unknown-linux-gnu/semaffore-plain" prebuilt/x86_64-unknown-linux-gnu/semaffore | tee "$RUNNER_TEMP/pgo-numbers-x86_64.txt"
       - name: Say that there are no numbers, when measuring did not finish
         if: steps.measure.outcome == 'failure'
@@ -723,8 +721,7 @@ jobs:
         if: steps.check.outcome == 'success'
         continue-on-error: true
         timeout-minutes: 15
-        # the copy for the release notes (issue draft "Write the release notes footer and prepare a prebuilt GoReleaser
-        # run")
+        # the copy for the release notes (BlackbirdWorks/toolkit#31)
         run: .github/ci-scripts/pgo-train.sh measure "$RUNNER_TEMP/pgo-optimised/aarch64-unknown-linux-gnu/semaffore-plain" "$RUNNER_TEMP/pgo-optimised/aarch64-unknown-linux-gnu/semaffore" | tee "$RUNNER_TEMP/pgo-numbers-arm64.txt"
       - name: Say that there are no numbers, when measuring did not finish
         if: steps.measure.outcome == 'failure'
@@ -814,8 +811,7 @@ jobs:
           pattern: pgo-numbers-*
           path: ${{ runner.temp }}/pgo-numbers
           merge-multiple: true
-      # inline until toolkit can write it (issue draft "Write the release notes footer and prepare a prebuilt GoReleaser
-      # run")
+      # inline until toolkit can write it (BlackbirdWorks/toolkit#31)
       - name: Write the numbers as the footer of the release notes
         run: |
           {
