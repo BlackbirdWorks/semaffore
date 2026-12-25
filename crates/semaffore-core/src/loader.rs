@@ -150,6 +150,8 @@ fn told_as<'a>(name: &'a str, problem: &'a Problem) -> (&'a str, String) {
     let part = name
         .strip_prefix(file)
         .and_then(|rest| rest.strip_prefix(" / "));
+    // semaphore names a prefix entry by its kind alone; the log names the prefix too
+    let part = problem.prefix_of.or(part);
     let reason = part.map_or_else(
         || problem.reason.clone(),
         |part| format!("{part}: {}", problem.reason),
@@ -192,6 +194,8 @@ struct Problem {
     flag_set: Option<String>,
     /// The label of the flag set file that names the file (a child only).
     owner: Option<String>,
+    /// The kind of a `prefix:` entry that cannot be listed.
+    prefix_of: Option<&'static str>,
     /// The kind of the file and its identity, for [`Loader::check`] to read it again.
     object: Option<(FileKind, ObjectId)>,
 }
@@ -2395,6 +2399,7 @@ impl Loader {
                 kept,
                 flag_set: None,
                 owner: None,
+                prefix_of: None,
                 object: Some((FileKind::Set, id.clone())),
             },
         );
@@ -2450,7 +2455,7 @@ impl Loader {
     fn note_unlisted_entry(
         &mut self,
         owner: &Owner<'_>,
-        of: &str,
+        of: &'static str,
         id: &ObjectId,
         (prefix, kept): (Option<&SourceError>, bool),
     ) {
@@ -2468,13 +2473,10 @@ impl Loader {
             kept,
             flag_set: Some(owner.set_name.to_owned()),
             owner: Some(owner.set_label.to_owned()),
+            prefix_of: prefix.map(|_| of),
             object: None,
         };
-        let name = if prefix.is_some() {
-            format!("{} / {of}", owner.set_label)
-        } else {
-            child_label(owner, of, id)
-        };
+        let name = child_label(owner, of, id);
         self.unlisted_problems.insert(name.clone());
         self.pass_problems.entry(name).or_insert(problem);
     }
@@ -2496,6 +2498,7 @@ impl Loader {
                 kept,
                 flag_set: Some(owner.set_name.to_owned()),
                 owner: Some(owner.set_label.to_owned()),
+                prefix_of: None,
                 object: Some((of, id.clone())),
             },
         );
@@ -4249,6 +4252,7 @@ impl Loader {
             kept: self.held_of(def).is_some(),
             flag_set: Some(def.name.clone()),
             owner: Some(def.label.clone()),
+            prefix_of: None,
             object: None,
         };
         self.note(def.label.clone(), problem);
@@ -4288,6 +4292,7 @@ impl Loader {
                     kept: self.held_of(def).is_some(),
                     flag_set: Some(owner.set_name.to_owned()),
                     owner: Some(owner.set_label.to_owned()),
+                    prefix_of: None,
                     object: None,
                 };
                 self.note(child_label(owner, kind, &id), problem);
@@ -4934,6 +4939,7 @@ impl Loader {
                     kept,
                     flag_set: Some(def.name.clone()),
                     owner: None,
+                    prefix_of: None,
                     object: None,
                 },
             );
