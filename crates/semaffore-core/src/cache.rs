@@ -179,13 +179,17 @@ impl Backoff {
     }
 }
 
-/// Does `saved` accept an API key for a flag set that `now` does not?
+/// Does `saved` accept a request for a flag set, by an API key or without one, that `now` does not?
 fn holds_removed_key(saved: &[Arc<SetRecord>], now: &[Arc<SetRecord>]) -> bool {
     saved.iter().any(|old| {
         let kept = now.iter().find(|set| set.id == old.id);
-        old.api_keys
-            .iter()
-            .any(|key| kept.is_none_or(|set| !set.api_keys.contains(key)))
+        // no keys: the flag set is public
+        let closed = old.api_keys.is_empty() && kept.is_some_and(|set| !set.api_keys.is_empty());
+        closed
+            || old
+                .api_keys
+                .iter()
+                .any(|key| kept.is_none_or(|set| !set.api_keys.contains(key)))
     })
 }
 
@@ -216,9 +220,9 @@ pub(crate) async fn run_writer(
         // bound, it is served no more and leaves the copy too, as in semaphore. Only a save that fails leaves an older
         // copy: it is tried again after 0, 1, 3, 7 ... passes, at most `MOST_PASSES` apart, while the content stays the
         // same, at once when the content changes and always at the stop; content that no try can save waits for a
-        // change. A copy that holds an API key that is served no more is not held back: it is tried at every pass, so
-        // the key leaves the disk as soon as the disk works. (semaphore does not wait for an unread source either,
-        // #838.)
+        // change. A copy that holds an API key that is served no more, or a public flag set that now asks for a key, is
+        // not held back: it is tried at every pass, so it is replaced as soon as the disk works. (semaphore does not
+        // wait for an unread source either, #838.)
         let now: Vec<Arc<SetRecord>> = registry
             .load()
             .sets()

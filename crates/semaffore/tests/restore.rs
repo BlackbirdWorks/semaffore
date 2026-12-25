@@ -3030,11 +3030,21 @@ impl SnapshotCache for Switched {
 async fn a_copy_that_holds_a_removed_key_is_saved_at_every_pass() {
     const PASSES: u64 = 20;
     let keyed = |key: &str| format!("apiKeys: [{key}]\nflags:\n  - key: f.yaml\n");
-    for (name, key, least, most) in [
-        ("a removed key", "set-b", PASSES - 2, PASSES + 4),
-        ("the same keys", "set-a, set-b", 1, 9),
+    for (name, first_file, key, least, most) in [
+        ("a removed key", None, "set-b", PASSES - 2, PASSES + 4),
+        (
+            "public turned keyed",
+            Some("public: true\nflags:\n  - key: f.yaml\n"),
+            "set-b",
+            PASSES - 2,
+            PASSES + 4,
+        ),
+        ("the same keys", None, "set-a, set-b", 1, 9),
     ] {
         let (files, cache) = source(false);
+        if let Some(text) = first_file {
+            put(&files, "one/a.yaml", text);
+        }
         let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
         let saves = Arc::new(AtomicUsize::new(0));
         let failing = Arc::new(AtomicBool::new(false));
