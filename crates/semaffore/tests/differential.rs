@@ -3220,6 +3220,32 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
     seen
 }
 
+/// The case of a restored `flags` block whose read hangs: the one in which semaphore has two answers.
+const RESTORED_HUNG_BLOCK: &str = "restored, the read hangs";
+
+/// What the relay of `seen` answers for the flag, and how many flag sets `/info` counts.
+fn served_of(seen: &Value) -> (Option<u64>, Option<u64>) {
+    (seen["eval"].as_u64(), seen["info"]["flagSets"].as_u64())
+}
+
+/// A restored `flags` block whose read hangs. At the start bound semaphore `Consumer.Run` handles the timer of the
+/// bound or the end of the pass that the bound cut, whichever it finds first. A block alone is no expected source
+/// (`sourcesOf`), so with the timer first `decide` finds nothing incomplete and drops the restored copy: the usual
+/// order, and the answer of this relay. On a busy machine the pass can wait in the channel by the time the timer is
+/// seen; `settleBuffered` then takes it first and the copy stays (`onUnreadable`).
+fn compare_restored_hung_block(go: &[Value], ours: &[Value]) {
+    assert_eq!(served_of(&ours[1]), (Some(401), Some(0)), "at the bound");
+    assert_eq!(served_of(&ours[2]), (Some(200), Some(1)), "the next pass");
+    if go[1]["info"]["invalid"][0]["keptPrevious"] == true {
+        eprintln!("semaphore handled the cut pass before the timer of the start bound");
+        assert_eq!(ours[0], go[0], "before the bound");
+        assert_eq!(served_of(&go[1]), (Some(200), Some(1)), "semaphore kept");
+        assert_eq!(served_of(&go[2]), (Some(200), Some(1)), "semaphore kept");
+    } else {
+        assert_eq!(ours, go, "{RESTORED_HUNG_BLOCK}");
+    }
+}
+
 fn without_go_image() -> bool {
     let missing = !image_present(GO_RELAY_IMAGE);
     if missing {
@@ -3261,11 +3287,7 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
         places: ONE_SOURCE_POLLED,
     };
     for case in [
-        case(
-            "restored, the read hangs",
-            true,
-            Fault::Hang("/diff/flags.yaml"),
-        ),
+        case(RESTORED_HUNG_BLOCK, true, Fault::Hang("/diff/flags.yaml")),
         case("restored, the store refuses", true, Fault::Refuse("/diff")),
         case(
             "cold, the read hangs",
@@ -3309,7 +3331,11 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
             );
             answers.push(under_fault(&mut behind, &side, &case).await);
         }
-        assert_eq!(answers[1], answers[0], "{}", case.name);
+        if case.name == RESTORED_HUNG_BLOCK {
+            compare_restored_hung_block(&answers[0], &answers[1]);
+        } else {
+            assert_eq!(answers[1], answers[0], "{}", case.name);
+        }
     }
 }
 
