@@ -1248,15 +1248,29 @@ impl Segments {
                 table.answered.insert(name.clone());
             }
         }
+        self.keep_said(segs, &failed, &unsupported, &seen);
+        table.seen.extend(seen);
+        table.failed.extend(failed);
+        table.bad.extend(bad);
+    }
+
+    /// Keeps what a read of the metadata answered for the snapshots that follow each key: what a lookup read is as
+    /// new as what a snapshot read.
+    fn keep_said(
+        &self,
+        segs: &Keys,
+        failed: &HashSet<String>,
+        unsupported: &HashMap<String, Option<u64>>,
+        seen: &HashMap<String, SdkMeta>,
+    ) {
         for (name, key) in segs.iter().filter(|(name, _)| !failed.contains(name)) {
-            // what a lookup read is as new as what a snapshot read: it is kept for the snapshots that follow the key
-            let cell = match self.snapshots.get(name) {
-                Some(snap) => Some(snap.said(key)),
-                None => self
-                    .lookups
-                    .get(name)
-                    .and_then(|seg| seg.state.live_said(key)),
-            };
+            let cell = self.snapshots.get(name).map_or_else(
+                || {
+                    let lookup = self.lookups.get(name)?;
+                    lookup.state.live_said(key)
+                },
+                |snap| Some(snap.said(key)),
+            );
             if let Some(cell) = cell {
                 let said = if unsupported.contains_key(name) {
                     Said::Unsupported
@@ -1266,9 +1280,6 @@ impl Segments {
                 *lock(&cell.0) = Some(said);
             }
         }
-        table.seen.extend(seen);
-        table.failed.extend(failed);
-        table.bad.extend(bad);
     }
 
     /// A segment in a format that is not read drops what was answered and held for it, so nothing of it is served;
@@ -1359,13 +1370,8 @@ impl Segments {
             let step_now = self.clock.elapsed();
             // under the lock that a change of format and of version take: one that came while the sets before this one
             // were read is seen here (semaphore `refreshHeldOne`)
-            let epoch = {
-                let due = lock(&seg.hold_due);
-                if seg.unsupported.load(Ordering::Acquire) || due.is_some_and(|due| step_now < due)
-                {
-                    continue;
-                }
-                seg.epoch.load(Ordering::Acquire)
+            let Some(epoch) = seg.due_epoch(step_now) else {
+                continue;
             };
             let read = self.read_whole(seg).await;
             reads = reads.saturating_add(1);

@@ -960,9 +960,6 @@ impl UnreadConnections {
 
     fn note(&mut self, connection: &str, error: Option<&SourceError>) {
         match error {
-            None => {
-                self.answered.insert(connection.to_owned());
-            }
             Some(SourceError::Failed { detail }) => {
                 self.down
                     .entry(connection.to_owned())
@@ -973,7 +970,8 @@ impl UnreadConnections {
                 *count = count.saturating_add(1);
             }
             // the store answered for the object: a problem of the file, not silence (semaphore `tally.answer`)
-            Some(
+            None
+            | Some(
                 SourceError::NotFound
                 | SourceError::BadKey
                 | SourceError::TooLarge

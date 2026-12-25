@@ -284,6 +284,7 @@ async fn a_round_ends_at_the_first_unanswered_call_and_the_next_takes_the_other_
 const ONE: &str = "segments:\n  - {name: s, connection: v, mode: lookup}\n";
 const TWO: &str = "segments:\n  - {name: s, connection: v, mode: lookup}\n  - {name: t, connection: v, mode: lookup}\n";
 
+#[cfg(test)]
 /// Start a holder step whose first read the store holds back, give every segment the metadata `then`, and let go.
 async fn overtaken(yaml: &str, then: MetaRead, down: bool) -> (usize, u64) {
     let store = store_of(&["alice"]);
@@ -305,9 +306,10 @@ async fn overtaken(yaml: &str, then: MetaRead, down: bool) -> (usize, u64) {
     segments.follow_meta().await;
     store.set_down(down);
     store.let_go();
-    (step.await.expect("the step ends"), store.set_reads())
+    (step.await.unwrap(), store.set_reads())
 }
 
+#[cfg(test)]
 fn announced(version: i64) -> MetaRead {
     MetaRead::Found(SdkMeta {
         version: Some(version),

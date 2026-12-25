@@ -451,6 +451,15 @@ struct HeldSet {
 
 impl LookupSegment {
     /// May the segment hold its set whole? The set layout, a cache, and the setting.
+    /// The generation to read the held set in; `None` when it is not due, or its format is not read.
+    fn due_epoch(&self, now: Duration) -> Option<u64> {
+        let due = lock(&self.hold_due);
+        let skip = self.unsupported.load(Ordering::Acquire) || due.is_some_and(|due| now < due);
+        let epoch = (!skip).then(|| self.epoch.load(Ordering::Acquire));
+        drop(due);
+        epoch
+    }
+
     fn holds(&self) -> bool {
         self.spec.hold && self.spec.layout == Layout::Set && self.spec.max_entries > 0
     }
