@@ -610,7 +610,6 @@ async fn bind_or_stop(
     }
 }
 
-/// The bounds in force, as the start line names them.
 /// The names of the segment connections, and what follows the members that their loads install.
 fn segment_followers(parts: &Parts) -> (Vec<String>, crate::streaming::Members) {
     let setup = &parts.segment_setup;
@@ -621,6 +620,7 @@ fn segment_followers(parts: &Parts) -> (Vec<String>, crate::streaming::Members) 
     (setup.stores.keys().cloned().collect(), members)
 }
 
+/// The bounds in force, as the start line names them.
 fn bounds_of(parts: &Parts) -> Bounds {
     Bounds {
         start_timeout: parts.start_timeout,

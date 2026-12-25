@@ -8,6 +8,8 @@ segments into the rules of the flag, for a flag set with an API key. A flag is s
 its metadata `semaphore_in_process_refused`, when:
 
 - it uses a lookup segment,
+- it uses a snapshot segment that has an `onError` other than `notMember`, whose ids the relay normalizes, that is not
+  loaded yet, or that has an id over the longest id that is looked up,
 - it is in a public flag set (members are never given to callers without a key),
 - a bound below is passed, or
 - it holds an integer outside the 32-bit range.

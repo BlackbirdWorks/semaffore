@@ -42,7 +42,7 @@ fail() {
 into() {
   local out=$1
   shift
-  "$@" >"$out" || rm -f "$out"
+  "$@" >"$out" || { rm -f "$out"; return 1; }
 }
 
 # compare <recorded file> <new file>
@@ -158,13 +158,13 @@ compare "$config/bootstrap_rows.jsonl" "$new/bootstrap_rows.jsonl"
 if (cd "$tree" && go build -o "$work/relay" ./cmd/relayproxy); then
   mkdir "$work/set_file" "$work/flag_matrix" "$work/http" "$new/http"
   python3 -I -B "$tools/set_file/set_file.py" "$work/relay" "$work/set_file" "$new/set_file_rows.jsonl" ||
-    fail "tools/golden/set_file did not run"
+    { fail "tools/golden/set_file did not run"; rm -f "$new/set_file_rows.jsonl"; }
   compare "$config/set_file_rows.jsonl" "$new/set_file_rows.jsonl"
   python3 -I -B "$tools/flag_matrix/flag_matrix.py" "$work/relay" "$work/flag_matrix" "$new/flag_matrix_rows.jsonl" ||
-    fail "tools/golden/flag_matrix did not run"
+    { fail "tools/golden/flag_matrix did not run"; rm -f "$new/flag_matrix_rows.jsonl"; }
   compare "$eval_rows/flag_matrix_rows.jsonl" "$new/flag_matrix_rows.jsonl"
   python3 -I -B "$tools/http/http_parity.py" "$work/relay" "$work/http" "$new/http" ||
-    fail "tools/golden/http did not run"
+    { fail "tools/golden/http did not run"; rm -rf "$new/http"; }
   for file in if_none_match.jsonl unauthorized.jsonl; do
     compare "$relay/$file" "$new/http/$file"
   done
