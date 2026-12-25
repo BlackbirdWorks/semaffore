@@ -1266,11 +1266,20 @@ impl Bootstrap {
             .flatten()
             .filter_map(|(name, _)| name.as_str())
             .collect();
-        let mut judged = standing.unwrap_or_else(|| parsed.clone());
-        let (overridden, sources) = overrides.apply(&mut judged);
-        overrides.apply(&mut parsed);
+        // of the reading with stand-ins only the rules of what is written together are taken
+        let mut written = standing.unwrap_or_else(|| parsed.clone());
+        let (_, written_sources) = overrides.apply(&mut written);
+        let (refused, rules) = written.validate_all(true, &declared);
+        let together: Vec<String> = refused
+            .into_iter()
+            .chain(rules)
+            .map(|error| error.naming(&written_sources).to_string())
+            .map(|line| written_places(&line, &rule_places))
+            .filter(|line| of_presence(line) && !line.contains(UNWRITTEN))
+            .collect();
+        let (overridden, sources) = overrides.apply(&mut parsed);
         errs.extend(overridden);
-        let (refused, rules) = judged.validate_all(true, &declared);
+        let (refused, rules) = parsed.validate_all(true, &declared);
         errs.extend(refused);
         errs.extend(rules);
         // the rule reads the two lists of sources: it says nothing of a list that is written and not read
@@ -1279,27 +1288,34 @@ impl Bootstrap {
                 .iter()
                 .any(|block| path == block || within(path, &format!("{block}.sources")))
         });
-        if !judged.has_flag_sources() && !sources_lost && !cut {
+        if !parsed.has_flag_sources() && !sources_lost && !cut {
             errs.push(ConfigError::invalid(
                 "flagSets",
                 "the bootstrap file has neither flagSets.sources nor flags.sources",
             ));
         }
         // the reader names no path for a connection that is not declared
-        let unknown: Vec<String> = judged
+        let unknown: Vec<String> = parsed
             .connection_refs()
-            .filter(|(_, name)| !judged.connections.contains_key(*name) && !declared.contains(name))
+            .filter(|(_, name)| !parsed.connections.contains_key(*name) && !declared.contains(name))
             .filter(|(_, name)| *name != UNWRITTEN)
-            .map(|(path, _)| written_places(&path, &rule_places))
+            .map(|(path, _)| written_places(&path, &places))
             .collect();
         let lines = ConfigError::lines_of_paths(text, unknown.iter().map(String::as_str));
         let mut unknown = unknown.into_iter().zip(lines);
         let no_connections = lost.iter().any(|path| path == "connections");
-        let rules = errs
+        let mut rules: Vec<String> = errs
             .into_iter()
             .map(|error| error.naming(&sources).to_string())
-            .map(|line| written_places(&line, &rule_places))
-            .filter(|line| !line.contains(UNWRITTEN) && !unjudged(line, &lost))
+            .map(|line| written_places(&line, &places))
+            .filter(|line| {
+                !line.contains(UNWRITTEN)
+                    && if of_presence(line) {
+                        together.contains(line)
+                    } else {
+                        !unjudged(line, &lost)
+                    }
+            })
             .filter_map(|line| {
                 if !line.starts_with("connection: ") {
                     return Some(line);
@@ -1311,6 +1327,9 @@ impl Bootstrap {
                 }
             })
             .collect();
+        // one that only the stand-ins show
+        let shown: BTreeSet<String> = rules.iter().cloned().collect();
+        rules.extend(together.into_iter().filter(|line| !shown.contains(line)));
         if let Some(tree) = &tree {
             parsed.finish(tree);
         }
@@ -1949,20 +1968,22 @@ fn within(path: &str, part: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
 }
 
-/// Is the rule of `line` about something that is not read?
-fn unjudged(line: &str, lost: &[String]) -> bool {
-    let (path, what) = line.split_once(": ").unwrap_or((line, ""));
-    // a rule of what is written together stands whatever the values are
-    let presence = [
+/// Is `line` of a rule that reads only which values are written together, so that it holds whatever they are?
+fn of_presence(line: &str) -> bool {
+    [
         "a secret takes exactly one",
         "go together",
         "only without",
         "key not allowed here",
         "exactly one of key and prefix",
-    ];
-    if presence.iter().any(|words| what.contains(words)) {
-        return false;
-    }
+    ]
+    .iter()
+    .any(|words| line.contains(words))
+}
+
+/// Is the rule of `line` about something that is not read?
+fn unjudged(line: &str, lost: &[String]) -> bool {
+    let (path, what) = line.split_once(": ").unwrap_or((line, ""));
     if lost.iter().any(|at| within(path, at)) {
         return true;
     }
@@ -2001,7 +2022,7 @@ fn unjudged(line: &str, lost: &[String]) -> bool {
     if what.contains("needs addresses or sentinel") {
         return field("addresses") || field("sentinel");
     }
-    if what.contains("without a leading slash") {
+    if what.contains("exactly one of key and prefix") || what.contains("without a leading slash") {
         return field("key") || field("prefix");
     }
     if what.starts_with("same connection and prefix") {
