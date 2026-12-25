@@ -181,7 +181,16 @@ const OTEL_TARGETS: [&str; 7] = [
     "opentelemetry_proto",
 ];
 
-fn logging(bootstrap: &Bootstrap, program: &mut Program) {
+/// Who writes the log lines.
+#[derive(Clone, Copy)]
+enum LogWriter {
+    /// The writer thread, which the program keeps and stops.
+    Queued,
+    /// The thread that logs, straight to standard error: nothing to keep.
+    Caller,
+}
+
+fn logging(bootstrap: &Bootstrap, writer: LogWriter, program: &mut Program) {
     let level = match bootstrap
         .observability
         .logging
@@ -199,13 +208,20 @@ fn logging(bootstrap: &Bootstrap, program: &mut Program) {
         .and_then(|l| l.format)
         .unwrap_or(LogFormat::Json);
     // semaphore writes its log on standard error; a logger is set once, and a second set (tests) is not an error
-    // the line is queued and written by a thread of the writer, so that no request waits for the reader
-    let output = logs::Output::new(io::stderr(), logs::QUEUED_LINES);
-    let set = tracing_subscriber::registry()
-        .with(logs::layer(format, output.writer()).with_filter(log_filter(level)))
-        .try_init();
-    if set.is_ok() {
-        program.log = Some(output);
+    let registry = tracing_subscriber::registry();
+    match writer {
+        // the line is queued and written by a thread of the writer, so that no request waits for the reader
+        LogWriter::Queued => {
+            let output = logs::Output::new(io::stderr(), logs::QUEUED_LINES);
+            let layer = logs::layer(format, output.writer()).with_filter(log_filter(level));
+            if registry.with(layer).try_init().is_ok() {
+                program.log = Some(output);
+            }
+        }
+        LogWriter::Caller => {
+            let layer = logs::layer(format, io::stderr).with_filter(log_filter(level));
+            let _already_set = registry.with(layer).try_init();
+        }
     }
     if let Some(allocator) = program.allocator {
         tracing::info!(allocator, "memory allocator");
@@ -340,10 +356,21 @@ pub async fn run_with(
 ) -> Result<(), RunError> {
     // a caller of the library chose its own allocator, which the relay cannot see
     let mut program = Program::default();
-    Box::pin(run_logged(&mut program, config, overrides, variables, var)).await
+    // the logger of the process stays after this returns, so its writer is standard error itself: a writer thread would
+    // be stopped with the return, and every later line of the caller lost
+    Box::pin(run_logged(
+        &mut program,
+        LogWriter::Caller,
+        config,
+        overrides,
+        variables,
+        var,
+    ))
+    .await
 }
 
-/// [`run_with`] for a program: the start log names its allocator, and it keeps the writer of the log.
+/// [`run_with`] for a program: the start log names its allocator, its lines are queued for a writer thread, and the
+/// program keeps that writer.
 ///
 /// ```no_run
 /// use semaffore_config::Overrides;
@@ -374,7 +401,15 @@ pub async fn run_announcing(
     variables: &Variables,
     var: Arc<Lookup>,
 ) -> Result<(), RunError> {
-    Box::pin(run_logged(program, config, overrides, variables, var)).await
+    Box::pin(run_logged(
+        program,
+        LogWriter::Queued,
+        config,
+        overrides,
+        variables,
+        var,
+    ))
+    .await
 }
 
 /// What the program that runs the relay says of itself, and what the relay hands back to it.
@@ -394,6 +429,7 @@ pub struct Program {
 /// The run of [`run_with`] and [`run_announcing`].
 async fn run_logged(
     program: &mut Program,
+    writer: LogWriter,
     config: &Path,
     overrides: &Overrides,
     variables: &Variables,
@@ -401,7 +437,7 @@ async fn run_logged(
 ) -> Result<(), RunError> {
     let text = tokio::fs::read_to_string(config).await?;
     let bootstrap = Bootstrap::from_yaml_with(&text, overrides)?;
-    logging(&bootstrap, program);
+    logging(&bootstrap, writer, program);
     // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
     let hangup = signal(SignalKind::hangup());
     offline_rules(&bootstrap).await?;
