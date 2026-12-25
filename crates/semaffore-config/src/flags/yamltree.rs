@@ -26,7 +26,7 @@ pub(super) use tolerant::fields_of;
 mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
-use crate::error::{ConfigError, KEY_NOT_ALLOWED, ReadFault, YamlError, below_secret};
+use crate::error::{ConfigError, ReadFault, YamlError};
 use crate::{ANY_KEYS, ENRICHMENT, MEMBER, UNWRITTEN, shown_key};
 pub(super) use json::is_json;
 
@@ -1759,10 +1759,10 @@ fn told_fault(mut marked: Marked, bootstrap: bool) -> ConfigError {
     }
     let mut message = path_text(&marked.path);
     let mut told = YamlError::told(&message, &marked.error.to_string());
-    let (kept, cut) = below_secret(&message);
+    let (kept, cut) = YamlError::below_secret(&message);
     if cut {
         message = kept.to_owned();
-        KEY_NOT_ALLOWED.clone_into(&mut told);
+        YamlError::KEY_NOT_ALLOWED.clone_into(&mut told);
     }
     if !message.is_empty() {
         message.push_str(": ");
@@ -1965,14 +1965,13 @@ impl Tree {
                             more = true;
                         } else {
                             let line = self.place(*key).0;
-                            let mut path = self.path_of(&steps, above, (*key, hidden));
-                            let mut fault = "the key is written twice";
-                            if let (kept, true) = below_secret(&path)
-                                && hidden
-                            {
-                                path = kept.to_owned();
-                                fault = "a key there is not allowed: it is written twice";
-                            }
+                            let path = self.path_of(&steps, above, (*key, hidden));
+                            let (path, fault) = match YamlError::below_secret(&path) {
+                                (kept, true) if hidden => {
+                                    (kept, "a key there is not allowed: it is written twice")
+                                }
+                                _ => (path.as_str(), "the key is written twice"),
+                            };
                             told.push(format!("{path}: {fault} at line {line}"));
                         }
                     }

@@ -11,7 +11,7 @@ use super::{
     Id, MAX_DEPTH, MAX_FAULTS, Marked, Node, Notes, Part, Reader, Scalar, ScalarStyle, Tree,
     Values, told_fault, whole_fault,
 };
-use crate::error::{ConfigError, KEY_NOT_ALLOWED, below_secret};
+use crate::error::{ConfigError, YamlError};
 use crate::rules::{Tolerant, written_places};
 use crate::{UNWRITTEN, shown_key};
 
@@ -317,9 +317,9 @@ impl<'t> Reading<'t> {
             && path.starts_with(named)
             && !told.contains("unknown field");
         if buffered {
-            let (path, cut) = below_secret(path);
+            let (path, cut) = YamlError::below_secret(path);
             let not = if cut {
-                format!(": {KEY_NOT_ALLOWED}")
+                format!(": {}", YamlError::KEY_NOT_ALLOWED)
             } else {
                 String::new()
             };
