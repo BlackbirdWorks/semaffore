@@ -192,8 +192,9 @@ open streams and the reconnect window; `/info` of the ops listener shows the cou
 - Each client has at most one waiting event, the newest. A client that takes no write for 10 s is closed.
 - A stream whose key was removed gets no further event and ends at once, also when a write to it waits.
 
-`GET /stream/v1/ws/flag/change`, and the older `/ws/v1/flag/change`, send the names of the changed flags over a
-WebSocket, as semaphore does. It is on by default; `server.streams.websocket: false` removes both routes.
+`GET /stream/v1/ws/flag/change` sends the names of the changed flags over a WebSocket, as semaphore does. It is on by
+default; `server.streams.websocket: false` removes the route. semaphore's deprecated `/ws/v1/flag/change` is not
+served.
 
 - A browser may connect from the relay's own origin and from those of `server.streams.allowedOrigins` (`*` for all).
 - The relay pings every second and closes a client that sends no pong for 60 s, one that takes no write for 10 s, one

@@ -729,3 +729,20 @@ fn a_list_for_in_process_evaluation_is_told_with_the_faults_after_it() {
     assert_eq!(got[0], "server.inProcessEvaluation: expected struct");
     assert!(got[1].contains("server.collector.maxEvents"), "{got:?}");
 }
+
+/// Semaphore `normalizeOrigin`: the host is compared as written, so it is kept as written and not read as an address.
+#[test]
+fn an_allowed_origin_is_kept_as_semaphore_writes_it() {
+    let file = "version: 2\nconnections:\n  c: {type: file, path: flags}\nflagSets:\n  sources:\n    \
+        - {connection: c, prefix: flagsets/}\nserver:\n  \
+        streams: {allowedOrigins: [\"HTTP://127.1:80\", \"https://[::0001]:443\", \"https://App.Example:8443\"]}\n";
+    let file = semaffore_testhelpers::bootstrap(file).expect("a good file");
+    assert_eq!(
+        file.server.streams.allowed_origins(),
+        [
+            "http://127.1",
+            "https://[::0001]",
+            "https://app.example:8443"
+        ]
+    );
+}

@@ -2171,15 +2171,13 @@ async fn sse_alike(streams: &mut [Blocks], what: &str) -> String {
         .to_owned()
 }
 
-/// The next message of each socket, the same from both relays on each of the two paths.
+/// The next message of each socket, the same from both relays.
 async fn sockets_alike(sockets: &mut [WebSocket], what: &str) {
     let mut told = Vec::new();
     for socket in sockets {
         told.push(web_socket_text(socket, what).await);
     }
-    // go and semaffore, for each of the two paths
     assert_eq!(told[1], told[0], "{what}");
-    assert_eq!(told[3], told[2], "{what}");
     assert!(told[0].contains("\"f\""), "{what}: {}", told[0]);
 }
 
@@ -2306,28 +2304,21 @@ async fn both_relays_stream_changes_alike() {
     assert_eq!(opened[1], opened[0], "open");
 
     let mut sockets = Vec::new();
-    for socket_path in ["/stream/v1/ws/flag/change", "/ws/v1/flag/change"] {
-        let mut told = Vec::new();
-        for port in ports {
-            let refused = [
-                (String::new(), None),
-                (decode(WRONG_B64), None),
-                (tenant.clone(), Some("https://other.example")),
-            ];
-            let mut seen = Vec::new();
-            for (key, origin) in refused {
-                let answer = web_socket(port, socket_path, &key, origin).await;
-                seen.push(answer.expect_err("refused"));
-            }
-            let (socket, headers) = web_socket(port, socket_path, &tenant, None)
-                .await
-                .expect("connected");
-            seen.push((101, headers));
-            sockets.push(socket);
-            told.push(seen);
+    let mut refusals = Vec::new();
+    for port in ports {
+        let refused = [
+            (String::new(), None),
+            (decode(WRONG_B64), None),
+            (tenant.clone(), Some("https://other.example")),
+        ];
+        let mut seen = Vec::new();
+        for (key, origin) in refused {
+            seen.push(web_socket(port, &key, origin).await.expect_err("refused"));
         }
-        assert_eq!(told[1], told[0], "{socket_path}");
+        sockets.push(web_socket(port, &tenant, None).await.expect("connected"));
+        refusals.push(seen);
     }
+    assert_eq!(refusals[1], refusals[0], "WebSocket refusals");
 
     // a relay that loads the file after its date has passed stamps the change and has no step left to tell: the run is
     // made again with a fresh date until both loaded it in time
@@ -2410,15 +2401,14 @@ async fn both_relays_stream_changes_alike() {
 type WebSocket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// Open the WebSocket: the socket with its deprecation headers, or the status and body of the refusal.
+/// Open the WebSocket: the socket, or the status and body of the refusal.
 async fn web_socket(
     port: u16,
-    path: &str,
     key: &str,
     origin: Option<&str>,
-) -> Result<(WebSocket, String), (u16, String)> {
+) -> Result<WebSocket, (u16, String)> {
     use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
-    let mut request = format!("ws://127.0.0.1:{port}{path}")
+    let mut request = format!("ws://127.0.0.1:{port}/stream/v1/ws/flag/change")
         .into_client_request()
         .unwrap();
     let headers = request.headers_mut();
@@ -2428,10 +2418,7 @@ async fn web_socket(
         }
     }
     match tokio_tungstenite::connect_async(request).await {
-        Ok((socket, answer)) => {
-            let header = |name| format!("{:?}", answer.headers().get(name));
-            Ok((socket, header("deprecation") + &header("link")))
-        }
+        Ok((socket, _)) => Ok(socket),
         Err(tokio_tungstenite::tungstenite::Error::Http(answer)) => {
             let body = answer.body().clone().unwrap_or_default();
             let body = String::from_utf8_lossy(&body).into_owned();

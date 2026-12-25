@@ -225,7 +225,7 @@ where
                 match *route {
                     FLAG_CONFIGURATION => self.in_process,
                     sse::PATH => self.sse,
-                    ws::PATH | ws::LEGACY_PATH => self.websocket,
+                    ws::PATH => self.websocket,
                     _ => true,
                 }
             }),

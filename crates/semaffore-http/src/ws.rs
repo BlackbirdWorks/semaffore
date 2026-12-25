@@ -10,11 +10,12 @@ use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{FromRequestParts, Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dashmap::DashMap;
+use semaffore_config::normal_origin;
 use semaffore_core::changes::{Change, ChangeLane, Difference};
 use semaffore_core::state::Registry;
 use semaffore_stream::limiter::Slot;
@@ -22,7 +23,6 @@ use serde::{Serialize, Serializer};
 use tokio::sync::{broadcast, watch};
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite;
-use url::Url;
 
 use crate::listen::OverTls;
 use crate::server::AppState;
@@ -30,9 +30,6 @@ use crate::streams::OpenStream;
 
 /// The path of the change stream.
 pub const PATH: &str = "/stream/v1/ws/flag/change";
-
-/// The older path of the same stream.
-pub const LEGACY_PATH: &str = "/ws/v1/flag/change";
 
 /// The changes that may wait for one client (semaphore `WebsocketQueueDepth`). A change is a difference, so it can be
 /// neither skipped nor merged once sent on: a client that falls further behind is closed.
@@ -213,22 +210,6 @@ pub struct WsSettings {
     pub debug: bool,
 }
 
-/// An origin of the shape `scheme://host[:port]` with `http` or `https`, nothing more.
-fn origin_url(origin: &str) -> Option<Url> {
-    // the strict parser first: the URL parser drops tabs and reads `\` as `/`, which Go refuses
-    origin.parse::<Uri>().ok()?;
-    let url = Url::parse(origin).ok()?;
-    let plain = matches!(url.scheme(), "http" | "https")
-        && url.has_host()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && url.path() == "/"
-        && !origin.ends_with('/')
-        && url.query().is_none()
-        && url.fragment().is_none();
-    plain.then_some(url)
-}
-
 /// Whether a request with this `Origin` may open the stream.
 ///
 /// As semaphore `checkOrigin`: none (not a browser), a listed
@@ -253,36 +234,37 @@ pub fn origin_allowed(
     let Some(origin) = origin.filter(|origin| !origin.is_empty()) else {
         return true;
     };
-    let url = origin_url(origin);
-    let normal = url.as_ref().map_or_else(
-        || origin.to_lowercase(),
-        |url| url.origin().ascii_serialization(),
-    );
-    if allowed.iter().any(|one| one == "*" || *one == normal) {
+    let normal = normal_origin(origin);
+    let listed = normal.clone().unwrap_or_else(|| origin.to_lowercase());
+    if allowed.iter().any(|one| one == "*" || *one == listed) {
         return true;
     }
-    let (Some(url), Some(host)) = (url, host.filter(|host| !host.is_empty())) else {
+    let (Some(normal), Some(host)) = (normal, host.filter(|host| !host.is_empty())) else {
         return false;
     };
-    if tls && url.scheme() != "https" {
+    let Some((scheme, theirs)) = normal.split_once("://") else {
+        return false;
+    };
+    if tls && scheme != "https" {
         return false;
     }
-    let scheme = if tls { "https" } else { "http" };
-    let Some(own) = origin_url(&format!("{scheme}://{host}")) else {
-        return false;
-    };
-    // the port that is the default of its own scheme is not written on either side
-    url.host_str() == own.host_str() && url.port() == own.port()
+    // the `Host` as an origin of the scheme of the connection writes it: without the default port of that scheme
+    let own = normal_origin(&format!("{}://{host}", if tls { "https" } else { "http" }));
+    own.as_deref()
+        .and_then(|own| own.split_once("://"))
+        .is_some_and(|(_, ours)| ours == theirs)
 }
 
-/// Whether `token` is one of the comma separated values of the headers `name`, without case.
+/// Whether `token` is in the comma separated token lists of the headers `name`, without case. As gorilla
+/// `tokenListContainsValue`, a line is read up to its first element that is no token.
 fn has_token(headers: &HeaderMap, name: &HeaderName, token: &str) -> bool {
-    headers
-        .get_all(name)
-        .iter()
-        .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .any(|part| part.trim().eq_ignore_ascii_case(token))
+    headers.get_all(name).iter().any(|value| {
+        String::from_utf8_lossy(value.as_bytes())
+            .split(',')
+            .map(|part| part.trim_matches([' ', '\t']))
+            .take_while(|part| HeaderName::from_bytes(part.as_bytes()).is_ok())
+            .any(|part| part.eq_ignore_ascii_case(token))
+    })
 }
 
 /// The answer of `http.Error` of Go with the text of the status; a 426 names the protocol, as gorilla does.
@@ -332,25 +314,6 @@ fn checked(request: &Request, allowed: &[String]) -> Result<(), StatusCode> {
     Ok(())
 }
 
-/// The handler of the older path. Its refusals name the newer one; the 101 does not, as in semaphore, whose upgrader
-/// writes the answer of the handshake itself and leaves out the headers set before.
-pub(crate) async fn legacy(state: State<AppState>, request: Request) -> Response {
-    let mut response = events(state, request).await;
-    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
-        return response;
-    }
-    let headers = response.headers_mut();
-    headers.insert(
-        HeaderName::from_static("deprecation"),
-        HeaderValue::from_static("true"),
-    );
-    headers.insert(
-        header::LINK,
-        HeaderValue::from_static("</stream/v1/ws/flag/change>; rel=\"successor-version\""),
-    );
-    response
-}
-
 /// The handler of the stream. The key and the slot were checked ahead of the router.
 pub(crate) async fn events(State(state): State<AppState>, request: Request) -> Response {
     let (Some(stream), Some(ws)) = (
@@ -365,6 +328,7 @@ pub(crate) async fn events(State(state): State<AppState>, request: Request) -> R
     let (mut parts, _) = request.into_parts();
     // gorilla takes a token of a list, the extractor the whole value only
     for (name, token) in [
+        (header::CONNECTION, "upgrade"),
         (header::UPGRADE, "websocket"),
         (header::SEC_WEBSOCKET_VERSION, "13"),
     ] {
@@ -454,16 +418,6 @@ impl Connection {
                     }
                     continue;
                 }
-                received = self.socket.recv() => match received {
-                    Some(Ok(Message::Pong(_))) => {
-                        silent_at = pong_due();
-                        continue;
-                    }
-                    Some(Ok(Message::Close(_))) => return End::Closed,
-                    None => return End::Gone,
-                    Some(Ok(_)) => continue,
-                    Some(Err(error)) => return failed_read(error),
-                },
                 () = tokio::time::sleep_until(silent_at) => return End::Gone,
                 notice = notices.recv() => match notice {
                     Ok(notice) if notice.snapshot < floor => continue,
@@ -475,6 +429,17 @@ impl Connection {
                     Err(broadcast::error::RecvError::Closed) => return End::Away,
                 },
                 _ = pings.tick() => Message::Ping(axum::body::Bytes::new()),
+                // last, so that a client that never stops sending holds back nothing above
+                received = self.socket.recv() => match received {
+                    Some(Ok(Message::Pong(_))) => {
+                        silent_at = pong_due();
+                        continue;
+                    }
+                    Some(Ok(Message::Close(_))) => return End::Closed,
+                    None => return End::Gone,
+                    Some(Ok(_)) => continue,
+                    Some(Err(error)) => return failed_read(error),
+                },
             };
             if let Some(end) = self.send(next).await {
                 return end;

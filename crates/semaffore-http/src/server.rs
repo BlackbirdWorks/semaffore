@@ -413,7 +413,6 @@ impl Shared {
             // so no answer of a keyed route may be kept by a shared cache, whatever the flag sets are
             headers.insert(header::CACHE_CONTROL, PRIVATE);
         }
-        // a stream says `no-cache` alone, as the Go relay answers it
         match cors {
             cors::Request::Simple => cors::grant(headers),
             cors::Request::Preflight(_) => cors::vary_preflight(headers),
@@ -864,7 +863,7 @@ pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
         .or_else(|| match (method, path) {
             (&Method::GET | &Method::HEAD, FLAG_CHANGE) => Some(FLAG_CHANGE),
             (&Method::POST, FLAG_CONFIGURATION) => Some(FLAG_CONFIGURATION),
-            (&Method::GET | &Method::HEAD, _) => [sse::PATH, ws::PATH, ws::LEGACY_PATH]
+            (&Method::GET | &Method::HEAD, _) => [sse::PATH, ws::PATH]
                 .into_iter()
                 .find(|stream| *stream == path),
             _ => None,
@@ -901,11 +900,8 @@ pub fn router(state: AppState) -> MainService<Router> {
         streams.push((sse::PATH, Transport::Sse));
     }
     if ws.is_some() {
-        routes = routes
-            .route(ws::PATH, get(ws::events).fallback(fallback))
-            .route(ws::LEGACY_PATH, get(ws::legacy).fallback(fallback));
+        routes = routes.route(ws::PATH, get(ws::events).fallback(fallback));
         streams.push((ws::PATH, Transport::WebSocket));
-        streams.push((ws::LEGACY_PATH, Transport::WebSocket));
     }
     let service = MainService::keyed(routes.fallback(fallback).with_state(state), &keys);
     match limiter.filter(|_| !streams.is_empty()) {

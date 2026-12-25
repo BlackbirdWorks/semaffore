@@ -159,8 +159,17 @@ async fn the_whole_relay_serves_segments_from_a_replica_only_endpoint() {
         let _ = stopped.await;
     }));
     let http = reqwest::Client::new();
-    let ready = http.get(format!("{base}/readyz")).send().await.unwrap();
-    assert_eq!(ready.status(), 200);
+    // not ready until the first dial of the segment store has an outcome, which a task of its own tells
+    let ready = wait_until(
+        Duration::from_millis(100),
+        Duration::from_secs(30),
+        async || {
+            let answer = http.get(format!("{base}/readyz")).send().await.unwrap();
+            answer.status() == 200
+        },
+    )
+    .await;
+    assert!(ready, "not ready");
     for (user, want) in [("alice", "A"), ("bob", "B")] {
         let answer = http
             .post(format!("{base}/ofrep/v1/evaluate/flags/gated"))

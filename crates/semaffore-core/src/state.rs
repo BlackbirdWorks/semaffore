@@ -8,7 +8,6 @@ use std::borrow::Cow;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
-use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
@@ -296,21 +295,21 @@ struct KeyEntry {
     admin: bool,
 }
 
-/// The keyed hash of the API keys, with a seed that is random for the process: an identifier made of it says nothing
-/// outside this process and cannot be turned back into its key (semaphore `keyHasher`).
-static KEY_HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+/// The keys of the hash of the API keys: random, made with a [`Registry`] and handed from snapshot to snapshot, so an
+/// identifier says nothing outside this process and cannot be turned back into its key (semaphore `keyHasher`).
+#[derive(Debug, Clone, Default)]
+struct KeyHasher(Arc<RandomState>);
 
-/// What an open stream keeps of its API key, in place of the key. It compares across the snapshots of the process.
-#[derive(Clone, Copy)]
-pub struct KeyId(u64);
-
-impl KeyId {
-    /// The identifier of `key`.
-    #[must_use]
-    pub fn of(key: &str) -> Self {
-        Self(KEY_HASHER.hash_one(key))
+impl KeyHasher {
+    fn hash(&self, key: &str) -> u64 {
+        self.0.hash_one(key)
     }
 }
+
+/// What an open stream keeps of its API key, in place of the key ([`Snapshot::key_id`]). It compares across the
+/// snapshots that one [`Registry`] published.
+#[derive(Clone, Copy)]
+pub struct KeyId(u64);
 
 impl std::fmt::Debug for KeyId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -326,6 +325,8 @@ pub struct Snapshot {
     sets: BTreeMap<String, Arc<FlagSetState>>,
     /// Keyed by a randomly seeded hash of the key; the match inside a bucket is constant time (semaphore `keyindex`).
     by_key: HashMap<u64, Vec<KeyEntry>>,
+    /// What `by_key` is keyed with.
+    hasher: KeyHasher,
     /// The bytes of the longest key of `by_key`: a longer one is refused without being hashed, as in Go.
     longest_key: usize,
     public: Option<Arc<FlagSetState>>,
@@ -440,7 +441,9 @@ impl Snapshot {
             }
             for key in &set.api_keys {
                 longest_key = longest_key.max(key.expose().len());
-                let bucket = by_key.entry(KEY_HASHER.hash_one(key.expose())).or_default();
+                let bucket = by_key
+                    .entry(previous.hasher.hash(key.expose()))
+                    .or_default();
                 if !bucket.iter().any(|known| known.key == *key) {
                     bucket.push(KeyEntry {
                         key: key.clone(),
@@ -472,6 +475,7 @@ impl Snapshot {
             number: 0,
             sets: named,
             by_key,
+            hasher: previous.hasher.clone(),
             longest_key,
             public,
             keyless,
@@ -686,11 +690,24 @@ impl Snapshot {
             return None;
         }
         self.by_key
-            .get(&KEY_HASHER.hash_one(key))?
+            .get(&self.hasher.hash(key))?
             .iter()
             .find(|known| constant_time_eq(known.key.expose(), key))
             .filter(|known| !known.admin)
             .map(|known| Arc::clone(&known.set))
+    }
+
+    /// The identifier of `key`, to ask later snapshots of the same [`Registry`] with [`Self::routes_to`].
+    ///
+    /// ```
+    /// use semaffore_core::state::Registry;
+    ///
+    /// let snapshot = Registry::new().load();
+    /// assert!(!snapshot.routes_to(snapshot.key_id("example"), "a"));
+    /// ```
+    #[must_use]
+    pub fn key_id(&self, key: &str) -> KeyId {
+        KeyId(self.hasher.hash(key))
     }
 
     /// Whether the key behind `id` still leads to the flag set `name`: what an open stream asks, which holds no key
@@ -700,7 +717,7 @@ impl Snapshot {
     /// use std::sync::Arc;
     ///
     /// use semaffore_core::rulefail::RuleFailureLog;
-    /// use semaffore_core::state::{FlagSetState, KeyId, Snapshot};
+    /// use semaffore_core::state::{FlagSetState, Snapshot};
     ///
     /// let set = FlagSetState::shared(
     ///     "a".to_owned(),
@@ -710,16 +727,32 @@ impl Snapshot {
     ///     Arc::new(RuleFailureLog::new(Default::default())),
     /// );
     /// let snapshot = Snapshot::new(vec![set]);
-    /// assert!(snapshot.routes_to(KeyId::of("example"), "a"));
-    /// assert!(!snapshot.routes_to(KeyId::of("example"), "b"));
-    /// assert!(!snapshot.routes_to(KeyId::of("other"), "a"));
-    /// assert!(!Snapshot::default().routes_to(KeyId::of("example"), "a"));
+    /// let id = snapshot.key_id("example");
+    /// assert!(snapshot.routes_to(id, "a"));
+    /// assert!(!snapshot.routes_to(id, "b"));
+    /// assert!(!snapshot.routes_to(snapshot.key_id("other"), "a"));
+    /// assert!(!Snapshot::default().routes_to(id, "a"));
     /// ```
     #[must_use]
     pub fn routes_to(&self, id: KeyId, name: &str) -> bool {
         let bucket = self.by_key.get(&id.0).into_iter().flatten();
         let mut held = bucket.filter(|known| !known.admin);
         held.any(|known| known.set.name == name)
+    }
+
+    /// Key the routes with `hasher`: a snapshot that was not made from the one before it has keys of its own.
+    fn rekey(&mut self, hasher: &KeyHasher) {
+        if Arc::ptr_eq(&self.hasher.0, &hasher.0) {
+            return;
+        }
+        for entry in std::mem::take(&mut self.by_key).into_values().flatten() {
+            let bucket = self
+                .by_key
+                .entry(hasher.hash(entry.key.expose()))
+                .or_default();
+            bucket.push(entry);
+        }
+        self.hasher = hasher.clone();
     }
 
     /// Take the admin keys of a publication. The flag set keys among them are marked here, so that a request makes one
@@ -1090,6 +1123,7 @@ impl Registry {
     fn publish(&self, writer: &mut Writer, mut snapshot: Snapshot) {
         let previous = self.load();
         snapshot.number = previous.number.saturating_add(1);
+        snapshot.rekey(&previous.hasher);
         snapshot.guard(Arc::clone(&writer.admin));
         self.tell_collisions(&mut writer.told, &snapshot);
         tell_conflicts(&mut writer.told_conflicts, &snapshot);

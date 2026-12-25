@@ -2808,6 +2808,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "constant_time_eq",
+ "http",
  "jiff",
  "semaffore-rules",
  "semaffore-yaml",
@@ -2917,7 +2918,6 @@ dependencies = [
  "tokio-tungstenite",
  "tower-service",
  "tracing",
- "url",
  "x509-parser",
 ]
 

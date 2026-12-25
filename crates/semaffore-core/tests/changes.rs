@@ -4,6 +4,8 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use proptest::prelude::*;
 use semaffore_config::ApiKey;
 use semaffore_core::changes::{Change, ChangeFeed, ChangeLane, Transport};
@@ -330,5 +332,40 @@ proptest! {
             }
         }
         prop_assert_eq!(&reached, last);
+    }
+}
+
+/// What an open stream keeps of its key asks every snapshot that its registry publishes, also one that was not made
+/// from the snapshot before it; another registry has keys of its own.
+#[test]
+fn a_key_identifier_holds_for_the_publications_of_its_registry() {
+    let decoded = STANDARD.decode("a2V5LW9mLWE=").expect("base64");
+    let key = String::from_utf8(decoded).expect("text");
+    let sets = || {
+        vec![FlagSetState::shared(
+            "a".to_owned(),
+            vec![ApiKey::from(key.clone())],
+            Default::default(),
+            "1".to_owned(),
+            Arc::new(RuleFailureLog::new(Arc::default())),
+        )]
+    };
+    let registry = Registry::new();
+    let id = registry.load().key_id(&key);
+    let other = Registry::new();
+    other.store(Snapshot::new(sets()));
+    for (name, snapshot) in [
+        ("made on its own", Snapshot::new(sets())),
+        (
+            "made from the one before",
+            Snapshot::after(&registry.load(), sets()),
+        ),
+        ("made on its own again", Snapshot::new(sets())),
+    ] {
+        registry.store(snapshot);
+        let published = registry.load();
+        assert!(published.routes_to(id, "a"), "{name}");
+        assert!(published.resolve(&key).is_some(), "{name}");
+        assert!(!other.load().routes_to(id, "a"), "{name}: another registry");
     }
 }

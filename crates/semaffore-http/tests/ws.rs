@@ -19,7 +19,7 @@ mod rows {
     use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
     use semaffore_http::server::{AppState, Settings, router};
     use semaffore_http::ws::{
-        Broadcaster, Closed, LEGACY_PATH, PATH, QUEUE, WsSettings, origin_allowed, publish_changes,
+        Broadcaster, Closed, PATH, QUEUE, WsSettings, origin_allowed, publish_changes,
     };
     use semaffore_stream::limiter::{Caps, Limiter};
     use semaffore_testhelpers::FixedClock;
@@ -143,13 +143,13 @@ mod rows {
             }
         }
 
-        /// The answer to the handshake: the client and the value of the headers asked for, or the status and body.
+        /// The answer to the handshake: the client, or the status and body of the refusal.
         async fn connect(
             &self,
             path: &str,
             key_b64: Option<&str>,
             origin: Option<&str>,
-        ) -> Result<(Client, String), (u16, String)> {
+        ) -> Result<Client, (u16, String)> {
             let mut request = format!("ws://{}{path}", self.address)
                 .into_client_request()
                 .expect("request");
@@ -163,14 +163,7 @@ mod rows {
             }
             let socket = TcpStream::connect(self.address).await.expect("connect");
             match tokio_tungstenite::client_async(request, socket).await {
-                Ok((client, answer)) => {
-                    let header = |name| {
-                        let value = answer.headers().get(name);
-                        value.and_then(|value| value.to_str().ok()).unwrap_or("")
-                    };
-                    let deprecated = format!("{}|{}", header("deprecation"), header("link"));
-                    Ok((client, deprecated))
-                }
+                Ok((client, _)) => Ok(client),
                 Err(Error::Http(answer)) => {
                     let body = answer.body().clone().unwrap_or_default();
                     let body = String::from_utf8_lossy(&body).into_owned();
@@ -181,7 +174,7 @@ mod rows {
         }
 
         async fn client(&self, key_b64: &str) -> Client {
-            let (client, _) = self.connect(PATH, Some(key_b64), None).await.expect("open");
+            let client = self.connect(PATH, Some(key_b64), None).await.expect("open");
             // the registration is made by the task of the connection
             let want = usize::try_from(self.limiter.open()).expect("count");
             until("registered", || self.broadcaster.clients() >= want).await;
@@ -251,22 +244,16 @@ mod rows {
     }
 
     #[tokio::test]
-    async fn both_paths_send_the_names_of_the_changed_flags_of_their_own_flag_set() {
+    async fn a_stream_sends_the_names_of_the_changed_flags_of_its_own_flag_set() {
         let rig = Rig::new();
         let mut a = rig.client(KEY_A_B64).await;
-        let (mut old, deprecated) = rig
-            .connect(LEGACY_PATH, Some(KEY_A_B64), None)
-            .await
-            .expect("open");
         let mut b = rig.client(KEY_B_B64).await;
-        assert_eq!(deprecated, "|", "the 101 of semaphore has neither header");
         rig.store(&["f", "g<&"], 2, 1);
         let want: Result<String, Option<CloseCode>> = Ok(
             "{\"deleted\":{},\"added\":{\"g\\u003c\\u0026\":{}},\"updated\":{\"f\":{}}}\n"
                 .to_owned(),
         );
         assert_eq!(next(&mut a).await, want);
-        assert_eq!(next(&mut old).await, want);
         rig.store(&["f", "g<&"], 2, 3);
         assert_eq!(
             next(&mut b).await,
@@ -310,22 +297,71 @@ mod rows {
             .expect("read");
         assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
         assert!(answer.ends_with("\r\n\r\nBad Request\n"), "{answer}");
-        assert!(!answer.contains("deprecation"), "{answer}");
-        let old = request.replace(PATH, LEGACY_PATH);
-        let mut plain = TcpStream::connect(rig.address).await.expect("connect");
-        tokio::io::AsyncWriteExt::write_all(&mut plain, old.as_bytes())
-            .await
-            .expect("write");
-        let mut answer = String::new();
-        tokio::io::AsyncReadExt::read_to_string(&mut plain, &mut answer)
-            .await
-            .expect("read");
-        for header in [
-            "deprecation: true\r\n",
-            "link: </stream/v1/ws/flag/change>; rel=\"successor-version\"\r\n",
+    }
+
+    /// The Go relay still serves a deprecated path; this relay never did, so it is a path like any unknown one.
+    #[tokio::test]
+    async fn the_deprecated_path_of_the_go_relay_is_an_unknown_path() {
+        let rig = Rig::new();
+        for (name, header) in [
+            ("no key", String::new()),
+            ("a key", format!("X-API-Key: {}\r\n", key(KEY_A_B64))),
         ] {
-            assert!(answer.contains(header), "{answer}");
+            let answer = async |path: &str| {
+                let request = format!(
+                    "GET {path} HTTP/1.1\r\nHost: x\r\n{header}Connection: Upgrade, close\r\n\
+                     Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+                     Sec-WebSocket-Key: {}\r\n\r\n",
+                    STANDARD.encode([7_u8; 16])
+                );
+                let mut plain = TcpStream::connect(rig.address).await.expect("connect");
+                tokio::io::AsyncWriteExt::write_all(&mut plain, request.as_bytes())
+                    .await
+                    .expect("write");
+                let mut answer = String::new();
+                let read = tokio::io::AsyncReadExt::read_to_string(&mut plain, &mut answer);
+                let read = tokio::time::timeout(Duration::from_secs(60), read).await;
+                read.expect("an answer that ends").expect("read");
+                // the date is the only part that differs from one answer to the next
+                let lines = answer.split("\r\n");
+                let lines = lines.filter(|line| !line.starts_with("date: "));
+                lines.map(str::to_owned).collect::<Vec<_>>()
+            };
+            let unknown = answer("/nope").await;
+            assert_eq!(
+                unknown.first().map(String::as_str),
+                Some("HTTP/1.1 404 Not Found"),
+                "{name}"
+            );
+            assert_eq!(answer("/ws/v1/flag/change").await, unknown, "{name}");
         }
+    }
+
+    /// What waits for a connection goes out ahead of what its client sent, so a client that never stops sending does
+    /// not hold back a change. The first change stalls the write, so the frames of the client and the second change
+    /// both wait when the write ends.
+    #[tokio::test]
+    async fn a_change_that_waits_is_sent_ahead_of_what_the_client_sent() {
+        let rig = Rig::new();
+        let mut client = rig.client(KEY_A_B64).await;
+        let names = huge();
+        rig.notice(None, &names.iter().map(String::as_str).collect::<Vec<_>>());
+        let mut first = [0_u8; 1];
+        let arrived = client.get_ref().peek(&mut first);
+        let arrived = tokio::time::timeout(Duration::from_secs(60), arrived).await;
+        assert_eq!(arrived.expect("no write").expect("peek"), 1);
+        // masked frames with a zero mask: 100 text frames of one byte, then a close
+        let mut frames = [0x81, 0x81, 0, 0, 0, 0, b'x'].repeat(100);
+        frames.extend([0x88, 0x80, 0, 0, 0, 0]);
+        client.get_ref().writable().await.expect("writable");
+        assert_eq!(
+            client.get_ref().try_write(&frames).expect("write"),
+            frames.len()
+        );
+        rig.notice(None, &["second"]);
+        let text = next(&mut client).await.expect("the first change");
+        assert!(text.len() > 8_000_000, "{}", text.len());
+        assert_eq!(next(&mut client).await, Ok(added("second")));
     }
 
     #[tokio::test]
@@ -503,6 +539,7 @@ mod rows {
         let port: &[String] = &["https://app.example:8443".to_owned()];
         let plain: &[String] = &["http://app.example".to_owned()];
         let star: &[String] = &["*".to_owned()];
+        let loopback: &[String] = &["http://127.0.0.1".to_owned()];
         let user = format!("https://user{}app.example", '@');
         for (origin, allowed, want) in [
             ("", &[][..], true),
@@ -526,6 +563,25 @@ mod rows {
             ("https://app.example/path", app, false),
             ("https://app.example?q=1", app, false),
             ("https://app.example#frag", app, false),
+            ("https://app.example/", app, false),
+            ("https://app.example/.", app, false),
+            ("https://app.example/..", app, false),
+            ("https://app.example/%2e", app, false),
+            ("https:app.example", app, false),
+            ("https:/app.example", app, false),
+            ("https:///app.example", app, false),
+            ("https://@app.example", app, false),
+            ("https://app.example?", app, true),
+            ("https://app.example#", app, true),
+            ("https://app.example??", app, false),
+            ("https://app.example##", app, false),
+            ("https://app.example:", app, true),
+            ("https://app.example:0443", app, false),
+            ("HTTPS://APP.Example:443", app, true),
+            ("http://RELAY.test:1031", &[], true),
+            ("http://relay.test:1031/.", &[], false),
+            ("http://relay.test:01031", &[], false),
+            ("http://127.1", loopback, false),
         ] {
             let got = origin_allowed(Some(origin), Some("relay.test:1031"), false, allowed);
             assert_eq!(got, want, "{origin:?} {allowed:?}");
@@ -534,20 +590,18 @@ mod rows {
 
     /// With the stream off the paths are not there, whatever the request carries.
     #[tokio::test]
-    async fn with_the_stream_off_both_paths_are_not_found() {
+    async fn with_the_stream_off_its_path_is_not_found() {
         let state = AppState {
             registry: Arc::new(Registry::new()),
             status: Arc::new(Status::new()),
             clock: Arc::new(FixedClock::epoch()),
             settings: Arc::new(Settings::default()),
         };
-        for path in [PATH, LEGACY_PATH] {
-            let request = axum::extract::Request::get(path)
-                .body(axum::body::Body::empty())
-                .expect("request");
-            let answer = tower::ServiceExt::oneshot(router(state.clone()), request).await;
-            assert_eq!(answer.expect("infallible").status(), 404, "{path}");
-        }
+        let request = axum::extract::Request::get(PATH)
+            .body(axum::body::Body::empty())
+            .expect("request");
+        let answer = tower::ServiceExt::oneshot(router(state), request).await;
+        assert_eq!(answer.expect("infallible").status(), 404);
     }
 
     /// The rows of gorilla `Upgrade`, which semaphore answers a handshake with.
@@ -558,10 +612,19 @@ mod rows {
         let short = STANDARD.encode([7_u8; 15]);
         let switched = "HTTP/1.1 101 ";
         let bad = "HTTP/1.1 400 ";
-        for (name, upgrade, version, nonce, want) in [
-            ("a plain one", "websocket", "13", good.as_str(), switched),
+        let two = "keep-alive\r\nConnection: Upgrade";
+        for (name, connection, upgrade, version, nonce, want) in [
+            (
+                "a plain one",
+                "Upgrade",
+                "websocket",
+                "13",
+                good.as_str(),
+                switched,
+            ),
             (
                 "a list of versions",
+                "Upgrade",
                 "websocket",
                 "12, 13",
                 good.as_str(),
@@ -569,30 +632,56 @@ mod rows {
             ),
             (
                 "a list of protocols",
+                "Upgrade",
                 "h2c, WebSocket",
                 "13",
                 good.as_str(),
                 switched,
             ),
-            ("no base64", "websocket", "13", "x", bad),
+            ("no base64", "Upgrade", "websocket", "13", "x", bad),
             (
                 "an origin that is no ASCII",
+                "Upgrade",
                 "websocket\r\nOrigin: http://\u{e9}vil.test",
                 "13",
                 good.as_str(),
                 "HTTP/1.1 403 ",
             ),
-            ("15 bytes", "websocket", "13", short.as_str(), bad),
+            (
+                "15 bytes",
+                "Upgrade",
+                "websocket",
+                "13",
+                short.as_str(),
+                bad,
+            ),
             (
                 "another protocol",
+                "Upgrade",
                 "h2c",
                 "13",
                 good.as_str(),
                 "HTTP/1.1 426 ",
             ),
+            (
+                "two lines of Connection",
+                two,
+                "websocket",
+                "13",
+                good.as_str(),
+                switched,
+            ),
+            (
+                "upgrade behind what is no token list",
+                "keep alive, Upgrade",
+                "websocket",
+                "13",
+                good.as_str(),
+                bad,
+            ),
         ] {
             let request = format!(
-                "GET {PATH} HTTP/1.1\r\nHost: x\r\nX-API-Key: {}\r\nConnection: Upgrade\r\n\
+                "GET {PATH} HTTP/1.1\r\nHost: x\r\nX-API-Key: {}\r\nConnection: {connection}\r\n\
                  Upgrade: {upgrade}\r\nSec-WebSocket-Version: {version}\r\n\
                  Sec-WebSocket-Key: {nonce}\r\n\r\n",
                 key(KEY_A_B64)
@@ -627,7 +716,7 @@ mod rows {
             ]
         };
         rig.registry.store(Snapshot::new(sets(1, 1)));
-        let (mut anonymous, _) = rig.connect(PATH, None, None).await.expect("open");
+        let mut anonymous = rig.connect(PATH, None, None).await.expect("open");
         until("registered", || rig.broadcaster.clients() == 1).await;
         for (keyed, open) in [(2, 1), (2, 2)] {
             let previous = rig.registry.load();

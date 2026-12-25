@@ -278,7 +278,7 @@ impl StreamGate {
         let held = key
             .as_deref()
             .and_then(|key| std::str::from_utf8(key).ok())
-            .map(KeyId::of);
+            .map(|key| snapshot.key_id(key));
         let slot =
             self.limiter
                 .acquire(*transport, caller)

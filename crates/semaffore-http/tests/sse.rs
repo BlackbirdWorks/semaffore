@@ -494,7 +494,7 @@ async fn nothing_of_one_flag_set_reaches_the_stream_of_another() {
 
 #[test]
 fn the_stream_paths_have_their_route_templates() {
-    for path in [PATH, ws::PATH, ws::LEGACY_PATH] {
+    for path in [PATH, ws::PATH] {
         for method in [Method::GET, Method::HEAD] {
             assert_eq!(route_template(&method, path), Some(path), "{method} {path}");
         }
