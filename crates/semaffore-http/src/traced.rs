@@ -22,9 +22,8 @@ use axum::http::{Version, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use percent_encoding::percent_decode_str;
-use semaffore_core::trace::{ServerStart, SharedTracer, Span, SpanEnd, ids_span};
+use semaffore_core::trace::{ServerStart, SharedTracer, Span, SpanEnd};
 use tower_service::Service;
-use tracing::Instrument;
 
 /// The most bytes of a path or a host that a span carries (Go `requestlog.MaxFieldBytes`).
 const MAX_FIELD_BYTES: usize = 2048;
@@ -245,10 +244,9 @@ where
             });
             Request::from_parts(parts, Body::new(body))
         };
-        // every line logged while the request is called, runs or is dropped carries the IDs of its span
-        let link = span.link();
-        let ids = ids_span(link);
-        let future = ids.in_scope(|| self.inner.call(request)).instrument(ids);
+        // the access log takes the IDs of the lines of a request from the handle above, after the key check: nothing is
+        // built here for a request that may write no line
+        let future = self.inner.call(request);
         unanswered.span = Some(span);
         Box::pin(async move {
             let answered = future.await;

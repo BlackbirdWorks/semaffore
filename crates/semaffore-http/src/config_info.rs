@@ -42,6 +42,9 @@ pub struct ConfigInfo {
     public: Public,
     state: CacheInfo,
     disabled_admin_keys: usize,
+    /// Log lines that a full queue dropped; an addition of this relay.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dropped_log_lines: Option<u64>,
     generation: u64,
     snapshot: u64,
 }
@@ -783,6 +786,7 @@ pub fn config_info(status: &Status, served: &Snapshot, now: Timestamp) -> Config
             enabled: cache.enabled,
         },
         disabled_admin_keys: collisions.disabled_admin_keys,
+        dropped_log_lines: status.dropped_log_lines(),
         generation: tally.generation,
         snapshot: tally.generation,
     }

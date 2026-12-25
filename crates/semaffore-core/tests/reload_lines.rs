@@ -3,10 +3,12 @@
 
 #![cfg(test)]
 
-use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use semaffore_core::inprocess::InProcess;
+use semaffore_core::lanes::LaneKey;
 use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Registry, Status};
@@ -22,6 +24,8 @@ const OTHER: &str = "other:\n  variations: {a: 1}\n  defaultRule: {variation: a}
 struct Files {
     held: Mutex<BTreeMap<String, String>>,
     down: AtomicBool,
+    /// Keys that are listed and cannot be read.
+    broken: Mutex<BTreeSet<String>>,
 }
 
 impl Files {
@@ -37,7 +41,7 @@ struct Shared(Arc<Files>);
 
 impl Source for Shared {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
-        let down = self.0.down.load(std::sync::atomic::Ordering::SeqCst);
+        let down = self.0.down.load(Ordering::SeqCst);
         let found: Vec<ObjectInfo> = self
             .0
             .held
@@ -62,6 +66,9 @@ impl Source for Shared {
     }
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
+        if self.0.broken.lock().unwrap().contains(key) {
+            return Box::pin(async { Err(SourceError::failed("unreachable")) });
+        }
         let found = self.0.held.lock().unwrap().get(key).map(|body| Object {
             key: key.to_owned(),
             version: Version::new(body.clone()),
@@ -193,7 +200,7 @@ async fn an_applied_change_is_told_once_with_its_counts() {
 async fn the_lines_of_a_pass_carry_its_ids_and_its_source_counts_it() {
     let written = capture_logs();
     let files = Arc::new(Files::default());
-    files.down.store(true, std::sync::atomic::Ordering::SeqCst);
+    files.down.store(true, Ordering::SeqCst);
     let (mut relay, status) = relay(&files);
 
     relay.pass().await;
@@ -213,7 +220,7 @@ async fn the_lines_of_a_pass_carry_its_ids_and_its_source_counts_it() {
     let error = source.last_error.unwrap();
     assert!(error.starts_with("cannot list c: "), "{error}");
 
-    files.down.store(false, std::sync::atomic::Ordering::SeqCst);
+    files.down.store(false, Ordering::SeqCst);
     files.put(
         "sets/a.yaml",
         "public: true\nflags:\n  - {key: flags/a.yaml}\n",
@@ -228,4 +235,182 @@ async fn the_lines_of_a_pass_carry_its_ids_and_its_source_counts_it() {
         report.set_files.get("a").map(String::as_str),
         Some("c/sets/a.yaml")
     );
+}
+
+/// The counts of one line, from `objects.ok` to `objects.invalid`.
+fn objects(line: &str) -> &str {
+    let from = line.find("objects.ok=").unwrap();
+    let to = line.find(" rejected=").unwrap();
+    &line[from..to]
+}
+
+fn reloads(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| line.contains("runtime reload"))
+        .collect()
+}
+
+fn set_of(files: &Files, set: &str, flag_keys: &[String]) {
+    let entries: Vec<String> = flag_keys
+        .iter()
+        .map(|key| format!("  - {{key: {key}}}\n"))
+        .collect();
+    files.put(
+        &format!("sets/{set}.yaml"),
+        &format!("public: true\nflags:\n{}", entries.concat()),
+    );
+}
+
+#[tokio::test]
+async fn a_kept_file_counts_once_by_its_state_and_a_changed_flag_is_an_update() {
+    struct Case {
+        name: &'static str,
+        /// The files that are broken after the first pass, out of `files`.
+        files: usize,
+        unreadable: bool,
+        want: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "one file that no longer decodes",
+            files: 1,
+            unreadable: false,
+            want: "objects.ok=3 objects.stale=0 objects.missing=0 objects.pending=0 objects.invalid=1",
+        },
+        Case {
+            name: "one file that cannot be read again",
+            files: 1,
+            unreadable: true,
+            want: "objects.ok=3 objects.stale=1 objects.missing=0 objects.pending=0 objects.invalid=0",
+        },
+        Case {
+            name: "more kept files than the list names",
+            files: 25,
+            unreadable: true,
+            want: "objects.ok=27 objects.stale=25 objects.missing=0 objects.pending=0 objects.invalid=0",
+        },
+    ];
+    for case in cases {
+        let written = capture_logs();
+        let files = Arc::new(Files::default());
+        let broken: Vec<String> = (0..case.files)
+            .map(|at| format!("flags/b{at:02}.yaml"))
+            .collect();
+        for (at, key) in broken.iter().enumerate() {
+            files.put(
+                key,
+                &format!("f{at}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
+            );
+            set_of(&files, &format!("s{at:02}"), std::slice::from_ref(key));
+        }
+        files.put("flags/a.yaml", FLAG);
+        set_of(&files, "a", &["flags/a.yaml".to_owned()]);
+        let (mut relay, _status) = relay(&files);
+        relay.pass().await;
+        for key in &broken {
+            files.put(key, "f: [");
+            if case.unreadable {
+                files.broken.lock().unwrap().insert(key.clone());
+            }
+        }
+        // the same key with other content: an update, so that the change is served and told
+        files.put(
+            "flags/a.yaml",
+            "on:\n  variations: {a: 3}\n  defaultRule: {variation: a}\n",
+        );
+        relay.pass().await;
+
+        let text = written.text();
+        let lines = reloads(&text);
+        let line = lines.last().unwrap();
+        assert!(
+            line.contains("flags.created=0 flags.updated=1 flags.deleted=0"),
+            "{}: {line}",
+            case.name
+        );
+        assert_eq!(objects(line), case.want, "{}: {line}", case.name);
+    }
+}
+
+/// A clock that the test moves.
+#[derive(Default)]
+struct Moved(AtomicI64);
+
+impl semaffore_eval::Clock for Moved {
+    fn now(&self) -> jiff::Timestamp {
+        jiff::Timestamp::from_second(self.0.load(Ordering::SeqCst)).unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_publication_without_a_pass_is_not_timed_from_an_older_one() {
+    let written = capture_logs();
+    let files = Arc::new(Files::default());
+    files.put("flags/a.yaml", FLAG);
+    files.put("flags/b.yaml", OTHER);
+    set_of(&files, "a", &["flags/a.yaml".to_owned()]);
+    files.put(
+        "more/b.yaml",
+        "public: true\nflags:\n  - {key: flags/b.yaml}\n",
+    );
+    let clock = Arc::new(Moved::default());
+    let places = ["sets/", "more/"].map(|prefix| SetSource {
+        connection: "c".to_owned(),
+        prefix: Some(prefix.to_owned()),
+        key: None,
+    });
+    let source: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&files)));
+    let loader = Loader::new(
+        LoaderConfig {
+            unusable: BTreeMap::new(),
+            set_sources: places.to_vec(),
+            default_set: None,
+        },
+        BTreeMap::from([("c".to_owned(), source)]),
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    )
+    .with_clock(Arc::<Moved>::clone(&clock));
+    let mut relay = Steps::new(loader);
+    relay.pass().await;
+    clock.0.store(100, Ordering::SeqCst);
+
+    let [first, _] = places;
+    relay.gather().reshape(vec![(LaneKey::Source(first), 0)]);
+
+    let text = written.text();
+    let line = *reloads(&text).last().unwrap();
+    assert!(line.contains("flagsets.deleted=1"), "{line}");
+    assert!(line.contains("duration=0ns"), "{line}");
+}
+
+#[tokio::test]
+async fn an_applied_change_counts_the_flags_refused_to_in_process_providers() {
+    let wide = "wide:\n  variations: {a: 4294967296}\n  defaultRule: {variation: a}\n";
+    let cases = [("on", Some(InProcess::default()), 1), ("off", None, 0)];
+    for (name, in_process, told) in cases {
+        let written = capture_logs();
+        let files = Arc::new(Files::default());
+        files.put("flags/a.yaml", &format!("{FLAG}{wide}"));
+        set_of(&files, "a", &["flags/a.yaml".to_owned()]);
+        let (relay, _status) = relay(&files);
+        let mut relay = relay.with(|loader| loader.with_in_process(in_process.map(Arc::new)));
+        relay.pass().await;
+
+        let text = written.text();
+        let lines: Vec<&str> = text
+            .lines()
+            .filter(|line| line.contains("served disabled to in-process providers"))
+            .collect();
+        assert_eq!(lines.len(), told, "{name}: {text}");
+        for line in lines {
+            assert!(line.contains(" WARN "), "{line}");
+            assert!(
+                line.contains(
+                    "flags_in_reloaded_flag_sets=1 metadata=\"semaphore_in_process_refused\""
+                ),
+                "{line}"
+            );
+        }
+    }
 }

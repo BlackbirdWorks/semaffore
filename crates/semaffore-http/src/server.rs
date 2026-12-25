@@ -24,6 +24,7 @@ use futures_util::future::Either;
 use semaffore_eval::Clock;
 use serde::Serialize;
 use tower_service::Service;
+use tracing::Instrument as _;
 
 use crate::access::{self, Line, Port};
 use crate::auth::{Admitted, Refusal};
@@ -45,6 +46,7 @@ use semaffore_core::ratelimit::{Elapsed, Monotonic};
 use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::Snapshot;
 use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_core::trace::{Trace, ids_span};
 use semaffore_core::usage::UsageLedger;
 use semaffore_stream::limiter::Limiter;
 
@@ -598,6 +600,10 @@ where
         let shared = &self.shared;
         let started = || begun.unwrap_or_else(|| shared.clock.elapsed());
         let mut line = None;
+        // the IDs of the lines of this request, when it is traced: made only once it is known to write one, so that a
+        // refused key builds no span
+        let link = request.extensions().get::<Trace>().and_then(Trace::link);
+        let mut ids = None;
         let port = Port::Main {
             configuration: shared.configuration,
         };
@@ -617,7 +623,8 @@ where
                     match self.shared.admit(&mut request) {
                         Ok(()) => {
                             line = Some(Line::of(&request, started(), port));
-                            Routed::Future(self.inner.call(request))
+                            let ids = ids.insert(ids_span(link));
+                            Routed::Future(ids.in_scope(|| self.inner.call(request)))
                         }
                         Err(Refused::Evaluation(refusal)) => {
                             let response = ofrep::refused(refusal);
@@ -635,12 +642,17 @@ where
                 .unwrap_or(Routed::Panicked)
             }
         };
+        // every line logged while the request runs, is answered or is dropped carries the IDs
+        let written = line.is_some() || matches!(routed, Routed::Panicked | Routed::Future(_));
+        let ids = ids
+            .or_else(|| written.then(|| ids_span(link)))
+            .unwrap_or_else(tracing::Span::none);
         let future = match routed {
             Routed::Answered(mut response) => {
                 self.shared
                     .finish(&mut response, &cors, health, unread_body);
                 if let Some(line) = &line {
-                    told(line, shared.clock.as_ref(), &response);
+                    ids.in_scope(|| told(line, shared.clock.as_ref(), &response));
                 }
                 return Either::Left(ready(Ok(response)));
             }
@@ -650,7 +662,7 @@ where
                     .finish(&mut response, &cors, health, unread_body);
                 refusal.after(&mut response);
                 if let Some(line) = &line {
-                    told(line, shared.clock.as_ref(), &response);
+                    ids.in_scope(|| told(line, shared.clock.as_ref(), &response));
                 }
                 return Either::Left(ready(Ok(response)));
             }
@@ -662,7 +674,7 @@ where
             clock: Arc::clone(&shared.clock),
         };
         let shared = Arc::clone(shared);
-        Either::Right(Box::pin(async move {
+        let answered = async move {
             let mut response = match future {
                 Some(future) => match AssertUnwindSafe(future).catch_unwind().await {
                     Ok(Ok(response)) => response,
@@ -676,7 +688,8 @@ where
                 told(&line, shared.clock.as_ref(), &response);
             }
             Ok(response)
-        }))
+        };
+        Either::Right(Box::pin(answered.instrument(ids)))
     }
 }
 

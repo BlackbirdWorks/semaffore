@@ -290,6 +290,28 @@ pub struct PlaceReport {
     pub listing_error: Option<String>,
     /// When the pass of the lane started, for the duration of the reload line.
     pub started: Option<Timestamp>,
+    /// The files that are not as the store has them now, by their state, for the reload line.
+    pub states: FileStates,
+}
+
+/// The files that the last pass could not use as they are, by semaphore's object states. Each file counts once, and the
+/// counts are of every file, also when `invalid` names only the first ones.
+///
+/// ```
+/// use semaffore_core::report::FileStates;
+///
+/// assert_eq!(FileStates::default().kept, 0);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FileStates {
+    /// Those of the three below whose last good content is still served.
+    pub kept: usize,
+    /// Content that could not be read again (semaphore `stale`).
+    pub stale: usize,
+    /// Never read (semaphore `missing`).
+    pub missing: usize,
+    /// Content that was refused (semaphore `invalid`).
+    pub invalid: usize,
 }
 
 /// The passes of one configured place: a source of flag set files, or `$bootstrap/` for the `flags` block.

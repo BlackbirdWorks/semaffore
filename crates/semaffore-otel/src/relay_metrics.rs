@@ -20,7 +20,7 @@ const SOURCE: &str = "semaphore.flagsource.source";
 
 impl RuntimeMetrics {
     /// Export the flag source passes, the flag sets served and refused, the rejected reloads, the failed rules, the
-    /// queue of the usage exporter and the segment counts of each connection.
+    /// queue of the usage exporter, the segment counts of each connection and the dropped log lines.
     ///
     /// ```
     /// use std::sync::Arc;
@@ -63,6 +63,7 @@ impl RuntimeMetrics {
         rules(&meter, registry);
         usage(&meter, status);
         segments(&meter, registry);
+        log_lines(&meter, status);
     }
 }
 
@@ -106,6 +107,20 @@ fn passes(meter: &Meter, status: &Arc<Status>, clock: Arc<dyn Clock + Send + Syn
                         &[KeyValue::new(SOURCE, source.source.clone())],
                     );
                 }
+            }
+        })
+        .build();
+}
+
+fn log_lines(meter: &Meter, status: &Arc<Status>) {
+    let read = Arc::clone(status);
+    meter
+        .u64_observable_counter("semaffore.log.lines.dropped")
+        .with_unit("{line}")
+        .with_description("Log lines dropped because the queue of the log writer was full")
+        .with_callback(move |observer| {
+            if let Some(dropped) = read.dropped_log_lines() {
+                observer.observe(dropped, &[]);
             }
         })
         .build();

@@ -181,7 +181,7 @@ const OTEL_TARGETS: [&str; 7] = [
     "opentelemetry_proto",
 ];
 
-fn logging(bootstrap: &Bootstrap) {
+fn logging(bootstrap: &Bootstrap, log: &mut Option<logs::Output>) {
     let level = match bootstrap
         .observability
         .logging
@@ -199,9 +199,14 @@ fn logging(bootstrap: &Bootstrap) {
         .and_then(|l| l.format)
         .unwrap_or(LogFormat::Json);
     // semaphore writes its log on standard error; a logger is set once, and a second set (tests) is not an error
-    let _ = tracing_subscriber::registry()
-        .with(logs::layer(format, io::stderr).with_filter(log_filter(level)))
+    // the line is queued and written by a thread of the writer, so that no request waits for the reader
+    let output = logs::Output::new(io::stderr(), logs::QUEUED_LINES);
+    let set = tracing_subscriber::registry()
+        .with(logs::layer(format, output.writer()).with_filter(log_filter(level)))
         .try_init();
+    if set.is_ok() {
+        *log = Some(output);
+    }
 }
 
 /// The gate of the checks that clients ask for, on the real clock and timer; the poll loop runs it and the HTTP
@@ -324,22 +329,29 @@ pub async fn run_with(
     var: Arc<Lookup>,
 ) -> Result<(), RunError> {
     // a caller of the library chose its own allocator, which the relay cannot see
-    Box::pin(run_logged(None, config, overrides, variables, var)).await
+    let mut log = None;
+    Box::pin(run_logged(
+        None, config, overrides, variables, var, &mut log,
+    ))
+    .await
 }
 
-/// [`run_with`], saying in the start log which global allocator the program runs on.
+/// [`run_with`], saying in the start log which global allocator the program runs on. `log` gets the writer of the log:
+/// the caller keeps it until nothing logs any more, and dropping it writes the lines that are still queued.
 ///
 /// ```no_run
 /// use semaffore_config::Overrides;
 /// use semaffore_otel::Variables;
 ///
 /// # async fn serve() -> Result<(), semaffore::app::RunError> {
+/// let mut log = None;
 /// semaffore::app::run_announcing(
 ///     "system",
 ///     std::path::Path::new("bootstrap.yaml"),
 ///     &Overrides::default(),
 ///     &Variables::default(),
 ///     std::sync::Arc::new(|_: &str| None),
+///     &mut log,
 /// )
 /// .await
 /// # }
@@ -353,6 +365,7 @@ pub async fn run_announcing(
     overrides: &Overrides,
     variables: &Variables,
     var: Arc<Lookup>,
+    log: &mut Option<logs::Output>,
 ) -> Result<(), RunError> {
     Box::pin(run_logged(
         Some(allocator),
@@ -360,6 +373,7 @@ pub async fn run_announcing(
         overrides,
         variables,
         var,
+        log,
     ))
     .await
 }
@@ -371,10 +385,11 @@ async fn run_logged(
     overrides: &Overrides,
     variables: &Variables,
     var: Arc<Lookup>,
+    log: &mut Option<logs::Output>,
 ) -> Result<(), RunError> {
     let text = tokio::fs::read_to_string(config).await?;
     let bootstrap = Bootstrap::from_yaml_with(&text, overrides)?;
-    logging(&bootstrap);
+    logging(&bootstrap, log);
     if let Some(allocator) = allocator {
         tracing::info!(allocator, "memory allocator");
     }
@@ -387,6 +402,9 @@ async fn run_logged(
     report_to(&telemetry, &parts);
     tell_bounds(bounds_of(&parts));
     let ((registry, status), held) = (shared_state(&parts, &telemetry), held_stores(&parts));
+    if let Some(output) = log {
+        status.set_line_drops(output.drops());
+    }
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock, sources) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
@@ -394,7 +412,8 @@ async fn run_logged(
         (&registry, &status),
         (telemetry.tracer.as_ref(), &parts.pass_trace),
     );
-    let loader = bounded(loader, parts.max_objects, &parts.refused_span_headers);
+    let loader = bounded(loader, parts.max_objects, &parts.refused_span_headers)
+        .with_in_process(parts.settings.in_process.clone());
     let (listeners, telemetry) = bind_or_stop(
         Wanted {
             address: &parts.address,

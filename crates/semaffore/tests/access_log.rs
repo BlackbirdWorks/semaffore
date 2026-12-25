@@ -67,6 +67,12 @@ impl Relay {
     }
 
     async fn start_with(logging: &str, env: &[(&str, &str)]) -> Self {
+        Self::start_to(logging, env, None).await
+    }
+
+    /// As [`Relay::start_with`]; with `ops`, the relay also listens there and its standard error is a pipe that nothing
+    /// reads.
+    async fn start_to(logging: &str, env: &[(&str, &str)], ops: Option<u16>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().display().to_string();
         let port = free_port();
@@ -81,10 +87,13 @@ impl Relay {
             "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
         )
         .unwrap();
+        let ops_listener = ops.map_or_else(String::new, |port| {
+            format!("    - {{name: ops, role: ops, address: \"127.0.0.1:{port}\"}}\n")
+        });
         std::fs::write(
             dir.path().join("bootstrap.yaml"),
             format!(
-                "version: 2\nconnections:\n  control: {{type: file, path: {root}}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: flagsets/}}\ncacheDir: {root}/cache\nobservability:\n  logging: {logging}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+                "version: 2\nconnections:\n  control: {{type: file, path: {root}}}\nflagSets:\n  sources:\n    - {{connection: control, prefix: flagsets/}}\ncacheDir: {root}/cache\nobservability:\n  logging: {logging}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n{ops_listener}"
             ),
         )
         .unwrap();
@@ -96,7 +105,11 @@ impl Relay {
             .envs(env.iter().copied())
             .env("SEMAPHORE_CONFIG", dir.path().join("bootstrap.yaml"))
             .stdout(Stdio::null())
-            .stderr(Stdio::from(log))
+            .stderr(if ops.is_some() {
+                Stdio::piped()
+            } else {
+                Stdio::from(log)
+            })
             .spawn()
             .unwrap();
         let relay = Self {
@@ -131,6 +144,18 @@ impl Relay {
             .unwrap()
             .status()
             .as_u16()
+    }
+
+    /// Stop the relay and give its whole log: the lines are written by a thread of their own, and the stop writes
+    /// what is queued.
+    fn stopped_log(&mut self) -> String {
+        let stopped = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(stopped.success());
+        assert!(self.child.wait().unwrap().success());
+        self.log()
     }
 
     fn log(&self) -> String {
@@ -221,7 +246,7 @@ async fn access_log_lines() {
         },
     ];
     for case in cases {
-        let relay = Relay::start(case.logging).await;
+        let mut relay = Relay::start(case.logging).await;
         assert_eq!(traffic(&relay).await, [200, 400, 404, 401], "{}", case.name);
         let lost = format!("{}/{}", relay.base, decode(MARKER_B64));
         assert_eq!(
@@ -230,7 +255,7 @@ async fn access_log_lines() {
             "{}",
             case.name
         );
-        let log = relay.log();
+        let log = relay.stopped_log();
         assert_eq!(access_lines(&log), case.want, "{}: {log}", case.name);
         assert!(
             log.contains("\"message\":\"The ops listener is not configured: ")
@@ -253,9 +278,9 @@ async fn access_log_lines() {
 /// `text` is the text formatter of the library: the time, the level, the target, the message, then the fields.
 #[tokio::test]
 async fn text_format_is_the_library_one() {
-    let relay = Relay::start("{level: info, format: text}").await;
+    let mut relay = Relay::start("{level: info, format: text}").await;
     traffic(&relay).await;
-    let log = relay.log();
+    let log = relay.stopped_log();
     let line = log
         .lines()
         .find(|line| line.contains("status=404"))
@@ -387,6 +412,10 @@ fn state() -> AppState {
 }
 
 fn traced(routes: Router) -> Traced<MainService<Router>> {
+    traced_service(MainService::new(routes, &state()))
+}
+
+fn traced_service(service: MainService<Router>) -> Traced<MainService<Router>> {
     let tracer = semaffore_otel::OtelTracer::with_simple_exporter(
         &semaffore_otel::Settings {
             endpoint: None,
@@ -401,7 +430,7 @@ fn traced(routes: Router) -> Traced<MainService<Router>> {
         },
         InMemorySpanExporter::default(),
     );
-    Traced::new(MainService::new(routes, &state()), Arc::new(tracer))
+    Traced::new(service, Arc::new(tracer))
 }
 
 /// The requests of the interleave row.
@@ -637,9 +666,9 @@ async fn the_environment_wins_over_the_file_for_level_and_format() {
         ("SEMAPHORE_LOG_LEVEL", "debug"),
         ("SEMAPHORE_LOG_FORMAT", "text"),
     ];
-    let relay = Relay::start_with("{level: error, format: json}", &env).await;
+    let mut relay = Relay::start_with("{level: error, format: json}", &env).await;
     traffic(&relay).await;
-    let log = relay.log();
+    let log = relay.stopped_log();
     assert!(
         log.contains(" DEBUG semaffore_http::access: Success "),
         "{log}"
@@ -799,4 +828,137 @@ fn a_404_of_a_monitoring_path_is_a_debug_line() {
     let lines = parsed(&sink);
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert_eq!(lines[0]["level"], "DEBUG", "{lines:?}");
+}
+
+/// A reader of standard error that stops reading fills the pipe. Requests that write a line are still answered, and so
+/// are the probes and `/info`.
+#[tokio::test]
+async fn a_stalled_reader_of_stderr_stops_no_request() {
+    let ops = free_port();
+    let relay = Relay::start_to("{level: info}", &[], Some(ops)).await;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap();
+    let url = format!("{}/ofrep/v1/evaluate/flags/f", relay.base);
+    // each is a warning of more than 200 bytes: far more than a pipe holds
+    for at in 0..1000 {
+        let status = client
+            .post(&url)
+            .header("X-API-Key", decode(KEY_B64))
+            .body("no json")
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("request {at}: {e}"))
+            .status();
+        assert_eq!(status, 400, "request {at}");
+    }
+    let info = client
+        .get(format!("http://127.0.0.1:{ops}/info"))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let info: Value = serde_json::from_slice(&info).unwrap();
+    assert_eq!(info["config"]["droppedLogLines"], 0, "the queue holds them");
+}
+
+/// Counts the spans that are made for the IDs of log lines.
+#[derive(Clone, Default)]
+struct IdSpans(Arc<AtomicUsize>);
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for IdSpans {
+    fn on_new_span(
+        &self,
+        attributes: &tracing::span::Attributes<'_>,
+        _: &tracing::span::Id,
+        _: tracing_subscriber::layer::Context<'_, S>,
+    ) {
+        if attributes.metadata().name() == "trace_ids" {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refused_key_of_a_traced_request_builds_no_span_and_no_line() {
+    let cases = [
+        ("refused key", "no such key".to_owned(), 401, 0),
+        ("accepted key", decode(KEY_B64), 400, 1),
+    ];
+    for (name, key, status, spans) in cases {
+        let sink = Sink::default();
+        let made = IdSpans::default();
+        let subscriber = lines_of(&sink, tracing::Level::INFO).with(made.clone());
+        let flags = semaffore_testhelpers::flags(
+            "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+        )
+        .unwrap()
+        .0;
+        let queries = semaffore_eval::Queries::for_flags(flags.values());
+        let registry = Registry::new();
+        registry.store(Snapshot::new(vec![semaffore_testhelpers::flag_set(
+            "keyed".to_owned(),
+            vec![semaffore_config::ApiKey::from(decode(KEY_B64))],
+            (flags, queries),
+            String::new(),
+            Arc::default(),
+        )]));
+        let app = traced_service(router(AppState {
+            registry: Arc::new(registry),
+            ..state()
+        }));
+        let request = Request::post("/ofrep/v1/evaluate/flags/f")
+            .header("X-API-Key", key)
+            .body(Body::from("no json"))
+            .unwrap();
+        let answer = app
+            .oneshot(request)
+            .with_subscriber(subscriber)
+            .await
+            .unwrap();
+        assert_eq!(answer.status().as_u16(), status, "{name}");
+        assert_eq!(made.0.load(Ordering::SeqCst), spans, "{name}");
+        assert_eq!(parsed(&sink).len(), spans, "{name}");
+    }
+}
+
+/// A writer that takes no byte until the test lets it: its thread stays in the first write.
+struct Stalled(std::sync::mpsc::Receiver<()>);
+
+impl std::io::Write for Stalled {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        // waits until the sender is dropped, then takes everything
+        let _ = self.0.recv();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// With a full queue a line is dropped and counted; the request that writes it is answered.
+#[tokio::test]
+async fn a_writer_that_takes_nothing_stops_no_request_and_counts_the_dropped_lines() {
+    let (release, held) = std::sync::mpsc::channel();
+    let output = logs::Output::new(Stalled(held), 4);
+    // every level: each request writes a line
+    let subscriber =
+        tracing_subscriber::registry().with(logs::layer(LogFormat::Json, output.writer()));
+    let app = router(state());
+    async {
+        for _ in 0..20 {
+            let request = Request::get("/nothing").body(Body::empty()).unwrap();
+            let answer = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(answer.status(), 404);
+        }
+    }
+    .with_subscriber(subscriber)
+    .await;
+    // 20 lines at least, one in the hands of the writer and four in the queue
+    assert!(output.dropped() >= 15, "{}", output.dropped());
+    drop(release);
 }

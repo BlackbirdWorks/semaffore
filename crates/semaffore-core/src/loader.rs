@@ -43,6 +43,7 @@ use tracing::Instrument as _;
 use crate::cache::{
     BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache, definition_id, set_id,
 };
+use crate::inprocess::InProcess;
 use crate::lanes::{
     self, Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listed, Listing, Missed,
     RestoredLane, Unkept,
@@ -50,8 +51,8 @@ use crate::lanes::{
 use crate::poll::Waiter;
 use crate::refresh::PlaceMap;
 use crate::report::{
-    ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject, UnknownSummary,
-    UnreadFiles,
+    ContentDigest, FileStates, IncompleteSource, InvalidFile, PlaceReport, ServedObject,
+    UnknownSummary, UnreadFiles,
 };
 use crate::round::{Long, Round};
 use crate::segments::{FileId, SegmentSetup, effective};
@@ -1556,6 +1557,8 @@ pub struct Loader {
     build_modified: Option<jiff::Timestamp>,
     // where each flag set lives, told to the gate of the checks that clients ask for
     place_map: Option<Arc<PlaceMap>>,
+    // what the in-process providers are refused, for the line of an applied change
+    in_process: Option<Arc<InProcess>>,
     // set on the loader of a lane: it hands what it serves to the gather instead of storing it
     lane: Option<LaneLink>,
     // what the last pass of a lane ended with, until the lane takes it to deliver it
@@ -1733,6 +1736,7 @@ impl Loader {
             refusal_failures: 0,
             build_modified: None,
             place_map: None,
+            in_process: None,
             lane: None,
             outbox: None,
             reload: None,
@@ -1768,7 +1772,8 @@ impl Loader {
                 self.place_map.clone(),
                 order,
             )
-            .with_clock(self.clock.clone()),
+            .with_clock(self.clock.clone())
+            .with_in_process(self.in_process.clone()),
         );
         let merge = Arc::downgrade(&gather);
         self.status.on_bound(move || {
@@ -1849,6 +1854,14 @@ impl Loader {
     /// Told when a read that a pass left running has ended.
     pub(crate) fn slow_read_ended(&self) -> Arc<tokio::sync::Notify> {
         self.reads.woken()
+    }
+
+    /// Say after each applied change how many flags of the changed flag sets the in-process providers are refused
+    /// (`server.inProcessEvaluation`); without one nothing is said.
+    #[must_use]
+    pub fn with_in_process(mut self, in_process: Option<Arc<InProcess>>) -> Self {
+        self.in_process = in_process;
+        self
     }
 
     /// The clock that dates what `/info` reports about the passes; without one no time is reported.
@@ -5866,6 +5879,31 @@ impl Loader {
         first.map(|(connection, text)| format!("cannot list {connection}: {text}"))
     }
 
+    /// The states of the files that have a problem, each file once however many flag sets name it.
+    fn file_states(&self) -> FileStates {
+        let mut states = FileStates::default();
+        let mut seen: BTreeSet<&ObjectId> = BTreeSet::new();
+        for problem in self.pass_problems.values() {
+            // an entry that cannot be listed is not a file
+            let Some((_, id)) = &problem.object else {
+                continue;
+            };
+            if !seen.insert(id) {
+                continue;
+            }
+            let count = if problem.kind.is_invalid() || problem.kind == ProblemKind::Empty {
+                &mut states.invalid
+            } else if problem.kept {
+                &mut states.stale
+            } else {
+                &mut states.missing
+            };
+            *count = count.saturating_add(1);
+            states.kept = states.kept.saturating_add(usize::from(problem.kept));
+        }
+        states
+    }
+
     /// What is wrong with the files of this place.
     fn place_report(&self) -> PlaceReport {
         let mut invalid: BTreeMap<&str, InvalidFile> = BTreeMap::new();
@@ -5882,6 +5920,7 @@ impl Loader {
             listing_error: self.listing_failure(),
             started: self.started,
             objects: Vec::new(),
+            states: self.file_states(),
             invalid_count: invalid.len(),
             invalid: invalid.into_values().collect(),
             incomplete: self.unlisted.clone(),

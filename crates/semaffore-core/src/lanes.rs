@@ -15,6 +15,7 @@ use semaffore_eval::Clock;
 use tokio::sync::Notify;
 
 use crate::cache::set_id;
+use crate::inprocess::InProcess;
 use crate::loader::FileCopy;
 use crate::loader::{
     DefaultSet, MAX_PROBLEMS, SetSource, ToldUnknown, UnknownFields, rekeyed, sum_unknown,
@@ -492,6 +493,7 @@ pub struct Gather {
     status: Arc<Status>,
     place_map: Option<Arc<PlaceMap>>,
     clock: Option<Arc<dyn Clock + Send + Sync>>,
+    in_process: Option<Arc<InProcess>>,
     inner: Mutex<Slots>,
 }
 
@@ -886,6 +888,7 @@ impl Gather {
             status,
             place_map,
             clock: None,
+            in_process: None,
             inner: Mutex::new(Slots {
                 order,
                 outs,
@@ -998,6 +1001,13 @@ impl Gather {
         put_back
     }
 
+    /// The same gather for a relay whose flag sets are also read by in-process providers, as `in_process` says.
+    #[must_use]
+    pub fn with_in_process(mut self, in_process: Option<Arc<InProcess>>) -> Self {
+        self.in_process = in_process;
+        self
+    }
+
     /// The same gather with the clock that dates what `/info` reports; without one it reports no times.
     #[must_use]
     pub fn with_clock(mut self, clock: Option<Arc<dyn Clock + Send + Sync>>) -> Self {
@@ -1093,11 +1103,12 @@ impl Gather {
                 out.rekey_served(readers);
             }
         }
+        let started = out.report.started;
         if let Some(slot) = slots.outs.get_mut(index) {
             *slot = Some(out);
         }
         Self::confirm(&mut slots);
-        self.store(&mut slots);
+        self.store(&mut slots, started);
         drop(slots);
         answer
     }
@@ -1168,7 +1179,7 @@ impl Gather {
         }
         self.status.publish_start_places(start_places(&slots));
         // no pass ended and nothing is announced: the snapshot and `/info` alone change
-        self.serve(&mut slots, None, |_, _, _| {});
+        self.serve(&mut slots, None, None, |_, _, _| {});
         drop(slots);
     }
 
@@ -1233,7 +1244,7 @@ impl Gather {
         }
         self.status.publish_start_places(start_places(&slots));
         // a restored copy is served at once, and the first pass may take it away: its public sets are named now
-        self.serve(&mut slots, None, |slots, _, mut public| {
+        self.serve(&mut slots, None, None, |slots, _, mut public| {
             public.retain(|(_, name)| slots.told_restored.insert(name.clone()));
             tell_public(public);
         });
@@ -1257,7 +1268,7 @@ impl Gather {
         } else {
             slots.ghosts.remove(at);
         }
-        self.serve(&mut slots, None, |_, _, _| {});
+        self.serve(&mut slots, None, None, |_, _, _| {});
         drop(slots);
     }
 
@@ -1340,7 +1351,7 @@ impl Gather {
                 (None, _) => *slot = None,
             }
         }
-        self.store(slots);
+        self.store(slots, None);
         drop(guard);
         kept.is_some()
     }
@@ -1361,7 +1372,7 @@ impl Gather {
         slots.held.remove(index);
         slots.cut = None;
         slots.readers = None;
-        self.store(&mut slots);
+        self.store(&mut slots, None);
         drop(slots);
     }
 
@@ -1460,14 +1471,14 @@ impl Gather {
             claim_moves,
         };
         Self::confirm(&mut slots);
-        self.store(&mut slots);
+        self.store(&mut slots, None);
         drop(slots);
     }
 
     /// No place is looked at: serve nothing and tell the readiness that the first pull is complete.
     pub fn settle_empty(&self) {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        self.store(&mut slots);
+        self.store(&mut slots, None);
         drop(slots);
     }
 
@@ -1480,6 +1491,7 @@ impl Gather {
         &self,
         slots: &mut Slots,
         open: Option<bool>,
+        started: Option<jiff::Timestamp>,
         announce: impl FnOnce(&mut Slots, u64, Vec<(String, String)>),
     ) -> (bool, bool, Vec<Move>, Vec<(String, InvalidFile)>) {
         let previous = self.registry.load();
@@ -1511,12 +1523,6 @@ impl Gather {
         let before = slots.counter.generation();
         let generation = self.report(slots, (snapshot, kept), (served, files), listed);
         if generation != before {
-            let started = slots
-                .outs
-                .iter()
-                .flatten()
-                .filter_map(|out| out.report.started)
-                .max();
             let report = self.status.report();
             // the change is dated when it is applied: no second reading of the clock
             let took = report
@@ -1527,7 +1533,13 @@ impl Gather {
                     let elapsed = applied.duration_since(from);
                     Duration::try_from(elapsed).unwrap_or_default()
                 });
-            applied::tell(&previous, snapshot, &report, took.unwrap_or_default());
+            applied::tell(
+                &previous,
+                snapshot,
+                &report,
+                took.unwrap_or_default(),
+                self.in_process.as_deref(),
+            );
         }
         announce(slots, generation, public);
         self.registry.advance(followed);
@@ -1539,18 +1551,22 @@ impl Gather {
 
     /// Publish the merge of what the places answered and tell the readiness. A place that has not answered yet makes
     /// the relay unready only before the first pull is complete (semaphore: once ready, always ready).
-    fn store(&self, slots: &mut Slots) {
+    fn store(&self, slots: &mut Slots, started: Option<jiff::Timestamp>) {
         // semaphore `firstPullOpen`: asked before this merge is told to the readiness
         let open = !self.status.flag_sources_read();
         // semaphore `Consumer.apply`: at the first public flag set and at each change of what is served
-        let (empty, invalid, moved, lost) =
-            self.serve(slots, Some(open), |slots, generation, mut public| {
+        let (empty, invalid, moved, lost) = self.serve(
+            slots,
+            Some(open),
+            started,
+            |slots, generation, mut public| {
                 if !public.is_empty() && slots.told_public != Some(generation) {
                     slots.told_public = Some(generation);
                     public.retain(|(_, name)| !slots.told_restored.contains(name));
                     tell_public(public);
                 }
-            });
+            },
+        );
         // before the readiness is told, so that the start bound never sees a pass without its places
         self.status.publish_start_places(start_places(slots));
         let unread = !self.status.flag_sources_read()
@@ -1668,6 +1684,11 @@ impl Gather {
             .collect();
         place.start_cut = Some(silent).filter(|silent| !silent.is_empty());
         for out in slots.outs.iter().flatten() {
+            let states = out.report.states;
+            place.states.kept = place.states.kept.saturating_add(states.kept);
+            place.states.stale = place.states.stale.saturating_add(states.stale);
+            place.states.missing = place.states.missing.saturating_add(states.missing);
+            place.states.invalid = place.states.invalid.saturating_add(states.invalid);
             place.invalid.extend(out.report.invalid.iter().cloned());
             place
                 .incomplete

@@ -3479,6 +3479,7 @@ dependencies = [
  "tokio-rustls",
  "tower",
  "tracing",
+ "tracing-appender",
  "tracing-subscriber",
  "url",
  "yaml_serde",

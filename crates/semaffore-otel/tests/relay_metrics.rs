@@ -2,7 +2,7 @@
 
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,7 +15,7 @@ use semaffore_core::flush::{FlushSettings, Flusher};
 use semaffore_core::report::{LoadReport, SetReport, SourceReport};
 use semaffore_core::rulefail::MAX_FLAG_SERIES;
 use semaffore_core::segments::{LookupSpec, Normalize, Segments, Stores};
-use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
+use semaffore_core::state::{FlagSetState, LineDrops, Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_core::trace::Trace;
 use semaffore_core::usage::{UsageError, UsageLedger};
 use semaffore_eval::{Clock, RuleFailure};
@@ -67,6 +67,39 @@ fn exported(metrics: &RuntimeMetrics, exporter: &InMemoryMetricExporter) -> BTre
         }
     }
     found.retain(|name, _| name.starts_with("semaffore."));
+    found
+}
+
+/// The attribute names of each metric of the last export, as `metric key,key`.
+fn names(exporter: &InMemoryMetricExporter) -> BTreeSet<String> {
+    let joined = |attributes: &mut dyn Iterator<Item = &opentelemetry::KeyValue>| {
+        let mut keys: Vec<&str> = attributes.map(|label| label.key.as_str()).collect();
+        keys.sort_unstable();
+        keys.join(",")
+    };
+    let mut found = BTreeSet::new();
+    for batch in exporter.get_finished_metrics().unwrap_or_default() {
+        for metric in batch.scope_metrics().flat_map(ScopeMetrics::metrics) {
+            let keys: Vec<String> = match metric.data() {
+                AggregatedMetrics::U64(MetricData::Gauge(gauge)) => gauge
+                    .data_points()
+                    .map(|point| joined(&mut point.attributes()))
+                    .collect(),
+                AggregatedMetrics::U64(MetricData::Sum(sum)) => sum
+                    .data_points()
+                    .map(|point| joined(&mut point.attributes()))
+                    .collect(),
+                AggregatedMetrics::F64(MetricData::Gauge(gauge)) => gauge
+                    .data_points()
+                    .map(|point| joined(&mut point.attributes()))
+                    .collect(),
+                _ => continue,
+            };
+            let name = metric.name();
+            let of_relay = keys.iter().map(|keys| format!("{name} {keys}"));
+            found.extend(of_relay.filter(|text| text.starts_with("semaffore.")));
+        }
+    }
     found
 }
 
@@ -129,10 +162,12 @@ async fn the_state_of_the_relay_is_exported() {
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
     status.set_adapters(Stores(BTreeMap::new()), Some(Arc::clone(&flusher)));
+    status.set_line_drops(LineDrops::new(Arc::new(|| 7)));
     metrics.observe_relay(&registry, &status, Arc::new(Epoch));
 
     // before the first pass there is no age
     let start = [
+        ("semaffore.log.lines.dropped ", 7),
         ("semaffore.flagsets.refused ", 0),
         ("semaffore.flagsets.served ", 0),
         ("semaffore.reloads.rejected ", 0),
@@ -165,6 +200,7 @@ async fn the_state_of_the_relay_is_exported() {
     log.note("main", "banner", &failure);
 
     let after = [
+        ("semaffore.log.lines.dropped ", 7),
         ("semaffore.flagsets.refused ", 4),
         ("semaffore.flagsets.served ", 1),
         ("semaffore.flagsource.last_pass.age control/flagsets/=90", 0),
@@ -178,6 +214,18 @@ async fn the_state_of_the_relay_is_exported() {
         ("semaffore.usage.queued usage,valkey", 1),
     ];
     assert_eq!(exported(&metrics, &exporter), want(&after));
+    let named = [
+        "semaffore.flagsets.refused ",
+        "semaffore.flagsets.served ",
+        "semaffore.flagsource.last_pass.age semaphore.flagsource.source",
+        "semaffore.flagsource.passes semaphore.flagsource.result,semaphore.flagsource.source",
+        "semaffore.log.lines.dropped ",
+        "semaffore.reloads.rejected ",
+        "semaffore.rules.failures semaphore.flag.name,semaphore.flagset.name",
+        "semaffore.usage.lost semaphore.exporter.kind,semaphore.exporter.name",
+        "semaffore.usage.queued semaphore.exporter.kind,semaphore.exporter.name",
+    ];
+    assert_eq!(names(&exporter), named.map(str::to_owned).into());
 
     // at the cap: the flags over it share one series
     for flag in 0..=MAX_FLAG_SERIES {
@@ -335,6 +383,15 @@ async fn the_segment_counts_are_exported_by_connection() {
     };
 
     assert_eq!(of_segments(), rows(0, 0, 0, 1, 0));
+    let named = [
+        "semaffore.segment.breakers semaphore.segment.breaker.state,semaphore.segment.connection",
+        "semaffore.segment.cache_hits semaphore.segment.connection",
+        "semaffore.segment.lookups semaphore.segment.connection",
+        "semaffore.segment.store_errors semaphore.segment.connection",
+    ];
+    let mut found = names(&exporter);
+    found.retain(|name| name.starts_with("semaffore.segment."));
+    assert_eq!(found, named.map(str::to_owned).into());
     for _ in 0..3 {
         segments
             .prefetch_traced(&[("held", "alice")], &Trace::off())

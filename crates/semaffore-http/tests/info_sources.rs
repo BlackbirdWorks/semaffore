@@ -18,7 +18,7 @@ use semaffore_core::lanes::{
 };
 use semaffore_core::loader::SetSource;
 use semaffore_core::report::{IncompleteSource, LoadReport, PlaceReport};
-use semaffore_core::state::{Registry, Status};
+use semaffore_core::state::{LineDrops, Registry, Status};
 use semaffore_eval::{Queries, RuleCost, RuleFailure, RuleKind};
 use semaffore_http::server::{AppState, Settings, ops_router};
 use semaffore_testhelpers::FixedClock;
@@ -345,4 +345,16 @@ async fn a_pass_cut_at_the_start_bound_is_no_good_pass_of_its_source() {
         ),
         (&json!(0), &json!(1), None)
     );
+}
+
+#[tokio::test]
+async fn the_dropped_log_lines_are_told_by_a_relay_that_counts_them() {
+    let state = state();
+    let (_, info) = get(&state, "/info").await;
+    assert_eq!(info["config"].get("droppedLogLines"), None);
+
+    state.status.set_line_drops(LineDrops::new(Arc::new(|| 12)));
+
+    let (_, info) = get(&state, "/info").await;
+    assert_eq!(info["config"]["droppedLogLines"], 12);
 }

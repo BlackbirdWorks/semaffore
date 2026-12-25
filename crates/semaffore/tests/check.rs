@@ -861,7 +861,7 @@ async fn the_start_names_an_allocator_only_when_it_is_told_one() {
             None => Box::pin(app::run_with(&file, &overrides, &variables, var)).await,
             Some(allocator) => {
                 Box::pin(app::run_announcing(
-                    allocator, &file, &overrides, &variables, var,
+                    allocator, &file, &overrides, &variables, var, &mut None,
                 ))
                 .await
             }
