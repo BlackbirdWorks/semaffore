@@ -20,9 +20,13 @@ use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
+use semaffore::streaming::tick_once;
+use semaffore_core::changes::{ChangeFeed, Transport};
+use semaffore_core::scheduled::Schedule;
 use semaffore_core::segments::{Command, MetaRead, Reply, StoreError};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, SourceError};
 use semaffore_core::state::Registry;
+use semaffore_core::state::Snapshot;
 use semaffore_core::trace::{Component, SharedTracer, SpanEnd};
 use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
 use semaffore_http::traced::Traced;
@@ -1537,4 +1541,47 @@ async fn a_cut_request_has_a_status_in_the_duration_metric() {
         let want = (case.want.0, Some(case.want.1.to_owned()));
         assert_eq!(got, vec![want], "{}", case.name);
     }
+}
+
+/// Semaphore `runSchedule`: a tick that found a change has its own root span, a tick without has none.
+#[tokio::test]
+async fn a_schedule_tick_has_a_root_span_only_when_it_found_a_change() {
+    let (_app, exporter, tracer) = app(true, &[]);
+    let tracer: SharedTracer = tracer;
+    let flags = semaffore_testhelpers::flags(
+        "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n  scheduledRollout:\n    - date: 2030-01-01T12:00:00Z\n      defaultRule: {variation: b}\n",
+    )
+    .expect("flags");
+    let set = semaffore_testhelpers::flag_set(
+        "a".to_owned(),
+        Vec::new(),
+        (flags.0, Default::default()),
+        "1".to_owned(),
+        Arc::default(),
+    );
+    let registry = Registry::new();
+    let feed = Arc::new(ChangeFeed::new());
+    registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+    registry.store(Snapshot::new(vec![set]));
+    let _lane = feed.subscribe(Transport::Sse);
+    let mut schedule = Schedule::default();
+    let mut tick = |at: &str| {
+        let now = at.parse().expect("time");
+        tick_once(&mut schedule, &registry, now, Some(&tracer));
+        exporter.get_finished_spans().expect("spans")
+    };
+    assert!(tick("2030-01-01T11:00:00Z").is_empty(), "the first tick");
+    assert!(tick("2030-01-01T11:00:01Z").is_empty(), "nothing passed");
+    let spans = tick("2030-01-01T12:00:01Z");
+    assert_eq!(spans.len(), 1);
+    assert_eq!(spans[0].name, "schedule tick");
+    assert_eq!(
+        spans[0].parent_span_id,
+        opentelemetry::trace::SpanId::INVALID
+    );
+    assert_eq!(
+        attr(&spans[0], "semaphore.work").as_deref(),
+        Some("background")
+    );
+    assert_eq!(tick("2030-01-01T12:00:02Z").len(), 1, "told once");
 }

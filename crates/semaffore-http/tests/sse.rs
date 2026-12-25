@@ -15,7 +15,7 @@ use futures_util::StreamExt as _;
 use semaffore_config::ApiKey;
 use semaffore_core::ratelimit::Monotonic;
 use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
-use semaffore_http::listen::CutWrite;
+use semaffore_http::listen::{CutWrite, DEFAULT_DRAIN, Limits, serve_any};
 use semaffore_http::server::{AppState, Settings, router};
 use semaffore_http::sse::{PATH, SseSettings};
 use semaffore_stream::hub::{Hub, config_of};
@@ -269,6 +269,93 @@ async fn a_stream_hands_the_listener_a_cut_that_resolves_when_its_key_is_revoked
         .registry
         .store(Snapshot::after(&previous, revoked));
     assert!(cut.now_or_never().is_some());
+}
+
+/// semaphore `resume_test`, a configuration that goes back: it is a change like any other, for an open stream and for a
+/// client that resumes with the id of the one in between.
+#[tokio::test]
+async fn a_configuration_that_goes_back_is_told_again() {
+    let rig = Rig::new();
+    let change = |version: &str| {
+        let previous = rig.state.registry.load();
+        let flags = semaffore_testhelpers::flags(&format!(
+            "f:\n  variations: {{a: {version}}}\n  defaultRule: {{variation: a}}\n"
+        ));
+        let sets = vec![semaffore_testhelpers::flag_set(
+            "a".to_owned(),
+            vec![ApiKey::from(key(KEY_A_B64))],
+            (flags.expect("flags").0, Default::default()),
+            version.to_owned(),
+            Arc::default(),
+        )];
+        rig.state.registry.store(Snapshot::after(&previous, sets));
+        rig.publish("a");
+    };
+    change("1");
+    let first = rig.event("a");
+    let mut body = rig.stream(Some(KEY_A_B64)).await;
+    change("2");
+    let between = rig.id("a");
+    assert_eq!(frame(&mut body).await, Some(rig.event("a")));
+    change("1");
+    assert_eq!(rig.event("a"), first);
+    assert_eq!(frame(&mut body).await, Some(first.clone()));
+    let mut resumed = rig
+        .open(Some(KEY_A_B64), Some(&between))
+        .await
+        .into_body()
+        .into_data_stream();
+    assert_eq!(
+        frame(&mut resumed).await.as_deref(),
+        Some(": connected\n\n")
+    );
+    assert_eq!(
+        frame(&mut resumed).await.as_deref(),
+        Some("retry: 2000\n\n")
+    );
+    assert_eq!(frame(&mut resumed).await, Some(first));
+}
+
+/// A client that takes nothing is closed at the write limit and gives its place back. Its window is empty from the
+/// start, so the first frame waits; the clock is the mock clock of the runtime.
+#[tokio::test(start_paused = true)]
+async fn a_client_that_reads_nothing_is_closed_at_the_write_limit() {
+    let rig = Rig::new();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("address");
+    let limits = Limits::api(true, DEFAULT_DRAIN).with_streams();
+    let served = tokio::spawn(serve_any(
+        listener,
+        router(rig.state.clone()),
+        None,
+        limits,
+        std::future::pending(),
+    ));
+    let socket = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("connect");
+    let (send, connection) = h2::client::Builder::new()
+        .initial_window_size(0)
+        .handshake::<_, axum::body::Bytes>(socket)
+        .await
+        .expect("handshake");
+    tokio::spawn(connection);
+    let request = Request::get(format!("http://x{PATH}"))
+        .header("X-API-Key", key(KEY_A_B64))
+        .body(())
+        .expect("request");
+    let mut send = send.ready().await.expect("ready");
+    let (response, _) = send.send_request(request, true).expect("send");
+    let response = response.await.expect("head");
+    assert_eq!(response.status(), 200);
+    assert_eq!(rig.limiter.open(), 1);
+    let mut body = response.into_body();
+    let reset = body.data().await.expect("an end").expect_err("a reset");
+    assert!(reset.is_reset(), "{reset}");
+    assert_eq!(rig.limiter.open(), 0);
+    served.abort();
 }
 
 #[tokio::test]

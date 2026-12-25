@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use jiff::Timestamp;
 use semaffore_config::Bootstrap;
 use semaffore_core::changes::{ChangeFeed, ChangeLane, Transport};
 use semaffore_core::guard::{guarded, guarded_call};
@@ -116,21 +117,41 @@ async fn beat(hub: Arc<Hub>, mut stopped: watch::Receiver<bool>) {
 async fn tick(served: Served, mut stopped: watch::Receiver<bool>) {
     let mut schedule = Schedule::default();
     loop {
-        let told = guarded_call("schedule tick", || {
-            schedule.tick(&served.registry, served.clock.now())
-        });
-        if let Some(sets) = told.filter(|sets| *sets > 0) {
-            if let Some(tracer) = &served.tracer {
-                let mut span = tracer.background(Component::Schedule, "tick");
-                let count = i64::try_from(sets).unwrap_or(i64::MAX);
-                span.set("semaphore.schedule.flagsets", Attr::Int(count));
-                span.finish(SpanEnd::default());
-            }
-            tracing::debug!(flag_sets = sets, "scheduled changes took effect");
-        }
+        let now = served.clock.now();
+        let tracer = served.tracer.as_ref();
+        tick_once(&mut schedule, &served.registry, now, tracer);
         tokio::select! {
             _ = stopped.wait_for(|stop| *stop) => return,
             () = TimerWaiter.wait(SCHEDULE_TICK) => {}
         }
     }
+}
+
+/// One tick of the schedule at `now`. A tick that found a change has a root span `schedule tick`, any other none.
+///
+/// ```
+/// use semaffore::streaming::tick_once;
+/// use semaffore_core::scheduled::Schedule;
+/// use semaffore_core::state::Registry;
+///
+/// let now = jiff::Timestamp::UNIX_EPOCH;
+/// tick_once(&mut Schedule::default(), &Registry::new(), now, None);
+/// ```
+pub fn tick_once(
+    schedule: &mut Schedule,
+    registry: &Registry,
+    now: Timestamp,
+    tracer: Option<&SharedTracer>,
+) {
+    let told = guarded_call("schedule tick", || schedule.tick(registry, now));
+    let Some(sets) = told.filter(|sets| *sets > 0) else {
+        return;
+    };
+    if let Some(tracer) = tracer {
+        let mut span = tracer.background(Component::Schedule, "tick");
+        let count = i64::try_from(sets).unwrap_or(i64::MAX);
+        span.set("semaphore.schedule.flagsets", Attr::Int(count));
+        span.finish(SpanEnd::default());
+    }
+    tracing::debug!(flag_sets = sets, "scheduled changes took effect");
 }
