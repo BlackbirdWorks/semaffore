@@ -13,9 +13,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use semaffore_config::gojson;
 use semaffore_core::state::FlagSetState;
-use serde::Serialize;
-
 use semaffore_stream::limiter::Reason;
+use serde::Serialize;
 
 mod access;
 mod auth;
