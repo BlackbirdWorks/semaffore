@@ -130,6 +130,13 @@ fn the_stamp_names_the_latest_date_that_passed() -> Result<(), Box<dyn std::erro
         ("at the start of the window", "11:00:00", Some("11:00:00")),
         ("between", "11:30:00", Some("11:00:00")),
         ("at the step", "12:00:00", Some("12:00:00")),
+        // the window closes right after its end, with the same stamp, as in semaphore
+        ("at the end", "13:00:00", Some("13:00:00")),
+        (
+            "right after the end",
+            "13:00:00.000000001",
+            Some("13:00:00"),
+        ),
         ("after the end", "14:00:00", Some("13:00:00")),
     ];
     for (name, now, latest) in cases {
@@ -236,5 +243,26 @@ async fn a_swap_and_a_step_in_one_window_are_one_change() -> Result<(), Box<dyn 
     let change = lane.next().await.ok_or("closed")?;
     assert_eq!(change.difference.deleted.keys().collect::<Vec<_>>(), ["p"]);
     assert_eq!(change.difference.updated.keys().collect::<Vec<_>>(), ["s"]);
+    Ok(())
+}
+
+/// Two ticks that nobody read between are one update from the first to the second, as semaphore composes them: the two
+/// sides are of different dates. One tick over both dates would find the flag outside its window twice and say nothing.
+#[tokio::test]
+async fn ticks_that_waited_are_one_update_although_the_flag_is_as_before()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (registry, feed, _sse) = rig()?;
+    let mut lane = feed.subscribe(Transport::WebSocket);
+    for (name, ticks, told) in [
+        ("one tick", &["10:00:00", "14:00:00"][..], false),
+        ("two", &["10:00:00", "11:00:00", "14:00:00"], true),
+    ] {
+        let mut schedule = Schedule::default();
+        for now in ticks {
+            schedule.tick(&registry, at(now)?);
+        }
+        let change = lane.next().await.ok_or("closed")?;
+        assert_eq!(change.difference.updated.contains_key("e"), told, "{name}");
+    }
     Ok(())
 }

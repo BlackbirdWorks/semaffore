@@ -15,13 +15,14 @@ use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dashmap::DashMap;
+use futures_util::FutureExt as _;
 use semaffore_config::normal_origin;
 use semaffore_core::changes::{Change, ChangeLane, Difference};
 use semaffore_core::state::Registry;
 use semaffore_stream::limiter::Slot;
 use serde::{Serialize, Serializer};
 use tokio::sync::{broadcast, watch};
-use tokio::time::Instant;
+use tokio::time::{Instant, MissedTickBehavior};
 use tokio_tungstenite::tungstenite;
 
 use crate::listen::OverTls;
@@ -407,6 +408,8 @@ impl Connection {
         let start = Instant::now();
         let first = start.checked_add(PING_INTERVAL).unwrap_or(start);
         let mut pings = tokio::time::interval_at(first, PING_INTERVAL);
+        // as Go's ticker, which drops the ticks that nothing took: a long write is followed by one ping, not a row of them
+        pings.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut silent_at = pong_due();
         loop {
             let next = tokio::select! {
@@ -419,26 +422,34 @@ impl Connection {
                     continue;
                 }
                 () = tokio::time::sleep_until(silent_at) => return End::Gone,
+                // one a second at most, so it holds back nothing below
+                _ = pings.tick() => Message::Ping(axum::body::Bytes::new()),
                 notice = notices.recv() => match notice {
                     Ok(notice) if notice.snapshot < floor => continue,
-                    Ok(notice) => Message::Text(notice.text),
+                    Ok(notice) => {
+                        if let Some(end) = self.send(Message::Text(notice.text)).await {
+                            return end;
+                        }
+                        // what the client sent is read between two changes (semaphore reads beside its writers):
+                        // changes that keep coming hold back neither its pong nor its close
+                        let Some(received) = self.socket.recv().now_or_never() else {
+                            continue;
+                        };
+                        if let Some(end) = heard(received, &mut silent_at) {
+                            return end;
+                        }
+                        continue;
+                    }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         self.broadcaster.queue_full.fetch_add(1, Ordering::Relaxed);
                         return End::Gone;
                     }
                     Err(broadcast::error::RecvError::Closed) => return End::Away,
                 },
-                _ = pings.tick() => Message::Ping(axum::body::Bytes::new()),
                 // last, so that a client that never stops sending holds back nothing above
-                received = self.socket.recv() => match received {
-                    Some(Ok(Message::Pong(_))) => {
-                        silent_at = pong_due();
-                        continue;
-                    }
-                    Some(Ok(Message::Close(_))) => return End::Closed,
-                    None => return End::Gone,
-                    Some(Ok(_)) => continue,
-                    Some(Err(error)) => return failed_read(error),
+                received = self.socket.recv() => match heard(received, &mut silent_at) {
+                    Some(end) => return end,
+                    None => continue,
                 },
             };
             if let Some(end) = self.send(next).await {
@@ -494,6 +505,20 @@ impl Connection {
         };
         let told = self.socket.send(Message::Close(Some(frame)));
         let _ = tokio::time::timeout(CLOSE_TIMEOUT, told).await;
+    }
+}
+
+/// What a frame of the client, or the end of its frames, means for the connection; a pong moves `silent_at`.
+fn heard(received: Option<Result<Message, axum::Error>>, silent_at: &mut Instant) -> Option<End> {
+    match received {
+        Some(Ok(Message::Pong(_))) => {
+            *silent_at = pong_due();
+            None
+        }
+        Some(Ok(Message::Close(_))) => Some(End::Closed),
+        Some(Ok(_)) => None,
+        None => Some(End::Gone),
+        Some(Err(error)) => Some(failed_read(error)),
     }
 }
 

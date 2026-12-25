@@ -501,6 +501,64 @@ mod rows {
         drop(stalled);
     }
 
+    /// The client, with the relay held in the write of a huge change and `names` waiting behind it.
+    async fn behind(rig: &Rig, names: &[&str]) -> Client {
+        let client = rig.client(KEY_A_B64).await;
+        let many = huge();
+        rig.notice(None, &many.iter().map(String::as_str).collect::<Vec<_>>());
+        // the start of a text frame, behind the pings of two bytes that may have gone: the relay is in the write,
+        // which the buffers cannot hold
+        let writing = async {
+            let mut head = [0_u8; 64];
+            loop {
+                let read = client.get_ref().peek(&mut head).await.expect("peek");
+                let mut frames = head.iter().take(read).step_by(2);
+                if frames.find(|first| **first != 0x89) == Some(&0x81) {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        let writing = tokio::time::timeout(Duration::from_secs(60), writing).await;
+        assert!(writing.is_ok(), "no write");
+        for name in names {
+            rig.notice(None, &[name]);
+        }
+        client
+    }
+
+    /// As with the ping task of semaphore, which shares the write turn with the writers: changes that wait hold back
+    /// no ping, so that a client that answers is not taken for a silent one.
+    #[tokio::test]
+    async fn a_ping_that_is_due_goes_ahead_of_the_changes_that_wait() {
+        let rig = Rig::new();
+        let mut client = behind(&rig, &["one", "two", "three"]).await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::time::resume();
+        let huge = next(&mut client).await.map(|text| text.len() > 1000);
+        assert_eq!(huge, Ok(true));
+        let after = client.next().await;
+        assert!(matches!(after, Some(Ok(Message::Ping(_)))), "{after:?}");
+        for name in ["one", "two", "three"] {
+            assert_eq!(next(&mut client).await, Ok(added(name)));
+        }
+    }
+
+    /// As with the read loop of semaphore, which runs beside the writers: a close is read while changes wait, and
+    /// none of them follows it.
+    #[tokio::test]
+    async fn a_close_of_the_client_is_read_ahead_of_the_changes_that_wait() {
+        let rig = Rig::new();
+        let mut client = behind(&rig, &["one", "two", "three"]).await;
+        client.close(None).await.expect("close");
+        let first = next(&mut client).await.map(|text| text.len() > 1000);
+        assert_eq!(first, Ok(true));
+        assert_eq!(next(&mut client).await, Err(None));
+        rig.gone(0).await;
+        assert_eq!(rig.broadcaster.closed(), Closed::default());
+    }
+
     #[tokio::test]
     async fn a_write_that_waits_is_cut_when_the_access_ends() {
         let rig = Rig::new();

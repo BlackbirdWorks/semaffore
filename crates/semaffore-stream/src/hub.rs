@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dashmap::DashMap;
 use jiff::Timestamp;
 use semaffore_core::changes::{Change, ChangeLane};
+use semaffore_core::scheduled::stamp_of;
 use semaffore_core::state::Snapshot;
 use tokio::sync::watch;
 
@@ -24,15 +25,15 @@ pub const HEARTBEAT: std::time::Duration = std::time::Duration::from_secs(30);
 /// ```
 /// use semaffore_stream::hub::Config;
 ///
-/// let config = Config { etag: "3f".to_owned(), stamp: Some("10".to_owned()), modified: None, snapshot: 1 };
+/// let config = Config { etag: "3f".to_owned(), stamp: Some(36), modified: None, snapshot: 1 };
 /// assert_eq!(config.id(), "3f~10");
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
     /// The configuration tag.
     pub etag: String,
-    /// The latest date of the flag set that has passed; none for no date.
-    pub stamp: Option<String>,
+    /// The latest date of the flag set that has passed, in nanoseconds since the epoch; none for no date.
+    pub stamp: Option<i128>,
     /// When the sources last changed, in seconds since the epoch.
     pub modified: Option<i64>,
     /// The number of the publication: a greater one is newer.
@@ -43,8 +44,8 @@ impl Config {
     /// The id of the event that announces the configuration: the tag, with `~` and the stamp once a date has passed.
     #[must_use]
     pub fn id(&self) -> String {
-        match &self.stamp {
-            Some(stamp) if !self.etag.is_empty() => format!("{}~{stamp}", self.etag),
+        match self.stamp {
+            Some(date) if !self.etag.is_empty() => format!("{}~{}", self.etag, stamp_of(date)),
             Some(_) | None => self.etag.clone(),
         }
     }
@@ -65,6 +66,16 @@ impl Config {
             last_modified: self.modified.unwrap_or(0),
         };
         serde_json::to_string(&data).unwrap_or_default()
+    }
+}
+
+/// The place of a configuration in the order of what a flag set served: the publication, then the date that passed, for
+/// a date changes what is served with no publication.
+type Order = (u64, Option<i128>);
+
+impl Config {
+    const fn order(&self) -> Order {
+        (self.snapshot, self.stamp)
     }
 }
 
@@ -90,7 +101,7 @@ pub struct Event {
     pub id: String,
     /// The data line.
     pub data: String,
-    snapshot: u64,
+    order: Order,
     /// The count of the events of the group, so a client knows how many it skipped.
     count: u64,
 }
@@ -137,19 +148,21 @@ impl Hub {
     #[must_use]
     pub fn subscribe(self: &Arc<Self>, flag_set: &str, anonymous: bool) -> Subscription {
         let group: Group = (Arc::from(flag_set), anonymous);
-        // under the lock of the shard, so the removal of an empty group cannot come between
-        let events = self
+        // under the lock of the shard: neither the removal of an empty group nor a publication can come between, so the
+        // count is the one of the event the receiver has seen
+        let sender = self
             .groups
             .entry(group.clone())
-            .or_insert_with(|| watch::Sender::new(None))
-            .subscribe();
+            .or_insert_with(|| watch::Sender::new(None));
+        let events = sender.subscribe();
         let seen = events.borrow().as_ref().map_or(0, |event| event.count);
+        drop(sender);
         Subscription {
             hub: Arc::clone(self),
             group,
             events: Some(events),
             beat: self.beat.subscribe(),
-            floor: 0,
+            floor: (0, None),
             told: None,
             seen,
         }
@@ -166,14 +179,14 @@ impl Hub {
             let kept = group.send_if_modified(|held| {
                 let (newest, count) = held
                     .as_ref()
-                    .map_or((0, 0), |event| (event.snapshot, event.count));
-                if config.snapshot < newest {
+                    .map_or(((0, None), 0), |event| (event.order, event.count));
+                if config.order() < newest {
                     return false;
                 }
                 *held = Some(Arc::new(Event {
                     id: config.id(),
                     data: config.data(),
-                    snapshot: config.snapshot,
+                    order: config.order(),
                     count: count.saturating_add(1),
                 }));
                 true
@@ -219,13 +232,14 @@ pub struct Subscription {
     /// Taken only by the drop.
     events: Option<watch::Receiver<Option<Arc<Event>>>>,
     beat: watch::Receiver<()>,
-    floor: u64,
+    floor: Order,
     told: Option<String>,
     seen: u64,
 }
 
 impl Subscription {
-    /// Fix the state the client connected at, read after it subscribed: it gets no event that is older. The event that
+    /// Fix the state the client connected at, read after it subscribed: it gets no event of an older publication, and one
+    /// that resumed none of an earlier date either. The event that
     /// catches up a client whose `last_event_id` is not the one served now is returned (semaphore `begin`).
     ///
     /// ```
@@ -242,15 +256,17 @@ impl Subscription {
     /// assert!(hub.subscribe("a", false).begin(&now, None).is_none());
     /// ```
     pub fn begin(&mut self, current: &Config, last_event_id: Option<&str>) -> Option<Event> {
-        self.floor = current.snapshot;
+        self.floor = (current.snapshot, None);
         let last = last_event_id.filter(|id| !id.is_empty())?;
+        // only a client that resumed was told a date: one that did not may have no other event of the change
+        self.floor = current.order();
         let id = current.id();
         let behind = last.len() > MAX_LAST_EVENT_ID || last.contains('\0') || last != id;
         self.told = Some(id.clone());
         behind.then(|| Event {
             id,
             data: current.data(),
-            snapshot: current.snapshot,
+            order: current.order(),
             count: 0,
         })
     }
@@ -269,7 +285,7 @@ impl Subscription {
                     let skipped = event.count.saturating_sub(self.seen).saturating_sub(1);
                     self.seen = event.count;
                     self.hub.stale.fetch_add(skipped, Ordering::Relaxed);
-                    if event.snapshot < self.floor {
+                    if event.order < self.floor {
                         self.hub.stale.fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
@@ -316,7 +332,7 @@ pub fn config_of(snapshot: &Snapshot, name: &str, now: Timestamp) -> Option<Conf
     let identity = snapshot.identity(set);
     Some(Config {
         etag: identity.tag.to_string(),
-        stamp: set.stamp(now),
+        stamp: set.last_date(now),
         modified: identity.modified.map(Timestamp::as_second),
         snapshot: identity.number,
     })
@@ -344,7 +360,7 @@ pub fn config_of_change(change: &Change, now: Timestamp) -> Config {
     let identity = change.identity;
     Config {
         etag: identity.tag.to_string(),
-        stamp: change.served.as_ref().and_then(|set| set.stamp(now)),
+        stamp: change.served.as_ref().and_then(|set| set.last_date(now)),
         modified: identity.modified.map(Timestamp::as_second),
         snapshot: identity.number,
     }

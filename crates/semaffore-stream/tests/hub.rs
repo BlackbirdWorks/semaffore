@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use semaffore_core::changes::{ChangeFeed, Transport};
-use semaffore_core::state::{Registry, Snapshot};
+use semaffore_core::state::{FlagSetState, Registry, Snapshot};
 use semaffore_stream::hub::{Config, Hub, Message, Subscription, config_of, config_of_change};
 
 fn config(etag: &str, snapshot: u64) -> Config {
@@ -154,4 +154,60 @@ async fn the_id_of_a_change_is_of_one_configuration() {
     let want = config_of(&registry.load(), "a", now).expect("served");
     registry.store(Snapshot::new(vec![set("2002-01-01T00:00:00Z")]));
     assert_eq!(config_of_change(&change, now), want);
+}
+
+/// A date changes no publication number: the event of an earlier date that still waits is not sent after the state of a
+/// later one was told.
+#[tokio::test]
+async fn no_event_of_an_earlier_date_follows_the_state_a_client_resumed_at() {
+    let registry = Registry::new();
+    let feed = Arc::new(ChangeFeed::new());
+    registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+    registry.store(Snapshot::new(Vec::new()));
+    let mut lane = feed.subscribe(Transport::Sse);
+    registry.store(Snapshot::new(vec![dated().expect("flags")]));
+    let change = lane.next().await.expect("a change");
+    // between the two dates, and after both
+    let (earlier, later) = (
+        Timestamp::constant(1_000_000_000, 0),
+        Timestamp::constant(2_000_000_000, 0),
+    );
+    let old = config_of_change(&change, earlier);
+    let new = config_of(&registry.load(), "a", later).expect("served");
+    assert_eq!(old.snapshot, new.snapshot);
+    for (name, last, caught_up, queued) in [
+        ("resumed behind", Some("x".to_owned()), true, Vec::new()),
+        ("resumed at the state", Some(new.id()), false, Vec::new()),
+        // nothing was told: the event is the only one the client may get
+        ("not resumed", None, false, vec![old.id()]),
+    ] {
+        let hub = Arc::new(Hub::default());
+        let mut client = hub.subscribe("a", false);
+        hub.publish("a", &old);
+        let catch_up = client.begin(&new, last.as_deref());
+        assert_eq!(catch_up.is_some(), caught_up, "{name}");
+        assert_eq!(waiting(&hub, &mut client).await, queued, "{name}");
+        assert_eq!(hub.stale(), u64::from(last.is_some()), "{name}");
+        // the date after it is told all the same
+        hub.publish("a", &new);
+        let want = if last.is_some() {
+            Vec::new()
+        } else {
+            vec![new.id()]
+        };
+        assert_eq!(waiting(&hub, &mut client).await, want, "{name}");
+    }
+}
+
+/// A flag set `a` with two scheduled steps, in 2000 and 2030.
+fn dated() -> Result<FlagSetState, Box<dyn std::error::Error>> {
+    let text = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n  scheduledRollout:\n    - date: 2000-01-01T00:00:00Z\n      defaultRule: {variation: b}\n    - date: 2030-01-01T00:00:00Z\n      defaultRule: {variation: a}\n";
+    let flags = semaffore_testhelpers::flags(text)?;
+    Ok(semaffore_testhelpers::flag_set(
+        "a".to_owned(),
+        Vec::new(),
+        (flags.0, semaffore_eval::Queries::default()),
+        "1".to_owned(),
+        Arc::default(),
+    ))
 }

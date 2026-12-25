@@ -88,10 +88,31 @@ impl FlagSetState {
     /// ```
     #[must_use]
     pub fn stamp(&self, at: Timestamp) -> Option<String> {
+        self.last_date(at).map(stamp_of)
+    }
+
+    /// The date of [`Self::stamp`] in nanoseconds since the epoch, which orders two stamps of one publication.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::state::FlagSetState;
+    ///
+    /// let set = FlagSetState::shared(
+    ///     "a".to_owned(),
+    ///     Vec::new(),
+    ///     Default::default(),
+    ///     "1".to_owned(),
+    ///     Default::default(),
+    /// );
+    /// assert_eq!(set.last_date(jiff::Timestamp::MAX), None);
+    /// ```
+    #[must_use]
+    pub fn last_date(&self, at: Timestamp) -> Option<i128> {
         let bounds = &self.dated().bounds;
         let passed = bounds.partition_point(|date| *date <= at.as_nanosecond());
         let last = passed.checked_sub(1).and_then(|last| bounds.get(last));
-        last.copied().map(stamp_of)
+        last.copied()
     }
 }
 

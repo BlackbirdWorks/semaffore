@@ -198,8 +198,8 @@ served.
 
 - A browser may connect from the relay's own origin and from those of `server.streams.allowedOrigins` (`*` for all).
 - The relay pings every second and closes a client that sends no pong for 60 s, one that takes no write for 10 s, one
-  that 64 changes wait for, and one that sends a message above 512 bytes. `/info` counts the closed ones under
-  `streams.websocketClosed`.
+  that 64 changes wait for, and one that sends a message above 512 bytes. `/info` counts under
+  `streams.websocketClosed` those closed for a full queue, a write that timed out or a write that failed.
 - With `server.inProcessEvaluation` on, the message still holds the names only; semaphore then sends the definitions.
 
 With `server.streams.sse: false` and `server.streams.websocket: false` no stream route exists and no stream task runs.
