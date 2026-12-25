@@ -382,6 +382,22 @@ mod rows {
         until("released", || rig.limiter.open() == 0).await;
     }
 
+    /// gorilla's close handler sends the close back; without it the client sees 1006.
+    #[tokio::test]
+    async fn a_close_of_the_client_is_answered() {
+        let rig = Rig::new();
+        let mut client = rig.client(KEY_A_B64).await;
+        client.close(None).await.expect("close");
+        assert!(
+            matches!(
+                tokio::time::timeout(Duration::from_secs(60), client.next()).await,
+                Ok(Some(Ok(Message::Close(_))))
+            ),
+            "no close came back"
+        );
+        rig.gone(0).await;
+    }
+
     #[tokio::test]
     async fn a_message_above_the_limit_closes_with_1009() {
         let rig = Rig::new();

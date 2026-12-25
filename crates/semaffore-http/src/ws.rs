@@ -387,6 +387,8 @@ pub(crate) async fn events(State(state): State<AppState>, request: Request) -> R
 enum End {
     /// The client left, or cannot be written to.
     Gone,
+    /// The client closed: the reply is still to be written.
+    Closed,
     /// The access ended or the relay stops: 1001.
     Away,
     /// The client sent more than it may: 1009.
@@ -457,7 +459,8 @@ impl Connection {
                         silent_at = pong_due();
                         continue;
                     }
-                    Some(Ok(Message::Close(_))) | None => return End::Gone,
+                    Some(Ok(Message::Close(_))) => return End::Closed,
+                    None => return End::Gone,
                     Some(Ok(_)) => continue,
                     Some(Err(error)) => return failed_read(error),
                 },
@@ -512,6 +515,11 @@ impl Connection {
     async fn close(mut self, end: End) {
         let code = match end {
             End::Gone => return,
+            End::Closed => {
+                // the next read writes the close that the library holds back, as gorilla's close handler answers
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.socket.recv()).await;
+                return;
+            }
             End::Away => close_code::AWAY,
             End::TooBig => close_code::SIZE,
         };
