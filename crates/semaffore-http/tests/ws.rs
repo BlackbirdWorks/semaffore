@@ -462,6 +462,8 @@ mod rows {
             ("https://anything.example", star, true),
             ("://", &[], false),
             ("null", &[], false),
+            ("ht\ttp://relay.test:1031", &[], false),
+            ("http:\\\\relay.test:1031", &[], false),
             ("ws://app.example", &[], false),
             (user.as_str(), app, false),
             ("https://app.example/path", app, false),

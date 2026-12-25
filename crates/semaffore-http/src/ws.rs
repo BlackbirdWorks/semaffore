@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{FromRequestParts, Request, State};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use dashmap::DashMap;
 use semaffore_core::changes::{Change, ChangeLane, Difference};
@@ -212,6 +212,8 @@ pub struct WsSettings {
 
 /// An origin of the shape `scheme://host[:port]` with `http` or `https`, nothing more.
 fn origin_url(origin: &str) -> Option<Url> {
+    // the strict parser first: the URL parser drops tabs and reads `\` as `/`, which Go refuses
+    origin.parse::<Uri>().ok()?;
     let url = Url::parse(origin).ok()?;
     let plain = matches!(url.scheme(), "http" | "https")
         && url.has_host()

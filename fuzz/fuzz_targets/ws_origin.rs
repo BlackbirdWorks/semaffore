@@ -10,8 +10,19 @@ fuzz_target!(|input: (&str, &str, bool)| {
     let (origin, host, tls) = input;
     let allowed = origin_allowed(Some(origin), Some(host), tls, &[]);
     assert!(origin_allowed(None, Some(host), tls, &[]));
-    assert!(origin_allowed(Some(origin), Some(host), tls, &["*".to_owned()]));
+    assert!(origin_allowed(
+        Some(origin),
+        Some(host),
+        tls,
+        &["*".to_owned()]
+    ));
     if allowed && tls && !origin.is_empty() {
-        assert!(origin.trim_start().to_ascii_lowercase().starts_with("https:"), "{origin:?}");
+        assert!(
+            origin
+                .trim_start()
+                .to_ascii_lowercase()
+                .starts_with("https:"),
+            "{origin:?}"
+        );
     }
 });
