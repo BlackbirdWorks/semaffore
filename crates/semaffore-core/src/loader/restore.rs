@@ -1,48 +1,20 @@
 //! What a lane brings back from the cache directory and takes over from a place that was removed.
 
-use super::Copied;
-use super::EntryIdentity;
-use super::FlagFile;
-use super::Good;
-use super::Loader;
-use super::Provider;
-use super::SegmentCopy;
-use super::SetDef;
-use super::Standing;
-use super::build::beside_folder;
-use super::files::identified;
-use super::offload;
-use super::parsing::prepare_flags;
-use super::parsing::terms_of;
-use super::segments_key;
-use super::served::Served;
-use super::under_keys;
-use crate::BOOTSTRAP_CONNECTION;
-use crate::CachedFlags;
-use crate::ContentDigest;
-use crate::ObjectId;
-use crate::Rebuilt;
-use crate::RebuiltSets;
-use crate::Segments;
-use crate::cache::SetRecord;
-use crate::cache::set_id;
-use crate::lanes::Coverage;
-use crate::lanes::Ghost;
-use crate::lanes::LaneEntry;
-use crate::lanes::LaneKey;
-use crate::lanes::LaneOut;
-use crate::lanes::Listed;
-use crate::lanes::Listing;
-use crate::lanes::Missed;
-use crate::lanes::RestoredLane;
-use crate::report::PlaceReport;
-use crate::report::ServedObject;
+use super::{
+    Copied, EntryIdentity, FlagFile, Good, Loader, Provider, SegmentCopy, SetDef, Standing,
+    build::beside_folder, files::identified, offload, parsing::prepare_flags, parsing::terms_of,
+    segments_key, served::Served, under_keys,
+};
+use crate::{
+    BOOTSTRAP_CONNECTION, CachedFlags, ContentDigest, ObjectId, Rebuilt, RebuiltSets, Segments,
+    cache::SetRecord, cache::set_id, lanes::Coverage, lanes::Ghost, lanes::LaneEntry,
+    lanes::LaneKey, lanes::LaneOut, lanes::Listed, lanes::Listing, lanes::Missed,
+    lanes::RestoredLane, report::PlaceReport, report::ServedObject,
+};
 
-use crate::source::ObjectInfo;
-use crate::source::Version;
-use crate::state::FlagMap;
-use crate::state::FlagSetState;
-use crate::state::SegmentsHandle;
+use crate::{
+    source::ObjectInfo, source::Version, state::FlagMap, state::FlagSetState, state::SegmentsHandle,
+};
 use semaffore_config::SegmentDefinition;
 use semaffore_config::semaphore_serves;
 use std::collections::BTreeSet;

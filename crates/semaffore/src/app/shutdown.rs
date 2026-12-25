@@ -1,9 +1,6 @@
 //! Shutdown: the bounds, the join of the tasks and the hard stop.
 
-use semaffore_core::Builds;
-use semaffore_core::Flusher;
-use semaffore_core::{Awaited, Waiter};
-use semaffore_core::{START_CUT, Status};
+use semaffore_core::{Awaited, Builds, Flusher, START_CUT, Status, Waiter};
 use semaffore_http::VERSION;
 use semaffore_stream::limiter::Limiter;
 use std::sync::{Arc, OnceLock};
@@ -11,9 +8,7 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
-use super::RunError;
-use super::tasks::Flushing;
-use super::telemetry::Telemetry;
+use super::{RunError, tasks::Flushing, telemetry::Telemetry};
 use crate::wire::Parts;
 
 /// The bounds in force, as the start line names them.

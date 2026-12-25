@@ -7,15 +7,11 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
-use semaffore_core::BoxFuture;
-use semaffore_core::Child;
-use semaffore_core::Waiter;
 use semaffore_core::{
-    BreakerTuning, CallBound, Command, ConnStates, FileId, LookupSpec, Normalize, Reply,
-    SegmentSetup, Segments, Store, StoreError, Ticker, default_key,
+    BoxFuture, BreakerTuning, CallBound, Child, Command, ConnStates, FileId, FlagSetState,
+    LookupSpec, Normalize, Reply, SegmentSetup, Segments, SegmentsHandle, Snapshot, Store,
+    StoreError, Ticker, Waiter, default_key, evaluate_many_in, evaluate_one_in,
 };
-use semaffore_core::{FlagSetState, SegmentsHandle, Snapshot};
-use semaffore_core::{evaluate_many_in, evaluate_one_in};
 use semaffore_eval::{Clock, Context, Queries};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore};
 use tokio::sync::{Barrier, Semaphore};

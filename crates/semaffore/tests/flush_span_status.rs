@@ -7,11 +7,10 @@ use std::time::Duration;
 
 use opentelemetry::trace::Status;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
-use semaffore_core::BoxFuture;
-use semaffore_core::SharedTracer;
-use semaffore_core::Waiter;
-use semaffore_core::{AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
-use semaffore_core::{FlushSettings, Flusher};
+use semaffore_core::{
+    AttemptId, BoxFuture, FlushSettings, Flusher, Settlement, SharedTracer, UsageError,
+    UsageLedger, UsageRecord, UsageSink, Waiter,
+};
 use semaffore_otel::{OtelTracer, Settings};
 
 /// One answer of one flag, counted as a published flag set counts it.

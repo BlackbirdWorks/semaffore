@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use semaffore_config::ApiKey;
-use semaffore_core::{ChangeFeed, ChangeLane, Transport};
-use semaffore_core::{FlagMap, FlagSetState, Registry, Snapshot};
-use semaffore_core::{ScheduleTicks, stamp_of};
+use semaffore_core::{
+    ChangeFeed, ChangeLane, FlagMap, FlagSetState, Registry, ScheduleTicks, Snapshot, Transport,
+    stamp_of,
+};
 use semaffore_eval::{PreparedFlag, Queries};
 
 const FLAGS: &str = "

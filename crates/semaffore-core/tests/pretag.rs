@@ -3,8 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use semaffore_core::Segments;
-use semaffore_core::{FlagSetState, SegmentsHandle};
+use semaffore_core::{FlagSetState, Segments, SegmentsHandle};
 use semaffore_eval::Queries;
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 

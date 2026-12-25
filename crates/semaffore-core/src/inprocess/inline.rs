@@ -12,9 +12,7 @@ use semaffore_rules::{
 };
 use thiserror::Error;
 
-use crate::Held;
-use crate::NoList;
-use crate::segments::Segments;
+use crate::{Held, NoList, segments::Segments};
 
 const PREFIX: &str = "the flag uses segments that an in-process provider cannot evaluate and that cannot be written into its rules: ";
 const SUFFIX: &str = "; evaluate it on the relay";

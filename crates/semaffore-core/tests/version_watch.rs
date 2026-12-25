@@ -10,10 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use semaffore_core::Trace;
-use semaffore_core::{ConnStates, MetaRead, SdkMeta, SegmentSetup, Segments, Store};
-use semaffore_core::{MetaWatch, run_meta_watch};
-use semaffore_core::{Registry, SegmentsHandle, Snapshot};
+use semaffore_core::{
+    ConnStates, MetaRead, MetaWatch, Registry, SdkMeta, SegmentSetup, Segments, SegmentsHandle,
+    Snapshot, Store, Trace, run_meta_watch,
+};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};

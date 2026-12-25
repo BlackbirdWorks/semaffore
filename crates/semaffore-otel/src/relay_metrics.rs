@@ -8,8 +8,7 @@ use std::sync::Arc;
 
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::{Meter, MeterProvider as _};
-use semaffore_core::{ConnectionCounts, connection_counts};
-use semaffore_core::{Registry, Status};
+use semaffore_core::{ConnectionCounts, Registry, Status, connection_counts};
 use semaffore_eval::Clock;
 
 use crate::RuntimeMetrics;

@@ -7,12 +7,10 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use semaffore_core::BoxFuture;
-use semaffore_core::Trace;
 use semaffore_core::{
-    CallBound, Command, ConnStates, Prefetched, Reply, SegmentSetup, Segments, Store, StoreError,
+    BoxFuture, CallBound, Class, Command, ConnStates, Prefetched, Reply, SegmentSetup, Segments,
+    Store, StoreError, TimerWaiter, Trace,
 };
-use semaffore_core::{Class, TimerWaiter};
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::ManualTicker;

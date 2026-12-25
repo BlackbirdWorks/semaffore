@@ -1,8 +1,7 @@
 //! What a bulk evaluation needs of a flag set to tag its answer before it evaluates a flag (port of semaphore
 //! `flagruntime/pretag.go`).
 
-use crate::PreTags;
-use crate::Table;
+use crate::{PreTags, Table};
 use std::collections::BTreeSet;
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;

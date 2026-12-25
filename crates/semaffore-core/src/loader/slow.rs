@@ -1,8 +1,7 @@
 //! The bound of the wait of a pass for one object (semaphore `polling/bound.go`): a read that takes longer is left
 //! running, the pass goes on without the file and the next pass takes the answer, with no new request.
 
-use crate::PassTrace;
-use crate::PollSettings;
+use crate::{PassTrace, PollSettings};
 use std::collections::{BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -15,12 +14,13 @@ use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 use tracing::instrument::WithSubscriber as _;
 
-use super::fetch;
-use super::label;
-use crate::ObjectId;
-use crate::poll::Waiter;
-use crate::source::{Object, ObjectInfo, Source, SourceError};
-use crate::state::Status;
+use super::{fetch, label};
+use crate::{
+    ObjectId,
+    poll::Waiter,
+    source::{Object, ObjectInfo, Source, SourceError},
+    state::Status,
+};
 
 /// The bounds of the wait (semaphore `minReadBound`, `maxReadBound`): the interval, kept between them.
 const MIN_BOUND: Duration = Duration::from_secs(5);

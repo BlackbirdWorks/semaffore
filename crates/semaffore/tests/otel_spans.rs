@@ -21,13 +21,10 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use semaffore::streaming::tick_once;
-use semaffore_core::Registry;
-use semaffore_core::ScheduleTicks;
-use semaffore_core::Snapshot;
-use semaffore_core::{BoxFuture, Object, ObjectInfo, SourceError};
-use semaffore_core::{ChangeFeed, Transport};
-use semaffore_core::{Command, MetaRead, Reply, StoreError};
-use semaffore_core::{Component, SharedTracer, SpanEnd};
+use semaffore_core::{
+    BoxFuture, ChangeFeed, Command, Component, MetaRead, Object, ObjectInfo, Registry, Reply,
+    ScheduleTicks, SharedTracer, Snapshot, SourceError, SpanEnd, StoreError, Transport,
+};
 use semaffore_http::Traced;
 use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
 use semaffore_otel::{OtelTracer, Settings, Variables};

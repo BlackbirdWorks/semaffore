@@ -38,13 +38,10 @@ use http::Uri;
 use semaffore_config::{ChecksumMode, CredentialsKind, S3Connection};
 use thiserror::Error;
 
-use semaffore_core::Limit;
-use semaffore_core::TimedCall;
-use semaffore_core::{Attr, Child, PassTrace, SpanKind};
 use semaffore_core::{
-    BoxFuture, FolderPage, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
+    Attr, BoxFuture, Child, FolderPage, Limit, Lookup, MAX_OBJECT_BYTES, Object, ObjectInfo,
+    PassTrace, Source, SourceError, SpanKind, TimedCall, Version, resolve_secret_with,
 };
-use semaffore_core::{Lookup, resolve_secret_with};
 
 /// Default connect timeout (semaphore `DefaultConnectTimeout`).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);

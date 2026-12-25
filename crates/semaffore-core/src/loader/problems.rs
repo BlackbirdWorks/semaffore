@@ -1,34 +1,15 @@
 //! What is wrong with the files of a pass: the refusals, their reasons and their log lines.
 
-use super::CachedSetFile;
-use super::Child;
-use super::FileKind;
-use super::Lacks;
-use super::Loader;
-use super::MAX_PROBLEMS;
-use super::NO_SOURCE;
-use super::Owner;
-use super::SetDef;
-use super::SetRead;
-use super::build::BuildState;
-use super::child_label;
-use super::label;
-use super::listing::MAX_PREFIX_KEYS;
-use super::listing::PrefixMiss;
-use super::listing::refused_entries;
-use super::unusable_reason;
-use super::without_files_reason;
-use crate::ObjectId;
-use crate::lanes::Listing;
-use crate::lanes::Missed;
-use crate::report::FileStates;
-use crate::report::IncompleteSource;
-use crate::report::InvalidFile;
-use crate::report::PlaceReport;
-use crate::source::MAX_SET_FILE_BYTES;
-use crate::source::ObjectInfo;
-use crate::source::SourceError;
-use crate::source::Version;
+use super::{
+    CachedSetFile, Child, FileKind, Lacks, Loader, MAX_PROBLEMS, NO_SOURCE, Owner, SetDef, SetRead,
+    build::BuildState, child_label, label, listing::MAX_PREFIX_KEYS, listing::PrefixMiss,
+    listing::refused_entries, unusable_reason, without_files_reason,
+};
+use crate::{
+    ObjectId, lanes::Listing, lanes::Missed, report::FileStates, report::IncompleteSource,
+    report::InvalidFile, report::PlaceReport, source::MAX_SET_FILE_BYTES, source::ObjectInfo,
+    source::SourceError, source::Version,
+};
 use semaffore_config::ConfigError;
 use semaffore_config::ReadFault;
 use semaffore_config::SetFile;

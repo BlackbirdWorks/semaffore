@@ -13,8 +13,10 @@ pub use semaffore_eval::Clock;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 
-use crate::source::BoxFuture;
-use crate::state::{Registry, Status};
+use crate::{
+    source::BoxFuture,
+    state::{Registry, Status},
+};
 
 /// One flag file or segments file of a served flag set, with the exact stored bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]

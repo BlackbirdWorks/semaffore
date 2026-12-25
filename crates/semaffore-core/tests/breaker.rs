@@ -6,13 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use semaffore_core::BoxFuture;
-use semaffore_core::Trace;
 use semaffore_core::{
-    Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Command, ConnStates, Reply,
-    SegmentSetup, Store, StoreError,
+    BoxFuture, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Class, Command,
+    ConnStates, Reply, SegmentSetup, Store, StoreError, TimerWaiter, Trace,
 };
-use semaffore_core::{Class, TimerWaiter};
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::ManualTicker;

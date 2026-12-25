@@ -9,13 +9,14 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use futures::FutureExt;
-use semaffore_core::{Attr, Span};
-use semaffore_core::{Class, Waiter};
+use semaffore_core::{Attr, Class, Span, Waiter};
 use tokio::sync::watch;
 use tokio::time::Instant;
 
-use crate::topology::{self, Topology};
-use crate::{Client, Endpoint, GlideError, Link, ReadFrom, is_no_primary};
+use crate::{
+    Client, Endpoint, GlideError, Link, ReadFrom, is_no_primary,
+    topology::{self, Topology},
+};
 
 /// Where the first dial of the connection is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

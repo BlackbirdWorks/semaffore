@@ -9,11 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use semaffore_core::Child;
-use semaffore_core::Elapsed;
-use semaffore_core::FlagSetState;
-use semaffore_core::RuleFailureLog;
-use semaffore_core::{evaluate_many_in, evaluate_one_in};
+use semaffore_core::{
+    Child, Elapsed, FlagSetState, RuleFailureLog, evaluate_many_in, evaluate_one_in,
+};
 use semaffore_eval::{Clock, Context, PreparedFlag, Queries, Reason, RuleCost, RuleKind};
 use semaffore_testhelpers::capture_logs;
 

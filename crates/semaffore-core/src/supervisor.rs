@@ -11,8 +11,10 @@
 //! every lane; they are joined within [`JOIN_BOUND`], what is left is aborted and given one more [`JOIN_BOUND`], and a
 //! lane that still does not end (a blocked thread cannot be aborted) is left behind and counted: the stop is bounded.
 
-use crate::guard::{guarded, guarded_call, pause};
-use crate::source::BoxFuture;
+use crate::{
+    guard::{guarded, guarded_call, pause},
+    source::BoxFuture,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -23,16 +25,18 @@ use futures_util::FutureExt;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
-use crate::RebuiltSets;
-use crate::cache::{SetRecord, SnapshotCache};
-use crate::lanes::{Coverage, Gather, LaneKey, LaneOut, Listing};
-use crate::loader::DefaultSet;
-use crate::loader::Loader;
-use crate::loader::PassReport;
-use crate::loader::ReloadedPlaces;
-use crate::poll::{PollSettings, Spread, Waiter};
-use crate::refresh::{Places, Refresher};
-use crate::report::PlaceReport;
+use crate::{
+    RebuiltSets,
+    cache::{SetRecord, SnapshotCache},
+    lanes::{Coverage, Gather, LaneKey, LaneOut, Listing},
+    loader::DefaultSet,
+    loader::Loader,
+    loader::PassReport,
+    loader::ReloadedPlaces,
+    poll::{PollSettings, Spread, Waiter},
+    refresh::{Places, Refresher},
+    report::PlaceReport,
+};
 
 /// The longest the stop waits for the lanes to end before it aborts what is left.
 pub const JOIN_BOUND: Duration = Duration::from_secs(5);

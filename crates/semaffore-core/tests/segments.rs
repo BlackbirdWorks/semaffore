@@ -6,8 +6,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
-use semaffore_core::Trace;
-use semaffore_core::{LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion, default_key};
+use semaffore_core::{
+    LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion, Trace, default_key,
+};
 use semaffore_rules::SegmentState::{self, Member, NotMember, Unknown};
 use semaffore_rules::SegmentStatus;
 use semaffore_testhelpers::{ManualTicker, MemoryStore};

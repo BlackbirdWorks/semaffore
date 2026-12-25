@@ -4,9 +4,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::inprocess::InProcess;
-use crate::report::LoadReport;
-use crate::state::{FlagMap, FlagSetState, Snapshot};
+use crate::{
+    inprocess::InProcess,
+    report::LoadReport,
+    state::{FlagMap, FlagSetState, Snapshot},
+};
 
 #[derive(Default)]
 struct Changes {

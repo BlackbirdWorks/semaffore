@@ -4,8 +4,7 @@
 //! A [`ScheduleTicks`] is ticked by one task. Each tick looks only at the flags that have dates, and costs one search for a
 //! flag set with no date since the tick before.
 
-use crate::Dated;
-use crate::Dates;
+use crate::{Dated, Dates};
 use std::time::Duration;
 
 use jiff::Timestamp;

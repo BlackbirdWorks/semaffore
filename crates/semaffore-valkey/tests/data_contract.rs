@@ -9,12 +9,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::{Connection, Layout as SegmentLayout};
-use semaffore_core::Trace;
 use semaffore_core::{
     CallBound, ConnStates, MetaRead, Normalize, SdkMeta, SegmentSetup, Segments, Store,
-    SystemTicker, default_key, meta_key, normalize_id,
+    SystemTicker, Trace, UsageRecord, UsageSink, default_key, meta_key, normalize_id,
 };
-use semaffore_core::{UsageRecord, UsageSink};
 use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue};
 use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{META_FIELDS, decode_meta};

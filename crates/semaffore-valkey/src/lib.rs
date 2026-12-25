@@ -28,9 +28,7 @@ use arc_swap::{ArcSwap, ArcSwapOption};
 pub use glide::ValkeyValue;
 pub use glide::{BackoffStrategy, GlideError, ReadFrom};
 use glide::{GlideClient, GlideClusterClient, ServerCredentials, pipe};
-use semaffore_core::PassTrace;
-use semaffore_core::StoreError;
-use semaffore_core::{Class, Waiter};
+use semaffore_core::{Class, PassTrace, StoreError, Waiter};
 use tokio::time::Instant;
 
 mod connect;

@@ -7,8 +7,7 @@ pub mod from_bootstrap;
 use std::sync::Arc;
 
 use from_bootstrap::from_bootstrap;
-use semaffore_core::Loader;
-use semaffore_core::{Registry, Status};
+use semaffore_core::{Loader, Registry, Status};
 
 #[tokio::test]
 async fn a_flag_set_file_with_a_bad_name_is_not_served() {

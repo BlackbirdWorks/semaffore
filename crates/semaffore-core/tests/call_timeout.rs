@@ -6,12 +6,10 @@ use std::future::pending;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use semaffore_core::BoxFuture;
-use semaffore_core::Trace;
 use semaffore_core::{
-    CallBound, Command, ConnStates, MetaRead, Reply, SegmentSetup, Store, StoreError,
+    BoxFuture, CallBound, Class, Command, ConnStates, MetaRead, Reply, SegmentSetup, Store,
+    StoreError, Trace, Waiter,
 };
-use semaffore_core::{Class, Waiter};
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::ManualTicker;

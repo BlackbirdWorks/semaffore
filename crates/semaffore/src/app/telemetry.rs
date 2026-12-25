@@ -1,10 +1,7 @@
 //! Telemetry: the log subscriber, the span and metric exporters and the panic log.
 
 use semaffore_config::{Bootstrap, LogFormat, LogLevel, Tracing};
-use semaffore_core::Monotonic;
-use semaffore_core::SharedTracer;
-use semaffore_core::TimerWaiter;
-use semaffore_core::{Registry, Status};
+use semaffore_core::{Monotonic, Registry, SharedTracer, Status, TimerWaiter};
 use semaffore_http::OpenTelemetryInfo;
 use semaffore_http::Settings;
 use semaffore_otel::{OtelTracer, RuntimeMetrics, Variables};
@@ -21,8 +18,7 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
 use super::{Program, WallClock};
-use crate::wire::Parts;
-use crate::{describe, logs};
+use crate::{describe, logs, wire::Parts};
 
 /// The log filter of the relay: its own crates log at `level`, every other crate never below `warn`.
 ///

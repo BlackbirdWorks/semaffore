@@ -1,31 +1,16 @@
 //! The builds that are not served yet, and what becomes served: commit, lane answer and `/info` objects.
 
-use super::Built;
-use super::Copied;
-use super::FileCopy;
-use super::Good;
-use super::Loader;
-use super::Made;
-use super::PassReport;
-use super::SetDef;
-use super::Standing;
-use super::build::BuildState;
-use super::build::segment_objects_of;
-use super::build::serve_state;
+use super::{
+    Built, Copied, FileCopy, Good, Loader, Made, PassReport, SetDef, Standing, build::BuildState,
+    build::segment_objects_of, build::serve_state,
+};
 use crate::ObjectId;
 
 use super::served::FileKey;
-use crate::LaneLink;
-use crate::lanes::Coverage;
-use crate::lanes::Gather;
-use crate::lanes::LaneEntry;
-use crate::lanes::LaneOut;
-use crate::lanes::Listing;
-use crate::lanes::Missed;
-use crate::lanes::Unkept;
-use crate::report::InvalidFile;
-use crate::report::ServedObject;
-use crate::state::FlagSetState;
+use crate::{
+    LaneLink, lanes::Coverage, lanes::Gather, lanes::LaneEntry, lanes::LaneOut, lanes::Listing,
+    lanes::Missed, lanes::Unkept, report::InvalidFile, report::ServedObject, state::FlagSetState,
+};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;

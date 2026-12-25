@@ -9,16 +9,10 @@
 //! ([`FlagSetState::flag_change_once`], [`FlagSetState::flag_configuration_once`]): requests that find it under way wait
 //! without a thread, and one that comes after many changes makes only the newest.
 
-use crate::AwaitedSegments;
-use crate::BuiltForm;
-use crate::Captured;
-use crate::Flight;
-use crate::Forms;
-use crate::Heard;
-use crate::InProcessForms;
-use crate::Kept;
-use crate::Looked;
-use crate::MadeForms;
+use crate::{
+    AwaitedSegments, BuiltForm, Captured, Flight, Forms, Heard, InProcessForms, Kept, Looked,
+    MadeForms,
+};
 mod held;
 mod inline;
 
@@ -42,10 +36,12 @@ use inline::Inliner;
 
 pub use inline::InlineLimits;
 
-use crate::changes::ToldFlag;
-use crate::segments::Segments;
-use crate::state::{FlagSetState, SegmentsHandle};
-use crate::text::hex;
+use crate::{
+    changes::ToldFlag,
+    segments::Segments,
+    state::{FlagSetState, SegmentsHandle},
+    text::hex,
+};
 
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;

@@ -7,9 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use semaffore_core::Elapsed;
-use semaffore_core::Waiter;
-use semaffore_core::{RefreshError, Refresher};
+use semaffore_core::{Elapsed, RefreshError, Refresher, Waiter};
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_testhelpers::asked_places;
 use tokio::task::JoinHandle;

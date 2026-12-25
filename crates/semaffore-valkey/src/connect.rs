@@ -6,9 +6,7 @@ use glide::{
     GlideClusterClientConfiguration, GlideError, ReadFrom, ServerCredentials, TlsConfig,
 };
 use semaffore_config::ValkeyConnection;
-use semaffore_core::Lookup;
-use semaffore_core::{PassTrace, SharedTracer};
-use semaffore_core::{TimerWaiter, Waiter};
+use semaffore_core::{Lookup, PassTrace, SharedTracer, TimerWaiter, Waiter};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

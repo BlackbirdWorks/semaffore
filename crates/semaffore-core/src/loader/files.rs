@@ -1,43 +1,16 @@
 //! Reading the objects of a pass: the flag set files and the flag files, and what stays of the ones refused.
 
-use super::CachedSetFile;
-use super::Child;
-use super::HeldSet;
-use super::KeptSegments;
-use super::Loader;
-use super::Owner;
-use super::RefusedSet;
-use super::SetDef;
-use super::SetRead;
-use super::SetSource;
-use super::Standing;
-use super::UnknownFields;
-use super::cut;
-use super::date_of;
-use super::label;
-use super::parse_of;
-use super::parsing::parse_flags;
-use super::parsing::parse_set;
-use super::problems::ProblemKind;
-use super::problems::invalid;
-use super::slow;
-use crate::CachedFlags;
-use crate::ContentDigest;
-use crate::DatedBody;
-use crate::ObjectId;
-use crate::Parse;
-use crate::Refusal;
-use crate::cache::set_id;
-use crate::report::UnreadFiles;
-use crate::round::Long;
-use crate::segments::FileId;
-use crate::source::MAX_OBJECT_BYTES;
-use crate::source::MAX_SET_FILE_BYTES;
-use crate::source::Object;
-use crate::source::ObjectInfo;
-use crate::source::Source;
-use crate::source::SourceError;
-use crate::source::Version;
+use super::{
+    CachedSetFile, Child, HeldSet, KeptSegments, Loader, Owner, RefusedSet, SetDef, SetRead,
+    SetSource, Standing, UnknownFields, cut, date_of, label, parse_of, parsing::parse_flags,
+    parsing::parse_set, problems::ProblemKind, problems::invalid, slow,
+};
+use crate::{
+    CachedFlags, ContentDigest, DatedBody, ObjectId, Parse, Refusal, cache::set_id,
+    report::UnreadFiles, round::Long, segments::FileId, source::MAX_OBJECT_BYTES,
+    source::MAX_SET_FILE_BYTES, source::Object, source::ObjectInfo, source::Source,
+    source::SourceError, source::Version,
+};
 use semaffore_config::SegmentsDocument;
 use semaffore_config::SetFile;
 use semaffore_config::require_yaml;

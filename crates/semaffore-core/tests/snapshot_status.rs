@@ -7,8 +7,7 @@ use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use semaffore_core::Trace;
-use semaffore_core::{ConnStates, Due, SegmentSetup, Segments, Store, default_key};
+use semaffore_core::{ConnStates, Due, SegmentSetup, Segments, Store, Trace, default_key};
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};

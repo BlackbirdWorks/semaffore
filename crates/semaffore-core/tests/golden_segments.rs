@@ -6,8 +6,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use semaffore_config::Layout;
-use semaffore_core::Trace;
-use semaffore_core::{SegmentSetup, Segments, Store, default_key};
+use semaffore_core::{SegmentSetup, Segments, Store, Trace, default_key};
 use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, SegmentStatus, evaluate};
 use semaffore_rules::EvalContext;
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};

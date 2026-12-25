@@ -8,10 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use semaffore_core::BoxFuture;
 use semaffore_core::{
-    Awaited, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckTally, Checked, Class, Verdict, Waiter,
-    run_bounded, run_check,
+    Awaited, BoxFuture, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckTally, Checked, Class, Verdict,
+    Waiter, run_bounded, run_check,
 };
 use semaffore_testhelpers::capture_logs;
 use tokio::sync::watch;

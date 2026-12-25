@@ -10,8 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use from_bootstrap::from_bootstrap;
-use semaffore_core::Trace;
-use semaffore_core::{Command, Normalize, Segments, Store, normalize_id};
+use semaffore_core::{Command, Normalize, Segments, Store, Trace, normalize_id};
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::MemoryStore;
 

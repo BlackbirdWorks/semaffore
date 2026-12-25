@@ -8,10 +8,9 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
-use semaffore_core::Child;
-use semaffore_core::evaluate_many_in;
-use semaffore_core::{LookupSpec, Normalize, Segments, default_key};
-use semaffore_core::{SegmentsHandle, Snapshot};
+use semaffore_core::{
+    Child, LookupSpec, Normalize, Segments, SegmentsHandle, Snapshot, default_key, evaluate_many_in,
+};
 use semaffore_eval::{Clock, Context, Queries};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 

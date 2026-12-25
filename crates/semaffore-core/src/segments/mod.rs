@@ -5,10 +5,7 @@
 //! flag need, answers what it can from memory (static sets, snapshots, cache hits), sends all the misses of all
 //! segments of one connection in ONE call, and returns a [`Prefetched`] that the rules engine reads synchronously.
 
-use crate::Definition;
-use crate::HeldMembers;
-use crate::PassLine;
-use crate::ReadClass;
+use crate::{Definition, HeldMembers, PassLine, ReadClass};
 mod breaker;
 mod build;
 mod flight;
@@ -23,9 +20,7 @@ mod spans;
 pub use spans::{SpanNames, client_span, sent_span};
 mod store;
 
-use crate::ContentDigest;
-use crate::poll;
-use crate::trace::SharedTracer;
+use crate::{ContentDigest, poll, trace::SharedTracer};
 use arc_swap::ArcSwap;
 use flight::Flights;
 use lru::ShardedLru;

@@ -15,17 +15,13 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use semaffore_config::ApiKey;
-use semaffore_core::IncompleteSource;
-use semaffore_core::LaneCount;
-use semaffore_core::Places;
-use semaffore_core::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store};
-use semaffore_core::{DefaultSet, Loader, LoaderConfig, LoaderStats, ReloadedPlaces, SetSource};
-use semaffore_core::{Elapsed, Monotonic};
-use semaffore_core::{FlagSetState, Readiness, Registry, Snapshot, Status};
-use semaffore_core::{Gather, LaneOut};
-use semaffore_core::{ObjectRecord, SetRecord, SnapshotCache, set_id};
-use semaffore_core::{PollSettings, Schedule, Spread, Waiter, run_lanes};
+use semaffore_core::{
+    BoxFuture, CallBound, ConnStates, DefaultSet, Elapsed, FlagSetState, Gather, IncompleteSource,
+    LaneCount, LaneOut, Loader, LoaderConfig, LoaderStats, Monotonic, Object, ObjectInfo,
+    ObjectRecord, Places, PollSettings, Readiness, Registry, ReloadedPlaces, Schedule,
+    SegmentSetup, SetRecord, SetSource, Snapshot, SnapshotCache, Source, SourceError, Spread,
+    Status, Store, Version, Waiter, run_lanes, set_id,
+};
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, capture_logs, scaled, wait_until,
 };

@@ -5,14 +5,15 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore_core::{BoxFuture, Source};
-use semaffore_core::{Loader, LoaderConfig, SetSource};
-use semaffore_core::{PollSettings, Polling, Spread, Waiter, run_refreshable};
-use semaffore_core::{Readiness, Registry, Status};
+use semaffore_core::{
+    BoxFuture, Loader, LoaderConfig, PollSettings, Polling, Readiness, Registry, SetSource, Source,
+    Spread, Status, Waiter, run_refreshable,
+};
 use tokio::sync::{Mutex, mpsc, watch};
 
-use crate::from_bootstrap::from_bootstrap;
-use crate::{FLAGS_A, Rig, TENANT, decode, standard_files, tenant_set};
+use crate::{
+    FLAGS_A, Rig, TENANT, decode, from_bootstrap::from_bootstrap, standard_files, tenant_set,
+};
 
 fn flags_of(rig: &Rig, key: &str) -> Vec<String> {
     rig.registry

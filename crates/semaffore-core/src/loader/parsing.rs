@@ -1,17 +1,10 @@
 //! Decoding and checking the content of an object; pure functions, run on the blocking threads.
 
-use super::FlagsParsed;
-use super::SegmentsParsed;
-use super::SetFault;
-use super::SetParsed;
-use super::problems::flagspec_code;
-use super::problems::named_flags;
-use super::problems::redact;
-use super::stem;
-use crate::Parsed;
-use crate::Refusal;
-use crate::source::Object;
-use crate::state::FlagMap;
+use super::{
+    FlagsParsed, SegmentsParsed, SetFault, SetParsed, problems::flagspec_code,
+    problems::named_flags, problems::redact, stem,
+};
+use crate::{Parsed, Refusal, source::Object, state::FlagMap};
 use semaffore_config::ConfigError;
 use semaffore_config::Flags;
 use semaffore_config::SegmentsDocument;

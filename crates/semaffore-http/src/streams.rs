@@ -3,9 +3,7 @@
 //!
 //! [`StreamGate`] is given the routes that are streams.
 
-use crate::configsync::Target;
-use crate::{Admitted, RefusedInfo, TransportInfo};
-use crate::{StreamInfo, StreamRefusal};
+use crate::{Admitted, RefusedInfo, StreamInfo, StreamRefusal, TransportInfo, configsync::Target};
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;

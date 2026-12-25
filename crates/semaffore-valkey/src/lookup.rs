@@ -2,12 +2,9 @@
 
 use futures::{FutureExt, StreamExt};
 use glide::{GlideError, PipelineExt, PipelineOptions, ValkeyValue, pipe};
-use semaffore_core::BoxFuture;
-use semaffore_core::{Attr, Child, SpanKind, Trace};
-use semaffore_core::{CallTimer, TimedCall};
 use semaffore_core::{
-    Command, DialState, InitError, MetaRead, Reply, SpanNames, Store, StoreError, WatchRead,
-    client_span, sent_span,
+    Attr, BoxFuture, CallTimer, Child, Command, DialState, InitError, MetaRead, Reply, SpanKind,
+    SpanNames, Store, StoreError, TimedCall, Trace, WatchRead, client_span, sent_span,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -16,14 +13,17 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tokio::time::error::Elapsed;
 
-use super::errors::{classify, is_no_primary, is_transaction_denied};
-use super::slots::slot_of;
 use super::{
     Client, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY, REVIVE_AFTER_FAILURES, REVIVE_GAP,
-    Reviving, SCAN_COUNT, Sent, Shard, Shards, TIMED_OUT, ValkeyStore, Via, backoff, unanswered,
+    Reviving, SCAN_COUNT, Sent, Shard, Shards, TIMED_OUT, ValkeyStore, Via, backoff,
+    errors::{classify, is_no_primary, is_transaction_denied},
+    slots::slot_of,
+    unanswered,
 };
-use crate::connector;
-use crate::reply::{META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version};
+use crate::{
+    connector,
+    reply::{META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version},
+};
 
 /// One call to the store, told when it ends. A call that its bound drops ends as failed.
 struct Timed<'a> {

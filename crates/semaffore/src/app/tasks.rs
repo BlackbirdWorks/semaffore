@@ -1,18 +1,12 @@
 //! The background tasks of a run.
 
 use semaffore_config::{Bootstrap, Overrides};
-use semaffore_core::Flusher;
-use semaffore_core::Lookup;
-use semaffore_core::Places;
-use semaffore_core::Registry;
 use semaffore_core::{
-    Awaited, CHECK_BOUND, CheckTally, Checked, MetaWatch, PollSettings, Polling, Spread,
-    StartFailed, StartGate, TimerWaiter, Waiter, run_after_connections_refreshable, run_check,
+    Awaited, CHECK_BOUND, CheckTally, Checked, Flusher, Loader, Lookup, MetaWatch, PassTrace,
+    Places, PollSettings, Polling, Registry, ReloadedPlaces, SharedTracer, Spread, StartFailed,
+    StartGate, TimerWaiter, Waiter, guarded, pause, run_after_connections_refreshable, run_check,
     run_holder_traced, run_meta_watch,
 };
-use semaffore_core::{Loader, ReloadedPlaces};
-use semaffore_core::{PassTrace, SharedTracer};
-use semaffore_core::{guarded, pause};
 use semaffore_http::AppState;
 use std::io;
 use std::path::Path;
@@ -23,8 +17,10 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::telemetry::seed;
-use crate::reload::{ReloadFile, ReloadTarget, Reloader};
-use crate::signals::{Drain, Signals, spawn_signals};
+use crate::{
+    reload::{ReloadFile, ReloadTarget, Reloader},
+    signals::{Drain, Signals, spawn_signals},
+};
 
 /// The signal task over the two stop signals of the process.
 pub(super) fn spawn_signal(state: &AppState, delay: Duration) -> Signals {

@@ -11,22 +11,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use super::DEFAULT_VERSION_INTERVAL;
-use super::FileId;
-use super::HeldSet;
-use super::MetaRead;
-use super::PassLines;
-use super::SdkMeta;
-use super::Segments;
-use super::SnapshotVersion;
-use super::StoreCheck;
-use super::StoreError;
-use super::WatchRead;
-use super::bump;
-use super::lock;
-use crate::PassLine;
-use crate::ReadClass;
-use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
+use super::{
+    DEFAULT_VERSION_INTERVAL, FileId, HeldSet, MetaRead, PassLines, SdkMeta, Segments,
+    SnapshotVersion, StoreCheck, StoreError, WatchRead, bump, lock,
+};
+use crate::{
+    PassLine, ReadClass,
+    trace::{Attr, BackgroundSpan, Component, SharedTracer},
+};
 
 /// How soon a snapshot that never loaded is read again (semaphore `firstPollSpread`).
 const UNLOADED_RETRY: Duration = Duration::from_secs(1);

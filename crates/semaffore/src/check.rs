@@ -10,17 +10,17 @@ use std::sync::Arc;
 
 use clap::Parser;
 use semaffore_config::{AdminKey, ApiKey, Bootstrap, ConfigError, Connection, Overrides, Startup};
-use semaffore_core::Loader;
-use semaffore_core::{BoxFuture, Source};
-use semaffore_core::{Command, Reply, Store, StoreError};
-use semaffore_core::{Finding, Severity};
-use semaffore_core::{Registry, Status};
+use semaffore_core::{
+    BoxFuture, Command, Finding, Loader, Registry, Reply, Severity, Source, Status, Store,
+    StoreError,
+};
 use semaffore_file::FileSource;
 use semaffore_otel::Variables;
 
-use crate::app::{RunError, WallClock, bounded};
-use crate::describe;
-use crate::wire;
+use crate::{
+    app::{RunError, WallClock, bounded},
+    describe, wire,
+};
 
 /// Check a bootstrap file, and the flag files of a folder, as the relay would read them.
 ///

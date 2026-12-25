@@ -68,8 +68,7 @@
 //! }]);
 //! ```
 
-use crate::ContentDigest;
-use crate::Counter;
+use crate::{ContentDigest, Counter};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -78,8 +77,10 @@ use jiff::Timestamp;
 use semaffore_config::ApiKey;
 use sha2::{Digest, Sha256};
 
-use crate::ratelimit::Limit;
-use crate::state::{FlagSetState, Snapshot};
+use crate::{
+    ratelimit::Limit,
+    state::{FlagSetState, Snapshot},
+};
 
 /// The SHA-256 of `bytes` in lower case hexadecimal.
 #[must_use]

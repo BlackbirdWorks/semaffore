@@ -1,8 +1,7 @@
 //! The OFREP evaluation handlers: port of semaphore `internal/relay/handler/ofrep` (`evaluate.go`, `reason.go`,
 //! `metadata.go`, `decode.go`).
 
-use crate::request::BodyError;
-use crate::{Admitted, JSON, ReadError, bulk_response, json_body, matches_tag};
+use crate::{Admitted, JSON, ReadError, bulk_response, json_body, matches_tag, request::BodyError};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -23,13 +22,15 @@ use serde_json::{Map, Number, Value};
 
 use semaffore_config::gojson;
 
-use crate::auth::Refusal;
-use crate::configsync;
-use crate::server::{AppState, EVALUATE_BULK};
-use crate::sse;
-use semaffore_core::{Attr, Child, SpanKind, Trace};
-use semaffore_core::{FlagSetState, Snapshot};
-use semaffore_core::{evaluate_entry_in, evaluate_many_in};
+use crate::{
+    auth::Refusal,
+    configsync,
+    server::{AppState, EVALUATE_BULK},
+    sse,
+};
+use semaffore_core::{
+    Attr, Child, FlagSetState, Snapshot, SpanKind, Trace, evaluate_entry_in, evaluate_many_in,
+};
 
 const CACHEABLE: &str = "semaphore_cacheable";
 const LEGACY_CACHEABLE: &str = "gofeatureflag_cacheable";

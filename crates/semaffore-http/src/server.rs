@@ -2,9 +2,9 @@
 
 mod cors;
 
-use crate::cleanpath::clean_path;
-use crate::{Admitted, Panicked, StreamRefusal};
-use crate::{Message, StreamInfo, json_body};
+use crate::{
+    Admitted, Message, Panicked, StreamInfo, StreamRefusal, cleanpath::clean_path, json_body,
+};
 use axum::http::Uri;
 use axum::http::uri::PathAndQuery;
 use semaffore_core::RuleStats;
@@ -34,27 +34,25 @@ use serde::Serialize;
 use tower_service::Service;
 use tracing::Instrument as _;
 
-use crate::access::{Line, Port};
-use crate::auth::Refusal;
-use crate::collect::{self, COLLECT};
-use crate::config_info::{ConfigInfo, config_info};
-use crate::listen::{Connections, Streamed};
-use crate::ofrep;
-use crate::otel_info::OpenTelemetryInfo;
-use crate::pretag::TagMemo;
-use crate::spanattr::SpanEntries;
-use crate::sse;
-use crate::streams::StreamGate;
-use crate::tls::{CertRegistry, ListenerInfo};
-use crate::ws;
-use semaffore_core::ConfigCheck;
-use semaffore_core::EventIntake;
-use semaffore_core::Snapshot;
-use semaffore_core::UsageLedger;
-use semaffore_core::{Builds, InProcess};
-use semaffore_core::{Elapsed, Monotonic};
-use semaffore_core::{Readiness, Registry, Status};
-use semaffore_core::{Trace, ids_span};
+use crate::{
+    access::{Line, Port},
+    auth::Refusal,
+    collect::{self, COLLECT},
+    config_info::{ConfigInfo, config_info},
+    listen::{Connections, Streamed},
+    ofrep,
+    otel_info::OpenTelemetryInfo,
+    pretag::TagMemo,
+    spanattr::SpanEntries,
+    sse,
+    streams::StreamGate,
+    tls::{CertRegistry, ListenerInfo},
+    ws,
+};
+use semaffore_core::{
+    Builds, ConfigCheck, Elapsed, EventIntake, InProcess, Monotonic, Readiness, Registry, Snapshot,
+    Status, Trace, UsageLedger, ids_span,
+};
 use semaffore_stream::limiter::{Limiter, Transport};
 
 /// Default largest request body of an evaluation (semaphore `helper.DefaultEvaluationMaxBodyBytes`).

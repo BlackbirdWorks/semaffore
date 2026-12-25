@@ -19,9 +19,11 @@ use semaffore_eval::PreparedFlag;
 use semaffore_eval::schedule::{boundaries, changed_between};
 use tokio::sync::Notify;
 
-use crate::Captured;
-use crate::guard::guarded;
-use crate::state::{FlagSetState, PUBLIC_NAME, Snapshot};
+use crate::{
+    Captured,
+    guard::guarded,
+    state::{FlagSetState, PUBLIC_NAME, Snapshot},
+};
 
 /// What semaphore mixes the sums of the public flag sets with.
 const PUBLIC_FACTOR: u64 = 0x0000_0100_0000_01b3;

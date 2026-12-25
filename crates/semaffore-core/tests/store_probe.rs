@@ -11,10 +11,10 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_config::SegmentsDocument;
-use semaffore_core::Trace;
-use semaffore_core::{ConnStates, InitError, SegmentSetup, Segments, Store};
-use semaffore_core::{MetaWatch, run_holder_traced, run_meta_watch};
-use semaffore_core::{Registry, SegmentsHandle, Snapshot};
+use semaffore_core::{
+    ConnStates, InitError, MetaWatch, Registry, SegmentSetup, Segments, SegmentsHandle, Snapshot,
+    Store, Trace, run_holder_traced, run_meta_watch,
+};
 use semaffore_eval::Queries;
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs, wait_until,

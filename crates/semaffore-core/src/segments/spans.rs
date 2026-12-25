@@ -1,10 +1,7 @@
 //! The client spans of the store calls of segment lookups and reads.
 
 use super::Command;
-use crate::trace::Attr;
-use crate::trace::Child;
-use crate::trace::SpanKind;
-use crate::trace::Trace;
+use crate::{trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
 
 /// The Valkey client library caps a span name at this many commands.
 pub(super) const OPERATION_NAME_LIMIT: usize = 5;

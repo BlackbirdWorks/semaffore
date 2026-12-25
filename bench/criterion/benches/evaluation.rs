@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use semaffore_config::Layout;
-use semaffore_core::Child;
-use semaffore_core::{FlagSetState, SegmentsHandle};
-use semaffore_core::{SegmentSetup, Store, default_key};
-use semaffore_core::{evaluate_many_in, evaluate_one_in};
+use semaffore_core::{
+    Child, FlagSetState, SegmentSetup, SegmentsHandle, Store, default_key, evaluate_many_in,
+    evaluate_one_in,
+};
 use semaffore_eval::{Context, Queries};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file};
 use tokio::runtime::Runtime;

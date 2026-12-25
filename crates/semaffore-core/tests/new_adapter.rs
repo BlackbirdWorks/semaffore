@@ -8,15 +8,11 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use semaffore_config::Layout;
-use semaffore_core::Child;
-use semaffore_core::evaluate_one_in;
-use semaffore_core::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::{
-    CallBound, Command, ConnStates, Reply, SegmentSetup, Store, StoreError, SystemTicker,
-    default_key,
+    BoxFuture, CallBound, Child, Command, ConnStates, Loader, LoaderConfig, Object, ObjectInfo,
+    Registry, Reply, SegmentSetup, SetSource, Source, SourceError, Status, Store, StoreError,
+    SystemTicker, Version, default_key, evaluate_one_in,
 };
-use semaffore_core::{Loader, LoaderConfig, SetSource};
-use semaffore_core::{Registry, Status};
 use semaffore_eval::{Clock, Context};
 use semaffore_testhelpers::{FixedClock, conformance};
 use serde_json::json;

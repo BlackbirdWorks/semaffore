@@ -20,9 +20,11 @@ use semaffore_stream::limiter::Slot;
 use serde::Serialize;
 use tokio::sync::watch;
 
-use crate::listen::{CutWrite, Streamed};
-use crate::server::AppState;
-use crate::streams::OpenStream;
+use crate::{
+    listen::{CutWrite, Streamed},
+    server::AppState,
+    streams::OpenStream,
+};
 
 /// The path of the change stream.
 pub const SSE_PATH: &str = "/stream/v1/sse/flag/change";

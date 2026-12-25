@@ -10,17 +10,12 @@ use jiff::Timestamp;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
-use semaffore_core::MAX_FLAG_SERIES;
-use semaffore_core::TimedCall;
-use semaffore_core::Trace;
 use semaffore_core::{
-    CallBound, ConnStates, Due, LookupSpec, MetaRead, Normalize, PassLines, SegmentSetup, Segments,
-    Store, Stores,
+    CallBound, ConnStates, Due, FlagSetState, FlushSettings, Flusher, LineDrops, LoadReport,
+    LookupSpec, MAX_FLAG_SERIES, MetaRead, Normalize, PassLines, Registry, SegmentSetup, Segments,
+    SegmentsHandle, SetReport, Snapshot, SourceReport, Status, Store, Stores, TimedCall, Trace,
+    UsageError, UsageLedger,
 };
-use semaffore_core::{FlagSetState, LineDrops, Registry, SegmentsHandle, Snapshot, Status};
-use semaffore_core::{FlushSettings, Flusher};
-use semaffore_core::{LoadReport, SetReport, SourceReport};
-use semaffore_core::{UsageError, UsageLedger};
 use semaffore_eval::{Clock, RuleFailure};
 use semaffore_otel::{RuntimeMetrics, Settings, Variables};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, MemoryUsageSink};

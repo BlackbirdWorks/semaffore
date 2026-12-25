@@ -8,8 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore_core::Trace;
-use semaffore_core::{MetaRead, SdkMeta, SegmentSetup, Segments, Store, meta_key};
+use semaffore_core::{MetaRead, SdkMeta, SegmentSetup, Segments, Store, Trace, meta_key};
 use semaffore_rules::SegmentLookup as _;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_rules::SegmentStatus;

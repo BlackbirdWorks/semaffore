@@ -23,10 +23,12 @@ use futures_util::FutureExt as _;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
-use crate::poll::Waiter;
-use crate::ratelimit::Elapsed;
-use crate::source::BoxFuture;
-use crate::trace::{BackgroundSpan, Component, SharedTracer, SpanLink, ids_span};
+use crate::{
+    poll::Waiter,
+    ratelimit::Elapsed,
+    source::BoxFuture,
+    trace::{BackgroundSpan, Component, SharedTracer, SpanLink, ids_span},
+};
 use tracing::Instrument;
 
 /// Why a requested check gave no answer.

@@ -8,8 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_config::Connection;
-use semaffore_core::Class;
-use semaffore_core::{Command, Store, StoreError};
+use semaffore_core::{Class, Command, Store, StoreError};
 use semaffore_testhelpers::{ManualWaiter, wait_until};
 use semaffore_valkey::{GlideOptions, RetryWaiter, ValkeyStore};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

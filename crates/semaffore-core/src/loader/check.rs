@@ -13,34 +13,16 @@ use semaffore_config::{
 };
 use semaffore_eval::{FindingKind, validate_flag_file};
 
-use super::EntryAt;
-use super::FileKind;
-use super::Loader;
-use super::MAX_PREFIX_ENTRIES;
-use super::MAX_PREFIX_KEYS;
-use super::MAX_SET_ENTRIES;
-use super::NO_SOURCE;
-use super::Problem;
-use super::ProblemKind;
-use super::REJECTED_DEFINITIONS;
-use super::SetFault;
-use super::UNDEFINED_SEGMENT;
-use super::entry_rules;
-use super::fetch;
-use super::is_listed;
-use super::label;
-use super::read_flags;
-use super::set_file_rules;
-use super::told_as;
-use super::unusable_reason;
-use super::without_files_reason;
-use crate::ObjectId;
-use crate::Refusal;
-use crate::poll::Waiter;
+use super::{
+    EntryAt, FileKind, Loader, MAX_PREFIX_ENTRIES, MAX_PREFIX_KEYS, MAX_SET_ENTRIES, NO_SOURCE,
+    Problem, ProblemKind, REJECTED_DEFINITIONS, SetFault, UNDEFINED_SEGMENT, entry_rules, fetch,
+    is_listed, label, read_flags, set_file_rules, told_as, unusable_reason, without_files_reason,
+};
+use crate::{ObjectId, Refusal, poll::Waiter};
 
-use crate::DEFINED_TWICE;
-use crate::source::{
-    MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, SourceError, Version,
+use crate::{
+    DEFINED_TWICE,
+    source::{MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, SourceError, Version},
 };
 
 /// How bad a [`Finding`] is.

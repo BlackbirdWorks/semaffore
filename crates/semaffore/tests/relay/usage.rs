@@ -4,8 +4,7 @@
 
 use std::sync::Arc;
 
-use semaffore_core::UsageLedger;
-use semaffore_core::{FlushSettings, Flusher};
+use semaffore_core::{FlushSettings, Flusher, UsageLedger};
 use semaffore_http::Settings;
 use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};

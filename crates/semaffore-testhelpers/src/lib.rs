@@ -65,19 +65,12 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use semaffore_config::{ApiKey, Bootstrap, ConfigError, Flag, Flags, Overrides, SegmentsDocument};
-use semaffore_core::Elapsed;
-use semaffore_core::Places;
-use semaffore_core::RuleFailureLog;
-use semaffore_core::SharedTracer;
-use semaffore_core::Waiter;
-use semaffore_core::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
-use semaffore_core::{BoxFuture, Object, ObjectInfo, Source, SourceError};
 use semaffore_core::{
-    Command, InitError, MetaRead, ProbePlan, Reply, SpanNames, Store, StoreError, Ticker, WatchRead,
+    AttemptId, BoxFuture, Command, Due, Elapsed, FileId, FlagMap, FlagSetState, InitError, Limit,
+    Limited, MetaRead, Object, ObjectInfo, PassLines, Places, ProbePlan, Reply, RuleFailureLog,
+    SegmentSetup, Segments, Settlement, SharedTracer, Source, SourceError, SpanNames, Store,
+    StoreError, Ticker, UsageError, UsageRecord, UsageSink, Waiter, WatchRead,
 };
-use semaffore_core::{Due, FileId, PassLines, SegmentSetup, Segments};
-use semaffore_core::{FlagMap, FlagSetState};
-use semaffore_core::{Limit, Limited};
 use semaffore_eval::Clock;
 use semaffore_eval::{PreparedFlag, Queries};
 use std::collections::BTreeMap;

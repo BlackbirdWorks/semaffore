@@ -1,42 +1,18 @@
 //! The build of one flag set from the content of its files.
 
-use super::Built;
-use super::Child;
-use super::Copied;
-use super::EntryIdentity;
-use super::FileCopy;
-use super::FlagFile;
-use super::Good;
-use super::Lacks;
-use super::Loader;
-use super::Made;
-use super::Owner;
-use super::Provider;
-use super::SegmentCopy;
-use super::SetDef;
-use super::Standing;
-use super::UNDEFINED_SEGMENT;
-use super::listing::PrefixMiss;
-use super::modified_of;
-use super::parsing::terms_of;
-use super::problems::ProblemKind;
-use super::problems::REJECTED_DEFINITIONS;
-use crate::CachedFlags;
-use crate::ObjectId;
-use crate::SnapshotCache;
+use super::{
+    Built, Child, Copied, EntryIdentity, FileCopy, FlagFile, Good, Lacks, Loader, Made, Owner,
+    Provider, SegmentCopy, SetDef, Standing, UNDEFINED_SEGMENT, listing::PrefixMiss, modified_of,
+    parsing::terms_of, problems::ProblemKind, problems::REJECTED_DEFINITIONS,
+};
+use crate::{CachedFlags, ObjectId, SnapshotCache};
 
-use super::served::Served;
-use super::version_of;
-use crate::BOOTSTRAP_CONNECTION;
-use crate::cache::ObjectRecord;
-use crate::cache::SetRecord;
-use crate::cache::set_id;
-use crate::lanes::LaneEntry;
-use crate::report::ServedObject;
-use crate::source::SourceError;
-use crate::state::FlagMap;
-use crate::state::FlagSetState;
-use crate::state::SegmentsHandle;
+use super::{served::Served, version_of};
+use crate::{
+    BOOTSTRAP_CONNECTION, cache::ObjectRecord, cache::SetRecord, cache::set_id, lanes::LaneEntry,
+    report::ServedObject, source::SourceError, state::FlagMap, state::FlagSetState,
+    state::SegmentsHandle,
+};
 use semaffore_config::Entry;
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentTerm;

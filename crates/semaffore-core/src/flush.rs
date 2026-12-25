@@ -15,8 +15,10 @@ use tracing::Instrument;
 
 use tokio::sync::watch;
 
-use crate::poll::Waiter;
-use crate::usage::{AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
+use crate::{
+    poll::Waiter,
+    usage::{AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink},
+};
 
 /// Most flags of one flag set in one chunk, one `MULTI`/`EXEC` (Go `kvusage.FlagsPerTransaction`).
 pub const FLAGS_PER_CHUNK: usize = 500;

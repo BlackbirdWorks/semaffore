@@ -10,13 +10,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::Connection;
-use semaffore_core::Awaited;
-use semaffore_core::Trace;
 use semaffore_core::{
-    Command, Due, MetaRead, Reply, SegmentSetup, Segments, Store, StoreError, SystemTicker,
+    Awaited, Command, Due, FlushSettings, Flusher, MetaRead, OnExhausted, Reply, SegmentSetup,
+    Segments, Settlement, Store, StoreError, SystemTicker, Trace, UsageError, UsageLedger,
+    UsageRecord, UsageSink,
 };
-use semaffore_core::{FlushSettings, Flusher, OnExhausted};
-use semaffore_core::{Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{ManualWaiter, watch_pass};

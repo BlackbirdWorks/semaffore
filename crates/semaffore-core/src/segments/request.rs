@@ -1,33 +1,11 @@
 //! The request path: what a request asks of the segments, one round trip per connection, and the answers.
 
-use super::Answers;
-use super::BreakerState;
-use super::CallOutcome;
-use super::Command;
-use super::LookupSegment;
-use super::MAX_IDS_PER_COMMAND;
-use super::Normalize;
-use super::Permit;
-use super::Prefetched;
-use super::Reply;
-use super::Segments;
-use super::SnapshotSegment;
-use super::StoreError;
-use super::Tally;
-use super::bump;
-use super::ended;
-use super::flight::Lead;
-use super::flight::Part;
-use super::flight::Told;
-use super::normalize_id;
-use super::set;
-use super::spans::count;
-use super::spans::count_u64;
-use crate::poll;
-use crate::trace::Attr;
-use crate::trace::Child;
-use crate::trace::SpanKind;
-use crate::trace::Trace;
+use super::{
+    Answers, BreakerState, CallOutcome, Command, LookupSegment, MAX_IDS_PER_COMMAND, Normalize,
+    Permit, Prefetched, Reply, Segments, SnapshotSegment, StoreError, Tally, bump, ended,
+    flight::Lead, flight::Part, flight::Told, normalize_id, set, spans::count, spans::count_u64,
+};
+use crate::{poll, trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
 use futures_util::future::join_all;
 use semaffore_config::Layout;
 use semaffore_config::MissingKey;

@@ -8,14 +8,8 @@ use std::sync::atomic::Ordering;
 use semaffore_config::SegmentOnError;
 use semaffore_rules::MemberList;
 
-use super::DialState;
-use super::Normalize;
-use super::Segments;
-use super::bump;
-use super::lock;
-use crate::HeldMembers;
-use crate::NoList;
-use crate::inprocess::InlineLimits;
+use super::{DialState, Normalize, Segments, bump, lock};
+use crate::{HeldMembers, NoList, inprocess::InlineLimits};
 
 impl Segments {
     /// The set that a snapshot segment holds now; none when `name` is no snapshot segment that is served.

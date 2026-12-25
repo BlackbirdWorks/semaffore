@@ -6,16 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use semaffore_core::JOIN_BOUND;
-use semaffore_core::{BoxFuture, Object, ObjectInfo, Source, SourceError};
-use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store, Ticker};
-use semaffore_core::{Elapsed, Monotonic};
-use semaffore_core::{Loader, LoaderConfig, ReloadedPlaces, SetSource};
 use semaffore_core::{
-    MetaWatch, PollSettings, Schedule, Spread, Waiter, run_holder_traced, run_lanes, run_meta_watch,
+    BoxFuture, CallBound, ConnStates, Elapsed, JOIN_BOUND, Loader, LoaderConfig, MetaWatch,
+    Monotonic, Object, ObjectInfo, Places, PollSettings, RefreshError, Registry, ReloadedPlaces,
+    Schedule, SegmentSetup, SegmentsHandle, SetSource, Snapshot, Source, SourceError, Spread,
+    Status, Store, Ticker, Waiter, run_holder_traced, run_lanes, run_meta_watch,
 };
-use semaffore_core::{Places, RefreshError};
-use semaffore_core::{Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_eval::{Clock, Queries};
 use semaffore_testhelpers::{ManualWaiter, MemoryStore, capture_logs, scaled};
 use tokio::sync::watch;

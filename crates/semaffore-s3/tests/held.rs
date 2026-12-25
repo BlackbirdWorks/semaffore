@@ -7,8 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use semaffore_config::{Bootstrap, Connection};
-use semaffore_core::{Elapsed, Limit};
-use semaffore_core::{Source, SourceError};
+use semaffore_core::{Elapsed, Limit, Source, SourceError};
 use semaffore_s3::S3Source;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;

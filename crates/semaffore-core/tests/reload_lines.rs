@@ -7,12 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use semaffore_core::InProcess;
-use semaffore_core::LaneKey;
-use semaffore_core::{Attr, Component, ServerStart, Span, SpanEnd, SpanLink, Trace, Tracer};
-use semaffore_core::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::{Loader, LoaderConfig, SetSource};
-use semaffore_core::{Registry, Status};
+use semaffore_core::{
+    Attr, BoxFuture, Component, InProcess, LaneKey, Loader, LoaderConfig, Object, ObjectInfo,
+    Registry, ServerStart, SetSource, Source, SourceError, Span, SpanEnd, SpanLink, Status, Trace,
+    Tracer, Version,
+};
 use semaffore_testhelpers::{FixedClock, Steps, capture_logs};
 
 const FLAG: &str = "on:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";

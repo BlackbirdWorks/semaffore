@@ -1,24 +1,12 @@
 //! What the places list: the flag set files and the keys their entries name, within the bounds.
 
-use super::Loader;
-use super::Owner;
-use super::SetDef;
-use super::SetRead;
-use super::Standing;
-use super::cut;
-use super::is_listed;
-use super::label;
-use super::modified_of;
-use super::stem;
-use super::unseen;
-use crate::ObjectId;
-use crate::lanes::Listing;
-use crate::lanes::Missed;
-use crate::report::IncompleteSource;
-use crate::source::MAX_OBJECT_BYTES;
-use crate::source::ObjectInfo;
-use crate::source::SourceError;
-use crate::source::Version;
+use super::{
+    Loader, Owner, SetDef, SetRead, Standing, cut, is_listed, label, modified_of, stem, unseen,
+};
+use crate::{
+    ObjectId, lanes::Listing, lanes::Missed, report::IncompleteSource, source::MAX_OBJECT_BYTES,
+    source::ObjectInfo, source::SourceError, source::Version,
+};
 use semaffore_config::Entry;
 use semaffore_config::require_yaml;
 use std::collections::BTreeSet;

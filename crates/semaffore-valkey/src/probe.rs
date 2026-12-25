@@ -1,15 +1,16 @@
 //! The waits for the connection and the start check.
 
 use glide::{GlideError, ValkeyValue, pipe};
-use semaffore_core::BoxFuture;
-use semaffore_core::InitError;
-use semaffore_core::{Check, Class};
+use semaffore_core::{BoxFuture, Check, Class, InitError};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::errors::{is_denied, is_transaction_denied};
-use super::slots::slot_groups;
-use super::{Client, TRANSACTION_REFUSED, ValkeyStore, Via, class_of, pipeline_of, probe_commands};
+use super::{
+    Client, TRANSACTION_REFUSED, ValkeyStore, Via, class_of,
+    errors::{is_denied, is_transaction_denied},
+    pipeline_of, probe_commands,
+    slots::slot_groups,
+};
 use crate::connector;
 
 impl ValkeyStore {

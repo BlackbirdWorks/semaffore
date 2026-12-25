@@ -10,12 +10,14 @@ use std::collections::{BTreeMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use tokio::sync::watch;
 
-use crate::loader::Loader;
-use crate::refresh::Places;
-use crate::segments::{PassLines, Segments, StoreCheck};
-use crate::source::BoxFuture;
-use crate::state::{Registry, Snapshot, Status};
-use crate::supervisor::{Schedule, run_lanes};
+use crate::{
+    loader::Loader,
+    refresh::Places,
+    segments::{PassLines, Segments, StoreCheck},
+    source::BoxFuture,
+    state::{Registry, Snapshot, Status},
+    supervisor::{Schedule, run_lanes},
+};
 use std::sync::Arc;
 
 /// Default time between two looks (semaphore `polling.DefaultPollInterval`).

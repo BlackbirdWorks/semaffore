@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use semaffore_core::Trace;
-use semaffore_core::{CallBound, ConnStates, FileId, Normalize, SegmentSetup, Segments, Store};
+use semaffore_core::{
+    CallBound, ConnStates, FileId, Normalize, SegmentSetup, Segments, Store, Trace,
+};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
 #[derive(Clone, Default)]

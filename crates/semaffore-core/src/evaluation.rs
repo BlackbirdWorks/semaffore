@@ -16,9 +16,11 @@ use semaffore_rules::{
     EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm,
 };
 
-use crate::segments::{Prefetched, Segments, Tally, segment_id};
-use crate::state::{FlagEntry, FlagSetState, SegmentsHandle};
-use crate::trace::{Attr, Child, Trace};
+use crate::{
+    segments::{Prefetched, Segments, Tally, segment_id},
+    state::{FlagEntry, FlagSetState, SegmentsHandle},
+    trace::{Attr, Child, Trace},
+};
 use serde_json::Value;
 
 /// A flag set with no segments document has no provider (semaphore `queryContext.lookup`, `q.segments == nil`): nobody

@@ -13,21 +13,11 @@ use semaffore_config::{
 
 use crate::poll::{TimerWaiter, Waiter};
 
-use super::BreakerTuning;
-use super::DEFAULT_VERSION_INTERVAL;
-use super::FileId;
-use super::LookupSpec;
-use super::Normalize;
-use super::SegmentConflict;
-use super::Segments;
-use super::SnapshotSpec;
-use super::SnapshotVersion;
-use super::Store;
-use super::StoreCheck;
-use super::Ticker;
-use super::default_key;
-use super::lru::DEFAULT_SHARDS;
-use super::meta_key;
+use super::{
+    BreakerTuning, DEFAULT_VERSION_INTERVAL, FileId, LookupSpec, Normalize, SegmentConflict,
+    Segments, SnapshotSpec, SnapshotVersion, Store, StoreCheck, Ticker, default_key,
+    lru::DEFAULT_SHARDS, meta_key,
+};
 use crate::Definition;
 
 /// Default time a member answer is cached.

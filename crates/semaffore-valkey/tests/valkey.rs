@@ -11,13 +11,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use semaffore_config::Connection;
-use semaffore_core::BoxFuture;
-use semaffore_core::Trace;
-use semaffore_core::{AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
-use semaffore_core::{BreakerTuning, ProbePlan, ProbeSegment, SnapshotProbe, StoreError};
-use semaffore_core::{Check, Class, Waiter};
-use semaffore_core::{FlushSettings, Flusher, OnExhausted, RetrySettings};
-use semaffore_core::{SegmentSetup, Segments, Store, SystemTicker, default_key};
+use semaffore_core::{
+    AttemptId, BoxFuture, BreakerTuning, Check, Class, FlushSettings, Flusher, OnExhausted,
+    ProbePlan, ProbeSegment, RetrySettings, SegmentSetup, Segments, Settlement, SnapshotProbe,
+    Store, StoreError, SystemTicker, Trace, UsageError, UsageLedger, UsageRecord, UsageSink,
+    Waiter, default_key,
+};
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{capture_logs, conformance, install_logs};

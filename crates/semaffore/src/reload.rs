@@ -9,15 +9,15 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use semaffore_config::{Bootstrap, ConfigError, FlagSets, IgnoredKey, Overrides};
-use semaffore_core::ReloadedPlaces;
-use semaffore_core::{Registry, Status};
-use semaffore_core::{guarded, guarded_call};
+use semaffore_core::{Registry, ReloadedPlaces, Status, guarded, guarded_call};
 use semaffore_eval::Clock;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-use crate::app::RunError;
-use crate::wire::{WireError, bootstrap_reads_flags_from, places};
+use crate::{
+    app::RunError,
+    wire::{WireError, bootstrap_reads_flags_from, places},
+};
 
 /// What a file that could be read and checked changes.
 #[derive(Debug, Clone, PartialEq, Eq)]

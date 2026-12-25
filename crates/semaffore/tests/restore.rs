@@ -10,14 +10,12 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use semaffore_config::{ApiKey, Entry};
-use semaffore_core::evaluate_one_in;
-use semaffore_core::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::{Child, Trace};
-use semaffore_core::{Clock, SetRecord, SnapshotCache};
-use semaffore_core::{ConnStates, SegmentConflict, SegmentSetup, Store};
-use semaffore_core::{DefaultSet, Loader, LoaderConfig, SetSource};
-use semaffore_core::{PollSettings, Schedule, Spread, Waiter, run_lanes};
-use semaffore_core::{Readiness, Registry, SegmentsHandle, Status};
+use semaffore_core::{
+    BoxFuture, Child, Clock, ConnStates, DefaultSet, Loader, LoaderConfig, Object, ObjectInfo,
+    PollSettings, Readiness, Registry, Schedule, SegmentConflict, SegmentSetup, SegmentsHandle,
+    SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status, Store, Trace,
+    Version, Waiter, evaluate_one_in, run_lanes,
+};
 use semaffore_eval::Context;
 use semaffore_file::StateDir;
 use semaffore_rules::{SegmentLookup as _, SegmentState};

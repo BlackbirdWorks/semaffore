@@ -7,20 +7,16 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use crate::logs;
-use crate::wire::{Parts, WireError, check_roots, from_bootstrap, offline_rules, with_cache};
+use crate::{
+    logs,
+    wire::{Parts, WireError, check_roots, from_bootstrap, offline_rules, with_cache},
+};
 use semaffore_config::{Bootstrap, ConfigError, Overrides};
-use semaffore_core::Builds;
-use semaffore_core::Lookup;
-use semaffore_core::SegmentSetup;
-use semaffore_core::Source;
-use semaffore_core::Stores;
-use semaffore_core::{Awaited, CheckTally, StartFailed, StartGate, TimerWaiter, Waiter};
-use semaffore_core::{BoundedCheck, Places, WAIT};
-use semaffore_core::{Elapsed, Monotonic};
-use semaffore_core::{Loader, LoaderConfig, ReloadedPlaces};
-use semaffore_core::{PassTrace, SharedTracer};
-use semaffore_core::{Registry, Status};
+use semaffore_core::{
+    Awaited, BoundedCheck, Builds, CheckTally, Elapsed, Loader, LoaderConfig, Lookup, Monotonic,
+    PassTrace, Places, Registry, ReloadedPlaces, SegmentSetup, SharedTracer, Source, StartFailed,
+    StartGate, Status, Stores, TimerWaiter, WAIT, Waiter,
+};
 use semaffore_eval::Clock;
 use semaffore_http::AppState;
 use semaffore_http::Identity;

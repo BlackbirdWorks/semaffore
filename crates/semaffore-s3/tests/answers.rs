@@ -7,10 +7,10 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use common::{answer, connection, server};
-use semaffore_core::PassTrace;
-use semaffore_core::{CallTimer, TimedCall};
-use semaffore_core::{Limit, Monotonic};
-use semaffore_core::{MAX_OBJECT_BYTES, ObjectInfo, Source, SourceError, Version};
+use semaffore_core::{
+    CallTimer, Limit, MAX_OBJECT_BYTES, Monotonic, ObjectInfo, PassTrace, Source, SourceError,
+    TimedCall, Version,
+};
 use semaffore_s3::S3Source;
 
 /// The variable that the static credentials of these rows name; any value: the server checks no signature.

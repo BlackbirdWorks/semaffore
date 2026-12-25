@@ -9,9 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dashmap::DashMap;
 use jiff::Timestamp;
-use semaffore_core::Snapshot;
-use semaffore_core::stamp_of;
-use semaffore_core::{Change, ChangeLane};
+use semaffore_core::{Change, ChangeLane, Snapshot, stamp_of};
 use tokio::sync::watch;
 
 /// The longest `Last-Event-ID` that is read; a longer one is not one of ours.

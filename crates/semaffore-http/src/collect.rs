@@ -13,9 +13,7 @@
 //! bounds, and the copies of a request no further than a multiple of its body. [`Budget`] bounds the buffers of the
 //! bodies of all requests together.
 
-use crate::request::BodyError;
-use crate::{Admitted, json_body};
-use crate::{BodyRead, ReadError};
+use crate::{Admitted, BodyRead, ReadError, json_body, request::BodyError};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -31,11 +29,10 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt as _;
-use semaffore_core::FlagSetState;
-use semaffore_core::{Attr, SpanKind, Trace};
 use semaffore_core::{
-    ClientEvent, ENTRY_BYTES, EventIntake, EventKind, FeatureEvent, Handed, MAX_ENTRIES,
-    MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, TrackingEvent,
+    Attr, ClientEvent, ENTRY_BYTES, EventIntake, EventKind, FeatureEvent, FlagSetState, Handed,
+    MAX_ENTRIES, MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, SpanKind, Trace,
+    TrackingEvent,
 };
 use serde::Deserializer as _;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
@@ -43,8 +40,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::auth::Refusal;
-use crate::server::AppState;
+use crate::{auth::Refusal, server::AppState};
 
 /// The path of the data collector.
 pub const COLLECT: &str = "/v1/data/collector";

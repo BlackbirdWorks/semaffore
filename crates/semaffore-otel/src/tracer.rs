@@ -16,16 +16,14 @@ use opentelemetry_sdk::metrics::SdkMeterProvider;
 use opentelemetry_sdk::trace::{BatchSpanProcessor, SdkTracer, SdkTracerProvider, SpanExporter};
 use semaffore_config::{Sampler, Tracing};
 use semaffore_core::{
-    Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanLink, Trace, Tracer,
+    Attr, Component, Elapsed, Monotonic, Parent, ServerStart, Span, SpanEnd, SpanLink, Trace,
+    Tracer,
 };
-use semaffore_core::{Elapsed, Monotonic};
 
-use crate::export_state::StateSpanExporter;
-use crate::propagator::build_propagator;
-use crate::sampler::SamplerChoice;
 use crate::{
-    BUILD_FAILED, OtelError, ShutdownError, Variables, export_headers, http_client, resource,
-    timeout_of,
+    BUILD_FAILED, OtelError, ShutdownError, Variables, export_headers,
+    export_state::StateSpanExporter, http_client, propagator::build_propagator, resource,
+    sampler::SamplerChoice, timeout_of,
 };
 
 const WORK: &str = "semaphore.work";

@@ -3,9 +3,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 
-use semaffore_core::FlagSetState;
-use semaffore_core::RuleFailureLog;
-use semaffore_core::{Builds, EncodeError, InProcess};
+use semaffore_core::{Builds, EncodeError, FlagSetState, InProcess, RuleFailureLog};
 
 #[derive(Debug, Clone, Copy)]
 enum Route {

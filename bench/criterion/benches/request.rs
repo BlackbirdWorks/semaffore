@@ -11,8 +11,10 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use criterion::{Criterion, criterion_group, criterion_main};
 use semaffore_config::{ApiKey, Layout};
-use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store, default_key};
-use semaffore_core::{Registry, SegmentsHandle, Snapshot, Status};
+use semaffore_core::{
+    CallBound, ConnStates, Registry, SegmentSetup, SegmentsHandle, Snapshot, Status, Store,
+    default_key,
+};
 use semaffore_eval::Queries;
 use semaffore_http::{AppState, MainService, Settings, router};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file};

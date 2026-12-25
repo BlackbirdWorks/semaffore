@@ -8,8 +8,7 @@ use std::time::Duration;
 
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
-use semaffore_core::Elapsed;
-use semaffore_core::{Component, Tracer};
+use semaffore_core::{Component, Elapsed, Tracer};
 use semaffore_otel::{
     OtelTracer, RuntimeMetrics, Settings, ShutdownError, ShutdownOutcome, Variables,
     shutdown_bounded, shutdown_pair,

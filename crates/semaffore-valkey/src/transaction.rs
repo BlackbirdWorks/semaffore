@@ -5,8 +5,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::errors::reply_code;
-use super::{TX_RECHECK_MAX, Transaction, ValkeyStore, pipeline_of, probe_commands};
+use super::{
+    TX_RECHECK_MAX, Transaction, ValkeyStore, errors::reply_code, pipeline_of, probe_commands,
+};
 
 impl Transaction {
     fn now_ms(&self) -> u64 {

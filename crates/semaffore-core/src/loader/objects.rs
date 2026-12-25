@@ -1,12 +1,7 @@
 //! What is kept of each object that was read: flag files, segments files and why one was refused, in one cache.
 
-use super::ReadSegments;
-use super::UnknownFields;
-use crate::CachedFlags;
-use crate::ContentDigest;
-use crate::DatedBody;
-use crate::ObjectId;
-use crate::source::Version;
+use super::{ReadSegments, UnknownFields};
+use crate::{CachedFlags, ContentDigest, DatedBody, ObjectId, source::Version};
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 

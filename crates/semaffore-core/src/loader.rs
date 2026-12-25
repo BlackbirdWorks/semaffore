@@ -15,12 +15,7 @@
 //! - what is wrong is told by `Loader::tell_problems`: once while it lasts, after a second complete pass for content
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
-use crate::CachedFlags;
-use crate::DatedBody;
-use crate::ObjectId;
-use crate::RebuiltSets;
-use crate::Refusal;
-use crate::ToldUnknown;
+use crate::{CachedFlags, DatedBody, ObjectId, RebuiltSets, Refusal, ToldUnknown};
 mod build;
 mod check;
 pub use check::{Finding, Severity};
@@ -39,37 +34,14 @@ mod restore;
 mod served;
 mod slow;
 
-use crate::ContentDigest;
-use crate::LaneLink;
-use crate::Parsed;
-use crate::cache::SetRecord;
-use crate::cache::SnapshotCache;
-use crate::inprocess::InProcess;
-use crate::lanes::Gather;
-use crate::lanes::LaneKey;
-use crate::lanes::LaneOut;
-use crate::lanes::Listed;
-use crate::lanes::Listing;
-use crate::lanes::Missed;
-use crate::poll::TimerWaiter;
-use crate::poll::Waiter;
-use crate::refresh::PlaceMap;
-use crate::report::UnknownSummary;
-use crate::report::UnreadFiles;
-use crate::round::Round;
-use crate::segments::SegmentSetup;
-use crate::source::Object;
-use crate::source::ObjectInfo;
-use crate::source::Source;
-use crate::source::SourceError;
-use crate::source::Version;
-use crate::state::FlagMap;
-use crate::state::FlagSetState;
-use crate::state::Registry;
-use crate::state::SegmentsHandle;
-use crate::state::Status;
-use crate::trace::SharedTracer;
-use crate::trace::SpanLink;
+use crate::{
+    ContentDigest, LaneLink, Parsed, cache::SetRecord, cache::SnapshotCache, inprocess::InProcess,
+    lanes::Gather, lanes::LaneKey, lanes::LaneOut, lanes::Listed, lanes::Listing, lanes::Missed,
+    poll::TimerWaiter, poll::Waiter, refresh::PlaceMap, report::UnknownSummary,
+    report::UnreadFiles, round::Round, segments::SegmentSetup, source::Object, source::ObjectInfo,
+    source::Source, source::SourceError, source::Version, state::FlagMap, state::FlagSetState,
+    state::Registry, state::SegmentsHandle, state::Status, trace::SharedTracer, trace::SpanLink,
+};
 use build::BuildState;
 use files::fetch;
 use listing::EntryAt;

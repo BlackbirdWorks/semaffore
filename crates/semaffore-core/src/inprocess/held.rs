@@ -1,20 +1,13 @@
 //! The sets of the snapshot segments that one answer is made of, so that its flags, its tag and its hashes tell of the
 //! same members (port of semaphore `captureSnapshots` and `snapshotsMoved`).
 
-use crate::Group;
-use crate::Held;
-use crate::HeldBy;
-use crate::HeldMemberSet;
-use crate::Seen;
+use crate::{Group, Held, HeldBy, HeldMemberSet, Seen};
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher as _, RandomState};
 use std::sync::Arc;
 
-use super::inline::InlineLimits;
-use super::{FNV_OFFSET, count, mix_text};
-use crate::HeldMembers;
-use crate::segments::Segments;
-use crate::state::FlagSetState;
+use super::{FNV_OFFSET, count, inline::InlineLimits, mix_text};
+use crate::{HeldMembers, segments::Segments, state::FlagSetState};
 
 impl<M> std::fmt::Debug for HeldBy<M> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

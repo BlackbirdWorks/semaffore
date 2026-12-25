@@ -5,9 +5,7 @@
 //! are listed) and stores the result. The merge never depends on which lane finished first: the first definition of a
 //! flag set name wins, and an API key belongs to the first flag set that names it.
 
-use crate::Claimed;
-use crate::LaneLink;
-use crate::Loader;
+use crate::{Claimed, LaneLink, Loader};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -17,32 +15,18 @@ use semaffore_config::ApiKey;
 use semaffore_eval::Clock;
 use tokio::sync::Notify;
 
-use crate::ToldUnknown;
-use crate::cache::set_id;
-use crate::inprocess::InProcess;
-use crate::loader::DefaultSet;
-use crate::loader::FileCopy;
-use crate::loader::MAX_PROBLEMS;
-use crate::loader::SetSource;
-use crate::loader::UnknownFields;
-use crate::refresh::PlaceMap;
+use crate::{
+    ToldUnknown, cache::set_id, inprocess::InProcess, loader::DefaultSet, loader::FileCopy,
+    loader::MAX_PROBLEMS, loader::SetSource, loader::UnknownFields, refresh::PlaceMap,
+};
 mod applied;
 
-use crate::Counter;
-use crate::Followed;
-use crate::report::IncompleteSource;
-use crate::report::InvalidFile;
-use crate::report::LoadReport;
-use crate::report::PlaceReport;
-use crate::report::ServedObject;
-use crate::report::SourceReport;
-use crate::source::SourceError;
-use crate::state::FlagSetState;
-use crate::state::Registry;
-use crate::state::Snapshot;
-use crate::state::StartCause;
-use crate::state::StartPlaces;
-use crate::state::Status;
+use crate::{
+    Counter, Followed, report::IncompleteSource, report::InvalidFile, report::LoadReport,
+    report::PlaceReport, report::ServedObject, report::SourceReport, source::SourceError,
+    state::FlagSetState, state::Registry, state::Snapshot, state::StartCause, state::StartPlaces,
+    state::Status,
+};
 
 /// One flag set definition of a lane, in the order the lane found it.
 #[derive(Debug, Clone)]

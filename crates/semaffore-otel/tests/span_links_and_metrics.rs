@@ -11,8 +11,9 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use semaffore_config::Sampler;
-use semaffore_core::Elapsed;
-use semaffore_core::{Component, ServerStart, SpanEnd, SpanKind as CoreKind, SpanLink, Tracer};
+use semaffore_core::{
+    Component, Elapsed, ServerStart, SpanEnd, SpanKind as CoreKind, SpanLink, Tracer,
+};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 
 const SERVER_SCOPE: &str = "github.com/blackbirdworks/huma-middleware/middleware/tracing";

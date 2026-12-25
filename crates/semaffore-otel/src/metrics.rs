@@ -11,15 +11,10 @@ use opentelemetry_otlp::{MetricExporter, WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use semaffore_config::Tracing;
-use semaffore_core::EventIntake;
-use semaffore_core::Store;
-use semaffore_core::{CallTimer, TimedCall};
-use semaffore_core::{SystemTicker, Ticker};
+use semaffore_core::{CallTimer, EventIntake, Store, SystemTicker, Ticker, TimedCall};
 use semaffore_stream::limiter::{Limiter, Reason, Transport};
 
-use crate::tracer::Settings;
-use crate::{BUILD_FAILED, Variables, resource};
-use crate::{OtelError, ShutdownError};
+use crate::{BUILD_FAILED, OtelError, ShutdownError, Variables, resource, tracer::Settings};
 
 /// Whether the metrics go out (Go `metricsEnabled`: the same rule as the traces with the metrics variables).
 #[must_use]

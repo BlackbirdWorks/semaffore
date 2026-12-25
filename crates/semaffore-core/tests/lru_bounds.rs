@@ -5,10 +5,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use semaffore_config::LruSettings;
-use semaffore_core::BoxFuture;
-use semaffore_core::TimerWaiter;
-use semaffore_core::Trace;
-use semaffore_core::{CallBound, Command, ConnStates, Reply, SegmentSetup, Store, StoreError};
+use semaffore_core::{
+    BoxFuture, CallBound, Command, ConnStates, Reply, SegmentSetup, Store, StoreError, TimerWaiter,
+    Trace,
+};
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::Member;
 use semaffore_testhelpers::ManualTicker;

@@ -11,14 +11,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use semaffore_core::BoxFuture;
-use semaffore_core::Trace;
 use semaffore_core::{
-    Command, ConnStates, FileId, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store,
-    StoreError,
+    BoxFuture, Command, ConnStates, FileId, MetaRead, MetaWatch, Registry, Reply, SdkMeta,
+    SegmentSetup, Segments, SegmentsHandle, Snapshot, Store, StoreError, Trace, run_meta_watch,
 };
-use semaffore_core::{MetaWatch, run_meta_watch};
-use semaffore_core::{Registry, SegmentsHandle, Snapshot};
 use semaffore_eval::Queries;
 use semaffore_rules::{SegmentLookup as _, SegmentState};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs};

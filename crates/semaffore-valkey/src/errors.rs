@@ -1,8 +1,7 @@
 //! Error classes: what a client error means, for the lookups, the writes and the start check.
 
 use glide::GlideError;
-use semaffore_core::Class;
-use semaffore_core::StoreError;
+use semaffore_core::{Class, StoreError};
 
 use super::{Failure, without_address};
 

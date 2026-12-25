@@ -10,11 +10,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use semaffore_core::BoxFuture;
-use semaffore_core::Ticker;
-use semaffore_core::Trace;
 use semaffore_core::{
-    Command, ConnStates, Due, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
+    BoxFuture, Command, ConnStates, Due, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store,
+    StoreError, Ticker, Trace,
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentStatus;

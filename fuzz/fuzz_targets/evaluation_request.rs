@@ -16,9 +16,9 @@ use http_body_util::BodyExt;
 use libfuzzer_sys::fuzz_target;
 use percent_encoding::percent_decode_str;
 use semaffore_config::{ApiKey, Flags};
-use semaffore_core::RuleFailureLog;
-use semaffore_core::UsageLedger;
-use semaffore_core::{FlagSetState, PUBLIC_NAME, Registry, Snapshot, Status};
+use semaffore_core::{
+    FlagSetState, PUBLIC_NAME, Registry, RuleFailureLog, Snapshot, Status, UsageLedger,
+};
 use semaffore_eval::{Clock, PreparedFlag, Queries};
 use semaffore_http::clean_path;
 use semaffore_http::{AppState, EVALUATE_BULK, MainService, Settings, router};

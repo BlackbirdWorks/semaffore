@@ -4,13 +4,8 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 
-use super::EntryLists;
-use super::FileCopy;
-use super::Good;
-use super::Provider;
-use crate::ObjectId;
-use crate::report::ServedObject;
-use crate::state::FlagSetState;
+use super::{EntryLists, FileCopy, Good, Provider};
+use crate::{ObjectId, report::ServedObject, state::FlagSetState};
 
 /// The flag set file of an entry, none for the flag set `default` and for a restored copy that no listing has claimed.
 pub(super) type FileKey = Option<ObjectId>;

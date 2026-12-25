@@ -4,11 +4,7 @@
 //! with one atomic load (no lock, no contention with the loader), and the loader publishes a complete new snapshot
 //! with one atomic store, so a request never sees half of a load.
 
-use crate::Change;
-use crate::DEFINED_TWICE;
-use crate::Followed;
-use crate::Parse;
-use crate::Parses;
+use crate::{Change, DEFINED_TWICE, Followed, Parse, Parses};
 use std::borrow::Cow;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -22,25 +18,20 @@ use semaffore_config::{ApiKey, constant_time_eq};
 use semaffore_eval::{PreparedFlag, Queries};
 use semaffore_rules::SegmentTerm;
 
-use crate::AwaitedSegments;
-use crate::Captured;
-use crate::ContentDigest;
-use crate::ContentSum;
-use crate::Dates;
-use crate::Groups;
-use crate::InProcessForms;
-use crate::Looked;
-use crate::PreTags;
-use crate::cache::SetRecord;
-use crate::changes::ChangeSink;
-use crate::changes::ConfigIdentity;
-use crate::changes::ContentTag;
-use crate::flush::Flusher;
-use crate::inprocess::InlineLimits;
-use crate::report::{LoadReport, RequestLimit};
-use crate::rulefail::RuleFailureLog;
-use crate::segments::{SegmentConflict, Segments, Stores};
-use crate::usage::{SetCounters, UsageLedger};
+use crate::{
+    AwaitedSegments, Captured, ContentDigest, ContentSum, Dates, Groups, InProcessForms, Looked,
+    PreTags,
+    cache::SetRecord,
+    changes::ChangeSink,
+    changes::ConfigIdentity,
+    changes::ContentTag,
+    flush::Flusher,
+    inprocess::InlineLimits,
+    report::{LoadReport, RequestLimit},
+    rulefail::RuleFailureLog,
+    segments::{SegmentConflict, Segments, Stores},
+    usage::{SetCounters, UsageLedger},
+};
 use tokio::sync::watch;
 
 /// The name of the merged public flag set (semaphore `flagruntime.PublicName`): a real flag set cannot have it, the

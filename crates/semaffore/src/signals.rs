@@ -4,10 +4,7 @@ use std::io;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use semaffore_core::BoxFuture;
-use semaffore_core::Status;
-use semaffore_core::Waiter;
-use semaffore_core::{guarded, guarded_call};
+use semaffore_core::{BoxFuture, Status, Waiter, guarded, guarded_call};
 use semaffore_stream::limiter::Limiter;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;

@@ -15,8 +15,7 @@ use std::time::Duration;
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
 use semaffore_config::Streams;
-use semaffore_core::Elapsed;
-use semaffore_core::{Spread, Waiter};
+use semaffore_core::{Elapsed, Spread, Waiter};
 use tokio::sync::Notify;
 
 /// The shortest time between two log lines about refused streams.

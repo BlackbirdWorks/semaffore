@@ -10,11 +10,9 @@ use axum::body::Body;
 use axum::http::Request;
 use opentelemetry::trace::SpanKind;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
-use semaffore_core::BoxFuture;
-use semaffore_core::InProcess;
-use semaffore_core::SharedTracer;
 use semaffore_core::{
-    Command, DialState, MetaRead, Reply, SegmentSetup, Store, StoreError, default_key,
+    BoxFuture, Command, DialState, InProcess, MetaRead, Reply, SegmentSetup, SharedTracer, Store,
+    StoreError, default_key,
 };
 use semaffore_http::SpanEntries;
 use semaffore_http::Traced;

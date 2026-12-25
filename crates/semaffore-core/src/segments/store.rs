@@ -4,8 +4,7 @@ use std::collections::HashSet;
 
 use thiserror::Error;
 
-use crate::poll::Class;
-use crate::source::BoxFuture;
+use crate::{poll::Class, source::BoxFuture};
 
 /// One command of a lookup round trip.
 #[derive(Debug, Clone, PartialEq, Eq)]
