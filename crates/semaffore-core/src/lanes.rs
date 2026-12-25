@@ -940,16 +940,30 @@ impl Gather {
             return false;
         };
         let mut put_back = false;
-        for (_, _, name) in slots.stood.iter().filter(|(of, ..)| of == place) {
-            let Some(served) = before.entries.iter().find(|held| held.name == *name) else {
+        let mut stood = slots.stood.iter().filter(|(of, ..)| of == place).peekable();
+        if stood.peek().is_none() {
+            return false;
+        }
+        // by name, so that many builds that stood do not cost a scan of both answers each
+        let mut served_by: HashMap<&str, &Arc<LaneEntry>> = HashMap::new();
+        for held in &before.entries {
+            served_by.entry(&held.name).or_insert(held);
+        }
+        let mut places: HashMap<String, Vec<usize>> = HashMap::new();
+        for (at, entry) in out.entries.iter().enumerate() {
+            places.entry(entry.name.clone()).or_default().push(at);
+        }
+        for (_, _, name) in stood {
+            let Some(&served) = served_by.get(name.as_str()) else {
                 continue;
             };
             // another file is another claim
-            let Some(entry) = out
-                .entries
-                .iter_mut()
-                .find(|entry| entry.name == *name && entry.file == served.file && !entry.refused)
-            else {
+            let found = places.get(name).into_iter().flatten().copied().find(|at| {
+                out.entries
+                    .get(*at)
+                    .is_some_and(|entry| entry.file == served.file && !entry.refused)
+            });
+            let Some(entry) = found.and_then(|at| out.entries.get_mut(at)) else {
                 continue;
             };
             // a file that cannot be read and was never served in the eyes of the lane says nothing of keys

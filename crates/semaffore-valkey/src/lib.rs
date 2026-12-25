@@ -1288,14 +1288,14 @@ impl ValkeyStore {
         &self,
         pipeline: &glide::pipeline::Pipeline,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
-        self.run_mode(pipeline, false, None).await
+        self.run_mode(pipeline, false, Via::Cluster).await
     }
 
     async fn run_mode(
         &self,
         pipeline: &glide::pipeline::Pipeline,
         inline: bool,
-        shard: Option<&shards::Shard<shards::GlideNode>>,
+        via: Via<'_>,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
         self.phases.ready().await?;
         let mut timed = self.pass_trace.calls().timer().map(|timer| Timed {
@@ -1303,13 +1303,16 @@ impl ValkeyStore {
             started: timer.now(),
             failed: true,
         });
-        let result = self.send(pipeline, inline, shard).await;
+        // of a node batch the caller sends a redirected command again: the node answered, so the call did not fail
+        let resent = matches!(via, Via::Node(_));
+        let result = self.send(pipeline, inline, via).await;
         if let Some(timed) = &mut timed {
             // an error reply of one command of a pipeline is a failure too, as it is for the span
             timed.failed = result.as_ref().map_or(true, |values| {
-                values
-                    .iter()
-                    .any(|value| matches!(value, ValkeyValue::ServerError(_)))
+                values.iter().any(|value| {
+                    matches!(value, ValkeyValue::ServerError(_))
+                        && !(resent && shards::is_redirect(value))
+                })
             });
         }
         result
@@ -1320,13 +1323,23 @@ impl ValkeyStore {
         &self,
         pipeline: &glide::pipeline::Pipeline,
         inline: bool,
-        shard: Option<&shards::Shard<shards::GlideNode>>,
+        via: Via<'_>,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
+        let shard = match via {
+            Via::Cluster => None,
+            Via::Slot(shard) | Via::Node(shard) => Some(shard),
+        };
         if let Some(shard) = shard {
             match shard.send(pipeline).await {
                 shards::Sent::Answer(answer) => return answer,
-                // the slots are read again and the cluster client, which follows redirects, sends it once more
-                shards::Sent::Redirected => self.endpoint.shards.doubt(),
+                // the slots are read again; the cluster client, which follows redirects, sends a batch of one slot
+                // once more, and the caller of a batch of a node sends the commands that were told so
+                shards::Sent::Redirected(answer) => {
+                    self.endpoint.shards.doubt();
+                    if matches!(via, Via::Node(_)) {
+                        return answer;
+                    }
+                }
             }
         }
         let client = self.endpoint.client.load_full();
@@ -1496,7 +1509,10 @@ impl ValkeyStore {
         let mut pipeline = pipe();
         pipeline.cmd("HMGET").arg(&key).arg("version");
         let words = [vec!["HMGET", key.as_str(), "version"]];
-        let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None));
+        let send = tokio::time::timeout(
+            self.io_timeout,
+            self.run_mode(&pipeline, true, Via::Cluster),
+        );
         match self.reported(&words, false, send).await {
             Ok(Ok(values)) => match values.first() {
                 Some(ValkeyValue::ServerError(err)) => match err.err_code() {
@@ -1627,7 +1643,12 @@ impl ValkeyStore {
             }
         }
         self.reached().await?;
-        match tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None)).await {
+        match tokio::time::timeout(
+            self.io_timeout,
+            self.run_mode(&pipeline, true, Via::Cluster),
+        )
+        .await
+        {
             Ok(Ok(replies)) if replies.len() == commands.len() => Ok(replies
                 .into_iter()
                 .map(|reply| match reply {
@@ -1831,7 +1852,7 @@ impl ValkeyStore {
         commands: &[&Command],
         plain: bool,
         call: Call<'_>,
-        node: Option<&shards::Shard<shards::GlideNode>>,
+        via: Via<'_>,
     ) -> Result<Vec<ValkeyValue>, Failure> {
         let Call { trace, deadline } = call;
         self.start_retry();
@@ -1839,7 +1860,7 @@ impl ValkeyStore {
         let pipeline = Self::batch(commands, transaction);
         let mut call = ClientCall::new(client_span(trace, Some(span_names(transaction)), commands));
         self.sends.fetch_add(1, Ordering::Relaxed);
-        let first = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, node)).await;
+        let first = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, via)).await;
         match first {
             Ok(Ok(values)) => {
                 call.ended = true;
@@ -1856,8 +1877,7 @@ impl ValkeyStore {
                 let mut plain =
                     ClientCall::new(client_span(trace, Some(span_names(false)), commands));
                 self.sends.fetch_add(1, Ordering::Relaxed);
-                match tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, node)).await
-                {
+                match tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, via)).await {
                     Ok(Ok(values)) => {
                         plain.ended = true;
                         Self::settle(&mut plain.span, &values);
@@ -1894,15 +1914,14 @@ impl ValkeyStore {
         commands: &[&Command],
         plain: bool,
         call: Call<'_>,
+        via: Via<'_>,
     ) -> Result<Vec<ValkeyValue>, Failure> {
         let deadline = call.deadline;
-        let slot = commands.first().map(|c| slot_of(key_of(c)));
-        let node = slot.and_then(|slot| self.endpoint.shards.owner(slot));
         // returned only when no attempt fit before the deadline
         let mut last = Failure::Batch(StoreError::Timeout);
         let mut failures: u32 = 0;
         while Instant::now() < deadline {
-            match self.once(commands, plain, call, node.as_deref()).await {
+            match self.once(commands, plain, call, via).await {
                 Ok(values) => {
                     self.note(true);
                     return Ok(values);
@@ -1963,7 +1982,14 @@ impl ValkeyStore {
         if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
             let all: Vec<&Command> = commands.iter().collect();
             let values = self
-                .batch_retry(&all, false, call)
+                .batch_retry(
+                    &all,
+                    false,
+                    call,
+                    self.owner_of(&all)
+                        .as_deref()
+                        .map_or(Via::Cluster, Via::Slot),
+                )
                 .await
                 .map_err(StoreError::from)?;
             return Ok(values.into_iter().map(Ok).collect());
@@ -1972,7 +1998,7 @@ impl ValkeyStore {
         let (checked, plain) = cluster_groups(commands, self.tx.on.load(Ordering::Relaxed));
         let mut calls = Vec::with_capacity(checked.len());
         for indexes in checked {
-            calls.push(self.group(commands, indexes, false, call).boxed());
+            calls.push(self.group(commands, indexes, call).boxed());
         }
         // At most this many at once, so a call with many slots never opens one transaction for each together. A batch
         // that ended makes room at once, whatever came before it (`buffered` would keep it until the slower ones ended,
@@ -2000,33 +2026,80 @@ impl ValkeyStore {
         StoreError::Unreached(class)
     }
 
-    /// One batch of a cluster call, with the places of its commands.
-    async fn group(
-        &self,
-        commands: &[Command],
-        indexes: Vec<usize>,
-        plain: bool,
-        call: Call<'_>,
-    ) -> Group {
+    /// The node that owns the slot of the first command, when the slots are known.
+    fn owner_of(&self, commands: &[&Command]) -> Option<Arc<shards::Shard<shards::GlideNode>>> {
+        let slot = commands.first().map(|c| slot_of(key_of(c)))?;
+        self.endpoint.shards.owner(slot)
+    }
+
+    /// One batch of a cluster call, of one hash slot, with the places of its commands.
+    async fn group(&self, commands: &[Command], indexes: Vec<usize>, call: Call<'_>) -> Group {
         let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
-        let answer = self.batch_retry(&chosen, plain, call).await;
+        let owner = self.owner_of(&chosen);
+        let via = owner.as_deref().map_or(Via::Cluster, Via::Slot);
+        let answer = self.batch_retry(&chosen, false, call, via).await;
         (indexes, answer)
     }
 
-    /// The plain lookups of a cluster call, one request for each hash slot, all sent together: the client library
-    /// answers a request only when every node of it has answered, so a silent node would hold the replies of the
-    /// others. semaphore sends them in one `DoMulti`, which has a reply or an error for each command, so they have one
-    /// client span, and no bound of their own.
+    /// The plain commands of one node, or of one slot whose node is not known, in one request. A command that the node
+    /// answers with `MOVED` or `ASK` is sent again through the cluster client, with those of its slot that were told the
+    /// same; the others keep their replies.
+    async fn node_group(
+        &self,
+        commands: &[Command],
+        (owner, indexes): NodeBatch,
+        call: Call<'_>,
+    ) -> Vec<Group> {
+        let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
+        let via = owner.as_deref().map_or(Via::Cluster, Via::Node);
+        let values = match self.batch_retry(&chosen, true, call, via).await {
+            Ok(values)
+                if values.len() == indexes.len() && values.iter().any(shards::is_redirect) =>
+            {
+                values
+            }
+            answer => return vec![(indexes, answer)],
+        };
+        let (mut kept, mut replies) = (Vec::new(), Vec::new());
+        let mut moved: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+        for (index, value) in indexes.into_iter().zip(values) {
+            match commands.get(index) {
+                Some(command) if shards::is_redirect(&value) => {
+                    moved
+                        .entry(slot_of(key_of(command)))
+                        .or_default()
+                        .push(index);
+                }
+                Some(_) | None => {
+                    kept.push(index);
+                    replies.push(value);
+                }
+            }
+        }
+        let again = moved.into_values().map(|indexes| async move {
+            let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
+            let answer = self.batch_retry(&chosen, true, call, Via::Cluster).await;
+            (indexes, answer)
+        });
+        let mut out = futures::future::join_all(again).await;
+        out.push((kept, Ok(replies)));
+        out
+    }
+
+    /// The plain lookups of a cluster call, one request for each node that owns some of their slots (one for each slot
+    /// while the slots are not known), all sent together: a silent node holds back its own replies only. semaphore sends
+    /// them in one `DoMulti`, which its library splits by node and which has a reply or an error for each command, so
+    /// they have one client span, and no bound of their own.
     async fn plain_groups(
         &self,
         commands: &[Command],
-        groups: Vec<Vec<usize>>,
+        slots: Vec<Vec<usize>>,
         call: Call<'_>,
     ) -> Vec<Group> {
-        if groups.is_empty() {
+        if slots.is_empty() {
             return Vec::new();
         }
-        let all: Vec<&Command> = groups
+        let all: Vec<&Command> = slots
             .iter()
             .flatten()
             .filter_map(|i| commands.get(*i))
@@ -2037,12 +2110,27 @@ impl ValkeyStore {
             trace: &off,
             ..call
         };
-        let answers = futures::future::join_all(
-            groups
+        let mut nodes: Vec<NodeBatch> = Vec::new();
+        for indexes in slots {
+            let first = indexes.first().and_then(|i| commands.get(*i));
+            let owner = first.and_then(|c| self.endpoint.shards.owner(slot_of(key_of(c))));
+            let held = nodes.iter_mut().find(
+                |(known, _)| matches!((known, &owner), (Some(a), Some(b)) if Arc::ptr_eq(a, b)),
+            );
+            match held {
+                Some((_, list)) => list.extend(indexes),
+                None => nodes.push((owner, indexes)),
+            }
+        }
+        let answers: Vec<Group> = futures::future::join_all(
+            nodes
                 .into_iter()
-                .map(|indexes| self.group(commands, indexes, true, unspanned)),
+                .map(|batch| self.node_group(commands, batch, unspanned)),
         )
-        .await;
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
         if answers.iter().any(|(_, answer)| answer.is_err()) {
             span.fail("the call failed");
         } else {
@@ -2334,7 +2422,10 @@ impl Store for ValkeyStore {
                 }
             }
             let words: Vec<Vec<&str>> = keys.iter().map(|key| meta_words(key)).collect();
-            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None));
+            let send = tokio::time::timeout(
+                self.io_timeout,
+                self.run_mode(&pipeline, true, Via::Cluster),
+            );
             match self.reported(&words, false, send).await {
                 Ok(Ok(values)) if values.len() == keys.len() => {
                     self.note(true);
@@ -2384,7 +2475,10 @@ impl Store for ValkeyStore {
             let gets = versions.iter().map(|key| vec!["GET", key.as_str()]);
             let words: Vec<Vec<&str>> =
                 gets.chain(meta.iter().map(|key| meta_words(key))).collect();
-            let send = tokio::time::timeout(self.io_timeout, self.run_mode(&pipeline, true, None));
+            let send = tokio::time::timeout(
+                self.io_timeout,
+                self.run_mode(&pipeline, true, Via::Cluster),
+            );
             match self.reported(&words, false, send).await {
                 Ok(Ok(values)) if values.len() == total => {
                     self.note(true);
@@ -2491,6 +2585,20 @@ struct Call<'a> {
     /// The one deadline of the call.
     deadline: Instant,
 }
+
+/// How a batch is sent.
+#[derive(Clone, Copy)]
+enum Via<'a> {
+    /// The client of the connection, which follows redirects.
+    Cluster,
+    /// The node of the one slot of the batch.
+    Slot(&'a shards::Shard<shards::GlideNode>),
+    /// The node that owns every slot of the batch, of which there may be several.
+    Node(&'a shards::Shard<shards::GlideNode>),
+}
+
+/// The places of the plain commands that one node is asked, and the node when it is known.
+type NodeBatch = (Option<Arc<shards::Shard<shards::GlideNode>>>, Vec<usize>);
 
 /// The places of the commands of one batch of a cluster call, and its replies.
 type Group = (Vec<usize>, Result<Vec<ValkeyValue>, Failure>);

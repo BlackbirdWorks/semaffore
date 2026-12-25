@@ -17,7 +17,7 @@ use aws_credential_types::provider::error::CredentialsError;
 use aws_credential_types::provider::{ProvideCredentials, future};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use std::time::SystemTime;
@@ -167,12 +167,41 @@ struct TimeCalls {
 }
 
 /// What one attempt sent and when: the request is gone when the attempt ends.
+///
+/// The exchange is told when this is dropped, so one that its caller gives up on (a read at the start bound, the wait
+/// for a `HeadObject`) is told too, with no status.
 #[derive(Debug)]
 struct Sent {
     method: String,
     uri: String,
     /// On the clock of the timer.
     at: Duration,
+    /// The status of the answer; 0 while there is none.
+    status: AtomicU16,
+    pass: Arc<OnceLock<PassTrace>>,
+}
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        let Some(timer) = self.pass.get().and_then(|pass| pass.calls().timer()) else {
+            return;
+        };
+        // the labels are those of the request as it was sent, as semaphore's transport reads them
+        let url = self.uri.parse::<Uri>().ok();
+        let url = url.as_ref();
+        let status = self.status.load(Ordering::Acquire);
+        let call = Call::Http {
+            method: &self.method,
+            status: (status != 0).then_some(status),
+            scheme: match url.and_then(Uri::scheme_str) {
+                Some("http") => "http",
+                _ => "https",
+            },
+            host: url.and_then(Uri::host).unwrap_or_default(),
+            port: url.and_then(Uri::port_u16),
+        };
+        timer.ran(&call, timer.now().saturating_sub(self.at));
+    }
 }
 
 impl Storable for Sent {
@@ -196,6 +225,8 @@ impl Intercept for TimeCalls {
                 method: context.request().method().to_owned(),
                 uri: context.request().uri().to_owned(),
                 at: timer.now(),
+                status: AtomicU16::new(0),
+                pass: Arc::clone(&self.pass),
             });
         }
         Ok(())
@@ -207,24 +238,11 @@ impl Intercept for TimeCalls {
         _runtime_components: &RuntimeComponents,
         cfg: &mut ConfigBag,
     ) -> Result<(), BoxError> {
-        let timer = self.pass.get().and_then(|pass| pass.calls().timer());
-        if let (Some(timer), Some(sent)) = (timer, cfg.load::<Sent>()) {
-            // the labels are those of the request as it was sent, as semaphore's transport reads them
-            let url = sent.uri.parse::<Uri>().ok();
-            let url = url.as_ref();
-            let call = Call::Http {
-                method: &sent.method,
-                status: context.response().map(|answer| answer.status().as_u16()),
-                scheme: match url.and_then(Uri::scheme_str) {
-                    Some("http") => "http",
-                    _ => "https",
-                },
-                host: url.and_then(Uri::host).unwrap_or_default(),
-                port: url.and_then(Uri::port_u16),
-            };
-            timer.ran(&call, timer.now().saturating_sub(sent.at));
+        if let (Some(sent), Some(answer)) = (cfg.load::<Sent>(), context.response()) {
+            sent.status
+                .store(answer.status().as_u16(), Ordering::Release);
         }
-        // an attempt that fails before it sends must not report this exchange again
+        // the exchange is over: dropping it tells it, and an attempt that fails before it sends cannot tell it again
         cfg.interceptor_state().unset::<Sent>();
         Ok(())
     }

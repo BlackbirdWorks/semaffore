@@ -61,25 +61,62 @@ pub fn percentage_variation<'a>(
     flag_key: &str,
     bucketing_key: &str,
 ) -> Option<&'a str> {
-    // names walked last to first, as semaphore does
-    let mut sum = 0.0_f64;
-    for pct in percentages.values().rev() {
-        sum += pct;
-    }
-    let modulus = trunc_u32(sum * MULTIPLIER);
-    let hash = hash(flag_key, bucketing_key, modulus);
-    let mut start = 0.0_f64;
-    let mut last = None;
-    let mut found = None;
-    for (name, pct) in percentages.iter().rev() {
-        let end = start + pct * MULTIPLIER;
-        if found.is_none() && trunc_u32(start) <= hash && trunc_u32(end) > hash {
-            found = Some(name.as_str());
+    PercentagePlan::new(percentages).serving(percentages, flag_key, bucketing_key)
+}
+
+/// The buckets of a percentage rollout, summed and cut once (semaphore `flagdef/percentage_plan.go`). The places are
+/// those of the names walked last to first, as semaphore does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PercentagePlan {
+    modulus: u32,
+    /// The first bucket and the end of each share.
+    ranges: Box<[(u32, u32)]>,
+    /// The place of the last name with a share above zero.
+    last: Option<usize>,
+}
+
+impl PercentagePlan {
+    pub(crate) fn new(percentages: &BTreeMap<String, f64>) -> Self {
+        let mut sum = 0.0_f64;
+        for pct in percentages.values().rev() {
+            sum += pct;
         }
-        if *pct > 0.0 {
-            last = Some(name.as_str());
+        let mut start = 0.0_f64;
+        let mut last = None;
+        let ranges = percentages
+            .values()
+            .rev()
+            .enumerate()
+            .map(|(place, pct)| {
+                let end = start + pct * MULTIPLIER;
+                let range = (trunc_u32(start), trunc_u32(end));
+                if *pct > 0.0 {
+                    last = Some(place);
+                }
+                start = end;
+                range
+            })
+            .collect();
+        Self {
+            modulus: trunc_u32(sum * MULTIPLIER),
+            ranges,
+            last,
         }
-        start = end;
     }
-    found.or(last)
+
+    /// The name served; `percentages` is the map the plan was made of.
+    pub(crate) fn serving<'a>(
+        &self,
+        percentages: &'a BTreeMap<String, f64>,
+        flag_key: &str,
+        bucketing_key: &str,
+    ) -> Option<&'a str> {
+        let hash = hash(flag_key, bucketing_key, self.modulus);
+        let place = self
+            .ranges
+            .iter()
+            .position(|&(start, end)| start <= hash && end > hash)
+            .or(self.last)?;
+        percentages.keys().rev().nth(place).map(String::as_str)
+    }
 }

@@ -163,7 +163,8 @@ pub async fn flag_configuration(
     };
     // looked up again after the body, which can take long to arrive: a reload may have taken the key away (semaphore
     // looks it up there)
-    let admitted = match Admitted::check(state.registry.load(), &parts.headers) {
+    let snapshot = state.registry.load();
+    let admitted = match Admitted::check(&snapshot, &parts.headers) {
         Ok(admitted) => admitted,
         Err(refusal) => return refused(refusal),
     };
@@ -203,7 +204,7 @@ pub async fn flag_configuration(
             Attr::Int(i64::try_from(listed).unwrap_or(i64::MAX)),
         );
     }
-    if let Some(date) = admitted.snapshot.modified_of(set).and_then(http_date) {
+    if let Some(date) = snapshot.modified_of(set).and_then(http_date) {
         response.headers_mut().insert(header::LAST_MODIFIED, date);
     }
     response

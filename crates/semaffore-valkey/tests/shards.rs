@@ -109,7 +109,7 @@ async fn send_within(shard: &Shard<Double>, bound: Duration) -> (Got, Duration) 
     let got = match tokio::time::timeout(bound, shard.send(&pipeline)).await {
         Ok(Sent::Answer(Ok(_))) => Got::Answered,
         Ok(Sent::Answer(Err(_))) => Got::Failed,
-        Ok(Sent::Redirected) => Got::Redirected,
+        Ok(Sent::Redirected(_)) => Got::Redirected,
         Err(_) => Got::Held,
     };
     (got, asked.elapsed())

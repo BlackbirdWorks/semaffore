@@ -17,8 +17,9 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{PoisonError, RwLock};
 
+use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use lru::LruCache;
 use semaffore_core::state::FlagSetState;
 use semaffore_eval::Context;
@@ -145,7 +146,7 @@ impl TagMemo {
             .get(key)
             .filter(|tag| crate::ofrep::matches_tag(headers, tag.as_bytes()))?;
         self.hits.fetch_add(1, Ordering::Relaxed);
-        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        let mut response = crate::ofrep::bulk_response(StatusCode::NOT_MODIFIED, Body::empty());
         response.headers_mut().insert(header::ETAG, tag);
         Some(response)
     }
