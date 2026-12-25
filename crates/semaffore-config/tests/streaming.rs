@@ -546,7 +546,8 @@ fn the_keys_of_the_streams_are_applied() {
     let file = read("  streams: {sse: true, websocket: true}\n  collector: {maxEvents: 5}\n  inProcessEvaluation: true\n  ofrepEventStream: {baseUrl: \"https://f.example.com\", inactivityDelaySec: 3}")
         .expect("a good file");
     // both streams and the advertisement are served
-    assert!(file.ignored.is_empty());
+    let keys: Vec<String> = file.ignored.iter().map(ToString::to_string).collect();
+    assert_eq!(keys, Vec::<String>::new());
     let stream = file.server.ofrep_event_stream;
     assert_eq!(
         (stream.base_url(), stream.inactivity_delay_sec()),
