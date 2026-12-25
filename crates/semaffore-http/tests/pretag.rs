@@ -18,7 +18,7 @@ use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, St
 use semaffore_core::trace::{Attr, Parent, Span, SpanEnd, SpanKind, Trace};
 use semaffore_core::usage::UsageLedger;
 use semaffore_eval::{Clock, Queries};
-use semaffore_http::ofrep::evaluate_bulk;
+use semaffore_http::ofrep::{BULK_HEADERS, evaluate_bulk};
 use semaffore_http::pretag::{DEFAULT_BULK_TAG_MEMO, TagMemo};
 use semaffore_http::server::{AppState, Settings};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
@@ -957,4 +957,44 @@ async fn a_request_holds_no_count_of_the_relay_snapshot_while_its_body_arrives()
         *during.lock().unwrap_or_else(PoisonError::into_inner),
         before
     );
+}
+
+/// The header map of a bulk answer is made with room for all the headers it gets, so none of them makes it grow.
+#[tokio::test]
+async fn a_bulk_answer_has_room_for_its_headers_from_the_start() {
+    let relay = relay();
+    let room = HeaderMap::<HeaderValue>::with_capacity(BULK_HEADERS).capacity();
+    let tag = relay.send(ask(VIP), None).await.tag;
+    for (name, tag, status) in [
+        ("evaluated", None, StatusCode::OK),
+        (
+            "from the memo",
+            Some(tag.as_str()),
+            StatusCode::NOT_MODIFIED,
+        ),
+    ] {
+        let mut request = Request::new(Body::from(VIP));
+        let headers = request.headers_mut();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/json"),
+        );
+        let api_key = HeaderValue::from_str(&key(KEY_ONE));
+        headers.insert(
+            "x-api-key",
+            api_key.unwrap_or_else(|_| HeaderValue::from_static("")),
+        );
+        if let Some(tag) = tag.and_then(|tag| HeaderValue::from_str(tag).ok()) {
+            headers.insert(header::IF_NONE_MATCH, tag);
+        }
+        let response = evaluate_bulk(
+            State(relay.state.clone()),
+            Uri::from_static("/ofrep/v1/evaluate/flags"),
+            None,
+            request,
+        )
+        .await;
+        assert_eq!(response.status(), status, "{name}");
+        assert_eq!(response.headers().capacity(), room, "{name}");
+    }
 }

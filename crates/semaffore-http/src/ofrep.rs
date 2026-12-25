@@ -648,6 +648,18 @@ pub(crate) fn matches_tag(headers: &HeaderMap, tag: &[u8]) -> bool {
     etag::matches_any(lines.iter().map(HeaderValue::as_bytes), tag)
 }
 
+/// The headers a bulk answer can hold by the time it is written: its own, those of every answer of the main port, a
+/// CORS grant, and the date and length of HTTP/2.
+pub const BULK_HEADERS: usize = 12;
+
+/// An answer of the bulk route with room for [`BULK_HEADERS`], so that its header map is made once and does not grow.
+pub(crate) fn bulk_response(status: StatusCode, body: Body) -> Response {
+    let mut response = Response::new(body);
+    *response.status_mut() = status;
+    *response.headers_mut() = HeaderMap::with_capacity(BULK_HEADERS);
+    response
+}
+
 /// Go `countUsage`: the answer holds the flags of the list that the set holds (all when the list is empty), each once,
 /// and it counts as well when the client answers 304: it holds the answer and uses its flags.
 fn count_usage(state: &AppState, set: Option<&FlagSetState>, wanted: &BTreeSet<String>) {
@@ -809,11 +821,11 @@ pub async fn evaluate_bulk(
         memo.put(key, &tag_value);
     }
     if matches_tag(&headers, tag.as_bytes()) {
-        let mut response = StatusCode::NOT_MODIFIED.into_response();
+        let mut response = bulk_response(StatusCode::NOT_MODIFIED, Body::empty());
         response.headers_mut().insert(header::ETAG, tag_value);
         return response;
     }
-    let mut response = (StatusCode::OK, bytes).into_response();
+    let mut response = bulk_response(StatusCode::OK, Body::from(bytes));
     response
         .headers_mut()
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
