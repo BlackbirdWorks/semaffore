@@ -1939,6 +1939,41 @@ async fn an_undefined_segment_that_comes_back_is_told_again() {
     assert_eq!(told(), 3, "the set left and came back");
 }
 
+/// The connection that a flag set needs and this relay cannot use is told once while the flag set is there, and again
+/// when the flag set left and came back.
+#[tokio::test]
+async fn an_unusable_connection_is_told_again_for_a_flag_set_that_came_back() {
+    let sink = capture();
+    let mem = Arc::new(Mem::default());
+    let set = "name: s\napiKeys: [reload-key]\nflags:\n  - {connection: other, key: f.yaml}\n";
+    mem.put("sets/s.yaml", set);
+    let source: Arc<dyn Source> = Arc::<Mem>::clone(&mem);
+    let cfg = LoaderConfig {
+        unusable: BTreeMap::from([("other".to_owned(), "redis".to_owned())]),
+        set_sources: vec![SetSource {
+            connection: "mem".to_owned(),
+            prefix: Some("sets/".to_owned()),
+            key: None,
+        }],
+        default_set: None,
+    };
+    let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
+        cfg,
+        BTreeMap::from([("mem".to_owned(), source)]),
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    ));
+    let told = || sink.count("a flag set needs a connection of a type this relay cannot use");
+    loader.pass().await;
+    loader.pass().await;
+    assert_eq!(told(), 1, "while it is there");
+    mem.delete("sets/s.yaml");
+    loader.pass().await;
+    mem.put("sets/s.yaml", set);
+    loader.pass().await;
+    assert_eq!(told(), 2, "after it left and came back");
+}
+
 /// A build that the request limit cut does not lose the served segments file: new flags are served when the file
 /// cannot be read after the edit is taken back.
 #[tokio::test]
