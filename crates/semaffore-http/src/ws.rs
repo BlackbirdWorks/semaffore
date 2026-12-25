@@ -212,18 +212,30 @@ impl Broadcaster {
     }
 
     /// The change messages that clients took (semaphore `Writes`).
+    ///
+    /// ```
+    /// assert_eq!(semaffore_http::ws::Broadcaster::default().writes(), 0);
+    /// ```
     #[must_use]
     pub fn writes(&self) -> u64 {
         self.writes.load(Ordering::Relaxed)
     }
 
     /// The changes that a client did not get because the state it joined at already held them.
+    ///
+    /// ```
+    /// assert_eq!(semaffore_http::ws::Broadcaster::default().stale(), 0);
+    /// ```
     #[must_use]
     pub fn stale(&self) -> u64 {
         self.stale.load(Ordering::Relaxed)
     }
 
     /// The flag sets that have clients.
+    ///
+    /// ```
+    /// assert_eq!(semaffore_http::ws::Broadcaster::default().flag_sets(), 0);
+    /// ```
     #[must_use]
     pub fn flag_sets(&self) -> usize {
         self.groups.len()

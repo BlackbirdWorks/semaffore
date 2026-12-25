@@ -414,10 +414,10 @@ async fn a_side_that_an_in_process_client_cannot_evaluate_is_refused() {
         let serve = |text: &str| {
             let prepared = flag(text);
             let queries = Queries::for_flags([prepared.flag()]);
-            let terms: BTreeMap<_, _> = Some(("k".to_owned(), queries.segment_terms(&prepared)))
-                .into_iter()
-                .filter(|(_, terms)| !terms.is_empty())
-                .collect();
+            let terms: BTreeMap<_, _> =
+                std::iter::once(("k".to_owned(), queries.segment_terms(&prepared)))
+                    .filter(|(_, terms)| !terms.is_empty())
+                    .collect();
             let set = FlagSetState::shared(
                 "a".to_owned(),
                 vec![ApiKey::from("a".to_owned())],

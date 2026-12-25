@@ -211,12 +211,22 @@ impl Hub {
     }
 
     /// Record a stream that ended before its first frames were handed to the connection.
+    ///
+    /// ```
+    /// let hub = semaffore_stream::hub::Hub::default();
+    /// hub.count_start_failure();
+    /// assert_eq!(hub.start_failures(), 1);
+    /// ```
     pub fn count_start_failure(&self) {
         self.start_failures.fetch_add(1, Ordering::Relaxed);
     }
 
     /// The streams that ended before their first frames were written: the client left, or its access ended (semaphore
     /// `StartWriteErrors`).
+    ///
+    /// ```
+    /// assert_eq!(semaffore_stream::hub::Hub::default().start_failures(), 0);
+    /// ```
     #[must_use]
     pub fn start_failures(&self) -> u64 {
         self.start_failures.load(Ordering::Relaxed)

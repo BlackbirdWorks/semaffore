@@ -613,6 +613,7 @@ mod rows {
             "maxPerKey": 2,
             "maxAnonymous": 1,
             "staleEvents": 0,
+            "startWriteErrors": 0,
             "sse": {
                 "open": 1,
                 "registered": 1,
