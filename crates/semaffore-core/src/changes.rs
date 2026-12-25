@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use fnv::FnvHasher;
 use jiff::Timestamp;
 use semaffore_eval::PreparedFlag;
+use semaffore_eval::schedule::{boundaries, changed_between};
 use tokio::sync::Notify;
 
 use crate::state::{FlagSetState, PUBLIC_NAME, Snapshot};
@@ -83,6 +84,7 @@ impl FlagSetState {
     fn told(&self, key: &str, flag: &Arc<PreparedFlag>) -> ToldFlag {
         ToldFlag {
             flag: Arc::clone(flag),
+            at: None,
             segments: self
                 .terms
                 .contains_key(key)
@@ -134,6 +136,9 @@ pub struct ConfigIdentity {
 pub struct ToldFlag {
     /// The flag.
     pub flag: Arc<PreparedFlag>,
+    /// For a change that time made, the date in nanoseconds since the epoch at which the flag is served as this side
+    /// says (semaphore `timedFlag`); none for a change of a publication.
+    pub at: Option<i128>,
     /// For a flag that uses segments, the hash of what defines them.
     segments: Option<u64>,
 }
@@ -141,7 +146,8 @@ pub struct ToldFlag {
 /// The same flag with the same segments (semaphore `sameFlag`).
 impl PartialEq for ToldFlag {
     fn eq(&self, other: &Self) -> bool {
-        self.segments.unwrap_or(0) == other.segments.unwrap_or(0)
+        self.at == other.at
+            && self.segments.unwrap_or(0) == other.segments.unwrap_or(0)
             && (Arc::ptr_eq(&self.flag, &other.flag)
                 || self.flag.flag().same_definition(other.flag.flag()))
     }
@@ -159,7 +165,9 @@ pub struct Update {
 impl Update {
     /// Whether a client sees it. As in semaphore, that is always so for a flag that uses segments.
     fn is_seen(&self) -> bool {
-        self.before.segments.is_some()
+        self.before.at.is_some()
+            || self.after.at.is_some()
+            || self.before.segments.is_some()
             || self.after.segments.is_some()
             || !self
                 .before
@@ -344,6 +352,54 @@ pub(crate) fn tell(sink: &dyn ChangeSink, previous: &Snapshot, current: &Snapsho
         });
     }
     compared
+}
+
+/// Offer `sink` one change for each flag set of `current` where a flag is served differently at `now` than at `from`.
+/// The number of those flag sets.
+pub(crate) fn tell_dated(
+    sink: &dyn ChangeSink,
+    current: &Snapshot,
+    from: i128,
+    now: i128,
+) -> usize {
+    let mut due: Vec<(&str, &Arc<FlagSetState>)> = current
+        .told_sets()
+        .filter(|(_, set)| set.due_in(from, now))
+        .collect();
+    due.sort_unstable_by_key(|(name, _)| (*name == PUBLIC_NAME, *name));
+    let mut told = 0_usize;
+    for (name, set) in due {
+        let mut difference = Difference::default();
+        for key in &set.dated().keys {
+            let Some(flag) = set.flags.get(key) else {
+                continue;
+            };
+            if !boundaries(flag.flag()).any(|date| (from..=now).contains(&date))
+                || !changed_between(flag.flag(), from, now)
+            {
+                continue;
+            }
+            let side = |at| ToldFlag {
+                at: Some(at),
+                ..set.told(key, flag)
+            };
+            let (before, after) = (side(from), side(now));
+            difference
+                .updated
+                .insert(key.clone(), Update { before, after });
+        }
+        if difference.is_empty() {
+            continue;
+        }
+        told = told.saturating_add(1);
+        sink.offer(Change {
+            flag_set: name.to_owned(),
+            difference,
+            identity: current.identity(set),
+            removed: false,
+        });
+    }
+    told
 }
 
 /// What the clients of a lane are told, which decides what is worth telling them.

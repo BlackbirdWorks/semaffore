@@ -24,6 +24,7 @@ pub mod refresh;
 pub mod report;
 pub mod round;
 pub mod rulefail;
+pub mod scheduled;
 pub mod secret;
 pub mod segments;
 pub mod source;

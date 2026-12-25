@@ -18,7 +18,7 @@ use semaffore_eval::{PreparedFlag, Queries};
 use semaffore_rules::SegmentTerm;
 
 use crate::cache::SetRecord;
-use crate::changes::{ChangeSink, ConfigIdentity, ContentSum, ContentTag, tell};
+use crate::changes::{ChangeSink, ConfigIdentity, ContentSum, ContentTag, tell, tell_dated};
 use crate::flush::Flusher;
 use crate::inprocess::{Awaited, InProcessForms};
 use crate::loader::Refusal;
@@ -26,6 +26,7 @@ use crate::pretag::PreTags;
 use crate::report::ContentDigest;
 use crate::report::{LoadReport, RequestLimit};
 use crate::rulefail::RuleFailureLog;
+use crate::scheduled::Dates;
 use crate::segments::{SegmentConflict, Segments, Stores};
 use crate::usage::{SetCounters, UsageLedger};
 use tokio::sync::watch;
@@ -75,6 +76,8 @@ pub struct FlagSetState {
     pub(crate) awaited: Awaited,
     /// What the configuration tag is made of, made by the first one that asks.
     pub(crate) content: ContentSum,
+    /// The flags that have dates, made by the first tick of the schedule.
+    pub(crate) dates: Dates,
 }
 
 /// The distinct `segment()` terms of the flags that each [`Segments`] serves.
@@ -157,6 +160,7 @@ impl FlagSetState {
             whole_terms: WholeTerms::default(),
             awaited: Awaited::default(),
             content: ContentSum::default(),
+            dates: Dates::default(),
         }
     }
 
@@ -493,6 +497,7 @@ impl Snapshot {
             whole_terms: WholeTerms::default(),
             awaited: Awaited::default(),
             content: ContentSum::default(),
+            dates: Dates::default(),
         }
     }
 
@@ -538,6 +543,7 @@ impl Snapshot {
             whole_terms: WholeTerms::default(),
             awaited: Awaited::default(),
             content: ContentSum::default(),
+            dates: Dates::default(),
         }
     }
 
@@ -943,6 +949,14 @@ impl Registry {
         let mut writer = self.writer();
         sink.revalidate(&self.load());
         writer.sink = Some(sink);
+    }
+
+    /// Tell the sink what time changed between `from` and `now`, while no publication runs: the change is computed on
+    /// the flag sets that are served, and is in order with theirs.
+    pub(crate) fn tell_dated(&self, from: i128, now: i128) -> usize {
+        let writer = self.writer();
+        let sink = writer.sink.as_ref().filter(|sink| sink.is_listening());
+        sink.map_or(0, |sink| tell_dated(sink.as_ref(), &self.load(), from, now))
     }
 
     pub(crate) const fn parses(&self) -> &Parses {
