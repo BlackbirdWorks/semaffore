@@ -107,6 +107,12 @@ impl S3Stats {
     }
 
     /// `HeadObject` operations.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// assert_eq!(semaffore_s3::S3Stats::default().heads(), 0);
+    /// ```
     #[must_use]
     pub fn heads(&self) -> u64 {
         self.heads.load(Ordering::Acquire)

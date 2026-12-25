@@ -20,6 +20,8 @@ pub(super) struct Starting {
     answered: BTreeSet<String>,
     // the objects whose request the bound ended
     cut: BTreeSet<ObjectId>,
+    // the bound ended the listing of a place
+    unlisted: bool,
 }
 
 impl Starting {
@@ -28,6 +30,11 @@ impl Starting {
         self.begun = true;
         self.answered.clear();
         self.cut.clear();
+        self.unlisted = false;
+    }
+
+    pub(super) const fn listing_was_cut(&mut self) {
+        self.unlisted = true;
     }
 
     pub(super) fn read_answered(&mut self, connection: &str) {
@@ -45,7 +52,7 @@ impl Starting {
 
     /// Whether the bound ended a request of this pass.
     pub(super) const fn any(&self) -> bool {
-        !self.cut.is_empty()
+        self.unlisted || !self.cut.is_empty()
     }
 
     /// The connections on which no read answered while some reached the bound, each with how many did (semaphore

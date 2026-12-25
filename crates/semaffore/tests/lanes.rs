@@ -91,6 +91,13 @@ struct Double {
     /// The handle of the pass, for a row about spans; and whether each read saw a span.
     pass: std::sync::OnceLock<PassTrace>,
     traced: Mutex<Vec<(String, bool)>>,
+    /// The named key whose description never answers (`HeadObject`), and the keys that were asked for one.
+    hang_head: Mutex<Option<&'static str>>,
+    headed: Mutex<Vec<String>>,
+    /// Every read of a key with this prefix waits for `slow_gate`.
+    slow_prefix: Mutex<Option<&'static str>>,
+    /// The key whose next read waits for `slow_gate` and then panics.
+    panic_read: Mutex<Option<&'static str>>,
 }
 
 /// Held by a hung listing of a double with `hold_drop`.
@@ -133,6 +140,10 @@ impl Double {
             list_fails: Mutex::new(None),
             pass: std::sync::OnceLock::new(),
             traced: Mutex::new(Vec::new()),
+            hang_head: Mutex::new(None),
+            headed: Mutex::new(Vec::new()),
+            slow_prefix: Mutex::new(None),
+            panic_read: Mutex::new(None),
             files: Mutex::new(files),
             dates: Mutex::new(BTreeMap::new()),
             lists: watch::channel(0).0,
@@ -217,8 +228,13 @@ impl Double {
     }
 
     async fn parked(&self) {
+        self.parked_at(1).await;
+    }
+
+    /// Waits until `count` requests have parked.
+    async fn parked_at(&self, count: u64) {
         let mut seen = self.parked.subscribe();
-        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= 1))
+        let reached = tokio::time::timeout(scaled(GUARD), seen.wait_for(|n| *n >= count))
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(reached, "the listing never blocked its thread");
@@ -240,6 +256,32 @@ impl Double {
 }
 
 impl Source for Double {
+    fn head<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            self.headed
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(key.to_owned());
+            let hangs = *self
+                .hang_head
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                == Some(key);
+            if hangs {
+                self.parked.send_modify(|n| *n = n.saturating_add(1));
+                std::future::pending::<()>().await;
+            }
+            let found = self.list(key).await.map(|mut found| {
+                found.retain(|o| o.key == key);
+                found
+            });
+            (found, false)
+        })
+    }
+
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             let refused = self
@@ -308,6 +350,29 @@ impl Source for Double {
                     permit.forget();
                 }
             }
+            let in_slow_prefix = self
+                .slow_prefix
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .is_some_and(|prefix| key.starts_with(prefix));
+            if in_slow_prefix {
+                self.parked.send_modify(|n| *n = n.saturating_add(1));
+                if let Ok(permit) = self.slow_gate.acquire().await {
+                    permit.forget();
+                }
+            }
+            let panics = self
+                .panic_read
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take_if(|name| *name == key);
+            if panics.is_some() {
+                self.parked.send_modify(|n| *n = n.saturating_add(1));
+                if let Ok(permit) = self.slow_gate.acquire().await {
+                    permit.forget();
+                }
+            }
+            assert!(panics.is_none(), "the store panicked");
             let hangs = self
                 .hang_read
                 .lock()
@@ -7373,5 +7438,235 @@ async fn a_late_failure_wakes_no_pass_and_is_not_a_read() {
     rig.passes(3).await;
     let unlisted = "flags c0/f.yaml: the store cannot list an entry now";
     assert_eq!(slow_of_info(&rig), serde_json::json!([null, [unlisted]]));
+    rig.stopped().await;
+}
+
+fn times(seen: &Mutex<Vec<String>>, key: &str) -> usize {
+    let seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    seen.iter().filter(|name| *name == key).count()
+}
+
+/// The `HeadObject` of a named key has the read bound: a store that stops answering for one object does not hold the
+/// pass for the whole store operation. The key is read instead (semaphore `probe`), and that read has the bound and
+/// `slowReads`. While it runs, the key is not described again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_description_of_a_named_key_past_the_bound_does_not_hold_the_pass() {
+    for read_hangs in [true, false] {
+        let a = Double::new(SET, ONE);
+        let reads = Arc::new(ManualWaiter::new());
+        let rig = Rig::start_bounded(
+            &[Arc::clone(&a)],
+            &[0],
+            None,
+            None,
+            Some(Arc::clone(&reads)),
+        );
+        rig.status.bootstrapped();
+        rig.passes(1).await;
+
+        *a.hang_head.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+        if read_hangs {
+            *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+        }
+        a.put("f.yaml", TWO);
+        rig.schedule.tick();
+        a.parked().await;
+        reads.tick();
+        if !read_hangs {
+            rig.passes(2).await;
+            assert_eq!(rig.flags_of_x(), Some(2), "the key is read instead");
+            assert_eq!(slow_of_info(&rig), serde_json::json!([null, []]));
+            rig.stopped().await;
+            continue;
+        }
+        a.parked_at(2).await;
+        reads.tick();
+        rig.passes(2).await;
+        assert_eq!(rig.flags_of_x(), Some(1), "the last good version stays");
+        let cut = "flags c0/f.yaml: the read took longer than 7s and still runs";
+        assert_eq!(slow_of_info(&rig), serde_json::json!([1, [cut]]));
+
+        let described = times(&a.headed, "f.yaml");
+        let passes = rig.status.passes();
+        rig.schedule.tick();
+        rig.passes(passes.saturating_add(1)).await;
+        assert_eq!(times(&a.headed, "f.yaml"), described);
+        assert_eq!(slow_of_info(&rig), serde_json::json!([1, [cut]]));
+        rig.stopped().await;
+    }
+}
+
+/// The keys of the flag files of [`nine_files`].
+const NINE: [&str; 9] = [
+    "k/0.yaml", "k/1.yaml", "k/2.yaml", "k/3.yaml", "k/4.yaml", "k/5.yaml", "k/6.yaml", "k/7.yaml",
+    "k/8.yaml",
+];
+
+/// A double with a flag set of nine named flag files, one more than the reads that may run.
+fn nine_files() -> Arc<Double> {
+    let set = NINE
+        .iter()
+        .fold("name: x\npublic: true\nflags:\n".to_owned(), |set, key| {
+            format!("{set}  - key: {key}\n")
+        });
+    let a = Double::new(&set, ONE);
+    for key in NINE {
+        a.put(key, ONE);
+    }
+    a
+}
+
+/// semaphore `takeSlot`, `settle`: with 8 reads still running no other is started, and the first of them that ends
+/// wakes a pass for it, also when it failed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_that_found_no_free_reader_is_started_when_one_ends() {
+    let a = nine_files();
+    let reads = Arc::new(ManualWaiter::new());
+    let rig = Rig::start_bounded(
+        &[Arc::clone(&a)],
+        &[0],
+        None,
+        None,
+        Some(Arc::clone(&reads)),
+    );
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+
+    *a.slow_prefix.lock().unwrap_or_else(PoisonError::into_inner) = Some("k/");
+    for key in NINE {
+        a.put(key, TWO);
+    }
+    rig.schedule.tick();
+    for parked in 1..=8 {
+        a.parked_at(parked).await;
+        reads.tick();
+    }
+    rig.passes(2).await;
+    assert_eq!(slow_of_info(&rig)[0], 8);
+    assert_eq!(times(&a.asked, "k/8.yaml"), 1, "the ninth is not started");
+
+    *a.slow_prefix.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(|| SourceError::failed("down"));
+    a.slow_gate.add_permits(1);
+    rig.passes(3).await;
+    assert_eq!(
+        times(&a.asked, "k/8.yaml"),
+        2,
+        "without a tick of the schedule"
+    );
+    rig.stopped().await;
+}
+
+/// semaphore `latePasses`: a late answer that no pass asks for is kept for four passes, then dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_that_no_pass_asks_for_is_dropped_in_time() {
+    for (passes_without, read_again) in [(1_u64, 0_usize), (7, 1)] {
+        let a = Double::new(SET, ONE);
+        a.put("g.yaml", ONE);
+        let reads = Arc::new(ManualWaiter::new());
+        let rig = Rig::start_bounded(
+            &[Arc::clone(&a)],
+            &[0],
+            None,
+            None,
+            Some(Arc::clone(&reads)),
+        );
+        rig.status.bootstrapped();
+        rig.passes(1).await;
+        let next = async || {
+            let passes = rig.status.passes();
+            rig.schedule.tick();
+            rig.passes(passes.saturating_add(1)).await;
+        };
+
+        *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+        a.put("f.yaml", TWO);
+        rig.schedule.tick();
+        a.parked().await;
+        reads.tick();
+        rig.passes(2).await;
+        // no flag set names the file any more
+        // (the double versions a file by its length, so the line added here tells the change)
+        a.put(
+            "sets/x.yaml",
+            &format!("{}\n", SET.replace("f.yaml", "g.yaml")),
+        );
+        next().await;
+        let passes = rig.status.passes();
+        a.slow_gate.add_permits(1);
+        // the late answer wakes a pass of its own
+        rig.passes(passes.saturating_add(1)).await;
+        for _ in 0..passes_without {
+            next().await;
+        }
+        let before = times(&a.asked, "f.yaml");
+        a.put("sets/x.yaml", SET);
+        next().await;
+        assert_eq!(
+            times(&a.asked, "f.yaml").saturating_sub(before),
+            read_again,
+            "{passes_without} passes"
+        );
+        assert_eq!(rig.flags_of_x(), Some(2), "{passes_without} passes");
+        rig.stopped().await;
+    }
+}
+
+/// A read that panics after its pass left it is logged once, when it panics.
+#[tokio::test]
+async fn a_panic_in_an_abandoned_read_is_logged() {
+    let logs = capture_logs();
+    let a = Double::new(SET, ONE);
+    let reads = Arc::new(ManualWaiter::new());
+    let rig = Rig::start_bounded(
+        &[Arc::clone(&a)],
+        &[0],
+        None,
+        None,
+        Some(Arc::clone(&reads)),
+    );
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+
+    *a.panic_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    a.put("f.yaml", TWO);
+    rig.schedule.tick();
+    a.parked().await;
+    reads.tick();
+    rig.passes(2).await;
+    let line = "the read of an object panicked";
+    assert_eq!(logs.lines_with(line), 0);
+    // the read that panicked wakes no pass: the next scheduled one asks again
+    a.slow_gate.add_permits(1);
+    rig.tick_until("the file is read again", || rig.flags_of_x() == Some(2))
+        .await;
+    assert_eq!(logs.lines_with(line), 1);
+    rig.stopped().await;
+}
+
+/// semaphore counts a pass whose listing of a `flags` block prefix the start bound cut as a pass, and not as a failed
+/// one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_of_the_block_cut_at_the_start_bound_is_counted_as_a_pass() {
+    let (rig, hung, passes) = rig_at_bound(AtBound::Block);
+    rig.status.bootstrapped();
+    rig.passes(passes).await;
+    let a = hung.unwrap();
+    a.listed(1).await;
+    assert!(!start_bound_falls(&rig.status));
+    rig.passes(1).await;
+    let report = rig.status.report();
+    let served = rig.registry.load();
+    let info =
+        semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+    let info = serde_json::to_value(&info).unwrap();
+    let sources = &info["flagSources"];
+    assert_eq!(
+        (&sources["passes"], &sources["failures"]),
+        (&serde_json::json!(1), &serde_json::json!(0)),
+        "{:?}",
+        report.place.incomplete
+    );
     rig.stopped().await;
 }

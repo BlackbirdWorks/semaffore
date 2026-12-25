@@ -1029,6 +1029,25 @@ pub struct Bootstrap {
 
 /// The settings that hold a URL, as the file wrote them: semaphore compares that text in a reload, and the fields of
 /// [`Bootstrap`] hold what the `url` library read.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_config::{Bootstrap, Overrides};
+///
+/// let yaml = "
+/// version: 2
+/// connections:
+///   control: {type: file, path: flags}
+/// flagSets:
+///   sources:
+///     - {connection: control, prefix: flagsets/}
+/// ";
+/// let bootstrap = Bootstrap::from_yaml_with(yaml, &Overrides::default())?;
+/// assert_eq!(bootstrap.written.connections, bootstrap.connections);
+/// assert_eq!(bootstrap.written.base_url, None);
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Written {
     /// `connections`.

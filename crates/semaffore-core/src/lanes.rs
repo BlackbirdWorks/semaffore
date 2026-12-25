@@ -1012,10 +1012,12 @@ impl Gather {
         let now = self.now();
         match &out.report.start_cut {
             // semaphore counts a pass that the start bound cut as a pass, and as a failed one too when a connection
-            // gave no answer or a place was not listed
+            // gave no answer or a place was not listed. An entry of the `flags` block is no such place
             Some(silent) => {
                 slots.counter.pass(true, now);
-                if !silent.is_empty() || !out.report.incomplete.is_empty() {
+                let unlisted_place =
+                    !out.report.incomplete.is_empty() && !matches!(key, LaneKey::Default(_));
+                if !silent.is_empty() || unlisted_place {
                     slots.counter.pass(false, now);
                 }
             }

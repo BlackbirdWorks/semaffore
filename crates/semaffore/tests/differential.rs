@@ -2105,6 +2105,8 @@ const THE_BLOCK: &str = "flags: {sources: [{connection: s, key: flags.yaml}]}\n"
 const ONE_SOURCE: &str = "flagSets: {sources: [{connection: s, prefix: sets/}]}\n";
 /// The same two, polled every 5 s.
 const THE_BLOCK_POLLED: &str = "flagSets: {pollInterval: 5s, jitter: 0}\nflags: {sources: [{connection: s, key: flags.yaml}]}\n";
+const THE_PREFIX_BLOCK_POLLED: &str =
+    "flagSets: {pollInterval: 5s, jitter: 0}\nflags: {sources: [{connection: s, prefix: blk/}]}\n";
 const ONE_SOURCE_POLLED: &str =
     "flagSets: {pollInterval: 5s, jitter: 0, sources: [{connection: s, prefix: sets/}]}\n";
 
@@ -2317,6 +2319,8 @@ struct StoreCase {
     cached: bool,
     fault: Fault,
     places: &'static str,
+    /// Only the counters of the passes are compared: the README tells what else differs.
+    counts_only: bool,
 }
 
 /// What the relay of `side` shows at each moment of the case.
@@ -2380,6 +2384,9 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
         if case.places == THE_BLOCK_POLLED {
             fields.push("generation");
         }
+        if case.counts_only {
+            fields = vec!["passes", "failures", "lastPass", "invalidCount", "flags"];
+        }
         seen.push(behind.seen(side, &fields).await);
         behind.proxy.set(Fault::None);
         behind
@@ -2419,6 +2426,7 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
     }
     let mut behind = Behind::start().await;
     put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    put(&behind.admin, "blk/flags.yaml", BLOCK_FLAGS).await;
     put(
         &behind.admin,
         "sets/s.yaml",
@@ -2430,12 +2438,14 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
         cached,
         fault,
         places: THE_BLOCK_POLLED,
+        counts_only: false,
     };
     let source = |name, marker| StoreCase {
         name,
         cached: true,
         fault: Fault::Hang(marker),
         places: ONE_SOURCE_POLLED,
+        counts_only: false,
     };
     for case in [
         case(
@@ -2455,6 +2465,13 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
             false,
             Fault::Hang("/diff/flags.yaml?x-id=GetObject"),
         ),
+        StoreCase {
+            name: "cold, the listing of a prefix hangs",
+            cached: false,
+            fault: Fault::Hang("list-type=2"),
+            places: THE_PREFIX_BLOCK_POLLED,
+            counts_only: true,
+        },
         source("restored source, the set file hangs", "/diff/sets/s.yaml"),
         source("restored source, a flag file hangs", "/diff/flags.yaml"),
     ] {
@@ -2488,7 +2505,12 @@ async fn both_relays_count_a_read_past_its_bound_and_apply_its_late_answer() {
     }
     let mut behind = Behind::start().await;
     let mut answers = Vec::new();
-    for go in [true, false] {
+    // the GET alone, and every request for the object, its `HeadObject` included
+    let held = ["/diff/flags.yaml?x-id=GetObject", "/diff/flags.yaml"];
+    for (marker, go) in held
+        .into_iter()
+        .flat_map(|marker| [(marker, true), (marker, false)])
+    {
         behind.proxy.set(Fault::None);
         put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
         let dir = shared_dir();
@@ -2501,10 +2523,7 @@ async fn both_relays_count_a_read_past_its_bound_and_apply_its_late_answer() {
         behind
             .until(&side, "the first run", |s| s["flagSets"] == 1)
             .await;
-        // the HEAD of the next poll answers, the GET of the changed object is held
-        behind
-            .proxy
-            .set(Fault::Hang("/diff/flags.yaml?x-id=GetObject"));
+        behind.proxy.set(Fault::Hang(marker));
         let changed = BLOCK_FLAGS.replace("variation: a", "variation: b");
         put(&behind.admin, "flags.yaml", &changed).await;
         behind
@@ -2521,7 +2540,9 @@ async fn both_relays_count_a_read_past_its_bound_and_apply_its_late_answer() {
         behind.halt(&side);
         answers.push([slow, late]);
     }
-    assert_eq!(answers[1], answers[0]);
+    for (marker, pair) in held.iter().zip(answers.chunks(2)) {
+        assert_eq!(pair.last(), pair.first(), "{marker}");
+    }
 }
 
 /// Issue #278: a flag set source restored from `cacheDir` whose first pass fails is ready at once, long before the

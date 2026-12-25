@@ -1736,6 +1736,23 @@ impl Loader {
     /// Bound the wait of a pass for one object by `interval`, kept between 5 s and 30 s (semaphore `readBound`), as
     /// `waiter` measures it. A read that takes longer goes on, and the next pass takes its answer. The first pass
     /// before the start bound waits as long as its reads take; without this call every pass does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    ///
+    /// use semaffore_core::loader::{Loader, LoaderConfig};
+    /// use semaffore_core::poll::TimerWaiter;
+    /// use semaffore_core::state::{Registry, Status};
+    ///
+    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
+    ///     .with_read_bound(Arc::new(TimerWaiter), Duration::from_secs(10));
+    /// # drop(loader);
+    /// ```
     #[must_use]
     pub fn with_read_bound(mut self, waiter: Arc<dyn Waiter>, interval: Duration) -> Self {
         self.reads.set_bound(waiter, interval);
@@ -2511,8 +2528,11 @@ impl Loader {
         self.incomplete = true;
         // semaphore takes the `HeadObject` of a named key for a part of its read: a key the start bound cut is an
         // object that took too long, not a place that could not be listed
-        if matches!(err, SourceError::StartCut) && self.starting.cut_key(connection, part) {
-            return;
+        if matches!(err, SourceError::StartCut) {
+            if self.starting.cut_key(connection, part) {
+                return;
+            }
+            self.starting.listing_was_cut();
         }
         let code = match err {
             SourceError::NotFound | SourceError::BadKey => "unresolved",
@@ -2939,6 +2959,16 @@ impl Loader {
             self.round.keep(connection, prefix, exact, &found);
             return Ok(found);
         }
+        // a key whose read still runs is not described again: the pass takes nothing from it before that read ends
+        if exact
+            && self
+                .reads
+                .running(&(connection.to_owned(), prefix.to_owned()))
+        {
+            let found = vec![unseen(prefix)];
+            self.round.keep(connection, prefix, exact, &found);
+            return Ok(found);
+        }
         let source = self
             .sources
             .get(connection)
@@ -2959,6 +2989,14 @@ impl Loader {
             match cut::until_bound(&self.status, request).await {
                 Ok(answer) => answer,
                 Err(cut) => (Err(cut), false),
+            }
+        } else if exact && let Some((waiter, wait)) = self.reads.bound() {
+            // the `HeadObject` of a named key does not hold the pass: the key is then read, and that read is bounded
+            // and counted in `slowReads`
+            tokio::select! {
+                biased;
+                answer = request => answer,
+                () = waiter.wait(wait) => (Err(SourceError::Unseen { down: false }), false),
             }
         } else {
             request.await

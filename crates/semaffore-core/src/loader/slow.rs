@@ -2,10 +2,12 @@
 //! running, the pass goes on without the file and the next pass takes the answer, with no new request.
 
 use std::collections::{BTreeSet, HashMap};
+use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
+use futures_util::FutureExt as _;
 use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tracing::Instrument as _;
@@ -105,6 +107,18 @@ impl Reads {
         self.bound = Some((waiter, interval.clamp(MIN_BOUND, MAX_BOUND)));
     }
 
+    /// What a request that is not a read, and that the pass can do without, is given up at.
+    pub(super) fn bound(&self) -> Option<(Arc<dyn Waiter>, Duration)> {
+        self.bound.clone()
+    }
+
+    /// Whether a read of `id` that an earlier pass left still runs.
+    pub(super) fn running(&self, id: &ObjectId) -> bool {
+        self.flights
+            .get(id)
+            .is_some_and(|flight| !flight.task.is_finished())
+    }
+
     /// The same bound for another loader.
     pub(super) fn sibling(&self) -> Self {
         let mut sibling = Self::default();
@@ -178,9 +192,20 @@ impl Reads {
             woken: Arc::clone(&self.woken),
         };
         let (info, limit) = (ask.info.clone(), ask.limit);
+        let name = label(&ask.id);
         let task = tokio::spawn(
             of_this_pass(async move {
-                let answer = fetch(source.as_ref(), &info, limit).await;
+                // caught here: a read that no pass waits for would else end with nothing told
+                let answer = AssertUnwindSafe(fetch(source.as_ref(), &info, limit))
+                    .catch_unwind()
+                    .await
+                    .unwrap_or_else(|_| {
+                        tracing::error!(
+                            object = %name,
+                            "flag source: the read of an object panicked"
+                        );
+                        Err(SourceError::failed("the read panicked"))
+                    });
                 ending.good.store(answer.is_ok(), Ordering::Release);
                 answer
             })
