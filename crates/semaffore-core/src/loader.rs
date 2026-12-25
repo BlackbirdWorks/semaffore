@@ -970,37 +970,40 @@ impl Good {
 }
 
 /// What the flag sets without API keys of one pass name. semaphore `keyedOnlyOf`: an object is read under keys only when
-/// every flag set file that names it has them, so one read serves all of them.
+/// every flag set file that names it in that way, as a flag file or as a segments file, has them. A flag set file with a
+/// problem names nothing.
 #[derive(Debug, Default)]
 struct PublicNames {
-    keys: BTreeSet<ObjectId>,
-    prefixes: Vec<ObjectId>,
+    // each name with whether it is one of `segments`
+    keys: BTreeSet<(bool, ObjectId)>,
+    prefixes: Vec<(bool, ObjectId)>,
+}
+
+/// The entries of a definition, each with whether it is one of `segments`.
+fn named_entries(def: &SetDef) -> impl Iterator<Item = (bool, &Entry)> {
+    let flags = def.entries.iter().map(|entry| (false, entry));
+    flags.chain(def.segment_entries.iter().map(|entry| (true, entry)))
 }
 
 impl PublicNames {
-    /// Of the definitions whose files are read: not the restored ones, nor the ones that list too much.
-    fn of(defs: &[SetDef]) -> Self {
-        let mut names = Self::default();
-        let public = defs
-            .iter()
-            .filter(|def| !def.reads_under_keys() && !def.cached && refused_entries(def).is_none());
-        for def in public {
-            for entry in def.entries.iter().chain(&def.segment_entries) {
-                let connection = entry.connection.as_ref().unwrap_or(&def.connection);
-                if let Some(key) = &entry.key {
-                    names.keys.insert((connection.clone(), key.clone()));
-                } else if let Some(prefix) = &entry.prefix {
-                    names.prefixes.push((connection.clone(), prefix.clone()));
-                }
+    fn add(&mut self, def: &SetDef) {
+        for (segments, entry) in named_entries(def) {
+            let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+            if let Some(key) = &entry.key {
+                let id = (connection.clone(), key.clone());
+                self.keys.insert((segments, id));
+            } else if let Some(prefix) = &entry.prefix {
+                let id = (connection.clone(), prefix.clone());
+                self.prefixes.push((segments, id));
             }
         }
-        names
     }
 
-    fn name(&self, id: &ObjectId) -> bool {
-        let under =
-            |(connection, prefix): &ObjectId| *connection == id.0 && id.1.starts_with(prefix);
-        self.keys.contains(id) || self.prefixes.iter().any(under)
+    fn name(&self, segments: bool, id: &ObjectId) -> bool {
+        let under = |(of, (connection, prefix)): &(bool, ObjectId)| {
+            *of == segments && *connection == id.0 && id.1.starts_with(prefix)
+        };
+        self.keys.contains(&(segments, id.clone())) || self.prefixes.iter().any(under)
     }
 }
 
@@ -1188,6 +1191,9 @@ impl SetDef {
         self.reads_under_keys() || !keyed
     }
 }
+
+/// [`SetRecord::definition`] of the flag set of a flag set file: its prefix entries were read as folders.
+const FOLDER_PREFIXES: &str = "folder-prefixes";
 
 /// The longest key or prefix of a flag set file, in bytes (`polling.MaxKeyBytes`).
 const MAX_KEY_BYTES: usize = 1024;
@@ -2417,7 +2423,7 @@ impl Loader {
         let part = entry.key.as_deref().or(entry.prefix.as_deref());
         let id = (connection.to_owned(), part.unwrap_or_default().to_owned());
         let first = held.first().filter(|_| entry.key.is_some());
-        if self.key_reads(connection, first).await {
+        if self.key_reads(connection, first, false).await {
             self.refusal_failures = self.refusal_failures.saturating_add(1);
         } else {
             let prefix_of = entry.prefix.as_ref().map(|_| err);
@@ -2427,7 +2433,12 @@ impl Loader {
 
     /// Whether a key that cannot be listed, and was listed before, can still be read: it is read once in a round, to
     /// judge it only, and what is read is not served. False with nothing listed before.
-    async fn key_reads(&mut self, connection: &str, info: Option<&ObjectInfo>) -> bool {
+    async fn key_reads(
+        &mut self,
+        connection: &str,
+        info: Option<&ObjectInfo>,
+        segments: bool,
+    ) -> bool {
         let Some(info) = info else {
             return false;
         };
@@ -2440,7 +2451,9 @@ impl Loader {
         {
             return true;
         }
-        let read = self.fetch(connection, info, MAX_OBJECT_BYTES, true).await;
+        let read = self
+            .fetch(connection, info, MAX_OBJECT_BYTES, (segments, true))
+            .await;
         let given = matches!(read, Some((Ok(_), _)));
         if given {
             self.round.keep_read_in_place(connection, &info.key);
@@ -2452,6 +2465,16 @@ impl Loader {
     /// whatever last content stands in (a key: see [`Loader::key_reads`]). It goes to the problems directly: how the
     /// flag set is built does not depend on it. `prefix` is why the listing of a `prefix:` entry failed; semaphore
     /// names such an entry by its kind alone.
+    /// semaphore `ratelimit.ErrRateLimited` as `failPrefix` writes it.
+    fn limit_reached(&self, connection: &str) -> String {
+        let limit = self.sources.get(connection).and_then(|s| s.request_limit());
+        format!(
+            "{}: connection {connection:?} allows {} requests per second",
+            crate::ratelimit::REFUSED,
+            limit.unwrap_or_default()
+        )
+    }
+
     fn note_unlisted_entry(
         &mut self,
         owner: &Owner<'_>,
@@ -2462,6 +2485,7 @@ impl Loader {
         let reason = match prefix {
             // semaphore `failPrefix`
             Some(SourceError::Denied) => "the store refuses to list a prefix (denied)".to_owned(),
+            Some(SourceError::Throttled) => self.limit_reached(&id.0),
             Some(_) => "the store cannot list a prefix now (error)".to_owned(),
             None if self.starting.cut_key(&id.0, &id.1) => SourceError::StartCut.to_string(),
             None => "the store cannot list an entry now".to_owned(),
@@ -2815,7 +2839,7 @@ impl Loader {
             return previous;
         }
         let (outcome, read_under_keys) = self
-            .fetch(connection, info, MAX_OBJECT_BYTES, owner.keyed)
+            .fetch(connection, info, MAX_OBJECT_BYTES, (true, owner.keyed))
             .await?;
         let object = match outcome {
             Ok(object) => object,
@@ -3142,6 +3166,51 @@ impl Loader {
         outcome
     }
 
+    /// Of the definitions whose files are read: not the restored ones, nor the ones with a problem that is known
+    /// before their files are read (too many entries, a connection or a key that cannot be asked, a prefix that
+    /// cannot be listed). The listings are those of the pass: nothing is asked twice.
+    async fn public_names_of(&mut self, defs: &[SetDef]) -> PublicNames {
+        let mut names = PublicNames::default();
+        for def in defs {
+            if def.reads_under_keys() || def.cached || refused_entries(def).is_some() {
+                continue;
+            }
+            if !self.has_problem(def).await {
+                names.add(def);
+            }
+        }
+        names
+    }
+
+    async fn has_problem(&mut self, def: &SetDef) -> bool {
+        let unusable = named_entries(def).any(|(_, entry)| {
+            let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+            let key = entry.key.as_deref();
+            !self.sources.contains_key(connection)
+                || key.is_some_and(|key| require_yaml(key).is_err())
+        });
+        // a definition with one entry names nothing when that one cannot be listed
+        if unusable || named_entries(def).nth(1).is_none() {
+            return unusable;
+        }
+        for (_, entry) in named_entries(def) {
+            let (None, Some(prefix)) = (&entry.key, &entry.prefix) else {
+                continue;
+            };
+            let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+            let refused = self.round.refused();
+            let listed = self.list_counted(connection, None, Some(prefix)).await;
+            // a refused listing is counted once, by the build that asks for it again
+            self.round.uncount(refused);
+            match listed {
+                Ok((_, keys)) if keys <= MAX_PREFIX_KEYS => {}
+                Err(SourceError::NotFound) => {}
+                Ok(_) | Err(_) => return true,
+            }
+        }
+        false
+    }
+
     async fn list_entry(
         &mut self,
         connection: &str,
@@ -3177,12 +3246,13 @@ impl Loader {
         connection: &str,
         info: &ObjectInfo,
         limit: u64,
-        keyed: bool,
+        // whether it is read as a segments file, and by a definition with keys
+        (segments, keyed): (bool, bool),
     ) -> Option<(Result<Object, SourceError>, bool)> {
         let source = Arc::clone(self.sources.get(connection)?);
         let ask_id = (connection.to_owned(), info.key.clone());
         // what the object is read under, whoever asks
-        let under_keys = keyed && !self.public_names.name(&ask_id);
+        let under_keys = keyed && !self.public_names.name(segments, &ask_id);
         if let Some(known) = self.round.answer(connection, &info.key) {
             return Some((Err(known), under_keys));
         }
@@ -3222,7 +3292,7 @@ impl Loader {
         connection: &str,
         info: &ObjectInfo,
     ) -> Option<Result<Object, SourceError>> {
-        let fetched = self.fetch(connection, info, MAX_SET_FILE_BYTES, false);
+        let fetched = self.fetch(connection, info, MAX_SET_FILE_BYTES, (false, false));
         fetched.await.map(|(outcome, _)| outcome)
     }
 
@@ -3590,7 +3660,7 @@ impl Loader {
             return stand_in;
         }
         let (outcome, read_under_keys) = self
-            .fetch(connection, info, MAX_OBJECT_BYTES, owner.keyed)
+            .fetch(connection, info, MAX_OBJECT_BYTES, (false, owner.keyed))
             .await?;
         let object = match outcome {
             Ok(object) => object,
@@ -4316,9 +4386,10 @@ impl Loader {
             api_keys: def.api_keys.clone(),
             objects: std::mem::take(&mut self.build_records),
             modified: def.modified,
-            definition: file
-                .is_none()
-                .then(|| definition_id(&def.entries, &def.segment_entries, &def.connection)),
+            definition: Some(file.map_or_else(
+                || definition_id(&def.entries, &def.segment_entries, &def.connection),
+                |_| FOLDER_PREFIXES.to_owned(),
+            )),
         }));
     }
 
@@ -4605,7 +4676,7 @@ impl Loader {
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err, true);
                     let id = (connection.clone(), part.unwrap_or_default().to_owned());
                     let read = entry.key.as_ref().and_then(|_| self.read_for(def, &id));
-                    if self.key_reads(&connection, read.as_ref()).await {
+                    if self.key_reads(&connection, read.as_ref(), true).await {
                         self.refusal_failures = self.refusal_failures.saturating_add(1);
                     } else {
                         let kept = self.held_of(def).is_some();
@@ -5856,7 +5927,7 @@ impl Loader {
             return report;
         }
         self.forget_keyed(&defs);
-        self.public_names = PublicNames::of(&defs);
+        self.public_names = self.public_names_of(&defs).await;
         self.forget_places(self.places_of(&defs));
         Box::pin(self.prefetch(&defs)).await;
         let live_sets = self.note_live(&defs);
@@ -5955,6 +6026,13 @@ fn undefined_in(
 /// or `segments` is not restored: a key added with that change must not read the old files.
 fn under_keys(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> {
     let mut record = Arc::clone(record);
+    // an unmarked copy was read while `prefix: team` also took `team-secret/`, and does not say what from
+    if matches!(key, LaneKey::Source(_)) && record.definition.as_deref() != Some(FOLDER_PREFIXES) {
+        tracing::info!(
+            "cache directory: a saved flag set was read before a prefix named a folder, not restored"
+        );
+        return None;
+    }
     if let LaneKey::Default(default) = key
         && record.definition.as_deref() != Some(default.definition_id().as_str())
     {
@@ -6024,10 +6102,14 @@ fn read_set_file(body: &[u8], key: &str) -> SetParsed {
                 | ConfigError::Many(_) => Refusal::Document(redact(&error)),
             })
         });
-    let file = match decoded {
+    let mut file = match decoded {
         Ok(file) => file,
         Err(reason) => return (Err(reason), None),
     };
+    let entries = file.flags.iter_mut().chain(&mut file.segments);
+    entries
+        .filter_map(|entry| entry.prefix.as_mut())
+        .for_each(semaffore_config::as_folder);
     // the merged public flag set is named `@public`: a name that breaks the rule must not reach it
     match check_set_file(&file, key) {
         Ok(()) => (Ok(file), None),

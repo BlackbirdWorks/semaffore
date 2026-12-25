@@ -96,6 +96,8 @@ struct Double {
     headed: Mutex<Vec<String>>,
     /// Every read of a key with this prefix waits for `slow_gate`.
     slow_prefix: Mutex<Option<&'static str>>,
+    /// The listing of this prefix is refused by the request limit, of 7 a second.
+    throttled: Mutex<Option<&'static str>>,
     /// The key whose next read waits for `slow_gate` and then panics.
     panic_read: Mutex<Option<&'static str>>,
     /// The flag set source names `sets/x.yaml` by its key, not the folder.
@@ -145,6 +147,7 @@ impl Double {
             hang_head: Mutex::new(None),
             headed: Mutex::new(Vec::new()),
             slow_prefix: Mutex::new(None),
+            throttled: Mutex::new(None),
             panic_read: Mutex::new(None),
             keyed_source: AtomicBool::new(false),
             files: Mutex::new(files),
@@ -285,8 +288,23 @@ impl Source for Double {
         })
     }
 
+    fn request_limit(&self) -> Option<u32> {
+        let throttled = self
+            .throttled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        throttled.map(|_| 7)
+    }
+
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
+            let throttled = *self
+                .throttled
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if throttled == Some(prefix) {
+                return Err(SourceError::Throttled);
+            }
             let refused = self
                 .unlisted
                 .lock()
@@ -1218,11 +1236,12 @@ async fn a_held_flag_set_goes_once_the_new_place_does_not_find_its_file() {
             want: Some(1),
         },
         Case {
-            name: "what cannot be listed covers the deleted file",
+            // a prefix is a folder: `sets/x/` holds nothing of `sets/x.yaml`
+            name: "a refused folder beside the deleted file does not cover it",
             keys: "apiKeys: [set-x]\n",
-            denied: "sets/x",
+            denied: "sets/x/",
             delete: true,
-            want: Some(1),
+            want: None,
         },
         Case {
             name: "the only keyless file is deleted",
@@ -6232,7 +6251,9 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
 
         assert!(!start_bound_falls(&rig.status), "{name}");
         assert_eq!(rig.serves("default"), None, "{name}: after the bound");
-        assert_eq!(info_of_the_sources(&rig), gone, "{name}: after");
+        // the pass that the bound cut may be merged already: nothing of the block is served either way
+        let now = info_of_the_sources(&rig);
+        assert!(now == gone || now == refused, "{name}: after: {now}");
         assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
         // semaphore persists the generation that it serves: the copy of the cut block leaves the cache directory
         let dropped = tokio::time::timeout(scaled(GUARD), async {
@@ -6243,6 +6264,7 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
         assert_eq!(dropped, Ok(true), "{name}: the copy");
 
         rig.passes(1).await;
+        assert_eq!(info_of_the_sources(&rig), refused, "{name}: the cut pass");
         next_read(&rig, &a, then).await;
         let (serves, want) = match then {
             AfterCut::Answers => (Some(1), &back),
@@ -6257,6 +6279,10 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
         });
         assert_eq!(rig.status.readiness(), ready, "{name}: the read ended");
         assert_eq!(&info_of_the_sources(&rig), want, "{name}: the read ended");
+        // semaphore counts a pass whose listing of a `flags` entry failed as a pass, not as a failed one
+        if matches!(then, AfterCut::Fails) {
+            assert_eq!(rig.status.report().tally.failures, 0, "{name}: failures");
+        }
         rig.stopped().await;
     }
 }
@@ -8008,5 +8034,57 @@ async fn a_listing_of_the_block_cut_at_the_start_bound_is_counted_as_a_pass() {
         "{:?}",
         report.place.incomplete
     );
+    rig.stopped().await;
+}
+
+/// semaphore `failPrefix`: a listing that the request limit refused is told by the text of the limit.
+#[tokio::test]
+async fn a_prefix_that_the_request_limit_refuses_to_list_is_told_as_semaphore_tells_it() {
+    let double = Double::new(SET, ONE);
+    double.put("p/f.yaml", ONE);
+    double.put("sets/x.yaml", BY_PREFIX);
+    *double
+        .throttled
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("p/");
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    assert_eq!(
+        info_of_the_sources(&rig)["invalid"],
+        serde_json::json!([
+            "flags: request rate limit reached: connection \"c0\" allows 7 requests per second"
+        ])
+    );
+    rig.stopped().await;
+}
+
+/// semaphore `keyedOnlyOf`: a public flag set that names a file as a segments file does not name it as a flag file, and
+/// one with a problem names nothing. What was read under keys alone is read again for a public one.
+#[tokio::test]
+async fn what_names_a_file_publicly_is_told_by_the_kind_of_naming() {
+    let other = "other:\n  variations: {a: 1, b: 0}\n  defaultRule: {name: d, variation: a}\n";
+    let keyed = "apiKeys: [set-x]\nflags:\n  - key: f.yaml\n";
+    let public = |rest: &str| format!("name: z\npublic: true\nflags:\n  - key: g.yaml\n{rest}");
+    let double = Double::new(keyed, ONE);
+    double.put("g.yaml", other);
+    double.put("sets/z.yaml", &public("segments:\n  - key: f.yaml\n"));
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    let before = asked(&double, "f.yaml");
+    double.put("sets/z.yaml", &public("  - key: f.yaml\n"));
+    rig.schedule.tick();
+    rig.passes(2).await;
+    assert_eq!(rig.serves("z"), Some(2));
+    assert_eq!(asked(&double, "f.yaml"), before + 1, "read again");
+    rig.stopped().await;
+
+    // a public flag set whose other entry cannot be listed: it is not given what a keyed one read
+    let double = Double::new(keyed, ONE);
+    double.put("g.yaml", other);
+    double.put("sets/z.yaml", &public("  - key: f.yaml\n  - prefix: q/\n"));
+    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("q/");
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    assert_eq!(asked(&double, "f.yaml"), 2, "read for each");
     rig.stopped().await;
 }

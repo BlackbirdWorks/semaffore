@@ -224,6 +224,10 @@ const CASES: &[Case] = &[
         rest: "flagSets: {sources: [{connection: 'password:{M}', key: a.yaml}]}",
     },
     top(
+        "a password in an allowed origin while both streams are off",
+        "server: {streams: {sse: false, websocket: false, allowedOrigins: ['https://u:{M}@example.com']}}",
+    ),
+    top(
         "a password glued to the name of an exporter that has no valkey connection",
         "exporters: {password:{M}: {kind: valkey, eventType: usage, connection: fs}}",
     ),

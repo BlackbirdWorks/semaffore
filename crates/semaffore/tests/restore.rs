@@ -2833,3 +2833,20 @@ async fn a_public_flag_set_turned_keyed_keeps_serving_through_a_failed_flag_file
         assert!(snapshot.public().is_none(), "{pass}: behind the keys");
     }
 }
+
+/// A copy of a flag set file that was saved before a `prefix:` named a folder carries no mark: what `team` then read
+/// may be of `team-secret/`, so it is not restored.
+#[tokio::test]
+async fn a_copy_saved_before_a_prefix_named_a_folder_is_not_restored() {
+    let (files, cache) = source(false);
+    let (served, _) = run(&files, &cache, "").await;
+    assert_eq!(served, ["a:1"]);
+    lock(&files.down).push("one/");
+    let (served, _) = run(&files, &cache, "").await;
+    assert_eq!(served, ["a:1"], "a copy of this version is restored");
+    for set in lock(&cache.0).iter_mut() {
+        Arc::make_mut(set).definition = None;
+    }
+    let (served, _) = run(&files, &cache, "").await;
+    assert_eq!(served, Vec::<String>::new());
+}

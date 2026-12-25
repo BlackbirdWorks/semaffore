@@ -49,8 +49,9 @@ pub struct SetRecord {
     pub objects: Vec<ObjectRecord>,
     /// The modification time of the flag set file.
     pub modified: Option<jiff::Timestamp>,
-    /// Which sources and segments the `flags` block named when this was read none for the
-    /// flag set of a flag set file. API keys are no part of it.
+    /// Which sources and segments the `flags` block named when this was read. For the flag set of
+    /// a flag set file, a fixed mark that its `prefix` entries were read as folders; a copy without
+    /// it is not restored. API keys are no part of it.
     pub definition: Option<String>,
 }
 

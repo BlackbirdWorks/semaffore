@@ -2837,3 +2837,47 @@ async fn both_relays_count_a_slow_read_of_a_source_added_by_a_reload() {
     }
     assert_eq!(answers[1], answers[0]);
 }
+
+/// A `prefix:` is a folder in both relays: what a sibling whose name starts with it holds is no part of it, for a flag
+/// set source, for an entry of a flag set file and for the `flags` block.
+#[tokio::test]
+async fn both_relays_take_a_prefix_for_a_folder() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    let flag = |key: &str| BLOCK_FLAGS.replacen("f:", &format!("{key}:"), 1);
+    for (key, text) in [
+        ("blk/f.yaml", flag("f")),
+        ("blk-secret/g.yaml", flag("g")),
+        ("in/h.yaml", flag("h")),
+        ("in-secret/i.yaml", flag("i")),
+        (
+            "team/s.yaml",
+            "name: s\npublic: true\nflags:\n  - prefix: in\n".to_owned(),
+        ),
+        (
+            "team-secret/t.yaml",
+            "name: t\npublic: true\nflags:\n  - key: in-secret/i.yaml\n".to_owned(),
+        ),
+    ] {
+        put(&behind.admin, key, &text).await;
+    }
+    let places = "flagSets: {jitter: 0, sources: [{connection: s, prefix: team}]}\nflags: {sources: [{connection: s, prefix: blk}]}\n";
+    let mut answers = Vec::new();
+    for go in [true, false] {
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, places);
+        behind.run(&side);
+        behind
+            // one pass for the source and one for the block
+            .until(&side, "the first passes", |s| {
+                s["passes"].as_u64().unwrap_or_default() >= 2
+            })
+            .await;
+        let fields = ["flagSets", "flags", "invalidCount", "incompleteSources"];
+        answers.push(behind.seen(&side, &fields).await);
+        behind.halt(&side);
+    }
+    assert_eq!(answers[1], answers[0]);
+}

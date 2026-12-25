@@ -67,6 +67,9 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
 
 ## Flag set files
 
+A `prefix`, of a source in `flagSets.sources`, of an entry in a flag set file or of the `flags` block, is a folder, as
+in semaphore: a slash ends it when it has none, so `prefix: team` holds nothing of `team-secret/`.
+
 **Upgrading (breaking change).** A flag set file with no API keys and no `public: true` used to be served without a
 key. Now it is refused: the flag set is not served (not from the version served before, and not from a `cacheDir` copy
 once the file is read), `/readyz` says `degraded`, `/info` counts the file in `invalidCount`, and one `error` line names
@@ -260,6 +263,9 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   stood in (a file of the new block not yet listed or read) records none, so it is not restored: after a restart the set
   starts as without a copy until a pass reads it. The settings of the connections are not compared. semaphore restores
   the copy without this check.
+- A `cacheDir` copy of the flag set of a flag set file is restored only when it carries the mark that its prefixes were
+  read as folders. A copy without it, written by an earlier build or by semaphore, is not restored: after a restart the
+  set starts as without a copy until a pass reads it.
 - A SIGHUP that arrives while flag sets are still being restored from `cacheDir` at the start is applied when the restore
   ends. Once the restore has run for the pass timeout (the larger of five minutes and five polling intervals), it stops
   waiting for segment stores; reading the copy and parsing its files are not bounded by that time. Until the restore ends

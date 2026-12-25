@@ -1048,7 +1048,7 @@ pub struct Bootstrap {
 /// assert_eq!(bootstrap.written.base_url, None);
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Written {
     /// `connections`.
     pub connections: BTreeMap<String, Connection>,
@@ -1056,6 +1056,17 @@ pub struct Written {
     pub allowed_origins: Vec<String>,
     /// `server.ofrepEventStream.baseUrl`.
     pub base_url: Option<String>,
+}
+
+// the URL settings are as written: they can hold a user name and a password
+impl std::fmt::Debug for Written {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Written")
+            .field("connections", &self.connections)
+            .field("allowed_origins", &self.allowed_origins.len())
+            .field("base_url", &self.base_url.is_some())
+            .finish()
+    }
 }
 
 /// A value of the bootstrap file that is only looked at for some of its keys: a key of any type is its text, as

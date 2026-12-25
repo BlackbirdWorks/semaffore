@@ -1026,6 +1026,9 @@ impl Gather {
                 kept
             });
         }
+        // judged by what the pass itself read: a block that stays cut because an entry is still not listed is not
+        // a failed pass (semaphore `troubleOf` holds places and connections only)
+        let complete = (!out.incomplete || out.missed == Missed::Entries) && !out.unread;
         if matches!(key, LaneKey::Default(_)) {
             // the block's lane has no source of its own, so it never calls itself unread: it was read when its places
             // were all listed, or when the pass listed one of them
@@ -1043,7 +1046,6 @@ impl Gather {
                 (out.unread, out.degraded) = (true, true);
             }
         }
-        let complete = (!out.incomplete || out.missed == Missed::Entries) && !out.unread;
         let now = self.now();
         match &out.report.start_cut {
             // semaphore counts a pass that the start bound cut as a pass, and as a failed one too when a connection
