@@ -35,7 +35,7 @@ serde_json.workspace = true
 url = "2"
 # the dual-stack wildcard socket (`IPV6_V6ONLY` off), which std and tokio can not set; already in the tree through tokio
 socket2 = "0.6"
-tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "registry", "std"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "json", "registry", "std", "tracing-log"] }
 
 [features]
 # Tests that start the gopherstack emulator in Docker (`task test-emulator`).

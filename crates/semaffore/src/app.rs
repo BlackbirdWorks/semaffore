@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use crate::describe;
 
-use crate::logline::LogLine;
+use crate::logs;
 use crate::reload::{ReloadFile, ReloadTarget, Reloader};
 use crate::signals::{Drain, Signals, spawn_signals};
 use crate::wire::{Parts, WireError, check_roots, from_bootstrap, offline_rules, with_cache};
@@ -49,7 +49,6 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tracing_subscriber::Layer;
-use tracing_subscriber::fmt::format::JsonFields;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -201,13 +200,7 @@ fn logging(bootstrap: &Bootstrap) {
         .unwrap_or(LogFormat::Json);
     // semaphore writes its log on standard error; a logger is set once, and a second set (tests) is not an error
     let _ = tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .fmt_fields(JsonFields::new())
-                .event_format(LogLine::new(format, Arc::new(WallClock)))
-                .with_writer(io::stderr)
-                .with_filter(log_filter(level)),
-        )
+        .with(logs::layer(format, io::stderr).with_filter(log_filter(level)))
         .try_init();
 }
 

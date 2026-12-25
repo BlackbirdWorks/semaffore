@@ -15,7 +15,7 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use base64::Engine;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
-use semaffore::logline::LogLine;
+use semaffore::logs;
 use semaffore_config::LogFormat;
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::state::{Registry, Snapshot, Status};
@@ -26,7 +26,9 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 use tower::ServiceExt as _;
 use tracing::instrument::WithSubscriber as _;
+use tracing_subscriber::filter::LevelFilter;
 use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::layer::SubscriberExt as _;
 
 /// The key of the flag set.
 const KEY_B64: &str = "YWNjZXNzLWxvZy1rZXk=";
@@ -158,13 +160,21 @@ fn access_lines(log: &str) -> Vec<Value> {
             assert_eq!(
                 keys,
                 [
-                    "caller", "latency", "level", "method", "msg", "route", "size", "status", "ts"
+                    "latency",
+                    "level",
+                    "message",
+                    "method",
+                    "route",
+                    "size",
+                    "status",
+                    "target",
+                    "timestamp"
                 ],
                 "{line}"
             );
             json!([
                 line["level"],
-                line["msg"],
+                line["message"],
                 line["method"],
                 line["route"],
                 line["status"],
@@ -182,11 +192,11 @@ async fn access_log_lines() {
         want: Vec<Value>,
     }
     let one = "/ofrep/v1/evaluate/flags/{flagKey}";
-    let ok = json!(["debug", "Success", "POST", one, 200, null]);
-    let bad = json!(["warn", "Client error", "POST", one, 400, "Bad Request"]);
-    let unknown = json!(["warn", "Client error", "POST", one, 404, "Not Found"]);
-    let refused = json!(["debug", "Client error", "POST", one, 401, null]);
-    let lost = json!(["debug", "Client error", "GET", "/", 404, "Not Found"]);
+    let ok = json!(["DEBUG", "Success", "POST", one, 200, null]);
+    let bad = json!(["WARN", "Client error", "POST", one, 400, "Bad Request"]);
+    let unknown = json!(["WARN", "Client error", "POST", one, 404, "Not Found"]);
+    let refused = json!(["DEBUG", "Client error", "POST", one, 401, null]);
+    let lost = json!(["DEBUG", "Client error", "GET", "/", 404, "Not Found"]);
     let cases = [
         Case {
             name: "debug writes every request",
@@ -212,7 +222,7 @@ async fn access_log_lines() {
         let log = relay.log();
         assert_eq!(access_lines(&log), case.want, "{}: {log}", case.name);
         assert!(
-            log.contains("\"msg\":\"The ops listener is not configured: ")
+            log.contains("\"message\":\"The ops listener is not configured: ")
                 && log.contains("\"notServed\":\"/info\""),
             "{}: {log}",
             case.name
@@ -229,8 +239,9 @@ async fn access_log_lines() {
     }
 }
 
+/// `text` is the text formatter of the library: the time, the level, the target, the message, then the fields.
 #[tokio::test]
-async fn text_format_is_logfmt() {
+async fn text_format_is_the_library_one() {
     let relay = Relay::start("{level: info, format: text}").await;
     traffic(&relay).await;
     let log = relay.log();
@@ -238,13 +249,10 @@ async fn text_format_is_logfmt() {
         .lines()
         .find(|line| line.contains("status=404"))
         .unwrap();
-    let keys: Vec<&str> = [
-        "ts=",
-        " level=warn ",
-        " caller=",
-        " msg=\"Client error\" ",
-        " method=POST ",
-        " route=/ofrep/v1/evaluate/flags/{flagKey} ",
+    let missing: Vec<&str> = [
+        "  WARN semaffore_http::access: Client error ",
+        " method=\"POST\" ",
+        " route=\"/ofrep/v1/evaluate/flags/{flagKey}\" ",
         " status=404 ",
         " latency=",
         " size=",
@@ -253,8 +261,8 @@ async fn text_format_is_logfmt() {
     .into_iter()
     .filter(|part| !line.contains(part))
     .collect();
-    assert_eq!(keys, Vec::<&str>::new(), "{line}");
-    assert!(line.starts_with("ts="), "{line}");
+    assert_eq!(missing, Vec::<&str>::new(), "{line}");
+    assert!(line.split_once('Z').is_some(), "{line}");
 }
 
 #[derive(Clone, Default)]
@@ -289,11 +297,7 @@ async fn broken() -> &'static str {
 #[tokio::test]
 async fn a_server_error_in_a_traced_request() {
     let sink = Sink::default();
-    let subscriber = tracing_subscriber::fmt()
-        .fmt_fields(tracing_subscriber::fmt::format::JsonFields::new())
-        .event_format(LogLine::new(LogFormat::Json, Arc::new(FixedClock::epoch())))
-        .with_writer(sink.clone())
-        .finish();
+    let subscriber = lines_of(&sink, tracing::Level::INFO);
     let _default = tracing::subscriber::set_default(subscriber);
     let state = AppState {
         registry: Arc::new(Registry::new()),
@@ -326,10 +330,10 @@ async fn a_server_error_in_a_traced_request() {
     let got: Vec<Value> = lines
         .iter()
         .map(|line| {
-            let id = |key: &str| line[key].as_str().map(str::len);
+            let id = |key: &str| line["span"][key].as_str().map(str::len);
             json!([
                 line["level"],
-                line["ts"],
+                line["timestamp"].as_str().map(|at| at.ends_with('Z')),
                 line["status"],
                 line["error"],
                 id("trace_id"),
@@ -341,8 +345,8 @@ async fn a_server_error_in_a_traced_request() {
     assert_eq!(
         got,
         [
-            json!(["error", 0.0, null, null, 32, 16]),
-            json!(["error", 0.0, 500, "panic recovered", 32, 16]),
+            json!(["ERROR", true, null, null, 32, 16]),
+            json!(["ERROR", true, 500, "panic recovered", 32, 16]),
         ],
         "{log}"
     );
@@ -350,12 +354,9 @@ async fn a_server_error_in_a_traced_request() {
 
 /// Lines of `level` and up, as the relay writes them, into `sink`.
 fn lines_of(sink: &Sink, level: tracing::Level) -> impl tracing::Subscriber + Send + Sync + use<> {
-    tracing_subscriber::fmt()
-        .fmt_fields(tracing_subscriber::fmt::format::JsonFields::new())
-        .event_format(LogLine::new(LogFormat::Json, Arc::new(FixedClock::epoch())))
-        .with_max_level(level)
-        .with_writer(sink.clone())
-        .finish()
+    tracing_subscriber::registry()
+        .with(LevelFilter::from_level(level))
+        .with(logs::layer(LogFormat::Json, sink.clone()))
 }
 
 fn parsed(sink: &Sink) -> Vec<Value> {
@@ -445,8 +446,8 @@ async fn every_line_of_interleaved_requests_has_the_ids_of_its_request() {
         .iter()
         .map(|line| {
             (
-                line["msg"].as_str().unwrap(),
-                line["trace_id"].as_str().unwrap_or("none"),
+                line["message"].as_str().unwrap(),
+                line["span"]["trace_id"].as_str().unwrap_or("none"),
             )
         })
         .collect();
@@ -465,7 +466,7 @@ async fn every_line_of_interleaved_requests_has_the_ids_of_its_request() {
     let spans: HashSet<(&str, &str)> = lines
         .iter()
         .map(|line| {
-            let id = |key: &str| line[key].as_str().unwrap();
+            let id = |key: &str| line["span"][key].as_str().unwrap();
             (id("trace_id"), id("span_id"))
         })
         .collect();
@@ -493,8 +494,8 @@ async fn the_line_of_an_abandoned_request_has_its_ids() {
         .map(|line| {
             json!([
                 line["status"],
-                line["trace_id"].as_str().map(str::len),
-                line["span_id"].as_str().map(str::len)
+                line["span"]["trace_id"].as_str().map(str::len),
+                line["span"]["span_id"].as_str().map(str::len)
             ])
         })
         .collect();
@@ -518,7 +519,7 @@ async fn info_is_logged_at_debug_only() {
         Case {
             name: "debug",
             level: tracing::Level::DEBUG,
-            want: vec![json!(["debug", "/info", 200])],
+            want: vec![json!(["DEBUG", "/info", 200])],
         },
     ];
     for case in cases {
@@ -568,7 +569,7 @@ async fn a_refused_key_builds_no_line_below_debug() {
             name: "debug",
             level: tracing::Level::DEBUG,
             reads: 2,
-            want: vec![json!(["debug", "Client error", 401, null])],
+            want: vec![json!(["DEBUG", "Client error", 401, null])],
         },
     ];
     for case in cases {
@@ -606,35 +607,8 @@ async fn a_refused_key_builds_no_line_below_debug() {
         assert_eq!(reads.0.load(Ordering::Relaxed), case.reads, "{}", case.name);
         let got: Vec<Value> = parsed(&sink)
             .iter()
-            .map(|line| json!([line["level"], line["msg"], line["status"], line["error"]]))
+            .map(|line| json!([line["level"], line["message"], line["status"], line["error"]]))
             .collect();
         assert_eq!(got, case.want, "{}", case.name);
-    }
-}
-
-/// A list attribute is an array in JSON and comma separated in logfmt, as semaphore writes `flagSets` of the line of a
-/// segment name defined twice.
-#[test]
-fn a_list_attribute_is_written_as_semaphore_writes_a_string_slice() {
-    for (name, format, want) in [
-        (
-            "json",
-            LogFormat::Json,
-            r#""flagSetCount":2,"flagSets":["pub","s00"]"#,
-        ),
-        ("logfmt", LogFormat::Text, "flagSetCount=2 flagSets=pub,s00"),
-    ] {
-        let sink = Sink::default();
-        let subscriber = tracing_subscriber::fmt()
-            .fmt_fields(tracing_subscriber::fmt::format::JsonFields::new())
-            .event_format(LogLine::new(format, Arc::new(FixedClock::epoch())))
-            .with_writer(sink.clone())
-            .finish();
-        tracing::subscriber::with_default(subscriber, || {
-            let sets = serde_json::to_string(&["pub", "s00"]).unwrap();
-            tracing::warn!(flagSetCount = 2, flagSets = %sets, "twice");
-        });
-        let text = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
-        assert!(text.contains(want), "{name}: {text}");
     }
 }
