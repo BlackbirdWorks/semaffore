@@ -211,6 +211,3 @@ and change this relay to match.
 Every wire vector has a recorder here. `jsonlogic/rows.go` records `go_evaluate_rows.json` and `jsonlogic_rows.json`,
 `collector/record_test.go` records `collector_rows.jsonl` from the bodies that semaphore keeps, `info_model` records
 `info_model.json` from semaphore's `openapi.json`, and `http/http_parity.py` records `auth_states.jsonl`.
-
-The data contract vectors (`data_contract`) differ from semaphore's `main`, which added format 2 of the segment
-metadata: this relay does not follow it yet, so the drift check fails on those files until it does.
