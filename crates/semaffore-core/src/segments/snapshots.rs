@@ -1,0 +1,318 @@
+//! The refresh of the members held: snapshot sets, held sets and the metadata that announces a change.
+
+use super::LookupSegment;
+use super::MetaStatus;
+use super::Normalize;
+use super::SdkMeta;
+use super::Segments;
+use super::SettingMismatch;
+use super::SnapshotSegment;
+use super::SnapshotVersion;
+use super::StoreError;
+use super::bump;
+use super::lock;
+use semaffore_config::Layout;
+use semaffore_config::MissingKey;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+impl Segments {
+    /// The first load of the snapshot segments that hold nothing yet. A failure is tried again at the next pass (and by
+    /// the watcher). Returns how many segments failed.
+    pub async fn refresh(&self) -> usize {
+        if self.units.is_empty() {
+            return self.refresh_own().await;
+        }
+        let mut failed = 0_usize;
+        for unit in &self.units {
+            failed = failed.saturating_add(unit.refresh_own().await);
+        }
+        failed
+    }
+
+    pub(super) async fn refresh_own(&self) -> usize {
+        let mut failed = 0_usize;
+        for (name, snap) in self.used_snapshots() {
+            if self.refresh_one(name, snap).await.is_err() {
+                failed = failed.saturating_add(1);
+            }
+        }
+        failed
+    }
+
+    /// The metadata of a segment as the last pass read it (`STALE` while the read of the last pass failed); `None`
+    /// for a segment with no metadata (written by hand, a declared version, or the read is denied).
+    #[must_use]
+    pub fn meta_of(&self, name: &str) -> Option<MetaStatus> {
+        self.of_binding(name, |unit| unit.own_meta_of(name))
+    }
+
+    /// What `read` finds here or in the binding whose definition these segments took, not in one that was skipped.
+    pub(super) fn of_binding<T>(&self, name: &str, read: impl Fn(&Self) -> Option<T>) -> Option<T> {
+        let takes = |unit: &&Arc<Self>| {
+            let lookup = self.lookups.get(name).zip(unit.lookups.get(name));
+            let snapshot = self.snapshots.get(name).zip(unit.snapshots.get(name));
+            lookup.is_some_and(|(own, of)| Arc::ptr_eq(own, of))
+                || snapshot.is_some_and(|(own, of)| Arc::ptr_eq(own, of))
+        };
+        read(self).or_else(|| read(self.units.iter().find(takes)?))
+    }
+
+    /// The writer settings of `meta` that differ from those of the segment (semaphore `segmentMismatches`), in the
+    /// order of the names of the fields.
+    pub(super) fn mismatches(&self, name: &str, meta: &SdkMeta) -> Vec<SettingMismatch> {
+        let (layout, mode, normalize) = if let Some(seg) = self.lookups.get(name) {
+            (seg.spec.layout, "lookup", seg.spec.normalize)
+        } else if let Some(snap) = self.snapshots.get(name) {
+            (Layout::Set, "snapshot", snap.spec.normalize)
+        } else {
+            return Vec::new();
+        };
+        // nothing is told of a hash that records no version
+        if meta.version.is_none() {
+            return Vec::new();
+        }
+        let layout = match layout {
+            Layout::Set => "set",
+            Layout::Keys => "keys",
+        };
+        let normalize = match normalize {
+            Normalize::None => "none",
+            Normalize::TrimLower => "trimLower",
+        };
+        let hints = &meta.writer;
+        let max_id = self.max_id.to_string();
+        let max_written = hints.max_id_bytes.map(|bytes| bytes.to_string());
+        [
+            ("layout", hints.layout.as_deref(), layout, ["set", "keys"]),
+            (
+                "maxIdBytes",
+                max_written.as_deref(),
+                max_id.as_str(),
+                [""; 2],
+            ),
+            ("mode", hints.mode.as_deref(), mode, ["snapshot", "lookup"]),
+            (
+                "normalize",
+                hints.normalize.as_deref(),
+                normalize,
+                ["none", "trimLower"],
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(field, writer, relay, known)| {
+            let writer = writer.filter(|writer| *writer != relay)?;
+            let shown = field == "maxIdBytes" || known.contains(&writer);
+            Some(SettingMismatch {
+                field,
+                writer: if shown { writer } else { "invalid" }.to_owned(),
+                relay: relay.to_owned(),
+            })
+        })
+        .collect()
+    }
+
+    /// The label of the format of a segment that is not read for it, and whether the last read failed.
+    pub(super) fn own_unsupported_of(&self, name: &str) -> Option<(String, bool)> {
+        let table = lock(&self.meta);
+        table.unsupported.get(name).map(|format| {
+            let label = format.map_or_else(|| "invalid".to_owned(), |n| n.to_string());
+            (label, table.failed.contains(name))
+        })
+    }
+
+    pub(super) fn own_meta_of(&self, name: &str) -> Option<MetaStatus> {
+        let table = lock(&self.meta);
+        table.seen.get(name).map(|meta| MetaStatus {
+            meta: meta.clone(),
+            stale: table.failed.contains(name),
+        })
+    }
+
+    /// The version token of a segment that follows the metadata: `None` when it has no announced metadata, the error
+    /// when the read of the last pass failed (what was read before is never a fresh token).
+    pub(super) fn meta_version(&self, name: &str) -> Result<Option<String>, StoreError> {
+        let table = lock(&self.meta);
+        if table.failed.contains(name) {
+            return Err(StoreError::Unavailable);
+        }
+        Ok(table.seen.get(name).and_then(SdkMeta::token))
+    }
+
+    /// Apply the version of the metadata to a lookup segment.
+    pub(super) fn follow(seg: &LookupSegment, token: Option<String>) {
+        let mut followed = lock(&seg.followed);
+        if *followed == token {
+            return;
+        }
+        // a changed version (or a followed one that is gone) means a changed set: the answers are read again
+        *followed = token;
+        drop(followed);
+        let mut due = lock(&seg.hold_due);
+        seg.epoch.fetch_add(1, Ordering::AcqRel);
+        seg.cache.clear();
+        seg.held.store(Arc::new(None));
+        *due = None;
+        drop(due);
+    }
+
+    /// The first load of a snapshot segment (`Holder.Refresh` of a holder that holds nothing): its version is read, then
+    /// the set. Every later refresh is the watcher's ([`Segments::watch_pass_lines`]).
+    pub(super) async fn refresh_one(
+        &self,
+        name: &str,
+        snap: &SnapshotSegment,
+    ) -> Result<(), StoreError> {
+        if snap.loaded.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if snap.unsupported.load(Ordering::Acquire) {
+            return Err(StoreError::Protocol);
+        }
+        let version = match &snap.spec.version {
+            SnapshotVersion::Key(key) => {
+                let Some(store) = self.stores.get(&snap.spec.connection) else {
+                    return Err(StoreError::Unavailable);
+                };
+                store.version(key).await?
+            }
+            SnapshotVersion::Always if snap.spec.meta_key.is_some() => self.snapshot_token(name)?,
+            SnapshotVersion::Always | SnapshotVersion::Fixed => None,
+        };
+        self.load_snapshot(snap, version).await
+    }
+
+    /// Read the set of a snapshot segment and keep it with the version it was read under. A failure keeps the last good set.
+    ///
+    /// The flag sets of several loader lanes, and the watcher, can all find the set not loaded yet: one of them reads,
+    /// and those that waited for it have its result.
+    pub(super) async fn load_snapshot(
+        &self,
+        snap: &SnapshotSegment,
+        version: Option<String>,
+    ) -> Result<(), StoreError> {
+        if snap.loaded.load(Ordering::Acquire) {
+            return self.pull_snapshot(snap, version).await;
+        }
+        let turn = Arc::clone(&lock(&snap.first));
+        let loaded = turn
+            .get_or_init(|| async {
+                if snap.loaded.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                self.pull_snapshot(snap, version).await
+            })
+            .await
+            .clone();
+        // the result is for those that waited for it: a segment that is not loaded later reads again
+        let mut now = lock(&snap.first);
+        if Arc::ptr_eq(&now, &turn) {
+            *now = Arc::default();
+        }
+        drop(now);
+        loaded
+    }
+
+    pub(super) async fn pull_snapshot(
+        &self,
+        snap: &SnapshotSegment,
+        version: Option<String>,
+    ) -> Result<(), StoreError> {
+        let Some(store) = self.stores.get(&snap.spec.connection) else {
+            return Err(StoreError::Unavailable);
+        };
+        let format = snap.format_changes.load(Ordering::Acquire);
+        let read = store.members(&snap.spec.key).await;
+        // a pull tells a failure and no recovery: semaphore writes `recovered` after a lookup
+        let state = &snap.state;
+        match &read {
+            Ok(_) => state.record(true),
+            Err(error) => {
+                state.count_store_error();
+                state.observe_call(&snap.spec.connection, Err(error.clone()));
+            }
+        }
+        let set = read?;
+        let missing = set.is_none();
+        bump(&self.stats.snapshot_loads, 1);
+        // a missing set is held as empty when it means notMember, and not held (every answer Unknown) otherwise
+        let held = match (set, snap.spec.missing) {
+            (Some(set), _) => Some(set),
+            (None, MissingKey::NotMember) => Some(HashSet::new()),
+            (None, MissingKey::Unknown) => None,
+        };
+        // compared before the lock: the sets may be large
+        let was_missing = snap.missing.load(Ordering::Acquire);
+        let old = snap.members.load_full();
+        let same = *old == held && (was_missing || !missing);
+        // published under the lock that `forget` clears under: never loaded with the members forgotten
+        let mut seen = lock(&snap.seen_version);
+        // the format turned while the set was read: nothing says what was read is in the format read here
+        if snap.unsupported.load(Ordering::Acquire)
+            || snap.format_changes.load(Ordering::Acquire) != format
+        {
+            snap.failing.store(true, Ordering::Release);
+            return Err(StoreError::Protocol);
+        }
+        snap.missing.store(missing, Ordering::Release);
+        // the same members read again keep the held set, so nothing is told of a pull that brings nothing new
+        // (semaphore `Holder.Refresh` and `markMissing`)
+        let kept =
+            same && snap.loaded.load(Ordering::Acquire) && Arc::ptr_eq(&snap.members.load(), &old);
+        if !kept {
+            let held = Arc::new(held);
+            if held.is_some() {
+                let mut generations = lock(&snap.generations);
+                generations.retain(|old| old.strong_count() > 0);
+                generations.push(Arc::downgrade(&held));
+            }
+            snap.members.store(held);
+        }
+        *seen = version;
+        snap.loaded.store(true, Ordering::Release);
+        drop(seen);
+        if !kept {
+            self.states.tell_installed();
+        }
+        // released while it was read: the next release looks at it again
+        snap.taken.store(true, Ordering::Release);
+        // a load that worked ends the failure, whichever path made it (semaphore `Holder.Refresh` stores a fresh state)
+        snap.failing.store(false, Ordering::Release);
+        snap.broken.store(false, Ordering::Release);
+        Ok(())
+    }
+
+    /// The set when it exists (or its absence means an empty set) and fits; `None` when it is not to be held now.
+    pub(super) async fn read_whole(
+        &self,
+        seg: &LookupSegment,
+    ) -> Result<Option<HashSet<String>>, StoreError> {
+        let Some(store) = self.stores.get(&seg.spec.connection) else {
+            return Err(StoreError::Unavailable);
+        };
+        let Some(size) = store.size(&seg.spec.key).await? else {
+            return Ok(None);
+        };
+        let empty = || (seg.spec.missing == MissingKey::NotMember).then(HashSet::new);
+        if size > seg.spec.max_entries {
+            return Ok(None);
+        }
+        if size == 0 {
+            return Ok(empty());
+        }
+        let Some(mut set) = store.members(&seg.spec.key).await? else {
+            return Ok(empty());
+        };
+        set.retain(|id| id.len() <= self.max_id);
+        Ok((set.len() <= seg.spec.max_entries).then_some(set))
+    }
+
+    /// The set of `seg` was read: if it was told as missing, tell that it is back, since lookups that are answered from
+    /// the held set never reach [`Self::note_absent`].
+    pub(super) fn note_present(name: &str, seg: &LookupSegment) {
+        if seg.absent.load(Ordering::Relaxed) && seg.absent.swap(false, Ordering::Relaxed) {
+            Self::tell_back(name);
+        }
+    }
+}
