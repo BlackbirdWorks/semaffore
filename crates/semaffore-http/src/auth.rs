@@ -111,20 +111,20 @@ pub fn authenticate(
     Err(Refusal::Invalid)
 }
 
-/// An accepted request: the flag set of its key and the snapshot it was found in.
+/// An accepted request: the flag set of its key. The snapshot it was found in is not held, so a request writes the
+/// count of its own flag set alone.
 ///
 /// The check ahead of the router puts it in the extensions of that one request and the handler takes it out, so that
 /// the key is looked up once. The type is private to this crate: only [`authenticate`] makes one.
 #[derive(Clone)]
 pub(crate) struct Admitted {
-    pub(crate) snapshot: Arc<Snapshot>,
     pub(crate) set: Option<Arc<FlagSetState>>,
 }
 
 impl Admitted {
-    pub(crate) fn check(snapshot: Arc<Snapshot>, headers: &HeaderMap) -> Result<Self, Refusal> {
-        let set = authenticate(&snapshot, headers)?;
-        Ok(Self { snapshot, set })
+    pub(crate) fn check(snapshot: &Snapshot, headers: &HeaderMap) -> Result<Self, Refusal> {
+        let set = authenticate(snapshot, headers)?;
+        Ok(Self { set })
     }
 
     /// What the check ahead of the router found; a request that did not pass there is checked here.
@@ -135,6 +135,6 @@ impl Admitted {
     ) -> Result<Self, Refusal> {
         extensions
             .remove::<Self>()
-            .map_or_else(|| Self::check(registry.load(), headers), Ok)
+            .map_or_else(|| Self::check(&registry.peek(), headers), Ok)
     }
 }

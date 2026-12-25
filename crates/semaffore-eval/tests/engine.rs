@@ -5,8 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use jiff::Timestamp;
 use semaffore_config::Flag;
 use semaffore_eval::{
-    COSTLY_NODES, Clock, Context, ErrorCode, EvalInputs, PreparedFlag, Queries, RuleFailure,
-    evaluate,
+    COSTLY_NODES, Clock, Context, ErrorCode, EvalInputs, Folds, PreparedFlag, Queries, RuleFailure,
+    evaluate, evaluate_folding,
 };
 
 struct Fixed;
@@ -512,4 +512,42 @@ fn a_configuration_error_keeps_the_cost_of_the_rules_that_ran() {
     let cost = outcome.costly_rule.unwrap();
     assert_eq!(cost.rule_index, 0);
     assert!(cost.nodes >= COSTLY_NODES, "{}", cost.nodes);
+}
+
+#[test]
+fn flags_that_share_their_folds_answer_as_each_alone() {
+    let flags = semaffore_testhelpers::flags(
+        r#"
+one:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'team eq "blue"', variation: on}
+    - {query: 'team sw "re"', variation: on}
+  defaultRule: {variation: off}
+two:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'team co "ed"', variation: on}
+  defaultRule: {variation: off}
+"#,
+    )
+    .unwrap()
+    .0;
+    let context = Context {
+        key: "u1".into(),
+        attributes: serde_json::from_str(r#"{"team":"RED"}"#).unwrap(),
+        ..Context::default()
+    };
+    let inputs = EvalInputs::new(&Fixed, &semaffore_rules::NoSegments);
+    let mut folds = Folds::default();
+    let got: Vec<String> = flags
+        .iter()
+        .map(|(key, flag)| {
+            let flag = prepared(flag);
+            evaluate_folding(&flag, key, &context, inputs, &mut folds)
+                .variation
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(got, ["on", "on"]);
 }
