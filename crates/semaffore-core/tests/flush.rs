@@ -1122,3 +1122,24 @@ async fn a_flush_that_panics_every_time_keeps_no_more_than_the_bound() {
         "one parked record, two owed, the two oldest dropped"
     );
 }
+
+/// Go `the exporter delivered its first batch`: once for the life of the exporter.
+#[tokio::test]
+async fn the_first_delivered_batch_is_logged_once() {
+    let log = capture_logs();
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let flusher = flusher(&ledger, &sink, FlushSettings::default());
+    let waiter = ManualWaiter::new();
+    for now in [3, 4] {
+        count(&ledger, "one", "a", now);
+        flusher.flush(&waiter).await;
+    }
+    let lines = log.text();
+    let told: Vec<&str> = lines
+        .lines()
+        .filter(|line| line.contains("the exporter delivered its first batch"))
+        .collect();
+    assert_eq!(told.len(), 1, "{lines}");
+    assert!(told[0].ends_with("exporter=usage events=1"), "{lines}");
+}

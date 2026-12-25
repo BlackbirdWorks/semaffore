@@ -228,6 +228,8 @@ pub struct Flusher {
     parked: Mutex<Vec<Parked>>,
     stats: Arc<FlushStats>,
     read_only: AtomicBool,
+    /// A batch has been written, and the log said so.
+    delivered: AtomicBool,
     /// True while more records are owed than are kept: the warning is told once for each such episode.
     over_bound: AtomicBool,
     /// Uses taken from the ledger by the flush that runs and not yet settled, kept, parked or dropped. A flush cut off
@@ -274,6 +276,7 @@ impl Flusher {
             parked: Mutex::new(Vec::new()),
             stats: Arc::new(FlushStats::default()),
             read_only: AtomicBool::new(false),
+            delivered: AtomicBool::new(false),
             over_bound: AtomicBool::new(false),
             in_flight: AtomicI64::new(0),
             in_flight_records: AtomicU64::new(0),
@@ -553,6 +556,9 @@ impl Flusher {
         let total: i64 = records.iter().map(|r| r.count).fold(0, i64::saturating_add);
         self.stats.chunks.fetch_add(1, Ordering::Relaxed);
         self.stats.written.fetch_add(total, Ordering::Relaxed);
+        if !self.delivered.swap(true, Ordering::Relaxed) {
+            tracing::info!(exporter = %self.name, events = total, "the exporter delivered its first batch");
+        }
         if self.read_only.swap(false, Ordering::Relaxed) {
             tracing::info!(exporter = %self.name, "the usage exporter's store accepts writes again");
         }

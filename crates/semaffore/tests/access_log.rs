@@ -203,6 +203,12 @@ async fn access_log_lines() {
         );
         let log = relay.log();
         assert_eq!(access_lines(&log), case.want, "{}: {log}", case.name);
+        assert!(
+            log.contains("\"msg\":\"The ops listener is not configured: ")
+                && log.contains("\"notServed\":\"/info\""),
+            "{}: {log}",
+            case.name
+        );
         for secret in [decode(MARKER_B64), decode(KEY_B64)] {
             assert!(!log.contains(&secret), "{}: {log}", case.name);
         }

@@ -1430,6 +1430,13 @@ async fn serve_listeners(
             "maxConnections is set on the only listener: at the limit the health probes wait too; add a listener with the role ops"
         );
     }
+    if listeners.ops.is_none() {
+        // Go `logOpsListener`
+        tracing::info!(
+            notServed = "/info",
+            "The ops listener is not configured: the main listener serves the client APIs, the health and the probes only, the other ops endpoints are not served (define a listener with the role ops to serve them)"
+        );
+    }
     let main_listener = Counted::new(main_listener, connections.api);
     let server = Box::pin(async {
         // no tracer: the bare service is served, with no wrapper and no span
