@@ -389,6 +389,9 @@ async fn run_logged(
     report_to(&telemetry, &parts);
     tell_bounds(bounds_of(&parts));
     let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
+    if let Some(metrics) = &telemetry.metrics {
+        metrics.observe_relay(&registry, &status, Arc::new(WallClock));
+    }
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock, sources) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),

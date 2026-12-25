@@ -1,0 +1,169 @@
+//! The state of the relay as metrics, read through the in-memory exporter.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use jiff::Timestamp;
+use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
+use semaffore_core::flush::{FlushSettings, Flusher};
+use semaffore_core::report::{LoadReport, SetReport};
+use semaffore_core::rulefail::MAX_FLAG_SERIES;
+use semaffore_core::segments::Stores;
+use semaffore_core::state::{Registry, Status};
+use semaffore_core::usage::{UsageError, UsageLedger};
+use semaffore_eval::{Clock, RuleFailure};
+use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink};
+
+struct Noon;
+
+impl Clock for Noon {
+    fn now(&self) -> Timestamp {
+        Timestamp::from_second(1_000_090).unwrap()
+    }
+}
+
+fn labels<'a>(attributes: impl Iterator<Item = &'a opentelemetry::KeyValue>) -> String {
+    let mut labels: Vec<String> = attributes.map(|label| label.value.to_string()).collect();
+    labels.sort();
+    labels.join(",")
+}
+
+fn exported(metrics: &RuntimeMetrics, exporter: &InMemoryMetricExporter) -> BTreeMap<String, u64> {
+    exporter.reset();
+    metrics.meter_provider().force_flush().unwrap();
+    let mut found = BTreeMap::new();
+    for batch in exporter.get_finished_metrics().unwrap() {
+        for metric in batch.scope_metrics().flat_map(ScopeMetrics::metrics) {
+            let points: Vec<(String, u64)> = match metric.data() {
+                AggregatedMetrics::U64(MetricData::Gauge(gauge)) => gauge
+                    .data_points()
+                    .map(|point| (labels(point.attributes()), point.value()))
+                    .collect(),
+                AggregatedMetrics::U64(MetricData::Sum(sum)) => sum
+                    .data_points()
+                    .map(|point| (labels(point.attributes()), point.value()))
+                    .collect(),
+                AggregatedMetrics::F64(MetricData::Gauge(gauge)) => gauge
+                    .data_points()
+                    // the ages of this test are whole seconds
+                    .map(|point| {
+                        let text = format!("{}={}", labels(point.attributes()), point.value());
+                        (text, 0)
+                    })
+                    .collect(),
+                _ => continue,
+            };
+            for (labels, value) in points {
+                found.insert(format!("{} {labels}", metric.name()), value);
+            }
+        }
+    }
+    found.retain(|name, _| name.starts_with("semaffore."));
+    found
+}
+
+fn want(rows: &[(&str, u64)]) -> BTreeMap<String, u64> {
+    rows.iter()
+        .map(|(name, value)| ((*name).to_owned(), *value))
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_state_of_the_relay_is_exported() {
+    let settings = Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: None,
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+        variables: Variables::default(),
+    };
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &settings,
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    sink.script([Err(UsageError::ReadOnly)]);
+    let flusher = Arc::new(Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        sink,
+        FlushSettings::default(),
+    ));
+    let registry = Arc::new(Registry::new());
+    let status = Arc::new(Status::new());
+    status.set_adapters(Stores(BTreeMap::new()), Some(Arc::clone(&flusher)));
+    metrics.observe_relay(&registry, &status, Arc::new(Noon));
+
+    // before the first pass there is no age
+    let start = [
+        ("semaffore.flagsets.refused ", 0),
+        ("semaffore.flagsets.served ", 0),
+        ("semaffore.flagsource.passes failed", 0),
+        ("semaffore.flagsource.passes ok", 0),
+        ("semaffore.reloads.rejected ", 0),
+        ("semaffore.usage.lost usage,valkey", 0),
+        ("semaffore.usage.queued usage,valkey", 0),
+    ];
+    assert_eq!(exported(&metrics, &exporter), want(&start));
+
+    let mut report = LoadReport::default();
+    report.tally.passes = 3;
+    report.tally.failures = 2;
+    report.tally.last_pass = Some(Timestamp::from_second(1_000_000).unwrap());
+    report.place.invalid_count = 4;
+    report.sets = vec![SetReport {
+        name: "main".to_owned(),
+        flags: 1,
+        rejected: 0,
+        api_keys: 1,
+        segments: None,
+    }];
+    status.publish_report(report);
+    status.count_rejected_reload(Timestamp::from_second(1_000_001).unwrap());
+    ledger
+        .retain("main", std::iter::once("banner"))
+        .count("banner", 1);
+    flusher.flush(&ManualWaiter::new()).await;
+    let failure = [RuleFailure {
+        rule_index: 0,
+        limit: false,
+    }];
+    let log = registry.rule_failure_log();
+    log.note("main", "banner", &failure);
+    log.note("main", "banner", &failure);
+
+    let after = [
+        ("semaffore.flagsets.refused ", 4),
+        ("semaffore.flagsets.served ", 1),
+        ("semaffore.flagsource.last_pass.age =90", 0),
+        ("semaffore.flagsource.passes failed", 2),
+        ("semaffore.flagsource.passes ok", 3),
+        ("semaffore.reloads.rejected ", 1),
+        ("semaffore.rules.failures banner,main", 2),
+        ("semaffore.usage.lost usage,valkey", 0),
+        ("semaffore.usage.queued usage,valkey", 1),
+    ];
+    assert_eq!(exported(&metrics, &exporter), want(&after));
+
+    // at the cap: the flags over it share one series
+    for flag in 0..=MAX_FLAG_SERIES {
+        log.note("main", &format!("f{flag}"), &failure);
+    }
+    let found = exported(&metrics, &exporter);
+    let rules: Vec<(&String, &u64)> = found
+        .iter()
+        .filter(|(name, _)| name.starts_with("semaffore.rules.failures"))
+        .collect();
+    assert_eq!(rules.len(), MAX_FLAG_SERIES + 1, "{rules:?}");
+    assert_eq!(found["semaffore.rules.failures true"], 2);
+}
