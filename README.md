@@ -106,7 +106,8 @@ in semaphore: a slash ends it when it has none, so `prefix: team` holds nothing 
 
 What the store credentials must allow:
 
-- a `key:` source or entry is read without a listing: read the object (S3 `s3:GetObject`);
+- a `key:` entry, of the `flags` block or of a flag set file, is read without a listing: read the object (S3
+  `s3:GetObject`). A source of `flagSets.sources` takes a `prefix` only, not a `key`;
 - a `prefix:` source or entry is listed, then read: list the bucket and read the objects (`s3:ListBucket`,
   `s3:GetObject`).
 
@@ -487,9 +488,12 @@ warning: flags/search.yaml: unknown key ranking.defaultRul is ignored
 It tells the problems of the flag set files and of the files they name, the flag set files that lose a name, API key
 or public flag key to another one (both as `/info` lists them), and, as warnings, the keys that are ignored and the
 OpenTelemetry settings that are not supported. A rule that uses a segment nobody defines and a segment definition that
-is rejected are warnings, in the words of the start. A file may have more faults than are told: a file that does not decode
-tells the first one, a segments file the first bad definition, a flag set file that loses its name is not read further,
-and only the first ten unknown keys of a file are told. So run it again after a fix. A key that no field knows is named
+is rejected are warnings, in the words of the start. A file that does not decode has each flag and each segment definition judged on its own,
+so a fault of one hides no fault of another; the files that a refused flag set file names are looked at too. A rejected
+definition is also told by its file, line and key path. A file may still have more faults than are told: at most 20 of
+one flag, definition or flag set file (a line says when there are more), a flag or definition with a value that does not
+decode is not checked against every rule, a flag set file that loses its name is not read further, and only the first
+ten unknown keys of a file are told. So run it again after a fix. A key that no field knows is named
 as semaphore names it, so do not write a secret where a key name belongs. Control characters from a file are shown
 escaped. The `SEMAPHORE_*` overrides apply as at a start.
 

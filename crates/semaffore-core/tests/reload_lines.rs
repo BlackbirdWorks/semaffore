@@ -207,7 +207,7 @@ async fn the_lines_of_a_pass_carry_its_ids_and_its_source_counts_it() {
     let text = written.text();
     let line = text
         .lines()
-        .find(|line| line.contains("could not be listed"))
+        .find(|line| line.contains("has never been read"))
         .unwrap();
     let ids = format!("trace_id={} span_id={}", "ab".repeat(16), "cd".repeat(8));
     assert!(line.contains(&ids), "{line}");
