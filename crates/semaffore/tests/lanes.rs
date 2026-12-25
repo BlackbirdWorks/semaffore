@@ -3446,9 +3446,8 @@ async fn a_loser_serves_the_content_from_before_the_loss() {
             winner: "name: z\napiKeys: [$OTHER]\nflags:\n  - key: w.yaml\n",
             losing: None,
             same_place: true,
-            // semaphore serves 2 here; a place keeps one content for a name, which the winner had: nothing is served,
-            // never the winner's flags under the loser's key
-            want: None,
+            // each file keeps its own content: the loser's, never the winner's flags under the loser's key
+            want: Some(2),
         },
         Case {
             name: "an API key, in one place",
