@@ -1188,7 +1188,10 @@ struct Written(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for Written {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -1228,6 +1231,9 @@ async fn a_flush_runs_inside_its_own_span() {
         u64::from_be_bytes(link.span_id())
     );
     assert_eq!(lines.len(), 2, "{text}");
-    assert!(lines[0].contains("in the sink") && lines[0].contains(&ids), "{text}");
+    assert!(
+        lines[0].contains("in the sink") && lines[0].contains(&ids),
+        "{text}"
+    );
     assert!(!lines[1].contains("trace_id"), "{text}");
 }

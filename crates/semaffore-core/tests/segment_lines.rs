@@ -18,7 +18,10 @@ struct Written(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for Written {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
@@ -60,9 +63,7 @@ async fn flag_set(setup: &SegmentSetup) -> Arc<Segments> {
 }
 
 async fn ask(segments: &Segments, name: &str, id: &str) {
-    segments
-        .prefetch_traced(&[(name, id)], &Trace::off())
-        .await;
+    segments.prefetch_traced(&[(name, id)], &Trace::off()).await;
 }
 
 #[tokio::test]
@@ -113,11 +114,7 @@ async fn a_segment_tells_of_a_long_id_and_of_its_absence_once_for_all_flag_sets(
     for (step, put, want) in [
         ("missing", false, missing),
         ("still missing", false, vec![]),
-        (
-            "found",
-            true,
-            vec![format!("INFO {BACK} segment=\"look\"")],
-        ),
+        ("found", true, vec![format!("INFO {BACK} segment=\"look\"")]),
         ("still found", true, vec![]),
     ] {
         if put {

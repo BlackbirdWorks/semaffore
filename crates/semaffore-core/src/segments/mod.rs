@@ -36,7 +36,10 @@ use lru::ShardedLru;
 
 pub use breaker::{Breaker, BreakerState, BreakerTuning, Outcome};
 pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
-pub use info::{ConnectionCounts, connection_counts, Bindings, HeldSets, SegmentStates, SnapshotState, Stores, VersionSource};
+pub use info::{
+    Bindings, ConnectionCounts, HeldSets, SegmentStates, SnapshotState, Stores, VersionSource,
+    connection_counts,
+};
 pub use lru::Lru;
 pub use meta::{ConnState, ConnStates, Due, Plan};
 pub use probe::{MAX_INIT_PROBES, PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
@@ -188,7 +191,7 @@ impl OversizeLog {
         let nanos = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX - 1);
         let now = nanos(clock.elapsed());
         let last = self.last.load(Ordering::Relaxed);
-        if last != 0 && now.saturating_sub(last - 1) < nanos(OVERSIZE_LOG_INTERVAL) {
+        if last != 0 && now.saturating_sub(last.saturating_sub(1)) < nanos(OVERSIZE_LOG_INTERVAL) {
             return;
         }
         let taken = self.last.compare_exchange(
@@ -2161,15 +2164,9 @@ impl Segments {
                     seg.epoch.load(Ordering::Acquire) == miss.epoch
                 });
             }
-            Self::note_absent(
-                &miss.segment,
-                seg,
-                state,
-                absent.get(at) == Some(&true),
-            );
+            let missing = Self::note_absent(&miss.segment, seg, state, absent.get(at));
             // a missing set is a healthy answer only while its call succeeded (semaphore `deliver`)
-            let failed = state == SegmentState::Unknown
-                && (call_failed || !absent.get(at).copied().unwrap_or(false));
+            let failed = state == SegmentState::Unknown && (call_failed || !missing);
             // after the cache has it, so a lookup that finds no flight finds the answer
             if let Some(lead) = &miss.lead {
                 lead.publish(Told {
@@ -2191,18 +2188,25 @@ impl Segments {
     /// The line when the store changes its answer for a segment: a warning when it is first found missing (with
     /// `missingKey` `unknown`, so its lookups stay unknown), an info line when it is found again (semaphore
     /// `noteAbsent`). One line for each change of a segment, however many flag sets hold it. It carries no id.
-    fn note_absent(name: &str, seg: &LookupSegment, state: SegmentState, missing: bool) {
+    /// Returns whether the set of this lookup was missing.
+    fn note_absent(
+        name: &str,
+        seg: &LookupSegment,
+        state: SegmentState,
+        missing: Option<&bool>,
+    ) -> bool {
+        let missing = missing == Some(&true);
         // an answer that is unknown for another reason says nothing of the set
         let absent = match (state, missing) {
             (SegmentState::Unknown, true) => true,
-            (SegmentState::Unknown, false) => return,
+            (SegmentState::Unknown, false) => return missing,
             (SegmentState::Member | SegmentState::NotMember, _) => false,
         };
         // the common case writes nothing: one load
         if seg.absent.load(Ordering::Relaxed) == absent
             || seg.absent.swap(absent, Ordering::Relaxed) == absent
         {
-            return;
+            return missing;
         }
         if absent {
             tracing::warn!(
@@ -2216,6 +2220,7 @@ impl Segments {
                 "a segment that was missing exists in the store again"
             );
         }
+        missing
     }
 
     /// Lets an open breaker probe at once when the store has opened its lost connection again since the breaker last

@@ -617,7 +617,11 @@ async fn a_refused_key_builds_no_line_below_debug() {
 #[test]
 fn a_list_attribute_is_written_as_semaphore_writes_a_string_slice() {
     for (name, format, want) in [
-        ("json", LogFormat::Json, r#""flagSetCount":2,"flagSets":["pub","s00"]"#),
+        (
+            "json",
+            LogFormat::Json,
+            r#""flagSetCount":2,"flagSets":["pub","s00"]"#,
+        ),
         ("logfmt", LogFormat::Text, "flagSetCount=2 flagSets=pub,s00"),
     ] {
         let sink = Sink::default();

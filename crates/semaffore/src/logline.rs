@@ -185,9 +185,9 @@ where
                 if span.name() != IDS_SPAN {
                     return None;
                 }
-                let extensions = span.extensions();
-                let fields = extensions.get::<FormattedFields<N>>()?;
-                serde_json::from_str::<Ids>(&fields.fields).ok()
+                span.extensions()
+                    .get::<FormattedFields<N>>()
+                    .and_then(|fields| serde_json::from_str::<Ids>(&fields.fields).ok())
             })
         });
         let span = ids.map(|ids| {

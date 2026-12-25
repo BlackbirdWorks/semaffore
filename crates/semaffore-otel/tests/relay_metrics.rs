@@ -9,11 +9,11 @@ use std::time::Duration;
 use jiff::Timestamp;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
+use semaffore_config::{Layout, MissingKey, SegmentOnError};
 use semaffore_core::calls::Call;
 use semaffore_core::flush::{FlushSettings, Flusher};
 use semaffore_core::report::{LoadReport, SetReport};
 use semaffore_core::rulefail::MAX_FLAG_SERIES;
-use semaffore_config::{Layout, MissingKey, SegmentOnError};
 use semaffore_core::segments::{LookupSpec, Normalize, Segments, Stores};
 use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_core::trace::Trace;
@@ -296,10 +296,7 @@ async fn the_segment_counts_are_exported_by_connection() {
             String::new(),
             registry.rule_failure_log(),
         )
-        .with_segments(
-            BTreeMap::new(),
-            Some(SegmentsHandle(Arc::clone(&segments))),
-        )
+        .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))))
     });
     registry.store(Snapshot::new(flag_sets.into()));
     metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(Epoch));

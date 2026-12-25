@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use super::{
-    BreakerState, ConnState, FileId, SdkMeta, SegmentConflict, Segments, SnapshotSegment, SnapshotVersion,
-    Store,
+    BreakerState, ConnState, FileId, SdkMeta, SegmentConflict, Segments, SnapshotSegment,
+    SnapshotVersion, Store,
 };
 
 /// The segment stores of the connections, by name.
