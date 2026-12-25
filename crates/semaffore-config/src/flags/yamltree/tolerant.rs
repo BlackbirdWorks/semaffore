@@ -9,7 +9,7 @@ use serde::de;
 
 use super::{
     Id, MAX_DEPTH, MAX_FAULTS, Marked, Node, Notes, Part, Reader, Scalar, ScalarStyle, Tree,
-    Values, told_fault, whole_fault,
+    Values, shown_keys, told_fault, whole_fault,
 };
 use crate::error::{ConfigError, YamlError};
 use crate::rules::{Tolerant, written_places};
@@ -30,7 +30,7 @@ enum At {
 }
 
 impl At {
-    fn below(self, step: &str) -> Self {
+    fn below(self, step: schema::Step<'_>) -> Self {
         match self {
             Self::Known(node) => node.below(step).map_or(Self::Cut, Self::Known),
             Self::Free | Self::Cut => self,
@@ -332,9 +332,7 @@ impl<'t> Reading<'t> {
 
     fn line_of(&self, mut marked: Marked) -> String {
         // names of the bootstrap file can hold a secret
-        for step in &mut marked.path {
-            *step = shown_key(step);
-        }
+        shown_keys(&mut marked.path);
         let schema = self.tree.schema;
         written_places(&told_fault(marked, true, schema).to_string(), &self.places)
     }
@@ -639,25 +637,25 @@ fn says_kind(item: &Item, kinds: &[&str]) -> bool {
 /// The path of `item` below `path` as it may be told, and where that is in the schema: the path stops above a key that
 /// is not told.
 fn here_of((path, at): (&str, At), item: &Item, hidden: bool) -> (String, At) {
-    let step = item
-        .key
-        .as_ref()
-        .map_or_else(|| format!("[{}]", item.at), |(name, _)| name.clone());
-    let below = at.below(&step);
+    let below = at.below(
+        item.key
+            .as_ref()
+            .map_or(schema::Step::Item, |(name, _)| schema::Step::Key(name)),
+    );
     if matches!(below, At::Cut) {
         return (path.to_owned(), below);
     }
     // names of the bootstrap file can hold a secret
     let here = match &item.key {
-        Some(_) => {
-            let name = if hidden { shown_key(&step) } else { step };
+        Some((key, _)) => {
+            let name = if hidden { shown_key(key) } else { key.clone() };
             if path.is_empty() {
                 name
             } else {
                 format!("{path}.{name}")
             }
         }
-        None => format!("{path}{step}"),
+        None => format!("{path}[{}]", item.at),
     };
     (here, below)
 }

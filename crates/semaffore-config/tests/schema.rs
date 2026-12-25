@@ -195,6 +195,36 @@ fn keys_below_a_mistyped_setting_and_under_schema_words_are_never_told() {
     }
 }
 
+/// A key spelled like a list index, a number or a path is a key all the same: below a value it is not told.
+#[test]
+fn keys_spelled_like_indices_or_paths_are_never_told() {
+    let cases = [
+        ("[0]", "[0]"),
+        ("[7351]", "7351"),
+        ("7352", "7352"),
+        ("zz[7353]", "7353"),
+        ("zz7354.b", "7354"),
+        ("zz7355: b", "7355"),
+    ];
+    let places = [
+        "password: {fromEnv: @}",
+        "password: {fromEnv: {a: @}}",
+        "password: @",
+        "path: @",
+        "path: [@]",
+    ];
+    for (key, told_as) in cases {
+        let twice = format!("{{\"{key}\": 1, \"{key}\": 2}}");
+        // the element of the list is told as `[0]` itself
+        for place in places.iter().filter(|it| key != "[0]" || !it.contains("[@]")) {
+            let place = place.replace('@', &twice);
+            let document = format!("{{version: 2, connections: {{v: {{type: valkey, {place}}}}}}}");
+            let told = told(&document, BOOTSTRAP);
+            assert!(!told.contains(told_as), "{document}\n{told}");
+        }
+    }
+}
+
 fn way(place: &Place) -> String {
     let steps = place.steps.iter().map(|step| match step {
         Step::Key(name) => name,

@@ -5,6 +5,16 @@
 //! and no finding names it. A setting that is missing here loses only its name in a finding; `tests/schema.rs` holds
 //! each struct of the table against the field list of the reader.
 
+/// One step from a value of a document to one below it. A key is a key however it is spelled: `[0]` as a key is not
+/// the first element of a list.
+#[derive(Debug, Clone, Copy)]
+pub enum Step<'a> {
+    /// The value under this key of a mapping.
+    Key(&'a str),
+    /// An element of a list.
+    Item,
+}
+
 /// One value of a document.
 #[derive(Debug)]
 pub enum Node {
@@ -27,31 +37,32 @@ pub enum Node {
 }
 
 impl Node {
-    /// The value one `step` below this one, a key or an index such as `[0]`; `None` for a key that must not be told.
+    /// The value one `step` below this one; `None` for a key that must not be told.
     ///
     /// # Examples
     ///
     /// ```
-    /// use semaffore_config::schema::BOOTSTRAP;
+    /// use semaffore_config::schema::{BOOTSTRAP, Step};
     ///
-    /// let connections = BOOTSTRAP.below("connections");
-    /// let password = connections.and_then(|it| it.below("mine")?.below("password"));
-    /// assert!(password.is_some_and(|it| it.below("anything").is_none()));
+    /// let connections = BOOTSTRAP.below(Step::Key("connections"));
+    /// let password = connections.and_then(|it| it.below(Step::Key("mine"))?.below(Step::Key("password")));
+    /// assert!(password.is_some_and(|it| it.below(Step::Key("[0]")).is_none()));
     /// ```
     #[must_use]
-    pub fn below(&'static self, step: &str) -> Option<&'static Self> {
-        let index = step
-            .strip_prefix('[')
-            .and_then(|rest| rest.strip_suffix(']'))
-            .is_some_and(|at| !at.is_empty() && at.bytes().all(|b| b.is_ascii_digit()));
+    pub fn below(&'static self, step: Step<'_>) -> Option<&'static Self> {
+        let Step::Key(key) = step else {
+            // an index holds no data, wherever it stands
+            return match self {
+                Self::List(item) => Some(item),
+                Self::Value | Self::Struct { .. } | Self::Map(_) => Some(&VALUE),
+            };
+        };
         match self {
-            Self::List(item) if index => Some(item),
-            _ if index => Some(&VALUE),
             // a merge key stands for the mapping it is written in
-            Self::Struct { .. } if step == "<<" => Some(self),
+            Self::Struct { .. } if key == "<<" => Some(self),
             Self::Struct { fields, open, .. } => fields
                 .iter()
-                .find(|(name, _)| *name == step)
+                .find(|(name, _)| *name == key)
                 .map(|(_, node)| *node)
                 .or_else(|| open.then_some(&VALUE)),
             Self::Map(value) => Some(value),
@@ -61,7 +72,7 @@ impl Node {
 
     /// How many of the `steps`, outermost first, may be told.
     #[must_use]
-    pub fn told<'a>(&'static self, steps: impl IntoIterator<Item = &'a str>) -> usize {
+    pub fn told<'a>(&'static self, steps: impl IntoIterator<Item = Step<'a>>) -> usize {
         let mut at = self;
         steps
             .into_iter()

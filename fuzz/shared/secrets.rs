@@ -1,6 +1,6 @@
 //! The marker written where a bootstrap file holds a secret, in the right shape or a wrong one.
 
-use semaffore_config::schema::{BOOTSTRAP, Node};
+use semaffore_config::schema::{BOOTSTRAP, Node, Step};
 use yaml_serde::{Mapping, Value};
 
 use crate::marker::{MARKER, Marked};
@@ -41,11 +41,14 @@ pub fn nested_key(text: &str) -> Option<Marked> {
     let mut at = 0;
     values(&mut document, BOOTSTRAP, &mut |value| {
         if at == wanted {
+            // every other round, the key is spelled like a list index
+            let name = if form / 4 % 2 == 0 {
+                MARKER.to_owned()
+            } else {
+                format!("[{MARKER}]")
+            };
             let keyed = |inner: Value| {
-                Value::Mapping(Mapping::from_iter([(
-                    Value::String(MARKER.to_owned()),
-                    inner,
-                )]))
+                Value::Mapping(Mapping::from_iter([(Value::String(name.clone()), inner)]))
             };
             *value = match form % 4 {
                 0 => keyed(Value::Null),
@@ -73,10 +76,10 @@ fn values(value: &mut Value, node: &'static Node, visit: &mut impl FnMut(&mut Va
         Value::Mapping(map) => map
             .iter_mut()
             .filter(|(key, _)| key.as_str() != Some("<<"))
-            .filter_map(|(key, item)| Some((node.below(key.as_str()?)?, item)))
+            .filter_map(|(key, item)| Some((node.below(Step::Key(key.as_str()?))?, item)))
             .map(|(below, item)| values(item, below, visit))
             .sum(),
-        Value::Sequence(items) => match node.below("[0]") {
+        Value::Sequence(items) => match node.below(Step::Item) {
             Some(below) => items
                 .iter_mut()
                 .map(|item| values(item, below, visit))

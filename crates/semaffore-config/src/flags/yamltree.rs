@@ -93,12 +93,32 @@ pub(super) enum ReadError {
     Marked(Box<Marked>),
 }
 
+/// One step of a path that is told: a key and a list index stay apart however the key is spelled.
+#[derive(Debug, Clone)]
+enum PathStep {
+    Key(String),
+    Index(usize),
+}
+
+impl PathStep {
+    fn step(&self) -> schema::Step<'_> {
+        match self {
+            Self::Key(key) => schema::Step::Key(key),
+            Self::Index(_) => schema::Step::Item,
+        }
+    }
+
+    fn is_key(&self, name: &str) -> bool {
+        matches!(self, Self::Key(key) if key == name)
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Marked {
     error: ReadError,
     at: Option<(usize, usize)>,
     /// The steps of the path, innermost first.
-    path: Vec<String>,
+    path: Vec<PathStep>,
     flag: Option<String>,
     /// The innermost value the error came through.
     node: Option<Id>,
@@ -112,10 +132,10 @@ impl Marked {
         let mut outward = self.path.iter().rev().skip(1).step_by(2);
         outward
             .next()
-            .is_some_and(|step| step == "scheduledRollout")
+            .is_some_and(|step| step.is_key("scheduledRollout"))
             && outward
                 .next()
-                .is_some_and(|step| step == "scheduledRollout")
+                .is_some_and(|step| step.is_key("scheduledRollout"))
     }
 }
 
@@ -156,7 +176,7 @@ impl ReadError {
     }
 
     /// The error one step further out: the key or index that led to the node.
-    fn through(self, step: String) -> Self {
+    fn through(self, step: PathStep) -> Self {
         let mut marked = self.marked();
         marked.path.push(step);
         Self::Marked(Box::new(marked))
@@ -191,13 +211,22 @@ impl de::Error for ReadError {
 }
 
 /// The path of a marked error as `semaphore` writes it: keys joined by a dot, an index in brackets.
-fn path_text(steps: &[String]) -> String {
+fn path_text(steps: &[PathStep]) -> String {
     let mut text = String::new();
     for step in steps.iter().rev() {
-        if !text.is_empty() && !step.starts_with('[') {
-            text.push('.');
+        match step {
+            PathStep::Index(index) => {
+                text.push('[');
+                text.push_str(&index.to_string());
+                text.push(']');
+            }
+            PathStep::Key(key) => {
+                if !text.is_empty() {
+                    text.push('.');
+                }
+                text.push_str(key);
+            }
         }
-        text.push_str(step);
     }
     text
 }
@@ -1353,7 +1382,7 @@ impl<'de> de::SeqAccess<'de> for Items<'de> {
         if self.parent.tree.bootstrap && self.parent.tree.is_null(self.parent.tree.target(*id)) {
             return Err(ReadError::Decode("empty list entry".to_owned())
                 .at(self.parent.tree.place(*id))
-                .through(format!("[{index}]")));
+                .through(PathStep::Index(index)));
         }
         self.parent.tree.enter(Step::Index(index));
         let read = seed.deserialize(self.parent.child(*id, Values::Plain));
@@ -1362,7 +1391,7 @@ impl<'de> de::SeqAccess<'de> for Items<'de> {
             error
                 .in_node(*id)
                 .at(self.parent.tree.place(*id))
-                .through(format!("[{index}]"))
+                .through(PathStep::Index(index))
         })
     }
 
@@ -1419,7 +1448,7 @@ impl<'de> de::MapAccess<'de> for Entries<'de> {
             let error = error
                 .in_node(id)
                 .at(self.parent.tree.place(id))
-                .through(key.to_owned());
+                .through(PathStep::Key(key.to_owned()));
             if self.parent.depth == 0 {
                 error.in_flag(key)
             } else {
@@ -1467,14 +1496,16 @@ pub(super) struct Part {
     depth: usize,
     aliased: bool,
     /// The steps to it, innermost first.
-    path: Vec<String>,
+    path: Vec<PathStep>,
 }
 
 impl Part {
     /// Its place in the list it is an item of.
     fn index(&self) -> usize {
-        let step = self.path.first().map(|step| step.trim_matches(['[', ']']));
-        step.and_then(|step| step.parse().ok()).unwrap_or_default()
+        match self.path.first() {
+            Some(PathStep::Index(index)) => *index,
+            Some(PathStep::Key(_)) | None => 0,
+        }
     }
 }
 
@@ -1705,7 +1736,7 @@ impl Tree {
                         id,
                         depth: 1,
                         aliased,
-                        path: vec![name.to_owned()],
+                        path: vec![PathStep::Key(name.to_owned())],
                     };
                     (name.to_owned(), part)
                 })
@@ -1726,7 +1757,7 @@ impl Tree {
                 .enumerate()
                 .filter(|(_, id)| !self.is_null(self.target(**id)))
                 .map(|(index, id)| {
-                    let mut path = vec![format!("[{index}]")];
+                    let mut path = vec![PathStep::Index(index)];
                     path.extend(list.path.iter().cloned());
                     Part {
                         id: *id,
@@ -1752,6 +1783,15 @@ impl Tree {
     }
 }
 
+/// Each key of `path` as [`shown_key`] allows.
+fn shown_keys(path: &mut [PathStep]) {
+    for step in path {
+        if let PathStep::Key(key) = step {
+            *key = shown_key(key);
+        }
+    }
+}
+
 /// A fault of a file that is read with its reason told: the path, the reason without the value, and the place.
 fn told_fault(
     mut marked: Marked,
@@ -1760,14 +1800,12 @@ fn told_fault(
 ) -> ConfigError {
     // names of the bootstrap file can hold a secret (`password:value`); flag keys keep their `:`
     if bootstrap {
-        for step in &mut marked.path {
-            *step = shown_key(step);
-        }
+        shown_keys(&mut marked.path);
     }
     let mut message = path_text(&marked.path);
     let mut told = YamlError::told(&message, &marked.error.to_string());
     let kept = schema.map_or(marked.path.len(), |root| {
-        root.told(marked.path.iter().rev().map(String::as_str))
+        root.told(marked.path.iter().rev().map(PathStep::step))
     });
     if kept < marked.path.len() {
         // innermost first: what is kept is the tail
@@ -2052,16 +2090,16 @@ impl Tree {
         (key, hidden): (Id, bool),
     ) -> (String, bool) {
         let name = |step: Step| match step {
-            Step::Index(at) => format!("[{at}]"),
+            Step::Index(at) => PathStep::Index(at),
             Step::Key(key) => {
                 let Some(Node::Scalar(scalar)) = self.nodes.get(self.target(key)) else {
-                    return String::new();
+                    return PathStep::Key(String::new());
                 };
-                if hidden {
+                PathStep::Key(if hidden {
                     shown_key(&scalar.text)
                 } else {
                     scalar.text.chars().take(MAX_UNKNOWN_PATH_BYTES).collect()
-                }
+                })
             }
         };
         let mut path = vec![name(Step::Key(key))];
@@ -2071,7 +2109,7 @@ impl Tree {
             at = parent;
         }
         let kept = self.schema.map_or(path.len(), |root| {
-            root.told(path.iter().rev().map(String::as_str))
+            root.told(path.iter().rev().map(PathStep::step))
         });
         let cut = kept < path.len();
         let kept = path.split_off(path.len().saturating_sub(kept));
