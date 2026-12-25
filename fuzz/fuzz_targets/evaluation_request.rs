@@ -107,7 +107,7 @@ fn flag_set(name: &str, api_keys: Vec<ApiKey>, failures: &Arc<RuleFailureLog>) -
         .collect();
     let flags = flags
         .into_iter()
-        .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries))))
+        .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries)).into()))
         .collect();
     FlagSetState::shared(
         name.to_owned(),
