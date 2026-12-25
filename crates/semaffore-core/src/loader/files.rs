@@ -410,34 +410,40 @@ impl Loader {
         let of = set_id(Some((&id.0, &id.1)));
         self.restored.remove(&of);
         self.unclaimed.remove(&of);
-        self.taken.retain(|_, (file, _)| file != id);
+        for (_, file, entry) in self.sets.each_mut() {
+            if file.as_ref() == Some(id) {
+                entry.taken = None;
+            }
+        }
         let restored = &mut self.restored_records;
         let gone = restored.iter().filter(|(_, record)| record.id == of);
         let mut names: Vec<String> = gone.map(|(name, _)| name.clone()).collect();
         restored.retain(|_, record| record.id != of);
-        let served = self.served_place.iter();
+        let served = self.sets.holders();
         names.extend(
             served
-                .filter(|(_, (_, from))| from.as_ref() == Some(id))
-                .map(|(name, _)| name.clone()),
+                .filter(|(_, from, entry)| entry.place.is_some() && from.as_ref() == Some(id))
+                .map(|(name, ..)| name.to_owned()),
         );
         for name in &names {
-            self.served.remove(name);
+            if let Some(entry) = self.sets.held_mut(name) {
+                entry.state = None;
+            }
         }
         let revoked = self.revoked_names.entry(id.clone()).or_default();
         for name in names {
-            let kept = self.built_segments.get(&name).map(|provider| {
-                let files = self
+            let kept = self.sets.held(&name).and_then(|entry| {
+                let files = entry
                     .good
-                    .get(&name)
+                    .as_ref()
                     .map_or_else(BTreeMap::new, |good| good.segments.clone());
-                let mut provider = provider.clone();
+                let mut provider = entry.segments.clone()?;
                 provider.keyed |= files.values().any(|copy| copy.keyed);
-                KeptSegments {
+                Some(KeptSegments {
                     provider,
-                    ids: self.segment_ids.get(&name).cloned().unwrap_or_default(),
+                    ids: entry.segment_ids.clone().unwrap_or_default(),
                     files,
-                }
+                })
             });
             // what an earlier revocation kept stays: nothing of this file was served since
             let slot = revoked.entry(name).or_default();
@@ -629,7 +635,8 @@ impl Loader {
         }
         let file = (connection.to_owned(), key.to_owned());
         let restored = self.restored.get(&set_id(Some((connection, key)))).cloned();
-        let taken = self.taken.values().any(|(of, _)| *of == file);
+        let mut held = self.sets.holders();
+        let taken = held.any(|(_, of, entry)| entry.taken.is_some() && of.as_ref() == Some(&file));
         if (restored.is_some() || taken)
             && let Some(problem) = self.pass.problems.get_mut(&label(&file))
         {

@@ -164,8 +164,8 @@ impl Loader {
         now: i128,
     ) -> Option<&FlagSetState> {
         let unkept = self.unkept(&def.name).map(|pending| &pending.state);
-        self.served
-            .get(&def.name)
+        self.sets
+            .state(&def.name)
             .into_iter()
             .chain(unkept)
             .find(|held| {
@@ -226,8 +226,8 @@ impl Loader {
 
     /// What was taken over for the flag set file that `def` comes from: no other definition of the name gets it.
     pub(super) fn taken_of(&self, def: &SetDef) -> Option<&[FileCopy]> {
-        let (file, copies) = self.taken.get(&def.name)?;
-        (def.file.as_ref() == Some(file)).then_some(copies.as_slice())
+        let (file, entry) = self.sets.get(&def.name)?;
+        (file.is_some() && def.file == *file).then_some(entry.taken.as_deref()?)
     }
 
     /// A build that the request limit did not cut and whose listings all worked says which files the flag set file
@@ -242,20 +242,25 @@ impl Loader {
         if partial || def.standing != Standing::Current {
             return;
         }
-        if let Some((file, copies)) = self.taken.get_mut(&def.name)
-            && def.file.as_ref() == Some(file)
+        let held = self.held_of(def).is_some();
+        let Some(file) = self.sets.get(&def.name).map(|(file, _)| file.clone()) else {
+            return;
+        };
+        let Some(entry) = self.sets.held_mut(&def.name) else {
+            return;
+        };
+        if let Some(copies) = &mut entry.taken
+            && def.file == file
         {
             copies.retain(|copy| files.contains(&copy.id));
         }
         // semaphore `forgetUnnamed`: the content of a flag file that left the definition never serves again
-        if let Some(good) = self.good.get_mut(&def.name) {
+        if let Some(good) = &mut entry.good {
             good.flags.retain(|id, _| files.contains(id));
         }
         // nor is it handed on to a place that takes the flag set over, when the set goes on with what it served
-        if self.held_of(def).is_some()
-            && let Some(served) = self.served_files.get_mut(&def.name)
-        {
-            served.retain(|id| files.contains(id));
+        if held {
+            entry.files.retain(|id| files.contains(id));
         }
     }
 
@@ -272,8 +277,11 @@ impl Loader {
             if !seen.insert(&def.name) || def.reads_under_keys() || !self.holds_keyed(&def.name) {
                 continue;
             }
-            let from = self.served_place.get(&def.name);
-            let from = from.and_then(|(_, file)| file.as_ref());
+            let from = self
+                .sets
+                .get(&def.name)
+                .filter(|(_, held)| held.place.is_some());
+            let from = from.and_then(|(file, _)| file.as_ref());
             let yielded = defs.iter().any(|other| {
                 other.name == def.name
                     && other.file != def.file
@@ -291,16 +299,17 @@ impl Loader {
 
     /// Is anything read under API keys held for the flag set?
     pub(super) fn holds_keyed(&self, name: &str) -> bool {
-        let served = self.served.get(name);
-        let taken = self.taken.get(name);
+        let held = self.sets.held(name);
+        let served = held.and_then(|entry| entry.state.as_ref());
+        let taken = held.and_then(|entry| entry.taken.as_ref());
         let revoked = self
             .revoked_names
             .values()
             .filter_map(|sets| sets.get(name)?.as_ref());
         served.is_some_and(|state| !state.api_keys.is_empty())
-            || self.good.get(name).is_some_and(Good::keyed)
-            || self.built_segments.get(name).is_some_and(|p| p.keyed)
-            || taken.is_some_and(|(_, copies)| copies.iter().any(|copy| copy.content.keyed()))
+            || self.sets.good(name).is_some_and(Good::keyed)
+            || self.sets.segments(name).is_some_and(|p| p.keyed)
+            || taken.is_some_and(|copies| copies.iter().any(|copy| copy.content.keyed()))
             || self
                 .pending
                 .of(name)
@@ -310,13 +319,19 @@ impl Loader {
 
     pub(super) fn forget_content(&mut self, def: &SetDef) {
         let name = &def.name;
-        let mut ids = self.served_files.remove(name).unwrap_or_default();
-        ids.extend(self.segment_ids.remove(name).into_iter().flatten());
-        if let Some(good) = self.good.remove(name) {
-            ids.extend(good.flags.into_keys().chain(good.segments.into_keys()));
-        }
-        if let Some((_, copies)) = self.taken.remove(name) {
-            ids.extend(copies.into_iter().map(|copy| copy.id));
+        let mut ids = BTreeSet::new();
+        if let Some(entry) = self.sets.held_mut(name) {
+            let entry = std::mem::take(entry);
+            ids = entry.files;
+            ids.extend(entry.segment_ids.into_iter().flatten());
+            if let Some(good) = entry.good {
+                ids.extend(good.flags.into_keys().chain(good.segments.into_keys()));
+            }
+            ids.extend(entry.taken.into_iter().flatten().map(|copy| copy.id));
+            // the date stays: it is `/info`'s of the name, not content
+            if let Some(held) = self.sets.held_mut(name) {
+                held.modified = entry.modified;
+            }
         }
         // a build that waits for the gather was made from the same content
         self.pending.retain(|_, pending| {
@@ -330,11 +345,6 @@ impl Loader {
         for id in &ids {
             self.objects.forget(id);
         }
-        self.served.remove(name);
-        self.served_place.remove(name);
-        self.served_objects.remove(name);
-        self.built_segments.remove(name);
-        self.entry_objects.remove(name);
         self.restored_records.remove(name);
         if let Some((connection, key)) = &def.file {
             self.restored.remove(&set_id(Some((connection, key))));
@@ -358,7 +368,8 @@ impl Loader {
         };
         let copies = copies.to_vec();
         for FileCopy { id, content } in copies {
-            let good = self.good.entry(def.name.clone()).or_default();
+            let good = &mut self.sets.entry(&def.name, &def.file).good;
+            let good = good.get_or_insert_default();
             match content {
                 Copied::Flags(cached) => {
                     if let Some(unknown) = cached.unknown.clone() {
@@ -620,9 +631,12 @@ impl Loader {
 
     /// The files of a flag set that is not read stay: their last good content stands in when it is read again.
     pub(super) fn touch_held(&mut self, set: &str) {
-        let served = self.served_files.get(set).into_iter().flatten();
-        let listed = self.segment_ids.get(set).into_iter().flatten();
-        self.touched.extend(served.chain(listed).cloned());
+        let Some(entry) = self.sets.held(set) else {
+            return;
+        };
+        let listed = entry.segment_ids.iter().flatten();
+        self.touched
+            .extend(entry.files.iter().chain(listed).cloned());
     }
 
     /// The flag set keeps what it served; one that never served claims its keys.
@@ -631,7 +645,7 @@ impl Loader {
             .held_of(def)
             .and_then(|held| rekeyed(held, &def.api_keys))
         {
-            self.served.insert(def.name.clone(), held.clone());
+            self.sets.entry(&def.name, &def.file).state = Some(held.clone());
             serve_state(def, held, entries);
         } else {
             entries.push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));
@@ -717,7 +731,7 @@ impl Loader {
         // every way of settling a flag set pushes exactly one entry
         if let Some(entry) = entries.last_mut().filter(|entry| entry.unkept.is_none()) {
             // what stands in names its own unknown fields, not those of content that is not served
-            entry.unknown = match self.good.get(&def.name) {
+            entry.unknown = match self.sets.good(&def.name) {
                 Some(good) if entry.state.is_some() => good.unknown(),
                 _ => unknown,
             };

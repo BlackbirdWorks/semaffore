@@ -490,9 +490,13 @@ impl Loader {
                 .map(|info| (connection.to_owned(), info.key.clone()))
                 .collect(),
         );
-        self.taken.retain(|_, ((of, key), _)| {
-            of == connection && listed.iter().any(|info| info.key == *key)
-        });
+        for (_, file, entry) in self.sets.each_mut() {
+            if let Some((of, key)) = file
+                && !(of == connection && listed.iter().any(|info| info.key == *key))
+            {
+                entry.taken = None;
+            }
+        }
         self.forget_restored(listed, connection);
     }
 
@@ -541,8 +545,11 @@ impl Loader {
                             let named = file.name.clone().filter(|n| !n.is_empty());
                             let named = named.unwrap_or_else(|| stem(&info.key));
                             // the file defines another flag set now: what was taken over for it stands in for nothing
-                            self.taken
-                                .retain(|name, (of, _)| *of != read || *name == named);
+                            for (name, of, entry) in self.sets.each_mut() {
+                                if of.as_ref() == Some(&read) && name != named {
+                                    entry.taken = None;
+                                }
+                            }
                             let (object_version, modified) = self.stamp_of_set(&read, info);
                             found.push(SetDef {
                                 name: named,

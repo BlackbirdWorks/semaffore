@@ -169,16 +169,21 @@ impl Loader {
     /// A flag set that left is forgotten.
     pub(super) fn forget_sets(&mut self, names: &BTreeMap<String, Option<ObjectId>>) {
         self.announced.retain(|name, _| names.contains_key(name));
-        let taken = &self.taken;
+        let taken: BTreeSet<String> = self
+            .sets
+            .holders()
+            .filter(|(_, _, entry)| entry.taken.is_some())
+            .map(|(name, ..)| name.to_owned())
+            .collect();
         let files = &self.set_files;
         // until the file reads well and serves again: a version refused for something else does not undo the
         // revocation, and a repaired set may not be served at once
-        let (served, served_place) = (&self.served, &self.served_place);
+        let sets = &self.sets;
         self.revoked_names.retain(|id, _| {
             let repaired = || {
-                served_place
-                    .iter()
-                    .any(|(name, (_, from))| from.as_ref() == Some(id) && served.contains_key(name))
+                sets.holders().any(|(_, from, entry)| {
+                    entry.place.is_some() && from.as_ref() == Some(id) && entry.state.is_some()
+                })
             };
             files
                 .get(id)
@@ -189,26 +194,24 @@ impl Loader {
             .values()
             .flat_map(BTreeMap::keys)
             .collect();
-        self.modified
-            .retain(|name, _| names.contains_key(name) || taken.contains_key(name));
         // a restored flag set that no listing has denied keeps its state, to stand in for its file
         let restored = &self.restored_records;
-        let stays = |name: &String| {
+        let stays = |name: &str| {
             names.contains_key(name)
                 || restored.contains_key(name)
-                || taken.contains_key(name)
-                || revoked.contains(name)
+                || taken.contains(name)
+                || revoked.iter().any(|kept| *kept == name)
         };
-        self.served.retain(|name, _| stays(name));
-        self.served_place.retain(|name, _| stays(name));
-        self.served_objects.retain(|name, _| stays(name));
-        self.served_files.retain(|name, _| stays(name));
-        self.good.retain(|name, _| stays(name));
+        self.sets.retain(stays);
+        for (name, _, entry) in self.sets.each_mut() {
+            if !names.contains_key(name) && !taken.contains(name) {
+                entry.modified = None;
+            }
+            if !names.contains_key(name) && !revoked.iter().any(|kept| *kept == name) {
+                entry.segment_ids = None;
+            }
+        }
         self.declared.retain(|name, _| stays(name));
-        self.segment_ids
-            .retain(|name, _| names.contains_key(name) || revoked.contains(name));
-        self.built_segments.retain(|name, _| stays(name));
-        self.entry_objects.retain(|name, _| stays(name));
         self.warned_undefined.retain(|name, _| stays(name));
         self.told_rejected.retain(|name, _| stays(name));
         self.told_unusable.retain(|(name, _)| stays(name));
@@ -252,12 +255,8 @@ impl Loader {
                 .flat_map(|record| &record.objects)
                 .map(|o| (o.connection.clone(), o.key.clone())),
         );
-        touched.extend(
-            self.taken
-                .values()
-                .flat_map(|(_, copies)| copies)
-                .map(|copy| copy.id.clone()),
-        );
+        let taken = self.sets.all().filter_map(|entry| entry.taken.as_ref());
+        touched.extend(taken.flatten().map(|copy| copy.id.clone()));
         let set_files = &self.set_files;
         self.objects
             .retain_touched(&touched, |id| set_files.contains_key(id));
@@ -282,10 +281,11 @@ impl Loader {
         if def.standing == Standing::BadKeys {
             return None;
         }
-        match self.served_place.get(&def.name) {
+        let (from, entry) = self.sets.get(&def.name)?;
+        match entry.place {
             // what is held stands in only for the flag set file it came from (semaphore keeps `lastGood` by file)
-            Some((place, from)) if *place == def.place && (from.is_none() || *from == def.file) => {
-                self.served.get(&def.name)
+            Some(place) if place == def.place && (from.is_none() || *from == def.file) => {
+                entry.state.as_ref()
             }
             _ => None,
         }
@@ -426,8 +426,9 @@ impl Loader {
             .started
             .map_or(i128::MIN, jiff::Timestamp::as_nanosecond);
         let served = self
-            .good
-            .values_mut()
+            .sets
+            .all_mut()
+            .filter_map(|entry| entry.good.as_mut())
             .flat_map(|good| good.flags.values_mut());
         // one file is held by the read cache and by each flag set that served it: each content is advanced once and
         // its holders go on sharing it. The old content is kept, so that its address names no other one meanwhile
