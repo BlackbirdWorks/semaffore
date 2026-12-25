@@ -31,6 +31,10 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   is answered 503 `Service Unavailable`. What this and decoding hold stays under 45 times `maxBodySize` (720MiB at the
   default; set a smaller `maxBodySize` where the memory is less), derived from the types, not measured; not counted are the old buffer while one is moved to a larger one and
   what the HTTP layer holds. No exporter exists yet; the copies for one, and the events it is handed, will come on top.
+  `server.collector.maxInFlightSize` is read and validated as semaphore validates it, but not applied (the start log
+  names it as ignored): `maxBodySize` is what bounds the collector's memory here, so lower that one to use less. Where
+  semaphore answers 503 to a body that does not fit its `maxInFlightSize`, this relay makes it wait for its turn to be
+  decoded, and answers 503 only when the read buffers are full.
 - The routes that in-process GO Feature Flag providers poll: `GET /v1/flag/change`, and `POST /v1/flag/configuration`
   with `server.inProcessEvaluation: true` (off by default: it answers 404). The members of a static segment and of a
   loaded snapshot segment are written into the rules of the flag, for a flag set with an API key and within the

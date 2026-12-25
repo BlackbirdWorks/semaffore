@@ -279,6 +279,41 @@ fn a_value_that_does_not_read_is_told_in_the_words_of_semaphore() {
             SIZE,
         ),
         (
+            "collector: {maxInFlightSize: banana}",
+            "server.collector.maxInFlightSize",
+            SIZE,
+        ),
+        (
+            "collector: {maxInFlightSize: 100}",
+            "server.collector.maxInFlightSize",
+            UNTEXT,
+        ),
+        (
+            "collector: {maxInFlightSize: -1}",
+            "server.collector.maxInFlightSize",
+            UNTEXT,
+        ),
+        (
+            "collector: {maxInFlightSize: -1MiB}",
+            "server.collector.maxInFlightSize",
+            SIZE,
+        ),
+        (
+            "collector: {maxInFlightSize: \"0.5B\"}",
+            "server.collector.maxInFlightSize",
+            SIZE,
+        ),
+        (
+            "collector: {maxInFlightSize: 1PiB}",
+            "server.collector.maxInFlightSize",
+            SIZE,
+        ),
+        (
+            "collector: {maxInFlightSize: 9000000TiB}",
+            "server.collector.maxInFlightSize",
+            SIZE,
+        ),
+        (
             "inProcessEvaluation: {maxInlinedSegmentSize: {bytes: x}}",
             "server.inProcessEvaluation.maxInlinedSegmentSize.bytes",
             SIZE,
@@ -491,7 +526,7 @@ fn the_defaults_and_the_given_values() {
         ),
         (
             "zero is the default of the collector",
-            "  collector: {maxBodySize: 0B, maxEvents: 0}",
+            "  collector: {maxBodySize: 0B, maxEvents: 0, maxInFlightSize: 0B}",
             defaults(),
         ),
         (
@@ -527,7 +562,7 @@ fn the_defaults_and_the_given_values() {
         ),
         (
             "all given",
-            "  streams: {sse: false, reconnectMin: 2s, reconnectMax: 30s}\n  collector: {maxBodySize: 32MiB, maxEvents: 5}",
+            "  streams: {sse: false, reconnectMin: 2s, reconnectMax: 30s}\n  collector: {maxBodySize: 32MiB, maxEvents: 5, maxInFlightSize: 1.5GiB}",
             Limits {
                 on: (false, true),
                 window: (Duration::from_secs(2), Duration::from_secs(30)),

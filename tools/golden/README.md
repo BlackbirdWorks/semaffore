@@ -178,7 +178,7 @@ share on a Valkey server:
   compared with the relay's.
 
 `crates/semaffore-valkey/tests/golden/contract/v1/` holds copies of semaphore's own contract vectors
-(`sdk/v1/segments/testdata/contract/v1`: `keys`, `meta`, `usage`), replayed by the same test; `drift.sh` compares them.
+(`sdk/v1/segments/testdata/contract/v1`: `ids`, `keys`, `meta`, `usage`), replayed by the same test; `drift.sh` compares them.
 - `usage.jsonl`: counts and the commands of the Go usage exporter, the retentions note first. `INSTANCE` stands for the
   random name of an exporter.
 
