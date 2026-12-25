@@ -4,6 +4,8 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/serve.rs"]
+pub mod common_serve;
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
 
@@ -13,6 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use common_serve::serve;
 use from_bootstrap::from_bootstrap;
 use semaffore_core::calls::{Call, CallTimer};
 use semaffore_core::flush::Flusher;
@@ -22,7 +25,6 @@ use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::PassTrace;
 use semaffore_http::server::{AppState, router};
-use semaffore_testhelpers::serve;
 use semaffore_testhelpers::{
     FixedClock, ManualWaiter, capture_logs, install_logs, signal_target, wait_until,
 };

@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::common_serve::serve;
 use semaffore_core::poll::{PollSettings, Polling, Spread, Waiter, run_refreshable};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
@@ -19,7 +20,6 @@ use semaffore_core::state::Registry;
 use semaffore_http::configsync::{Target, behind};
 use semaffore_http::server::{ops_router, router};
 use semaffore_testhelpers::ManualWaiter;
-use semaffore_testhelpers::serve;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
