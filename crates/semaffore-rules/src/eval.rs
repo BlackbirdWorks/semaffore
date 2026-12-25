@@ -239,7 +239,12 @@ const fn invalid_operation(op: CompareOp, right: &Literal) -> bool {
 }
 
 /// One comparison; `None` is an error of semaphore's operations, which makes the comparison false.
-fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
+fn compare<'a>(
+    left: Operand<'a>,
+    op: CompareOp,
+    right: &Literal,
+    folds: &mut Folds<'a>,
+) -> Option<bool> {
     match right {
         Literal::Null => match op {
             CompareOp::Eq => Some(matches!(left, Operand::Missing)),
@@ -274,7 +279,7 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
             let Operand::Str(have) = left else {
                 return None;
             };
-            let have = crate::fold::lowered(have);
+            let have = folds.lowered(have);
             match op {
                 CompareOp::Co => Some(have.contains(folded.as_str())),
                 CompareOp::Sw => Some(have.starts_with(folded.as_str())),
@@ -285,7 +290,7 @@ fn compare(left: Operand<'_>, op: CompareOp, right: &Literal) -> Option<bool> {
                 | CompareOp::Gt
                 | CompareOp::Lt
                 | CompareOp::Ge
-                | CompareOp::Le => from_ordering(op, have.as_ref().cmp(folded.as_str())),
+                | CompareOp::Le => from_ordering(op, have.cmp(folded.as_str())),
             }
         }
         // by exact value (semaphore's `IntOperation`): 5.5 is not 5, and 1e30 is above every integer
@@ -446,14 +451,37 @@ pub fn subject_of(ctx: &EvalContext<'_>, path: &[String]) -> Option<Value> {
 
 /// What one evaluation notes on its way through the tree.
 #[derive(Default)]
-struct Notes {
+struct Notes<'a> {
     /// A comparison used an operator that the type of its literal never supports.
     invalid: bool,
     /// The work so far.
     steps: usize,
+    folds: Folds<'a>,
 }
 
-impl Notes {
+/// The lower-cased forms of the attributes that a comparison of this evaluation had to copy, by the text they are of,
+/// so that terms reading one attribute fold it once. ASCII that is in lower case is not copied and not kept.
+#[derive(Default)]
+struct Folds<'a>(Vec<(&'a str, String)>);
+
+impl<'a> Folds<'a> {
+    fn lowered(&mut self, text: &'a str) -> &str {
+        let held = self.0.iter().position(|(of, _)| std::ptr::eq(*of, text));
+        let at = match held {
+            Some(at) => at,
+            None => match crate::fold::lowered(text) {
+                Cow::Borrowed(same) => return same,
+                Cow::Owned(folded) => {
+                    self.0.push((text, folded));
+                    self.0.len().saturating_sub(1)
+                }
+            },
+        };
+        self.0.get(at).map_or(text, |(_, folded)| folded.as_str())
+    }
+}
+
+impl Notes<'_> {
     const fn spend(&mut self, steps: usize) {
         self.steps = self.steps.saturating_add(steps);
     }
@@ -548,12 +576,12 @@ impl Query {
         Ok(self.evaluate(ctx, &NoSegments)? == Match::Yes)
     }
 
-    fn node(
+    fn node<'a>(
         &self,
         node: &Node,
-        ctx: &EvalContext<'_>,
+        ctx: &EvalContext<'a>,
         segments: &dyn SegmentLookup,
-        notes: &mut Notes,
+        notes: &mut Notes<'a>,
     ) -> Result<Match, EvalError> {
         notes.spend(1);
         match node {
@@ -593,7 +621,9 @@ impl Query {
                     notes.invalid = true;
                 }
                 notes.spend(looked_through(left, value));
-                Ok(Match::of(compare(left, *op, value).unwrap_or(false)))
+                Ok(Match::of(
+                    compare(left, *op, value, &mut notes.folds).unwrap_or(false),
+                ))
             }
             Node::JsonLogic(compiled) => {
                 let (result, usage) = compiled.evaluate_counted(ctx, &mut |index| {

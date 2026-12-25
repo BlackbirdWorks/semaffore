@@ -101,3 +101,41 @@ fn folds_per_character_as_go_does() {
         assert_eq!(got, Ok(case.want), "{}", case.name);
     }
 }
+
+#[test]
+fn several_terms_that_read_one_attribute_fold_it_alike() {
+    struct Case {
+        name: &'static str,
+        rule: &'static str,
+        x: &'static str,
+        want: bool,
+    }
+    let cases = [
+        Case {
+            name: "upper case, all terms hold",
+            rule: r#"x sw "ab" and x co "bc" and x ew "cd" and x eq "abcd""#,
+            x: "ABcD",
+            want: true,
+        },
+        Case {
+            name: "upper case, only the last term holds",
+            rule: r#"x eq "zz" or x co "zz" or x ew "cd""#,
+            x: "ABcD",
+            want: true,
+        },
+        Case {
+            name: "two attributes keep their own forms",
+            rule: "x eq \"i\" and y eq \"b\" and x co \"i\"",
+            x: "\u{130}",
+            want: true,
+        },
+    ];
+    for case in cases {
+        let mut attributes = Map::new();
+        attributes.insert("x".to_owned(), json!(case.x));
+        attributes.insert("y".to_owned(), Value::from("B"));
+        let ctx = EvalContext::new(&attributes, "user", false);
+        let query = Query::parse(case.rule).unwrap_or_else(|e| panic!("{}: {e}", case.name));
+        assert_eq!(query.matches(&ctx), Ok(case.want), "{}", case.name);
+    }
+}
