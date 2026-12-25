@@ -20,11 +20,11 @@ use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store, Syste
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::Trace;
-use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_eval::Clock;
 use semaffore_file::FileSource;
 use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
 use semaffore_http::server::{AppState, Settings, ops_router, router};
+use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_testhelpers::MemoryStore;
 use semaffore_testhelpers::Steps;

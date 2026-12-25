@@ -576,40 +576,43 @@ impl Segments {
     /// only, no version key. Returns how many segments could not be read.
     pub async fn follow_meta(&self) -> usize {
         if self.units.is_empty() {
-            return self.follow_own_meta().await;
+            return self.follow_own_meta().await.unwrap_or(0);
         }
         let mut unread = 0_usize;
         for unit in &self.units {
-            // once for the binding, however many flag sets take it; the watcher reads it from then on
-            if !unit.followed_first.load(Ordering::Acquire) {
-                unread = unread.saturating_add(unit.follow_own_meta().await);
+            // once for the binding, however many flag sets take it; the watcher reads it from then on. A read that
+            // was skipped, the connection being read, is left to a later build too
+            if !unit.followed_first.load(Ordering::Acquire)
+                && let Some(failed) = unit.follow_own_meta().await
+            {
+                unread = unread.saturating_add(failed);
                 unit.followed_first.store(true, Ordering::Release);
             }
         }
         unread
     }
 
-    async fn follow_own_meta(&self) -> usize {
+    /// None when a connection was being read, so its read was skipped.
+    async fn follow_own_meta(&self) -> Option<usize> {
         let mut unread = 0_usize;
+        let mut ran = true;
         for connection in self.meta_connections() {
             let mut lines = Vec::new();
-            unread = unread.saturating_add(
-                self.read(
-                    Tick {
-                        connection: &connection,
-                        due: Due::ALL,
-                        versions: false,
-                        tracer: None,
-                    },
-                    &mut lines,
-                )
-                .await,
-            );
+            let tick = Tick {
+                connection: &connection,
+                due: Due::ALL,
+                versions: false,
+                tracer: None,
+            };
+            match self.read(tick, &mut lines).await {
+                Some(failed) => unread = unread.saturating_add(failed),
+                None => ran = false,
+            }
             for line in lines {
                 line.write(&connection, false);
             }
         }
-        unread
+        ran.then_some(unread)
     }
 
     /// One tick of the binding of these segments on a connection, for what is `due` (see [`Segments::watch_due`]).
@@ -650,7 +653,7 @@ impl Segments {
             versions: true,
             tracer,
         };
-        self.read(tick, &mut lines.0).await
+        self.read(tick, &mut lines.0).await.unwrap_or(0)
     }
 
     fn has_snapshots(&self, connection: &str) -> bool {
@@ -751,7 +754,8 @@ impl Segments {
         }
     }
 
-    async fn read(&self, tick: Tick<'_>, lines: &mut Vec<PassLine>) -> usize {
+    /// None when the connection is being read and this tick does not wait for its turn.
+    async fn read(&self, tick: Tick<'_>, lines: &mut Vec<PassLine>) -> Option<usize> {
         let Tick {
             connection,
             due,
@@ -760,9 +764,7 @@ impl Segments {
         } = tick;
         let wants = self.watch_wants(connection, due, versions);
         let state = self.states.of(connection);
-        let Some(_gate) = Self::turn(&state, versions).await else {
-            return 0;
-        };
+        let _gate = Self::turn(&state, versions).await?;
         let now = self.clock.elapsed();
         // taken also while off: a refusal left behind would turn the following off again after it came back
         if !wants.meta.is_empty()
@@ -847,7 +849,7 @@ impl Segments {
             },
             lines,
         );
-        lookup_failed.saturating_add(snapshot_failed)
+        Some(lookup_failed.saturating_add(snapshot_failed))
     }
 
     /// Refresh every snapshot segment of the connection, in name order (`refreshHolders`). Returns how many failed.

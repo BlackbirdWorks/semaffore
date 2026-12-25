@@ -752,3 +752,45 @@ async fn a_snapshot_released_while_it_is_read_is_released_again() {
     task.await.unwrap();
     assert_eq!(work(&rig, &[kept]).members_held, 0);
 }
+
+// a build that finds its connection being read does not read the metadata; a later build of the same file does
+#[tokio::test]
+async fn a_first_metadata_read_that_was_skipped_is_done_by_a_later_build() {
+    let rig = rig();
+    let first = flag_set(&rig.setup, FILE).await;
+    let loaded = rig.store.set_reads();
+    rig.store.hold_back();
+    let reader = tokio::spawn({
+        let first = Arc::clone(&first);
+        async move {
+            let mut lines = PassLines::default();
+            first
+                .watch_pass_lines("v", Due::ALL, None, &mut lines)
+                .await
+        }
+    });
+    while rig.store.set_reads() == loaded {
+        tokio::task::yield_now().await;
+    }
+    let build = |setup: &SegmentSetup| {
+        let body = semaffore_testhelpers::segments_file(SMALL);
+        let doc = Arc::new(semaffore_testhelpers::segments_document(&body).unwrap());
+        let file = FileId::new("files", "other.yaml", body.as_bytes());
+        setup
+            .build(&doc.segments)
+            .checked_by_object(setup, &[(file, doc)])
+    };
+    let skipped = build(&rig.setup);
+    let before = rig.store.meta_calls();
+    skipped.follow_meta().await;
+    assert_eq!(
+        rig.store.meta_calls(),
+        before,
+        "the connection is being read"
+    );
+    rig.store.let_go();
+    reader.await.unwrap();
+    let before = rig.store.meta_calls();
+    build(&rig.setup).follow_meta().await;
+    assert_eq!(rig.store.meta_calls(), before + 1);
+}

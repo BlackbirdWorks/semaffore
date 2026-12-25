@@ -1082,8 +1082,9 @@ impl Segments {
         }
         if let Some(snap) = self.snapshots.get(name) {
             connection = Some(snap.spec.connection.as_str());
+            let mut seen = lock(&snap.seen_version);
             snap.members.store(Arc::new(None));
-            *lock(&snap.seen_version) = None;
+            *seen = None;
             for flag in [
                 &snap.loaded,
                 &snap.failing,
@@ -1093,6 +1094,7 @@ impl Segments {
             ] {
                 flag.store(false, Ordering::Release);
             }
+            drop(seen);
         }
         let Some(connection) = connection else {
             return;
@@ -1671,9 +1673,12 @@ impl Segments {
             generations.retain(|old| old.strong_count() > 0);
             generations.push(Arc::downgrade(&held));
         }
+        // published under the lock that `forget` clears under: never loaded with the members forgotten
+        let mut seen = lock(&snap.seen_version);
         snap.members.store(held);
-        *lock(&snap.seen_version) = version;
+        *seen = version;
         snap.loaded.store(true, Ordering::Release);
+        drop(seen);
         // released while it was read: the next release looks at it again
         snap.taken.store(true, Ordering::Release);
         // a load that worked ends the failure, whichever path made it (semaphore `Holder.Refresh` stores a fresh state)
