@@ -330,8 +330,8 @@ const VERSION_HEADERS: [HeaderName; 2] = [
 /// What the main port reads before the router and on every answer, built once.
 struct Shared {
     version: Option<HeaderValue>,
-    /// Set by [`MainService::keyed`]: the keys that a request of a keyed route is checked against before it is routed.
-    registry: Option<Arc<Registry>>,
+    /// The keys that a request of a keyed route is checked against before it is routed.
+    registry: Arc<Registry>,
     /// Set by [`MainService::with_streams`].
     streams: Option<StreamGate>,
     /// The flag configuration route is there.
@@ -394,16 +394,13 @@ impl Shared {
     /// key may send any number of these: routing one builds path parameters and clones the route and the state for a
     /// handler that only says no. What an accepted request's check found goes with that request to its handler.
     fn admit(&self, request: &mut Request) -> Result<(), Refused> {
-        let Some(registry) = self.registry.as_ref() else {
-            return Ok(());
-        };
         if !self.is_keyed(request.method(), request.uri().path()) {
             return self.streams.as_ref().map_or(Ok(()), |gate| {
-                gate.admit(registry, request).map_err(Refused::Stream)
+                gate.admit(&self.registry, request).map_err(Refused::Stream)
             });
         }
-        let admitted =
-            Admitted::check(&registry.peek(), request.headers()).map_err(Refused::Evaluation)?;
+        let admitted = Admitted::check(&self.registry.peek(), request.headers())
+            .map_err(Refused::Evaluation)?;
         request.extensions_mut().insert(admitted);
         Ok(())
     }
@@ -456,7 +453,7 @@ impl Shared {
     fn of(state: &AppState) -> Self {
         let settings = &state.settings;
         Self {
-            registry: None,
+            registry: Arc::clone(&state.registry),
             streams: None,
             configuration: settings.in_process.is_some(),
             // as `router` installs them: a stream without the limiter has no route
@@ -524,7 +521,6 @@ impl<S> MainService<S> {
         Self {
             inner: self.inner,
             shared: Arc::new(Shared {
-                registry: Some(Arc::clone(&state.registry)),
                 streams: Some(gate),
                 ..Shared::of(state)
             }),
@@ -537,10 +533,7 @@ impl<S> MainService<S> {
     pub fn keyed(inner: S, state: &AppState) -> Self {
         Self {
             inner,
-            shared: Arc::new(Shared {
-                registry: Some(Arc::clone(&state.registry)),
-                ..Shared::of(state)
-            }),
+            shared: Arc::new(Shared::of(state)),
         }
     }
 }

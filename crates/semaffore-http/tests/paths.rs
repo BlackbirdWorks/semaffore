@@ -16,7 +16,7 @@ use http_body_util::BodyExt as _;
 use semaffore_config::ApiKey;
 use semaffore_core::{Registry, Snapshot, Status};
 use semaffore_eval::Queries;
-use semaffore_http::{AppState, Settings, ops_router, router};
+use semaffore_http::{AppState, Settings, ops_router, ops_service, router};
 use semaffore_testhelpers::FixedClock;
 use tower::ServiceExt as _;
 
@@ -128,5 +128,29 @@ async fn the_ops_listener_routes_the_cleaned_path() {
             let got = status_of(ops_router(state()), "GET", path, key).await;
             assert_eq!(got.as_u16(), want, "{path} {key:?}");
         }
+    }
+}
+
+#[tokio::test]
+async fn path_cleaning_keeps_the_query_and_leaves_a_connect_alone() {
+    // a header, not the body: axum drops the body of a successful answer to a CONNECT
+    let routes = Router::new()
+        .fallback(|request: Request| async move { [("x-uri", request.uri().to_string())] });
+    let service = ops_service(routes, state());
+    for (name, method, want) in [
+        ("the query survives", "GET", "/info?x=1"),
+        ("a CONNECT keeps its path", "CONNECT", "//info/.?x=1"),
+    ] {
+        let request = Request::builder()
+            .method(method)
+            .uri("//info/.?x=1")
+            .body(Body::empty())
+            .expect("request");
+        let response = service.clone().oneshot(request).await.expect("answer");
+        let got = response
+            .headers()
+            .get("x-uri")
+            .and_then(|v| v.to_str().ok());
+        assert_eq!(got, Some(want), "{name}");
     }
 }
