@@ -513,7 +513,7 @@ fn flag_set_of(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<Option<Arc<FlagSetState>>, Response> {
-    authenticate(&state.registry.load(), headers).map_err(refused)
+    authenticate(&state.registry.peek(), headers).map_err(refused)
 }
 
 /// The flag key of the path, its escapes decoded, one U+FFFD for each byte that is not UTF-8, as Go writes it.
@@ -662,23 +662,28 @@ fn count_usage(state: &AppState, set: Option<&FlagSetState>, wanted: &BTreeSet<S
 /// gets the answer a new request would get).
 async fn checked_set(
     state: &AppState,
-    uri: &axum::http::Uri,
     headers: &HeaderMap,
-    snapshot: &Snapshot,
+    compared: Option<(configsync::Target, Arc<Snapshot>)>,
     (set, trace): (Option<Arc<FlagSetState>>, Option<&Extension<Trace>>),
 ) -> Result<Option<Arc<FlagSetState>>, Response> {
-    if let (Some(raw), Some(check)) = (uri.query(), state.settings.config_check.as_deref())
-        && let Some(target) = configsync::Target::from_query(raw)
-        && configsync::behind(snapshot, set.as_ref(), &target)
+    if let Some((target, snapshot)) = compared
+        && let Some(check) = state.settings.config_check.as_deref()
+        && configsync::behind(&snapshot, set.as_ref(), &target)
     {
         // the flag sets whose places are looked at: the set itself, the keyless sets for the merged public one
-        let (slot, names) = configsync::names_of(snapshot, set.as_ref());
+        let (slot, names) = configsync::names_of(&snapshot, set.as_ref());
         // semaphore logs nothing here, whether the check finished or not
         let cause = trace.and_then(|Extension(trace)| trace.link());
         let _finished = check.check_for(&slot, &names, cause).await;
         return flag_set_of(state, headers);
     }
     Ok(set)
+}
+
+/// The config version that the query of a request names, where the relay checks them.
+fn config_target(state: &AppState, uri: &axum::http::Uri) -> Option<configsync::Target> {
+    state.settings.config_check.as_deref()?;
+    configsync::Target::from_query(uri.query()?)
 }
 
 /// One flag of a bulk answer.
@@ -730,12 +735,19 @@ pub async fn evaluate_bulk(
         },
         body,
     ) = request.into_parts();
-    // one snapshot answers who asks and what the target is compared with, even when a pass publishes during the body
-    let Admitted { snapshot, set } = match Admitted::of(&mut extensions, &headers, &state.registry)
-    {
-        Ok(admitted) => admitted,
+    let mut set = match Admitted::of(&mut extensions, &headers, &state.registry) {
+        Ok(admitted) => admitted.set,
         Err(refusal) => return refused(refusal),
     };
+    // the snapshot is held by a request that names a config version only; one snapshot then answers who asks and what
+    // the target is compared with, even when a pass publishes during the body
+    let compared = config_target(&state, &uri).map(|target| (target, state.registry.load()));
+    if let Some((_, snapshot)) = &compared {
+        set = match Admitted::check(snapshot, &headers) {
+            Ok(admitted) => admitted.set,
+            Err(refusal) => return refused(refusal),
+        };
+    }
     let context = match read_context(&headers, body, state.settings.max_body_bytes).await {
         Ok(context) => context,
         Err(err) => return json_body(StatusCode::BAD_REQUEST, &invalid_context(err.details())),
@@ -747,7 +759,7 @@ pub async fn evaluate_bulk(
         );
     };
     strip_date(state.settings.allow_context_date_time, &mut context);
-    let set = match checked_set(&state, &uri, &headers, &snapshot, (set, trace.as_ref())).await {
+    let set = match checked_set(&state, &headers, compared, (set, trace.as_ref())).await {
         Ok(set) => set,
         Err(response) => return response,
     };

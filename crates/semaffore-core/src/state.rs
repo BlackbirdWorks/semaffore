@@ -968,6 +968,25 @@ impl Registry {
         self.current.load_full()
     }
 
+    /// The snapshot as of now, borrowed: no count that all requests share is written, as [`Self::load`] does. Read it
+    /// and let it go before a wait.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::state::Registry;
+    ///
+    /// let registry = Registry::new();
+    /// let owners = Arc::strong_count(&registry.load());
+    /// let peeked = registry.peek();
+    /// assert_eq!(Arc::strong_count(&registry.load()), owners);
+    /// drop(peeked);
+    /// ```
+    #[must_use]
+    pub fn peek(&self) -> impl std::ops::Deref<Target = Arc<Snapshot>> {
+        self.current.load()
+    }
+
     /// Publish a complete new snapshot.
     pub fn store(&self, snapshot: Snapshot) {
         self.publish(&mut self.writer(), snapshot);

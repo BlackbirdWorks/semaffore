@@ -715,11 +715,34 @@ fn send_without_delay(stream: &TcpStream) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Streamed;
 
-/// What the listener counts of its connections, shared by the connections.
+/// The request counts of the connections of a listener, held by its accept loop and summed at the hard stop only: no
+/// count that all requests write is kept.
 #[derive(Default)]
-struct Flight {
-    /// Requests in flight on the listener.
-    requests: AtomicUsize,
+struct Flight(Vec<Weak<Requests>>);
+
+impl Flight {
+    /// The counts of a new connection; `open` connections are held, so the list stays near their number.
+    fn enter(&mut self, open: usize) -> Arc<Requests> {
+        if self.0.len() > open.saturating_mul(2).saturating_add(16) {
+            self.0.retain(|requests| requests.strong_count() > 0);
+        }
+        let requests = Arc::new(Requests::new());
+        self.0.push(Arc::downgrade(&requests));
+        requests
+    }
+
+    fn in_flight(&self) -> usize {
+        self.0
+            .iter()
+            .filter_map(Weak::upgrade)
+            .map(|requests| {
+                requests
+                    .active
+                    .load(Ordering::Acquire)
+                    .saturating_add(requests.handed.load(Ordering::Acquire))
+            })
+            .sum()
+    }
 }
 
 async fn accept_loop<S>(
@@ -738,7 +761,7 @@ where
         connections: count,
     } = counted;
     let (drain, drained) = watch::channel(false);
-    let flight = Arc::new(Flight::default());
+    let mut flight = Flight::default();
     let mut connections = JoinSet::new();
     let mut handshakes = entry
         .as_ref()
@@ -790,13 +813,14 @@ where
                     continue;
                 };
                 if let Some((stream, peer)) = waiting.take() {
+                    let requests = flight.enter(connections.len());
                     connections.spawn(connection(
                         stream,
                         peer,
                         service.clone(),
                         entry.clone().zip(slot),
                         Served {
-                            flight: Arc::clone(&flight),
+                            requests,
                             limits,
                             drained: drained.clone(),
                         },
@@ -812,7 +836,7 @@ where
     if finished.is_err() {
         // the hard stop: what is left is closed (an h2 peer that ignores the GOAWAY included)
         let aborted = connections.len();
-        let cut = flight.requests.load(Ordering::Relaxed);
+        let cut = flight.in_flight();
         connections.abort_all();
         all_closed(&mut connections, &count).await;
         if cut > 0 {
@@ -1154,6 +1178,8 @@ const HANDED_OVER: u64 = u64::MAX;
 struct Requests {
     active: AtomicUsize,
     ended: AtomicUsize,
+    /// The connection was taken over by a handler and its socket is not closed yet.
+    handed: AtomicUsize,
     /// The end of the write limit of the latest request, as nanoseconds after `base` plus one; zero when it has none, or
     /// one of [`EACH_WRITE`] and [`HANDED_OVER`].
     write_until: AtomicU64,
@@ -1190,6 +1216,7 @@ impl Requests {
         Self {
             active: AtomicUsize::new(0),
             ended: AtomicUsize::new(0),
+            handed: AtomicUsize::new(0),
             write_until: AtomicU64::new(0),
             read_from: AtomicU64::new(0),
             base: tokio::time::Instant::now(),
@@ -1281,22 +1308,20 @@ impl Requests {
 /// stops hard, it closes the socket through its own handle: the handler need not read or write for that.
 struct HandedOver {
     connection: Arc<Requests>,
-    listener: Arc<Flight>,
 }
 
 impl HandedOver {
-    fn new(connection: &Arc<Requests>, listener: &Arc<Flight>) -> Self {
-        listener.requests.fetch_add(1, Ordering::AcqRel);
+    fn new(connection: &Arc<Requests>) -> Self {
+        connection.handed.fetch_add(1, Ordering::AcqRel);
         Self {
             connection: Arc::clone(connection),
-            listener: Arc::clone(listener),
         }
     }
 }
 
 impl Drop for HandedOver {
     fn drop(&mut self) {
-        self.listener.requests.fetch_sub(1, Ordering::AcqRel);
+        self.connection.handed.fetch_sub(1, Ordering::AcqRel);
         // before the close, so a handler that the close wakes is told the listener ended the connection
         self.connection.cut.store(true, Ordering::Release);
         if !self.connection.closed.load(Ordering::Acquire)
@@ -1313,17 +1338,14 @@ impl Drop for HandedOver {
 /// Counts a request in flight for as long as it lives.
 struct Enter {
     connection: Arc<Requests>,
-    listener: Arc<Flight>,
 }
 
 impl Enter {
-    fn new(connection: &Arc<Requests>, listener: &Arc<Flight>) -> Self {
+    fn new(connection: &Arc<Requests>) -> Self {
         connection.active.fetch_add(1, Ordering::AcqRel);
-        listener.requests.fetch_add(1, Ordering::AcqRel);
         connection.changed.notify_one();
         Self {
             connection: Arc::clone(connection),
-            listener: Arc::clone(listener),
         }
     }
 }
@@ -1498,7 +1520,6 @@ impl Drop for Enter {
     fn drop(&mut self) {
         self.connection.active.fetch_sub(1, Ordering::AcqRel);
         self.connection.ended.fetch_add(1, Ordering::AcqRel);
-        self.listener.requests.fetch_sub(1, Ordering::AcqRel);
         self.connection.reader.wake();
         self.connection.changed.notify_one();
     }
@@ -1863,7 +1884,7 @@ struct Conn<I> {
 
 /// What every accepted connection of a listener shares.
 struct Served {
-    flight: Arc<Flight>,
+    requests: Arc<Requests>,
     limits: Limits,
     drained: watch::Receiver<bool>,
 }
@@ -1903,23 +1924,21 @@ where
 {
     let Conn { stream, peer, h2 } = conn;
     let Served {
-        flight,
+        requests: active,
         limits,
         drained,
     } = served;
     // `h2` is settled only by a TLS handshake
     let tls = h2.is_some();
-    let active = Arc::new(Requests::new());
     if let Some(socket) = stream.shared() {
         // nothing else sets it
         let _ = active.socket.set(Arc::downgrade(socket));
     }
     let io = TokioIo::new(Guarded::new(stream, Arc::clone(&active), limits, h2));
     let requests = Arc::clone(&active);
-    let in_flight = Arc::clone(&flight);
     let hyper_service = service_fn(move |request: hyper::Request<Incoming>| {
         let mut service = service.clone();
-        let entered = Enter::new(&active, &flight);
+        let entered = Enter::new(&active);
         let started = tokio::time::Instant::now();
         let (read_left, until) = active.begin(started, &limits);
         let h2 = request.version() == Version::HTTP_2;
@@ -1988,7 +2007,7 @@ where
         }
     }
     if requests.handed_over() {
-        let _open = HandedOver::new(&requests, &in_flight);
+        let _open = HandedOver::new(&requests);
         requests.socket_closed().await;
     }
 }

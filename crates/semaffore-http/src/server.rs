@@ -364,7 +364,7 @@ impl Shared {
             });
         }
         let admitted =
-            Admitted::check(registry.load(), request.headers()).map_err(Refused::Evaluation)?;
+            Admitted::check(&registry.peek(), request.headers()).map_err(Refused::Evaluation)?;
         request.extensions_mut().insert(admitted);
         Ok(())
     }
