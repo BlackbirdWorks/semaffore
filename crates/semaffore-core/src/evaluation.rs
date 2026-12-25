@@ -234,10 +234,11 @@ impl Batches {
     }
 
     fn lookup(&self, set: &FlagSetState, entry: &FlagEntry) -> &dyn SegmentLookup {
+        let none: &dyn SegmentLookup = &Unprovided;
         // a flag with no `segment()` term never asks its lookup
         set.segments_for(entry)
             .and_then(|segments| self.groups.get(segments))
-            .map_or(&Unprovided as &dyn SegmentLookup, |fetched| fetched)
+            .map_or(none, |fetched| fetched)
     }
 }
 

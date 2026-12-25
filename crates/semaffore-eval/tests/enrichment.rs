@@ -18,8 +18,8 @@ impl Clock for Fixed {
 fn context(request: &str, enrichment: &str) -> Context {
     Context {
         key: "u1".to_owned(),
-        attributes: serde_json::from_str(request).unwrap(),
-        enrichment: Arc::new(serde_json::from_str(enrichment).unwrap()),
+        attributes: serde_json::from_str(request).unwrap_or_default(),
+        enrichment: Arc::new(serde_json::from_str(enrichment).unwrap_or_default()),
         ..Context::default()
     }
 }

@@ -41,8 +41,10 @@ pub const PUBLIC_NAME: &str = "@public";
 /// pointers to it (semaphore `map[string]*InternalFlag`).
 pub type FlagMap = BTreeMap<String, FlagEntry>;
 
-/// Everything a request needs of one flag, found by one search of the flag set: the prepared flag (definition, rules,
-/// percentages, scheduled stages, metadata and `segment()` terms) and, in the merged public flag set, its segments.
+/// Everything a request needs of one flag, found by one search of the flag set.
+///
+/// The prepared flag holds the definition, rules, percentages, scheduled stages, metadata and `segment()` terms; the
+/// merged public flag set adds the segments the flag is answered from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlagEntry {
     /// The flag made ready at load.
