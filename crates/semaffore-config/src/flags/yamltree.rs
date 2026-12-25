@@ -1841,6 +1841,25 @@ impl Tree {
         found.unwrap_or_else(|| path.to_owned())
     }
 
+    /// `path` of a finding below the flag `name`, whose place in a list leaves the null items out, with the place the
+    /// file has.
+    pub(super) fn with_null_items(&self, path: &str, flag: Id) -> Option<String> {
+        let (list, rest) = path.split_once('[')?;
+        let (at, tail) = rest.split_once(']')?;
+        let at: usize = at.parse().ok()?;
+        let entries = self.entries(flag, Keys::Scalars, 0, false).ok()?;
+        let (_, value, ..) = entries.into_iter().find(|entry| entry.0 == list)?;
+        let Some(Node::Seq(items, _)) = self.nodes.get(self.target(value)) else {
+            return None;
+        };
+        let mut written = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| !self.is_null(self.target(**item)));
+        let (written, _) = written.nth(at)?;
+        Some(format!("{list}[{written}]{tail}"))
+    }
+
     fn line_below(&self, mut at: Id, mut line: usize, path: &str, nulls_left_out: bool) -> usize {
         for part in path.split('.') {
             let (name, index) = part.split_once('[').map_or((part, None), |(name, rest)| {

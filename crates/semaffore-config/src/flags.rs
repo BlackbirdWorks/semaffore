@@ -482,6 +482,38 @@ impl Flags {
         }
     }
 
+    /// Each `(flag, path)` path as the file writes it: a finding counts the places in a list without its null items.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    ///
+    /// let text = "a:\n  targeting:\n    - null\n    - {query: x}\n";
+    /// let paths = Flags::written_paths(text, [("a", "targeting[0]")].into_iter());
+    /// assert_eq!(paths, ["targeting[1]"]);
+    /// ```
+    #[must_use]
+    pub fn written_paths<'a>(
+        text: &str,
+        places: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> Vec<String> {
+        let tree = yamltree::Tree::parse(text).ok().map(|mut tree| {
+            tree.drop_repeated();
+            tree
+        });
+        let flags = tree.as_ref().map(yamltree::Tree::root_values);
+        places
+            .map(|(flag, path)| {
+                let written = tree
+                    .as_ref()
+                    .zip(flags.as_ref())
+                    .and_then(|(tree, flags)| tree.with_null_items(path, *flags.get(flag)?));
+                written.unwrap_or_else(|| path.to_owned())
+            })
+            .collect()
+    }
+
     /// The unknown keys of a flag file that does not decode, as far as the rest of it reads.
     ///
     /// # Examples

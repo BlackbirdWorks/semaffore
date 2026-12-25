@@ -132,9 +132,11 @@ pub fn skip_only<'de, D: Deserializer<'de>>(
             if value == "skip" {
                 return Ok(Some(crate::bootstrap::Startup::Skip));
             }
-            Err(E::custom(
-                "unknown key: startup: wait is not supported for connections of this type: only valkey and redis connections take it",
-            ))
+            Err(E::custom(match value {
+                "wait" => "unknown key: startup: wait is not supported for connections of this type: only valkey and redis connections take it",
+                "fail" => "unknown key: startup: fail is not supported for connections of this type: only valkey and redis connections take it",
+                _ => "invalid value, expected `skip`",
+            }))
         }
     }
     deserializer.deserialize_any(Skip)

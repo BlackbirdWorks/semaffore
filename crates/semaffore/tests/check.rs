@@ -440,7 +440,7 @@ fn refusal_cases() -> Vec<Case> {
             ),
             code: 1,
             err: &[
-                "line 7: f.targeting[1]: invalid variation: it does not exist",
+                "line 7: f.targeting[2]: invalid variation: it does not exist",
                 "line 9: f.defaultRule: invalid variation: it does not exist",
             ],
         },
@@ -2274,6 +2274,31 @@ fn check_tells_the_fault_the_start_stops_at() {
 
 const WHOLE_CASES: &[Whole] = &[
     Whole {
+        name: "an unknown startup value and a negative maxOverdue are told once, as what they are",
+        files: &[(
+            "bootstrap.yaml",
+            "version: 2\nconnections:\n  control: {type: file, path: ., startup: zz}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nsegments: {resolver: {maxOverdue: -1}}\n",
+        )],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: segments.resolver.maxOverdue: invalid value: expected at least 1 (line 7)",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.control: invalid value, expected `skip` at line 3 column 12 (connections.control.startup, line 3)",
+            "warning: bootstrap: no flag set file was found under flagSets.sources",
+        ],
+    },
+    Whole {
+        name: "a rule after a null one keeps its place in the list",
+        files: &[
+            ("flagsets/a.yaml", "public: true\nflags:\n  - key: flags/a.yaml\n"),
+            (
+                "flags/a.yaml",
+                "h:\n  variations: {a: 1}\n  targeting:\n    - null\n    - {query: 'a eq 1', variation: nope}\n  defaultRule: {variation: a}\n",
+            ),
+        ],
+        want: &[
+            "error: flags/a.yaml: line 5: h.targeting[1]: invalid variation: it does not exist (named by flagsets/a.yaml)",
+        ],
+    },
+    Whole {
         name: "a refused name or credentials type hides only the rules that read it",
         files: &[(
             "bootstrap.yaml",
@@ -2524,7 +2549,7 @@ const WHOLE_CASES: &[Whole] = &[
         ],
         want: &[
             "error: flags/a.yaml: k.targeting[1]: decode error at line 5 (named by flagsets/a.yaml)",
-            "error: flags/a.yaml: line 6: k.targeting[1]: invalid variation: it does not exist (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: line 6: k.targeting[2]: invalid variation: it does not exist (named by flagsets/a.yaml)",
         ],
     },
     Whole {

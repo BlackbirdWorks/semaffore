@@ -251,6 +251,14 @@ async fn warnings(file: &str, bootstrap: &Bootstrap, telemetry: &Variables) -> V
         .collect()
 }
 
+/// Is `told` the line of an ignored key whose value a problem of `found` refuses?
+fn refused_and_ignored(told: &Finding, found: &[Finding]) -> bool {
+    told.text.strip_prefix("ignored: ").is_some_and(|key| {
+        let of_key = format!(" {key}: ");
+        found.iter().any(|problem| problem.text.contains(&of_key))
+    })
+}
+
 /// The default flag set has a key that is an admin key too.
 fn default_admin_key(file: &str, bootstrap: &Bootstrap) -> Option<Finding> {
     let admin = plain_admin_keys(bootstrap);
@@ -280,7 +288,10 @@ async fn refused_findings(
     let Some(part) = &checked.part else {
         return found;
     };
-    found.extend(warnings(&file, part, telemetry).await);
+    let mut beside = warnings(&file, part, telemetry).await;
+    // a key that is refused is not told as ignored too
+    beside.retain(|told| !refused_and_ignored(told, &found));
+    found.extend(beside);
     found.extend(default_admin_key(&file, part));
     let folder_given = arguments.folder.is_some() || !arguments.connection_folders.is_empty();
     let (part, skipped) = readable(&checked, part);

@@ -814,17 +814,20 @@ impl Loader {
         let more = cut
             .into_iter()
             .map(|(flag, count)| format!("{flag}: {count} more broken rules are not told"));
-        let places = findings
-            .iter()
-            .map(|finding| (finding.flag.as_str(), finding.path.as_str()));
-        let lines = Flags::lines_of(text, places);
+        let places = || {
+            findings
+                .iter()
+                .map(|finding| (finding.flag.as_str(), finding.path.as_str()))
+        };
+        let lines = Flags::lines_of(text, places());
+        let paths = Flags::written_paths(text, places());
         findings
             .iter()
-            .zip(lines)
-            .map(|(finding, line)| {
+            .zip(lines.into_iter().zip(paths))
+            .map(|(finding, (line, path))| {
                 let what = without_values(&finding.kind);
                 let line = line.map_or_else(String::new, |line| format!("line {line}: "));
-                format!("{line}{}.{}: {what}", finding.flag, finding.path)
+                format!("{line}{}.{path}: {what}", finding.flag)
             })
             .chain(more)
             .collect()
