@@ -43,6 +43,8 @@ struct Script {
     slots: Option<String>,
     /// Set to a count of `EXEC`s: the first is answered by `exec`, no later one gets an answer.
     held_exec: Option<Arc<AtomicUsize>>,
+    /// The keys of the lookups that arrived outside `MULTI`, in the order of arrival.
+    looked_up: Arc<Mutex<Vec<String>>>,
     /// The node never answers a lookup, nor anything that comes after it on that connection.
     mute: bool,
     /// How many times the usage retentions note was written.
@@ -216,6 +218,17 @@ fn lost_answer_reply(script: &Script, name: &str) -> Option<LostAnswer> {
         .map(|raw| LostAnswer::Reply(raw.into_bytes()))
 }
 
+/// Keeps the key of a lookup that arrived outside `MULTI`.
+fn note_lookup(script: &Script, queued: Option<&Vec<Vec<String>>>, words: &[String]) {
+    if queued.is_none() && is_lookup(words) {
+        script
+            .looked_up
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(words.get(1).cloned());
+    }
+}
+
 /// The answer to the handshake of a connection.
 fn hello(cluster: bool) -> String {
     let mode = if cluster {
@@ -264,6 +277,7 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
                 }
                 None => {}
             }
+            note_lookup(&script, queued.as_ref(), &words);
             silent |= script.mute && (name == "MULTI" || is_lookup(&words));
             if silent {
                 continue;
@@ -1257,4 +1271,92 @@ fn a_scan_stops_at_the_page_limit() {
         (MAX_SCAN_PAGES, Err(StoreError::Protocol)),
         "cursors that never repeat"
     );
+}
+
+/// The plain lookups of the slots of one node are one request, and a `MOVED` answer sends its own command again, no
+/// other (semaphore: one `DoMulti`, which its library splits by node).
+#[tokio::test]
+async fn plain_lookups_are_one_request_for_each_node_and_a_redirect_retries_its_command_alone() {
+    struct Case {
+        name: &'static str,
+        redirects: bool,
+        sends: u64,
+    }
+    let keys: Vec<String> = (0..40).map(|n| format!("plain-{n}")).collect();
+    let end = 8191;
+    // the one key of the first node that the script redirects: no other key holds this text
+    let only: &'static str = "plain-moved";
+    let moved = (0..1000)
+        .map(|n| format!("{only}-{n}"))
+        .find(|key| slot_of(key) <= end)
+        .unwrap();
+    let cases = [
+        Case {
+            name: "no redirect",
+            redirects: false,
+            sends: 2,
+        },
+        Case {
+            name: "one command is moved",
+            redirects: true,
+            sends: 3,
+        },
+    ];
+    for case in cases {
+        let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
+        let slots = Some(split_slots(first.port, second.port, end));
+        let (on_first, on_second) = (Arc::default(), Arc::default());
+        first.set(Script {
+            slots: slots.clone(),
+            looked_up: Arc::clone(&on_first),
+            only_key: Some(only),
+            element: case
+                .redirects
+                .then(|| format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&moved), second.port)),
+            ..Script::default()
+        });
+        second.set(Script {
+            slots,
+            looked_up: Arc::clone(&on_second),
+            ..Script::default()
+        });
+        let store = connected(store_in_cluster(first.port, ", atomic: false").await).await;
+        let commands: Vec<Command> = keys
+            .iter()
+            .chain([&moved])
+            .map(|key| Command::Members {
+                key: key.clone(),
+                ids: vec!["alice".to_owned()],
+            })
+            .collect();
+        let got = store.round_trip(&commands).await.unwrap();
+        assert!(
+            got.iter()
+                .all(|reply| matches!(reply, Ok(Reply::Flags(flags)) if *flags == [true])),
+            "{}: {got:?}",
+            case.name
+        );
+        assert_eq!(store.lookup_sends(), case.sends, "{}", case.name);
+        let arrived = |seen: &Arc<Mutex<Vec<String>>>| {
+            let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            seen.sort_unstable();
+            seen
+        };
+        let owned = |low: bool| {
+            let mut owned: Vec<String> = keys
+                .iter()
+                .chain([&moved])
+                .filter(|key| (slot_of(key) <= end) == low)
+                .cloned()
+                .collect();
+            if case.redirects {
+                // told `MOVED` by the first node: the client of the cluster asks it once more and then the second
+                owned.push(moved.clone());
+            }
+            owned.sort_unstable();
+            owned
+        };
+        assert_eq!(arrived(&on_first), owned(true), "{}: first", case.name);
+        assert_eq!(arrived(&on_second), owned(false), "{}: second", case.name);
+    }
 }
