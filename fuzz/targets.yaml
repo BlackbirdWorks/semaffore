@@ -1,0 +1,28 @@
+# Limits of each target for `toolkit fuzz run --config fuzz/targets.yaml` (see README.md, "Input size and time").
+# max_len: 64 KiB for documents and bodies (the default request body limit), 4 KiB for values the size of a query, a
+# header or a variable. seconds: the weekly time, short where longer runs found nothing new.
+defaults:
+  max_len: 65536
+  seconds: 300
+targets:
+  bootstrap_yaml: { seconds: 600 }
+  flag_file: { seconds: 600 }
+  set_file: { seconds: 600 }
+  segments_document: { seconds: 600 }
+  yaml_events: { seconds: 600 }
+  rule_expression: { seconds: 600 }
+  # the grammars of the rules engine: a case needs few bytes, more only slow each run down
+  jsonlogic_structured: { max_len: 4096, seconds: 600 }
+  query_structured: { max_len: 4096, seconds: 600 }
+  # above the 1 MiB limit of a JSON Logic rule, so that the limit is met
+  rule_compile: { max_len: 1100000, seconds: 600 }
+  jsonlogic_recorded: { max_len: 16 }
+  # one byte is one choice of the grammar
+  jsonlogic_differential: { max_len: 512, seconds: 600 }
+  if_none_match: { max_len: 4096 }
+  otel_parsers: { max_len: 4096 }
+  stream_key_query: { max_len: 4096 }
+  config_sync_query: { max_len: 4096, seconds: 60 }
+  dates_durations: { max_len: 4096, seconds: 60 }
+  percentage_rollout: { max_len: 4096, seconds: 30 }
+  progressive_rollout: { max_len: 4096, seconds: 30 }

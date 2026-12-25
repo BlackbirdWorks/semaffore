@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Tests of the repo-specific release scripts (import-binary.sh, check-sbom.sh,
-# install-release-tools.sh and the pgo-*.sh scripts) and of coverage-report.py against scratch data.
+# Tests of the pgo-*.sh scripts, and of the targets release.yaml adds, against scratch data.
 # No registry, no network, nothing is published. Run from anywhere: bash .github/ci-scripts/test-release-scripts.sh
 set -euo pipefail
 
@@ -14,33 +13,13 @@ ok() { pass=$((pass + 1)); echo "ok   $1"; }
 bad() { failed=$((failed + 1)); echo "FAIL $1"; }
 
 
-# --- import-binary.sh: an artifact download gives 0644, the imported binary must be executable ---------------------
-mkdir -p "$work/pre/x86_64-unknown-linux-gnu" "$work/imp"
-printf 'bin' > "$work/pre/x86_64-unknown-linux-gnu/semaffore"
-chmod 0644 "$work/pre/x86_64-unknown-linux-gnu/semaffore"
-if (cd "$work/imp" && SEMAFFORE_PREBUILT="$work/pre" "$here/import-binary.sh" zigbuild --target=x86_64-unknown-linux-gnu.2.36 --release) \
-  && [[ -x "$work/imp/target/x86_64-unknown-linux-gnu/release/semaffore" ]]; then
-  ok "import-binary: a 0644 input becomes executable"
+# release.yaml: the cross targets are added by name in each of the three jobs that build (`rustup toolchain install`
+# without a toolchain name ignores --target).
+got=$(grep -c 'rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu$' "$here/../workflows/release.yaml" || true)
+if [[ "$got" == 3 ]]; then
+  ok "release.yaml: both linux targets are added in the three build jobs"
 else
-  bad "import-binary: a 0644 input is not executable"
-fi
-
-# install-release-tools.sh build: the cross targets must end up installed. The fake rustup does what rustup does:
-# `toolchain install` without a toolchain name installs what rust-toolchain.toml says and ignores --target.
-mkdir -p "$work/tools/bin"
-for tool in cargo curl sha256sum tar sudo; do printf '#!/usr/bin/env bash\nexit 0\n' > "$work/tools/bin/$tool"; done
-cat > "$work/tools/bin/rustup" <<'FAKE'
-#!/usr/bin/env bash
-if [[ "$1 $2" == "target add" ]]; then shift 2; printf '%s\n' "$@" >> "$FAKE_TARGETS"; fi
-FAKE
-chmod +x "$work/tools/bin/"*
-: > "$work/tools/targets"
-PATH="$work/tools/bin:$PATH" FAKE_TARGETS="$work/tools/targets" "$here/install-release-tools.sh" build > "$work/tools/out" 2>&1 || true
-got=$(sort "$work/tools/targets" | tr '\n' ' ')
-if [[ "$got" == "aarch64-unknown-linux-gnu x86_64-unknown-linux-gnu " ]]; then
-  ok "install tools: both linux targets are added"
-else
-  bad "install tools: both linux targets are added (got '$got')"
+  bad "release.yaml: both linux targets are added in the three build jobs (found $got)"
 fi
 
 # pgo-step.sh: an allowed failure keeps its exit status and says why in its output; so do warnings of a step that passed.
@@ -273,71 +252,6 @@ reason_case "the first error line" "error[E0463]: cannot find crate" "" "error[E
 reason_case "without an error line, the last line" "" "the relay did not get ready" "the relay did not get ready"
 ship_case "arm64 fails: amd64 ships optimised, arm64 plain" aarch64-unknown-linux-gnu fast none fast
 ship_case "amd64 fails: arm64 still waits for its check, amd64 plain" x86_64-unknown-linux-gnu plain fast plain
-
-# check-sbom.sh: an SBOM that holds the archive alone fails; one that lists the crates of the binary passes.
-sbom() { # file, package names
-  local file=$1
-  shift
-  printf '%s\n' "$@" | jq -R '{name: .}' | jq -s '{spdxVersion: "SPDX-2.3", packages: .}' > "$file"
-}
-sbom "$work/one.json" semaffore_0.0.0_Linux_x86_64.tar.gz
-sbom "$work/no-tokio.json" archive axum serde
-sbom "$work/near.json" archive axum serde tokio-util
-sbom "$work/full.json" archive axum serde tokio
-echo 'not json' > "$work/broken.json"
-sbom_case() { # name, want status, files...
-  local name=$1 want=$2 status=0
-  shift 2
-  "$here/check-sbom.sh" "$@" > "$work/sbom.log" 2>&1 || status=$?
-  if [[ "$status" == "$want" ]]; then ok "check sbom: $name"; else bad "check sbom: $name (status $status: $(tail -n 1 "$work/sbom.log"))"; fi
-}
-sbom_case "lists the crates" 0 "$work/full.json"
-sbom_case "one package, the archive itself" 1 "$work/one.json"
-sbom_case "without tokio" 1 "$work/no-tokio.json"
-sbom_case "a name that only starts as a crate" 1 "$work/near.json"
-sbom_case "one of two fails" 1 "$work/full.json" "$work/one.json"
-sbom_case "not a document" 1 "$work/broken.json"
-sbom_case "a file that is not there" 1 "$work/none.json"
-sbom_case "no file" 2
-
-# --- coverage-report.py: the crate rows, the total without the test helpers, the files under 90% with their lines ----
-mkdir -p "$work/cov"
-{
-  # nine of ten lines are run: 90% is not under 90%
-  echo 'SF:/w/crates/a/src/full.rs'; for n in 1 2 3 4 5 6 7 8 9; do echo "DA:$n,1"; done; printf 'DA:10,0\nend_of_record\n'
-  # 5 and 8 are one range (no code between them), 12 stands alone, 20-21 end the file
-  printf 'SF:/w/crates/b/src/low.rs\nDA:4,2\nDA:5,0\nDA:8,0\nDA:9,1\nDA:12,0\nDA:13,1\nDA:20,0\nDA:21,0\nend_of_record\n'
-  printf 'SF:/w/crates/semaffore-testhelpers/src/lib.rs\nDA:1,0\nDA:2,1\nend_of_record\n'
-  printf 'SF:/w/fuzz/src/lib.rs\nDA:1,0\nend_of_record\n'
-} > "$work/cov/full.info"
-sed 's/^DA:4,2/DA:4,0/' "$work/cov/full.info" > "$work/cov/plain.info"
-cat > "$work/cov/want" <<'WANT'
-### Line coverage
-
-| Crate | Lines | Covered | Job `test` alone |
-|---|---|---|---|
-| a | 10 | 90.0% | 90.0% |
-| b | 8 | 37.5% | 25.0% |
-| semaffore-testhelpers (not in the total) | 2 | 50.0% | 50.0% |
-| **total** | 18 | 66.6% | 61.1% |
-
-### Files under 90%
-
-| File | Lines | Covered | Uncovered lines |
-|---|---|---|---|
-| `crates/b/src/low.rs` | 8 | 37.5% | 5-8, 12, 20-21 |
-WANT
-if python3 "$here/coverage-report.py" "$work/cov/full.info" "$work/cov/plain.info" | diff "$work/cov/want" -; then
-  ok "coverage-report: crates, total and the files under 90%"
-else
-  bad "coverage-report: the report differs"
-fi
-: > "$work/cov/empty.info"
-if python3 "$here/coverage-report.py" "$work/cov/empty.info" > /dev/null 2>&1; then
-  bad "coverage-report: a report with no line passes"
-else
-  ok "coverage-report: a report with no line is refused"
-fi
 
 echo "$pass passed, $failed failed"
 [[ "$failed" -eq 0 ]]

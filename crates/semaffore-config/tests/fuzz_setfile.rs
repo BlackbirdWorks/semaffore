@@ -12,7 +12,7 @@ use semaffore_testhelpers::gofuzz;
 const LIMIT: Duration = Duration::from_secs(20);
 const STACK: usize = 2 * 1024 * 1024;
 
-/// The longest run of openers tried: the input cap of the fuzz targets' engine (fuzz/run.sh).
+/// The longest run of openers tried: the input cap of the fuzz targets' engine (fuzz/targets.yaml).
 const NESTING_BYTES: usize = 64 * 1024;
 const OPENERS: [&str; 4] = ["[", "{a: ", "- ", "? "];
 

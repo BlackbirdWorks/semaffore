@@ -72,6 +72,20 @@ task pgo    # fresh profile and optimised binary for this machine in target/pgo
 
 `cargo build --release`, CI and the tests need no profile.
 
+## The toolkit pin
+
+CI and the release workflow run [`toolkit`](https://github.com/BlackbirdWorks/toolkit). Every toolkit action is pinned to
+the commit of a release tag, and downloads that release only when its `checksums.txt` has the pinned SHA-256
+(`require-checksum`). Each workflow keeps the release and the hash in its `env` as `TOOLKIT_VERSION` and
+`TOOLKIT_CHECKSUMS_SHA256`. To update:
+
+1. Get the commit of the new tag: `gh api repos/BlackbirdWorks/toolkit/commits/vX.Y.Z --jq .sha`.
+2. Get the hash: `gh release download vX.Y.Z --repo BlackbirdWorks/toolkit --pattern checksums.txt --output - | sha256sum`.
+3. In `.github/workflows/`, replace the commit and its `# vX.Y.Z` comment on every `uses:` line of a toolkit action, and
+   the two `env` values in every workflow that has them. Change all of them in one pull request. Dependabot leaves toolkit
+   alone (`.github/dependabot.yml`): it would change the commit only.
+4. Change the version named in `Taskfile.yml`, `README.md` and `fuzz/README.md`.
+
 ## What is published
 
 - Image `ghcr.io/blackbirdworks/semaffore` for `linux/amd64` and `linux/arm64` (distroless `cc`, non-root user).
@@ -83,7 +97,7 @@ task pgo    # fresh profile and optimised binary for this machine in target/pgo
 - GitHub Release: `tar.gz` archives for both architectures, `checksums.txt` with its cosign bundle, SBOMs.
 - SBOMs (SPDX): one for each archive, attached to the release, and one for each platform of the image, stored with it
   in the registry. They list the crates of the binary: every release build goes through `cargo auditable`, which embeds
-  that list in the binary. `.github/ci-scripts/check-sbom.sh` fails the run when an SBOM does not name `axum`,
+  that list in the binary. `toolkit check sbom` fails the run when an SBOM does not name `axum`,
   `serde` and `tokio` (it checks for these three crates, not for the complete list): for the
   archives in a dry run and before the draft is finished, for the images in a dry run (the snapshot images) and in
   `verify` (the pushed ones).

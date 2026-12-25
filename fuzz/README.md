@@ -1,10 +1,12 @@
 # Fuzz targets
 
-`cargo-fuzz` targets for everything that reads outside input. They need a nightly toolchain and `cargo-fuzz`.
+`cargo-fuzz` targets for everything that reads outside input. They need a nightly toolchain, `cargo-fuzz` and
+[`toolkit`](https://github.com/BlackbirdWorks/toolkit) v0.2.2.
 
 ```shell
-fuzz/run.sh flag_file        # one target, its weekly time
-fuzz/run.sh flag_file 60     # one target, 60 seconds
+run='toolkit fuzz run --lang rust --config fuzz/targets.yaml --keep-dir fuzz/kept'
+$run --target flag_file                # one target, its weekly time
+$run --target flag_file --seconds 60   # one target, 60 seconds
 task fuzz-smoke              # every target, 10 seconds each, as a pull request does
 ```
 
@@ -34,7 +36,7 @@ task fuzz-smoke              # every target, 10 seconds each, as a pull request 
 
 ## Input size and time
 
-`run.sh` sets both for each target. Documents, request bodies and rules are generated up to 64 KiB, the values of a
+`targets.yaml` sets both for each target. Documents, request bodies and rules are generated up to 64 KiB, the values of a
 query, a header or a variable up to 4 KiB. A target itself only skips what the relay would refuse to read: 16 MiB for a
 flag file or a segments document, 1 MiB for a set file, 8 MiB for a rule. `rule_compile` alone gets inputs over 1 MiB,
 so that it meets the size limit of a JSON Logic rule. The targets with a grammar get few bytes: 4 KiB for
