@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use semaffore_core::poll::{MetaWatch, run_meta_watch};
 use semaffore_core::segments::{
-    Command, ConnStates, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
+    Command, ConnStates, FileId, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store,
+    StoreError,
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
@@ -767,4 +768,130 @@ async fn a_build_that_skips_the_metadata_read_pulls_no_snapshot() {
 async fn ask(segments: &Segments, name: &str, id: &str) -> SegmentState {
     let got = segments.prefetch_traced(&[(name, id)], &Trace::off()).await;
     got.state(name, Some(&serde_json::Value::String(id.to_owned())))
+}
+
+/// What was last said of a metadata key goes with the last binding that follows it: a segment that comes back later is
+/// not pulled by an answer the relay stopped following, however its binding was left.
+#[tokio::test]
+async fn an_answer_of_a_key_that_no_binding_follows_pulls_no_snapshot() {
+    #[derive(Debug, PartialEq)]
+    struct Got {
+        pulls_at_return: u64,
+        at_return: SegmentState,
+        after_watch: SegmentState,
+    }
+    struct Case {
+        name: &'static str,
+        /// The binding lives on, held by a flag set that keeps none of the segment; otherwise it is dropped.
+        binding_kept: bool,
+    }
+    const SA: &str = "segments:\n  - {name: sa, connection: a, mode: snapshot, onError: unknown}\n";
+    const STATIC_SA: &str = "segments:\n  - {name: sa, members: [x]}\n";
+    const SB: &str = "segments:\n  - {name: sb, connection: a, mode: snapshot}\n";
+    for case in [
+        Case {
+            name: "every binding dropped",
+            binding_kept: false,
+        },
+        Case {
+            name: "segment left by its last flag set",
+            binding_kept: true,
+        },
+    ] {
+        let store = Arc::new(HeldMeta {
+            inner: MemoryStore::new(),
+            entered: tokio::sync::Notify::new(),
+            release: tokio::sync::Semaphore::new(1),
+        });
+        store.inner.put_set("semaphore:segment:{sa}", &["dora"]);
+        store.inner.put_meta(&key_of("sa"), announced(1));
+        let shared: Arc<dyn Store> = Arc::<HeldMeta>::clone(&store);
+        let setup = setup(&[("a", shared)], ConnStates::default());
+        let keeper = case
+            .binding_kept
+            .then(|| listing(&setup, &[("a.yaml", STATIC_SA), ("b.yaml", SA)]));
+        let holder = listing(&setup, &[("b.yaml", SA)]);
+        holder.follow_meta().await;
+        holder.refresh().await;
+        assert_eq!(ask(&holder, "sa", "dora").await, SegmentState::Member);
+        store.entered.notified().await;
+        drop(holder);
+        if let Some(keeper) = &keeper {
+            // the watcher of the binding that lives on releases what no flag set holds any more
+            released(keeper).await;
+        }
+        store
+            .inner
+            .put_meta(&key_of("sa"), MetaRead::Unsupported(Some(2)));
+        let (_, handles) = registry(&setup, &[SB]);
+        let busy = Arc::clone(&handles.first().unwrap().0);
+        let read = tokio::spawn(async move {
+            watch_pass(&busy, "a", semaffore_core::segments::Due::ALL, None).await
+        });
+        store.entered.notified().await;
+        let back = listing(&setup, &[("b.yaml", SA)]);
+        let before = back.stats().snapshot_loads;
+        back.follow_meta().await;
+        back.refresh().await;
+        let pulls_at_return = back.stats().snapshot_loads.saturating_sub(before);
+        let at_return = ask(&back, "sa", "dora").await;
+        store.release.add_permits(10);
+        read.await.unwrap();
+        watch_pass(&back, "a", semaffore_core::segments::Due::ALL, None).await;
+        let got = Got {
+            pulls_at_return,
+            at_return,
+            after_watch: ask(&back, "sa", "dora").await,
+        };
+        let want = Got {
+            pulls_at_return: 0,
+            at_return: SegmentState::Unknown,
+            after_watch: SegmentState::Unknown,
+        };
+        assert_eq!(got, want, "{}", case.name);
+    }
+}
+
+/// The segments of one flag set that lists `files` in this order, each a key and its text.
+fn listing(setup: &SegmentSetup, files: &[(&str, &str)]) -> Arc<Segments> {
+    let mut definitions = Vec::new();
+    let mut read = Vec::new();
+    for (key, yaml) in files {
+        let body = semaffore_testhelpers::segments_file(yaml);
+        let doc = Arc::new(semaffore_testhelpers::segments_document(&body).unwrap());
+        definitions.extend(doc.segments.iter().cloned());
+        read.push((FileId::new("files", key, body.as_bytes()), doc));
+    }
+    Arc::new(setup.build(&definitions).checked_by_object(setup, &read))
+}
+
+/// Run the watcher of the flag set that holds `segments` until its first tick has ended.
+async fn released(segments: &Arc<Segments>) {
+    let set = semaffore_testhelpers::flag_set(
+        "keeper".to_owned(),
+        Vec::new(),
+        (BTreeMap::new(), Queries::default()),
+        "v".to_owned(),
+        Arc::new(AtomicU64::new(0)),
+    )
+    .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(segments))));
+    let registry = Arc::new(Registry::new());
+    registry.store(Snapshot::new(vec![set]));
+    let waiter = Arc::new(ManualWaiter::default());
+    let passes = Arc::new(Passes::default());
+    let (stop, stopped) = watch::channel(false);
+    let watched = MetaWatch {
+        connection: "a".to_owned(),
+        registry,
+        on_pass: passes.hook(),
+        tracer: None,
+    };
+    let task = tokio::spawn({
+        let waiter = Arc::clone(&waiter);
+        async move { run_meta_watch(watched, waiter.as_ref(), |_| Duration::ZERO, stopped).await }
+    });
+    settled(&waiter, 1).await;
+    advance(&waiter, &passes, 1).await;
+    stop.send(true).unwrap();
+    task.await.unwrap();
 }

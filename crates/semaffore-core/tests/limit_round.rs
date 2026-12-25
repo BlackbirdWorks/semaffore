@@ -1498,3 +1498,55 @@ async fn a_source_whose_flag_set_files_cannot_be_read_tells_why_at_the_start() {
         assert_eq!(cause.detail, case.detail, "{}", case.name);
     }
 }
+
+/// Two places that list their flag set files and can read none of them: each is told with its own cause.
+#[tokio::test]
+async fn each_never_read_place_is_told_with_its_own_cause() {
+    let log = capture_logs();
+    let files = Arc::new(Files::default());
+    files.put("f.yaml", FLAGS);
+    files.put("p/a.yaml", "name: a\nflags:\n  - key: f.yaml\n");
+    files.put("q/b.yaml", "name: b\nflags:\n  - key: f.yaml\n");
+    files.denied.lock().unwrap().insert("p/a.yaml".to_owned());
+    files.failing.lock().unwrap().insert("q/b.yaml".to_owned());
+    let source: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&files)));
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: ["p/", "q/"]
+            .map(|prefix| SetSource {
+                connection: "flags".to_owned(),
+                prefix: prefix.to_owned(),
+            })
+            .into(),
+        default_set: None,
+    };
+    let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
+        config,
+        BTreeMap::from([("flags".to_owned(), source)]),
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    ));
+    loader.pass().await;
+    let text = log.text();
+    let told: Vec<(&str, bool, bool)> = ["flags/p/", "flags/q/"]
+        .into_iter()
+        .map(|place| {
+            let lines: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains("has never been read") && line.contains(place))
+                .collect();
+            (
+                place,
+                lines.iter().any(|line| line.contains("(denied)")),
+                lines
+                    .iter()
+                    .any(|line| line.contains("source failed: service")),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [("flags/p/", true, false), ("flags/q/", false, true)],
+        "{text}"
+    );
+}

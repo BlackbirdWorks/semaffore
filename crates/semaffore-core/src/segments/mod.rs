@@ -518,7 +518,17 @@ struct SnapshotSegment {
     first: Mutex<Arc<tokio::sync::OnceCell<Result<(), StoreError>>>>,
     /// As [`LookupSegment::state`].
     state: Arc<ConnState>,
+    /// Its claim on what was said of its metadata key ([`SnapshotSegment::said`]), given up when no flag set holds
+    /// it.
+    said: Mutex<Option<Arc<meta::SaidCell>>>,
     oversize: OversizeLog,
+}
+
+impl SnapshotSegment {
+    /// What was said of `key`, which this segment follows from now on.
+    fn said(&self, key: &str) -> Arc<meta::SaidCell> {
+        Arc::clone(lock(&self.said).get_or_insert_with(|| self.state.said_of(key)))
+    }
 }
 
 /// Every segment of the relay.
@@ -1227,6 +1237,7 @@ impl Segments {
             let mut seen = lock(&snap.seen_version);
             snap.members.store(Arc::new(None));
             *seen = None;
+            *lock(&snap.said) = None;
             for flag in [
                 &snap.loaded,
                 &snap.failing,
@@ -1573,6 +1584,7 @@ impl Segments {
             name.to_owned(),
             Arc::new(SnapshotSegment {
                 state,
+                said: Mutex::default(),
                 file: None,
                 taken: AtomicBool::new(false),
                 first: Mutex::default(),

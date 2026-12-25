@@ -40,6 +40,11 @@ enum Said {
     Unsupported,
 }
 
+/// What was last said of one metadata key of a snapshot. The segments that follow the key hold it, so it is gone
+/// with the last of them: nothing is pulled by an answer the relay no longer follows.
+#[derive(Debug, Default)]
+pub(super) struct SaidCell(Mutex<Option<Said>>);
+
 /// What one connection remembers about the metadata read, whatever the flag set.
 #[derive(Debug, Default)]
 pub struct ConnState {
@@ -49,9 +54,9 @@ pub struct ConnState {
     /// One read of the connection at a time (the first read at build and the watcher): the decision to read and what the
     /// read found are one step for the state, as semaphore reads through one provider.
     gate: tokio::sync::Mutex<()>,
-    /// What the last answered read of each metadata key of a snapshot said, for any binding of the connection. A
-    /// build that skips the read pulls by it.
-    said: Mutex<HashMap<String, Said>>,
+    /// What the last answered read of each metadata key of a snapshot said, for any binding of the connection that
+    /// follows the key ([`SaidCell`]). A build that skips the read pulls by it.
+    said: Mutex<HashMap<String, Weak<SaidCell>>>,
     /// The last call of any kind failed (semaphore `Provider.Health`).
     failing: AtomicBool,
     /// The last call of a lookup failed: what `/info` says of the lookup segments (semaphore's resolver `Health`).
@@ -122,6 +127,18 @@ struct Tick<'a> {
 }
 
 impl ConnState {
+    /// The cell of `key`: the one its followers hold, or an empty one when it has none.
+    pub(super) fn said_of(&self, key: &str) -> Arc<SaidCell> {
+        let mut said = lock(&self.said);
+        if let Some(cell) = said.get(key).and_then(Weak::upgrade) {
+            return cell;
+        }
+        said.retain(|_, cell| cell.strong_count() > 0);
+        let cell = Arc::default();
+        said.insert(key.to_owned(), Arc::downgrade(&cell));
+        cell
+    }
+
     /// Keeps how the last call ended.
     pub(super) fn record(&self, ok: bool) {
         self.failing.store(!ok, Ordering::Release);
@@ -1032,7 +1049,7 @@ impl Segments {
         // binding was last told of the same key
         let snap = self.snapshots.get(name).ok_or(StoreError::Unavailable)?;
         let key = snap.spec.meta_key.as_ref();
-        match key.and_then(|key| lock(&snap.state.said).get(key).cloned()) {
+        match key.and_then(|key| lock(&snap.said(key).0).clone()) {
             Some(Said::Token(token)) => Ok(token),
             Some(Said::Unsupported) => Err(StoreError::Protocol),
             None => Err(StoreError::Unavailable),
@@ -1223,7 +1240,7 @@ impl Segments {
                 } else {
                     Said::Token(seen.get(name).and_then(SdkMeta::token))
                 };
-                lock(&snap.state.said).insert(key.clone(), said);
+                *lock(&snap.said(key).0) = Some(said);
             }
         }
         table.seen.extend(seen);
