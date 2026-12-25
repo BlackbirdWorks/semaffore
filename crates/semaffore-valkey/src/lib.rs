@@ -1303,13 +1303,16 @@ impl ValkeyStore {
             started: timer.now(),
             failed: true,
         });
+        // of a node batch the caller sends a redirected command again: the node answered, so the call did not fail
+        let resent = matches!(via, Via::Node(_));
         let result = self.send(pipeline, inline, via).await;
         if let Some(timed) = &mut timed {
             // an error reply of one command of a pipeline is a failure too, as it is for the span
             timed.failed = result.as_ref().map_or(true, |values| {
-                values
-                    .iter()
-                    .any(|value| matches!(value, ValkeyValue::ServerError(_)))
+                values.iter().any(|value| {
+                    matches!(value, ValkeyValue::ServerError(_))
+                        && !(resent && shards::is_redirect(value))
+                })
             });
         }
         result

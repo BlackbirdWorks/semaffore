@@ -6,6 +6,7 @@ use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -48,7 +49,10 @@ use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
+use tracing_appender::non_blocking::NonBlocking;
 use tracing_subscriber::Layer;
+use tracing_subscriber::fmt::MakeWriter;
+use tracing_subscriber::fmt::writer::EitherWriter;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 
@@ -181,16 +185,35 @@ const OTEL_TARGETS: [&str; 7] = [
     "opentelemetry_proto",
 ];
 
-/// Who writes the log lines.
-#[derive(Clone, Copy)]
-enum LogWriter {
-    /// The writer thread, which the program keeps and stops.
-    Queued,
-    /// The thread that logs, straight to standard error: nothing to keep.
-    Caller,
+/// The writer of the log: the queue of `queued` while the relay runs, standard error itself once `returned` says that
+/// the run is over and its writer thread is stopped.
+struct LogWriter {
+    queued: NonBlocking,
+    returned: Arc<AtomicBool>,
 }
 
-fn logging(bootstrap: &Bootstrap, writer: LogWriter, program: &mut Program) {
+impl<'a> MakeWriter<'a> for LogWriter {
+    type Writer = EitherWriter<NonBlocking, io::Stderr>;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        if self.returned.load(Ordering::Acquire) {
+            EitherWriter::B(io::stderr())
+        } else {
+            EitherWriter::A(self.queued.clone())
+        }
+    }
+}
+
+/// Sets `returned` when the run ends, also one that its caller drops.
+struct Return(Arc<AtomicBool>);
+
+impl Drop for Return {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Release);
+    }
+}
+
+fn logging(bootstrap: &Bootstrap, returned: Arc<AtomicBool>, program: &mut Program) {
     let level = match bootstrap
         .observability
         .logging
@@ -208,20 +231,19 @@ fn logging(bootstrap: &Bootstrap, writer: LogWriter, program: &mut Program) {
         .and_then(|l| l.format)
         .unwrap_or(LogFormat::Json);
     // semaphore writes its log on standard error; a logger is set once, and a second set (tests) is not an error
-    let registry = tracing_subscriber::registry();
-    match writer {
-        // the line is queued and written by a thread of the writer, so that no request waits for the reader
-        LogWriter::Queued => {
-            let output = logs::Output::new(io::stderr(), logs::QUEUED_LINES);
-            let layer = logs::layer(format, output.writer()).with_filter(log_filter(level));
-            if registry.with(layer).try_init().is_ok() {
-                program.log = Some(output);
-            }
-        }
-        LogWriter::Caller => {
-            let layer = logs::layer(format, io::stderr).with_filter(log_filter(level));
-            let _already_set = registry.with(layer).try_init();
-        }
+    // the line is queued and written by a thread of the writer, so that no request waits for the reader
+    let output = logs::Output::new(io::stderr(), logs::QUEUED_LINES);
+    let writer = LogWriter {
+        queued: output.writer(),
+        returned,
+    };
+    let layer = logs::layer(format, writer).with_filter(log_filter(level));
+    if tracing_subscriber::registry()
+        .with(layer)
+        .try_init()
+        .is_ok()
+    {
+        program.log = Some(output);
     }
     if let Some(allocator) = program.allocator {
         tracing::info!(allocator, "memory allocator");
@@ -356,10 +378,12 @@ pub async fn run_with(
 ) -> Result<(), RunError> {
     // a caller of the library chose its own allocator, which the relay cannot see
     let mut program = Program::default();
-    // the logger of the process stays after this returns, so its writer is standard error itself: a writer thread would
-    // be stopped with the return, and every later line of the caller lost
+    // the logger of the process stays after this returns: the writer thread is stopped with what is queued written, and
+    // every later line of the caller goes to standard error itself. Declared after `program`, so it is dropped first
+    let returned = Arc::new(AtomicBool::new(false));
+    let _return = Return(Arc::clone(&returned));
     Box::pin(run_logged(
-        (&mut program, LogWriter::Caller),
+        (&mut program, returned),
         config,
         overrides,
         variables,
@@ -401,7 +425,7 @@ pub async fn run_announcing(
     var: Arc<Lookup>,
 ) -> Result<(), RunError> {
     Box::pin(run_logged(
-        (program, LogWriter::Queued),
+        (program, Arc::default()),
         config,
         overrides,
         variables,
@@ -426,7 +450,7 @@ pub struct Program {
 
 /// The run of [`run_with`] and [`run_announcing`].
 async fn run_logged(
-    (program, writer): (&mut Program, LogWriter),
+    (program, returned): (&mut Program, Arc<AtomicBool>),
     config: &Path,
     overrides: &Overrides,
     variables: &Variables,
@@ -434,7 +458,7 @@ async fn run_logged(
 ) -> Result<(), RunError> {
     let text = tokio::fs::read_to_string(config).await?;
     let bootstrap = Bootstrap::from_yaml_with(&text, overrides)?;
-    logging(&bootstrap, writer, program);
+    logging(&bootstrap, returned, program);
     // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
     let hangup = signal(SignalKind::hangup());
     offline_rules(&bootstrap).await?;

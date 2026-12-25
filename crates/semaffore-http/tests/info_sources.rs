@@ -358,3 +358,38 @@ async fn the_dropped_log_lines_are_told_by_a_relay_that_counts_them() {
     let (_, info) = get(&state, "/info").await;
     assert_eq!(info["config"]["droppedLogLines"], 12);
 }
+
+/// An operator sees on `/info` that a pass with nothing changed publishes no snapshot and rebuilds no flag set.
+#[tokio::test]
+async fn info_counts_what_was_published() {
+    struct Case {
+        name: &'static str,
+        key: &'static str,
+        want: (u64, u64),
+    }
+    let cases = [
+        Case {
+            name: "the first read",
+            key: "a/1.yaml",
+            want: (1, 1),
+        },
+        Case {
+            name: "nothing changed",
+            key: "a/1.yaml",
+            want: (1, 1),
+        },
+    ];
+    let state = state();
+    let gather = gather(&state, &["a/"]);
+    for case in cases {
+        gather.publish(&place("a/"), answer(vec![entry("one", case.key)]));
+        let (_, info) = get(&state, "/info").await;
+        let (snapshots, rebuilt) = case.want;
+        assert_eq!(
+            info["publications"],
+            json!({"snapshots": snapshots, "setsRebuilt": rebuilt}),
+            "{}",
+            case.name
+        );
+    }
+}

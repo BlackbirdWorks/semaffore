@@ -1596,6 +1596,18 @@ impl Segments {
             || self.snapshots.contains_key(name)
     }
 
+    /// Which lookup segments `terms` ask: the same number for one segment that several segments objects share.
+    pub(crate) fn lookup_ids<'t>(
+        &self,
+        terms: impl IntoIterator<Item = &'t SegmentTerm>,
+    ) -> HashSet<usize> {
+        terms
+            .into_iter()
+            .filter_map(|term| self.lookups.get(&term.name))
+            .map(|segment| Arc::as_ptr(segment).addr())
+            .collect()
+    }
+
     /// Answer the memberships a flag's rules can need for one evaluation.
     ///
     /// The attribute of each term is the id, the terms of segments that nobody defines are left out (they match nobody). Call it once for a flag, or once for

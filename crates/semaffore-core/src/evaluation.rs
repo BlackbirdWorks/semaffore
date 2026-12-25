@@ -6,6 +6,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use futures_util::future::join_all;
@@ -147,25 +148,60 @@ fn terms_of<'s, 'k>(
     by_segments
 }
 
+/// The groups that are fetched one after another.
+type Chain<T> = Vec<(Arc<Segments>, T)>;
+
+/// The groups that ask one lookup segment (flag sets that list one segments file share it, with its breaker and its
+/// cache) in one chain, in their order; every other group alone.
+fn chains<'t, T>(groups: Vec<(Arc<Segments>, T)>) -> Vec<Chain<T>>
+where
+    T: IntoIterator<Item = &'t SegmentTerm> + Clone,
+{
+    if groups.len() < 2 {
+        return groups.into_iter().map(|group| vec![group]).collect();
+    }
+    let mut chains: Vec<(HashSet<usize>, Chain<T>)> = Vec::new();
+    for (segments, terms) in groups {
+        let mut asked = segments.lookup_ids(terms.clone());
+        let (shared, mut rest): (Vec<_>, Vec<_>) = chains
+            .into_iter()
+            .partition(|(held, _)| !held.is_disjoint(&asked));
+        let mut chain = Vec::new();
+        for (held, earlier) in shared {
+            asked.extend(held);
+            chain.extend(earlier);
+        }
+        chain.push((segments, terms));
+        rest.push((asked, chain));
+        chains = rest;
+    }
+    chains.into_iter().map(|(_, chain)| chain).collect()
+}
+
 /// Fetch the memberships of each group, all at once: with several segments objects (the keyless flag sets of the public
-/// set) a bulk waits for the slowest, not for their sum.
+/// set) a bulk waits for the slowest, not for their sum. Groups that share a lookup segment are asked one after another,
+/// as semaphore asks all of them: the probe of a half-open breaker ends before the next group asks.
 async fn fetch<'t, T>(
     groups: Vec<(Arc<Segments>, T)>,
     eval_ctx: &EvalContext<'_>,
     trace: Trace,
 ) -> Groups<Prefetched>
 where
-    T: IntoIterator<Item = &'t SegmentTerm> + Send,
+    T: IntoIterator<Item = &'t SegmentTerm> + Clone + Send,
 {
-    let calls = groups.into_iter().map(|(segments, terms)| {
+    let calls = chains(groups).into_iter().map(|chain| {
         let trace = &trace;
         async move {
-            let fetched = segments.prefetch_terms_traced(terms, eval_ctx, trace).await;
-            (segments, fetched)
+            let mut fetched = Vec::with_capacity(chain.len());
+            for (segments, terms) in chain {
+                let got = segments.prefetch_terms_traced(terms, eval_ctx, trace).await;
+                fetched.push((segments, got));
+            }
+            fetched
         }
     });
     let mut out = Groups::default();
-    for (segments, fetched) in join_all(calls).await {
+    for (segments, fetched) in join_all(calls).await.into_iter().flatten() {
         out.push(segments, fetched);
     }
     out

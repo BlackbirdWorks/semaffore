@@ -650,7 +650,7 @@ pub(crate) fn matches_tag(headers: &HeaderMap, tag: &[u8]) -> bool {
 
 /// The headers a bulk answer can hold by the time it is written: its own, those of every answer of the main port, a
 /// CORS grant, and the date and length of HTTP/2.
-pub const BULK_HEADERS: usize = 12;
+const BULK_HEADERS: usize = 12;
 
 /// An answer of the bulk route with room for [`BULK_HEADERS`], so that its header map is made once and does not grow.
 pub(crate) fn bulk_response(status: StatusCode, body: Body) -> Response {

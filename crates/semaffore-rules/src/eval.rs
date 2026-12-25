@@ -513,19 +513,12 @@ struct Notes<'a, 'f> {
 /// for rule in [r#"x eq "ab""#, r#"x sw "a""#] {
 ///     let _ = Query::parse(rule)?.evaluate_in(&ctx, &NoSegments, &mut folds);
 /// }
-/// assert_eq!(folds.copies(), 1);
 /// # Ok::<(), semaffore_rules::ParseError>(())
 /// ```
 #[derive(Debug, Default)]
 pub struct Folds<'a>(Vec<(&'a str, String)>);
 
 impl<'a> Folds<'a> {
-    /// How many texts were folded into a copy.
-    #[must_use]
-    pub const fn copies(&self) -> usize {
-        self.0.len()
-    }
-
     fn lowered(&mut self, text: &'a str) -> &str {
         let held = self.0.iter().position(|(of, _)| std::ptr::eq(*of, text));
         let at = match held {

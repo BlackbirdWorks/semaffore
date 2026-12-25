@@ -136,7 +136,10 @@ fn usual(words: &[String]) -> String {
                 .collect();
             format!("*{}\r\n{flags}", words.len().saturating_sub(2))
         }
-        Some("EXISTS") => ":1\r\n".to_owned(),
+        Some("EXISTS") => {
+            let there = !words.get(1).is_some_and(|key| key.contains("absent"));
+            format!(":{}\r\n", u8::from(there))
+        }
         _ => "+OK\r\n".to_owned(),
     }
 }
@@ -375,6 +378,19 @@ async fn store_in_cluster(port: u16, extra: &str) -> Arc<ValkeyStore> {
 }
 
 async fn store_in_cluster_with(port: u16, timeouts: &str, extra: &str) -> Arc<ValkeyStore> {
+    let options = GlideOptions {
+        cluster: true,
+        ..GlideOptions::default()
+    };
+    store_in_cluster_of(port, timeouts, extra, &options).await
+}
+
+async fn store_in_cluster_of(
+    port: u16,
+    timeouts: &str,
+    extra: &str,
+    options: &GlideOptions,
+) -> Arc<ValkeyStore> {
     let yaml = format!(
         "version: 2\nconnections:\n  v: {{type: valkey, addresses: [\"127.0.0.1:{port}\"], {timeouts}{extra}}}\n  fs: {{type: file, path: flags}}\nflags: {{sources: [{{connection: fs, key: a.json}}]}}\n"
     );
@@ -382,12 +398,8 @@ async fn store_in_cluster_with(port: u16, timeouts: &str, extra: &str) -> Arc<Va
     let Some(Connection::Valkey(conn)) = bootstrap.connections.get("v") else {
         panic!("no valkey connection");
     };
-    let options = GlideOptions {
-        cluster: true,
-        ..GlideOptions::default()
-    };
     Arc::new(
-        ValkeyStore::connect_with("v", conn, &options, &|_| None)
+        ValkeyStore::connect_with("v", conn, options, &|_| None)
             .await
             .unwrap(),
     )
@@ -1273,16 +1285,65 @@ fn a_scan_stops_at_the_page_limit() {
     );
 }
 
-/// The plain lookups of the slots of one node are one request, and a `MOVED` answer sends its own command again, no
-/// other (semaphore: one `DoMulti`, which its library splits by node).
+/// The calls told to the relay's timer.
+#[derive(Debug, Default)]
+struct Told(Mutex<Vec<bool>>);
+
+impl semaffore_core::calls::CallTimer for Told {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn ran(&self, call: &semaffore_core::calls::Call<'_>, _: Duration) {
+        if let semaffore_core::calls::Call::Command { failed } = call {
+            self.0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(*failed);
+        }
+    }
+}
+
+/// Plain lookups of both layouts, each with an answer that no other one has in its place: the set lookups ask for a
+/// member or not by the bits of their number, and some keys of the keys layout are absent.
+fn distinct_lookups(moved: &str) -> (Vec<Command>, Vec<Reply>) {
+    let ids = |n: usize| -> (Vec<String>, Reply) {
+        let member = |bit: usize| (n.saturating_add(1) >> bit) & 1 == 1;
+        let ids = (0..6).map(|bit| if member(bit) { "alice" } else { "bob" });
+        (
+            ids.map(str::to_owned).collect(),
+            Reply::Flags((0..6).map(member).collect()),
+        )
+    };
+    let mut commands = Vec::new();
+    let mut want = Vec::new();
+    for (n, key) in (0..40)
+        .map(|n| format!("plain-{n}"))
+        .chain([moved.to_owned()])
+        .enumerate()
+    {
+        let (ids, reply) = ids(n);
+        commands.push(Command::Members { key, ids });
+        want.push(reply);
+    }
+    for n in 0..24 {
+        let absent = [0, 1, 3, 7, 12, 13, 20].contains(&n);
+        let key = format!("{}-{n}", if absent { "absent" } else { "there" });
+        commands.push(Command::Exists { key });
+        want.push(Reply::Exists(!absent));
+    }
+    (commands, want)
+}
+
+/// The plain lookups of the slots of one node are one request, and a `MOVED` or `ASK` answer sends its own command
+/// again, no other (semaphore: one `DoMulti`, which its library splits by node). A redirect is no failed call.
 #[tokio::test]
 async fn plain_lookups_are_one_request_for_each_node_and_a_redirect_retries_its_command_alone() {
     struct Case {
         name: &'static str,
-        redirects: bool,
+        redirect: Option<&'static str>,
         sends: u64,
     }
-    let keys: Vec<String> = (0..40).map(|n| format!("plain-{n}")).collect();
     let end = 8191;
     // the one key of the first node that the script redirects: no other key holds this text
     let only: &'static str = "plain-moved";
@@ -1293,12 +1354,17 @@ async fn plain_lookups_are_one_request_for_each_node_and_a_redirect_retries_its_
     let cases = [
         Case {
             name: "no redirect",
-            redirects: false,
+            redirect: None,
             sends: 2,
         },
         Case {
             name: "one command is moved",
-            redirects: true,
+            redirect: Some("MOVED"),
+            sends: 3,
+        },
+        Case {
+            name: "one command is asked for",
+            redirect: Some("ASK"),
             sends: 3,
         },
     ];
@@ -1311,8 +1377,8 @@ async fn plain_lookups_are_one_request_for_each_node_and_a_redirect_retries_its_
             looked_up: Arc::clone(&on_first),
             only_key: Some(only),
             element: case
-                .redirects
-                .then(|| format!("-MOVED {} 127.0.0.1:{}\r\n", slot_of(&moved), second.port)),
+                .redirect
+                .map(|word| format!("-{word} {} 127.0.0.1:{}\r\n", slot_of(&moved), second.port)),
             ..Script::default()
         });
         second.set(Script {
@@ -1320,37 +1386,42 @@ async fn plain_lookups_are_one_request_for_each_node_and_a_redirect_retries_its_
             looked_up: Arc::clone(&on_second),
             ..Script::default()
         });
-        let store = connected(store_in_cluster(first.port, ", atomic: false").await).await;
-        let commands: Vec<Command> = keys
-            .iter()
-            .chain([&moved])
-            .map(|key| Command::Members {
-                key: key.clone(),
-                ids: vec!["alice".to_owned()],
-            })
-            .collect();
+        let told = Arc::new(Told::default());
+        let options = GlideOptions {
+            cluster: true,
+            ..GlideOptions::default()
+        };
+        options.pass_trace.calls().set(Arc::<Told>::clone(&told));
+        let store =
+            connected(store_in_cluster_of(first.port, TIMEOUTS, ", atomic: false", &options).await)
+                .await;
+        let (commands, want) = distinct_lookups(&moved);
+        told.0.lock().unwrap().clear();
         let got = store.round_trip(&commands).await.unwrap();
+        let got: Vec<Reply> = got.into_iter().filter_map(Result::ok).collect();
+        assert_eq!(got, want, "{}", case.name);
+        assert_eq!(store.lookup_sends(), case.sends, "{}", case.name);
+        let failed = told.0.lock().unwrap().clone();
         assert!(
-            got.iter()
-                .all(|reply| matches!(reply, Ok(Reply::Flags(flags)) if *flags == [true])),
-            "{}: {got:?}",
+            !failed.is_empty() && !failed.contains(&true),
+            "{}: {failed:?}",
             case.name
         );
-        assert_eq!(store.lookup_sends(), case.sends, "{}", case.name);
         let arrived = |seen: &Arc<Mutex<Vec<String>>>| {
             let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();
             seen.sort_unstable();
             seen
         };
         let owned = |low: bool| {
-            let mut owned: Vec<String> = keys
+            let mut owned: Vec<String> = commands
                 .iter()
-                .chain([&moved])
+                .map(|command| match command {
+                    Command::Members { key, .. } | Command::Exists { key } => key.clone(),
+                })
                 .filter(|key| (slot_of(key) <= end) == low)
-                .cloned()
                 .collect();
-            if case.redirects {
-                // told `MOVED` by the first node: the client of the cluster asks it once more and then the second
+            // told by the first node: the client of the cluster asks it once more, and then the second
+            if case.redirect.is_some() {
                 owned.push(moved.clone());
             }
             owned.sort_unstable();

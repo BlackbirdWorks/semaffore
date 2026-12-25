@@ -144,10 +144,11 @@ fn several_terms_that_read_one_attribute_fold_it_alike() {
 }
 
 #[test]
-fn the_queries_of_a_request_fold_one_attribute_once() {
+fn queries_that_share_their_folds_answer_as_each_alone() {
     let mut attributes = Map::new();
     attributes.insert("x".to_owned(), json!("ABcD"));
     attributes.insert("y".to_owned(), json!("lower"));
+    attributes.insert("z".to_owned(), json!("OTHER"));
     let ctx = EvalContext::new(&attributes, "User", false);
     let mut folds = Folds::default();
     let got: Vec<bool> = [
@@ -155,14 +156,14 @@ fn the_queries_of_a_request_fold_one_attribute_once() {
         r#"x sw "ab" and y eq "lower""#,
         r#"targetingKey eq "user""#,
         r#"x co "zz""#,
+        r#"z eq "other" and x ew "cd""#,
+        r#"z eq "abcd""#,
     ]
     .iter()
     .filter_map(|rule| Query::parse(rule).ok())
     .map(|query| query.evaluate_in(&ctx, &NoSegments, &mut folds).result == Ok(Match::Yes))
     .collect();
-    assert_eq!(got, [true, true, true, false]);
-    // `x` and the targeting key; `y` is in lower case already
-    assert_eq!(folds.copies(), 2);
+    assert_eq!(got, [true, true, true, false, true, false]);
 }
 
 /// Counts the questions; `a` is a member, and the store failed for `b`.
