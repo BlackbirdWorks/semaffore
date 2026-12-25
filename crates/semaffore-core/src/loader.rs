@@ -1192,9 +1192,6 @@ impl SetDef {
     }
 }
 
-/// [`SetRecord::definition`] of the flag set of a flag set file: its prefix entries were read as folders.
-const FOLDER_PREFIXES: &str = "folder-prefixes";
-
 /// The longest key or prefix of a flag set file, in bytes (`polling.MaxKeyBytes`).
 const MAX_KEY_BYTES: usize = 1024;
 
@@ -4386,10 +4383,9 @@ impl Loader {
             api_keys: def.api_keys.clone(),
             objects: std::mem::take(&mut self.build_records),
             modified: def.modified,
-            definition: Some(file.map_or_else(
-                || definition_id(&def.entries, &def.segment_entries, &def.connection),
-                |_| FOLDER_PREFIXES.to_owned(),
-            )),
+            definition: file
+                .is_none()
+                .then(|| definition_id(&def.entries, &def.segment_entries, &def.connection)),
         }));
     }
 
@@ -6026,13 +6022,6 @@ fn undefined_in(
 /// or `segments` is not restored: a key added with that change must not read the old files.
 fn under_keys(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> {
     let mut record = Arc::clone(record);
-    // an unmarked copy was read while `prefix: team` also took `team-secret/`, and does not say what from
-    if matches!(key, LaneKey::Source(_)) && record.definition.as_deref() != Some(FOLDER_PREFIXES) {
-        tracing::info!(
-            "cache directory: a saved flag set was read before a prefix named a folder, not restored"
-        );
-        return None;
-    }
     if let LaneKey::Default(default) = key
         && record.definition.as_deref() != Some(default.definition_id().as_str())
     {

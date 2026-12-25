@@ -83,7 +83,7 @@ struct DocObject {
     size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     modified: Option<jiff::Timestamp>,
-    /// Only on a flag set document: [`SetRecord::definition`].
+    /// Only on the flag set document of the `flags` block: [`SetRecord::definition`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     definition: Option<String>,
 }
