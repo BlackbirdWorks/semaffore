@@ -32,7 +32,7 @@ type Header = [Option<String>; 2];
 
 pub use apikey::{ApiKey, constant_time_eq};
 pub use bootstrap::{
-    AdminKey, Auth, Bootstrap, CONFIG_SYNC_WAIT, ChecksumMode, ConfigSync, Credentials,
+    AdminKey, Auth, Bootstrap, CONFIG_SYNC_WAIT, Checked, ChecksumMode, ConfigSync, Credentials,
     CredentialsKind, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, DefaultFlagSet, Evaluation,
     EvaluationEndpoints, Exporter, ExporterKind, ExporterRetry, FlagEntry, FlagSetSource, FlagSets,
     Listener, LogFormat, LogLevel, Logging, LruSettings, MIN_POLL_INTERVAL, Metrics, Normalize,

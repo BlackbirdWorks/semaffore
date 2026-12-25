@@ -20,6 +20,9 @@ use serde::de::{self, IntoDeserializer, Visitor};
 use yaml_serde::{Number, Value};
 
 mod blocks;
+mod tolerant;
+
+pub(crate) use tolerant::{Tolerant, written_places};
 mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
@@ -210,7 +213,7 @@ impl From<ReadError> for ConfigError {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 struct Scalar {
     text: String,
     style: ScalarStyle,
@@ -224,7 +227,7 @@ type Id = usize;
 /// A key's text, its value node, whether the value is read through an alias, and the key node (for the path).
 type Entry<'a> = (&'a str, Id, bool, Id);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Node {
     /// A collection that is still open: only an alias inside it can name it.
     Open,
@@ -1446,7 +1449,8 @@ pub(super) fn judge<T: de::DeserializeOwned>(tree: &mut Tree, part: &Part) -> Ju
 }
 
 /// The required fields of the bootstrap file, each with a value that decodes.
-const REQUIRED: [(&str, Supplied); 6] = [
+const REQUIRED: [(&str, Supplied); 7] = [
+    ("sources", Supplied::List),
     ("connection", Supplied::Text(UNWRITTEN)),
     ("region", Supplied::Text(UNWRITTEN)),
     ("key", Supplied::Text(UNWRITTEN)),
@@ -1920,11 +1924,6 @@ impl ConfigError {
     /// Every fault of a flag set file that does not decode, as [`ConfigError::read_set_file`] words them.
     pub(crate) fn set_file_faults<T: de::DeserializeOwned>(text: &str) -> Vec<String> {
         Self::config_faults::<T>(text, false, true)
-    }
-
-    /// As [`ConfigError::set_file_faults`], for the bootstrap file.
-    pub(crate) fn bootstrap_faults<T: de::DeserializeOwned>(text: &str) -> Vec<String> {
-        Self::config_faults::<T>(text, true, false)
     }
 
     fn config_faults<T: de::DeserializeOwned>(

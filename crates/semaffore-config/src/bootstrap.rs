@@ -2,7 +2,7 @@
 //! use case. Keys that semaphore knows and semaffore does not implement are ignored and listed in
 //! [`Bootstrap::ignored`]; one the relay cannot run without is refused.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
 use serde::Deserialize;
@@ -13,6 +13,7 @@ use crate::UNWRITTEN;
 use crate::apikey::ApiKey;
 use crate::connection::Connection;
 use crate::error::ConfigError;
+use crate::flags::{Tolerant, written_places};
 use crate::ignored::{IgnoredKey, Unread};
 use crate::overrides::Overrides;
 use crate::rules::SourceEntry;
@@ -1181,7 +1182,7 @@ impl Bootstrap {
         let AnyKeys(tree) = tree?.ok_or_else(empty)?;
         let (mut errs, sources) = overrides.apply(&mut parsed);
         // a load takes the first of what the relay cannot run without
-        let (refused, rules) = parsed.validate_all(false);
+        let (refused, rules) = parsed.validate_all(false, &BTreeSet::new());
         match refused.into_iter().next() {
             Some(one) => errs.push(one),
             None => errs.extend(rules),
@@ -1213,10 +1214,10 @@ impl Bootstrap {
         self.unusable_connections = Connection::unusable(tree);
     }
 
-    /// For `semaffore check`: every rule that what decodes of a refused file breaks (names, connection types and the
-    /// rules of the values, the functions [`Bootstrap::from_yaml_with`] takes its first fault from), each as a line,
-    /// and that part of the file. A rule about a value that does not decode, or a field that is not written, is left
-    /// out.
+    /// For `semaffore check`: every fault of a file that is refused. It is read field by field, so that a refused
+    /// value, an unknown key or a repeated key costs only its own field, and every rule of what is left is told (names,
+    /// connection types and the rules of the values, the functions [`Bootstrap::from_yaml_with`] takes its first fault
+    /// from). A rule about a value that does not decode is left out.
     ///
     /// # Examples
     ///
@@ -1224,27 +1225,47 @@ impl Bootstrap {
     /// use semaffore_config::{Bootstrap, Overrides};
     ///
     /// let text = "version: 2\nflagSets:\n  jitter: 7\n  maxObjects: x\n";
-    /// let (rules, _) = Bootstrap::check_rules(text, &Overrides::default());
-    /// assert!(rules.iter().any(|rule| rule.starts_with("flagSets.jitter: ")));
+    /// let checked = Bootstrap::check_rules(text, &Overrides::default());
+    /// assert_eq!(checked.faults.len(), 1);
+    /// assert!(checked.rules.iter().any(|rule| rule.starts_with("flagSets.jitter: ")));
     /// ```
     #[must_use]
-    pub fn check_rules(text: &str, overrides: &Overrides) -> (Vec<String>, Option<Self>) {
-        let tree = ConfigError::read_bootstrap::<AnyKeys>(text)
-            .ok()
-            .flatten()
-            .map(|AnyKeys(tree)| tree);
+    pub fn check_rules(text: &str, overrides: &Overrides) -> Checked {
+        let (read, raw) = ConfigError::read_tolerant::<Self, AnyKeys>(text);
+        let Tolerant {
+            value,
+            faults,
+            mut lost,
+            places,
+        } = read;
+        lost.extend(refused_paths(&faults));
+        let tree = raw.map(|AnyKeys(tree)| tree);
         let mut errs: Vec<ConfigError> = Vec::new();
         if let Some(tree) = &tree {
             errs.extend(bad_names(tree));
             errs.extend(unusable_used(tree));
         }
-        let typed: Option<Self> = ConfigError::read_bootstrap(text).ok().flatten();
-        let Some(mut parsed) = typed.or_else(|| ConfigError::partial(text, true)) else {
-            return (errs.iter().map(ToString::to_string).collect(), None);
+        let Some(mut parsed) = value else {
+            return Checked {
+                faults,
+                rules: errs.iter().map(ToString::to_string).collect(),
+                part: None,
+                lost,
+                places,
+            };
         };
+        // a connection whose settings are refused is still one the file declares
+        let declared: BTreeSet<&str> = tree
+            .as_ref()
+            .and_then(|tree| IgnoredKey::get(tree, "connections"))
+            .and_then(Value::as_mapping)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, _)| name.as_str())
+            .collect();
         let (overridden, sources) = overrides.apply(&mut parsed);
         errs.extend(overridden);
-        let (refused, rules) = parsed.validate_all(true);
+        let (refused, rules) = parsed.validate_all(true, &declared);
         errs.extend(refused);
         errs.extend(rules);
         if !parsed.has_flag_sources() {
@@ -1253,27 +1274,44 @@ impl Bootstrap {
                 "the bootstrap file has neither flagSets.sources nor flags.sources",
             ));
         }
-        let lost = refused_paths(&Self::read_faults(text));
-        let told = errs
+        // the reader names no path for a connection that is not declared
+        let unknown: Vec<String> = parsed
+            .connection_refs()
+            .filter(|(_, name)| {
+                !parsed.connections.contains_key(*name) && !declared.contains(name)
+            })
+            .filter(|(_, name)| *name != UNWRITTEN)
+            .map(|(path, _)| written_places(&path, &places))
+            .collect();
+        let lines = ConfigError::lines_of_paths(text, unknown.iter().map(String::as_str));
+        let mut unknown = unknown.into_iter().zip(lines);
+        let no_connections = lost.iter().any(|path| path == "connections");
+        let rules = errs
             .into_iter()
             .map(|error| error.naming(&sources).to_string())
-            .filter(|line| {
-                let path = line
-                    .split_once(": ")
-                    .map_or(line.as_str(), |(path, _)| path);
-                // the reader names no path for a connection that is not declared
-                let whole = |at: &String| {
-                    at.strip_prefix("connections")
-                        .is_some_and(|name| name.rfind('.') == Some(0) || name.is_empty())
-                };
-                let lacks = path == "connection" && lost.iter().any(whole);
-                !line.contains(UNWRITTEN) && !lacks && !lost.iter().any(|at| related(path, at))
+            .map(|line| written_places(&line, &places))
+            .filter(|line| !line.contains(UNWRITTEN) && !unjudged(line, &lost))
+            .filter_map(|line| {
+                if !line.starts_with("connection: ") {
+                    return Some(line);
+                }
+                match unknown.next() {
+                    _ if no_connections => None,
+                    Some((path, Some(at))) => Some(format!("{line} ({path}, line {at})")),
+                    Some((_, None)) | None => Some(line),
+                }
             })
             .collect();
         if let Some(tree) = &tree {
             parsed.finish(tree);
         }
-        (told, Some(parsed))
+        Checked {
+            faults,
+            rules,
+            part: Some(parsed),
+            lost,
+            places,
+        }
     }
 
     /// Every value of a bootstrap file that does not decode, with its key path and line, never a value; empty for a
@@ -1288,7 +1326,7 @@ impl Bootstrap {
     /// ```
     #[must_use]
     pub fn read_faults(text: &str) -> Vec<String> {
-        ConfigError::bootstrap_faults::<Self>(text)
+        ConfigError::read_tolerant::<Self, AnyKeys>(text).0.faults
     }
 
     /// The line of the deepest part of each path (`server.listeners[0].name`) that the text writes; the text is
@@ -1366,42 +1404,20 @@ impl Bootstrap {
         block.chain(sets).chain(exporters)
     }
 
-    /// The places of a file that name a connection the file does not declare, each with its line, in the order in which
-    /// the reader of the file tells them.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_config::Bootstrap;
-    ///
-    /// let text = "version: 2\nflagSets:\n  sources:\n    - {connection: nowhere, prefix: a/}\n";
-    /// let places = Bootstrap::unknown_connections(text);
-    /// assert_eq!(places, [("flagSets.sources[0].connection".to_owned(), Some(4))]);
-    /// ```
-    #[must_use]
-    pub fn unknown_connections(text: &str) -> Vec<(String, Option<usize>)> {
-        let Some(file) = ConfigError::partial::<Self>(text, true) else {
-            return Vec::new();
-        };
-        let unknown: Vec<String> = file
-            .connection_refs()
-            .filter(|(_, name)| !file.connections.contains_key(*name))
-            .map(|(path, _)| path)
-            .collect();
-        let lines = ConfigError::lines_of_paths(text, unknown.iter().map(String::as_str));
-        unknown.into_iter().zip(lines).collect()
-    }
-
     /// Every failure, in the order of the checks, as semaphore's `validate` collects them (`v.failf`): first what the
     /// relay cannot run without, then the broken rules. With `every`, the blocks that a load stops at the first fault
     /// of are told whole.
-    fn validate_all(&self, every: bool) -> (Vec<ConfigError>, Vec<ConfigError>) {
+    fn validate_all(
+        &self,
+        every: bool,
+        declared: &BTreeSet<&str>,
+    ) -> (Vec<ConfigError>, Vec<ConfigError>) {
         let mut refused: Vec<ConfigError> = Vec::new();
         let mut errs: Vec<ConfigError> = Vec::new();
         if self.version != VERSION {
             errs.push(ConfigError::invalid("version", "version 2 required"));
         }
-        let known = |name: &str| self.connections.contains_key(name);
+        let known = |name: &str| self.connections.contains_key(name) || declared.contains(name);
         for (name, connection) in &self.connections {
             connection.check_declared(&shown_key(name), &mut errs, &mut refused);
         }
@@ -1627,8 +1643,6 @@ fn trim_fraction(value: u128, unit: u128) -> String {
     let fraction = format!("{rest:0width$}");
     format!("{whole}.{}", fraction.trim_end_matches('0'))
 }
-
-impl Bootstrap {}
 
 /// The most hosts of `tls.selfSigned.hosts` (`maxSelfSignedHosts`).
 const MAX_SELF_SIGNED_HOSTS: usize = 32;
@@ -1866,7 +1880,40 @@ fn unusable_used(root: &Value) -> Vec<ConfigError> {
         .collect()
 }
 
-/// The key paths of the values that [`Bootstrap::read_faults`] tells as not read.
+/// What [`Bootstrap::check_rules`] tells of a refused file.
+#[derive(Debug)]
+pub struct Checked {
+    /// Every value that does not decode and every key that is refused, with its key path and line, never a value.
+    pub faults: Vec<String>,
+    /// Every broken rule of what decodes.
+    pub rules: Vec<String>,
+    /// What of the file decodes; none for a file with no readable mapping.
+    pub part: Option<Bootstrap>,
+    /// The key paths of what is not read.
+    pub lost: Vec<String>,
+    /// For each list an element was taken out of, the place in the file of each element that is left.
+    places: BTreeMap<String, Vec<usize>>,
+}
+
+impl Checked {
+    /// A key path of [`Checked::part`] as the file has it: a list there may lack elements that are not read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Overrides};
+    ///
+    /// let text = "version: 2\nflagSets:\n  sources: [x, {connection: nowhere, prefix: a/}]\n";
+    /// let checked = Bootstrap::check_rules(text, &Overrides::default());
+    /// assert_eq!(checked.written("flagSets.sources[0]"), "flagSets.sources[1]");
+    /// ```
+    #[must_use]
+    pub fn written(&self, path: &str) -> String {
+        written_places(path, &self.places)
+    }
+}
+
+/// The key paths of the fields that `faults` tell as missing.
 fn refused_paths(faults: &[String]) -> Vec<String> {
     faults
         .iter()
@@ -1876,23 +1923,80 @@ fn refused_paths(faults: &[String]) -> Vec<String> {
             if path.contains(' ') {
                 return None;
             }
-            let lacking = what
+            let (field, _) = what
                 .strip_prefix("missing field `")
-                .and_then(|rest| rest.split_once('`'));
+                .and_then(|rest| rest.split_once('`'))?;
             // the reader places the list of a `sentinel` block at its connection, whose own list is written
-            if lacking.is_some_and(|(field, _)| field == "addresses") {
-                return None;
-            }
-            Some(lacking.map_or_else(|| path.to_owned(), |(field, _)| format!("{path}.{field}")))
+            (field != "addresses").then(|| format!("{path}.{field}"))
         })
         .collect()
 }
 
-/// Is one of the two key paths the other or a part of it?
-fn related(one: &str, other: &str) -> bool {
-    let within = |a: &str, b: &str| {
-        a.strip_prefix(b)
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+/// Is `path` the key path `part` or below it?
+fn within(path: &str, part: &str) -> bool {
+    path.strip_prefix(part)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+/// Is the rule of `line` about something that is not read?
+fn unjudged(line: &str, lost: &[String]) -> bool {
+    let (path, what) = line.split_once(": ").unwrap_or((line, ""));
+    if lost.iter().any(|at| within(path, at)) {
+        return true;
+    }
+    let any = |part: &str| lost.iter().any(|at| within(at, part));
+    let field = |name: &str| any(&format!("{path}.{name}"));
+    // an element of the list itself
+    let element = |list: &str| {
+        lost.iter().any(|at| {
+            at.strip_prefix(list)
+                .and_then(|rest| rest.strip_prefix('['))
+                .and_then(|rest| rest.split_once(']'))
+                .is_some_and(|(_, tail)| tail.is_empty() || tail == ".role")
+        })
     };
-    within(one, other) || within(other, one)
+    let connection = path
+        .strip_prefix("connections.")
+        .map(|rest| format!("connections.{}", rest.split('.').next().unwrap_or(rest)));
+    let of_connection = |name: &str| connection.as_ref().is_some_and(|c| any(&format!("{c}.{name}")));
+    if what.starts_with("the bootstrap file has neither") {
+        return ["flags", "flagSets"]
+            .iter()
+            .any(|block| lost.iter().any(|at| at == block))
+            || element("flags.sources")
+            || element("flagSets.sources");
+    }
+    if what.starts_with("name at least one") || what.contains("name at least one flag file") {
+        return element(path);
+    }
+    if what.contains("at least one listener has role api") {
+        return element(path);
+    }
+    if what.contains("needs addresses or sentinel") {
+        return field("addresses") || field("sentinel");
+    }
+    if what.contains("exactly one of key and prefix") || what.contains("without a leading slash") {
+        return field("key") || field("prefix");
+    }
+    if what.starts_with("same connection and prefix") {
+        return field("connection") || field("key") || field("prefix");
+    }
+    if what.contains("lookupTimeout") && of_connection("lookupTimeout") {
+        return true;
+    }
+    if path.contains(".credentials.") && of_connection("credentials.type") {
+        return true;
+    }
+    if let Some(name) = what
+        .strip_prefix("connection \"")
+        .and_then(|rest| rest.split_once('"'))
+        .map(|(name, _)| name)
+        && what.ends_with("sets no bucket")
+    {
+        return any(&format!("connections.{name}.bucket"));
+    }
+    if what.contains("flagFiles") {
+        return lost.iter().any(|at| at.contains(".flagFiles"));
+    }
+    what.starts_with("required value missing") && any(path)
 }

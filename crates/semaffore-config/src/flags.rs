@@ -15,6 +15,7 @@ mod json;
 mod yamltree;
 
 pub use yamltree::{MAX_FAULTS, UnknownKeys};
+pub(crate) use yamltree::{Tolerant, written_places};
 
 /// What a rule does when its query fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
