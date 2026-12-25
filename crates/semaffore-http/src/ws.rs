@@ -500,7 +500,8 @@ struct Connection<S> {
     slot: Arc<Slot>,
 }
 
-/// What a connection needs of its socket: the upgraded [`WebSocket`], or one that stands in for it.
+/// What a connection needs of its socket: the upgraded [`WebSocket`](axum::extract::ws::WebSocket), or one that stands
+/// in for it.
 pub trait Socket:
     Stream<Item = Result<Message, axum::Error>> + Sink<Message, Error = axum::Error> + Unpin + Send
 {
