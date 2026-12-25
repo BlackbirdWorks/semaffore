@@ -438,6 +438,7 @@ fn semaphores_metadata_vectors_are_read_as_they_say() {
         want_members: Option<i64>,
         #[serde(default)]
         want_pending: bool,
+        want_max_id_bytes: Option<i64>,
     }
     let vectors: Vec<Vector> = include_str!("golden/contract/v1/meta.jsonl")
         .lines()
@@ -479,8 +480,11 @@ fn semaphores_metadata_vectors_are_read_as_they_say() {
             assert_eq!(meta.writer.mode.as_ref(), recorded("mode"));
             assert_eq!(meta.writer.normalize.as_ref(), recorded("normalize"));
             assert_eq!(meta.writer.format.as_ref(), recorded("format"));
-            let max = recorded("maxIdBytes").and_then(|text| text.parse().ok());
-            assert_eq!(meta.writer.max_id_bytes, max, "{}", vector.name);
+            assert_eq!(
+                meta.writer.max_id_bytes, vector.want_max_id_bytes,
+                "{}",
+                vector.name
+            );
         }
         assert_eq!(without_hints(read), want, "{}", vector.name);
         replayed += 1;

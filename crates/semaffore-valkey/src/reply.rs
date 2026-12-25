@@ -226,6 +226,13 @@ pub fn decode_version(value: &ValkeyValue) -> Result<Option<String>, StoreError>
     }
 }
 
+/// A number hint as semaphore takes it (`parseNonNegativeCanonical`): digits alone, no sign and no leading zero.
+fn hint_number(text: &str) -> Option<i64> {
+    let canonical =
+        (text == "0" || !text.starts_with('0')) && text.bytes().all(|byte| byte.is_ascii_digit());
+    canonical.then(|| text.parse().ok()).flatten()
+}
+
 /// The number of a format that is not read, when it is written as a positive decimal number with no leading zero: the
 /// stored text itself is never told (semaphore `parseFormat`).
 fn format_number(text: &str) -> Option<u64> {
@@ -381,7 +388,7 @@ fn hints(fields: [&Option<String>; 5]) -> WriterHints {
         layout,
         mode,
         normalize,
-        max_id_bytes: max_id_bytes.and_then(|text| text.parse().ok()),
+        max_id_bytes: max_id_bytes.and_then(|text| hint_number(&text)),
     }
 }
 
