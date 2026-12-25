@@ -149,10 +149,6 @@ async fn a_declared_version_wins_over_the_convention() {
             name: "lookup with version.key",
             yaml: "segments:\n  - {name: s, connection: v, mode: lookup, version: {key: ver}}\n",
         },
-        Row {
-            name: "lookup with no cache",
-            yaml: "segments:\n  - {name: s, connection: v, mode: lookup, lru: {enabled: false}}\n",
-        },
     ];
     for row in rows {
         let store = Arc::new(MemoryStore::new());
@@ -424,4 +420,17 @@ async fn a_loaded_snapshot_is_stale_as_soon_as_its_format_is_found_unsupported()
     segments.follow_meta().await;
     assert_eq!(status(&segments).await, SegmentStatus::Stale);
     assert_eq!(ask(&segments, "s", "alice").await, Member);
+}
+
+#[tokio::test]
+async fn an_unsupported_format_stops_a_lookup_that_has_no_cache_too() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    let yaml = "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown, lru: {enabled: false}}\n";
+    let (segments, _) = rig(yaml, &store);
+    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    assert_eq!(pass(&segments).await, 0);
+    let calls = store.calls();
+    assert_eq!(ask(&segments, "s", "alice").await, SegmentState::Unknown);
+    assert_eq!(store.calls(), calls, "nothing is asked");
 }
