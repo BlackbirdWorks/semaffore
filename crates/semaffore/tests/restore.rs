@@ -3031,15 +3031,22 @@ async fn a_copy_that_holds_a_removed_key_is_saved_at_every_pass() {
     const PASSES: u64 = 20;
     let keyed = |key: &str| format!("apiKeys: [{key}]\nflags:\n  - key: f.yaml\n");
     for (name, first_file, key, least, most) in [
-        ("a removed key", None, "set-b", PASSES - 2, PASSES + 4),
+        ("a removed key", None, Some("set-b"), PASSES - 2, PASSES + 4),
         (
             "public turned keyed",
             Some("public: true\nflags:\n  - key: f.yaml\n"),
-            "set-b",
+            Some("set-b"),
             PASSES - 2,
             PASSES + 4,
         ),
-        ("the same keys", None, "set-a, set-b", 1, 9),
+        (
+            "a public flag set removed",
+            Some("public: true\nflags:\n  - key: f.yaml\n"),
+            None,
+            PASSES - 2,
+            PASSES + 4,
+        ),
+        ("the same keys", None, Some("set-a, set-b"), 1, 9),
     ] {
         let (files, cache) = source(false);
         if let Some(text) = first_file {
@@ -3078,7 +3085,12 @@ async fn a_copy_that_holds_a_removed_key_is_saved_at_every_pass() {
             "{name}: saved"
         );
         failing.store(true, Ordering::SeqCst);
-        put(&files, "one/a.yaml", &keyed(key));
+        match key {
+            Some(key) => put(&files, "one/a.yaml", &keyed(key)),
+            None => {
+                lock(&files.files).remove("one/a.yaml");
+            }
+        }
         let before = saves.load(Ordering::SeqCst);
         assert!(
             until(&|| saves.load(Ordering::SeqCst) > before).await,

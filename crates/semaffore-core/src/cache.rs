@@ -184,7 +184,7 @@ fn holds_removed_key(saved: &[Arc<SetRecord>], now: &[Arc<SetRecord>]) -> bool {
     saved.iter().any(|old| {
         let kept = now.iter().find(|set| set.id == old.id);
         // no keys: the flag set is public
-        let closed = old.api_keys.is_empty() && kept.is_some_and(|set| !set.api_keys.is_empty());
+        let closed = old.api_keys.is_empty() && kept.is_none_or(|set| !set.api_keys.is_empty());
         closed
             || old
                 .api_keys

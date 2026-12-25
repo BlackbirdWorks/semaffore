@@ -1,7 +1,7 @@
 //! What is wrong with the files a loader reads, told in full: the pass of the relay, then every fault of each file it
 //! refused. Nothing here decides whether a file is good; the pass does.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -627,6 +627,8 @@ impl Loader {
         }
         let mut definitions = Vec::new();
         let mut places = Vec::new();
+        // the files of the definitions, as a built flag set names them
+        let mut kept_in = Vec::new();
         for (of, id) in &files {
             found.extend(self.named_file(id, *of, set, told).await);
             if *of == FileKind::Segments
@@ -634,11 +636,21 @@ impl Loader {
             {
                 for (index, line, definition) in SegmentsDocument::sound_definitions(&text) {
                     places.push((self.file_of(id), index, line));
+                    kept_in.push(format!("{}/{}", id.0, id.1));
                     definitions.push(definition);
                 }
             }
         }
         found.extend(self.unserved(&definitions, &places));
+        // told of a set that is not built as well; one that is built says the same line, and each is told once
+        if let Some(set) = set {
+            let text = self.text_of(FileKind::Set, set).await.unwrap_or_default();
+            let name = SetFile::partial(&text)
+                .and_then(|fields| fields.name)
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| crate::loader::stem(&set.1));
+            found.extend(defined_twice(&name, &definitions, &kept_in));
+        }
         found
     }
 
@@ -813,4 +825,22 @@ impl Loader {
             }))
             .collect()
     }
+}
+
+/// A warning for each later definition of a segment name of the flag set `set`, in the words for a set that is built.
+fn defined_twice(set: &str, definitions: &[SegmentDefinition], files: &[String]) -> Vec<Finding> {
+    let mut first: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut found = Vec::new();
+    for (definition, file) in definitions.iter().zip(files) {
+        let name = definition.name.as_str();
+        if let Some(kept) = first.get(name) {
+            found.push(Finding::warning(
+                set,
+                format!("segment {name}, kept {kept}, skipped {file}: {DEFINED_TWICE}"),
+            ));
+        } else {
+            first.insert(name, file);
+        }
+    }
+    found
 }

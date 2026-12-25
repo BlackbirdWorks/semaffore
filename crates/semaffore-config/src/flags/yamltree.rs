@@ -1971,7 +1971,12 @@ impl ConfigError {
             let mut read = Vec::new();
             for item in items {
                 let judged = judge::<T>(&mut tree, &item);
-                if judged.faults.is_empty() {
+                // a key that no field has leaves the rest of the entry to be read
+                let unknown = judged
+                    .faults
+                    .iter()
+                    .all(|fault| fault.error.is_unknown_field());
+                if unknown {
                     read.extend(judged.value.map(|value| (item.index(), value)));
                 }
                 if judged.stop {
