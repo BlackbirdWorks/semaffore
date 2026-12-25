@@ -258,6 +258,17 @@ fn wanted(event: &Value) -> Value {
     event
 }
 
+/// A member that semaphore does not build, because its queue refuses the event whatever it holds there, is marked in
+/// the row: this relay's queue must refuse the event too.
+fn marked(row: &Value, event: &ClientEvent, want: &Value, got: &mut Value) {
+    for name in ["value", "metadata", "context", "details"] {
+        if want[name] == "over the bounds" {
+            assert!(!event.within_bounds(), "{row}: {name} is within bounds here");
+            got[name] = want[name].clone();
+        }
+    }
+}
+
 /// The 1652 bodies that semaphore recorded for its reader (`testdata/fixtures/collect_inputs`). A row with a
 /// `semaphore` note is a known difference: the body is refused here.
 #[test]
@@ -281,10 +292,15 @@ fn every_recorded_body_is_read_as_semaphore_reads_it() {
                 batch
                     .events
                     .sort_by_key(|event| event.kind() == EventKind::Tracking);
+                let events = batch.events.iter().enumerate().map(|(at, event)| {
+                    let mut got = shown(event);
+                    marked(&row["name"], event, &row["events"][at], &mut got);
+                    got
+                });
                 json!({
                     "ingested": batch.events.len(),
                     "dropped": batch.not_public,
-                    "events": batch.events.iter().map(shown).collect::<Vec<_>>(),
+                    "events": events.collect::<Vec<_>>(),
                 })
             }
             Err(CollectError::Invalid) => json!({"refused": 400}),

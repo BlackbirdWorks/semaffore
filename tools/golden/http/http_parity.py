@@ -2,7 +2,9 @@
 """usage: http_parity.py <relay-binary> <work-dir> <fixtures-dir> [port]
 
 Serves flag sets from a real relay, sends raw request bytes and records what it answers:
-if_none_match.jsonl (conditional and date headers) and unauthorized.jsonl (the headers of every 401)."""
+if_none_match.jsonl (conditional and date headers), unauthorized.jsonl (the headers of every 401) and
+auth_states.jsonl (which request is served for which flag set states; the state, key and route of each row are read
+from the recorded file of crates/semaffore/tests/fixtures)."""
 
 import base64
 import json
@@ -46,16 +48,18 @@ def exchange(path, headers, method="POST"):
 
 
 class Relay:
-    def __init__(self, state):
+    def __init__(self, state, files=None):
         root = os.path.join(work, state)
         shutil.rmtree(root, ignore_errors=True)
         os.makedirs(root + "/flagsets")
-        with open(root + "/f.yaml", "w") as file:
-            file.write(FLAGS)
-        for name, keyed in STATES[state]:
-            keys = f"apiKeys: [{base64.b64decode(KEY).decode()}]\n" if keyed else "public: true\n"
-            with open(f"{root}/flagsets/{name}.yaml", "w") as file:
-                file.write(f"name: {name}\n{keys}flags:\n  - key: f.yaml\n")
+        if files is None:
+            files = {"f.yaml": FLAGS}
+            for name, keyed in STATES[state]:
+                keys = f"apiKeys: [{base64.b64decode(KEY).decode()}]\n" if keyed else "public: true\n"
+                files[f"flagsets/{name}.yaml"] = f"name: {name}\n{keys}flags:\n  - key: f.yaml\n"
+        for path, content in files.items():
+            with open(f"{root}/{path}", "w", encoding="utf-8") as file:
+                file.write(content)
         with open(root + ".bootstrap.yaml", "w") as file:
             file.write(
                 f"version: 2\nconnections:\n  control: {{type: file, path: {root}}}\nflagSets:\n"
@@ -180,4 +184,85 @@ for state in STATES:
                 rows.append({"state": state, "request": label, "route": route, "status": status,
                              "headers": found, "body": body.decode()})
 with open(os.path.join(out, "unauthorized.jsonl"), "w") as file:
+    file.writelines(json.dumps(row) + "\n" for row in rows)
+
+
+# the flag set states of crates/semaffore/tests/relay/key_auth.rs, and the keys its rows name by a label
+K1, K2 = (base64.b64decode(key).decode() for key in ("azE=", "azI="))
+GOOD = "f:\n  variations:\n    a: 1\n  defaultRule:\n    variation: a\n"
+OTHER = "g:\n  variations:\n    a: 2\n  defaultRule:\n    variation: a\n"
+BAD = "f:\n  variations:\n    a: 1\n  defaultRule:\n    variation: zz\n"
+UTF8_KEY, LATIN1_KEY = b"k\xc3\xa9y", b"k\xe9y"
+
+
+def flag_set(name, file, keys):
+    """A flag set file; keys None says public with no apiKeys, "" public with an empty list."""
+    if keys is None:
+        line = "public: true\n"
+    elif keys == "":
+        line = "public: true\napiKeys: []\n"
+    else:
+        line = f"apiKeys: [{keys}]\n"
+    return f"name: {name}\n{line}flags:\n  - key: {file}\n"
+
+
+def state_files(state):
+    good, other, bad = ("good.yaml", GOOD), ("good2.yaml", OTHER), ("bad.yaml", BAD)
+
+    def s(file, keys, name="s"):
+        return ("flagsets/s.yaml", flag_set(name, file, keys))
+
+    def t(file, keys):
+        return ("flagsets/t.yaml", flag_set("t", file, keys))
+
+    states = {
+        "none": [good],
+        "refused-k1": [s("bad.yaml", K1), bad],
+        "refused-k1+served-k2": [s("bad.yaml", K1), t("good.yaml", K2), bad, good],
+        "refused-nokeys": [s("bad.yaml", None), bad],
+        "served-k2+refused-nokeys": [s("bad.yaml", None), t("good.yaml", K2), bad, good],
+        "public+refused-k1": [s("bad.yaml", K1), t("good.yaml", None), bad, good],
+        "badname-k1": [s("good.yaml", K1, "Bad_Name"), good],
+        "emptykeys": [s("good.yaml", ""), good],
+        "dup-key": [s("good.yaml", f"{K1}, {K1}"), good],
+        "empty-key": [s("good.yaml", f'{K1}, ""'), good],
+        "two-sets": [s("good.yaml", K1), t("good2.yaml", K2), good, other],
+        "public-only": [t("good2.yaml", None), other],
+        "utf8-key": [s("good.yaml", UTF8_KEY.decode()), good],
+        "two-sets-public": [s("good.yaml", K1), t("good2.yaml", None), good, other],
+    }
+    return dict(states[state])
+
+
+def key_headers(label):
+    named = {"k1": K1.encode(), "k2": K2.encode(), "wrong": b"wrong", "   ": b"   ", "utf8": UTF8_KEY,
+             "latin1": LATIN1_KEY}
+    if label in named:
+        return [("X-Api-Key", named[label])]
+    if label in ("b-utf8", "b-latin1"):
+        return [("Authorization", b"Bearer " + (UTF8_KEY if label == "b-utf8" else LATIN1_KEY))]
+    if label:
+        raise SystemExit(f"no key labelled {label}")
+    return []
+
+
+ROUTES = {"single": BULK + "/f", "singleg": BULK + "/g", "bulk": BULK}
+recorded = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                        "../../../crates/semaffore/tests/fixtures/auth_states.jsonl")
+with open(recorded, encoding="utf-8") as file:
+    inputs = [json.loads(line) for line in file]
+rows = [None] * len(inputs)
+for state in dict.fromkeys(row["state"] for row in inputs):
+    with Relay(state, state_files(state)) as _:
+        for at, row in ((at, row) for at, row in enumerate(inputs) if row["state"] == state):
+            status, _, body = exchange(ROUTES[row["route"]], key_headers(row["key"]))
+            want = body.decode().strip()
+            if status == 200:
+                answer = json.loads(body)
+                if row["route"] == "bulk":
+                    want = "flags:" + ",".join(sorted(flag["key"] for flag in answer["flags"]))
+                else:
+                    want = "key:" + answer["key"]
+            rows[at] = {"state": state, "key": row["key"], "route": row["route"], "status": status, "want": want}
+with open(os.path.join(out, "auth_states.jsonl"), "w") as file:
     file.writelines(json.dumps(row) + "\n" for row in rows)

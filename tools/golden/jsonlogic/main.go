@@ -6,6 +6,8 @@
 //
 //	go run . < <inputs or recorded rows> > <rows>
 //
+// With two arguments, a row file of the rules tests and its indent, it records that file again instead (rows.go).
+//
 // A case with a note is a row of the corpus, which has its own rules that compare the value; every other case gets one
 // here (pin).
 package main
@@ -151,6 +153,12 @@ func version() string {
 }
 
 func main() {
+	if len(os.Args) == 3 {
+		recordRows(os.Args[1], os.Args[2])
+
+		return
+	}
+
 	in := bufio.NewScanner(os.Stdin)
 	in.Buffer(make([]byte, 1<<20), 1<<20)
 	out := json.NewEncoder(os.Stdout)

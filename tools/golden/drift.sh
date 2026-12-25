@@ -92,7 +92,7 @@ for file in ids.jsonl code_points.jsonl; do
 done
 module_tool urls "$new"
 compare "$config/urls.jsonl" "$new/urls.jsonl"
-module_tool data_contract "$new"
+module_tool data_contract "$new" || rm -f "$new"/{segments,metadata,usage}.jsonl
 for file in segments.jsonl metadata.jsonl usage.jsonl; do
   compare "$root/crates/semaffore-valkey/tests/golden/data_contract/$file" "$new/$file"
 done
@@ -165,12 +165,30 @@ if (cd "$tree" && go build -o "$work/relay" ./cmd/relayproxy); then
   compare "$eval_rows/flag_matrix_rows.jsonl" "$new/flag_matrix_rows.jsonl"
   python3 -I -B "$tools/http/http_parity.py" "$work/relay" "$work/http" "$new/http" ||
     { fail "tools/golden/http did not run"; rm -rf "$new/http"; }
-  for file in if_none_match.jsonl unauthorized.jsonl; do
+  for file in if_none_match.jsonl unauthorized.jsonl auth_states.jsonl; do
     compare "$relay/$file" "$new/http/$file"
   done
 else
   fail "the relay of semaphore did not build"
 fi
+
+# the rows of the rules tests: the recorded files give the queries and contexts, semaphore the answers
+for rows in go_evaluate_rows.json: jsonlogic_rows.json:" "; do
+  file="${rows%%:*}"
+  rm -rf "$work/jsonlogic"
+  into "$new/$file" module_tool jsonlogic "$rules/$file" "${rows#*:}"
+  compare "$rules/$file" "$new/$file"
+done
+into "$new/info_model.json" tree_tool info_model "$tree/internal/relay/api/testdata/fixtures/openapi.json"
+compare "$http/golden/info_model.json" "$new/info_model.json"
+# the collector rows: a test that uses the test types and the recorded bodies of semaphore
+collector="$tree/internal/relay/handler/semaphore"
+cp "$tools/collector/record_test.go" "$collector/zz_record_test.go"
+(cd "$tree" && ROWS="$new/collector_rows.jsonl" \
+  go test -count=1 -run TestRecordCollector ./internal/relay/handler/semaphore) ||
+  { fail "tools/golden/collector did not run"; rm -f "$new/collector_rows.jsonl"; }
+rm "$collector/zz_record_test.go"
+compare "$http/golden/collector_rows.jsonl" "$new/collector_rows.jsonl"
 
 # the answers that semaphore keeps as its own test data, and that are copied here
 answers="$tree/internal/relay/corehttp/testdata/fixtures/answers"
