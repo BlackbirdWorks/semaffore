@@ -105,7 +105,8 @@ func assertAnswer[T any](
 	assert.Equal(t, want, got)
 }
 
-// A rule that names a segment: in process the provider gets the members written into the rule, and answers as the relay.
+// A rule that names a segment: in process the provider gets the members written into the rule, and gives the value of
+// the relay. For the default rule of a flag with rules the reason differs, as with semaphore: TARGETING_MATCH over HTTP.
 func TestProvider_segmentRule(t *testing.T) {
 	t.Parallel()
 
@@ -117,13 +118,13 @@ func TestProvider_segmentRule(t *testing.T) {
 		"apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: testers, members: [alice]}\n")
 
 	tests := []struct {
-		name   string
-		user   string
-		reason openfeature.Reason
-		want   bool
+		name      string
+		user      string
+		inProcess openfeature.Reason
+		want      bool
 	}{
-		{name: "a member", user: "alice", want: true, reason: openfeature.TargetingMatchReason},
-		{name: "not a member", user: "bob", want: false, reason: openfeature.DefaultReason},
+		{name: "a member", user: "alice", want: true, inProcess: openfeature.TargetingMatchReason},
+		{name: "not a member", user: "bob", want: false, inProcess: openfeature.DefaultReason},
 	}
 
 	for _, mode := range evaluationModes() {
@@ -141,7 +142,12 @@ func TestProvider_segmentRule(t *testing.T) {
 
 					require.NoError(t, err)
 					assert.Equal(t, tt.want, got.Value)
-					assert.Equal(t, tt.reason, got.Reason)
+					reason := openfeature.TargetingMatchReason
+					if mode.evaluation == gofeatureflag.EvaluationTypeInProcess {
+						reason = tt.inProcess
+					}
+
+					assert.Equal(t, reason, got.Reason)
 				})
 			}
 		})
