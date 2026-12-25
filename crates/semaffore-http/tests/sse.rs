@@ -369,6 +369,22 @@ async fn the_drain_ends_a_stream_and_refuses_a_new_one() {
     assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
+/// semaphore `TestSSEServiceCloseDuringAHeldWriteDoesNotWait`: a stop of the relay does not wait for a client that
+/// takes nothing. The idle stream ends at once; the held one keeps its place until its write ends.
+#[tokio::test]
+async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
+    let rig = Rig::new();
+    let mut idle = rig.stream(None).await;
+    let mut held = rig.stream(None).await;
+    rig.limiter.end_all();
+    assert_eq!(frame(&mut idle).await, None);
+    drop(idle);
+    assert_eq!(rig.limiter.open(), 1, "the held one");
+    assert_eq!(frame(&mut held).await, None);
+    drop(held);
+    assert_eq!(rig.limiter.open(), 0);
+}
+
 #[tokio::test]
 async fn no_key_of_a_flag_set_and_no_setting_give_no_stream() {
     let rig = Rig::new();

@@ -84,9 +84,12 @@ mod rows {
                     return Err(axum::Error::new(std::io::Error::other("write failed")));
                 }
                 (Message::Text(_), Mode::Panics) => panic!("write failed"),
-                (Message::Text(_), Mode::Stalls) | (Message::Close(_), Mode::StallsClose) => {
+                (Message::Text(text), Mode::Stalls) => {
                     self.stuck = true;
+                    // the write that is now held
+                    let _ = self.texts.send(text.as_str().to_owned());
                 }
+                (Message::Close(_), Mode::StallsClose) => self.stuck = true,
                 (Message::Text(text), _) => {
                     let _ = self.texts.send(text.as_str().to_owned());
                 }
@@ -287,5 +290,23 @@ mod rows {
             assert_eq!(rig.broadcaster.flag_sets(), 0, "{name}");
             assert_eq!(rig.broadcaster.closed(), Closed::default(), "{name}");
         }
+    }
+
+    /// semaphore `TestSSEServiceCloseDuringAHeldWriteDoesNotWait`, on the WebSocket: a stop of the relay while a write
+    /// is stalled ends the held connection with the idle one, without the limit of the write.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_during_a_stalled_write_does_not_wait_for_it() {
+        let rig = Rig::new();
+        let mut healthy = rig.client(Mode::Healthy).await;
+        let mut held = rig.client(Mode::Stalls).await;
+        rig.change();
+        assert!(healthy.texts.recv().await.is_some(), "served");
+        assert!(held.texts.recv().await.is_some(), "the write is held");
+        rig.limiter.end_all();
+        ends(held, "held").await;
+        ends(healthy, "idle").await;
+        // a write that had run into its limit would be counted
+        assert_eq!(rig.broadcaster.closed(), Closed::default());
+        assert_eq!((rig.broadcaster.clients(), rig.limiter.open()), (0, 0));
     }
 }

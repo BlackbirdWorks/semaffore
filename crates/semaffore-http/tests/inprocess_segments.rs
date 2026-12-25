@@ -19,11 +19,14 @@ use semaffore_core::inprocess::{Builds, InProcess, InlineLimits};
 use semaffore_core::segments::{
     CallBound, ConnStates, Due, Normalize, SegmentSetup, Segments, Store, SystemTicker,
 };
-use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
+use semaffore_core::state::{
+    FlagSetState, PUBLIC_NAME, Registry, SegmentsHandle, Snapshot, Status,
+};
 use semaffore_eval::Queries;
 use semaffore_http::server::{
     AppState, FLAG_CHANGE, FLAG_CONFIGURATION, Settings, StoreWait, ops_router, router,
 };
+use semaffore_http::ws::full_message;
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file, watch_pass};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -981,4 +984,35 @@ async fn an_unchanged_re_read_of_a_snapshot_with_no_version_publishes_nothing() 
         assert_eq!(published(&relay).await - start, publications, "{step}");
         assert_eq!(relay.segments.member_generations(), 1, "{step}");
     }
+}
+
+/// A public flag set with a segment flag over the streams: a change of the members is told under the name of the flag
+/// set and the public name, and no message holds a member.
+#[tokio::test]
+async fn a_public_flag_with_a_segment_is_told_refused_and_without_members() {
+    let case = Case {
+        public: true,
+        ..Case::of(VERSIONED)
+    };
+    let relay = Relay::new(&case, Some(InProcess::default()));
+    let shown = InProcess::default();
+    let registry = &relay.state.registry;
+    let feed = Arc::new(ChangeFeed::new());
+    registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+    registry.follow_members(shown.limits.clone());
+    let mut lane = feed.subscribe(Transport::WebSocket);
+    relay.put("s", &["alice"]);
+    relay.store.put_version("ver", "1");
+    relay.load().await;
+    assert!(registry.retell_members());
+    let mut told = Vec::new();
+    while lane.waiting() > 0 {
+        let change = lane.next().await.expect("a change");
+        let text = full_message(&change.difference, &shown).expect("JSON");
+        assert!(!text.contains("alice"), "{text}");
+        assert!(text.contains("semaphore_in_process_refused"), "{text}");
+        told.push(change.flag_set);
+    }
+    told.sort();
+    assert_eq!(told, [PUBLIC_NAME, "a"]);
 }
