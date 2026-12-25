@@ -497,7 +497,7 @@ impl Loader {
         }
         let (_, reason) = self.judge_read_error(&SourceError::TooLarge, MAX_SET_FILE_BYTES);
         let kept = previous.is_some();
-        self.refusals.insert(id.clone(), reason.clone());
+        self.objects.refuse(&id, reason.clone());
         self.note_set(&id, ProblemKind::Oversized, reason, kept);
         if kept {
             self.set_read = SetRead::Held;

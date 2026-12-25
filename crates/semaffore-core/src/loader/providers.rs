@@ -62,8 +62,8 @@ impl Loader {
         // content that was refused is judged once per version: it is not read again until it changes (semaphore: the
         // source reads an object once per version, `TestSource_Poll_UnchangedObjectsAreNotRead`)
         if !late
-            && self.segment_refused.get(&id) == Some(&info.version)
-            && let Some(reason) = self.refusals.get(&id).cloned()
+            && self.objects.segments_refused(&id) == Some(&info.version)
+            && let Some(reason) = self.objects.refusal(&id).cloned()
         {
             self.note_child(owner, Child::segments(&id), invalid(reason), kept);
             build.lacks.segments |= !kept;
@@ -106,29 +106,26 @@ impl Loader {
             .await;
         match parsed.map_err(|reason| reason.to_string()) {
             Ok((doc, unknown)) => {
-                self.unknown_fields.insert(
-                    id.clone(),
+                self.objects.put_unknown(
+                    &id,
                     UnknownFields::of("segments", &id, &object.body, unknown),
                 );
                 let doc = Arc::new(doc);
-                self.refusals.remove(&id);
-                self.segment_refused.remove(&id);
-                if self.recording {
-                    self.segment_bodies
-                        .insert(id.clone(), (object.body.as_slice().into(), modified));
-                }
-                self.segment_digests
-                    .insert(id.clone(), ContentDigest::of(&object.body));
-                self.segment_files
-                    .insert(id.clone(), (object.version, doc, read_under_keys, modified));
+                self.objects.accept_segments(&id);
+                let body = self
+                    .recording
+                    .then(|| (object.body.as_slice().into(), modified));
+                let digest = ContentDigest::of(&object.body);
+                let read = (object.version, doc, read_under_keys, modified);
+                self.objects.put_segments(&id, read, body, digest);
                 build.fresh = build.fresh.saturating_add(1);
                 self.read_segments(&id)
             }
             Err(reason) => {
                 *failures = failures.saturating_add(1);
                 self.refusal_failures = self.refusal_failures.saturating_add(1);
-                self.refusals.insert(id.clone(), reason.clone());
-                self.segment_refused.insert(id.clone(), object.version);
+                self.objects
+                    .refuse_segments(&id, object.version, reason.clone());
                 self.note_child(owner, Child::segments(&id), invalid(reason), kept);
                 build.lacks.segments |= !kept;
                 previous
@@ -138,15 +135,15 @@ impl Loader {
 
     /// The content that was read last of a segments file.
     pub(super) fn read_segments(&self, id: &ObjectId) -> Option<SegmentCopy> {
-        let (version, doc, keyed, modified) = self.segment_files.get(id)?;
+        let (version, doc, keyed, modified) = self.objects.segments(id)?;
         Some(SegmentCopy {
             modified: *modified,
             keyed: *keyed,
             version: version.clone(),
             doc: Arc::clone(doc),
-            body: self.segment_bodies.get(id).cloned(),
-            digest: self.segment_digests.get(id).cloned(),
-            unknown: self.unknown_fields.get(id).cloned(),
+            body: self.objects.segments_body(id).cloned(),
+            digest: self.objects.segments_digest(id).cloned(),
+            unknown: self.objects.unknown(id).cloned(),
         })
     }
 
@@ -344,7 +341,7 @@ impl Loader {
     pub(super) fn read_for(&self, def: &SetDef, id: &ObjectId) -> Option<ObjectInfo> {
         self.held_of(def)?;
         self.segment_ids.get(&def.name)?.get(id)?;
-        let (version, ..) = self.segment_files.get(id)?;
+        let (version, ..) = self.objects.segments(id)?;
         Some(ObjectInfo {
             key: id.1.clone(),
             version: version.clone(),

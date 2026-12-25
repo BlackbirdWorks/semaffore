@@ -245,10 +245,7 @@ impl Loader {
         };
         for object in &record.objects {
             let id = (object.connection.clone(), object.key.clone());
-            self.flag_files.remove(&id);
-            self.segment_files.remove(&id);
-            self.segment_bodies.remove(&id);
-            self.segment_digests.remove(&id);
+            self.objects.forget_content(&id);
         }
         self.served.remove(name);
         self.served_objects.remove(name);
@@ -533,7 +530,7 @@ impl Loader {
         let mut good = Good::default();
         let keyed = !rebuilt.state.api_keys.is_empty();
         for (id, cached) in &rebuilt.flag_files {
-            self.flag_files.insert(id.clone(), cached.clone());
+            self.objects.put_flags(id, cached.clone());
             good.flags.insert(id.clone(), cached.clone());
         }
         for (id, body, doc) in &rebuilt.segment_files {
@@ -547,13 +544,10 @@ impl Loader {
                 modified: body.1,
             };
             good.segments.insert(id.clone(), copy);
-            self.segment_bodies.insert(id.clone(), body.clone());
-            self.segment_digests
-                .insert(id.clone(), ContentDigest::of(&body.0));
-            self.segment_files.insert(
-                id.clone(),
-                (Version::new("restored"), Arc::clone(doc), keyed, body.1),
-            );
+            let read = (Version::new("restored"), Arc::clone(doc), keyed, body.1);
+            let digest = ContentDigest::of(&body.0);
+            self.objects
+                .put_segments(id, read, Some(body.clone()), digest);
         }
         self.good.insert(name.to_owned(), good);
         // the last good content of the segments files, as for the flag files: a pass that cannot list or read them

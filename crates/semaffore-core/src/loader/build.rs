@@ -328,12 +328,7 @@ impl Loader {
             false
         });
         for id in &ids {
-            self.flag_files.remove(id);
-            self.segment_files.remove(id);
-            self.segment_bodies.remove(id);
-            self.segment_digests.remove(id);
-            self.segment_refused.remove(id);
-            self.refusals.remove(id);
+            self.objects.forget(id);
         }
         self.served.remove(name);
         self.served_place.remove(name);
@@ -367,33 +362,24 @@ impl Loader {
             match content {
                 Copied::Flags(cached) => {
                     if let Some(unknown) = cached.unknown.clone() {
-                        self.unknown_fields.entry(id.clone()).or_insert(unknown);
+                        self.objects.offer_unknown(&id, unknown);
                     }
                     good.flags
                         .entry(id.clone())
                         .or_insert_with(|| cached.clone());
                     // the unchanged object is not read again
-                    self.flag_files.entry(id).or_insert(cached);
+                    self.objects.offer_flags(&id, cached);
                 }
                 Copied::Segments(copy) => {
                     good.segments
                         .entry(id.clone())
                         .or_insert_with(|| copy.clone());
                     if let Some(unknown) = copy.unknown {
-                        self.unknown_fields.entry(id.clone()).or_insert(unknown);
+                        self.objects.offer_unknown(&id, unknown);
                     }
-                    self.segment_files.entry(id.clone()).or_insert((
-                        copy.version,
-                        copy.doc,
-                        copy.keyed,
-                        copy.modified,
-                    ));
-                    if let Some(digest) = copy.digest {
-                        self.segment_digests.entry(id.clone()).or_insert(digest);
-                    }
-                    if let Some(body) = copy.body {
-                        self.segment_bodies.entry(id).or_insert(body);
-                    }
+                    let read = (copy.version, copy.doc, copy.keyed, copy.modified);
+                    self.objects
+                        .offer_segments(&id, read, copy.body, copy.digest);
                 }
             }
         }

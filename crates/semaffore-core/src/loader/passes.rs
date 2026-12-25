@@ -236,7 +236,7 @@ impl Loader {
         let unknown = self
             .touched
             .iter()
-            .filter_map(|id| self.unknown_fields.get(id).cloned())
+            .filter_map(|id| self.objects.unknown(id).cloned())
             .collect();
         seen_before.append(&mut self.touched);
         self.touched = seen_before;
@@ -258,14 +258,9 @@ impl Loader {
                 .flat_map(|(_, copies)| copies)
                 .map(|copy| copy.id.clone()),
         );
-        self.flag_files.retain(|id, _| touched.contains(id));
-        self.segment_files.retain(|id, _| touched.contains(id));
-        self.segment_digests.retain(|id, _| touched.contains(id));
-        self.segment_bodies.retain(|id, _| touched.contains(id));
-        self.unknown_fields.retain(|id, _| touched.contains(id));
-        self.segment_refused.retain(|id, _| touched.contains(id));
-        self.refusals
-            .retain(|id, _| touched.contains(id) || self.set_files.contains_key(id));
+        let set_files = &self.set_files;
+        self.objects
+            .retain_touched(&touched, |id| set_files.contains_key(id));
     }
 
     /// Read the snapshot segment sets of the flag sets again.
@@ -437,7 +432,7 @@ impl Loader {
         // one file is held by the read cache and by each flag set that served it: each content is advanced once and
         // its holders go on sharing it. The old content is kept, so that its address names no other one meanwhile
         let mut advanced: HashMap<usize, (Arc<FlagMap>, Arc<FlagMap>)> = HashMap::new();
-        for cached in self.flag_files.values_mut().chain(served) {
+        for cached in self.objects.flags_mut().chain(served) {
             let address = Arc::as_ptr(&cached.flags).addr();
             if let Some((_, ready)) = advanced.get(&address) {
                 cached.flags = Arc::clone(ready);

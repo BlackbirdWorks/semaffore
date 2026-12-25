@@ -1,0 +1,200 @@
+//! What is kept of each object that was read: flag files, segments files and why one was refused, in one cache.
+
+use super::CachedFlags;
+use super::DatedBody;
+use super::ObjectId;
+use super::ReadSegments;
+use super::UnknownFields;
+use crate::report::ContentDigest;
+use crate::source::Version;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+
+/// What the cache holds of one object. Flag files and segments files may name one object, so each kind of entry has its
+/// own place.
+#[derive(Debug, Default)]
+struct ObjectEntry {
+    /// The content as a flag file.
+    flags: Option<CachedFlags>,
+    /// The content as a segments file.
+    segments: SegmentsEntry,
+    /// The unknown fields of the content the object was last read valid with.
+    unknown: Option<UnknownFields>,
+    /// Why the object was refused: a refused object is not read again while the listing shows the same one. Also held
+    /// for a flag set file.
+    refusal: Option<String>,
+}
+
+/// The object as a segments file.
+#[derive(Debug, Default)]
+struct SegmentsEntry {
+    read: Option<ReadSegments>,
+    /// The bytes and date, for the cache directory.
+    body: Option<DatedBody>,
+    /// The checksum of the content, for `/info`.
+    digest: Option<ContentDigest>,
+    /// The version whose content was refused (its reason is the refusal of the object).
+    refused: Option<Version>,
+}
+
+/// The one cache of the objects, by connection and key.
+#[derive(Debug, Default)]
+pub(super) struct ObjectCache(HashMap<ObjectId, ObjectEntry>);
+
+impl ObjectCache {
+    fn entry(&mut self, id: &ObjectId) -> &mut ObjectEntry {
+        self.0.entry(id.clone()).or_default()
+    }
+
+    pub(super) fn flags(&self, id: &ObjectId) -> Option<&CachedFlags> {
+        self.0.get(id)?.flags.as_ref()
+    }
+
+    pub(super) fn put_flags(&mut self, id: &ObjectId, cached: CachedFlags) {
+        self.entry(id).flags = Some(cached);
+    }
+
+    /// As [`ObjectCache::put_flags`], unless the object has an entry already.
+    pub(super) fn offer_flags(&mut self, id: &ObjectId, cached: CachedFlags) {
+        self.entry(id).flags.get_or_insert(cached);
+    }
+
+    pub(super) fn flags_mut(&mut self) -> impl Iterator<Item = &mut CachedFlags> {
+        self.0.values_mut().filter_map(|entry| entry.flags.as_mut())
+    }
+
+    pub(super) fn flag_ids(&self) -> impl Iterator<Item = &ObjectId> {
+        let held = self.0.iter().filter(|(_, entry)| entry.flags.is_some());
+        held.map(|(id, _)| id)
+    }
+
+    pub(super) fn segments(&self, id: &ObjectId) -> Option<&ReadSegments> {
+        self.0.get(id)?.segments.read.as_ref()
+    }
+
+    pub(super) fn segments_body(&self, id: &ObjectId) -> Option<&DatedBody> {
+        self.0.get(id)?.segments.body.as_ref()
+    }
+
+    pub(super) fn segments_digest(&self, id: &ObjectId) -> Option<&ContentDigest> {
+        self.0.get(id)?.segments.digest.as_ref()
+    }
+
+    /// Keep a segments file that was read valid; without a `body` the one held stays.
+    pub(super) fn put_segments(
+        &mut self,
+        id: &ObjectId,
+        read: ReadSegments,
+        body: Option<DatedBody>,
+        digest: ContentDigest,
+    ) {
+        let segments = &mut self.entry(id).segments;
+        segments.read = Some(read);
+        segments.body = body.or_else(|| segments.body.take());
+        segments.digest = Some(digest);
+    }
+
+    /// Keep each part of a segments file that the object does not have yet.
+    pub(super) fn offer_segments(
+        &mut self,
+        id: &ObjectId,
+        read: ReadSegments,
+        body: Option<DatedBody>,
+        digest: Option<ContentDigest>,
+    ) {
+        let segments = &mut self.entry(id).segments;
+        segments.read.get_or_insert(read);
+        segments.body = segments.body.take().or(body);
+        segments.digest = segments.digest.take().or(digest);
+    }
+
+    pub(super) fn segment_ids(&self) -> impl Iterator<Item = &ObjectId> {
+        let held = self
+            .0
+            .iter()
+            .filter(|(_, entry)| entry.segments.read.is_some());
+        held.map(|(id, _)| id)
+    }
+
+    pub(super) fn unknown(&self, id: &ObjectId) -> Option<&UnknownFields> {
+        self.0.get(id)?.unknown.as_ref()
+    }
+
+    pub(super) fn put_unknown(&mut self, id: &ObjectId, unknown: UnknownFields) {
+        self.entry(id).unknown = Some(unknown);
+    }
+
+    pub(super) fn offer_unknown(&mut self, id: &ObjectId, unknown: UnknownFields) {
+        self.entry(id).unknown.get_or_insert(unknown);
+    }
+
+    pub(super) fn refusal(&self, id: &ObjectId) -> Option<&String> {
+        self.0.get(id)?.refusal.as_ref()
+    }
+
+    pub(super) fn refuse(&mut self, id: &ObjectId, reason: String) {
+        self.entry(id).refusal = Some(reason);
+    }
+
+    pub(super) fn accept(&mut self, id: &ObjectId) {
+        if let Some(entry) = self.0.get_mut(id) {
+            entry.refusal = None;
+        }
+    }
+
+    pub(super) fn segments_refused(&self, id: &ObjectId) -> Option<&Version> {
+        self.0.get(id)?.segments.refused.as_ref()
+    }
+
+    pub(super) fn refuse_segments(&mut self, id: &ObjectId, read: Version, reason: String) {
+        let entry = self.entry(id);
+        entry.refusal = Some(reason);
+        entry.segments.refused = Some(read);
+    }
+
+    pub(super) fn accept_segments(&mut self, id: &ObjectId) {
+        if let Some(entry) = self.0.get_mut(id) {
+            entry.refusal = None;
+            entry.segments.refused = None;
+        }
+    }
+
+    /// Forget the content, so that the object is read again; why it was refused stays.
+    pub(super) fn forget_content(&mut self, id: &ObjectId) {
+        if let Some(entry) = self.0.get_mut(id) {
+            entry.flags = None;
+            entry.segments = SegmentsEntry {
+                refused: entry.segments.refused.take(),
+                ..SegmentsEntry::default()
+            };
+        }
+    }
+
+    /// Forget the content and the refusal of the object.
+    pub(super) fn forget(&mut self, id: &ObjectId) {
+        if let Some(entry) = self.0.get_mut(id) {
+            entry.flags = None;
+            entry.segments = SegmentsEntry::default();
+            entry.refusal = None;
+        }
+    }
+
+    /// Keep what a pass named. A refusal also stays for an object that `held` knows (a flag set file).
+    pub(super) fn retain_touched(
+        &mut self,
+        touched: &BTreeSet<ObjectId>,
+        held: impl Fn(&ObjectId) -> bool,
+    ) {
+        self.0.retain(|id, entry| {
+            if touched.contains(id) {
+                return true;
+            }
+            let refusal = entry.refusal.take().filter(|_| held(id));
+            *entry = ObjectEntry {
+                refusal,
+                ..ObjectEntry::default()
+            };
+            entry.refusal.is_some()
+        });
+    }
+}
