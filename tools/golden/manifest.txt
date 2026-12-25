@@ -1,0 +1,65 @@
+# Every file under crates/*/tests that is no Rust source: its recorder, or why it has none. See manifest.py.
+# recorded <pattern> <recorder in tools/golden>
+# hand <pattern> <reason>
+recorded crates/semaffore/tests/fixtures/segment_ids/ids.jsonl segment_ids/main.go
+recorded crates/semaffore/tests/fixtures/segment_ids/code_points.jsonl segment_ids/main.go
+recorded crates/semaffore-config/tests/golden/urls.jsonl urls/main.go
+recorded crates/semaffore-valkey/tests/golden/data_contract/segments.jsonl data_contract/main.go
+recorded crates/semaffore-valkey/tests/golden/data_contract/metadata.jsonl data_contract/main.go
+recorded crates/semaffore-valkey/tests/golden/data_contract/usage.jsonl data_contract/main.go
+recorded crates/semaffore-rules/tests/go_number_rows.json numbers/main.go
+recorded crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl jsonlogic/main.go
+recorded crates/semaffore-rules/tests/jsonlogic_corpus.jsonl jsonlogic/main.go
+recorded crates/semaffore-rules/tests/jsonlogic_fuzz_rows.jsonl jsonlogic/main.go
+recorded crates/semaffore-rules/tests/jsonlogic_known_rows.jsonl jsonlogic/main.go
+recorded crates/semaffore-rules/tests/go_evaluate_rows.json jsonlogic/rows.go
+recorded crates/semaffore-rules/tests/jsonlogic_rows.json jsonlogic/rows.go
+recorded crates/semaffore-config/tests/golden/flag_json.jsonl flag_json/main.go
+recorded crates/semaffore-http/tests/flag_routes_vectors/inprocess_segments.jsonl inprocess_segments/record_test.go
+recorded crates/semaffore-http/tests/flag_routes_vectors/flag_change.json inprocess_segments/record_test.go
+recorded crates/semaffore-http/tests/flag_routes_vectors/flag_configuration_all.json inprocess_segments/record_test.go
+recorded crates/semaffore-http/tests/flag_routes_vectors/flag_configuration_some.json inprocess_segments/record_test.go
+recorded crates/semaffore/tests/fixtures/change_feed/rows.json change_feed/record_test.go
+recorded crates/semaffore-http/tests/request_body_rows.json body/main.go
+recorded crates/semaffore-rules/tests/rule_text_rows.json text/main.go
+recorded crates/semaffore-rules/tests/go_corpus_rows.json rows/main.go
+recorded crates/semaffore-eval/tests/golden/validation_rows.json validate/main.go
+recorded crates/semaffore-config/tests/golden/segments_reader.jsonl segments_reader/main.go
+recorded crates/semaffore-core/tests/golden_segments/contexts.jsonl segments/main.go
+recorded crates/semaffore-core/tests/golden_segments/eval.jsonl segments/main.go
+recorded crates/semaffore-eval/tests/golden/contexts.jsonl main.go
+recorded crates/semaffore-eval/tests/golden/eval.jsonl main.go
+recorded crates/semaffore-config/tests/golden/bootstrap_rows.jsonl bootstrap/main.go
+recorded crates/semaffore-config/tests/golden/set_file_rows.jsonl set_file/set_file.py
+recorded crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl flag_matrix/flag_matrix.py
+recorded crates/semaffore/tests/fixtures/if_none_match.jsonl http/http_parity.py
+recorded crates/semaffore/tests/fixtures/unauthorized.jsonl http/http_parity.py
+recorded crates/semaffore/tests/fixtures/auth_states.jsonl http/http_parity.py
+recorded crates/semaffore-http/tests/golden/info_model.json info_model/main.go
+recorded crates/semaffore-http/tests/golden/collector_rows.jsonl collector/record_test.go
+recorded crates/semaffore/tests/fixtures/answers/*.txt drift.sh
+recorded crates/semaffore-config/tests/fixtures/flag_file_rows.jsonl flag_rows/flag_rows.py
+recorded crates/semaffore-config/tests/fixtures/variation_rows.jsonl flag_rows/flag_rows.py
+recorded crates/semaffore-config/tests/fixtures/flag_file_faults.jsonl flag_rows/flag_rows.py
+recorded crates/semaffore-config/tests/golden/after_document_rows.jsonl after_document/main.go
+recorded crates/semaffore/tests/fixtures/info_config/*.json info_config/info_config.py
+recorded crates/semaffore/tests/fixtures/info_otel_*.json info_config/info_config.py
+recorded crates/semaffore/tests/fixtures/cache-go/** cache/cache.py
+recorded crates/semaffore/tests/fixtures/cache-go-sets/*/** cache/cache.py
+hand crates/semaffore-config/tests/fixtures/flag_file_gaps.jsonl the rows on which this relay differs from the recorded ones, each with the reason
+hand crates/semaffore-config/tests/fixtures/variation_gaps.jsonl the rows on which this relay differs from the recorded ones, each with the reason
+hand crates/semaffore-eval/tests/golden/flag_matrix_gaps.jsonl the rows on which this relay differs from the recorded ones, each with the reason
+hand crates/semaffore-config/tests/golden/bootstrap_gaps.txt the rows on which this relay differs from the recorded ones, each with the reason
+hand crates/semaffore-config/tests/golden/bootstrap_path_gaps.txt the rows on which this relay differs from the recorded ones, each with the reason
+hand crates/semaffore-config/tests/fixtures/*.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/golden/bootstrap_base.json input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/golden/flag_json.yaml input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-core/tests/golden_segments/flags.yaml input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-core/tests/golden_segments/members.json input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-eval/tests/golden/flags.yaml input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-http/tests/flag_routes_vectors/flags.yaml input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore/tests/fixtures/change_feed/steps.json input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore/tests/fixtures/flags-a.yaml input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore/tests/fixtures/info_config/README.md documentation
+hand crates/semaffore/tests/fixtures/cache-go-sets/README.md documentation
+hand crates/*/tests/fuzz_seeds/** fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore

@@ -104,3 +104,46 @@ func assertAnswer[T any](
 
 	assert.Equal(t, want, got)
 }
+
+// A rule that names a segment: in process the provider gets the members written into the rule, and answers as the relay.
+func TestProvider_segmentRule(t *testing.T) {
+	t.Parallel()
+
+	const flag = "beta"
+
+	relayURL := startOFREPRelay(t,
+		"beta:\n  variations: {\"on\": true, \"off\": false}\n  targeting:\n"+
+			"    - {query: 'targetingKey in segment(\"testers\")', variation: \"on\"}\n  defaultRule: {variation: \"off\"}\n",
+		"apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: testers, members: [alice]}\n")
+
+	tests := []struct {
+		name   string
+		user   string
+		reason openfeature.Reason
+		want   bool
+	}{
+		{name: "a member", user: "alice", want: true, reason: openfeature.TargetingMatchReason},
+		{name: "not a member", user: "bob", want: false, reason: openfeature.DefaultReason},
+	}
+
+	for _, mode := range evaluationModes() {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+
+			client := newClient(t, mode.evaluation, relayURL, ofrepKey)
+
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					t.Parallel()
+
+					got, err := client.BooleanValueDetails(t.Context(), flag, !tt.want,
+						openfeature.NewEvaluationContext(tt.user, nil))
+
+					require.NoError(t, err)
+					assert.Equal(t, tt.want, got.Value)
+					assert.Equal(t, tt.reason, got.Reason)
+				})
+			}
+		})
+	}
+}

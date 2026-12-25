@@ -38,10 +38,12 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   `startTimeout`. A flag whose segments cannot be written (a lookup segment, a public flag set, over a bound), or that
   holds an integer outside the 32-bit range, is served switched off with the reason in its metadata: evaluate it on the
   relay.
-- GO Feature Flag providers: the Go one is tested in remote mode. The .NET one asks over OFREP only and is tested too.
-  The Java and JavaScript server ones were run in remote mode only: their cases, written for in-process mode, fail alike
-  here and on semaphore, so they are not tested here. The JavaScript web provider does not work with this relay: it reads
-  `/v1/allflags`, which this relay does not have (it was not run).
+- GO Feature Flag providers: the Go, JavaScript server, Java and .NET ones that evaluate in process are tested in both
+  modes, in process and over the relay (`provider_tests/`). Where an answer differs in process, the suite lists it:
+  `go/inprocess_test.go` (`otherAnswers`), `js-provider/provider.test.js`, `ofrep-java-tests/` (`EvaluationModesTest`)
+  and `dotnet-inprocess-tests/differences.txt`. The same differences show against semaphore. The .NET provider of
+  `dotnet-integration-tests/` asks over OFREP only and is tested too. The JavaScript web provider does not work with this
+  relay: it reads `/v1/allflags`, which this relay does not have (it was not run).
 - Valkey usage export, OpenTelemetry metrics and tracing, counters in `/info` on the ops port, hot reload, config sync.
   There is no Prometheus endpoint.
 - `/info` also has `publications` (`snapshots`, `setsRebuilt`), this relay's own: a pass with nothing changed adds to
