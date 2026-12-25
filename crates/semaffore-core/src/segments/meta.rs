@@ -1348,6 +1348,9 @@ impl Segments {
                 }
                 Ok(None) => seg.held.store(Arc::new(None)),
                 Ok(Some(members)) => {
+                    // a new generation (semaphore `RefreshHeld`): a lookup still on its way is older than the set,
+                    // so it is neither cached nor joined
+                    seg.epoch.fetch_add(1, Ordering::AcqRel);
                     seg.cache.clear();
                     seg.held.store(Arc::new(Some(HeldSet {
                         members,

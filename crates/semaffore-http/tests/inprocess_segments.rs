@@ -758,6 +758,33 @@ async fn a_replaced_set_of_members_is_not_kept() {
     }
 }
 
+/// Changing snapshot segments with clients reading the lists: each answer holds the members of now, none of the set
+/// before, and one set is alive however many came before it.
+#[tokio::test]
+async fn many_changes_of_a_snapshot_leave_one_set_of_members_alive() {
+    let relay = Relay::new(&Case::of(VERSIONED), Some(InProcess::default()));
+    relay.put("s", &["m-0"]);
+    relay.store.put_version("ver", "0");
+    relay.load().await;
+    for n in 1..=200 {
+        let (now, before) = (format!("m-{n}"), format!("m-{}", n - 1));
+        relay.put("s", &[&now]);
+        relay.store.put_version("ver", &n.to_string());
+        assert_eq!(relay.poll().await, 0, "change {n}");
+        let query = relay.query().await.to_string();
+        let listed = |id: &str| query.contains(&format!("\\\"{id}\\\""));
+        assert_eq!(
+            (
+                listed(&now),
+                listed(&before),
+                relay.segments.member_generations()
+            ),
+            (true, false, 1),
+            "change {n}: {query}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn nothing_is_written_while_in_process_evaluation_is_off() {
     for (name, segments, on, lists) in [
