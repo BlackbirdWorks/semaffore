@@ -169,6 +169,32 @@ pub trait Source: Send + Sync {
 
     /// [`Source::head`] once a request of this pass has succeeded on the connection: the store is known to be there, so
     /// its word that a key is missing needs no second request (semaphore `confirmAbsent`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::source::{BoxFuture, ObjectInfo, Source, SourceError};
+    ///
+    /// struct Empty;
+    ///
+    /// impl Source for Empty {
+    ///     fn list<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+    ///         Box::pin(async { Ok(Vec::new()) })
+    ///     }
+    ///
+    ///     fn read<'a>(
+    ///         &'a self,
+    ///         _: &'a str,
+    ///     ) -> BoxFuture<'a, Result<semaffore_core::source::Object, SourceError>> {
+    ///         Box::pin(async { Err(SourceError::NotFound) })
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// let (found, paged) = Empty.head_in_reached("f.yaml").await;
+    /// assert_eq!((found, paged), (Ok(Vec::new()), false));
+    /// # });
+    /// ```
     fn head_in_reached<'a>(
         &'a self,
         key: &'a str,

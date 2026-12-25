@@ -140,6 +140,8 @@ pub struct LaneOut {
     pub degraded: bool,
     /// The pass could not read everything.
     pub incomplete: bool,
+    /// What it could not: semaphore counts a pass that only missed entries of flag sets.
+    pub missed: Missed,
     /// Whether the pass listed a place that a flag set of this lane names.
     pub listed: Listed,
     /// How much of what it looked for the pass read. Only a pass of a new `flags` block that read all of it ends the
@@ -192,6 +194,24 @@ pub enum Coverage {
     All,
     /// A listing or a read failed or was held back, or content that was held stands in.
     Part,
+}
+
+/// What an incomplete pass of a place could not read.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::lanes::Missed;
+///
+/// assert_eq!(Missed::default(), Missed::Place);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Missed {
+    /// A place, or a request that the limit refused: the pass failed.
+    #[default]
+    Place,
+    /// Only entries of flag sets could not be listed.
+    Entries,
 }
 
 /// Whether a pass listed a place that a flag set names.
@@ -1015,11 +1035,14 @@ impl Gather {
                 // still not read: its cut entry says so, and nothing of it is served
                 out.entries.clear();
                 out.modified.clear();
-                out.report.invalid.clear();
+                // an entry that cannot be listed is a problem that semaphore tells all the same
+                if out.missed != Missed::Entries {
+                    out.report.invalid.clear();
+                }
                 (out.unread, out.degraded) = (true, true);
             }
         }
-        let complete = !out.incomplete && !out.unread;
+        let complete = (!out.incomplete || out.missed == Missed::Entries) && !out.unread;
         let now = self.now();
         match &out.report.start_cut {
             // semaphore counts a pass that the start bound cut as a pass, and as a failed one too when a connection
@@ -1534,6 +1557,8 @@ impl Gather {
             place
                 .incomplete
                 .extend(out.report.incomplete.iter().cloned());
+            let entries = out.report.incomplete_entries.iter().cloned();
+            place.incomplete_entries.extend(entries);
         }
         // semaphore `Consumer.apply`: the files are in the order of their names, and the first ones are listed
         // semaphore: a file is one flag set file, whatever number of places hold it; one that lost a claim and has a

@@ -228,11 +228,6 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   delay a pass by
   the bound each, again at every pass that asks for them anew. While 8 reads that reached their bound still run, no new read is started; the first of them that ends wakes a pass. The `HeadObject` that asks for a named key has the same bound, and the key is then read instead; semaphore
   gives that request its store timeout of 60 s.
-- A `flags` block whose `prefix:` entry the store refuses to list is counted as a failed pass, listed in
-  `incompleteSources` and named by the entry in `invalid`; semaphore counts a pass, lists no incomplete source and names
-  the `flags` section. When the listing is cut at the start deadline, the counts are semaphore's, but `lastError`,
-  `incompleteSources` and `invalid` differ in the same way. This stays for now: the same code keeps a `flags` block that
-  was restored from `cacheDir` under its API keys while its listing is refused.
 - `contentChecksum` of `config.flagSources` is computed by another rule: it moves when the served content moves, and its
   value is not the one semaphore shows.
 - Whether a setting holds a URL is the verdict of the `url` library (the WHATWG rules), so a start that semaphore makes

@@ -103,6 +103,7 @@ fn answer(entries: Vec<LaneEntry>) -> LaneOut {
         unread: false,
         degraded: false,
         incomplete: false,
+        missed: semaffore_core::lanes::Missed::Place,
         coverage: Coverage::All,
         listing: Listing::Read,
         set_files: None,

@@ -156,6 +156,7 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             unread: true,
             degraded: true,
             incomplete: true,
+            missed: crate::lanes::Missed::Place,
             coverage: Coverage::Part,
             listing: Listing::Failed,
             set_files: None,
@@ -166,6 +167,7 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
         |held| LaneOut {
             degraded: true,
             incomplete: true,
+            missed: crate::lanes::Missed::Place,
             coverage: Coverage::Part,
             report: PlaceReport {
                 start_cut: None,

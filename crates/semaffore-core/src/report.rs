@@ -269,6 +269,9 @@ pub struct PlaceReport {
     pub invalid_count: usize,
     /// The places that could not be listed.
     pub incomplete: Vec<IncompleteSource>,
+    /// The ones of `incomplete` that are entries of flag sets, not places: semaphore names no such source, so
+    /// `/info` leaves them out.
+    pub incomplete_entries: Vec<IncompleteSource>,
     /// Set when the place listed its flag set files and the source gave none of them.
     pub unread_files: Option<UnreadFiles>,
     /// The places whose first look has not ended, at most ten and then how many more (semaphore `waitingOf`).

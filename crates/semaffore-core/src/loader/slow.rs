@@ -59,7 +59,7 @@ struct Flight {
     task: JoinHandle<Outcome>,
     state: Arc<AtomicU8>,
     good: Arc<AtomicBool>,
-    // the read was started for a flag set with API keys: its bytes are not given to one without
+    // no public flag set named the object when the read started: its bytes are not given to one
     keyed: bool,
     unasked: u8,
 }
@@ -101,7 +101,10 @@ pub(super) struct Ask<'a> {
     pub id: ObjectId,
     pub info: &'a ObjectInfo,
     pub limit: u64,
+    /// The asker may take what was read under API keys.
     pub keyed: bool,
+    /// A read that is started now is one under API keys: no public flag set names the object.
+    pub under_keys: bool,
 }
 
 impl Reads {
@@ -179,13 +182,17 @@ impl Reads {
         ask: Ask<'_>,
         source: Arc<dyn Source>,
         status: &Arc<Status>,
-    ) -> Outcome {
+    ) -> (Outcome, bool) {
+        let under_keys = ask.under_keys;
         let Some((waiter, bound)) = self.bound.clone() else {
-            return fetch(source.as_ref(), ask.info, ask.limit).await;
+            return (
+                fetch(source.as_ref(), ask.info, ask.limit).await,
+                under_keys,
+            );
         };
         if let Some(flight) = self.flights.get(&ask.id) {
             if !flight.task.is_finished() && flight.abandon(status) {
-                return Err(SourceError::StillRunning(bound));
+                return (Err(SourceError::StillRunning(bound)), under_keys);
             }
             if let Some(mut flight) = self.flights.remove(&ask.id) {
                 let answer = (&mut flight.task).await;
@@ -199,14 +206,15 @@ impl Reads {
                         self.woken.notify_one();
                     }
                     self.tell_back(&ask.id);
-                    return Ok(object);
+                    // marked by what it was read under, not by who names the object now
+                    return (Ok(object), flight.keyed);
                 }
             }
         }
         let running = self.flights.values().filter(|f| !f.task.is_finished());
         if running.count() >= MAX_RUNNING {
             self.starved.store(true, Ordering::Release);
-            return Err(SourceError::NotStarted);
+            return (Err(SourceError::NotStarted), under_keys);
         }
         let state = Arc::new(AtomicU8::new(RUNNING));
         let good = Arc::new(AtomicBool::new(false));
@@ -245,9 +253,10 @@ impl Reads {
             task,
             state,
             good,
-            keyed: ask.keyed,
+            keyed: under_keys,
             unasked: 0,
         });
+        let read_under_keys = flight.keyed;
         let answer = tokio::select! {
             biased;
             answer = &mut flight.task => Some(answer),
@@ -263,13 +272,14 @@ impl Reads {
                         "flag source: the read of an object reached its time bound, the last good version stays"
                     );
                 }
-                return Err(SourceError::StillRunning(bound));
+                return (Err(SourceError::StillRunning(bound)), under_keys);
             }
             None => (&mut flight.task).await,
         };
         self.flights.remove(&ask.id);
         self.tell_back(&ask.id);
-        answer.unwrap_or_else(|_| Err(SourceError::failed("the read panicked")))
+        let answer = answer.unwrap_or_else(|_| Err(SourceError::failed("the read panicked")));
+        (answer, read_under_keys)
     }
 
     fn tell_back(&mut self, id: &ObjectId) {

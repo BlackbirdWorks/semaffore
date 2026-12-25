@@ -43,7 +43,7 @@ use crate::cache::{
     BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache, definition_id, set_id,
 };
 use crate::lanes::{
-    self, Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listed, Listing,
+    self, Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listed, Listing, Missed,
     RestoredLane, Unkept,
 };
 use crate::poll::Waiter;
@@ -965,6 +965,41 @@ impl Good {
     }
 }
 
+/// What the flag sets without API keys of one pass name. semaphore `keyedOnlyOf`: an object is read under keys only when
+/// every flag set file that names it has them, so one read serves all of them.
+#[derive(Debug, Default)]
+struct PublicNames {
+    keys: BTreeSet<ObjectId>,
+    prefixes: Vec<ObjectId>,
+}
+
+impl PublicNames {
+    /// Of the definitions whose files are read: not the restored ones, nor the ones that list too much.
+    fn of(defs: &[SetDef]) -> Self {
+        let mut names = Self::default();
+        let public = defs
+            .iter()
+            .filter(|def| !def.reads_under_keys() && !def.cached && refused_entries(def).is_none());
+        for def in public {
+            for entry in def.entries.iter().chain(&def.segment_entries) {
+                let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+                if let Some(key) = &entry.key {
+                    names.keys.insert((connection.clone(), key.clone()));
+                } else if let Some(prefix) = &entry.prefix {
+                    names.prefixes.push((connection.clone(), prefix.clone()));
+                }
+            }
+        }
+        names
+    }
+
+    fn name(&self, id: &ObjectId) -> bool {
+        let under =
+            |(connection, prefix): &ObjectId| *connection == id.0 && id.1.starts_with(prefix);
+        self.keys.contains(id) || self.prefixes.iter().any(under)
+    }
+}
+
 /// The segments of a flag set as its file served them last, kept while the file is revoked (semaphore `unit.good`):
 /// another file may have the name meanwhile.
 #[derive(Clone)]
@@ -1438,6 +1473,8 @@ pub struct Loader {
     // what a pass that the request limit cut keeps for the next one
     round: Round,
     folders: prefetch::Folders,
+    /// What the public flag sets of the running pass name.
+    public_names: PublicNames,
     // the reads that have a time bound of their own
     reads: slow::Reads,
     // the connections a request for a listing or a head succeeded on in this pass (semaphore `listCache.alive`)
@@ -1448,6 +1485,8 @@ pub struct Loader {
     starting: cut::Starting,
     // the pass could not read everything (a listing failed, the request limit stopped it)
     incomplete: bool,
+    /// What it could not: a place, or a request that the limit refused, makes it [`Missed::Place`].
+    missed: Missed,
     listing_failures: Vec<ListingFailure>,
     /// The keys the listings of this pass held, for the span of the pass (`semaphore.flagsource.listed`).
     listed_keys: usize,
@@ -1457,6 +1496,8 @@ pub struct Loader {
     changed_sets: usize,
     // the places that the pass could not list, for `/info`
     unlisted: Vec<IncompleteSource>,
+    /// The ones of `unlisted` that are entries of flag sets.
+    unlisted_entries: Vec<IncompleteSource>,
     // the flag set files the last pass of a lane listed
     found_set_files: Option<BTreeSet<(String, String)>>,
     // whether the last pass listed the flag set files of the place
@@ -1645,16 +1686,19 @@ impl Loader {
             refusals: HashMap::new(),
             round: Round::default(),
             folders: prefetch::Folders::default(),
+            public_names: PublicNames::default(),
             reads: slow::Reads::default(),
             starting: cut::Starting::default(),
             reached: BTreeSet::new(),
             unconfirmed: BTreeSet::new(),
             incomplete: false,
+            missed: Missed::Entries,
             listing_failures: Vec::new(),
             listed_keys: 0,
             causes: Vec::new(),
             changed_sets: 0,
             unlisted: Vec::new(),
+            unlisted_entries: Vec::new(),
             clock: None,
             told_listing: Vec::new(),
             set_read: SetRead::Fine,
@@ -1829,10 +1873,7 @@ impl Loader {
                 LaneKey::Default(_) => record.connection == BOOTSTRAP_CONNECTION,
                 LaneKey::Source(spec) => record.connection == spec.connection,
             };
-            if !mine {
-                continue;
-            }
-            let Some(record) = under_keys(&key, record) else {
+            let Some(record) = under_keys(&key, record).filter(|_| mine) else {
                 continue;
             };
             let record = &record;
@@ -1911,6 +1952,7 @@ impl Loader {
                 unread: true,
                 degraded: false,
                 incomplete: true,
+                missed: Missed::Place,
                 listed: Listed::Nothing,
                 coverage: Coverage::Part,
                 listing: Listing::Failed,
@@ -2365,7 +2407,7 @@ impl Loader {
         owner: &Owner<'_>,
         connection: &str,
         entry: &Entry,
-        held: &[ObjectInfo],
+        (held, err): (&[ObjectInfo], &SourceError),
     ) {
         let part = entry.key.as_deref().or(entry.prefix.as_deref());
         let id = (connection.to_owned(), part.unwrap_or_default().to_owned());
@@ -2373,7 +2415,8 @@ impl Loader {
         if self.key_reads(connection, first).await {
             self.refusal_failures = self.refusal_failures.saturating_add(1);
         } else {
-            self.note_unlisted_entry(owner, "flags", &id, !held.is_empty());
+            let prefix_of = entry.prefix.as_ref().map(|_| err);
+            self.note_unlisted_entry(owner, "flags", &id, (prefix_of, !held.is_empty()));
         }
     }
 
@@ -2393,7 +2436,7 @@ impl Loader {
             return true;
         }
         let read = self.fetch(connection, info, MAX_OBJECT_BYTES, true).await;
-        let given = matches!(read, Some(Ok(_)));
+        let given = matches!(read, Some((Ok(_), _)));
         if given {
             self.round.keep_read_in_place(connection, &info.key);
         }
@@ -2402,22 +2445,36 @@ impl Loader {
 
     /// semaphore `resolvePrefix`, `failPrefix`: an entry that cannot be listed is a problem of its flag set file,
     /// whatever last content stands in (a key: see [`Loader::key_reads`]). It goes to the problems directly: how the
-    /// flag set is built does not depend on it.
-    fn note_unlisted_entry(&mut self, owner: &Owner<'_>, of: &str, id: &ObjectId, kept: bool) {
+    /// flag set is built does not depend on it. `prefix` is why the listing of a `prefix:` entry failed; semaphore
+    /// names such an entry by its kind alone.
+    fn note_unlisted_entry(
+        &mut self,
+        owner: &Owner<'_>,
+        of: &str,
+        id: &ObjectId,
+        (prefix, kept): (Option<&SourceError>, bool),
+    ) {
+        let reason = match prefix {
+            // semaphore `failPrefix`
+            Some(SourceError::Denied) => "the store refuses to list a prefix (denied)".to_owned(),
+            Some(_) => "the store cannot list a prefix now (error)".to_owned(),
+            None if self.starting.cut_key(&id.0, &id.1) => SourceError::StartCut.to_string(),
+            None => "the store cannot list an entry now".to_owned(),
+        };
         let problem = Problem {
             kind: ProblemKind::Unreadable,
-            reason: if self.starting.cut_key(&id.0, &id.1) {
-                SourceError::StartCut.to_string()
-            } else {
-                "the store cannot list an entry now".to_owned()
-            },
+            reason,
             child: false,
             kept,
             flag_set: Some(owner.set_name.to_owned()),
             owner: Some(owner.set_label.to_owned()),
             object: None,
         };
-        let name = child_label(owner, of, id);
+        let name = if prefix.is_some() {
+            format!("{} / {of}", owner.set_label)
+        } else {
+            child_label(owner, of, id)
+        };
         self.unlisted_problems.insert(name.clone());
         self.pass_problems.entry(name).or_insert(problem);
     }
@@ -2504,7 +2561,7 @@ impl Loader {
     fn judge_read_error(&mut self, err: &SourceError, limit: u64) -> (ProblemKind, String) {
         if matches!(err, SourceError::Throttled) {
             // stopped by the request limit: the pass is partial, nobody is judged
-            self.incomplete = true;
+            (self.incomplete, self.missed) = (true, Missed::Place);
         }
         let kind = match err {
             SourceError::TooLarge => ProblemKind::Oversized,
@@ -2546,11 +2603,18 @@ impl Loader {
             (spec.connection.clone(), part.unwrap_or_default().to_owned())
         });
         if let Some((connection, part)) = place {
-            self.note_listing_failure(&connection, &part, err);
+            self.note_listing_failure(&connection, &part, err, false);
         }
     }
 
-    fn note_listing_failure(&mut self, connection: &str, part: &str, err: &SourceError) {
+    /// A listing that failed, of a place or of an `entry` of a flag set: nobody is judged by the pass.
+    fn note_listing_failure(
+        &mut self,
+        connection: &str,
+        part: &str,
+        err: &SourceError,
+        entry: bool,
+    ) {
         self.incomplete = true;
         // semaphore takes the `HeadObject` of a named key for a part of its read: a key the start bound cut is an
         // object that took too long, not a place that could not be listed
@@ -2573,10 +2637,16 @@ impl Loader {
             | SourceError::Empty
             | SourceError::TooLarge => "unavailable",
         };
-        self.unlisted.push(IncompleteSource {
+        let place = IncompleteSource {
             source: format!("{connection}/{part}"),
             code,
-        });
+        };
+        if entry {
+            self.unlisted_entries.push(place.clone());
+        } else {
+            self.missed = Missed::Place;
+        }
+        self.unlisted.push(place);
         self.listing_failures
             .push((connection.to_owned(), err.to_string()));
     }
@@ -2618,7 +2688,7 @@ impl Loader {
             return false;
         };
         self.listing = Listing::Failed;
-        self.incomplete = true;
+        (self.incomplete, self.missed) = (true, Missed::Place);
         self.unlisted.push(IncompleteSource {
             source,
             // semaphore `ErrTooManyKeys` leaves the place unresolved, too many flag set files are over budget
@@ -2741,10 +2811,10 @@ impl Loader {
             self.lacks.segments |= !kept;
             return previous;
         }
-        let object = match self
+        let (outcome, read_under_keys) = self
             .fetch(connection, info, MAX_OBJECT_BYTES, owner.keyed)
-            .await?
-        {
+            .await?;
+        let object = match outcome {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
@@ -2792,7 +2862,7 @@ impl Loader {
                 self.segment_digests
                     .insert(id.clone(), ContentDigest::of(&object.body));
                 self.segment_files
-                    .insert(id.clone(), (object.version, doc, owner.keyed, modified));
+                    .insert(id.clone(), (object.version, doc, read_under_keys, modified));
                 self.build_fresh = self.build_fresh.saturating_add(1);
                 self.read_segments(&id)
             }
@@ -3105,21 +3175,24 @@ impl Loader {
         info: &ObjectInfo,
         limit: u64,
         keyed: bool,
-    ) -> Option<Result<Object, SourceError>> {
+    ) -> Option<(Result<Object, SourceError>, bool)> {
         let source = Arc::clone(self.sources.get(connection)?);
-        if let Some(known) = self.round.answer(connection, &info.key) {
-            return Some(Err(known));
-        }
         let ask_id = (connection.to_owned(), info.key.clone());
+        // what the object is read under, whoever asks
+        let under_keys = keyed && !self.public_names.name(&ask_id);
+        if let Some(known) = self.round.answer(connection, &info.key) {
+            return Some((Err(known), under_keys));
+        }
         let ask = slow::Ask {
             id: ask_id.clone(),
             info,
             limit,
             keyed,
+            under_keys,
         };
-        let outcome = if self.starting.on {
+        let (outcome, read_under_keys) = if self.starting.on {
             let request = fetch(source.as_ref(), info, limit);
-            cut::until_bound(&self.status, request).await
+            (cut::until_bound(&self.status, request).await, under_keys)
         } else {
             self.reads.read(ask, source, &self.status).await
         };
@@ -3137,7 +3210,7 @@ impl Loader {
         {
             self.round.read_at(connection, &info.key, &object.version);
         }
-        Some(outcome)
+        Some((outcome, read_under_keys))
     }
 
     /// [`Loader::fetch`] of a flag set file: it has no keys of its own.
@@ -3146,8 +3219,8 @@ impl Loader {
         connection: &str,
         info: &ObjectInfo,
     ) -> Option<Result<Object, SourceError>> {
-        self.fetch(connection, info, MAX_SET_FILE_BYTES, false)
-            .await
+        let fetched = self.fetch(connection, info, MAX_SET_FILE_BYTES, false);
+        fetched.await.map(|(outcome, _)| outcome)
     }
 
     /// No place could be listed: the one cut that is a failed pass (semaphore: `ErrPass`). Asked after discovery.
@@ -3364,7 +3437,12 @@ impl Loader {
         if let Some(cached) = self
             .set_files
             .get(id)
-            .filter(|c| !late && c.version.as_ref() == Some(&info.version))
+            // a key that `HeadObject` did not describe has no version: nothing says that it is unchanged
+            .filter(|c| {
+                !late
+                    && !info.version.as_str().is_empty()
+                    && c.version.as_ref() == Some(&info.version)
+            })
         {
             if let Some(claimed) = cached.claims_only.clone() {
                 self.set_read = SetRead::BadKeys;
@@ -3508,10 +3586,10 @@ impl Loader {
             self.note_child(owner, Child::flags(&id), invalid(reason), kept);
             return stand_in;
         }
-        let object = match self
+        let (outcome, read_under_keys) = self
             .fetch(connection, info, MAX_OBJECT_BYTES, owner.keyed)
-            .await?
-        {
+            .await?;
+        let object = match outcome {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
@@ -3543,7 +3621,7 @@ impl Loader {
                 let body = self.kept_body(&object.body);
                 self.refusals.remove(&id);
                 let cached = CachedFlags {
-                    keyed: owner.keyed,
+                    keyed: read_under_keys,
                     version: object.version.clone(),
                     content: object.version,
                     good: true,
@@ -4100,9 +4178,9 @@ impl Loader {
                 Err(err) => {
                     *failures = failures.saturating_add(1);
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
-                    self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
+                    self.note_listing_failure(&connection, part.unwrap_or_default(), &err, true);
                     let held = self.last_objects(&def.name, index, &identity);
-                    self.judge_unlisted_flags(&owner, &connection, entry, &held)
+                    self.judge_unlisted_flags(&owner, &connection, entry, (&held, &err))
                         .await;
                     self.build_partial = true;
                     prefixes = prefixes.max(PrefixMiss::of(entry.prefix.as_ref(), &held));
@@ -4519,14 +4597,15 @@ impl Loader {
                 Err(err) => {
                     *failures = failures.saturating_add(1);
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
-                    self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
+                    self.note_listing_failure(&connection, part.unwrap_or_default(), &err, true);
                     let id = (connection.clone(), part.unwrap_or_default().to_owned());
                     let read = entry.key.as_ref().and_then(|_| self.read_for(def, &id));
                     if self.key_reads(&connection, read.as_ref()).await {
                         self.refusal_failures = self.refusal_failures.saturating_add(1);
                     } else {
                         let kept = self.held_of(def).is_some();
-                        self.note_unlisted_entry(owner, "segments", &id, kept);
+                        let prefix_of = entry.prefix.as_ref().map(|_| &err);
+                        self.note_unlisted_entry(owner, "segments", &id, (prefix_of, kept));
                     }
                     self.build_partial = true;
                     // every entry is listed and judged before the held provider is kept
@@ -5564,6 +5643,11 @@ impl Loader {
             unread,
             degraded,
             incomplete: self.incomplete,
+            missed: if self.unlisted_entries.is_empty() {
+                Missed::Place
+            } else {
+                self.missed
+            },
             listing: match self.listing {
                 Listing::Read if self.round.refused() > 0 => Listing::Cut,
                 listed @ (Listing::Read | Listing::Cut | Listing::Failed) => listed,
@@ -5588,11 +5672,15 @@ impl Loader {
         out.unread = unread;
         out.degraded = degraded;
         out.incomplete = true;
+        out.missed = Missed::Place;
         out.coverage = Coverage::Part;
         out.listing = Listing::Failed;
         out.set_files = None;
         out.skipped.clear();
         out.report.incomplete.clone_from(&self.unlisted);
+        out.report
+            .incomplete_entries
+            .clone_from(&self.unlisted_entries);
         out.report.start_cut = self.starting.any().then(|| self.starting.silent());
         let states = out.entries.iter().filter_map(|entry| entry.state.as_ref());
         // the segments do not come from the source that cannot be listed
@@ -5624,6 +5712,7 @@ impl Loader {
             invalid_count: invalid.len(),
             invalid: invalid.into_values().collect(),
             incomplete: self.unlisted.clone(),
+            incomplete_entries: self.unlisted_entries.clone(),
             unread_files: self.unread_files.clone(),
             // the merge of the places says these
             ..PlaceReport::default()
@@ -5742,11 +5831,13 @@ impl Loader {
         self.touched.clear();
         self.listing_failures.clear();
         self.unlisted.clear();
+        self.unlisted_entries.clear();
         self.listing = Listing::Read;
         // a pass that was abandoned or panicked never handed this on
         self.listed_entry = Listed::Nothing;
         self.found_set_files = None;
         self.incomplete = false;
+        self.missed = Missed::Entries;
         self.round.begin();
         self.starting.begin(&self.status);
         self.reads.pass_began();
@@ -5759,6 +5850,7 @@ impl Loader {
             return report;
         }
         self.forget_keyed(&defs);
+        self.public_names = PublicNames::of(&defs);
         self.forget_places(self.places_of(&defs));
         Box::pin(self.prefetch(&defs)).await;
         let live_sets = self.note_live(&defs);

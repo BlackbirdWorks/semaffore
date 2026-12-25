@@ -465,7 +465,6 @@ impl S3Source {
         self.limit.as_ref().map_or(Ok(()), |limit| limit.take())
     }
 
-    /// The pages of a listing; `paged` is set once a page of this call was answered.
     /// One named key with one `HeadObject` request (semaphore `s3store.Head` and `polling` `probe`), so a key needs no
     /// right to list the bucket. `reached`: a request of the pass has succeeded on this store.
     async fn head_object(
@@ -520,6 +519,7 @@ impl S3Source {
         (Ok(vec![info]), false)
     }
 
+    /// The pages of a listing; `paged` is set once a page of this call was answered.
     async fn pages(
         &self,
         prefix: &str,

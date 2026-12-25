@@ -2336,8 +2336,6 @@ struct StoreCase {
     cached: bool,
     fault: Fault,
     places: &'static str,
-    /// Only the counters of the passes are compared: the README tells what else differs.
-    counts_only: bool,
 }
 
 /// What the relay of `side` shows at each moment of the case.
@@ -2401,9 +2399,6 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
         if case.places == THE_BLOCK_POLLED {
             fields.push("generation");
         }
-        if case.counts_only {
-            fields = vec!["passes", "failures", "lastPass", "invalidCount", "flags"];
-        }
         seen.push(behind.seen(side, &fields).await);
         behind.proxy.set(Fault::None);
         behind
@@ -2455,14 +2450,12 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
         cached,
         fault,
         places: THE_BLOCK_POLLED,
-        counts_only: false,
     };
     let source = |name, marker| StoreCase {
         name,
         cached: true,
         fault: Fault::Hang(marker),
         places: ONE_SOURCE_POLLED,
-        counts_only: false,
     };
     for case in [
         case(
@@ -2487,7 +2480,18 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
             cached: false,
             fault: Fault::Hang("list-type=2"),
             places: THE_PREFIX_BLOCK_POLLED,
-            counts_only: true,
+        },
+        StoreCase {
+            name: "restored, the listing of a prefix is refused",
+            cached: true,
+            fault: Fault::Refuse("list-type=2"),
+            places: THE_PREFIX_BLOCK_POLLED,
+        },
+        StoreCase {
+            name: "cold, the listing of a prefix is refused",
+            cached: false,
+            fault: Fault::Refuse("list-type=2"),
+            places: THE_PREFIX_BLOCK_POLLED,
         },
         source("restored source, the set file hangs", "/diff/sets/s.yaml"),
         source("restored source, a flag file hangs", "/diff/flags.yaml"),

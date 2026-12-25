@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use semaffore_core::loader::MAX_PROBLEMS;
-use semaffore_core::report::{LoadReport, SegmentCounts, SetReport};
+use semaffore_core::report::{IncompleteSource, LoadReport, SegmentCounts, SetReport};
 use semaffore_core::segments::{Bindings, DialState, SegmentStates, SnapshotState, VersionSource};
 use semaffore_core::state::{
     Collisions, IgnoredReloads, START_CUT, SegmentsHandle, Snapshot, Status,
@@ -464,10 +464,26 @@ fn restored_unconfirmed(report: &LoadReport, status: &Status) -> usize {
     report.place.restored_unconfirmed.saturating_add(block)
 }
 
+/// The places that could not be listed: not the entries of flag sets, which semaphore lists as no source.
+fn unlisted_places(report: &LoadReport) -> Vec<&IncompleteSource> {
+    let mut entries: Vec<&IncompleteSource> = report.place.incomplete_entries.iter().collect();
+    let mut places: Vec<&IncompleteSource> = report.place.incomplete.iter().collect();
+    places.retain(|place| {
+        let at = entries.iter().position(|entry| entry == place);
+        at.map(|at| entries.swap_remove(at)).is_none()
+    });
+    places
+}
+
 fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
     let tally = &report.tally;
-    let first = report.place.incomplete.first();
-    let cut = cut_block(status);
+    let places = unlisted_places(report);
+    let first = places.first();
+    // the pass that the bound cut has told what it found of the block: that stands for the cut read
+    let cut = cut_block(status).filter(|cut| {
+        let told = &report.place.invalid;
+        told.iter().all(|file| file.file != cut.file)
+    });
     let cut_count = usize::from(cut.is_some());
     let mut invalid: Vec<Invalid> = report
         .place
@@ -513,9 +529,7 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
             })
             .collect(),
         invalid,
-        incomplete_sources: report
-            .place
-            .incomplete
+        incomplete_sources: places
             .iter()
             .map(|place| Incomplete {
                 source: place.source.clone(),
