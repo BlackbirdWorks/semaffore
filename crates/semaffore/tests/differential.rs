@@ -3048,6 +3048,39 @@ impl Behind {
         wait_for(what, String::new, async || met(&self.sources(side).await)).await;
     }
 
+    /// The status of the answer for the flag of the block, and the answer.
+    async fn flag(&self, side: &Side) -> (u16, Value) {
+        let url = format!("http://127.0.0.1:{}/ofrep/v1/evaluate/flags/f", side.api);
+        let eval = self
+            .http
+            .post(url)
+            .header("content-type", "application/json")
+            .body(r#"{"context":{"targetingKey":"u"}}"#)
+            .send()
+            .await
+            .unwrap();
+        let answered = eval.status().as_u16();
+        let value = serde_json::from_str(&eval.text().await.unwrap()).unwrap_or_default();
+        (answered, value)
+    }
+
+    /// Waits until `/info` says `counted`, and the flag of the block is answered exactly if `served`. Both relays tell
+    /// `/info` of a restored copy or of a pass before their engine has built what that brings, so what `/info` says alone
+    /// is too early to look.
+    async fn settled(
+        &self,
+        side: &Side,
+        what: &str,
+        counted: impl Fn(&Value) -> bool + Send + Sync,
+        served: impl Fn(&Value) -> bool + Send + Sync,
+    ) {
+        wait_for(what, String::new, async || {
+            let sources = self.sources(side).await;
+            counted(&sources) && (self.flag(side).await.0 == 200) == served(&sources)
+        })
+        .await;
+    }
+
     /// `/readyz`, the answer for the flag of the block, and the named `/info` fields.
     async fn seen(&self, side: &Side, fields: &[&str]) -> Value {
         let base = format!("http://127.0.0.1:{}", side.api);
@@ -3059,16 +3092,7 @@ impl Behind {
             .unwrap();
         let status = ready.status().as_u16();
         let body = ready.text().await.unwrap();
-        let eval = self
-            .http
-            .post(format!("{base}/ofrep/v1/evaluate/flags/f"))
-            .header("content-type", "application/json")
-            .body(r#"{"context":{"targetingKey":"u"}}"#)
-            .send()
-            .await
-            .unwrap();
-        let answered = eval.status().as_u16();
-        let value: Value = serde_json::from_str(&eval.text().await.unwrap()).unwrap_or_default();
+        let (answered, value) = self.flag(side).await;
         let sources = self.sources(side).await;
         let info: serde_json::Map<String, Value> = fields
             .iter()
@@ -3179,12 +3203,21 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
     behind.proxy.set(case.fault.clone());
     behind.run(side);
     let mut seen = Vec::new();
+    // does the relay serve the flag that the pass that `/info` counts found?
+    let counted = |s: &Value| s["flags"].as_u64() > Some(0);
     if matches!(case.fault, Fault::Hang(_)) {
         let restored = u64::from(case.cached);
         behind
-            .until(side, "the hung start", |s| {
-                !s.is_null() && s["restoredUnconfirmed"].as_u64().unwrap_or_default() == restored
-            })
+            .settled(
+                side,
+                "the hung start",
+                |s| {
+                    !s.is_null()
+                        && s["restoredUnconfirmed"].as_u64().unwrap_or_default() == restored
+                },
+                // the restored copy is served before a pass counts it
+                |_| case.cached,
+            )
             .await;
         seen.push(
             behind
@@ -3195,7 +3228,7 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
                 .await,
         );
         behind
-            .until(side, "the cut pass", |s| s["passes"] == 1)
+            .settled(side, "the cut pass", |s| s["passesSeen"] == 1, counted)
             .await;
         // a restored flag set source moves it at its first pass here (README)
         let mut fields = HUNG.to_vec();
@@ -3205,14 +3238,17 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
         seen.push(behind.seen(side, &fields).await);
         behind.proxy.set(Fault::None);
         behind
-            .until(side, "the next pass", |s| s["passes"] == 2)
+            .settled(side, "the next pass", |s| s["passesSeen"] == 2, counted)
             .await;
         seen.push(behind.seen(side, &fields).await);
     } else {
         behind
-            .until(side, "the first pass", |s| {
-                s["passes"] == 1 || s["failures"] == 1
-            })
+            .settled(
+                side,
+                "the first pass",
+                |s| s["passes"] == 1 || s["failures"] == 1,
+                counted,
+            )
             .await;
         seen.push(behind.seen(side, SETTLED).await);
     }
