@@ -120,8 +120,7 @@ impl Rig {
             name,
             jiff::Timestamp::UNIX_EPOCH,
         )
-        .map(|config| config.id())
-        .unwrap_or_default()
+        .map_or_default(|config| config.id())
     }
 
     fn publish(&self, name: &str) {

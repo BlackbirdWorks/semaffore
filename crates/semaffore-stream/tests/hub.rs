@@ -24,9 +24,12 @@ async fn waiting(hub: &Hub, client: &mut Subscription) -> Vec<String> {
     ids
 }
 
+/// The name, the events published as tag and number, the ids the client gets and the events counted as stale.
+type Case<'a> = (&'a str, &'a [(&'a str, u64)], &'a [&'a str], u64);
+
 #[tokio::test]
 async fn a_client_gets_the_newest_event_and_never_an_older_one() {
-    let cases: [(&str, &[(&str, u64)], &[&str], u64); 4] = [
+    let cases: [Case; 4] = [
         (
             "the newest of several",
             &[("a", 2), ("b", 3), ("c", 4)],

@@ -179,12 +179,16 @@ fn stepping(name: &str, key: Option<&str>) -> Result<FlagSetState, Box<dyn std::
 #[tokio::test]
 async fn every_flag_set_with_a_due_date_gets_one_change() -> Result<(), Box<dyn std::error::Error>>
 {
-    let cases: [(&str, [Option<&str>; 2], &[&str]); 2] = [
-        ("two keyed flag sets", [Some("x"), Some("y")], &["x", "y"]),
+    let cases = [
+        (
+            "two keyed flag sets",
+            [Some("x"), Some("y")],
+            vec!["x", "y"],
+        ),
         (
             "a keyless one and the public set",
             [Some("x"), None],
-            &["x", "y", "@public"],
+            vec!["x", "y", "@public"],
         ),
     ];
     for (name, keys, want) in cases {

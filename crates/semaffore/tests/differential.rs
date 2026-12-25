@@ -2109,7 +2109,7 @@ impl Blocks {
         let read = async {
             loop {
                 if let Some(end) = self.held.find("\n\n") {
-                    let rest = self.held.split_off(end + 2);
+                    let rest = self.held.split_off(end.saturating_add(2));
                     return Some(std::mem::replace(&mut self.held, rest));
                 }
                 let chunk = self.response.chunk().await.ok()??;
@@ -2152,6 +2152,10 @@ fn replace_file(path: &std::path::Path, text: &str) {
 /// Both relays over one folder of files: the frames of the SSE stream for a change and for a scheduled date, the
 /// catch-up, the refusals, the heartbeat and `eventStreams` of a bulk answer, byte for byte.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one run of the two relays, its steps in the order they happen"
+)]
 async fn both_relays_stream_changes_alike() {
     if !image_present(GO_RELAY_IMAGE) {
         assert!(
