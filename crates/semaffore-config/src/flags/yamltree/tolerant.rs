@@ -264,11 +264,14 @@ impl<'t> Reading<'t> {
             let supplied = self
                 .tree
                 .supply(lacking, message.get(from..).unwrap_or_default());
-            probe.missing.push(marked);
-            if !supplied || probe.missing.len() > MAX_FAULTS {
-                probe.refused = probe.missing.pop();
+            // each retry is one more decode: the bound of the reading stops them, not how many faults are told
+            self.probes = self.probes.saturating_add(1);
+            if !supplied || self.spent() {
+                self.cut |= supplied;
+                probe.refused = Some(marked);
                 break;
             }
+            probe.missing.push(marked);
         }
         if !keep {
             while let Some((id, node)) = undo.pop() {

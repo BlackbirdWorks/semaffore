@@ -1,6 +1,6 @@
 //! How much `read_faults` tells of one definition and of one flag.
 
-use semaffore_config::{Bootstrap, Flags, SegmentsDocument};
+use semaffore_config::{Bootstrap, Flags, Overrides, SegmentsDocument};
 
 struct Case {
     name: &'static str,
@@ -120,4 +120,77 @@ fn a_repeated_key_inside_an_ignored_value_is_not_told() {
             "{name}: {faults:?}"
         );
     }
+}
+
+/// Missing fields beyond the told ones are counted, and hide no rule.
+#[test]
+fn many_missing_fields_are_counted_and_the_rules_still_judged() {
+    let text = format!(
+        "version: 2\nconnections: {{one: {{type: file, path: .}}}}\nflagSets: {{jitter: 7}}\nflags:\n  sources:\n{}",
+        "    - {key: a.yaml}\n".repeat(30)
+    );
+    let checked = Bootstrap::check_rules(&text, &Overrides::default());
+    let missing = |line: &&String| line.contains("missing field `connection`");
+    assert_eq!(
+        checked.faults.iter().filter(missing).count(),
+        20,
+        "{checked:?}"
+    );
+    assert!(
+        checked
+            .faults
+            .iter()
+            .any(|line| line == "10 more faults are not told"),
+        "{checked:?}"
+    );
+    assert!(
+        checked
+            .rules
+            .iter()
+            .any(|rule| rule.starts_with("flagSets.jitter: ")),
+        "{checked:?}"
+    );
+}
+
+/// Two names that are told alike stay two definitions, and neither shows what was cut.
+#[test]
+fn names_told_alike_keep_their_definitions() {
+    let long = "n".repeat(64);
+    let text = format!(
+        "version: 2\nconnections:\n  a: {{type: file, path: .}}\n  \"a:other\": {{type: file, path: x}}\n  \
+         {long}1: {{type: file, path: .}}\n  {long}2: {{type: file, path: .}}\n\
+         exporters:\n  e: {{kind: valkey, connection: a, eventType: usage}}\n  \"e:other\": {{kind: valkey, connection: a, eventType: usage}}\n\
+         flags: {{sources: [{{connection: a, key: f.yaml}}, {{connection: \"a:other\", key: g.yaml}}]}}\n"
+    );
+    let checked = Bootstrap::check_rules(&text, &Overrides::default());
+    let part = checked.part.expect("a readable file");
+    assert_eq!(part.connections.len(), 4, "{:?}", part.connections.keys());
+    assert_eq!(part.exporters.len(), 2, "{:?}", part.exporters.keys());
+    assert!(!format!("{:?}", part.connections.keys()).contains("other"));
+    let used: Vec<&str> = part
+        .flags
+        .iter()
+        .flat_map(|flags| &flags.sources)
+        .map(|entry| entry.connection.as_str())
+        .collect();
+    let paths: Vec<String> = used
+        .iter()
+        .map(|name| format!("{:?}", part.connections.get(*name)))
+        .collect();
+    assert_ne!(paths[0], paths[1], "{used:?}");
+    assert!(paths[1].contains("\"x\""), "{paths:?}");
+}
+
+/// A conflict of two TLS sources stands when the values of one of them do not read.
+#[test]
+fn a_tls_source_conflict_stands_beside_refused_files() {
+    let text = "version: 2\nserver:\n  listeners:\n    - {name: api, address: \":1\", role: api, tls: {certFile: [], keyFile: [], cert: {fromEnv: C}, key: {fromEnv: K}}}\n";
+    let checked = Bootstrap::check_rules(text, &Overrides::default());
+    assert!(
+        checked
+            .rules
+            .iter()
+            .any(|rule| rule.starts_with("server.listeners[0].tls: one source only")),
+        "{checked:?}"
+    );
 }

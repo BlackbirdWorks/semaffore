@@ -1340,15 +1340,12 @@ impl Bootstrap {
     /// Every connection and exporter name, and every reference to one, as a finding may tell it: a refused file can
     /// hold `password:value` as a name, and what a check says of the rest of such a file names its connections.
     fn names_as_told(&mut self) {
-        fn renamed<T>(map: &mut BTreeMap<String, T>) {
+        fn renamed<T>(map: &mut BTreeMap<String, T>, told: &BTreeMap<String, String>) {
             *map = std::mem::take(map)
                 .into_iter()
-                .map(|(name, value)| (shown_key(&name), value))
+                .map(|(name, value)| (told.get(&name).cloned().unwrap_or(name), value))
                 .collect();
         }
-        renamed(&mut self.connections);
-        renamed(&mut self.exporters);
-        renamed(&mut self.unusable_connections);
         let flags = self.flags.iter_mut();
         let entries = flags.flat_map(|flags| flags.sources.iter_mut().chain(&mut flags.segments));
         let sets = self.flag_sets.iter_mut();
@@ -1356,13 +1353,26 @@ impl Bootstrap {
         let exporters = self.exporters.values_mut();
         let used =
             exporters.flat_map(|one| one.connection.iter_mut().chain(&mut one.read_connection));
-        for name in entries
+        let mut references: Vec<&mut String> = entries
             .map(|entry| &mut entry.connection)
             .chain(sources.map(|source| &mut source.connection))
             .chain(used)
-        {
-            *name = shown_key(name);
+            .collect();
+        let told = told_apart(
+            self.connections
+                .keys()
+                .chain(self.unusable_connections.keys())
+                .chain(references.iter().map(|name| &**name)),
+        );
+        renamed(&mut self.connections, &told);
+        renamed(&mut self.unusable_connections, &told);
+        for name in &mut references {
+            if let Some(shown) = told.get(name.as_str()) {
+                name.clone_from(shown);
+            }
         }
+        let told = told_apart(self.exporters.keys());
+        renamed(&mut self.exporters, &told);
     }
 
     /// The broken rules of what is written together, of a reading where every refused value has a stand-in: the other
@@ -1985,6 +1995,33 @@ impl Checked {
     }
 }
 
+/// Each of `names` as it may be told ([`shown_key`]), two of them never alike: they are the keys of the checked
+/// part. A name that is told whole keeps itself, another one that is cut to the same text gets a number.
+fn told_apart<'a>(names: impl Iterator<Item = &'a String>) -> BTreeMap<String, String> {
+    let names: BTreeSet<&String> = names.collect();
+    let mut taken: BTreeSet<String> = names
+        .iter()
+        .filter(|name| shown_key(name) == ***name)
+        .map(|name| (*name).clone())
+        .collect();
+    names
+        .into_iter()
+        .map(|name| {
+            let shown = shown_key(name);
+            if shown == *name {
+                return (name.clone(), shown);
+            }
+            let mut told = shown.clone();
+            let mut number = 1_usize;
+            while !taken.insert(told.clone()) {
+                number = number.saturating_add(1);
+                told = format!("{shown} ({number})");
+            }
+            (name.clone(), told)
+        })
+        .collect()
+}
+
 /// The key paths of the fields that `faults` tell as missing.
 fn refused_paths(faults: &[String]) -> Vec<String> {
     faults
@@ -2024,6 +2061,7 @@ fn reads_refused_type(line: &str, lost: &[String]) -> bool {
 fn of_presence(line: &str) -> bool {
     [
         "a secret takes exactly one",
+        "one source only",
         "go together",
         "only without",
         "key not allowed here",

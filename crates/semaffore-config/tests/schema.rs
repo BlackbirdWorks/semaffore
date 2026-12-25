@@ -216,7 +216,10 @@ fn keys_spelled_like_indices_or_paths_are_never_told() {
     for (key, told_as) in cases {
         let twice = format!("{{\"{key}\": 1, \"{key}\": 2}}");
         // the element of the list is told as `[0]` itself
-        for place in places.iter().filter(|it| key != "[0]" || !it.contains("[@]")) {
+        for place in places
+            .iter()
+            .filter(|it| key != "[0]" || !it.contains("[@]"))
+        {
             let place = place.replace('@', &twice);
             let document = format!("{{version: 2, connections: {{v: {{type: valkey, {place}}}}}}}");
             let told = told(&document, BOOTSTRAP);
