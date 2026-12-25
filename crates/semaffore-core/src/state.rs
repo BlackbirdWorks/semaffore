@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
+use std::sync::LazyLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
@@ -295,6 +296,28 @@ struct KeyEntry {
     admin: bool,
 }
 
+/// The keyed hash of the API keys, with a seed that is random for the process: an identifier made of it says nothing
+/// outside this process and cannot be turned back into its key (semaphore `keyHasher`).
+static KEY_HASHER: LazyLock<RandomState> = LazyLock::new(RandomState::new);
+
+/// What an open stream keeps of its API key, in place of the key. It compares across the snapshots of the process.
+#[derive(Clone, Copy)]
+pub struct KeyId(u64);
+
+impl KeyId {
+    /// The identifier of `key`.
+    #[must_use]
+    pub fn of(key: &str) -> Self {
+        Self(KEY_HASHER.hash_one(key))
+    }
+}
+
+impl std::fmt::Debug for KeyId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("KeyId")
+    }
+}
+
 /// Everything the requests read, as of one load.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
@@ -305,7 +328,6 @@ pub struct Snapshot {
     by_key: HashMap<u64, Vec<KeyEntry>>,
     /// The bytes of the longest key of `by_key`: a longer one is refused without being hashed, as in Go.
     longest_key: usize,
-    hasher: RandomState,
     public: Option<Arc<FlagSetState>>,
     /// The flag sets `public` was made from, in the order they were merged.
     keyless: Vec<Arc<FlagSetState>>,
@@ -405,7 +427,6 @@ impl Snapshot {
 
     fn of(previous: &Self, sets: Vec<Arc<FlagSetState>>) -> Self {
         let mut named = BTreeMap::new();
-        let hasher = RandomState::new();
         let mut by_key: HashMap<u64, Vec<KeyEntry>> = HashMap::new();
         let mut keyless: Vec<Arc<FlagSetState>> = Vec::new();
         let mut longest_key = 0_usize;
@@ -419,7 +440,7 @@ impl Snapshot {
             }
             for key in &set.api_keys {
                 longest_key = longest_key.max(key.expose().len());
-                let bucket = by_key.entry(hasher.hash_one(key.expose())).or_default();
+                let bucket = by_key.entry(KEY_HASHER.hash_one(key.expose())).or_default();
                 if !bucket.iter().any(|known| known.key == *key) {
                     bucket.push(KeyEntry {
                         key: key.clone(),
@@ -452,7 +473,6 @@ impl Snapshot {
             sets: named,
             by_key,
             longest_key,
-            hasher,
             public,
             keyless,
             admin: Arc::default(),
@@ -666,11 +686,40 @@ impl Snapshot {
             return None;
         }
         self.by_key
-            .get(&self.hasher.hash_one(key))?
+            .get(&KEY_HASHER.hash_one(key))?
             .iter()
             .find(|known| constant_time_eq(known.key.expose(), key))
             .filter(|known| !known.admin)
             .map(|known| Arc::clone(&known.set))
+    }
+
+    /// Whether the key behind `id` still leads to the flag set `name`: what an open stream asks, which holds no key
+    /// (semaphore `liveIDs`).
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::rulefail::RuleFailureLog;
+    /// use semaffore_core::state::{FlagSetState, KeyId, Snapshot};
+    ///
+    /// let set = FlagSetState::shared(
+    ///     "a".to_owned(),
+    ///     vec!["example".to_owned().into()],
+    ///     Default::default(),
+    ///     "1".to_owned(),
+    ///     Arc::new(RuleFailureLog::new(Default::default())),
+    /// );
+    /// let snapshot = Snapshot::new(vec![set]);
+    /// assert!(snapshot.routes_to(KeyId::of("example"), "a"));
+    /// assert!(!snapshot.routes_to(KeyId::of("example"), "b"));
+    /// assert!(!snapshot.routes_to(KeyId::of("other"), "a"));
+    /// assert!(!Snapshot::default().routes_to(KeyId::of("example"), "a"));
+    /// ```
+    #[must_use]
+    pub fn routes_to(&self, id: KeyId, name: &str) -> bool {
+        let bucket = self.by_key.get(&id.0).into_iter().flatten();
+        let mut held = bucket.filter(|known| !known.admin);
+        held.any(|known| known.set.name == name)
     }
 
     /// Take the admin keys of a publication. The flag set keys among them are marked here, so that a request makes one

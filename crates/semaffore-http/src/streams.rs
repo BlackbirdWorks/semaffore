@@ -11,7 +11,7 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
-use semaffore_core::state::{FlagSetState, Registry, Snapshot};
+use semaffore_core::state::{FlagSetState, KeyId, Registry, Snapshot};
 use semaffore_stream::hub::Hub;
 use semaffore_stream::limiter::{
     Caller, Limiter, PerReason, PerTransport, Reason, Slot, Transport,
@@ -155,8 +155,9 @@ impl StreamRefusal {
 pub struct OpenStream {
     slot: Arc<Slot>,
     set: Arc<FlagSetState>,
-    /// The key of the request, to check it again at each publication; none for a caller without one.
-    key: Option<Arc<[u8]>>,
+    /// The keyed identifier of the key of the request, to check its access again at each publication; none for a
+    /// caller without one. The key itself is not kept.
+    key: Option<KeyId>,
 }
 
 impl fmt::Debug for OpenStream {
@@ -190,11 +191,11 @@ impl OpenStream {
     /// public flags for a caller without one.
     #[must_use]
     pub fn is_allowed(&self, snapshot: &Snapshot) -> bool {
-        let set = self
-            .key
-            .as_deref()
-            .map_or_else(|| snapshot.public(), |key| resolve(snapshot, key));
-        set.is_some_and(|set| set.name == self.set.name)
+        let name = &self.set.name;
+        self.key.map_or_else(
+            || snapshot.public().is_some_and(|set| set.name == *name),
+            |key| snapshot.routes_to(key, name),
+        )
     }
 }
 
@@ -261,7 +262,11 @@ impl StreamGate {
             .map_or_else(|| snapshot.public(), |key| resolve(&snapshot, key))
             .ok_or(StreamRefusal::Key { debug: self.debug })?;
         let caller = key.as_deref().map_or(Caller::Anonymous, Caller::Keyed);
-        let held = key.as_deref().map(Arc::from);
+        // a key that was accepted is text
+        let held = key
+            .as_deref()
+            .and_then(|key| std::str::from_utf8(key).ok())
+            .map(KeyId::of);
         let slot =
             self.limiter
                 .acquire(*transport, caller)
