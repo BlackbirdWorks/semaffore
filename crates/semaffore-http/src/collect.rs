@@ -17,7 +17,7 @@ use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use arc_swap::ArcSwap;
@@ -328,12 +328,23 @@ pub async fn collect(
     // looked up again after the body, which can take long to arrive: a reload may have taken the key away
     let set = authenticate(&state.registry.load(), &headers);
     let intake = Arc::clone(&state.settings.events);
+    let left = Left::default();
     let taken = if body.len() <= INLINE_BYTES {
-        take(&body, set, &intake, limits.events)?
+        let (mut handover, events) = Handover::open(&body, set, &intake, limits.events)?;
+        if handover.received > 0 && events.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        for event in events {
+            // Go asks `ctx.Done()` before each event: here `hyper` can only give the request up while it gives way
+            tokio::task::yield_now().await;
+            handover.hand(event);
+        }
+        handover.end()
     } else {
-        // the bytes are held by the task, which runs to its end also when the client has left
+        // the bytes are held by the task, which outlives a request that is given up and is told so by `left`
+        let gone = Arc::clone(&left.0);
         let decode = move || {
-            let taken = take(&body, set, &intake, limits.events);
+            let taken = take(&body, set, &intake, limits.events, &gone);
             drop((body, held, decoding));
             taken
         };
@@ -444,6 +455,16 @@ impl Buffer {
     }
 }
 
+/// Set when the request is dropped, which is how `hyper` tells that the client has left (Go `ctx.Done()`).
+#[derive(Default)]
+struct Left(Arc<AtomicBool>);
+
+impl Drop for Left {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 /// What an accepted request held.
 struct Taken {
     received: u64,
@@ -451,52 +472,126 @@ struct Taken {
     tracking: u64,
 }
 
-/// Decode a body and hand its events over. A body that is refused comes before a key that is, as in Go.
-fn take(
-    body: &[u8],
-    set: Result<Option<Arc<FlagSetState>>, Refusal>,
-    intake: &EventIntake,
-    limit: u64,
-) -> Result<Taken, CollectError> {
-    let flags = set.as_ref().ok().and_then(Option::as_ref);
-    let admission = Admission {
-        limit,
-        has_flag: &|key| flags.is_some_and(|set| set.flags.contains_key(key)),
-        takes: &|kind| intake.takes(kind),
-    };
-    let batch = decode_events(body, &admission)?;
-    set.map_err(CollectError::Refused)?;
-    intake.count(batch.received, batch.invalid, batch.not_public);
-    intake.count_oversized(batch.oversized);
-    let mut taken = Taken {
-        received: batch.received,
-        features: 0,
-        tracking: 0,
-    };
-    // those that did not fit, and those that the intake finds over a bound
-    let mut oversized = batch.oversized;
-    for event in batch.events {
-        let count = match event.kind() {
-            EventKind::Feature => &mut taken.features,
-            EventKind::Tracking => &mut taken.tracking,
+/// The events of one request on their way to the intake. One that is given up counts only the events left out before
+/// the last one handed over, as Go, which counts them as they are offered.
+struct Handover {
+    intake: Arc<EventIntake>,
+    received: u64,
+    invalid: u64,
+    not_public: u64,
+    millis: u64,
+    /// For each event left out by the decoder, the number of events kept before it.
+    left_out_after: Vec<usize>,
+    handed: usize,
+    /// Those that the intake finds over a bound.
+    over_bound: u64,
+    features: u64,
+    tracking: u64,
+    ended: bool,
+}
+
+impl Handover {
+    /// Decode a body. A body that is refused comes before a key that is, as in Go.
+    fn open(
+        body: &[u8],
+        set: Result<Option<Arc<FlagSetState>>, Refusal>,
+        intake: &Arc<EventIntake>,
+        limit: u64,
+    ) -> Result<(Self, Vec<ClientEvent>), CollectError> {
+        let flags = set.as_ref().ok().and_then(Option::as_ref);
+        let admission = Admission {
+            limit,
+            has_flag: &|key| flags.is_some_and(|set| set.flags.contains_key(key)),
+            takes: &|kind| intake.takes(kind),
         };
-        match intake.hand(event) {
+        let batch = decode_events(body, &admission)?;
+        set.map_err(CollectError::Refused)?;
+        let handover = Self {
+            intake: Arc::clone(intake),
+            received: batch.received,
+            invalid: batch.invalid,
+            not_public: batch.not_public,
+            millis: batch.millis,
+            left_out_after: batch.left_out_after,
+            handed: 0,
+            over_bound: 0,
+            features: 0,
+            tracking: 0,
+            ended: false,
+        };
+        Ok((handover, batch.events))
+    }
+
+    fn hand(&mut self, event: ClientEvent) {
+        let count = match event.kind() {
+            EventKind::Feature => &mut self.features,
+            EventKind::Tracking => &mut self.tracking,
+        };
+        self.handed = self.handed.saturating_add(1);
+        match self.intake.hand(event) {
             Handed::Taken => *count = count.saturating_add(1),
-            Handed::Oversized => oversized = oversized.saturating_add(1),
+            Handed::Oversized => self.over_bound = self.over_bound.saturating_add(1),
             Handed::Refused => {}
         }
     }
-    if batch.invalid > 0 || batch.not_public > 0 || oversized > 0 || batch.millis > 0 {
-        tracing::debug!(
-            events = batch.received,
-            invalid = batch.invalid,
-            creation_date_in_milliseconds = batch.millis,
-            not_public = batch.not_public,
-            oversized,
-            "events of the collector that were not taken as they were"
-        );
+
+    /// Count the request: all its events have been handed over.
+    fn end(mut self) -> Taken {
+        self.ended = true;
+        let left_out = u64::try_from(self.left_out_after.len()).unwrap_or(u64::MAX);
+        let oversized = self.over_bound.saturating_add(left_out);
+        self.intake
+            .count(self.received, self.invalid, self.not_public);
+        self.intake.count_oversized(left_out);
+        if self.invalid > 0 || self.not_public > 0 || oversized > 0 || self.millis > 0 {
+            tracing::debug!(
+                events = self.received,
+                invalid = self.invalid,
+                creation_date_in_milliseconds = self.millis,
+                not_public = self.not_public,
+                oversized,
+                "events of the collector that were not taken as they were"
+            );
+        }
+        Taken {
+            received: self.received,
+            features: self.features,
+            tracking: self.tracking,
+        }
     }
-    Ok(taken)
+}
+
+impl Drop for Handover {
+    fn drop(&mut self) {
+        if !self.ended {
+            let offered = self.left_out_after.iter().filter(|&&at| at < self.handed);
+            self.intake
+                .count_oversized(u64::try_from(offered.count()).unwrap_or(u64::MAX));
+        }
+    }
+}
+
+/// Decode a large body and hand its events over, on a thread of its own.
+fn take(
+    body: &[u8],
+    set: Result<Option<Arc<FlagSetState>>, Refusal>,
+    intake: &Arc<EventIntake>,
+    limit: u64,
+    left: &AtomicBool,
+) -> Result<Taken, CollectError> {
+    let (mut handover, events) = Handover::open(body, set, intake, limit)?;
+    // as in Go, a request whose client has left takes no more events and is not counted
+    let gone = || left.load(Ordering::Relaxed);
+    if handover.received > 0 && gone() {
+        return Err(CollectError::Unread);
+    }
+    for event in events {
+        if gone() {
+            return Err(CollectError::Unread);
+        }
+        handover.hand(event);
+    }
+    Ok(handover.end())
 }
 
 /// What decides which events of a request are kept.
@@ -533,6 +628,8 @@ pub struct Batch {
     pub millis: u64,
     /// Events left out because the copies of the request used up their room.
     pub oversized: u64,
+    /// For each of those, the number of events kept before it.
+    left_out_after: Vec<usize>,
     /// An upper bound of the bytes that decoding took besides the body and its text: the names kept for the rule on
     /// repeated names and the copies for the exporters.
     pub held: u64,
@@ -673,14 +770,7 @@ impl<'de> Visitor<'de> for Top<'_> {
         }
         if meta_cut && let Some(batch) = batch.as_mut() {
             // every feature event would carry the metadata that did not fit
-            let before = batch.events.len();
-            batch
-                .events
-                .retain(|event| event.kind() != EventKind::Feature);
-            let cut = before.saturating_sub(batch.events.len());
-            batch.oversized = batch
-                .oversized
-                .saturating_add(u64::try_from(cut).unwrap_or(u64::MAX));
+            batch.drop_features();
         }
         if let (Value::Object(meta), Some(batch)) = (meta, batch.as_mut()) {
             // one map for all events: a copy for each would multiply the size of the body by their number
@@ -781,6 +871,30 @@ impl<'de> Visitor<'de> for Element<'_, '_> {
 }
 
 impl Batch {
+    /// Leave every feature event out as oversized.
+    fn drop_features(&mut self) {
+        let mut kept = 0_usize;
+        // for each former number of events kept before a place, the number that stays
+        let mut stays = vec![0];
+        let mut dropped = Vec::new();
+        self.events.retain(|event| {
+            let keep = event.kind() != EventKind::Feature;
+            if keep {
+                kept = kept.saturating_add(1);
+            } else {
+                dropped.push(kept);
+            }
+            stays.push(kept);
+            keep
+        });
+        for at in &mut self.left_out_after {
+            *at = stays.get(*at).copied().unwrap_or(kept);
+        }
+        let cut = u64::try_from(dropped.len()).unwrap_or(u64::MAX);
+        self.oversized = self.oversized.saturating_add(cut);
+        self.left_out_after.append(&mut dropped);
+    }
+
     fn add(&mut self, fields: Fields, admission: &Admission<'_>, tally: &mut Tally) {
         let cut = std::mem::take(&mut tally.cut);
         self.received = self.received.saturating_add(1);
@@ -804,6 +918,7 @@ impl Batch {
         if (admission.takes)(event.kind()) {
             if cut {
                 self.oversized = self.oversized.saturating_add(1);
+                self.left_out_after.push(self.events.len());
             } else {
                 self.events.push(event);
             }

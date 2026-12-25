@@ -130,6 +130,29 @@ impl YamlError {
         self.location
     }
 
+    /// [`YamlError::without_value`] for the value at `path`: the blocks of streams, in-process evaluation and the
+    /// collector are held to semaphore's words for a value of another kind.
+    pub(crate) fn told(path: &str, message: &str) -> String {
+        const BLOCKS: [&str; 4] = [
+            "server.streams",
+            "server.ofrepEventStream",
+            "server.inProcessEvaluation",
+            "server.collector",
+        ];
+        let told = Self::without_value(message);
+        if !BLOCKS.iter().any(|block| path.starts_with(block)) {
+            return told;
+        }
+        match told.strip_prefix("invalid value, expected ") {
+            Some("a string") => "expected a string".to_owned(),
+            Some("a sequence") => "invalid YAML: expected a list".to_owned(),
+            Some(kind) if kind.starts_with("struct ") => {
+                "invalid YAML: expected a mapping".to_owned()
+            }
+            _ => told,
+        }
+    }
+
     /// The part of a decode message that holds no value: a field name ([`shown_key`]) or what was expected. The reader's own texts quote
     /// the offending value (`invalid type: string "..."`), which can be a secret.
     pub(crate) fn without_value(message: &str) -> String {

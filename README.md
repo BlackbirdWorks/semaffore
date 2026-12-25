@@ -192,6 +192,10 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 - There is no manifest route, no pprof and no API that reads the usage counts.
 - An evaluation context nested deeper than about 125 levels is refused with 400: the limit of the JSON library, which
   protects the stack. semaphore reads 10000 levels.
+- A bootstrap file that does not read is told as `yaml: <path>: <reason> at line N column M`; semaphore puts the line
+  and a class around the path and the reason. In `server.streams`, `server.ofrepEventStream`,
+  `server.inProcessEvaluation` and `server.collector` every fault of reading is told at once, as semaphore tells them;
+  elsewhere in the file only the first. A key holding `:` is named up to it, since a value can be written there.
 - `config.flagSources` of `/info` never has `slowReads`: a read of a file does not outlive its pass here.
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.

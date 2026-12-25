@@ -138,7 +138,50 @@ async fn a_start_refuses_flags_on_a_segment_store_as_a_reload_does() {
 /// The defaults written out are no change.
 #[tokio::test]
 async fn a_changed_stream_setting_waits_for_a_restart() {
-    let cases: [(&str, &str, &[&str]); 8] = [
+    let cases: [(&str, &str, &[&str]); 17] = [
+        // semaphore compares the blocks after its defaults, which fill the cap and the reconnect window alone: every
+        // other written-out default differs from an absent one
+        (
+            "a stream switch written out",
+            "  streams: {sse: true}\n",
+            &["server.streams"],
+        ),
+        (
+            "the share of a key written out",
+            "  streams: {maxConnectionsPerKey: 5000}\n",
+            &["server.streams"],
+        ),
+        (
+            "the event limit written out",
+            "  collector: {maxEvents: 20000}\n",
+            &["server.collector"],
+        ),
+        (
+            "a bound written out",
+            "  inProcessEvaluation: {maxInlinedFlagBytes: 256KiB}\n",
+            &["server.inProcessEvaluation"],
+        ),
+        (
+            "an empty list of origins written out",
+            "  streams: {allowedOrigins: []}\n",
+            &["server.streams"],
+        ),
+        (
+            "a null list of origins",
+            "  streams: {allowedOrigins: ~}\n",
+            &[],
+        ),
+        (
+            "an empty event stream URL",
+            "  ofrepEventStream: {baseUrl: \"\"}\n",
+            &[],
+        ),
+        (
+            "no inactivity delay written out",
+            "  ofrepEventStream: {inactivityDelaySec: 0}\n",
+            &[],
+        ),
+        ("an empty event stream", "  ofrepEventStream: {}\n", &[]),
         (
             "defaults written out",
             "  streams: {maxConnections: 10000, reconnectMin: 1s, reconnectMax: 15s}\n  collector: {}\n  inProcessEvaluation: false\n",
