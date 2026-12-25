@@ -8,12 +8,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::de;
 
 use super::{
-    Id, MAX_DEPTH, MAX_FAULTS, Marked, Node, Notes, Part, Reader, Tree, Values, told_fault,
-    whole_fault,
+    Id, MAX_DEPTH, MAX_FAULTS, Marked, Node, Notes, Part, Reader, Scalar, ScalarStyle, Tree,
+    Values, told_fault, whole_fault,
 };
 use crate::error::ConfigError;
 use crate::rules::{Tolerant, written_places};
-use crate::shown_key;
+use crate::{UNWRITTEN, shown_key};
 
 /// The keys that say which kind a mapping is: nothing else of it can be judged without them.
 const KINDS: [&str; 4] = ["type", "kind", "version", "name"];
@@ -46,6 +46,7 @@ struct Reading<'t> {
     places: BTreeMap<String, Vec<usize>>,
     probes: usize,
     cut: bool,
+    stand_in: bool,
 }
 
 /// One entry of the original document: its key, or none for a list element, its value and its place in the list.
@@ -56,9 +57,12 @@ struct Item {
 }
 
 impl ConfigError {
-    /// Read `T` of a bootstrap file field by field, and `R` of the whole text without its repeated keys.
+    /// Read `T` of a bootstrap file field by field, and `R` of the whole text without its repeated keys. With
+    /// `stand_in` a refused value that a stand-in fits still counts as written, so that the rules of a value's presence
+    /// hold; it is told and listed as not read all the same.
     pub(crate) fn read_tolerant<T: de::DeserializeOwned, R: de::DeserializeOwned>(
         text: &str,
+        stand_in: bool,
     ) -> (Tolerant<T>, Option<R>) {
         let mut answer = Tolerant {
             value: None,
@@ -84,6 +88,7 @@ impl ConfigError {
             R::deserialize(tree.reader(root)).ok()
         });
         let mut reading = Reading::new(&mut tree, root);
+        reading.stand_in = stand_in;
         answer.value = reading.run::<T>();
         let more = reading.found.len().saturating_sub(MAX_FAULTS);
         reading.found.truncate(MAX_FAULTS);
@@ -175,6 +180,7 @@ impl<'t> Reading<'t> {
             places: BTreeMap::new(),
             probes: 0,
             cut: false,
+            stand_in: false,
         }
     }
 
@@ -529,6 +535,41 @@ impl<'t> Reading<'t> {
         let at = item.key.as_ref().map_or(item.value, |(_, key)| *key);
         self.tell_field(probe.refused, &here, at);
         self.lost.push(here);
+        if self.stand_in && !says_kind(item) {
+            return self.stand_in_for::<T>(into, item);
+        }
+        None
+    }
+
+    /// The first stand-in that the decode takes where the value of `item` stands: a name, a number, a duration, a
+    /// switch or an empty list.
+    fn stand_in_for<T: de::DeserializeOwned>(&mut self, into: Id, item: &Item) -> Option<Id> {
+        let at = self
+            .tree
+            .places
+            .get(item.value)
+            .copied()
+            .unwrap_or_default();
+        let stands = [Some(UNWRITTEN), Some("1"), Some("1s"), Some("false"), None];
+        for stand in stands {
+            let node = stand.map_or_else(
+                || Node::Seq(Vec::new(), None),
+                |text| {
+                    Node::Scalar(Scalar {
+                        text: text.to_owned(),
+                        style: ScalarStyle::Plain,
+                        tag: None,
+                    })
+                },
+            );
+            let value = self.tree.add(node, at);
+            self.put(into, item, value);
+            let refused = self.probe::<T>(false).refused;
+            self.take_back(into, item);
+            if refused.is_none() {
+                return Some(value);
+            }
+        }
         None
     }
 }

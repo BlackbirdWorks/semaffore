@@ -22,12 +22,12 @@ fn read_faults_of_one_entry_are_bounded_and_say_so() {
         Case {
             name: "broken rules of a definition",
             told: SegmentsDocument::read_faults(&duplicates),
-            last: "segments[0]: more broken rules are not told",
+            last: "segments[0]: 9 more broken rules are not told",
         },
         Case {
             name: "faults of a flag",
             told: Flags::read_faults(&bad_steps),
-            last: "f: more faults are not told",
+            last: "f: 10 more faults are not told",
         },
     ];
     for case in cases {

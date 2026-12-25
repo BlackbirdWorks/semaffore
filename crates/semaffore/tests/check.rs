@@ -656,12 +656,7 @@ async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
             let told = whole.unwrap_or_else(|| {
                 object_of(line).map_or_else(|| line.clone(), |key| format!("error: {key}: "))
             });
-            assert!(
-                tells(&ran.err, &told),
-                "{}: {line}: {}",
-                case.name,
-                ran.err
-            );
+            assert!(tells(&ran.err, &told), "{}: {line}: {}", case.name, ran.err);
         }
         for words in [UNDEFINED_SEGMENT, REJECTED_DEFINITIONS, DEFINED_TWICE] {
             assert_eq!(
@@ -2278,6 +2273,24 @@ fn check_tells_the_fault_the_start_stops_at() {
 }
 
 const WHOLE_CASES: &[Whole] = &[
+    Whole {
+        name: "a refused value of the bootstrap file still counts as written for the rules of what goes together",
+        files: &[(
+            "bootstrap.yaml",
+            "version: 2\nconnections:\n  control: {type: file, path: .}\n  s: {type: s3, bucket: b, region: r, credentials: {type: chain, roleArn: [MARKER]}}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nauth: {adminKeys: [{fromEnv: [MARKER], fromFile: x}]}\nserver:\n  listeners:\n    - {name: a, address: ':1', protocols: [http1], tls: {keyFile: [MARKER]}}\n",
+        )],
+        want: &[
+            "error: bootstrap.yaml: auth.adminKeys[0]: a secret takes exactly one of fromEnv, fromEnvB64, fromFile (line 8)",
+            "error: bootstrap.yaml: bootstrap file: connections.s.credentials.roleArn: key not allowed here: not valid for Type \"chain\" (line 4)",
+            "error: bootstrap.yaml: bootstrap file: yaml: auth.adminKeys[0]: data did not match any variant of untagged enum AdminKey at line 8 column 20 (auth.adminKeys[0].fromEnv, line 8)",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.s: invalid value, expected a string at line 4 column 6 (connections.s.credentials.roleArn, line 4)",
+            "error: bootstrap.yaml: bootstrap file: yaml: server.listeners[0].tls.keyFile: invalid value, expected a string at line 11 column 67",
+            "error: bootstrap.yaml: server.listeners[0].tls.certFile: certFile and keyFile go together (line 11)",
+            "warning: bootstrap.yaml: not checked: auth.adminKeys[0]: the secret is not resolved",
+            "warning: bootstrap.yaml: not checked: connections.s: the bucket is not read and no credentials are looked up",
+            "warning: bootstrap.yaml: not checked: the files of the folder: the file declares several flag connections (control, s); give each its folder with --connection-folder NAME=FOLDER",
+        ],
+    },
     Whole {
         name: "a definition whose name does not read is still judged against its connection",
         files: &[

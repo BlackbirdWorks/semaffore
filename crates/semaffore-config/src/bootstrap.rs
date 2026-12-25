@@ -1230,7 +1230,7 @@ impl Bootstrap {
     /// ```
     #[must_use]
     pub fn check_rules(text: &str, overrides: &Overrides) -> Checked {
-        let (read, raw) = ConfigError::read_tolerant::<Self, AnyKeys>(text);
+        let (read, raw) = ConfigError::read_tolerant::<Self, AnyKeys>(text, false);
         let Tolerant {
             value,
             faults,
@@ -1238,6 +1238,9 @@ impl Bootstrap {
             places,
             cut,
         } = read;
+        // the rules are judged on a reading where what is refused still counts as written
+        let standing = ConfigError::read_tolerant::<Self, AnyKeys>(text, true).0;
+        let (standing, rule_places) = (standing.value, standing.places);
         lost.extend(refused_paths(&faults));
         let tree = raw.map(|AnyKeys(tree)| tree);
         let mut errs: Vec<ConfigError> = Vec::new();
@@ -1263,9 +1266,11 @@ impl Bootstrap {
             .flatten()
             .filter_map(|(name, _)| name.as_str())
             .collect();
-        let (overridden, sources) = overrides.apply(&mut parsed);
+        let mut judged = standing.unwrap_or_else(|| parsed.clone());
+        let (overridden, sources) = overrides.apply(&mut judged);
+        overrides.apply(&mut parsed);
         errs.extend(overridden);
-        let (refused, rules) = parsed.validate_all(true, &declared);
+        let (refused, rules) = judged.validate_all(true, &declared);
         errs.extend(refused);
         errs.extend(rules);
         // the rule reads the two lists of sources: it says nothing of a list that is written and not read
@@ -1274,18 +1279,18 @@ impl Bootstrap {
                 .iter()
                 .any(|block| path == block || within(path, &format!("{block}.sources")))
         });
-        if !parsed.has_flag_sources() && !sources_lost && !cut {
+        if !judged.has_flag_sources() && !sources_lost && !cut {
             errs.push(ConfigError::invalid(
                 "flagSets",
                 "the bootstrap file has neither flagSets.sources nor flags.sources",
             ));
         }
         // the reader names no path for a connection that is not declared
-        let unknown: Vec<String> = parsed
+        let unknown: Vec<String> = judged
             .connection_refs()
-            .filter(|(_, name)| !parsed.connections.contains_key(*name) && !declared.contains(name))
+            .filter(|(_, name)| !judged.connections.contains_key(*name) && !declared.contains(name))
             .filter(|(_, name)| *name != UNWRITTEN)
-            .map(|(path, _)| written_places(&path, &places))
+            .map(|(path, _)| written_places(&path, &rule_places))
             .collect();
         let lines = ConfigError::lines_of_paths(text, unknown.iter().map(String::as_str));
         let mut unknown = unknown.into_iter().zip(lines);
@@ -1293,7 +1298,7 @@ impl Bootstrap {
         let rules = errs
             .into_iter()
             .map(|error| error.naming(&sources).to_string())
-            .map(|line| written_places(&line, &places))
+            .map(|line| written_places(&line, &rule_places))
             .filter(|line| !line.contains(UNWRITTEN) && !unjudged(line, &lost))
             .filter_map(|line| {
                 if !line.starts_with("connection: ") {
@@ -1330,7 +1335,9 @@ impl Bootstrap {
     /// ```
     #[must_use]
     pub fn read_faults(text: &str) -> Vec<String> {
-        ConfigError::read_tolerant::<Self, AnyKeys>(text).0.faults
+        ConfigError::read_tolerant::<Self, AnyKeys>(text, false)
+            .0
+            .faults
     }
 
     /// The line of the deepest part of each path (`server.listeners[0].name`) that the text writes; the text is
@@ -1945,6 +1952,17 @@ fn within(path: &str, part: &str) -> bool {
 /// Is the rule of `line` about something that is not read?
 fn unjudged(line: &str, lost: &[String]) -> bool {
     let (path, what) = line.split_once(": ").unwrap_or((line, ""));
+    // a rule of what is written together stands whatever the values are
+    let presence = [
+        "a secret takes exactly one",
+        "go together",
+        "only without",
+        "key not allowed here",
+        "exactly one of key and prefix",
+    ];
+    if presence.iter().any(|words| what.contains(words)) {
+        return false;
+    }
     if lost.iter().any(|at| within(path, at)) {
         return true;
     }
@@ -1983,7 +2001,7 @@ fn unjudged(line: &str, lost: &[String]) -> bool {
     if what.contains("needs addresses or sentinel") {
         return field("addresses") || field("sentinel");
     }
-    if what.contains("exactly one of key and prefix") || what.contains("without a leading slash") {
+    if what.contains("without a leading slash") {
         return field("key") || field("prefix");
     }
     if what.starts_with("same connection and prefix") {
