@@ -51,6 +51,7 @@ impl Source for MapSource {
                 key: key.to_owned(),
                 version: Version::new(*body),
                 body: body.as_bytes().to_vec(),
+                modified: None,
             })
         })
     }

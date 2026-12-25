@@ -16,8 +16,10 @@
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
 pub mod check;
+mod cut;
 mod offload;
 mod prefetch;
+mod slow;
 
 use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer, SpanLink};
 use offload::Offload;
@@ -25,6 +27,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use semaffore_config::{
     ApiKey, ConfigError, Entry, Flags, ReadFault, SegmentDefinition, SegmentsDocument, SetFile,
@@ -40,9 +43,10 @@ use crate::cache::{
     BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache, definition_id, set_id,
 };
 use crate::lanes::{
-    self, Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listed, Listing,
+    self, Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listed, Listing, Missed,
     RestoredLane, Unkept,
 };
+use crate::poll::Waiter;
 use crate::refresh::PlaceMap;
 use crate::report::{
     ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject, UnknownSummary,
@@ -146,6 +150,8 @@ fn told_as<'a>(name: &'a str, problem: &'a Problem) -> (&'a str, String) {
     let part = name
         .strip_prefix(file)
         .and_then(|rest| rest.strip_prefix(" / "));
+    // semaphore names a prefix entry by its kind alone; the log names the prefix too
+    let part = problem.prefix_of.or(part);
     let reason = part.map_or_else(
         || problem.reason.clone(),
         |part| format!("{part}: {}", problem.reason),
@@ -188,6 +194,8 @@ struct Problem {
     flag_set: Option<String>,
     /// The label of the flag set file that names the file (a child only).
     owner: Option<String>,
+    /// The kind of a `prefix:` entry that cannot be listed.
+    prefix_of: Option<&'static str>,
     /// The kind of the file and its identity, for [`Loader::check`] to read it again.
     object: Option<(FileKind, ObjectId)>,
 }
@@ -897,6 +905,9 @@ fn identified(
         .collect()
 }
 
+/// What stands for a flag set file that is not read again: a file, or nothing.
+struct HeldSet(Option<Arc<SetFile>>);
+
 #[derive(Debug, Clone)]
 struct CachedSetFile {
     /// The listed version that this answers for; none after its claims were given up, so that it is read again.
@@ -909,6 +920,8 @@ struct CachedSetFile {
     claims_only: Option<Arc<SetFile>>,
     /// Refused for `apiKeys` or `public`: it claims nothing and nothing of it is served, old content included.
     revoked: bool,
+    /// The date the read gave of the last good content.
+    modified: Option<jiff::Timestamp>,
 }
 
 /// What a build made that a later pass reads as what is served: it is kept only when the build is served.
@@ -956,6 +969,44 @@ impl Good {
     }
 }
 
+/// What the flag sets without API keys of one pass name. semaphore `keyedOnlyOf`: an object is read under keys only when
+/// every flag set file that names it in that way, as a flag file or as a segments file, has them. A flag set file with a
+/// problem names nothing.
+#[derive(Debug, Default)]
+struct PublicNames {
+    // each name with whether it is one of `segments`
+    keys: BTreeSet<(bool, ObjectId)>,
+    prefixes: Vec<(bool, ObjectId)>,
+}
+
+/// The entries of a definition, each with whether it is one of `segments`.
+fn named_entries(def: &SetDef) -> impl Iterator<Item = (bool, &Entry)> {
+    let flags = def.entries.iter().map(|entry| (false, entry));
+    flags.chain(def.segment_entries.iter().map(|entry| (true, entry)))
+}
+
+impl PublicNames {
+    fn add(&mut self, def: &SetDef) {
+        for (segments, entry) in named_entries(def) {
+            let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+            if let Some(key) = &entry.key {
+                let id = (connection.clone(), key.clone());
+                self.keys.insert((segments, id));
+            } else if let Some(prefix) = &entry.prefix {
+                let id = (connection.clone(), prefix.clone());
+                self.prefixes.push((segments, id));
+            }
+        }
+    }
+
+    fn name(&self, segments: bool, id: &ObjectId) -> bool {
+        let under = |(of, (connection, prefix)): &(bool, ObjectId)| {
+            *of == segments && *connection == id.0 && id.1.starts_with(prefix)
+        };
+        self.keys.contains(&(segments, id.clone())) || self.prefixes.iter().any(under)
+    }
+}
+
 /// The segments of a flag set as its file served them last, kept while the file is revoked (semaphore `unit.good`):
 /// another file may have the name meanwhile.
 #[derive(Clone)]
@@ -987,7 +1038,17 @@ struct SegmentCopy {
     /// The checksum that `/info` lists the file with.
     digest: Option<ContentDigest>,
     unknown: Option<UnknownFields>,
+    /// The date of the read, for a file that no listing dated.
+    modified: Option<jiff::Timestamp>,
 }
+
+/// The last read of a segments file: its version, content, whether only flag sets with API keys named it, and its date.
+type ReadSegments = (
+    Version,
+    Arc<SegmentsDocument>,
+    bool,
+    Option<jiff::Timestamp>,
+);
 
 /// The bytes of a file and when it changed.
 type DatedBody = (Arc<[u8]>, Option<jiff::Timestamp>);
@@ -1367,7 +1428,7 @@ pub struct Loader {
     segments_parsing: Parsing<SegmentsParsed>,
     segment_setup: Option<SegmentSetup>,
     // the last flag is `keyed`, as of `CachedFlags`
-    segment_files: HashMap<ObjectId, (Version, Arc<SegmentsDocument>, bool)>,
+    segment_files: HashMap<ObjectId, ReadSegments>,
     // the checksum and size of the content of each of them, for `/info`
     segment_digests: HashMap<ObjectId, ContentDigest>,
     // what a lane published after its last good listing
@@ -1419,8 +1480,20 @@ pub struct Loader {
     // what a pass that the request limit cut keeps for the next one
     round: Round,
     folders: prefetch::Folders,
+    /// What the public flag sets of the running pass name.
+    public_names: PublicNames,
+    // the reads that have a time bound of their own
+    reads: slow::Reads,
+    // the connections a request for a listing or a head succeeded on in this pass (semaphore `listCache.alive`)
+    reached: BTreeSet<String>,
+    // the connections whose listing of a missing key failed in this pass: they are asked for no more keys
+    unconfirmed: BTreeSet<String>,
+    // the start bound over the first pass
+    starting: cut::Starting,
     // the pass could not read everything (a listing failed, the request limit stopped it)
     incomplete: bool,
+    /// What it could not: a place, or a request that the limit refused, makes it [`Missed::Place`].
+    missed: Missed,
     listing_failures: Vec<ListingFailure>,
     /// The keys the listings of this pass held, for the span of the pass (`semaphore.flagsource.listed`).
     listed_keys: usize,
@@ -1430,12 +1503,16 @@ pub struct Loader {
     changed_sets: usize,
     // the places that the pass could not list, for `/info`
     unlisted: Vec<IncompleteSource>,
+    /// The ones of `unlisted` that are entries of flag sets.
+    unlisted_entries: Vec<IncompleteSource>,
     // the flag set files the last pass of a lane listed
     found_set_files: Option<BTreeSet<(String, String)>>,
     // whether the last pass listed the flag set files of the place
     listing: Listing,
     // what was restored for the flag sets, until their place says they are gone
     restored_records: HashMap<String, Arc<SetRecord>>,
+    /// The merge of a lane of [`Loader::into_lanes`]: a restored copy that changes within a pass is told to it.
+    gather: std::sync::Weak<Gather>,
     // a connection has several places, and two of them may use one name: what was saved is a lane's own only once its
     // listing shows the flag set file
     unclaimed: Unlisted,
@@ -1514,8 +1591,16 @@ fn segments_key((connection, key): &ObjectId, version: &Version) -> String {
 
 /// The modification time of a listed object, none when the store does not say.
 fn modified_of(info: &ObjectInfo) -> Option<jiff::Timestamp> {
-    info.modified
-        .and_then(|at| jiff::Timestamp::try_from(at).ok())
+    info.modified.and_then(timestamp)
+}
+
+/// The date of an object that was read: what the listing says, else what the read says (semaphore `resolve`).
+fn date_of(info: &ObjectInfo, object: &Object) -> Option<jiff::Timestamp> {
+    modified_of(info).or_else(|| object.modified.and_then(timestamp))
+}
+
+fn timestamp(at: std::time::SystemTime) -> Option<jiff::Timestamp> {
+    jiff::Timestamp::try_from(at).ok()
 }
 
 /// A key a prefix listing picks: a YAML object that is no folder marker and whose name does not start with a dot (an
@@ -1589,6 +1674,7 @@ impl Loader {
             revoked_names: BTreeMap::new(),
             restored: HashMap::new(),
             restored_records: HashMap::new(),
+            gather: std::sync::Weak::new(),
             unclaimed: HashMap::new(),
             listing: Listing::Read,
             found_set_files: None,
@@ -1610,12 +1696,19 @@ impl Loader {
             refusals: HashMap::new(),
             round: Round::default(),
             folders: prefetch::Folders::default(),
+            public_names: PublicNames::default(),
+            reads: slow::Reads::default(),
+            starting: cut::Starting::default(),
+            reached: BTreeSet::new(),
+            unconfirmed: BTreeSet::new(),
             incomplete: false,
+            missed: Missed::Entries,
             listing_failures: Vec::new(),
             listed_keys: 0,
             causes: Vec::new(),
             changed_sets: 0,
             unlisted: Vec::new(),
+            unlisted_entries: Vec::new(),
             clock: None,
             told_listing: Vec::new(),
             set_read: SetRead::Fine,
@@ -1679,7 +1772,11 @@ impl Loader {
         });
         let lanes = configs
             .into_iter()
-            .map(|(place, key)| self.lane_of(key, place))
+            .map(|(place, key)| {
+                let mut lane = self.lane_of(key, place);
+                lane.gather = Arc::downgrade(&gather);
+                lane
+            })
             .collect();
         (gather, lanes)
     }
@@ -1706,6 +1803,7 @@ impl Loader {
             Arc::clone(&self.status),
         );
         lane.tracer.clone_from(&self.tracer);
+        lane.reads = self.reads.sibling();
         lane.namers = Arc::clone(&self.namers);
         lane.max_objects = self.max_objects;
         lane.refused_span_headers = Arc::clone(&self.refused_span_headers);
@@ -1714,6 +1812,37 @@ impl Loader {
         lane.lane = Some(LaneLink::new(key, place));
         lane.recording = self.recording;
         lane
+    }
+
+    /// Bound the wait of a pass for one object by `interval`, kept between 5 s and 30 s (semaphore `readBound`), as
+    /// `waiter` measures it. A read that takes longer goes on, and the next pass takes its answer. The first pass
+    /// before the start bound waits as long as its reads take; without this call every pass does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    ///
+    /// use semaffore_core::loader::{Loader, LoaderConfig};
+    /// use semaffore_core::poll::TimerWaiter;
+    /// use semaffore_core::state::{Registry, Status};
+    ///
+    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
+    ///     .with_read_bound(Arc::new(TimerWaiter), Duration::from_secs(10));
+    /// # drop(loader);
+    /// ```
+    #[must_use]
+    pub fn with_read_bound(mut self, waiter: Arc<dyn Waiter>, interval: Duration) -> Self {
+        self.reads.set_bound(waiter, interval);
+        self
+    }
+
+    /// Told when a read that a pass left running has ended.
+    pub(crate) fn slow_read_ended(&self) -> Arc<tokio::sync::Notify> {
+        self.reads.woken()
     }
 
     /// The clock that dates what `/info` reports about the passes; without one no time is reported.
@@ -1758,10 +1887,8 @@ impl Loader {
                 LaneKey::Default(_) => record.connection == BOOTSTRAP_CONNECTION,
                 LaneKey::Source(spec) => record.connection == spec.connection,
             };
-            if !mine {
-                continue;
-            }
-            let Some(record) = under_keys(&key, record) else {
+            // only a copy of this place is judged: the others are not said to be refused
+            let Some(record) = mine.then(|| under_keys(&key, record)).flatten() else {
                 continue;
             };
             let record = &record;
@@ -1796,7 +1923,11 @@ impl Loader {
             match &key {
                 LaneKey::Default(_) => {
                     self.take_over(record, rebuilt);
-                    entries.push(entry);
+                    // semaphore `Consumer.Seed`: the restored objects are part of the restored content, so the pass
+                    // that reads the same files again changes nothing
+                    let objects = self.served_objects.get(&record.name).cloned();
+                    let objects = objects.unwrap_or_default();
+                    entries.push(LaneEntry { objects, ..entry });
                 }
                 LaneKey::Source(_) => {
                     self.unclaimed
@@ -1836,6 +1967,7 @@ impl Loader {
                 unread: true,
                 degraded: false,
                 incomplete: true,
+                missed: Missed::Place,
                 listed: Listed::Nothing,
                 coverage: Coverage::Part,
                 listing: Listing::Failed,
@@ -1910,6 +2042,80 @@ impl Loader {
             .insert(record.name.clone(), Arc::clone(record));
     }
 
+    /// Forget what was restored for the flag set `name`: its content and the copies of its files.
+    fn forget_copy(&mut self, name: &str) {
+        let Some(record) = self.restored_records.remove(name) else {
+            return;
+        };
+        for object in &record.objects {
+            let id = (object.connection.clone(), object.key.clone());
+            self.flag_files.remove(&id);
+            self.segment_files.remove(&id);
+            self.segment_bodies.remove(&id);
+            self.segment_digests.remove(&id);
+        }
+        self.served.remove(name);
+        self.served_objects.remove(name);
+        self.served_files.remove(name);
+        self.served_place.remove(name);
+        self.modified.remove(name);
+        self.good.remove(name);
+        self.segment_ids.remove(name);
+        self.built_segments.remove(name);
+    }
+
+    /// The start bound cut the `flags` block: its restored copy is gone for good (semaphore `Consumer.expire`), so a
+    /// later pass that the store does not answer cannot serve it again.
+    fn forget_cut_copy(&mut self) {
+        let block = matches!(self.lane_key(), Some(LaneKey::Default(_)));
+        if !block
+            || self.restored_records.is_empty()
+            || !self.gather.upgrade().is_some_and(|g| g.block_cut())
+        {
+            return;
+        }
+        let names: Vec<String> = self.restored_records.keys().cloned().collect();
+        for name in &names {
+            self.forget_copy(name);
+        }
+        self.published = None;
+    }
+
+    /// A restored flag set whose flag set file is read now loses the files that only a `prefix:` without its slash
+    /// takes: they are of another folder, so they are not served while the folder is listed.
+    async fn narrow_restored(&mut self, defs: &[SetDef]) {
+        for def in defs.iter().filter(|def| !def.cached) {
+            let Some(record) = self.restored_records.get(&def.name) else {
+                continue;
+            };
+            // only while the copy is what is served: what a pass built from the store is never narrowed back to it
+            let served = self.served.get(&def.name).and_then(|s| s.record.as_ref());
+            if !served.is_some_and(|served| Arc::ptr_eq(served, record))
+                || record.id != set_id(def.file.as_ref().map(|(c, k)| (c.as_str(), k.as_str())))
+            {
+                continue;
+            }
+            let mut narrowed = SetRecord::clone(record);
+            narrowed
+                .objects
+                .retain(|object| !beside_folder(def, object));
+            if narrowed.objects.len() == record.objects.len() {
+                continue;
+            }
+            let narrowed = Arc::new(narrowed);
+            let (_waits, give_up) = watch::channel(false);
+            let mut built = RebuiltSets::until(give_up);
+            let rebuilt = self.rebuild(&narrowed, &mut built).await;
+            self.forget_copy(&def.name);
+            if let Some(rebuilt) = &rebuilt {
+                self.take_over(&narrowed, rebuilt);
+            }
+            if let Some(gather) = self.gather.upgrade() {
+                gather.narrow_ghost(&narrowed.id, rebuilt.map(|rebuilt| rebuilt.state));
+            }
+        }
+    }
+
     /// What an entry named the last time it was listed, else what was restored for it.
     fn last_objects(&self, set: &str, index: usize, identity: &EntryIdentity) -> Vec<ObjectInfo> {
         self.entry_objects
@@ -1953,7 +2159,7 @@ impl Loader {
                 version: cached.version.clone(),
                 modified: cached.modified.and_then(|at| {
                     let since = u64::try_from(at.as_second()).ok()?;
-                    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(since))
+                    std::time::UNIX_EPOCH.checked_add(Duration::from_secs(since))
                 }),
                 size: None,
             })
@@ -1982,7 +2188,7 @@ impl Loader {
                 version: Version::new("restored"),
                 modified: o.modified.and_then(|at| {
                     let since = u64::try_from(at.as_second()).ok()?;
-                    std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_secs(since))
+                    std::time::UNIX_EPOCH.checked_add(Duration::from_secs(since))
                 }),
                 size: u64::try_from(o.body.len()).ok(),
             })
@@ -2133,6 +2339,7 @@ impl Loader {
                 body: Some(body.clone()),
                 digest: Some(ContentDigest::of(&body.0)),
                 unknown: None,
+                modified: body.1,
             };
             good.segments.insert(id.clone(), copy);
             self.segment_bodies.insert(id.clone(), body.clone());
@@ -2140,7 +2347,7 @@ impl Loader {
                 .insert(id.clone(), ContentDigest::of(&body.0));
             self.segment_files.insert(
                 id.clone(),
-                (Version::new("restored"), Arc::clone(doc), keyed),
+                (Version::new("restored"), Arc::clone(doc), keyed, body.1),
             );
         }
         self.good.insert(name.to_owned(), good);
@@ -2277,6 +2484,7 @@ impl Loader {
                 kept,
                 flag_set: None,
                 owner: None,
+                prefix_of: None,
                 object: Some((FileKind::Set, id.clone())),
             },
         );
@@ -2289,46 +2497,86 @@ impl Loader {
         owner: &Owner<'_>,
         connection: &str,
         entry: &Entry,
-        held: &[ObjectInfo],
+        (held, err): (&[ObjectInfo], &SourceError),
     ) {
         let part = entry.key.as_deref().or(entry.prefix.as_deref());
         let id = (connection.to_owned(), part.unwrap_or_default().to_owned());
         let first = held.first().filter(|_| entry.key.is_some());
-        if self.key_reads(connection, first).await {
+        if self.key_reads(connection, first, false).await {
             self.refusal_failures = self.refusal_failures.saturating_add(1);
         } else {
-            self.note_unlisted_entry(owner, "flags", &id, !held.is_empty());
+            let prefix_of = entry.prefix.as_ref().map(|_| err);
+            self.note_unlisted_entry(owner, "flags", &id, (prefix_of, !held.is_empty()));
         }
     }
 
     /// Whether a key that cannot be listed, and was listed before, can still be read: it is read once in a round, to
     /// judge it only, and what is read is not served. False with nothing listed before.
-    async fn key_reads(&mut self, connection: &str, info: Option<&ObjectInfo>) -> bool {
+    async fn key_reads(
+        &mut self,
+        connection: &str,
+        info: Option<&ObjectInfo>,
+        segments: bool,
+    ) -> bool {
         let Some(info) = info else {
             return false;
         };
         if self.round.read_in_place(connection, &info.key) {
             return true;
         }
-        let read = self.fetch(connection, info, MAX_OBJECT_BYTES).await;
-        let given = matches!(read, Some(Ok(_)));
+        if self
+            .reads
+            .answered(&(connection.to_owned(), info.key.clone()))
+        {
+            return true;
+        }
+        let read = self
+            .fetch(connection, info, MAX_OBJECT_BYTES, (segments, true))
+            .await;
+        let given = matches!(read, Some((Ok(_), _)));
         if given {
             self.round.keep_read_in_place(connection, &info.key);
         }
         given
     }
 
+    /// semaphore `ratelimit.ErrRateLimited` as `failPrefix` writes it.
+    fn limit_reached(&self, connection: &str) -> String {
+        let limit = self.sources.get(connection).and_then(|s| s.request_limit());
+        format!(
+            "{}: connection {connection:?} allows {} requests per second",
+            crate::ratelimit::REFUSED,
+            limit.unwrap_or_default()
+        )
+    }
+
     /// semaphore `resolvePrefix`, `failPrefix`: an entry that cannot be listed is a problem of its flag set file,
     /// whatever last content stands in (a key: see [`Loader::key_reads`]). It goes to the problems directly: how the
-    /// flag set is built does not depend on it.
-    fn note_unlisted_entry(&mut self, owner: &Owner<'_>, of: &str, id: &ObjectId, kept: bool) {
+    /// flag set is built does not depend on it. `prefix` is why the listing of a `prefix:` entry failed; semaphore
+    /// names such an entry by its kind alone.
+    fn note_unlisted_entry(
+        &mut self,
+        owner: &Owner<'_>,
+        of: &'static str,
+        id: &ObjectId,
+        (prefix, kept): (Option<&SourceError>, bool),
+    ) {
+        let reason = match prefix {
+            // semaphore `failPrefix`
+            Some(SourceError::Denied) => "the store refuses to list a prefix (denied)".to_owned(),
+            Some(SourceError::Throttled) => self.limit_reached(&id.0),
+            Some(_) => "the store cannot list a prefix now (error)".to_owned(),
+            None if self.starting.cut_key(&id.0, &id.1) => SourceError::StartCut.to_string(),
+            None => "the store cannot list an entry now".to_owned(),
+        };
         let problem = Problem {
             kind: ProblemKind::Unreadable,
-            reason: "the store cannot list an entry now".to_owned(),
+            reason,
             child: false,
             kept,
             flag_set: Some(owner.set_name.to_owned()),
             owner: Some(owner.set_label.to_owned()),
+            prefix_of: prefix.map(|_| of),
             object: None,
         };
         let name = child_label(owner, of, id);
@@ -2353,6 +2601,7 @@ impl Loader {
                 kept,
                 flag_set: Some(owner.set_name.to_owned()),
                 owner: Some(owner.set_label.to_owned()),
+                prefix_of: None,
                 object: Some((of, id.clone())),
             },
         );
@@ -2400,6 +2649,7 @@ impl Loader {
         (refused, claims_only, revoked): (Version, Option<Arc<SetFile>>, bool),
     ) {
         let digest = self.set_files.get(&id).and_then(|c| c.digest.clone());
+        let modified = self.set_files.get(&id).and_then(|c| c.modified);
         self.set_files.insert(
             id,
             CachedSetFile {
@@ -2409,6 +2659,7 @@ impl Loader {
                 revoked,
                 refused: Some(refused),
                 digest,
+                modified,
             },
         );
     }
@@ -2416,7 +2667,7 @@ impl Loader {
     fn judge_read_error(&mut self, err: &SourceError, limit: u64) -> (ProblemKind, String) {
         if matches!(err, SourceError::Throttled) {
             // stopped by the request limit: the pass is partial, nobody is judged
-            self.incomplete = true;
+            (self.incomplete, self.missed) = (true, Missed::Place);
         }
         let kind = match err {
             SourceError::TooLarge => ProblemKind::Oversized,
@@ -2426,7 +2677,11 @@ impl Loader {
             | SourceError::RootUnavailable
             | SourceError::Denied
             | SourceError::Throttled
-            | SourceError::Failed { .. } => ProblemKind::Unreadable,
+            | SourceError::StillRunning(_)
+            | SourceError::NotStarted
+            | SourceError::StartCut
+            | SourceError::Failed { .. }
+            | SourceError::Unseen { .. } => ProblemKind::Unreadable,
         };
         // semaphore: `the object is over N bytes`
         let reason = match err {
@@ -2437,7 +2692,11 @@ impl Loader {
             | SourceError::RootUnavailable
             | SourceError::Denied
             | SourceError::Throttled
-            | SourceError::Failed { .. } => err.to_string(),
+            | SourceError::StillRunning(_)
+            | SourceError::NotStarted
+            | SourceError::StartCut
+            | SourceError::Failed { .. }
+            | SourceError::Unseen { .. } => err.to_string(),
         };
         (kind, reason)
     }
@@ -2450,25 +2709,50 @@ impl Loader {
             (spec.connection.clone(), part.unwrap_or_default().to_owned())
         });
         if let Some((connection, part)) = place {
-            self.note_listing_failure(&connection, &part, err);
+            self.note_listing_failure(&connection, &part, err, false);
         }
     }
 
-    fn note_listing_failure(&mut self, connection: &str, part: &str, err: &SourceError) {
+    /// A listing that failed, of a place or of an `entry` of a flag set: nobody is judged by the pass.
+    fn note_listing_failure(
+        &mut self,
+        connection: &str,
+        part: &str,
+        err: &SourceError,
+        entry: bool,
+    ) {
         self.incomplete = true;
+        // semaphore takes the `HeadObject` of a named key for a part of its read: a key the start bound cut is an
+        // object that took too long, not a place that could not be listed
+        if matches!(err, SourceError::StartCut) {
+            if self.starting.cut_key(connection, part) {
+                return;
+            }
+            self.starting.listing_was_cut();
+        }
         let code = match err {
             SourceError::NotFound | SourceError::BadKey => "unresolved",
             SourceError::Throttled => "refused",
             SourceError::Failed { .. }
+            | SourceError::Unseen { .. }
+            | SourceError::StillRunning(_)
+            | SourceError::NotStarted
+            | SourceError::StartCut
             | SourceError::RootUnavailable
             | SourceError::Denied
             | SourceError::Empty
             | SourceError::TooLarge => "unavailable",
         };
-        self.unlisted.push(IncompleteSource {
+        let place = IncompleteSource {
             source: format!("{connection}/{part}"),
             code,
-        });
+        };
+        if entry {
+            self.unlisted_entries.push(place.clone());
+        } else {
+            self.missed = Missed::Place;
+        }
+        self.unlisted.push(place);
         self.listing_failures
             .push((connection.to_owned(), err.to_string()));
     }
@@ -2510,7 +2794,7 @@ impl Loader {
             return false;
         };
         self.listing = Listing::Failed;
-        self.incomplete = true;
+        (self.incomplete, self.missed) = (true, Missed::Place);
         self.unlisted.push(IncompleteSource {
             source,
             // semaphore `ErrTooManyKeys` leaves the place unresolved, too many flag set files are over budget
@@ -2611,7 +2895,9 @@ impl Loader {
     ) -> Option<SegmentCopy> {
         let id = (connection.to_owned(), info.key.clone());
         self.touched.insert(id.clone());
+        let late = self.reads.take_late(&id, owner.keyed);
         if let Some(read) = self.read_segments(&id)
+            && !late
             && read.version == info.version
             && owner.may_take(read.keyed)
         {
@@ -2623,14 +2909,18 @@ impl Loader {
         let kept = previous.is_some();
         // content that was refused is judged once per version: it is not read again until it changes (semaphore: the
         // source reads an object once per version, `TestSource_Poll_UnchangedObjectsAreNotRead`)
-        if self.segment_refused.get(&id) == Some(&info.version)
+        if !late
+            && self.segment_refused.get(&id) == Some(&info.version)
             && let Some(reason) = self.refusals.get(&id).cloned()
         {
             self.note_child(owner, Child::segments(&id), invalid(reason), kept);
             self.lacks.segments |= !kept;
             return previous;
         }
-        let object = match self.fetch(connection, info, MAX_OBJECT_BYTES).await? {
+        let (outcome, read_under_keys) = self
+            .fetch(connection, info, MAX_OBJECT_BYTES, (true, owner.keyed))
+            .await?;
+        let object = match outcome {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
@@ -2655,6 +2945,7 @@ impl Loader {
                 return previous;
             }
         };
+        let modified = date_of(info, &object);
         let parse_of = parse_of(&id, &object);
         let key = info.key.clone();
         let (object, parsed) = self
@@ -2671,15 +2962,13 @@ impl Loader {
                 self.refusals.remove(&id);
                 self.segment_refused.remove(&id);
                 if self.recording {
-                    self.segment_bodies.insert(
-                        id.clone(),
-                        (object.body.as_slice().into(), modified_of(info)),
-                    );
+                    self.segment_bodies
+                        .insert(id.clone(), (object.body.as_slice().into(), modified));
                 }
                 self.segment_digests
                     .insert(id.clone(), ContentDigest::of(&object.body));
                 self.segment_files
-                    .insert(id.clone(), (object.version, doc, owner.keyed));
+                    .insert(id.clone(), (object.version, doc, read_under_keys, modified));
                 self.build_fresh = self.build_fresh.saturating_add(1);
                 self.read_segments(&id)
             }
@@ -2687,8 +2976,7 @@ impl Loader {
                 *failures = failures.saturating_add(1);
                 self.refusal_failures = self.refusal_failures.saturating_add(1);
                 self.refusals.insert(id.clone(), reason.clone());
-                self.segment_refused
-                    .insert(id.clone(), info.version.clone());
+                self.segment_refused.insert(id.clone(), object.version);
                 self.note_child(owner, Child::segments(&id), invalid(reason), kept);
                 self.lacks.segments |= !kept;
                 previous
@@ -2698,8 +2986,9 @@ impl Loader {
 
     /// The content that was read last of a segments file.
     fn read_segments(&self, id: &ObjectId) -> Option<SegmentCopy> {
-        let (version, doc, keyed) = self.segment_files.get(id)?;
+        let (version, doc, keyed, modified) = self.segment_files.get(id)?;
         Some(SegmentCopy {
+            modified: *modified,
             keyed: *keyed,
             version: version.clone(),
             doc: Arc::clone(doc),
@@ -2870,15 +3159,72 @@ impl Loader {
         prefix: &str,
         exact: bool,
     ) -> Result<Vec<ObjectInfo>, SourceError> {
+        if exact && self.unconfirmed.contains(connection) {
+            let found = vec![unseen(prefix)];
+            self.round.keep(connection, prefix, exact, &found);
+            return Ok(found);
+        }
+        // a key whose read still runs is not described again: the pass takes nothing from it before that read ends
+        if exact
+            && self
+                .reads
+                .running(&(connection.to_owned(), prefix.to_owned()))
+        {
+            let found = vec![unseen(prefix)];
+            self.round.keep(connection, prefix, exact, &found);
+            return Ok(found);
+        }
         let source = self
             .sources
             .get(connection)
             .ok_or_else(|| SourceError::failed("unknown connection"))?;
         let bound = self.bound_of(connection, prefix);
-        let (outcome, paged) = if exact {
-            source.head(prefix).await
+        let reached = self.reached.contains(connection);
+        let request = async {
+            if exact && reached {
+                source.head_in_reached(prefix).await
+            } else if exact {
+                source.head(prefix).await
+            } else {
+                source.list_bounded(prefix, bound).await
+            }
+        };
+        let (outcome, paged) = if self.starting.on {
+            let request = async { Ok(request.await) };
+            match cut::until_bound(&self.status, request).await {
+                Ok(answer) => answer,
+                Err(cut) => (Err(cut), false),
+            }
+        } else if exact && let Some((waiter, wait)) = self.reads.bound() {
+            // the `HeadObject` of a named key does not hold the pass: the key is then read, and that read is bounded
+            // and counted in `slowReads`
+            tokio::select! {
+                biased;
+                answer = request => answer,
+                () = waiter.wait(wait) => (Err(SourceError::Unseen { down: false }), false),
+            }
         } else {
-            source.list_bounded(prefix, bound).await
+            request.await
+        };
+        if exact && matches!(outcome, Err(SourceError::StartCut)) {
+            self.starting
+                .was_cut((connection.to_owned(), prefix.to_owned()));
+        }
+        // a key the store did not describe is read next, and that read says why; it is no success of the connection
+        // (semaphore `probe`, `confirmAbsent`)
+        let outcome = match outcome {
+            Err(SourceError::Unseen { down }) => {
+                if down {
+                    self.unconfirmed.insert(connection.to_owned());
+                }
+                Ok(vec![unseen(prefix)])
+            }
+            answered => {
+                if answered.is_ok() {
+                    self.reached.insert(connection.to_owned());
+                }
+                answered
+            }
         };
         if paged {
             self.round.paid_part();
@@ -2897,6 +3243,51 @@ impl Loader {
             Err(error) => self.round.fail(connection, prefix, exact, error),
         }
         outcome
+    }
+
+    /// Of the definitions whose files are read: not the restored ones, nor the ones with a problem that is known
+    /// before their files are read (too many entries, a connection or a key that cannot be asked, a prefix that
+    /// cannot be listed). The listings are those of the pass: nothing is asked twice.
+    async fn public_names_of(&mut self, defs: &[SetDef]) -> PublicNames {
+        let mut names = PublicNames::default();
+        for def in defs {
+            if def.reads_under_keys() || def.cached || refused_entries(def).is_some() {
+                continue;
+            }
+            if !self.has_problem(def).await {
+                names.add(def);
+            }
+        }
+        names
+    }
+
+    async fn has_problem(&mut self, def: &SetDef) -> bool {
+        let unusable = named_entries(def).any(|(_, entry)| {
+            let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+            let key = entry.key.as_deref();
+            !self.sources.contains_key(connection)
+                || key.is_some_and(|key| require_yaml(key).is_err())
+        });
+        // a definition with one entry names nothing when that one cannot be listed
+        if unusable || named_entries(def).nth(1).is_none() {
+            return unusable;
+        }
+        for (_, entry) in named_entries(def) {
+            let (None, Some(prefix)) = (&entry.key, &entry.prefix) else {
+                continue;
+            };
+            let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+            let refused = self.round.refused();
+            let listed = self.list_counted(connection, None, Some(prefix)).await;
+            // a refused listing is counted once, by the build that asks for it again
+            self.round.uncount(refused);
+            match listed {
+                Ok((_, keys)) if keys <= MAX_PREFIX_KEYS => {}
+                Err(SourceError::NotFound) => {}
+                Ok(_) | Err(_) => return true,
+            }
+        }
+        false
     }
 
     async fn list_entry(
@@ -2934,12 +3325,34 @@ impl Loader {
         connection: &str,
         info: &ObjectInfo,
         limit: u64,
-    ) -> Option<Result<Object, SourceError>> {
-        let source = self.sources.get(connection)?;
+        // whether it is read as a segments file, and by a definition with keys
+        (segments, keyed): (bool, bool),
+    ) -> Option<(Result<Object, SourceError>, bool)> {
+        let source = Arc::clone(self.sources.get(connection)?);
+        let ask_id = (connection.to_owned(), info.key.clone());
+        // what the object is read under, whoever asks
+        let under_keys = keyed && !self.public_names.name(segments, &ask_id);
         if let Some(known) = self.round.answer(connection, &info.key) {
-            return Some(Err(known));
+            return Some((Err(known), under_keys));
         }
-        let outcome = fetch(source.as_ref(), info, limit).await;
+        let ask = slow::Ask {
+            id: ask_id.clone(),
+            info,
+            limit,
+            keyed,
+            under_keys,
+        };
+        let (outcome, read_under_keys) = if self.starting.on {
+            let request = fetch(source.as_ref(), info, limit);
+            (cut::until_bound(&self.status, request).await, under_keys)
+        } else {
+            self.reads.read(ask, source, &self.status).await
+        };
+        match &outcome {
+            Ok(_) => self.starting.read_answered(connection),
+            Err(SourceError::StartCut) => self.starting.was_cut(ask_id),
+            Err(_) => {}
+        }
         self.round.note(connection, &info.key, &outcome);
         if let Err(error) = &outcome {
             self.round.keep_answer(connection, &info.key, error);
@@ -2949,7 +3362,17 @@ impl Loader {
         {
             self.round.read_at(connection, &info.key, &object.version);
         }
-        Some(outcome)
+        Some((outcome, read_under_keys))
+    }
+
+    /// [`Loader::fetch`] of a flag set file: it has no keys of its own.
+    async fn fetch_set(
+        &mut self,
+        connection: &str,
+        info: &ObjectInfo,
+    ) -> Option<Result<Object, SourceError>> {
+        let fetched = self.fetch(connection, info, MAX_SET_FILE_BYTES, (false, false));
+        fetched.await.map(|(outcome, _)| outcome)
     }
 
     /// No place could be listed: the one cut that is a failed pass (semaphore: `ErrPass`). Asked after discovery.
@@ -3050,7 +3473,11 @@ impl Loader {
             | SourceError::TooLarge
             | SourceError::RootUnavailable
             | SourceError::Throttled
-            | SourceError::Failed { .. } => "unavailable",
+            | SourceError::StillRunning(_)
+            | SourceError::NotStarted
+            | SourceError::StartCut
+            | SourceError::Failed { .. }
+            | SourceError::Unseen { .. } => "unavailable",
         };
         let reason = err.to_string();
         self.set_failure.get_or_insert(UnreadFiles { code, reason });
@@ -3065,28 +3492,13 @@ impl Loader {
         let connection = spec.connection.as_str();
         let id = (connection.to_owned(), info.key.clone());
         self.set_read = SetRead::Fine;
-        if let Some(cached) = self
-            .set_files
-            .get(&id)
-            .filter(|c| c.version.as_ref() == Some(&info.version))
-        {
-            if let Some(claimed) = cached.claims_only.clone() {
-                self.set_read = SetRead::BadKeys;
-                if let Some(reason) = self.refusals.get(&id).cloned() {
-                    self.note_set(&id, ProblemKind::Invalid, reason, false);
-                }
-                return Some(claimed);
-            }
-            let (file, revoked) = (cached.file.clone(), cached.revoked);
-            if self.renote_refusal(&id, revoked, file.is_some()) && file.is_some() {
-                self.set_read = SetRead::Held;
-            }
-            return file;
+        if let Some(held) = self.unchanged_set(&id, info) {
+            return held.0;
         }
         let previous = self.set_files.get(&id).and_then(|c| c.file.clone());
         let claimed = self.set_files.get(&id).and_then(|c| c.claims_only.clone());
         let kept = previous.is_some();
-        let object = match self.fetch(connection, info, MAX_SET_FILE_BYTES).await? {
+        let object = match self.fetch_set(connection, info).await? {
             Ok(object) => object,
             Err(SourceError::TooLarge) => {
                 return self.refuse_oversized_set(id, info, previous, failures);
@@ -3127,6 +3539,7 @@ impl Loader {
                 return previous;
             }
         };
+        let modified = date_of(info, &object);
         let parse_of = parse_of(&id, &object);
         let key = info.key.clone();
         let (object, (parsed, claims_only)) = self
@@ -3149,6 +3562,7 @@ impl Loader {
                         revoked: false,
                         refused: None,
                         digest: Some(digest),
+                        modified,
                     },
                 );
                 Some(file)
@@ -3157,7 +3571,7 @@ impl Loader {
                 RefusedSet {
                     revoked: matches!(reason, Refusal::KeySettings(_)),
                     id,
-                    listed: &info.version,
+                    listed: &object.version.clone(),
                     read: object.version,
                     reason: reason.to_string(),
                     previous,
@@ -3166,6 +3580,36 @@ impl Loader {
                 failures,
             ),
         }
+    }
+
+    /// What a flag set file that is not read again says: the listing names the content that is held, and no slow read
+    /// of it has answered since. None when it is to be read.
+    fn unchanged_set(&mut self, id: &ObjectId, info: &ObjectInfo) -> Option<HeldSet> {
+        let late = self.reads.take_late(id, false);
+        if let Some(cached) = self
+            .set_files
+            .get(id)
+            // a key that `HeadObject` did not describe has no version: nothing says that it is unchanged
+            .filter(|c| {
+                !late
+                    && !info.version.as_str().is_empty()
+                    && c.version.as_ref() == Some(&info.version)
+            })
+        {
+            if let Some(claimed) = cached.claims_only.clone() {
+                self.set_read = SetRead::BadKeys;
+                if let Some(reason) = self.refusals.get(id).cloned() {
+                    self.note_set(id, ProblemKind::Invalid, reason, false);
+                }
+                return Some(HeldSet(Some(claimed)));
+            }
+            let (file, revoked) = (cached.file.clone(), cached.revoked);
+            if self.renote_refusal(id, revoked, file.is_some()) && file.is_some() {
+                self.set_read = SetRead::Held;
+            }
+            return Some(HeldSet(file));
+        }
+        None
     }
 
     /// Note again why the unchanged flag set file at `id` is refused; false when it is not.
@@ -3281,10 +3725,11 @@ impl Loader {
         let previous = self.good_flags(owner, &id);
         let kept = previous.is_some();
         let stand_in = previous.map(|cached| (cached, false));
+        let late = self.reads.take_late(&id, owner.keyed);
         if let Some(cached) = self
             .flag_files
             .get(&id)
-            .filter(|c| c.version == info.version && owner.may_take(c.keyed))
+            .filter(|c| !late && c.version == info.version && owner.may_take(c.keyed))
         {
             let Some(reason) = self.refusals.get(&id).cloned() else {
                 return cached.good.then(|| (cached.clone(), true));
@@ -3293,7 +3738,10 @@ impl Loader {
             self.note_child(owner, Child::flags(&id), invalid(reason), kept);
             return stand_in;
         }
-        let object = match self.fetch(connection, info, MAX_OBJECT_BYTES).await? {
+        let (outcome, read_under_keys) = self
+            .fetch(connection, info, MAX_OBJECT_BYTES, (false, owner.keyed))
+            .await?;
+        let object = match outcome {
             Ok(object) => object,
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
@@ -3315,6 +3763,7 @@ impl Loader {
                 return stand_in;
             }
         };
+        let modified = date_of(info, &object);
         let digest = ContentDigest::of(&object.body);
         let (object, parse) = self.parsed_flags(&id, object, digest.clone()).await;
         match parse.as_ref() {
@@ -3324,7 +3773,7 @@ impl Loader {
                 let body = self.kept_body(&object.body);
                 self.refusals.remove(&id);
                 let cached = CachedFlags {
-                    keyed: owner.keyed,
+                    keyed: read_under_keys,
                     version: object.version.clone(),
                     content: object.version,
                     good: true,
@@ -3333,7 +3782,7 @@ impl Loader {
                     queries: Arc::clone(&parsed.queries),
                     refused: None,
                     body,
-                    modified: modified_of(info),
+                    modified,
                     digest: Some(digest),
                     parse: Some(parse),
                     refusal: None,
@@ -3354,7 +3803,7 @@ impl Loader {
                 }
                 self.refusals.insert(id.clone(), reason.clone());
                 self.note_child(owner, Child::flags(&id), invalid(reason), kept);
-                self.remember_refused_flags(id, &info.version, object.version, parse);
+                self.remember_refused_flags(id, &object.version.clone(), object.version, parse);
                 stand_in
             }
         }
@@ -3449,6 +3898,18 @@ impl Loader {
         Some(def)
     }
 
+    /// The version and date of a flag set file: those of its listing, else (a key that was not described) those of
+    /// the content that was read last.
+    fn stamp_of_set(&self, id: &ObjectId, info: &ObjectInfo) -> (Version, Option<jiff::Timestamp>) {
+        if !info.version.as_str().is_empty() {
+            return (info.version.clone(), modified_of(info));
+        }
+        let read = self.set_files.get(id);
+        let version = read.and_then(|c| c.version.clone());
+        let modified = read.and_then(|c| c.modified);
+        (version.unwrap_or_else(|| info.version.clone()), modified)
+    }
+
     /// The flag set files a listing of the place found.
     fn note_set_files(&mut self, place: usize, listed: &[ObjectInfo], connection: &str) {
         self.forget_set_files(place, connection, listed);
@@ -3498,7 +3959,7 @@ impl Loader {
                 segment_entries: default.segments,
                 object_version: Version::new("default"),
                 modified: None,
-                label: "default".to_owned(),
+                label: "the flags section of the bootstrap file".to_owned(),
                 file: None,
                 standing: Standing::Current,
                 place: self.cfg.set_sources.len(),
@@ -3538,14 +3999,17 @@ impl Loader {
                             // the file defines another flag set now: what was taken over for it stands in for nothing
                             self.taken
                                 .retain(|name, (of, _)| *of != read || *name == named);
+                            // a named key that no `HeadObject` described: the read's version and date
+                            // stand for it, so that nothing is built anew while the content is the same
+                            let (object_version, modified) = self.stamp_of_set(&read, info);
                             found.push(SetDef {
                                 name: named,
                                 connection: spec.connection.clone(),
                                 api_keys: file.api_keys.clone(),
                                 entries: file.flags.clone(),
                                 segment_entries: file.segments.clone(),
-                                object_version: info.version.clone(),
-                                modified: modified_of(info),
+                                object_version,
+                                modified,
                                 label: label(&read),
                                 file: Some(read.clone()),
                                 standing: Standing::from(self.set_read),
@@ -3813,6 +4277,7 @@ impl Loader {
                         copy.version,
                         copy.doc,
                         copy.keyed,
+                        copy.modified,
                     ));
                     if let Some(digest) = copy.digest {
                         self.segment_digests.entry(id.clone()).or_insert(digest);
@@ -3865,9 +4330,9 @@ impl Loader {
                 Err(err) => {
                     *failures = failures.saturating_add(1);
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
-                    self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
+                    self.note_listing_failure(&connection, part.unwrap_or_default(), &err, true);
                     let held = self.last_objects(&def.name, index, &identity);
-                    self.judge_unlisted_flags(&owner, &connection, entry, &held)
+                    self.judge_unlisted_flags(&owner, &connection, entry, (&held, &err))
                         .await;
                     self.build_partial = true;
                     prefixes = prefixes.max(PrefixMiss::of(entry.prefix.as_ref(), &held));
@@ -3891,6 +4356,9 @@ impl Loader {
                 {
                     if fresh {
                         self.build_fresh = self.build_fresh.saturating_add(1);
+                    }
+                    if info.modified.is_none() {
+                        self.build_modified = self.build_modified.max(cached.modified);
                     }
                     versions.push(Self::version_line(def, &connection, &info.key, &cached));
                     parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
@@ -3933,6 +4401,7 @@ impl Loader {
             kept: self.held_of(def).is_some(),
             flag_set: Some(def.name.clone()),
             owner: Some(def.label.clone()),
+            prefix_of: None,
             object: None,
         };
         self.note(def.label.clone(), problem);
@@ -3972,6 +4441,7 @@ impl Loader {
                     kept: self.held_of(def).is_some(),
                     flag_set: Some(owner.set_name.to_owned()),
                     owner: Some(owner.set_label.to_owned()),
+                    prefix_of: None,
                     object: None,
                 };
                 self.note(child_label(owner, kind, &id), problem);
@@ -4281,14 +4751,15 @@ impl Loader {
                 Err(err) => {
                     *failures = failures.saturating_add(1);
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
-                    self.note_listing_failure(&connection, part.unwrap_or_default(), &err);
+                    self.note_listing_failure(&connection, part.unwrap_or_default(), &err, true);
                     let id = (connection.clone(), part.unwrap_or_default().to_owned());
                     let read = entry.key.as_ref().and_then(|_| self.read_for(def, &id));
-                    if self.key_reads(&connection, read.as_ref()).await {
+                    if self.key_reads(&connection, read.as_ref(), true).await {
                         self.refusal_failures = self.refusal_failures.saturating_add(1);
                     } else {
                         let kept = self.held_of(def).is_some();
-                        self.note_unlisted_entry(owner, "segments", &id, kept);
+                        let prefix_of = entry.prefix.as_ref().map(|_| &err);
+                        self.note_unlisted_entry(owner, "segments", &id, (prefix_of, kept));
                     }
                     self.build_partial = true;
                     // every entry is listed and judged before the held provider is kept
@@ -4315,6 +4786,9 @@ impl Loader {
                     Box::pin(self.segments_file(owner, &connection, info, failures)).await
                 {
                     keyed |= copy.keyed;
+                    if info.modified.is_none() {
+                        self.build_modified = self.build_modified.max(copy.modified);
+                    }
                     versions.push(segments_key(&id, &copy.version));
                     definitions.extend(copy.doc.segments.iter().cloned());
                     read.push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
@@ -4570,7 +5044,7 @@ impl Loader {
             .find(|(file, _)| file.starts_with(&prefix))
             .map(|(file, problem)| {
                 let name = file.strip_prefix(&prefix).unwrap_or(file);
-                format!("{name}: {}", problem.reason)
+                format!("{}: {}", problem.prefix_of.unwrap_or(name), problem.reason)
             });
         let dropped = self
             .pass_problems
@@ -4614,6 +5088,7 @@ impl Loader {
                     kept,
                     flag_set: Some(def.name.clone()),
                     owner: None,
+                    prefix_of: None,
                     object: None,
                 },
             );
@@ -5323,6 +5798,11 @@ impl Loader {
             unread,
             degraded,
             incomplete: self.incomplete,
+            missed: if self.unlisted_entries.is_empty() {
+                Missed::Place
+            } else {
+                self.missed
+            },
             listing: match self.listing {
                 Listing::Read if self.round.refused() > 0 => Listing::Cut,
                 listed @ (Listing::Read | Listing::Cut | Listing::Failed) => listed,
@@ -5347,11 +5827,16 @@ impl Loader {
         out.unread = unread;
         out.degraded = degraded;
         out.incomplete = true;
+        out.missed = Missed::Place;
         out.coverage = Coverage::Part;
         out.listing = Listing::Failed;
         out.set_files = None;
         out.skipped.clear();
         out.report.incomplete.clone_from(&self.unlisted);
+        out.report
+            .incomplete_entries
+            .clone_from(&self.unlisted_entries);
+        out.report.start_cut = self.starting.any().then(|| self.starting.silent());
         let states = out.entries.iter().filter_map(|entry| entry.state.as_ref());
         // the segments do not come from the source that cannot be listed
         Self::refresh_segments(states.clone()).await;
@@ -5377,10 +5862,12 @@ impl Loader {
             });
         }
         PlaceReport {
+            start_cut: self.starting.any().then(|| self.starting.silent()),
             objects: Vec::new(),
             invalid_count: invalid.len(),
             invalid: invalid.into_values().collect(),
             incomplete: self.unlisted.clone(),
+            incomplete_entries: self.unlisted_entries.clone(),
             unread_files: self.unread_files.clone(),
             // the merge of the places says these
             ..PlaceReport::default()
@@ -5485,6 +5972,12 @@ impl Loader {
     }
 
     async fn pass_once(&mut self) -> PassReport {
+        let report = Box::pin(self.pass_body()).await;
+        self.reads.pass_ended();
+        report
+    }
+
+    async fn pass_body(&mut self) -> PassReport {
         self.advance_schedules().await;
         let mut failures = 0_usize;
         self.refusal_failures = 0;
@@ -5493,19 +5986,28 @@ impl Loader {
         self.touched.clear();
         self.listing_failures.clear();
         self.unlisted.clear();
+        self.unlisted_entries.clear();
         self.listing = Listing::Read;
         // a pass that was abandoned or panicked never handed this on
         self.listed_entry = Listed::Nothing;
         self.found_set_files = None;
+        self.forget_cut_copy();
         self.incomplete = false;
+        self.missed = Missed::Entries;
         self.round.begin();
+        self.starting.begin(&self.status);
+        self.reads.pass_began();
+        self.reached.clear();
+        self.unconfirmed.clear();
         self.collapsed.clear();
         let defs = Box::pin(self.discover(&mut failures)).await;
         let unlisted = self.nothing_listed();
         if let Some(report) = self.keep_published(failures).await {
             return report;
         }
+        self.narrow_restored(&defs).await;
         self.forget_keyed(&defs);
+        self.public_names = self.public_names_of(&defs).await;
         self.forget_places(self.places_of(&defs));
         Box::pin(self.prefetch(&defs)).await;
         let live_sets = self.note_live(&defs);
@@ -5598,6 +6100,32 @@ fn undefined_in(
         .collect()
 }
 
+/// Whether `object` is no file of the folder that an entry of `def` names, and was taken only because a prefix was
+/// once matched as a string (`team` took `team-secret/`).
+fn beside_folder(def: &SetDef, object: &ObjectRecord) -> bool {
+    let entries = if object.segments {
+        &def.segment_entries
+    } else {
+        &def.entries
+    };
+    let here =
+        |entry: &&Entry| *entry.connection.as_ref().unwrap_or(&def.connection) == object.connection;
+    let named = entries.iter().filter(here).any(|entry| {
+        entry.key.as_ref() == Some(&object.key)
+            || entry
+                .prefix
+                .as_ref()
+                .is_some_and(|prefix| object.key.starts_with(prefix.as_str()))
+    });
+    !named
+        && entries.iter().filter(here).any(|entry| {
+            entry
+                .prefix
+                .as_ref()
+                .is_some_and(|prefix| object.key.starts_with(prefix.trim_end_matches('/')))
+        })
+}
+
 /// A saved record as the lane of `key` restores it, none when it is not to be served. The bootstrap file is read
 /// before the copy: the keys of its `flags` block replace the saved ones before anything is served, and what was saved
 /// for key holders is not served without a key, only a pass may make the set public. A copy read under other `sources`
@@ -5673,10 +6201,14 @@ fn read_set_file(body: &[u8], key: &str) -> SetParsed {
                 | ConfigError::Many(_) => Refusal::Document(redact(&error)),
             })
         });
-    let file = match decoded {
+    let mut file = match decoded {
         Ok(file) => file,
         Err(reason) => return (Err(reason), None),
     };
+    let entries = file.flags.iter_mut().chain(&mut file.segments);
+    entries
+        .filter_map(|entry| entry.prefix.as_mut())
+        .for_each(semaffore_config::as_folder);
     // the merged public flag set is named `@public`: a name that breaks the rule must not reach it
     match check_set_file(&file, key) {
         Ok(()) => (Ok(file), None),
@@ -5714,5 +6246,15 @@ fn tell(file: &str, problem: &Problem) {
             serving = problem.serving(),
             "{MSG_NOT_USABLE}"
         );
+    }
+}
+
+/// The entry of a named key that the store did not describe.
+fn unseen(key: &str) -> ObjectInfo {
+    ObjectInfo {
+        key: key.to_owned(),
+        version: Version::new(""),
+        size: None,
+        modified: None,
     }
 }

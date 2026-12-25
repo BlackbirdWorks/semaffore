@@ -290,6 +290,7 @@ fn read_file(
         key: key.to_owned(),
         version: stamp(&meta),
         body,
+        modified: modified(&meta),
     })
 }
 
