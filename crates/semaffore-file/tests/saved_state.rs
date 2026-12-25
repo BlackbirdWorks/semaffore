@@ -171,7 +171,8 @@ fn a_write_the_file_system_refuses_as_too_large_is_tried_again() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let status = std::process::Command::new("sh")
+    // its output goes to pipes: the limit would cut a log file; a coverage profile it cannot write goes nowhere
+    let child = std::process::Command::new("sh")
         .args(["-c", "trap '' XFSZ; ulimit -f 1; exec \"$0\" \"$@\""])
         .arg(std::env::current_exe().unwrap())
         .args([
@@ -179,7 +180,12 @@ fn a_write_the_file_system_refuses_as_too_large_is_tried_again() {
             "a_write_the_file_system_refuses_as_too_large_is_tried_again",
         ])
         .env(CHILD, dir.path())
-        .status()
+        .env("LLVM_PROFILE_FILE", "/dev/null")
+        .output()
         .unwrap();
-    assert!(status.success());
+    assert!(
+        child.status.success(),
+        "{}",
+        String::from_utf8_lossy(&child.stdout)
+    );
 }
