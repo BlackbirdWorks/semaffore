@@ -259,6 +259,21 @@ fn segments(meter: &Meter, registry: &Arc<Registry>) {
             })
             .build();
     }
+    // semaphore `semaphore_segment_unsupported_format`
+    let read = Arc::clone(registry);
+    meter
+        .u64_observable_gauge("semaffore.segment.unsupported_format")
+        .with_unit("{segment}")
+        .with_description("Segments whose metadata format the relay does not support")
+        .with_callback(move |observer| {
+            for (connection, counts) in segment_counts(&read) {
+                observer.observe(
+                    counts.unsupported_format,
+                    &[KeyValue::new(CONNECTION, connection)],
+                );
+            }
+        })
+        .build();
     let read = Arc::clone(registry);
     meter
         .u64_observable_gauge("semaffore.segment.breakers")

@@ -508,9 +508,10 @@ fn segment_cases() -> Vec<Case> {
         Case {
             name: "a definition of a connection that is not there",
             files: segmented("  - {name: beta, connection: typo, mode: lookup}\n"),
-            code: 0,
+            code: 1,
             err: &[
-                "warning: a: dynamic segment definitions rejected: the connections cannot serve them, the others are applied (rejected: 1)",
+                "error: a: dynamic segment definitions rejected: the connections cannot serve them, the others are applied (rejected: 1)",
+                "error: segments/a.yaml: line 4: segments[0].connection: the connection cannot serve this definition",
             ],
         },
         Case {
@@ -620,7 +621,14 @@ async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
             .count();
         let at_root = BOOTSTRAP.replace("path: .", &format!("path: {root}"));
         let (accepts, invalid, logged) = Box::pin(relay_accepts(&at_root, sets)).await;
-        assert_eq!(accepts, case.code == 0, "{}: the relay", case.name);
+        // a rejected definition is the one problem the relay serves without: it starts, and a segment is missing
+        let served_without = logged.contains(REJECTED_DEFINITIONS);
+        assert_eq!(
+            accepts,
+            case.code == 0 || served_without,
+            "{}: the relay",
+            case.name
+        );
         for line in invalid.iter().filter(|line| line.contains("/flagsets/")) {
             // a set refused for one of its objects is listed under its own name; a check names the object, with
             // every fault of it
@@ -734,10 +742,10 @@ fn every_fault_rows() -> Vec<EveryFault> {
         EveryFault {
             name: "a definition of a connection that is not there",
             files: with_segments("  - {name: beta, connection: typo, mode: lookup}\n"),
-            code: 0,
+            code: 1,
             want: vec![
-                "warning: a: dynamic segment definitions rejected: the connections cannot serve them, the others are applied (rejected: 1)",
-                "warning: segs.yaml: line 4: segments[0].connection: the connection cannot serve this definition",
+                "error: a: dynamic segment definitions rejected: the connections cannot serve them, the others are applied (rejected: 1)",
+                "error: segs.yaml: line 4: segments[0].connection: the connection cannot serve this definition",
             ],
         },
     ]

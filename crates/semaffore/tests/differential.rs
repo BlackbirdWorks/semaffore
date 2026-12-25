@@ -2666,7 +2666,6 @@ async fn both_relays_tell_a_source_that_was_never_read_as_an_error() {
                 lines_of(&side, |message| {
                     message.starts_with("flag data: a flag source cannot be read")
                         || message.starts_with("flag data: a source could not be listed")
-                        || message.starts_with("a flag source could not be listed")
                 })
             };
             wait_for("the refused source", String::new, async || {

@@ -2859,11 +2859,18 @@ async fn a_segments_prefix_that_cannot_be_listed_is_told() {
             "{}: /info",
             case.name
         );
+        // semaphore's line with its fields
         assert_eq!(
-            logs.lines_with("a flag source could not be listed"),
-            1,
-            "{}: log",
-            case.name
+            (
+                logs.lines_with(
+                    "flag data: a source could not be listed, its flag sets stay as they are"
+                ),
+                logs.lines_with("source=c0/seg/ reason=\"unavailable\" detail="),
+            ),
+            (1, 1),
+            "{}: log: {}",
+            case.name,
+            logs.text()
         );
         rig.stopped().await;
     }

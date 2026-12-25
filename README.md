@@ -302,6 +302,7 @@ the metrics are exported; requests only add to counters. Attributes hold names o
 | `semaffore.segment.cache_hits` | counter | `{lookup}` | `semaphore.segment.connection` | Those answered from the memory of the relay |
 | `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookup calls and snapshot pulls; not the failed background reads of held sets |
 | `semaffore.log.lines.dropped` | counter | `{line}` | | Log lines dropped because the queue of the log writer was full |
+| `semaffore.segment.unsupported_format` | gauge | `{segment}` | `semaphore.segment.connection` | Segments whose metadata `format` the relay does not support (semaphore `semaphore_segment_unsupported_format`) |
 | `semaffore.segment.breakers` | gauge | `{segment}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state` (`closed`, `open`, `half_open`) | Lookup segments by the state of their circuit breaker |
 
 A segment that several flag sets hold is counted once. The three counters are kept by the connection, so a reload does
@@ -487,8 +488,9 @@ warning: flags/search.yaml: unknown key ranking.defaultRul is ignored
 
 It tells the problems of the flag set files and of the files they name, the flag set files that lose a name, API key
 or public flag key to another one (both as `/info` lists them), and, as warnings, the keys that are ignored and the
-OpenTelemetry settings that are not supported. A rule that uses a segment nobody defines and a segment definition that
-is rejected are warnings, in the words of the start. A file that does not decode has each flag and each segment definition judged on its own,
+OpenTelemetry settings that are not supported. A rule that uses a segment nobody defines is a warning, in the words
+of the start. A segment definition that its connection cannot serve is a problem (exit code 1), although the start
+serves the rest and only warns: the segment would be silently missing. A file that does not decode has each flag and each segment definition judged on its own,
 so a fault of one hides no fault of another; the files that a refused flag set file names are looked at too. A rejected
 definition is also told by its file, line and key path. A file may still have more faults than are told: at most 20 of
 one flag, definition or flag set file (a line says when there are more), a flag or definition with a value that does not

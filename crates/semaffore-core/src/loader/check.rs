@@ -198,7 +198,8 @@ impl Loader {
             }));
         }
         for (set, rejected) in &self.told_rejected {
-            found.insert(Finding::warning(
+            // the start serves the rest, but a segment is silently missing: a problem to a check
+            found.insert(Finding::problem(
                 set,
                 format!("{REJECTED_DEFINITIONS} (rejected: {rejected})"),
             ));
@@ -474,7 +475,7 @@ impl Loader {
                     let text = format!(
                         "{line}segments[{index}].connection: the connection cannot serve this definition"
                     );
-                    Finding::warning(&file, text)
+                    Finding::problem(&file, text)
                 });
             return unknown(&file, &keys).chain(refused).collect();
         }

@@ -335,6 +335,8 @@ pub struct ConnectionCounts {
     pub open: u64,
     /// As [`ConnectionCounts::closed`].
     pub half_open: u64,
+    /// Segments whose metadata format is not read, each name once (semaphore `UnsupportedFormat`).
+    pub unsupported_format: u64,
 }
 
 /// The counts of the dynamic segments of `sets`, by connection name. A segment that several flag sets hold is counted
@@ -351,9 +353,13 @@ pub fn connection_counts<'a>(
 ) -> BTreeMap<String, ConnectionCounts> {
     let mut found: BTreeMap<String, ConnectionCounts> = BTreeMap::new();
     let mut seen = HashSet::new();
+    let mut unsupported: HashSet<(&str, &str)> = HashSet::new();
     for segments in sets {
-        for seg in segments.lookups.values() {
+        for (name, seg) in &segments.lookups {
             let counts = entry(&mut found, &seg.spec.connection, &seg.state);
+            if seg.unsupported.load(Ordering::Acquire) {
+                unsupported.insert((&seg.spec.connection, name));
+            }
             if let Some(breaker) = &seg.breaker
                 && seen.insert(Arc::as_ptr(seg))
             {
@@ -365,8 +371,16 @@ pub fn connection_counts<'a>(
                 *slot = slot.saturating_add(1);
             }
         }
-        for snap in segments.snapshots.values() {
+        for (name, snap) in &segments.snapshots {
             entry(&mut found, &snap.spec.connection, &snap.state);
+            if snap.unsupported.load(Ordering::Acquire) {
+                unsupported.insert((&snap.spec.connection, name));
+            }
+        }
+    }
+    for (connection, _) in unsupported {
+        if let Some(counts) = found.get_mut(connection) {
+            counts.unsupported_format = counts.unsupported_format.saturating_add(1);
         }
     }
     found

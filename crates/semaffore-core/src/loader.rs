@@ -162,6 +162,7 @@ fn told_as<'a>(name: &'a str, problem: &'a Problem) -> (&'a str, String) {
 
 // what the pass warns of the segments of a flag set it serves; `check` says the same words
 const UNDEFINED_SEGMENT: &str = "the rule uses a segment that is not defined: it matches nobody";
+const NOT_LISTED: &str = "flag data: a source could not be listed, its flag sets stay as they are";
 /// semaphore `noteIncomplete`, for a place that was never read.
 const NEVER_READ: &str = "flag data: a flag source cannot be read and has never been read: the relay is not ready until it is read once (check the access of its connection)";
 const REJECTED_DEFINITIONS: &str = "dynamic segment definitions rejected: the connections cannot serve them, the others are applied";
@@ -4939,18 +4940,12 @@ impl Loader {
     /// warning (semaphore `noteIncomplete`).
     fn tell_listing_failures(&mut self) {
         if self.listing_failures != self.told_listing {
-            for (index, (connection, text)) in self.listing_failures.iter().enumerate() {
-                match self
-                    .unlisted
-                    .get(index)
-                    .filter(|place| self.never_read(&place.source))
-                {
-                    Some(place) => {
-                        tracing::error!(source = %place.source, reason = place.code, detail = %text, "{NEVER_READ}");
-                    }
-                    None => {
-                        tracing::warn!(connection = %connection, error = %text, "a flag source could not be listed, its flag sets stay as they are");
-                    }
+            // the two lists are filled together
+            for (place, (_, text)) in self.unlisted.iter().zip(&self.listing_failures) {
+                if self.never_read(&place.source) {
+                    tracing::error!(source = %place.source, reason = place.code, detail = %text, "{NEVER_READ}");
+                } else {
+                    tracing::warn!(source = %place.source, reason = place.code, detail = %text, "{NOT_LISTED}");
                 }
             }
             self.told_listing.clone_from(&self.listing_failures);
