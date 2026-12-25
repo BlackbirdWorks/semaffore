@@ -38,10 +38,12 @@ use semaffore_rules::SegmentTerm;
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use tokio::sync::watch;
+use tracing::Instrument as _;
 
 use crate::cache::{
     BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache, definition_id, set_id,
 };
+use crate::inprocess::InProcess;
 use crate::lanes::{
     self, Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listed, Listing, Missed,
     RestoredLane, Unkept,
@@ -49,8 +51,8 @@ use crate::lanes::{
 use crate::poll::Waiter;
 use crate::refresh::PlaceMap;
 use crate::report::{
-    ContentDigest, IncompleteSource, InvalidFile, PlaceReport, ServedObject, UnknownSummary,
-    UnreadFiles,
+    ContentDigest, FileStates, IncompleteSource, InvalidFile, PlaceReport, ServedObject,
+    UnknownSummary, UnreadFiles,
 };
 use crate::round::{Long, Round};
 use crate::segments::{FileId, SegmentSetup, effective};
@@ -779,7 +781,9 @@ pub(crate) fn tell_unknown(objects: &BTreeMap<&str, &UnknownFields>, told: &mut 
             continue;
         }
         if count > 0 {
-            tracing::warn!(kind, count, fields = ?fields, "unknown fields in flag files and segments files");
+            // a log field holds no list: the value is the JSON text of one
+            let listed = serde_json::to_string(&fields).unwrap_or_default();
+            tracing::warn!(kind, count, fields = %listed, "unknown fields in flag files and segments files");
         } else {
             tracing::info!(
                 kind,
@@ -1495,6 +1499,8 @@ pub struct Loader {
     /// What it could not: a place, or a request that the limit refused, makes it [`Missed::Place`].
     missed: Missed,
     listing_failures: Vec<ListingFailure>,
+    // when the pass that runs started, none without a clock
+    started: Option<jiff::Timestamp>,
     /// The keys the listings of this pass held, for the span of the pass (`semaphore.flagsource.listed`).
     listed_keys: usize,
     /// What the span of the next pass links to: the checks that asked for it.
@@ -1551,6 +1557,8 @@ pub struct Loader {
     build_modified: Option<jiff::Timestamp>,
     // where each flag set lives, told to the gate of the checks that clients ask for
     place_map: Option<Arc<PlaceMap>>,
+    // what the in-process providers are refused, for the line of an applied change
+    in_process: Option<Arc<InProcess>>,
     // set on the loader of a lane: it hands what it serves to the gather instead of storing it
     lane: Option<LaneLink>,
     // what the last pass of a lane ended with, until the lane takes it to deliver it
@@ -1704,6 +1712,7 @@ impl Loader {
             incomplete: false,
             missed: Missed::Entries,
             listing_failures: Vec::new(),
+            started: None,
             listed_keys: 0,
             causes: Vec::new(),
             changed_sets: 0,
@@ -1727,6 +1736,7 @@ impl Loader {
             refusal_failures: 0,
             build_modified: None,
             place_map: None,
+            in_process: None,
             lane: None,
             outbox: None,
             reload: None,
@@ -1762,7 +1772,8 @@ impl Loader {
                 self.place_map.clone(),
                 order,
             )
-            .with_clock(self.clock.clone()),
+            .with_clock(self.clock.clone())
+            .with_in_process(self.in_process.clone()),
         );
         let merge = Arc::downgrade(&gather);
         self.status.on_bound(move || {
@@ -1843,6 +1854,14 @@ impl Loader {
     /// Told when a read that a pass left running has ended.
     pub(crate) fn slow_read_ended(&self) -> Arc<tokio::sync::Notify> {
         self.reads.woken()
+    }
+
+    /// Say after each applied change how many flags of the changed flag sets the in-process providers are refused
+    /// (`server.inProcessEvaluation`); without one nothing is said.
+    #[must_use]
+    pub fn with_in_process(mut self, in_process: Option<Arc<InProcess>>) -> Self {
+        self.in_process = in_process;
+        self
     }
 
     /// The clock that dates what `/info` reports about the passes; without one no time is reported.
@@ -5313,7 +5332,9 @@ impl Loader {
             span: Some(span),
             abandoned,
         };
-        let report = Box::pin(self.pass_once()).await;
+        // the lines of the pass carry the ids of its own root span
+        let ids = crate::trace::ids_span(open.span.as_ref().and_then(|s| s.trace().link()));
+        let report = Box::pin(self.pass_once().instrument(ids)).await;
         if let Some(mut span) = open.span.take() {
             if span.is_recording() {
                 self.describe_pass(&mut span, report.failures > 0);
@@ -5837,6 +5858,8 @@ impl Loader {
             .incomplete_entries
             .clone_from(&self.unlisted_entries);
         out.report.start_cut = self.starting.any().then(|| self.starting.silent());
+        out.report.listing_error = self.listing_failure();
+        out.report.started = self.started;
         let states = out.entries.iter().filter_map(|entry| entry.state.as_ref());
         // the segments do not come from the source that cannot be listed
         Self::refresh_segments(states.clone()).await;
@@ -5848,6 +5871,37 @@ impl Loader {
         self.end_round();
         self.outbox = Some(out);
         Some(report)
+    }
+
+    /// The first listing that failed, in the words of its log line.
+    fn listing_failure(&self) -> Option<String> {
+        let first = self.listing_failures.first();
+        first.map(|(connection, text)| format!("cannot list {connection}: {text}"))
+    }
+
+    /// The states of the files that have a problem, each file once however many flag sets name it.
+    fn file_states(&self) -> FileStates {
+        let mut states = FileStates::default();
+        let mut seen: BTreeSet<&ObjectId> = BTreeSet::new();
+        for problem in self.pass_problems.values() {
+            // an entry that cannot be listed is not a file
+            let Some((_, id)) = &problem.object else {
+                continue;
+            };
+            if !seen.insert(id) {
+                continue;
+            }
+            let count = if problem.kind.is_invalid() || problem.kind == ProblemKind::Empty {
+                &mut states.invalid
+            } else if problem.kept {
+                &mut states.stale
+            } else {
+                &mut states.missing
+            };
+            *count = count.saturating_add(1);
+            states.kept = states.kept.saturating_add(usize::from(problem.kept));
+        }
+        states
     }
 
     /// What is wrong with the files of this place.
@@ -5863,7 +5917,10 @@ impl Loader {
         }
         PlaceReport {
             start_cut: self.starting.any().then(|| self.starting.silent()),
+            listing_error: self.listing_failure(),
+            started: self.started,
             objects: Vec::new(),
+            states: self.file_states(),
             invalid_count: invalid.len(),
             invalid: invalid.into_values().collect(),
             incomplete: self.unlisted.clone(),
@@ -5947,7 +6004,11 @@ impl Loader {
 
     /// Prepare the next scheduled dates of the files this loader holds, so that no request has to.
     async fn advance_schedules(&mut self) {
-        let now = self.prepare_from();
+        // one reading of the clock for the pass: its start, and the time flags are made ready from
+        self.started = self.clock.as_ref().map(|clock| clock.now());
+        let now = self
+            .started
+            .map_or(i128::MIN, jiff::Timestamp::as_nanosecond);
         let served = self
             .good
             .values_mut()

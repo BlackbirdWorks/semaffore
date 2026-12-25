@@ -1086,6 +1086,10 @@ fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
         assert!(matched, "{}: {got:?}\n{}", case.name, relay.output());
         assert_eq!(status(port, "/readyz"), Some(200), "{}", case.name);
         assert_eq!(invalid(), refused, "{}", case.name);
+        // the log is written by a thread of its own: wait for the lines
+        if case.warned > 0 {
+            assert!(relay.has_logged_times(PUBLIC, case.warned), "{}", case.name);
+        }
         let output = relay.output();
         assert_eq!(
             output.matches(PUBLIC).count(),
@@ -1318,7 +1322,9 @@ fn a_sighup_after_the_stop_signal_is_not_read() {
     relay.signal("HUP");
     relay.signal("TERM");
     assert_eq!(relay.code(), Some(1));
-    assert!(!relay.output().contains("reload"), "{}", relay.output());
+    // the line of the first applied change is no reload of the bootstrap file
+    let output = relay.output().replace("runtime reload", "");
+    assert!(!output.contains("reload"), "{output}");
 }
 
 /// The environment of a row, as the binary would read it.
@@ -1572,6 +1578,8 @@ fn the_start_log_names_the_allocator() {
     } else {
         "\"allocator\":\"mimalloc\""
     };
+    // the log is written by a thread of its own: wait for the line
+    assert!(relay.has_logged(want), "{want} in {}", relay.output());
     let output = relay.output();
     assert!(output.contains(want), "{want} in {output}");
 }
@@ -2652,6 +2660,12 @@ fn the_start_says_what_telemetry_is_on() {
         let env: Vec<(&str, &str)> = env.iter().map(|(n, v)| (*n, v.as_str())).collect();
         let mut relay = Relay::start(site.dir.path(), &[], &env);
         assert!(ready(&mut relay, port), "{}: {}", case.name, relay.output());
+        // the log is written by a thread of its own: wait for the line
+        assert!(
+            relay.has_logged("\"message\":\"OpenTelemetry\""),
+            "{}",
+            case.name
+        );
         let output = relay.output();
         let line = output
             .lines()
@@ -2879,6 +2893,14 @@ fn info_says_which_exporters_run_and_holds_no_value_of_a_variable() {
             "{}: {got}",
             case.name
         );
+        // the log is written by a thread of its own: wait for the line
+        if case.failed.is_some() {
+            assert!(
+                relay.has_logged("exporter cannot be built"),
+                "{}",
+                case.name
+            );
+        }
         let output = relay.output();
         let errors: Vec<&str> = output
             .lines()
@@ -2900,6 +2922,66 @@ fn info_says_which_exporters_run_and_holds_no_value_of_a_variable() {
                 "{}: {answer}",
                 case.name
             );
+        }
+    }
+}
+
+/// The running relay joins its S3 client and its meter provider: a listing of a flag source is in the exported
+/// `http.client.request.duration` (Go `otelhttp` on the S3 transport).
+#[test]
+fn an_s3_call_is_in_the_exported_client_duration_metric() {
+    let store = TcpListener::bind("127.0.0.1:0").unwrap();
+    let s3 = format!("http://{}", store.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in store.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let mut head = [0; 4096];
+            let _ = stream.read(&mut head);
+            let body = "<ListBucketResult></ListBucketResult>";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    let collector = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", collector.local_addr().unwrap());
+    let (exports, exported) = mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in collector.incoming() {
+            let Ok(mut stream) = stream else { break };
+            let _ = exports.send(export(&mut stream));
+        }
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("bootstrap.yaml");
+    std::fs::write(
+        &config,
+        format!(
+            "version: 2\nconnections:\n  store: {{type: s3, bucket: b, region: us-east-1, endpoint: \"{s3}\", pathStyle: true, \
+             credentials: {{type: static, accessKeyId: {{fromEnv: ANY}}, secretAccessKey: {{fromEnv: ANY}}}}}}\n\
+             flagSets:\n  sources:\n    - {{connection: store, prefix: flagsets/}}\ncacheDir: {}\n\
+             server:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{}\"}}\n\
+             observability:\n  tracing: {{otlpEndpoint: \"{endpoint}\"}}\n",
+            dir.path().join("cache").display(),
+            free_port(),
+        ),
+    )
+    .unwrap();
+    let env = [
+        ("SEMAPHORE_CONFIG", config.to_str().unwrap()),
+        ("ANY", "any"),
+        ("OTEL_METRIC_EXPORT_INTERVAL", "100"),
+    ];
+    let relay = Relay::start(dir.path(), &[], &env);
+    // one bound for the whole wait: other exports keep coming while the metric is missing
+    let deadline = Instant::now() + scaled(BOUND);
+    loop {
+        let request = exported.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+        let request = request.unwrap_or_else(|_| panic!("no export: {}", relay.output()));
+        if holds(&request, b"http.client.request.duration") {
+            break;
         }
     }
 }

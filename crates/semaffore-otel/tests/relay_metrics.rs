@@ -1,0 +1,408 @@
+//! The state of the relay as metrics, read through the in-memory exporter.
+
+#![cfg(test)]
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Duration;
+
+use jiff::Timestamp;
+use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
+use semaffore_config::{Layout, MissingKey, SegmentOnError};
+use semaffore_core::calls::Call;
+use semaffore_core::flush::{FlushSettings, Flusher};
+use semaffore_core::report::{LoadReport, SetReport, SourceReport};
+use semaffore_core::rulefail::MAX_FLAG_SERIES;
+use semaffore_core::segments::{LookupSpec, Normalize, Segments, Stores};
+use semaffore_core::state::{FlagSetState, LineDrops, Registry, SegmentsHandle, Snapshot, Status};
+use semaffore_core::trace::Trace;
+use semaffore_core::usage::{UsageError, UsageLedger};
+use semaffore_eval::{Clock, RuleFailure};
+use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, MemoryUsageSink};
+
+struct Epoch;
+
+impl Clock for Epoch {
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+}
+
+fn labels<'a>(attributes: impl Iterator<Item = &'a opentelemetry::KeyValue>) -> String {
+    let mut labels: Vec<String> = attributes.map(|label| label.value.to_string()).collect();
+    labels.sort();
+    labels.join(",")
+}
+
+fn exported(metrics: &RuntimeMetrics, exporter: &InMemoryMetricExporter) -> BTreeMap<String, u64> {
+    exporter.reset();
+    assert!(metrics.meter_provider().force_flush().is_ok());
+    let mut found = BTreeMap::new();
+    for batch in exporter.get_finished_metrics().unwrap_or_default() {
+        for metric in batch.scope_metrics().flat_map(ScopeMetrics::metrics) {
+            let points: Vec<(String, u64)> = match metric.data() {
+                AggregatedMetrics::U64(MetricData::Gauge(gauge)) => gauge
+                    .data_points()
+                    .map(|point| (labels(point.attributes()), point.value()))
+                    .collect(),
+                AggregatedMetrics::U64(MetricData::Sum(sum)) => sum
+                    .data_points()
+                    .map(|point| (labels(point.attributes()), point.value()))
+                    .collect(),
+                AggregatedMetrics::F64(MetricData::Gauge(gauge)) => gauge
+                    .data_points()
+                    // the ages of this test are whole seconds
+                    .map(|point| {
+                        let text = format!("{}={}", labels(point.attributes()), point.value());
+                        (text, 0)
+                    })
+                    .collect(),
+                _ => continue,
+            };
+            for (labels, value) in points {
+                found.insert(format!("{} {labels}", metric.name()), value);
+            }
+        }
+    }
+    found.retain(|name, _| name.starts_with("semaffore."));
+    found
+}
+
+/// The attribute names of each metric of the last export, as `metric key,key`.
+fn names(exporter: &InMemoryMetricExporter) -> BTreeSet<String> {
+    let joined = |attributes: &mut dyn Iterator<Item = &opentelemetry::KeyValue>| {
+        let mut keys: Vec<&str> = attributes.map(|label| label.key.as_str()).collect();
+        keys.sort_unstable();
+        keys.join(",")
+    };
+    let mut found = BTreeSet::new();
+    for batch in exporter.get_finished_metrics().unwrap_or_default() {
+        for metric in batch.scope_metrics().flat_map(ScopeMetrics::metrics) {
+            let keys: Vec<String> = match metric.data() {
+                AggregatedMetrics::U64(MetricData::Gauge(gauge)) => gauge
+                    .data_points()
+                    .map(|point| joined(&mut point.attributes()))
+                    .collect(),
+                AggregatedMetrics::U64(MetricData::Sum(sum)) => sum
+                    .data_points()
+                    .map(|point| joined(&mut point.attributes()))
+                    .collect(),
+                AggregatedMetrics::F64(MetricData::Gauge(gauge)) => gauge
+                    .data_points()
+                    .map(|point| joined(&mut point.attributes()))
+                    .collect(),
+                _ => continue,
+            };
+            let name = metric.name();
+            let of_relay = keys.iter().map(|keys| format!("{name} {keys}"));
+            found.extend(of_relay.filter(|text| text.starts_with("semaffore.")));
+        }
+    }
+    found
+}
+
+fn want(rows: &[(&str, u64)]) -> BTreeMap<String, u64> {
+    rows.iter()
+        .map(|(name, value)| ((*name).to_owned(), *value))
+        .collect()
+}
+
+/// One place that passed 90 s before the clock of the export, and one that never did.
+fn two_places() -> LoadReport {
+    LoadReport {
+        sources: vec![
+            SourceReport {
+                source: "control/flagsets/".to_owned(),
+                passes: 3,
+                failures: 2,
+                last_pass: Some(Timestamp::from_second(-90).unwrap()),
+                ..SourceReport::default()
+            },
+            SourceReport {
+                source: "$bootstrap/".to_owned(),
+                failures: 1,
+                ..SourceReport::default()
+            },
+        ],
+        ..LoadReport::default()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_state_of_the_relay_is_exported() {
+    let settings = Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: None,
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+        variables: Variables::default(),
+    };
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &settings,
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    sink.script([Err(UsageError::ReadOnly)]);
+    let flusher = Arc::new(Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        sink,
+        FlushSettings::default(),
+    ));
+    let registry = Arc::new(Registry::new());
+    let status = Arc::new(Status::new());
+    status.set_adapters(Stores(BTreeMap::new()), Some(Arc::clone(&flusher)));
+    status.set_line_drops(LineDrops::new(Arc::new(|| 7)));
+    metrics.observe_relay(&registry, &status, Arc::new(Epoch));
+
+    // before the first pass there is no age
+    let start = [
+        ("semaffore.log.lines.dropped ", 7),
+        ("semaffore.flagsets.refused ", 0),
+        ("semaffore.flagsets.served ", 0),
+        ("semaffore.reloads.rejected ", 0),
+        ("semaffore.usage.lost usage,valkey", 0),
+        ("semaffore.usage.queued usage,valkey", 0),
+    ];
+    assert_eq!(exported(&metrics, &exporter), want(&start));
+
+    let mut report = two_places();
+    report.place.invalid_count = 4;
+    report.sets = vec![SetReport {
+        name: "main".to_owned(),
+        flags: 1,
+        rejected: 0,
+        api_keys: 1,
+        segments: None,
+    }];
+    status.publish_report(report);
+    status.count_rejected_reload(Timestamp::UNIX_EPOCH);
+    ledger
+        .retain("main", std::iter::once("banner"))
+        .count("banner", 1);
+    flusher.flush(&ManualWaiter::new()).await;
+    let failure = [RuleFailure {
+        rule_index: 0,
+        limit: false,
+    }];
+    let log = registry.rule_failure_log();
+    log.note("main", "banner", &failure);
+    log.note("main", "banner", &failure);
+
+    let after = [
+        ("semaffore.log.lines.dropped ", 7),
+        ("semaffore.flagsets.refused ", 4),
+        ("semaffore.flagsets.served ", 1),
+        ("semaffore.flagsource.last_pass.age control/flagsets/=90", 0),
+        ("semaffore.flagsource.passes $bootstrap/,failed", 1),
+        ("semaffore.flagsource.passes control/flagsets/,failed", 2),
+        ("semaffore.flagsource.passes $bootstrap/,ok", 0),
+        ("semaffore.flagsource.passes control/flagsets/,ok", 3),
+        ("semaffore.reloads.rejected ", 1),
+        ("semaffore.rules.failures banner,main", 2),
+        ("semaffore.usage.lost usage,valkey", 0),
+        ("semaffore.usage.queued usage,valkey", 1),
+    ];
+    assert_eq!(exported(&metrics, &exporter), want(&after));
+    let named = [
+        "semaffore.flagsets.refused ",
+        "semaffore.flagsets.served ",
+        "semaffore.flagsource.last_pass.age semaphore.flagsource.source",
+        "semaffore.flagsource.passes semaphore.flagsource.result,semaphore.flagsource.source",
+        "semaffore.log.lines.dropped ",
+        "semaffore.reloads.rejected ",
+        "semaffore.rules.failures semaphore.flag.name,semaphore.flagset.name",
+        "semaffore.usage.lost semaphore.exporter.kind,semaphore.exporter.name",
+        "semaffore.usage.queued semaphore.exporter.kind,semaphore.exporter.name",
+    ];
+    assert_eq!(names(&exporter), named.map(str::to_owned).into());
+
+    // at the cap: the flags over it share one series
+    for flag in 0..=MAX_FLAG_SERIES {
+        log.note("main", &format!("f{flag}"), &failure);
+    }
+    let found = exported(&metrics, &exporter);
+    let rules: Vec<(&String, &u64)> = found
+        .iter()
+        .filter(|(name, _)| name.starts_with("semaffore.rules.failures"))
+        .collect();
+    assert_eq!(rules.len(), MAX_FLAG_SERIES + 1, "{rules:?}");
+    assert_eq!(found["semaffore.rules.failures true"], 2);
+}
+
+/// The durations of the calls to the stores, under the names of the client libraries of semaphore.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_calls_to_the_stores_are_timed() {
+    let settings = Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: None,
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+        variables: Variables::default(),
+    };
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &settings,
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let timer = metrics.call_timer();
+    let took = Duration::from_millis(3);
+    let http = |status| Call::Http {
+        method: "GET",
+        status,
+        scheme: "https",
+        host: "store.example",
+        port: None,
+    };
+    timer.ran(&http(Some(200)), took);
+    timer.ran(&http(None), took);
+    timer.ran(&Call::Command { failed: false }, took);
+    timer.ran(&Call::Command { failed: true }, took);
+    metrics.meter_provider().force_flush().unwrap();
+    let mut got = BTreeMap::new();
+    for batch in exporter.get_finished_metrics().unwrap() {
+        for metric in batch.scope_metrics().flat_map(ScopeMetrics::metrics) {
+            match metric.data() {
+                AggregatedMetrics::F64(MetricData::Histogram(histogram)) => {
+                    for point in histogram.data_points() {
+                        let key = format!("{}|{}", metric.name(), labels(point.attributes()));
+                        got.insert(key, point.count());
+                    }
+                }
+                AggregatedMetrics::U64(MetricData::Sum(sum))
+                    if metric.name() == "valkey_command_errors" =>
+                {
+                    for point in sum.data_points() {
+                        got.insert(metric.name().to_owned(), point.value());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let want = want(&[
+        (
+            "http.client.request.duration|200,GET,https,store.example",
+            1,
+        ),
+        ("http.client.request.duration|GET,https,store.example", 1),
+        ("valkey_command_duration_seconds|", 2),
+        ("valkey_command_errors", 1),
+    ]);
+    assert_eq!(got, want);
+}
+
+/// The segment counts are by connection, and a segment that two flag sets hold is counted once.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_segment_counts_are_exported_by_connection() {
+    let settings = Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: None,
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+        variables: Variables::default(),
+    };
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &settings,
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let store = Arc::new(MemoryStore::new());
+    store.put_set("key-of-held", &["alice"]);
+    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
+    segments.add_store("main-valkey", Arc::<MemoryStore>::clone(&store));
+    segments.add_lookup(
+        "held",
+        LookupSpec {
+            connection: "main-valkey".to_owned(),
+            layout: Layout::Set,
+            key: "key-of-held".to_owned(),
+            missing: MissingKey::NotMember,
+            on_error: SegmentOnError::NotMember,
+            normalize: Normalize::None,
+            ttl: Duration::from_secs(30),
+            negative_ttl: Duration::from_secs(5),
+            max_entries: 10,
+            shards: 1,
+            hold: false,
+            meta_key: None,
+            version_key: None,
+            interval: Duration::from_secs(5),
+        },
+    );
+    let segments = Arc::new(segments);
+    let registry = Arc::new(Registry::new());
+    let flag_sets = ["one", "two"].map(|name| {
+        FlagSetState::shared(
+            name.to_owned(),
+            Vec::new(),
+            (Arc::default(), Arc::default()),
+            String::new(),
+            registry.rule_failure_log(),
+        )
+        .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))))
+    });
+    registry.store(Snapshot::new(flag_sets.into()));
+    metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(Epoch));
+    let of_segments = || {
+        let mut found = exported(&metrics, &exporter);
+        found.retain(|name, _| name.starts_with("semaffore.segment."));
+        found
+    };
+    let rows = |lookups, hits, errors, closed, open| {
+        want(&[
+            ("semaffore.segment.lookups main-valkey", lookups),
+            ("semaffore.segment.cache_hits main-valkey", hits),
+            ("semaffore.segment.store_errors main-valkey", errors),
+            ("semaffore.segment.breakers closed,main-valkey", closed),
+            ("semaffore.segment.breakers half_open,main-valkey", 0),
+            ("semaffore.segment.breakers main-valkey,open", open),
+        ])
+    };
+
+    assert_eq!(of_segments(), rows(0, 0, 0, 1, 0));
+    let named = [
+        "semaffore.segment.breakers semaphore.segment.breaker.state,semaphore.segment.connection",
+        "semaffore.segment.cache_hits semaphore.segment.connection",
+        "semaffore.segment.lookups semaphore.segment.connection",
+        "semaffore.segment.store_errors semaphore.segment.connection",
+    ];
+    let mut found = names(&exporter);
+    found.retain(|name| name.starts_with("semaffore.segment."));
+    assert_eq!(found, named.map(str::to_owned).into());
+    for _ in 0..3 {
+        segments
+            .prefetch_traced(&[("held", "alice")], &Trace::off())
+            .await;
+    }
+    assert_eq!(of_segments(), rows(3, 2, 0, 1, 0));
+    store.set_down(true);
+    for id in ["b", "c", "d", "e", "f"] {
+        segments
+            .prefetch_traced(&[("held", id)], &Trace::off())
+            .await;
+    }
+    assert_eq!(of_segments(), rows(8, 2, 5, 0, 1));
+}

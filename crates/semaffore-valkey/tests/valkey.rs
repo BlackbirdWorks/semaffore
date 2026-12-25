@@ -3871,3 +3871,43 @@ async fn metadata_and_version_reads_of_a_store_that_goes_away_are_unavailable() 
         assert_eq!(got, Some(StoreError::Unavailable), "{name}");
     }
 }
+
+/// The calls told to the relay's timer; its clock moves 5 ms each time it is read, so each call takes 5 ms.
+#[derive(Debug, Default)]
+struct Told(std::sync::Mutex<Vec<String>>, std::sync::atomic::AtomicU32);
+
+impl semaffore_core::calls::CallTimer for Told {
+    fn now(&self) -> Duration {
+        Duration::from_millis(5)
+            .saturating_mul(self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+    }
+
+    fn ran(&self, call: &semaffore_core::calls::Call<'_>, took: Duration) {
+        assert_eq!(took, Duration::from_millis(5), "{call:?}");
+        self.0.lock().unwrap().push(format!("{call:?}"));
+    }
+}
+
+/// Go `valkeyotel`: each command or pipeline of a lookup is timed.
+#[tokio::test]
+async fn each_call_of_a_lookup_is_timed() {
+    let server = Server::start("timed").await;
+    let told = Arc::new(Told::default());
+    let options = GlideOptions::default();
+    options.pass_trace.calls().set(Arc::<Told>::clone(&told));
+    let store = connect(&[server.address()], "", &options).await;
+    let segments = segments(store, DEFS);
+    told.0.lock().unwrap().clear();
+    state(&segments, "s", "alice").await;
+    assert_eq!(*told.0.lock().unwrap(), ["Command { failed: false }"]);
+
+    // an error reply of one command of a pipeline fails the call, as it does the span
+    server.cli(&[
+        "SET",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "x",
+    ]);
+    told.0.lock().unwrap().clear();
+    state(&segments, "s", "bob").await;
+    assert_eq!(*told.0.lock().unwrap(), ["Command { failed: true }"]);
+}

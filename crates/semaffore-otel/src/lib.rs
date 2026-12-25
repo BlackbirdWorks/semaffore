@@ -7,6 +7,7 @@
 pub mod export_state;
 mod metrics;
 mod propagator;
+mod relay_metrics;
 mod resource;
 mod sampler;
 mod tracer;

@@ -9,6 +9,7 @@
 //! `modules/core/segment` and `resolver` -> [`segments`].
 
 pub mod cache;
+pub mod calls;
 pub mod changes;
 pub mod evaluation;
 pub mod events;

@@ -263,6 +263,8 @@ where
             });
             Request::from_parts(parts, Body::new(body))
         };
+        // the access log takes the IDs of the lines of a request from the handle above, after the key check: nothing is
+        // built here for a request that may write no line
         let future = self.inner.call(request);
         unanswered.span = Some(span);
         Box::pin(async move {

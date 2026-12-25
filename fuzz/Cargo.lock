@@ -2940,6 +2940,7 @@ dependencies = [
  "reqwest",
  "semaffore-config",
  "semaffore-core",
+ "semaffore-eval",
  "semaffore-stream",
  "thiserror 2.0.21",
  "tokio",
