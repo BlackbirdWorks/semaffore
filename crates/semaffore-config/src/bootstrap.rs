@@ -1213,7 +1213,7 @@ impl Bootstrap {
     /// ```
     /// use semaffore_config::Bootstrap;
     ///
-    /// assert_eq!(Bootstrap::read_faults("flags: 1\nflagSets: 2\n").len(), 2);
+    /// assert_eq!(Bootstrap::read_faults("version: 2\nflags: 1\nflagSets: 2\n").len(), 2);
     /// ```
     #[must_use]
     pub fn read_faults(text: &str) -> Vec<String> {
