@@ -31,18 +31,16 @@ use crate::app::WallClock;
 pub struct Clients {
     sse: Option<Arc<Hub>>,
     ws: Option<Arc<Broadcaster>>,
-    /// Set while in-process evaluation is on: a WebSocket message then holds the definitions of the flags.
-    in_process: Option<Arc<InProcess>>,
-    /// The segment connections, whose loads tell of new snapshot members.
-    connections: ConnStates,
 }
 
-impl Clients {
-    /// These clients, told of the loads of `connections`.
-    pub(crate) fn on(mut self, connections: &ConnStates) -> Self {
-        self.connections = connections.clone();
-        self
-    }
+/// What follows the members of the snapshot segments.
+#[derive(Debug, Clone, Default)]
+pub struct Members {
+    /// Set while in-process evaluation is on: the content of a flag set, and a WebSocket message, then hold the
+    /// members.
+    pub in_process: Option<Arc<InProcess>>,
+    /// The segment connections, whose loads tell of new members.
+    pub connections: ConnStates,
 }
 
 /// Set what the listeners need of the change streams. The clients, when a stream is served.
@@ -60,8 +58,6 @@ pub fn prepare(bootstrap: &Bootstrap, settings: &mut Settings) -> Option<Clients
     let clients = Clients {
         sse: sse.then(Arc::default),
         ws: ws.then(Arc::default),
-        in_process: settings.in_process.clone(),
-        connections: ConnStates::default(),
     };
     let debug = bootstrap
         .observability
@@ -127,32 +123,37 @@ struct Served {
     tracer: Option<SharedTracer>,
 }
 
-/// Start the tasks of the streams, when a stream is served; each ends once `stopped` says so. Called before the first
-/// publication, so that no change is missed.
+/// Start the tasks of the streams, when a stream is served, and with in-process evaluation on the one that follows the
+/// snapshot members, streams or none; each ends once `stopped` says so. Called before the first publication, so that no
+/// change is missed.
 pub fn start(
     clients: Option<Clients>,
+    members: Members,
     registry: &Arc<Registry>,
     tracer: Option<&SharedTracer>,
     stopped: &watch::Receiver<bool>,
 ) -> Vec<JoinHandle<()>> {
-    let Some(clients) = clients else {
-        return Vec::new();
+    // the change feed is told of before the members are followed, so the first publication that captures them is
+    // compared
+    let feed = clients.as_ref().map(|_| {
+        let feed = Arc::new(ChangeFeed::new());
+        registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
+        feed
+    });
+    let mut tasks = Vec::new();
+    if let Some(in_process) = &members.in_process {
+        registry.follow_members(in_process.limits.clone());
+        let task = retell(Arc::clone(registry), members.connections, stopped.clone());
+        tasks.push(tokio::spawn(task));
+    }
+    let (Some(clients), Some(feed)) = (clients, feed) else {
+        return tasks;
     };
     let served = Served {
         registry: Arc::clone(registry),
         clock: Arc::new(WallClock),
         tracer: tracer.cloned(),
     };
-    let feed = Arc::new(ChangeFeed::new());
-    registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
-    if let Some(in_process) = &clients.in_process {
-        registry.follow_members(in_process.limits.clone());
-    }
-    let mut tasks = Vec::new();
-    if clients.in_process.is_some() {
-        let task = retell(Arc::clone(registry), clients.connections, stopped.clone());
-        tasks.push(tokio::spawn(task));
-    }
     if let Some(hub) = clients.sse {
         let lane = feed.subscribe(Transport::Sse);
         let clock = Arc::clone(&served.clock);
@@ -166,7 +167,7 @@ pub fn start(
     }
     if let Some(broadcaster) = clients.ws {
         let lane = feed.subscribe(Transport::WebSocket);
-        let publishing = ws::publish_changes(broadcaster, lane, clients.in_process);
+        let publishing = ws::publish_changes(broadcaster, lane, members.in_process);
         tasks.push(tokio::spawn(publish(feed, publishing, stopped.clone())));
     }
     tasks.push(tokio::spawn(tick(served, stopped.clone())));
@@ -207,7 +208,14 @@ async fn retell(
             _ = stopped.wait_for(|stop| *stop) => return,
             () = connections.members_installed() => {}
         }
-        guarded_call("snapshot members", || registry.retell_members());
+        // a publication hashes the members: off the runtime workers
+        let registry = Arc::clone(&registry);
+        let told = tokio::task::spawn_blocking(move || {
+            guarded_call("snapshot members", || registry.retell_members());
+        });
+        if let Err(error) = told.await {
+            tracing::debug!(%error, "snapshot members: the task did not run");
+        }
     }
 }
 

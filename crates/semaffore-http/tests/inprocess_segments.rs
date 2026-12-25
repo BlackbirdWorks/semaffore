@@ -22,7 +22,7 @@ use semaffore_core::segments::{
 use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_eval::Queries;
 use semaffore_http::server::{
-    AppState, FLAG_CHANGE, FLAG_CONFIGURATION, Settings, StoreWait, router,
+    AppState, FLAG_CHANGE, FLAG_CONFIGURATION, Settings, StoreWait, ops_router, router,
 };
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file, watch_pass};
 use serde::Deserialize;
@@ -930,11 +930,55 @@ async fn new_members_of_a_snapshot_are_told_to_the_streams() {
         }
         before = after;
     }
-    // the same members read again are told to no client, and the replaced set is let go
+    // the same members read again keep the held set (semaphore `Holder.Refresh`): nobody is woken or told
     relay.put("s", &[]);
     relay.store.put_version("ver", "4");
     assert_eq!(relay.poll().await, 0);
-    assert!(registry.retell_members(), "captured afresh");
+    let installed = tokio::time::timeout(Duration::ZERO, relay.states.members_installed());
+    assert!(installed.await.is_err(), "not woken");
+    assert!(!registry.retell_members(), "nothing to tell");
     assert_eq!(lanes.each_ref().map(ChangeLane::waiting), [0, 0]);
     assert_eq!(relay.segments.member_generations(), 1, "one copy held");
+}
+
+/// `publications.snapshots` of `/info`.
+async fn published(relay: &Relay) -> u64 {
+    let request = Request::get("/info").body(Body::empty()).expect("request");
+    let response = match ops_router(relay.state.clone()).oneshot(request).await {
+        Ok(response) => response,
+        Err(never) => match never {},
+    };
+    let body = response.into_body().collect().await.expect("body");
+    let body: Value = serde_json::from_slice(&body.to_bytes()).expect("JSON");
+    body["publications"]["snapshots"].as_u64().expect("a count")
+}
+
+/// semaphore `Holder.Refresh` keeps the held set when a pull brings the same members, so a store with no version, which
+/// is read in full at every refresh, publishes nothing until the members differ.
+#[tokio::test]
+async fn an_unchanged_re_read_of_a_snapshot_with_no_version_publishes_nothing() {
+    let relay = Relay::new(&Case::of(SNAPSHOT), Some(InProcess::default()));
+    let registry = &relay.state.registry;
+    relay.put("s", &["alice"]);
+    relay.load().await;
+    registry.follow_members(InProcess::default().limits);
+    // the wake of the first load
+    let _ = tokio::time::timeout(Duration::ZERO, relay.states.members_installed()).await;
+    let start = published(&relay).await;
+    for (step, members, publications) in [
+        ("the same", vec!["alice"], 0),
+        ("the same again", vec!["alice"], 0),
+        ("another", vec!["alice", "bob"], 1),
+        ("that again", vec!["alice", "bob"], 1),
+    ] {
+        relay.put("s", &members);
+        assert_eq!(relay.poll().await, 0, "{step}");
+        let installed = tokio::time::timeout(Duration::ZERO, relay.states.members_installed());
+        // as the task that follows the loads
+        if installed.await.is_ok() {
+            registry.retell_members();
+        }
+        assert_eq!(published(&relay).await - start, publications, "{step}");
+        assert_eq!(relay.segments.member_generations(), 1, "{step}");
+    }
 }

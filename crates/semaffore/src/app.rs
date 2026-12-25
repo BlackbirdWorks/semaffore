@@ -339,8 +339,7 @@ async fn wired(
     let telemetry = Telemetry::start(bootstrap, &version, variables).await;
     match Box::pin(from_bootstrap(bootstrap, var, telemetry.tracer.as_ref())).await {
         Ok(mut parts) => {
-            let hub = crate::streaming::prepare(bootstrap, &mut parts.settings)
-                .map(|clients| clients.on(&parts.segment_setup.states));
+            let hub = crate::streaming::prepare(bootstrap, &mut parts.settings);
             Ok((telemetry, parts, hub))
         }
         Err(error) => {
@@ -474,6 +473,10 @@ async fn run_logged(
     let ((registry, status), held) = (shared_state(&parts, &telemetry), held_stores(&parts));
     count_drops(&status, program);
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
+    let members = crate::streaming::Members {
+        in_process: parts.settings.in_process.clone(),
+        connections: parts.segment_setup.states.clone(),
+    };
     let (loader, places, clock, sources) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
         parts.config_sync_interval,
@@ -494,7 +497,8 @@ async fn run_logged(
     .await?;
     let (stop, stopped) = watch::channel(false);
     let traced = (telemetry.tracer.as_ref(), &parts.pass_trace);
-    let streams = crate::streaming::start(hub, &registry, telemetry.tracer.as_ref(), &stopped);
+    let tracer = telemetry.tracer.as_ref();
+    let streams = crate::streaming::start(hub, members, &registry, tracer, &stopped);
     let (watchers, holder) = spawn_segment_work((connections, &registry), &stopped, traced);
     // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
     // the start
