@@ -41,6 +41,7 @@ use semaffore_http::server::{AppState, ops_router, router};
 use semaffore_http::tls::Identity;
 use semaffore_http::traced::Traced;
 use semaffore_otel::{OtelTracer, RuntimeMetrics, Variables};
+use semaffore_stream::hub::Hub;
 use semaffore_stream::limiter::Limiter;
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -283,11 +284,14 @@ async fn wired(
     bootstrap: &Bootstrap,
     variables: &Variables,
     var: &Lookup,
-) -> Result<(Telemetry, Parts), RunError> {
+) -> Result<(Telemetry, Parts, Option<Arc<Hub>>), RunError> {
     let version = format!("v{VERSION}");
     let telemetry = Telemetry::start(bootstrap, &version, variables).await;
     match Box::pin(from_bootstrap(bootstrap, var, telemetry.tracer.as_ref())).await {
-        Ok(parts) => Ok((telemetry, parts)),
+        Ok(mut parts) => {
+            let hub = crate::streaming::prepare(bootstrap, &mut parts.settings);
+            Ok((telemetry, parts, hub))
+        }
         Err(error) => {
             // the exporters hold a blocking client: they end off the runtime, and send what the dials traced
             telemetry.shutdown(TELEMETRY_BOUND).await;
@@ -385,9 +389,8 @@ async fn run_logged(
     offline_rules(&bootstrap).await?;
     // semaphore builds every file store at the start and refuses a root that is not a directory
     check_roots(&bootstrap).await?;
-    let (telemetry, parts) = wired(&bootstrap, variables, var.as_ref()).await?;
+    let (telemetry, parts, hub) = wired(&bootstrap, variables, var.as_ref()).await?;
     report_to(&telemetry, &parts);
-    tell_bounds(bounds_of(&parts));
     let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock, sources) = make_loader(
@@ -409,6 +412,7 @@ async fn run_logged(
     .await?;
     let (stop, stopped) = watch::channel(false);
     let traced = (telemetry.tracer.as_ref(), &parts.pass_trace);
+    let streams = crate::streaming::start(hub, &registry, telemetry.tracer.as_ref(), &stopped);
     let (watchers, holder) = spawn_segment_work((connections, &registry), &stopped, traced);
     // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
     // the start
@@ -434,7 +438,7 @@ async fn run_logged(
         failed_tx,
     );
     let mut checkers = spawn_checkers(parts.checks, &stop, &tally);
-    checkers.push(checks_end);
+    checkers.extend(streams.into_iter().chain([checks_end]));
     // moved, not borrowed: the sink and its store connection end with the flush task, before the telemetry stage
     let flusher = start_flusher(parts.flusher, &stop);
     let (state, builds) = app_state(registry, &status, settings);
@@ -556,6 +560,7 @@ fn report_to(telemetry: &Telemetry, parts: &Parts) {
     {
         metrics.observe_segment_stores(parts.segment_setup.stores.values().cloned().collect());
     }
+    tell_bounds(bounds_of(parts));
 }
 
 /// The limits of the main and the ops listener; `h2c` is in the same order.

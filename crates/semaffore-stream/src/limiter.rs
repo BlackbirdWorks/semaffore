@@ -390,16 +390,17 @@ impl Limiter {
     }
 
     fn take_of_key(&self, id: u64) -> Result<Holder, Reason> {
+        let full = |held| self.caps.per_key.is_some_and(|most| held >= most);
         // the entry holds the shard of the key, so the look and the count are one step
-        let entry = self.keys.entry(id);
-        let held = match &entry {
-            Entry::Occupied(held) => *held.get(),
-            Entry::Vacant(_) => 0,
-        };
-        if self.caps.per_key.is_some_and(|most| held >= most) {
-            return Err(Reason::KeyCap);
+        match self.keys.entry(id) {
+            Entry::Occupied(mut held) if !full(*held.get()) => {
+                *held.get_mut() = held.get().saturating_add(1);
+            }
+            Entry::Vacant(free) if !full(0) => {
+                drop(free.insert(1));
+            }
+            Entry::Occupied(_) | Entry::Vacant(_) => return Err(Reason::KeyCap),
         }
-        entry.insert(held.saturating_add(1));
         Ok(Holder::Keyed(id))
     }
 
@@ -478,17 +479,23 @@ impl Limiter {
         }
     }
 
-    /// The seconds of the `Retry-After` of a refusal: a delay in the reconnect window, rounded up to whole seconds, at
-    /// least one.
+    /// A delay in the reconnect window, cut to the millisecond (semaphore `reconnectDelay`); zero when the window is
+    /// zero, which tells a client nothing.
     #[must_use]
-    pub fn retry_after(&self) -> u64 {
+    pub fn reconnect_delay(&self) -> Duration {
         let (max, min) = (
             self.caps.reconnect_max,
             self.caps.reconnect_min.min(self.caps.reconnect_max),
         );
         let delay = min.saturating_add(max.saturating_sub(min).mul_f64(self.unit()));
-        // semaphore cuts the delay to the millisecond before it rounds up
-        delay
+        Duration::from_millis(u64::try_from(delay.as_millis()).unwrap_or(u64::MAX))
+    }
+
+    /// The seconds of the `Retry-After` of a refusal: [`Self::reconnect_delay`], rounded up to whole seconds, at least
+    /// one.
+    #[must_use]
+    pub fn retry_after(&self) -> u64 {
+        self.reconnect_delay()
             .as_millis()
             .div_ceil(1000)
             .try_into()
@@ -624,7 +631,7 @@ impl Limiter {
     /// ```
     pub fn end_all(&self) {
         self.refuse_new();
-        for slot in self.slots.iter() {
+        for slot in &self.slots {
             slot.value().tell();
         }
     }

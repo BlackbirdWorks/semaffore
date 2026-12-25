@@ -1,7 +1,7 @@
 //! What a request for a change stream passes ahead of its route: the key, then the cap on open streams. Port of
 //! semaphore `middleware.StreamAuthorizer`, `middleware.StreamLimiter` and `helper.StreamAPIKey`.
 //!
-//! No route of the relay is a stream yet: [`StreamGate`] is given the routes that are.
+//! [`StreamGate`] is given the routes that are streams.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -11,7 +11,7 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
-use semaffore_core::state::{FlagSetState, Registry};
+use semaffore_core::state::{FlagSetState, Registry, Snapshot};
 use semaffore_stream::limiter::{
     Caller, Limiter, PerReason, PerTransport, Reason, Slot, Transport,
 };
@@ -154,6 +154,8 @@ impl StreamRefusal {
 pub struct OpenStream {
     slot: Arc<Slot>,
     set: Arc<FlagSetState>,
+    /// The key of the request, to check it again at each publication; none for a caller without one.
+    key: Option<Arc<[u8]>>,
 }
 
 impl fmt::Debug for OpenStream {
@@ -175,6 +177,23 @@ impl OpenStream {
     #[must_use]
     pub const fn flag_set(&self) -> &Arc<FlagSetState> {
         &self.set
+    }
+
+    /// Whether the caller has no key.
+    #[must_use]
+    pub const fn is_anonymous(&self) -> bool {
+        self.key.is_none()
+    }
+
+    /// Whether a request made now would still read the flag set of this stream: its key leads to it, or there are
+    /// public flags for a caller without one.
+    #[must_use]
+    pub fn is_allowed(&self, snapshot: &Snapshot) -> bool {
+        let set = self
+            .key
+            .as_deref()
+            .map_or_else(|| snapshot.public(), |key| resolve(snapshot, key));
+        set.is_some_and(|set| set.name == self.set.name)
     }
 }
 
@@ -241,6 +260,7 @@ impl StreamGate {
             .map_or_else(|| snapshot.public(), |key| resolve(&snapshot, key))
             .ok_or(StreamRefusal::Key { debug: self.debug })?;
         let caller = key.as_deref().map_or(Caller::Anonymous, Caller::Keyed);
+        let held = key.as_deref().map(Arc::from);
         let slot =
             self.limiter
                 .acquire(*transport, caller)
@@ -251,6 +271,7 @@ impl StreamGate {
         request.extensions_mut().insert(OpenStream {
             slot: Arc::new(slot),
             set,
+            key: held,
         });
         Ok(())
     }

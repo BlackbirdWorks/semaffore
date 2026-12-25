@@ -638,8 +638,10 @@ impl Snapshot {
         named.chain(self.public.iter().map(|set| (PUBLIC_NAME, set)))
     }
 
-    /// The flag set of a name of [`Self::told_sets`].
-    pub(crate) fn told_set(&self, name: &str) -> Option<&Arc<FlagSetState>> {
+    /// The flag set that changes are told under `name`: a flag set by its name, or the public one under
+    /// [`PUBLIC_NAME`].
+    #[must_use]
+    pub fn told_set(&self, name: &str) -> Option<&Arc<FlagSetState>> {
         if name == PUBLIC_NAME {
             return self.public.as_ref();
         }
@@ -956,7 +958,16 @@ impl Registry {
     pub(crate) fn tell_dated(&self, from: i128, now: i128) -> usize {
         let writer = self.writer();
         let sink = writer.sink.as_ref().filter(|sink| sink.is_listening());
-        sink.map_or(0, |sink| tell_dated(sink.as_ref(), &self.load(), from, now))
+        let told = sink.map_or(0, |sink| tell_dated(sink.as_ref(), &self.load(), from, now));
+        // held until here, so no publication comes between the look and the offers
+        drop(writer);
+        told
+    }
+
+    /// A receiver that is told of each publication, after the snapshot is served.
+    #[must_use]
+    pub fn watch_publications(&self) -> watch::Receiver<u64> {
+        self.published.subscribe()
     }
 
     pub(crate) const fn parses(&self) -> &Parses {

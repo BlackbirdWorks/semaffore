@@ -179,8 +179,10 @@ pub fn with_due_steps(flag: &Flag, now: i128) -> Option<Flag> {
     Some(copy)
 }
 
-/// Whether how the flag serves changes with the date in steps: scheduled steps or an experimentation window (semaphore
-/// `DependsOnDate`). A progressive rollout moves with the date too, but with no step to announce.
+/// Whether how the flag serves changes with the date in steps.
+///
+/// That is: it has scheduled steps or an experimentation window (semaphore `DependsOnDate`). A progressive rollout
+/// moves with the date too, but with no step to announce.
 ///
 /// ```
 /// use semaffore_config::Flags;
@@ -201,8 +203,10 @@ pub const fn depends_on_date(flag: &Flag) -> bool {
     flag.scheduled_rollout.is_some() || flag.experimentation.is_some()
 }
 
-/// Each date, in nanoseconds since the epoch, at which the flag may be served differently: the date of each scheduled
-/// step, and the ends of the experimentation window of the flag and of its steps (semaphore `Boundaries`).
+/// Each date at which the flag may be served differently, in nanoseconds since the epoch.
+///
+/// These are the date of each scheduled step, and the ends of the experimentation window of the flag and of its steps
+/// (semaphore `Boundaries`).
 pub fn boundaries(flag: &Flag) -> impl Iterator<Item = i128> {
     let steps = flag.scheduled_rollout.iter().flatten();
     let windows = flag
@@ -231,9 +235,10 @@ fn served_at(flag: &Flag, at: i128) -> Flag {
     served
 }
 
-/// Whether the flag is served differently at the two dates: a step that is due at the later one and not at the earlier
-/// one changes what the flag does, or the experimentation window opens or closes in between (semaphore
-/// `ChangedBetween`).
+/// Whether the flag is served differently at the two dates.
+///
+/// A step that is due at the later one and not at the earlier one changes what the flag does, or the experimentation
+/// window opens or closes in between (semaphore `ChangedBetween`).
 #[must_use]
 pub fn changed_between(flag: &Flag, earlier: i128, later: i128) -> bool {
     let (before, after) = (served_at(flag, earlier), served_at(flag, later));

@@ -30,11 +30,12 @@ use crate::collect::{self, COLLECT};
 use crate::config_info::{ConfigInfo, config_info};
 use crate::cors;
 use crate::flag_routes;
-use crate::listen::Connections;
+use crate::listen::{Connections, Streamed};
 use crate::ofrep;
 use crate::otel_info::OpenTelemetryInfo;
 use crate::pretag::TagMemo;
 use crate::spanattr::SpanEntries;
+use crate::sse;
 use crate::streams::{self, StreamGate, StreamRefusal};
 use crate::tls::{CertRegistry, ListenerInfo};
 use semaffore_core::events::EventIntake;
@@ -44,7 +45,7 @@ use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::Snapshot;
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::usage::UsageLedger;
-use semaffore_stream::limiter::Limiter;
+use semaffore_stream::limiter::{Limiter, Transport};
 
 /// Default largest request body of an evaluation (semaphore `helper.DefaultEvaluationMaxBodyBytes`).
 pub const DEFAULT_MAX_BODY_BYTES: u64 = 64 * 1024;
@@ -185,6 +186,10 @@ pub struct Settings {
     pub events: Arc<EventIntake>,
     /// The cap on open change streams, when the relay serves streams: `/info` shows its counts.
     pub streams: Option<Arc<Limiter>>,
+    /// The route of the change stream over SSE, with [`Self::streams`]; none: the route is not there.
+    pub sse: Option<sse::SseSettings>,
+    /// What bulk answers say of the change stream (`server.ofrepEventStream`); none: nothing is advertised.
+    pub event_stream: Option<Arc<sse::Advertised>>,
     /// The connections of each listener; `/info` says those of a listener with a limit
     /// (`server.listeners[].maxConnections`).
     pub connections: ListenerConnections,
@@ -258,6 +263,8 @@ impl Default for Settings {
             collector_budget: Arc::default(),
             events: Arc::new(EventIntake::default()),
             streams: None,
+            sse: None,
+            event_stream: None,
             connections: ListenerConnections::default(),
             in_process: None,
             builds: Builds::default(),
@@ -283,6 +290,7 @@ const VARY: HeaderValue = HeaderValue::from_static("Authorization, X-API-Key, Or
 const VARY_ORIGIN: HeaderValue = HeaderValue::from_static("Origin");
 const NO_SNIFF: HeaderValue = HeaderValue::from_static("nosniff");
 const PRIVATE: HeaderValue = HeaderValue::from_static("private, no-store");
+const PRIVATE_STREAM: HeaderValue = HeaderValue::from_static("private, no-store, no-cache");
 const CLOSE: HeaderValue = HeaderValue::from_static("close");
 const VERSION_HEADERS: [HeaderName; 2] = [
     HeaderName::from_static("x-semaphore-version"),
@@ -401,10 +409,17 @@ impl Shared {
             // so no answer of a keyed route may be kept by a shared cache, whatever the flag sets are
             headers.insert(header::CACHE_CONTROL, PRIVATE);
         }
+        // a stream says `no-cache` too, next to what the port says (semaphore `setSSEHeaders`)
         match cors {
             cors::Request::Simple => cors::grant(headers),
             cors::Request::Preflight(_) => cors::vary_preflight(headers),
             cors::Request::None => {}
+        }
+        // a stream says `no-cache` too, next to what the port says (semaphore `setSSEHeaders`)
+        if self.streams.is_some() && response.extensions().get::<Streamed>().is_some() {
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, PRIVATE_STREAM);
         }
     }
 
@@ -855,16 +870,28 @@ pub fn router(state: AppState) -> MainService<Router> {
         state.registry.count_into(Arc::clone(ledger));
     }
     let keys = state.clone();
+    let settings = &state.settings;
+    let streamed = settings.sse.clone().zip(settings.streams.clone());
     let in_process = state.settings.in_process.is_some();
     let routes = MainRoute::ALL
         .into_iter()
         .filter(|route| in_process || *route != MainRoute::FlagConfiguration)
         .fold(Router::new(), |routes, route| {
             routes.route(route.path(), route.handler().fallback(fallback))
-        })
-        .fallback(fallback)
-        .with_state(state);
-    MainService::keyed(routes, &keys)
+        });
+    let routes = if streamed.is_some() {
+        routes.route(sse::PATH, get(sse::events).fallback(fallback))
+    } else {
+        routes
+    };
+    let service = MainService::keyed(routes.fallback(fallback).with_state(state), &keys);
+    match streamed {
+        Some((sse, limiter)) => {
+            let gate = StreamGate::new(vec![(sse::PATH, Transport::Sse)], limiter);
+            service.with_streams(&keys, gate.with_debug(sse.debug))
+        }
+        None => service,
+    }
 }
 
 const REFUSED_CROSS_SITE: &str = "{\"message\":\"Cross-site requests are refused: open this address directly in the browser (not from a link of another site) or call it with curl\"}\n";
