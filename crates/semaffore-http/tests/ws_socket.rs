@@ -5,8 +5,8 @@
 #[cfg(test)]
 mod rows {
     use std::pin::Pin;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, OnceLock};
     use std::task::{Context, Poll};
     use std::time::Duration;
 
@@ -47,6 +47,8 @@ mod rows {
         Stalls,
         /// Never takes a close frame.
         StallsClose,
+        /// Not ready for the first text at once, and the relay stops right then; ready at the next look.
+        StopsMidWrite,
     }
 
     /// A socket of a client that sends nothing.
@@ -55,6 +57,10 @@ mod rows {
         stuck: bool,
         texts: mpsc::UnboundedSender<String>,
         dropped: Arc<AtomicBool>,
+        /// Told to end every stream by [`Mode::StopsMidWrite`], once.
+        stops: Option<Arc<Limiter>>,
+        /// The code of the close frame the socket took.
+        closed_with: Arc<OnceLock<u16>>,
     }
 
     impl Drop for Socket {
@@ -74,11 +80,22 @@ mod rows {
     impl Sink<Message> for Socket {
         type Error = axum::Error;
 
-        fn poll_ready(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        fn poll_ready(
+            mut self: Pin<&mut Self>,
+            context: &mut Context<'_>,
+        ) -> Poll<Result<(), Self::Error>> {
+            if let Some(limiter) = self.stops.take() {
+                limiter.end_all();
+                context.waker().wake_by_ref();
+                return Poll::Pending;
+            }
             Poll::Ready(Ok(()))
         }
 
         fn start_send(mut self: Pin<&mut Self>, message: Message) -> Result<(), Self::Error> {
+            if let Message::Close(Some(frame)) = &message {
+                let _ = self.closed_with.set(frame.code);
+            }
             match (message, self.mode) {
                 (Message::Text(_), Mode::Fails) => {
                     return Err(axum::Error::new(std::io::Error::other("write failed")));
@@ -125,6 +142,7 @@ mod rows {
         task: JoinHandle<()>,
         texts: mpsc::UnboundedReceiver<String>,
         dropped: Arc<AtomicBool>,
+        closed_with: Arc<OnceLock<u16>>,
     }
 
     fn set(keys: Vec<ApiKey>) -> FlagSetState {
@@ -183,7 +201,10 @@ mod rows {
 
             let (sender, texts) = mpsc::unbounded_channel();
             let dropped = Arc::new(AtomicBool::new(false));
+            let closed_with = Arc::new(OnceLock::new());
             let socket = Socket {
+                stops: (mode == Mode::StopsMidWrite).then(|| Arc::clone(&self.limiter)),
+                closed_with: Arc::clone(&closed_with),
                 mode,
                 stuck: false,
                 texts: sender,
@@ -208,6 +229,7 @@ mod rows {
                 task,
                 texts,
                 dropped,
+                closed_with,
             }
         }
 
@@ -308,5 +330,19 @@ mod rows {
         // a write that had run into its limit would be counted
         assert_eq!(rig.broadcaster.closed(), Closed::default());
         assert_eq!((rig.broadcaster.clients(), rig.limiter.open()), (0, 0));
+    }
+
+    /// A stop that comes while a write is under way, one the socket can finish: the client gets the message and then
+    /// the close frame, not a socket that is dropped under it.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_while_a_write_is_under_way_still_tells_the_client() {
+        let rig = Rig::new();
+        let mut client = rig.client(Mode::StopsMidWrite).await;
+        let closed_with = Arc::clone(&client.closed_with);
+        rig.change();
+        assert!(client.texts.recv().await.is_some(), "the message");
+        ends(client, "stopped").await;
+        assert_eq!(closed_with.get(), Some(&1001));
+        assert_eq!(rig.broadcaster.closed(), Closed::default());
     }
 }
