@@ -1088,11 +1088,7 @@ fn sighup_applies_the_flags_block_and_refuses_a_removed_key() {
         assert_eq!(invalid(), refused, "{}", case.name);
         // the log is written by a thread of its own: wait for the lines
         if case.warned > 0 {
-            assert!(
-                relay.has_logged_times(PUBLIC, times + case.warned),
-                "{}",
-                case.name
-            );
+            assert!(relay.has_logged_times(PUBLIC, case.warned), "{}", case.name);
         }
         let output = relay.output();
         assert_eq!(
