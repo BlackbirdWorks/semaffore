@@ -1,5 +1,6 @@
 //! One pass over the places: its steps, its span, and what it forgets at its end.
 
+use super::ListingFailure;
 use super::Loader;
 use super::ObjectId;
 use super::PassReport;
@@ -9,12 +10,14 @@ use super::UnknownFields;
 use super::build::mark_standing;
 use super::offload;
 use super::parsing::advanced_flags;
+use super::problems::Problem;
 use super::problems::note_twice;
 use super::span_place;
 use crate::lanes::LaneEntry;
 use crate::lanes::Listed;
 use crate::lanes::Listing;
 use crate::lanes::Missed;
+use crate::report::IncompleteSource;
 use crate::report::InvalidFile;
 use crate::source::SourceError;
 use crate::state::FlagMap;
@@ -121,6 +124,24 @@ impl UnreadConnections {
             });
         down.chain(silent)
     }
+}
+
+/// What lives for one pass: made anew by `Loader::begin_pass`, read by `/info` and the lane until the next one.
+#[derive(Default)]
+pub(super) struct PassState {
+    /// The problems of the pass by the name of the file.
+    pub(super) problems: BTreeMap<String, Problem>,
+    /// The ones about an entry that cannot be listed: told also by a partial pass.
+    pub(super) unlisted_problems: BTreeSet<String>,
+    pub(super) listing_failures: Vec<ListingFailure>,
+    /// The pass could not read everything (a listing failed, the request limit stopped it).
+    pub(super) incomplete: bool,
+    /// The keys the listings held, for the span of the pass (`semaphore.flagsource.listed`).
+    pub(super) listed_keys: usize,
+    /// The places that could not be listed, for `/info`.
+    pub(super) unlisted: Vec<IncompleteSource>,
+    /// The ones of `unlisted` that are entries of flag sets.
+    pub(super) unlisted_entries: Vec<IncompleteSource>,
 }
 
 impl Loader {
@@ -339,7 +360,7 @@ impl Loader {
             &causes,
             "incomplete",
         );
-        (self.listed_keys, self.changed_sets) = (0, 0);
+        self.changed_sets = 0;
         if span.is_recording() {
             self.describe_places(&mut span);
         }
@@ -378,10 +399,10 @@ impl Loader {
     pub(super) fn describe_pass(&self, span: &mut BackgroundSpan, failed: bool) {
         let result = if failed { "incomplete" } else { "ok" };
         span.set("semaphore.flagsource.result", Attr::Str(result.to_owned()));
-        let unlisted = i64::try_from(self.unlisted.len()).unwrap_or(i64::MAX);
+        let unlisted = i64::try_from(self.pass.unlisted.len()).unwrap_or(i64::MAX);
         span.set("semaphore.flagsource.incomplete", Attr::Int(unlisted));
         let count = |n: usize| Attr::Int(i64::try_from(n).unwrap_or(i64::MAX));
-        span.set("semaphore.flagsource.listed", count(self.listed_keys));
+        span.set("semaphore.flagsource.listed", count(self.pass.listed_keys));
         span.set("semaphore.flagsource.changed", count(self.changed_sets));
     }
 
@@ -438,22 +459,22 @@ impl Loader {
         report
     }
 
+    /// Start a pass with nothing of the last one.
+    fn begin_pass(&mut self) {
+        self.pass = PassState::default();
+    }
+
     pub(super) async fn pass_body(&mut self) -> PassReport {
         self.advance_schedules().await;
         let mut failures = 0_usize;
         self.refusal_failures = 0;
-        self.pass_problems.clear();
-        self.unlisted_problems.clear();
+        self.begin_pass();
         self.touched.clear();
-        self.listing_failures.clear();
-        self.unlisted.clear();
-        self.unlisted_entries.clear();
         self.listing = Listing::Read;
         // a pass that was abandoned or panicked never handed this on
         self.listed_entry = Listed::Nothing;
         self.found_set_files = None;
         self.forget_cut_copy();
-        self.incomplete = false;
         self.missed = Missed::Entries;
         self.round.begin();
         self.starting.begin(&self.status);

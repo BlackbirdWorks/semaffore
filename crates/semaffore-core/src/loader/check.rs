@@ -215,9 +215,9 @@ impl Loader {
             }
         }
         let listed = lanes.iter().any(|lane| !lane.set_files.is_empty());
-        let unlisted = lanes.iter().any(|lane| !lane.unlisted.is_empty());
+        let unlisted = lanes.iter().any(|lane| !lane.pass.unlisted.is_empty());
         // a set file that is empty or unreadable is in no map of set files, only among the problems of the pass
-        let refused = lanes.iter().any(|lane| !lane.pass_problems.is_empty());
+        let refused = lanes.iter().any(|lane| !lane.pass.problems.is_empty());
         if !self.cfg.set_sources.is_empty() && !listed && !unlisted && !refused {
             found.insert(Finding::warning(
                 "bootstrap",
@@ -241,7 +241,8 @@ impl Loader {
                 },
             )
         };
-        self.pass_problems
+        self.pass
+            .problems
             .iter()
             .flat_map(explained)
             .flatten()
@@ -269,7 +270,7 @@ impl Loader {
     /// What the last pass of this lane found wrong.
     async fn findings(&self) -> BTreeSet<Finding> {
         let mut found = BTreeSet::new();
-        for place in &self.unlisted {
+        for place in &self.pass.unlisted {
             found.insert(Finding::problem(
                 &place.source,
                 format!("cannot be listed: {}", place.code),
@@ -303,7 +304,7 @@ impl Loader {
                 format!("{REJECTED_DEFINITIONS} (rejected: {rejected})"),
             ));
         }
-        for (name, problem) in &self.pass_problems {
+        for (name, problem) in &self.pass.problems {
             match self.collapsed.get(name).filter(|files| !files.is_empty()) {
                 Some(files) => {
                     for (name, problem) in files {
@@ -422,7 +423,8 @@ impl Loader {
             found.extend(self.named(None, &block.connection, all, told).await);
         }
         let refused = self
-            .pass_problems
+            .pass
+            .problems
             .values()
             .chain(
                 self.collapsed

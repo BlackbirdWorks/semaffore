@@ -552,7 +552,8 @@ impl Loader {
             };
         }
         // a problem that is noted is a file that was not read, whatever stands in for it
-        let whole = !self.incomplete && self.round.refused() == 0 && self.pass_problems.is_empty();
+        let whole =
+            !self.pass.incomplete && self.round.refused() == 0 && self.pass.problems.is_empty();
         let coverage = if whole { Coverage::All } else { Coverage::Part };
         let out = LaneOut {
             listed: std::mem::take(&mut self.listed_entry),
@@ -565,8 +566,8 @@ impl Loader {
             modified,
             unread,
             degraded,
-            incomplete: self.incomplete,
-            missed: if self.unlisted_entries.is_empty() {
+            incomplete: self.pass.incomplete,
+            missed: if self.pass.unlisted_entries.is_empty() {
                 Missed::Place
             } else {
                 self.missed
@@ -601,10 +602,10 @@ impl Loader {
         out.listing = Listing::Failed;
         out.set_files = None;
         out.skipped.clear();
-        out.report.incomplete.clone_from(&self.unlisted);
+        out.report.incomplete.clone_from(&self.pass.unlisted);
         out.report
             .incomplete_entries
-            .clone_from(&self.unlisted_entries);
+            .clone_from(&self.pass.unlisted_entries);
         out.report.start_cut = self.starting.any().then(|| self.starting.silent());
         out.report.listing_error = self.listing_failure();
         out.report.started = self.started;

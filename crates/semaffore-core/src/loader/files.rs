@@ -631,7 +631,7 @@ impl Loader {
         let restored = self.restored.get(&set_id(Some((connection, key)))).cloned();
         let taken = self.taken.values().any(|(of, _)| *of == file);
         if (restored.is_some() || taken)
-            && let Some(problem) = self.pass_problems.get_mut(&label(&file))
+            && let Some(problem) = self.pass.problems.get_mut(&label(&file))
         {
             problem.kept = true;
         }

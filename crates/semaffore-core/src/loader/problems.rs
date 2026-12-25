@@ -385,7 +385,7 @@ pub(super) fn tell(file: &str, problem: &Problem) {
 impl Loader {
     pub(super) fn note(&mut self, file: String, problem: Problem) {
         self.problem_events = self.problem_events.saturating_add(1);
-        self.pass_problems.insert(file, problem);
+        self.pass.problems.insert(file, problem);
     }
 
     /// A problem of a flag set file itself.
@@ -451,8 +451,8 @@ impl Loader {
             object: None,
         };
         let name = child_label(owner, of, id);
-        self.unlisted_problems.insert(name.clone());
-        self.pass_problems.entry(name).or_insert(problem);
+        self.pass.unlisted_problems.insert(name.clone());
+        self.pass.problems.entry(name).or_insert(problem);
     }
 
     /// A problem of a file that a flag set file names.
@@ -542,7 +542,7 @@ impl Loader {
     ) -> (ProblemKind, String) {
         if matches!(err, SourceError::Throttled) {
             // stopped by the request limit: the pass is partial, nobody is judged
-            (self.incomplete, self.missed) = (true, Missed::Place);
+            (self.pass.incomplete, self.missed) = (true, Missed::Place);
         }
         let kind = match err {
             SourceError::TooLarge => ProblemKind::Oversized,
@@ -597,7 +597,7 @@ impl Loader {
         err: &SourceError,
         entry: bool,
     ) {
-        self.incomplete = true;
+        self.pass.incomplete = true;
         // semaphore takes the `HeadObject` of a named key for a part of its read: a key the start bound cut is an
         // object that took too long, not a place that could not be listed
         if matches!(err, SourceError::StartCut) {
@@ -624,12 +624,13 @@ impl Loader {
             code,
         };
         if entry {
-            self.unlisted_entries.push(place.clone());
+            self.pass.unlisted_entries.push(place.clone());
         } else {
             self.missed = Missed::Place;
         }
-        self.unlisted.push(place);
-        self.listing_failures
+        self.pass.unlisted.push(place);
+        self.pass
+            .listing_failures
             .push((connection.to_owned(), err.to_string()));
     }
 
@@ -768,16 +769,16 @@ impl Loader {
     /// Tell of the listings that failed, when they changed. A place that was never read is an error, any other a
     /// warning (semaphore `noteIncomplete`).
     pub(super) fn tell_listing_failures(&mut self) {
-        if self.listing_failures != self.told_listing {
+        if self.pass.listing_failures != self.told_listing {
             // the two lists are filled together
-            for (place, (_, text)) in self.unlisted.iter().zip(&self.listing_failures) {
+            for (place, (_, text)) in self.pass.unlisted.iter().zip(&self.pass.listing_failures) {
                 if self.never_read(&place.source) {
                     tracing::error!(source = %place.source, reason = place.code, detail = %text, "{NEVER_READ}");
                 } else {
                     tracing::warn!(source = %place.source, reason = place.code, detail = %text, "{NOT_LISTED}");
                 }
             }
-            self.told_listing.clone_from(&self.listing_failures);
+            self.told_listing.clone_from(&self.pass.listing_failures);
         }
         self.tell_never_read_files();
     }
@@ -821,7 +822,7 @@ impl Loader {
     /// says how many are not named, again only when that number changes.
     pub(super) fn tell_problems(&mut self, live_sets: &BTreeSet<String>) {
         self.tell_listing_failures();
-        if self.incomplete || self.spec_read.iter().any(|read| !read) {
+        if self.pass.incomplete || self.spec_read.iter().any(|read| !read) {
             self.tell_unlisted_entries();
             return;
         }
@@ -830,7 +831,7 @@ impl Loader {
         let mut next: BTreeSet<String> = BTreeSet::new();
         let mut settling: BTreeSet<String> = BTreeSet::new();
         let mut fresh: Vec<(String, String)> = Vec::new();
-        for (file, problem) in &self.pass_problems {
+        for (file, problem) in &self.pass.problems {
             let key = problem.key(file);
             if self.telling.told.contains(&key) {
                 next.insert(key);
@@ -853,7 +854,8 @@ impl Loader {
                 continue;
             }
             if self
-                .pass_problems
+                .pass
+                .problems
                 .get(file)
                 .is_some_and(|p| !p.kind.is_invalid())
             {
@@ -867,7 +869,7 @@ impl Loader {
                 continue;
             }
             next.insert(key);
-            if let Some(problem) = self.pass_problems.get(&file) {
+            if let Some(problem) = self.pass.problems.get(&file) {
                 tell(&file, problem);
             }
         }
@@ -890,7 +892,7 @@ impl Loader {
                 continue;
             }
             if !next.contains(key)
-                && !self.pass_problems.contains_key(file)
+                && !self.pass.problems.contains_key(file)
                 && live_sets.contains(file)
             {
                 tracing::info!(file = %file, "{MSG_SET_VALID}");
@@ -898,7 +900,11 @@ impl Loader {
         }
         self.telling.told = next;
         self.telling.settling = settling;
-        // a file of a flag set that falls back to its last good content and is not failing any more
+        self.tell_recovered_files();
+    }
+
+    /// A file of a flag set that fell back to its last good content and is not failing any more.
+    fn tell_recovered_files(&mut self) {
         let told_files: BTreeSet<&str> = self
             .telling
             .told
@@ -906,7 +912,8 @@ impl Loader {
             .filter_map(|key| key.split('\0').next())
             .collect();
         let mut now: BTreeMap<String, String> = self
-            .pass_problems
+            .pass
+            .problems
             .iter()
             .filter(|(file, problem)| problem.child && told_files.contains(file.as_str()))
             .filter_map(|(file, problem)| Some((file.clone(), problem.owner.clone()?)))
@@ -929,10 +936,10 @@ impl Loader {
     /// semaphore `polling`, `lane.failed` and the end of a good pass: a pass that could not read all of its places is
     /// told once until what it lacks changes, and the first pass that reads all of them again is told too.
     pub(super) fn tell_pass(&mut self, nothing_listed: bool) {
-        let places = self.unlisted.iter().zip(&self.listing_failures);
+        let places = self.pass.unlisted.iter().zip(&self.pass.listing_failures);
         let mut trouble: Vec<String> = places
             // an entry of a flag set is a problem of that flag set, not a place of the pass
-            .filter(|(place, _)| !self.unlisted_entries.contains(place))
+            .filter(|(place, _)| !self.pass.unlisted_entries.contains(place))
             .map(|(place, (_, reason))| format!("cannot list {}: {reason}", place.source))
             .chain(self.unread.trouble())
             .collect();
@@ -970,17 +977,18 @@ impl Loader {
         let throttled = self.round.refused() > 0 && !self.round.hard();
         // an entry that is listed again is forgotten: a complete pass, which also forgets, may not come for long
         let now: BTreeSet<String> = self
+            .pass
             .unlisted_problems
             .iter()
-            .filter_map(|file| Some(self.pass_problems.get(file)?.key(file)))
+            .filter_map(|file| Some(self.pass.problems.get(file)?.key(file)))
             .collect();
         for key in self.telling.unlisted.difference(&now) {
             self.telling.told.remove(key);
             self.telling.settling.remove(key);
         }
         self.telling.unlisted = now;
-        for file in &self.unlisted_problems {
-            let Some(problem) = self.pass_problems.get(file) else {
+        for file in &self.pass.unlisted_problems {
+            let Some(problem) = self.pass.problems.get(file) else {
                 continue;
             };
             let key = problem.key(file);
@@ -1026,7 +1034,8 @@ impl Loader {
     pub(super) fn fail_set_whole(&mut self, def: &SetDef, no_flag_file: bool, unlisted: bool) {
         let prefix = format!("{} / ", def.label);
         let first = self
-            .pass_problems
+            .pass
+            .problems
             .iter()
             .find(|(file, _)| file.starts_with(&prefix))
             .map(|(file, problem)| {
@@ -1034,21 +1043,24 @@ impl Loader {
                 format!("{}: {}", problem.prefix_of.unwrap_or(name), problem.reason)
             });
         let dropped = self
-            .pass_problems
+            .pass
+            .problems
             .iter()
             .filter(|(file, _)| file.starts_with(&prefix))
             .map(|(file, problem)| (file.clone(), problem.clone()))
             .collect::<Vec<_>>();
         self.collapsed.insert(def.label.clone(), dropped);
-        self.pass_problems
+        self.pass
+            .problems
             .retain(|file, _| !file.starts_with(&prefix));
         // the flag set file takes the place of its files, also of an entry that could not be listed
         if self
+            .pass
             .unlisted_problems
             .iter()
             .any(|file| file.starts_with(&prefix))
         {
-            self.unlisted_problems.insert(def.label.clone());
+            self.pass.unlisted_problems.insert(def.label.clone());
         }
         let reason = first.or_else(|| {
             no_flag_file.then(|| {
@@ -1080,7 +1092,7 @@ impl Loader {
 
     /// The first listing that failed, in the words of its log line.
     pub(super) fn listing_failure(&self) -> Option<String> {
-        let first = self.listing_failures.first();
+        let first = self.pass.listing_failures.first();
         first.map(|(connection, text)| format!("cannot list {connection}: {text}"))
     }
 
@@ -1088,7 +1100,7 @@ impl Loader {
     pub(super) fn file_states(&self) -> FileStates {
         let mut states = FileStates::default();
         let mut seen: BTreeSet<&ObjectId> = BTreeSet::new();
-        for problem in self.pass_problems.values() {
+        for problem in self.pass.problems.values() {
             // an entry that cannot be listed is not a file
             let Some((_, id)) = &problem.object else {
                 continue;
@@ -1112,7 +1124,7 @@ impl Loader {
     /// What is wrong with the files of this place.
     pub(super) fn place_report(&self) -> PlaceReport {
         let mut invalid: BTreeMap<&str, InvalidFile> = BTreeMap::new();
-        for (name, problem) in &self.pass_problems {
+        for (name, problem) in &self.pass.problems {
             let (file, reason) = told_as(name, problem);
             invalid.entry(file).or_insert_with(|| InvalidFile {
                 file: file.to_owned(),
@@ -1128,8 +1140,8 @@ impl Loader {
             states: self.file_states(),
             invalid_count: invalid.len(),
             invalid: invalid.into_values().collect(),
-            incomplete: self.unlisted.clone(),
-            incomplete_entries: self.unlisted_entries.clone(),
+            incomplete: self.pass.unlisted.clone(),
+            incomplete_entries: self.pass.unlisted_entries.clone(),
             unread_files: self.unread_files.clone(),
             // the merge of the places says these
             ..PlaceReport::default()

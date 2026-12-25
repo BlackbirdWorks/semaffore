@@ -45,7 +45,6 @@ use crate::poll::TimerWaiter;
 use crate::poll::Waiter;
 use crate::refresh::PlaceMap;
 use crate::report::ContentDigest;
-use crate::report::IncompleteSource;
 use crate::report::ServedObject;
 use crate::report::UnknownSummary;
 use crate::report::UnreadFiles;
@@ -79,6 +78,7 @@ use offload::Offload;
 use parsing::NOT_UTF8;
 use parsing::read_flags;
 use parsing::set_file_rules;
+use passes::PassState;
 use passes::UnreadConnections;
 use problems::Problem;
 use problems::ProblemKind;
@@ -871,13 +871,9 @@ pub struct Loader {
     told_rejected: BTreeMap<String, usize>,
     // flag set and connection that an error was logged for
     told_unusable: BTreeSet<(String, String)>,
-    // the problems of the pass that is running by the name of the file, and the keys of the ones that were told (a
-    // problem is told once while it lasts, and only after a pass that read everything)
-    pass_problems: BTreeMap<String, Problem>,
     problem_events: usize,
     telling: Box<Telling>,
-    // the problems of this pass that are about an entry that cannot be listed: told also by a partial pass
-    unlisted_problems: BTreeSet<String>,
+    pass: PassState,
     // the objects that the pass named (the others are forgotten at its end: a file that leaves the flag sets leaves)
     touched: BTreeSet<ObjectId>,
     // refused content of an object that is still the object of the listing (a refusal is not read again)
@@ -899,23 +895,14 @@ pub struct Loader {
     unread: Box<UnreadConnections>,
     // the start bound over the first pass
     starting: cut::Starting,
-    // the pass could not read everything (a listing failed, the request limit stopped it)
-    incomplete: bool,
     /// What it could not: a place, or a request that the limit refused, makes it [`Missed::Place`].
     missed: Missed,
-    listing_failures: Vec<ListingFailure>,
     // when the pass that runs started, none without a clock
     started: Option<jiff::Timestamp>,
-    /// The keys the listings of this pass held, for the span of the pass (`semaphore.flagsource.listed`).
-    listed_keys: usize,
     /// What the span of the next pass links to: the checks that asked for it.
     causes: Vec<SpanLink>,
     /// The flag sets this pass loaded anew (`semaphore.flagsource.changed`).
     changed_sets: usize,
-    // the places that the pass could not list, for `/info`
-    unlisted: Vec<IncompleteSource>,
-    /// The ones of `unlisted` that are entries of flag sets.
-    unlisted_entries: Vec<IncompleteSource>,
     // the flag set files the last pass of a lane listed
     found_set_files: Option<BTreeSet<(String, String)>>,
     // whether the last pass listed the flag set files of the place
@@ -1079,10 +1066,9 @@ impl Loader {
             warned_undefined: BTreeMap::new(),
             told_rejected: BTreeMap::new(),
             told_unusable: BTreeSet::new(),
-            pass_problems: BTreeMap::new(),
             problem_events: 0,
             telling: Box::default(),
-            unlisted_problems: BTreeSet::new(),
+            pass: PassState::default(),
             touched: BTreeSet::new(),
             refusals: HashMap::new(),
             round: Round::default(),
@@ -1094,15 +1080,10 @@ impl Loader {
             reached: BTreeSet::new(),
             unconfirmed: BTreeSet::new(),
             unread: Box::default(),
-            incomplete: false,
             missed: Missed::Entries,
-            listing_failures: Vec::new(),
             started: None,
-            listed_keys: 0,
             causes: Vec::new(),
             changed_sets: 0,
-            unlisted: Vec::new(),
-            unlisted_entries: Vec::new(),
             clock: None,
             told_listing: Vec::new(),
             told_unread: Vec::new(),
@@ -1390,7 +1371,7 @@ impl Loader {
     const fn nothing_listed(&self) -> bool {
         self.cfg.default_set.is_none()
             && !self.cfg.set_sources.is_empty()
-            && self.listing_failures.len() >= self.cfg.set_sources.len()
+            && self.pass.listing_failures.len() >= self.cfg.set_sources.len()
     }
 
     /// The failures that delay the next pass: one that only the request limit cut is not failed, so the next comes

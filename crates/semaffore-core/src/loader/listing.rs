@@ -221,8 +221,8 @@ impl Loader {
             return false;
         };
         self.listing = Listing::Failed;
-        (self.incomplete, self.missed) = (true, Missed::Place);
-        self.unlisted.push(IncompleteSource {
+        (self.pass.incomplete, self.missed) = (true, Missed::Place);
+        self.pass.unlisted.push(IncompleteSource {
             source,
             // semaphore `ErrTooManyKeys` leaves the place unresolved, too many flag set files are over budget
             code: if keys > max_keys {
@@ -236,7 +236,7 @@ impl Loader {
         } else {
             format!("{files} flag set files, the limit is {}", self.max_objects)
         };
-        self.listing_failures.push((connection, reason));
+        self.pass.listing_failures.push((connection, reason));
         true
     }
 
@@ -376,7 +376,7 @@ impl Loader {
             self.round.paid_part();
         }
         if !exact && let Ok(found) = &outcome {
-            self.listed_keys = self.listed_keys.saturating_add(found.len());
+            self.pass.listed_keys = self.pass.listed_keys.saturating_add(found.len());
         }
         match &outcome {
             // a listing that was stopped is not the listing of the prefix
