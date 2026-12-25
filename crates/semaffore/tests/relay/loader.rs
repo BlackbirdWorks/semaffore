@@ -214,7 +214,7 @@ fn warned(count: usize, paths: &[String]) -> Vec<String> {
         "unknown fields in flag files and segments files".to_owned(),
         "kind=\"flags\"".to_owned(),
         format!("count={count}"),
-        format!("fields={paths:?}"),
+        format!("fields={}", serde_json::to_string(paths).unwrap()),
     ]
 }
 

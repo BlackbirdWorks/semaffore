@@ -1376,9 +1376,9 @@ async fn a_conflict_of_many_flag_sets_is_one_line() {
         counts: &'static [usize],
         lines: &'static [&'static str],
     }
-    const FIVE: &str = r#"flagSetCount=40 flagSets=["s00", "s01", "s02", "s03", "s04"]"#;
+    const FIVE: &str = r#"flagSetCount=40 flagSets=["s00","s01","s02","s03","s04"]"#;
     const ONE: &str = r#"flagSetCount=1 flagSets=["s00"]"#;
-    const TWO: &str = r#"flagSetCount=2 flagSets=["s00", "s01"]"#;
+    const TWO: &str = r#"flagSetCount=2 flagSets=["s00","s01"]"#;
     let cases = [
         Case {
             name: "more than are named",
