@@ -36,7 +36,7 @@ pub use bootstrap::{
     Observability, OnExhausted, Ops, OverflowPolicy, Pipelining, Pprof, Protocol, RedisFlagFile,
     Retry, Role, Sampler, Secret, SegmentResolver, SegmentTuning, Segments, SelfSigned, Server,
     Shutdown, SpanAttributes, Startup, StoreRetry, StoreSentinel, StoreTls, Timeouts, Tls, Tracing,
-    VERSION, ValkeyTimeouts, valid_name,
+    VERSION, ValkeyTimeouts, Written, valid_name,
 };
 pub use connection::{
     ClientBlock, Connection, FileConnection, S3Connection, Serves, ValkeyConnection,

@@ -73,14 +73,14 @@ fn is_text(tree: &Tree, id: Id) -> bool {
 fn pairs(tree: &Tree, id: Id) -> Option<Vec<(Id, Id)>> {
     match tree.nodes.get(tree.target(id)) {
         Some(Node::Map(pairs, _)) => Some(pairs.clone()),
-        _ => None,
+        Some(Node::Open | Node::Scalar(..) | Node::Seq(..) | Node::Alias(..)) | None => None,
     }
 }
 
 fn key_text(tree: &Tree, id: Id) -> Option<String> {
     match tree.nodes.get(tree.target(id)) {
         Some(Node::Scalar(key)) => Some(key.text.clone()),
-        _ => None,
+        Some(Node::Open | Node::Seq(..) | Node::Map(..) | Node::Alias(..)) | None => None,
     }
 }
 

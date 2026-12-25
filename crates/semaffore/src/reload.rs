@@ -328,17 +328,25 @@ fn pending_restart(base: &Bootstrap, next: &Bootstrap) -> Vec<&'static str> {
             on(b.allow_context_date_time) != on(n.allow_context_date_time),
         ),
         ("server.configSync", b.config_sync != n.config_sync),
-        ("server.streams", !b.streams.same_settings(&n.streams)),
+        (
+            "server.streams",
+            !b.streams.same_settings(&n.streams)
+                || base.written.allowed_origins != next.written.allowed_origins,
+        ),
         (
             "server.ofrepEventStream",
-            b.ofrep_event_stream != n.ofrep_event_stream,
+            b.ofrep_event_stream != n.ofrep_event_stream
+                || base.written.base_url != next.written.base_url,
         ),
         (
             "server.inProcessEvaluation",
             b.in_process_evaluation != n.in_process_evaluation,
         ),
         ("server.collector", b.collector != n.collector),
-        ("connections", base.connections != next.connections),
+        (
+            "connections",
+            base.written.connections != next.written.connections,
+        ),
         (
             "cacheDir",
             base.cache_dir.clone().unwrap_or_default()
