@@ -148,6 +148,8 @@ pub struct StateDir {
     /// The content checksum of what the generation stands for.
     content: String,
     created: Option<jiff::Timestamp>,
+    /// Why the last save failed; none when it worked. A failure is logged when this changes.
+    failed: Option<&'static str>,
 }
 
 impl std::fmt::Debug for StateDir {
@@ -169,6 +171,7 @@ impl StateDir {
             refused: false,
             generation: 0,
             content: String::new(),
+            failed: None,
             created: None,
         }
     }
@@ -400,6 +403,10 @@ impl SnapshotCache for StateDir {
         self.refused
     }
 
+    fn over_limit(&self) -> bool {
+        self.failed == Some("too-large")
+    }
+
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             let Some(dir) = self.open().await else {
@@ -413,8 +420,13 @@ impl SnapshotCache for StateDir {
                     ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "no-space",
                     _ => "io",
                 };
-                tracing::warn!(reason, "cache directory: save failed, polling goes on");
+                if self.failed.replace(reason) != Some(reason) {
+                    tracing::warn!(reason, "cache directory: save failed, polling goes on");
+                }
                 return false;
+            }
+            if self.failed.take().is_some() {
+                tracing::info!("cache directory: saved again");
             }
             true
         })

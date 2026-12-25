@@ -2832,3 +2832,78 @@ async fn a_public_flag_set_turned_keyed_keeps_serving_through_a_failed_flag_file
         assert!(snapshot.public().is_none(), "{pass}: behind the keys");
     }
 }
+
+/// A copy whose every save fails, over a limit or not; it counts the saves that were tried.
+struct Failing {
+    saves: Arc<AtomicUsize>,
+    over_limit: bool,
+}
+
+impl SnapshotCache for Failing {
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    fn save<'a>(&'a mut self, _: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            self.saves.fetch_add(1, Ordering::SeqCst);
+            false
+        })
+    }
+
+    fn over_limit(&self) -> bool {
+        self.over_limit
+    }
+}
+
+#[tokio::test]
+async fn a_save_that_keeps_failing_is_tried_less_often_than_the_passes() {
+    const PASSES: u64 = 20;
+    for (name, over_limit, most) in [("a failure", false, 8), ("over a limit", true, 1)] {
+        let (files, cache) = source(false);
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let saves = Arc::new(AtomicUsize::new(0));
+        let (mut loader, _) = loader(&files, &cache, "default", &registry, &status);
+        loader = loader.with_cache(Box::new(Failing {
+            saves: Arc::clone(&saves),
+            over_limit,
+        }));
+        let (stop, stopped) = watch::channel(false);
+        let waiter = Arc::new(ManualWaiter::new());
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+            Arc::<ManualWaiter>::clone(&waiter),
+            Arc::<ManualWaiter>::clone(&waiter),
+        );
+        let task = tokio::spawn(run_lanes(
+            loader,
+            Schedule {
+                settings: PollSettings::default(),
+                waits,
+                spread: Spread::new(7),
+            },
+            stopped,
+            None,
+            None,
+        ));
+        let seen = status.subscribe();
+        let passed = semaffore_testhelpers::wait_until(
+            Duration::from_millis(1),
+            scaled(GUARD),
+            async || {
+                waiter.tick();
+                *seen.borrow() >= PASSES
+            },
+        )
+        .await;
+        assert!(passed, "{name}: {} passes", *seen.borrow());
+        let tried = saves.load(Ordering::SeqCst);
+        assert!((1..=most).contains(&tried), "{name}: {tried} saves");
+        stop.send_replace(true);
+        let joined = tokio::time::timeout(scaled(GUARD), task).await;
+        assert!(matches!(joined, Ok(Ok(()))), "{name}: joined");
+        assert!(
+            saves.load(Ordering::SeqCst) > tried,
+            "{name}: the stop tries once more"
+        );
+    }
+}
