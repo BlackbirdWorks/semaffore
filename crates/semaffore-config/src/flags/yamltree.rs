@@ -23,7 +23,6 @@ mod blocks;
 mod tolerant;
 
 pub(super) use tolerant::fields_of;
-pub(crate) use tolerant::{Tolerant, written_places};
 mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};

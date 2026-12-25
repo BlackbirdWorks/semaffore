@@ -9,13 +9,13 @@ use yaml_serde::Value;
 use crate::Header;
 use crate::date::UtcTime;
 use crate::error::ConfigError;
+use crate::rules::written_places;
 use crate::segments::{SegmentDefinition, SegmentsDocument};
 mod events;
 mod json;
 mod yamltree;
 
 pub use yamltree::{MAX_FAULTS, UnknownKeys};
-pub(crate) use yamltree::{Tolerant, written_places};
 
 /// What a rule does when its query fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -589,8 +589,7 @@ fn definition_rules(
     part: &yamltree::Part,
     index: usize,
     definition: &SegmentDefinition,
-    faults: &[String],
-    places: &BTreeMap<String, Vec<usize>>,
+    (faults, places): (&[String], &BTreeMap<String, Vec<usize>>),
 ) -> Vec<String> {
     let own = format!("segments[{index}]");
     let refused: Vec<&str> = faults
@@ -747,7 +746,11 @@ impl SegmentsDocument {
                     .map(|(list, kept)| (format!("{own}.{list}"), kept))
                     .collect();
                 faults.extend(definition_rules(
-                    &tree, part, index, definition, &lines, &places,
+                    &tree,
+                    part,
+                    index,
+                    definition,
+                    (&lines, &places),
                 ));
             }
             faults.extend(lines);

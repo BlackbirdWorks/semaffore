@@ -11,7 +11,9 @@ use super::{
     Id, MAX_DEPTH, MAX_FAULTS, Marked, Node, Notes, Part, Reader, Tree, Values, told_fault,
     whole_fault,
 };
-use crate::{error::ConfigError, shown_key};
+use crate::error::ConfigError;
+use crate::rules::{Tolerant, written_places};
+use crate::shown_key;
 
 /// The keys that say which kind a mapping is: nothing else of it can be judged without them.
 const KINDS: [&str; 4] = ["type", "kind", "version", "name"];
@@ -20,19 +22,6 @@ const KINDS: [&str; 4] = ["type", "kind", "version", "name"];
 const MAX_PROBES: usize = 4096;
 
 const LACKS: &str = "missing field `";
-
-/// What a tolerant reading of a file gives.
-#[derive(Debug)]
-pub(crate) struct Tolerant<T> {
-    /// What decodes, a missing required field written in its place; `None` for a file with no readable mapping.
-    pub value: Option<T>,
-    /// Every fault, as the load words one.
-    pub faults: Vec<String>,
-    /// The key paths, as the file writes them, of what is not read.
-    pub lost: Vec<String>,
-    /// For each list an element was taken out of, the place in the file of each element that is left.
-    pub places: BTreeMap<String, Vec<usize>>,
-}
 
 /// What one decode of the document says.
 struct Probe<T> {
@@ -128,57 +117,6 @@ pub(in crate::flags) fn fields_of<T: de::DeserializeOwned>(
     (value, places)
 }
 
-/// `line` with each place in a list that an element was taken out of written as the file has it.
-pub(crate) fn written_places(line: &str, places: &BTreeMap<String, Vec<usize>>) -> String {
-    if places.is_empty() {
-        return line.to_owned();
-    }
-    let subject = line.split_once(": ").map_or(line, |(path, _)| path);
-    let part_of_path = |c: char| c.is_ascii_alphanumeric() || "_.-[]@".contains(c);
-    let mut out = String::with_capacity(line.len());
-    let mut own = String::new();
-    let mut pieces = line.split('[');
-    out.push_str(pieces.next().unwrap_or_default());
-    for piece in pieces {
-        let start = out.rfind(|c| !part_of_path(c)).map_or(0, |at| {
-            at.saturating_add(out[at..].chars().next().map_or(1, char::len_utf8))
-        });
-        let list = out.get(start..).unwrap_or_default();
-        // `protocols[0]` in the words of a rule is the list beside the one the line is about
-        let kept = places.get(list).or_else(|| {
-            places
-                .iter()
-                .find(|(path, _)| {
-                    path.rsplit_once('.').is_some_and(|(above, name)| {
-                        name == list && (own.starts_with(above) || subject.starts_with(above))
-                    })
-                })
-                .map(|(_, kept)| kept)
-        });
-        out.push('[');
-        let (number, rest) = piece.split_once(']').unwrap_or((piece, ""));
-        let written = number
-            .parse::<usize>()
-            .ok()
-            .and_then(|at| kept.and_then(|kept| kept.get(at)));
-        match written {
-            Some(at) => {
-                out.push_str(&at.to_string());
-                out.push(']');
-                out.push_str(rest);
-            }
-            None => out.push_str(piece),
-        }
-        if own.is_empty() {
-            own = out
-                .split_once(": ")
-                .map_or(out.as_str(), |(p, _)| p)
-                .to_owned();
-        }
-    }
-    out
-}
-
 impl Tree {
     fn reset(&mut self) {
         self.decodes.set(0);
@@ -187,7 +125,7 @@ impl Tree {
         *self.notes.borrow_mut() = Notes::default();
     }
 
-    fn reader(&self, id: Id) -> Reader<'_> {
+    const fn reader(&self, id: Id) -> Reader<'_> {
         Reader {
             tree: self,
             id,
@@ -272,18 +210,16 @@ impl Reading<'_> {
     fn run<T: de::DeserializeOwned>(&mut self) -> Option<T> {
         let original = self.root;
         let whole: Probe<T> = self.probe(false);
-        let empty = match self.tree.nodes.get(self.tree.target(original)) {
-            Some(Node::Map(_, tag)) => Node::Map(Vec::new(), tag.clone()),
-            // no mapping: there is nothing to read field by field
-            _ => {
-                let probe: Probe<T> = self.probe(true);
-                self.tell(probe.refused);
-                for missing in probe.missing {
-                    self.tell(Some(missing));
-                }
-                return probe.value;
+        // no mapping: there is nothing to read field by field
+        let Some(Node::Map(_, tag)) = self.tree.nodes.get(self.tree.target(original)) else {
+            let probe: Probe<T> = self.probe(true);
+            self.tell(probe.refused);
+            for missing in probe.missing {
+                self.tell(Some(missing));
             }
+            return probe.value;
         };
+        let empty = Node::Map(Vec::new(), tag.clone());
         // a file that decodes but for what it lacks is read as it is
         if whole.refused.is_some() {
             let at = self.tree.places.get(original).copied().unwrap_or_default();
@@ -296,8 +232,7 @@ impl Reading<'_> {
             let field = field
                 .split_once(LACKS)
                 .and_then(|(_, rest)| rest.split_once('`'))
-                .map(|(field, _)| field.to_owned())
-                .unwrap_or_default();
+                .map_or_default(|(field, _)| field.to_owned());
             let fault = self.line_of(missing);
             // a field whose value was refused is not missing from the file
             let path = fault.strip_prefix("yaml: ").unwrap_or(&fault);
@@ -359,7 +294,7 @@ impl Reading<'_> {
         self.push(fault);
     }
 
-    fn items(&mut self, original: Id) -> Vec<Item> {
+    fn items(&self, original: Id) -> Vec<Item> {
         match self.tree.nodes.get(original) {
             Some(Node::Seq(items, _)) => items
                 .iter()

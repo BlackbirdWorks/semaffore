@@ -2156,13 +2156,11 @@ struct Whole {
 fn check_tells_every_fault_beside_every_other() {
     let marker = marker();
     let wrong: Vec<String> = std::thread::scope(|scope| {
-        let rows: Vec<_> = whole_cases()
-            .into_iter()
-            .map(|row| {
-                let marker = &marker;
-                scope.spawn(move || wrong_of(&row, marker))
-            })
-            .collect();
+        let mut rows = Vec::new();
+        for row in whole_cases() {
+            let marker = &marker;
+            rows.push(scope.spawn(move || wrong_of(&row, marker)));
+        }
         rows.into_iter()
             .filter_map(|row| row.join().unwrap())
             .collect()
@@ -2177,8 +2175,8 @@ fn wrong_of(row: &Whole, marker: &str) -> Option<String> {
     for (name, text) in row.files {
         write(dir.path(), name, &text.replace("MARKER", marker));
     }
-    let root = dir.path().to_str().unwrap();
-    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let root = dir.path().to_string_lossy();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), &root]);
     assert_eq!(ran.code, Some(1), "{}: {}", row.name, ran.err);
     assert!(
         !ran.err.contains(marker),
@@ -2238,6 +2236,10 @@ fn check_tells_the_fault_the_start_stops_at() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one table: each row is a file and its whole output"
+)]
 fn whole_cases() -> Vec<Whole> {
     vec![
         Whole {
