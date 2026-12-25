@@ -226,6 +226,8 @@ struct MetaPass {
     seen: HashMap<String, SdkMeta>,
     failed: HashSet<String>,
     bad: HashSet<String>,
+    /// With the number of the format, when it is one.
+    unsupported: HashMap<String, Option<u64>>,
     denied: bool,
     /// At least one key was answered (a set hash, no hash, or a key of another kind), so the store did read it.
     answered: bool,
@@ -870,6 +872,12 @@ impl Segments {
                 continue;
             };
             let read = results.remove(name.as_str());
+            if snap.unsupported.load(Ordering::Acquire) {
+                // not pulled: the last good set answers as stale, and the change of format was told when it was read
+                snap.failing.store(true, Ordering::Release);
+                self.refreshed(connection, name, snap, false);
+                continue;
+            }
             // taken by a flag set while the versions were read: this pass did not ask about it, the next one does
             if read.is_none() && matches!(snap.spec.version, SnapshotVersion::Key(_)) {
                 continue;
@@ -1001,6 +1009,10 @@ impl Segments {
                     pass.answered = true;
                     pass.bad.insert(name);
                 }
+                MetaRead::Unsupported(format) => {
+                    pass.answered = true;
+                    pass.unsupported.insert(name, format);
+                }
                 MetaRead::Denied => pass.denied = true,
                 MetaRead::Failed => {
                     pass.failed.insert(name);
@@ -1026,6 +1038,7 @@ impl Segments {
             mut seen,
             failed,
             mut bad,
+            unsupported,
             ..
         } = pass;
         let mut table = lock(&self.meta);
@@ -1036,6 +1049,8 @@ impl Segments {
                     table.seen.remove(name);
                     table.failed.remove(name);
                     table.bad.remove(name);
+                    table.unsupported.remove(name);
+                    self.set_unsupported(name, false);
                 }
                 return;
             }
@@ -1056,6 +1071,27 @@ impl Segments {
                 tracing::warn!(connection = %connection, segment = %name, "the metadata of the segment is malformed: read as a segment with no metadata");
             }
         }
+        // a read that failed says nothing of the format: what the last good read said stands
+        for (name, _) in segs.iter().filter(|(name, _)| !failed.contains(name)) {
+            let found = unsupported.get(name);
+            let before = match found {
+                Some(format) => table.unsupported.insert(name.clone(), *format),
+                None => table.unsupported.remove(name),
+            };
+            if before.as_ref() == found {
+                continue;
+            }
+            self.set_unsupported(name, found.is_some());
+            match found {
+                Some(format) => {
+                    let format = format.map_or_else(|| "invalid".to_owned(), |n| n.to_string());
+                    tracing::warn!(connection = %connection, segment = %name, format = %format, supportedFormat = 1, "a segment uses an unsupported metadata format");
+                }
+                None => {
+                    tracing::info!(connection = %connection, segment = %name, supportedFormat = 1, "a segment metadata format is supported again");
+                }
+            }
+        }
         for (name, _) in segs {
             table.seen.remove(name);
             table.failed.remove(name);
@@ -1064,6 +1100,25 @@ impl Segments {
         table.seen.extend(seen);
         table.failed.extend(failed);
         table.bad.extend(bad);
+    }
+
+    /// A segment in a format that is not read drops what was answered and held for it, so nothing of it is served;
+    /// once the format is read again its held set is due at once. A snapshot keeps its last good set.
+    fn set_unsupported(&self, name: &str, unsupported: bool) {
+        if let Some(snap) = self.snapshots.get(name) {
+            snap.unsupported.store(unsupported, Ordering::Release);
+        }
+        let Some(seg) = self.lookups.get(name) else {
+            return;
+        };
+        let mut due = lock(&seg.hold_due);
+        if seg.unsupported.swap(unsupported, Ordering::AcqRel) == unsupported {
+            return;
+        }
+        seg.epoch.fetch_add(1, Ordering::AcqRel);
+        seg.cache.clear();
+        seg.held.store(Arc::new(None));
+        *due = None;
     }
 
     /// Apply the versions the read found to the lookup segments of the connection. A denied connection keeps what its
@@ -1090,7 +1145,7 @@ impl Segments {
         let now = self.clock.elapsed();
         self.used_lookups()
             .map(|(_, seg)| seg)
-            .filter(|seg| seg.holds())
+            .filter(|seg| seg.holds() && !seg.unsupported.load(Ordering::Acquire))
             .filter_map(|seg| {
                 let due = lock(&seg.hold_due).unwrap_or_default();
                 (due <= now).then_some((seg.spec.connection.as_str(), due))
@@ -1110,6 +1165,7 @@ impl Segments {
             .used_lookups()
             .map(|(_, seg)| seg)
             .filter(|seg| seg.holds() && seg.spec.connection == connection)
+            .filter(|seg| !seg.unsupported.load(Ordering::Acquire))
             .filter_map(|seg| {
                 let due = lock(&seg.hold_due).unwrap_or_default();
                 (due <= now).then_some((due, seg))

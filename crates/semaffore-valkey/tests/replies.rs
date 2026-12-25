@@ -1214,7 +1214,7 @@ async fn a_metadata_time_is_read_as_go_reads_it() {
     let keys = ["m".to_owned()];
     for row in rows {
         let hash = format!(
-            "*1\r\n*6\r\n$1\r\n3\r\n${}\r\n{}\r\n$-1\r\n$3\r\nset\r\n$8\r\nsnapshot\r\n$-1\r\n",
+            "*1\r\n*10\r\n$1\r\n3\r\n${}\r\n{}\r\n$-1\r\n$3\r\nset\r\n$8\r\nsnapshot\r\n$-1\r\n$-1\r\n$-1\r\n$-1\r\n$-1\r\n",
             row.time.len(),
             row.time
         );

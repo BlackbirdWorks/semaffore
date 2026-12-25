@@ -15,8 +15,9 @@ use semaffore_core::segments::{
 };
 use semaffore_core::trace::Trace;
 use semaffore_core::usage::{UsageRecord, UsageSink};
+use semaffore_valkey::reply::{META_FIELDS, decode_meta};
 use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
-use semaffore_valkey::{GlideOptions, ValkeyStore};
+use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -328,14 +329,16 @@ async fn a_metadata_hash_is_read_as_semaphore_reads_it() {
         fields: BTreeMap<String, String>,
         read: String,
         meta: Option<Meta>,
+        format: Option<u64>,
     }
     let rows: Vec<Row> = rows(include_str!("golden/data_contract/metadata.jsonl"));
-    assert!(rows.len() >= 33, "rows: {}", rows.len());
+    assert!(rows.len() >= 40, "rows: {}", rows.len());
     let server = Recorder::start().await;
     let store = server.store().await;
     let key = [meta_key("", "beta")];
     for row in rows {
         let want = match (row.read.as_str(), row.meta) {
+            ("unsupported", None) => MetaRead::Unsupported(row.format),
             ("absent", None) => MetaRead::Absent,
             ("bad", None) => MetaRead::Bad,
             ("found", Some(meta)) => MetaRead::Found(SdkMeta {
@@ -412,4 +415,61 @@ async fn usage_is_written_with_the_keys_and_commands_of_semaphore() {
         assert_eq!(sink.export(&records, 0).await, Ok(()), "{}", row.name);
         assert_eq!(server.take(), row.commands, "{}", row.name);
     }
+}
+
+/// semaphore's own contract vectors (`sdk/v1/segments/testdata/contract/v1/meta.jsonl`, copied from `960b05e8e`): the
+/// Valkey rows of the metadata hash.
+#[test]
+fn semaphores_metadata_vectors_are_read_as_they_say() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Vector {
+        name: String,
+        store: String,
+        #[serde(default)]
+        hash: BTreeMap<String, String>,
+        want: String,
+        want_format_label: Option<String>,
+        want_version: Option<i64>,
+        want_updated_at: Option<String>,
+        want_members: Option<i64>,
+        #[serde(default)]
+        want_pending: bool,
+    }
+    let vectors: Vec<Vector> = include_str!("golden/contract/v1/meta.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut replayed = 0_usize;
+    for vector in vectors.into_iter().filter(|v| v.store == "valkey") {
+        let reply = ValkeyValue::Array(
+            META_FIELDS
+                .iter()
+                .map(|field| {
+                    vector.hash.get(*field).map_or(ValkeyValue::Nil, |value| {
+                        ValkeyValue::BulkString(value.clone().into_bytes().into())
+                    })
+                })
+                .collect(),
+        );
+        let want = match vector.want.as_str() {
+            "absent" => MetaRead::Absent,
+            "badMeta" => MetaRead::Bad,
+            "unsupportedFormat" => MetaRead::Unsupported(
+                vector
+                    .want_format_label
+                    .and_then(|label| label.parse().ok()),
+            ),
+            "ok" | "pendingOnly" => MetaRead::Found(SdkMeta {
+                version: vector.want_version,
+                updated_at: vector.want_updated_at,
+                members: vector.want_members,
+                pending: vector.want_pending,
+            }),
+            other => panic!("{}: {other} is no answer of a reader", vector.name),
+        };
+        assert_eq!(decode_meta(&reply), want, "{}", vector.name);
+        replayed += 1;
+    }
+    assert_eq!(replayed, 12);
 }

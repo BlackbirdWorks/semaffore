@@ -346,6 +346,8 @@ fn bump(counter: &AtomicU64, by: usize) {
 
 struct LookupSegment {
     spec: LookupSpec,
+    /// The metadata is in a format that is not read: nothing is asked of the store and the answer is unknown.
+    unsupported: AtomicBool,
     cache: ShardedLru,
     held: ArcSwap<Option<HeldSet>>,
     /// Also keeps a version change and the holder's apply apart; the request path never takes it.
@@ -447,6 +449,8 @@ pub(crate) type HeldMembers = Option<HashSet<String>>;
 
 struct SnapshotSegment {
     spec: SnapshotSpec,
+    /// As [`LookupSegment::unsupported`]: the set is not pulled.
+    unsupported: AtomicBool,
     members: ArcSwap<HeldMembers>,
     /// The sets that were published and may still be alive, for [`Segments::member_generations`].
     generations: Mutex<Vec<Weak<HeldMembers>>>,
@@ -735,6 +739,8 @@ struct MetaTable {
     /// Segments whose read of the last pass failed: `seen` is the last good read.
     failed: HashSet<String>,
     bad: HashSet<String>,
+    /// The formats told as not read, to tell each change once.
+    unsupported: HashMap<String, Option<u64>>,
 }
 
 /// The metadata of a segment as the relay last read it, with `stale` set while the last read failed.
@@ -932,6 +938,8 @@ enum Settled {
     /// The id is over the limit, or has nothing left once normalised: it can never be stored, so it is not a member
     /// and nothing is asked or cached.
     Unsent,
+    /// The segment is in a format that is not read: unknown, with no call to the store.
+    Unsupported,
 }
 
 /// A miss that goes to the store.
@@ -1409,6 +1417,7 @@ impl Segments {
                 spec,
                 cache,
                 held: ArcSwap::from_pointee(None),
+                unsupported: AtomicBool::new(false),
                 hold_due: Mutex::new(None),
                 followed: Mutex::new(None),
                 epoch: AtomicU64::new(0),
@@ -1433,6 +1442,7 @@ impl Segments {
                 seen_version: Mutex::new(None),
                 missing: AtomicBool::new(false),
                 loaded: AtomicBool::new(false),
+                unsupported: AtomicBool::new(false),
                 failing: AtomicBool::new(false),
                 broken: AtomicBool::new(false),
                 overdue: AtomicBool::new(false),
@@ -1598,6 +1608,9 @@ impl Segments {
         if snap.loaded.load(Ordering::Acquire) {
             return Ok(());
         }
+        if snap.unsupported.load(Ordering::Acquire) {
+            return Err(StoreError::Protocol);
+        }
         let version = match &snap.spec.version {
             SnapshotVersion::Key(key) => {
                 let Some(store) = self.stores.get(&snap.spec.connection) else {
@@ -1761,6 +1774,10 @@ impl Segments {
                         out.answers
                             .insert(name, raw, healthy(SegmentState::NotMember));
                     }
+                    Ok(Settled::Unsupported) => {
+                        let state = resolve(seg.spec.on_error, SegmentState::Unknown);
+                        out.answers.insert(name, raw, after_call(state, true));
+                    }
                     Err(miss) => misses.push(miss),
                 }
             }
@@ -1906,6 +1923,9 @@ impl Segments {
         // Go `segState.normalize`: an id that trims to nothing names no member, so the store is not asked for ""
         if id.is_empty() && !raw.is_empty() {
             return Ok(Settled::Unsent);
+        }
+        if seg.unsupported.load(Ordering::Acquire) {
+            return Ok(Settled::Unsupported);
         }
         if let Some(state) = Self::held_answer(seg, &id, now) {
             bump(&self.stats.hits, 1);

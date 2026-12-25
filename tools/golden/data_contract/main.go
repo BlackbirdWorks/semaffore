@@ -57,6 +57,8 @@ type metaRow struct {
 	Fields map[string]string `json:"fields"`
 	Read   string            `json:"read"`
 	Meta   *meta             `json:"meta,omitempty"`
+	// Format is the number of an unsupported format, absent when it is not a number.
+	Format *int `json:"format,omitempty"`
 }
 
 type meta struct {
@@ -252,9 +254,16 @@ func metadata() ([]any, error) {
 		{Name: "a time with nanoseconds", Fields: full("updatedAt", "2026-12-20T10:00:00.123456789Z")},
 		{Name: "a time with milliseconds", Fields: full("updatedAt", "2026-12-20T10:00:00.120Z")},
 		{Name: "format 1", Fields: full("format", "1")},
-		{Name: "format 2, ignored today", Fields: full("format", "2")},
+		{Name: "format 2", Fields: full("format", "2")},
+		{Name: "format 2 and nothing else", Fields: map[string]string{"format": "2"}},
+		{Name: "format 2 with a change begun", Fields: full("format", "2", "pending", "change-one")},
+		{Name: "a format with a leading zero", Fields: full("format", "01")},
+		{Name: "a format that is no number", Fields: full("format", "two")},
+		{Name: "format 0", Fields: full("format", "0")},
+		{Name: "format 1 and nothing else", Fields: map[string]string{"format": "1"}},
+		{Name: "only the writer", Fields: map[string]string{"writer": "v1.16.0"}},
 		{
-			Name:   "the settings of the writer, ignored today",
+			Name:   "the settings of the writer",
 			Fields: full("format", "1", "normalize", "trimLower", "maxIdBytes", "512", "writer", "v1.15.0"),
 		},
 	}
@@ -274,6 +283,11 @@ func metadata() ([]any, error) {
 		switch {
 		case errors.Is(err, redisproto.ErrBadMeta):
 			row.Read = "bad"
+		case errors.Is(err, redisproto.ErrUnsupportedFormat):
+			row.Read = "unsupported"
+			if reply.Meta.Format > 0 {
+				row.Format = &reply.Meta.Format
+			}
 		case err != nil:
 			return nil, err
 		case !found:

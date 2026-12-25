@@ -279,3 +279,49 @@ async fn pass(segments: &Segments) -> usize {
     }
     unread.saturating_add(segments.refresh().await)
 }
+
+#[tokio::test]
+async fn an_unsupported_format_keeps_the_last_snapshot_and_is_told_once_until_it_recovers() {
+    let logs = semaffore_testhelpers::capture_logs();
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    store.put_meta(META, announced(1));
+    let (segments, _) = rig(SNAPSHOT, &store);
+    assert_eq!(pass(&segments).await, 0);
+    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    store.put_set(SET, &["dora"]);
+    for round in 0..2 {
+        assert_eq!(pass(&segments).await, 0, "round {round}");
+        assert_eq!(ask(&segments, "s", "alice").await, Member, "round {round}");
+        assert_eq!(
+            ask(&segments, "s", "dora").await,
+            NotMember,
+            "round {round}"
+        );
+    }
+    assert_eq!(segments.stats().snapshot_loads, 1, "not pulled");
+    let told = |line: &str| logs.text().matches(line).count();
+    assert_eq!(told("a segment uses an unsupported metadata format"), 1);
+    store.put_meta(META, announced(2));
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(ask(&segments, "s", "dora").await, Member);
+    assert_eq!(told("a segment metadata format is supported again"), 1);
+}
+
+#[tokio::test]
+async fn an_unsupported_format_stops_lookups_without_a_store_call_and_drops_cached_answers() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    let yaml = "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown, lru: {hold: false}}\n";
+    let (segments, _) = rig(yaml, &store);
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(ask(&segments, "s", "alice").await, Member);
+    store.put_meta(META, MetaRead::Unsupported(None));
+    assert_eq!(pass(&segments).await, 0);
+    let calls = store.calls();
+    assert_eq!(ask(&segments, "s", "alice").await, SegmentState::Unknown);
+    assert_eq!(store.calls(), calls, "nothing is asked");
+    store.remove_meta(META);
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(ask(&segments, "s", "alice").await, Member);
+}
