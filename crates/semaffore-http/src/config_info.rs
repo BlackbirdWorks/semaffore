@@ -180,6 +180,8 @@ struct Conflict {
 struct DynamicStates {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     snapshots: Vec<SnapshotVersionInfo>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lookups: Vec<SnapshotVersionInfo>,
     valid: usize,
     rejected: usize,
     #[serde(rename = "storeError")]
@@ -414,6 +416,7 @@ fn segment_counts(counts: &SegmentCounts, states: Option<SegmentStates>) -> Segm
             .collect(),
         dynamic_states: (counts.dynamic > 0).then(|| DynamicStates {
             snapshots: states.snapshots.into_iter().map(snapshot_version).collect(),
+            lookups: states.lookups.into_iter().map(snapshot_version).collect(),
             valid: counts.dynamic.saturating_sub(counts.rejected),
             rejected: counts.rejected,
             store_error: states.store_error,

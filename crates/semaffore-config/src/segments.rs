@@ -359,12 +359,7 @@ fn valid_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-fn validate_static(
-    broken: &mut Broken,
-    path: &str,
-    seg: &SegmentDefinition,
-    members: &[String],
-) {
+fn validate_static(broken: &mut Broken, path: &str, seg: &SegmentDefinition, members: &[String]) {
     for (field, set) in [
         ("mode", seg.mode.is_some()),
         ("key", seg.key.is_some()),

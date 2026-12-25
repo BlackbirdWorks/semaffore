@@ -41,7 +41,7 @@ pub enum VersionSource {
     },
 }
 
-/// One snapshot segment.
+/// One snapshot segment, or one lookup segment with metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotState {
     /// The segment.
@@ -63,6 +63,8 @@ pub struct SegmentStates {
     pub store_error: usize,
     /// The snapshot segments, by name.
     pub snapshots: Vec<SnapshotState>,
+    /// The lookup segments whose metadata the segment writer recorded something in, by name.
+    pub lookups: Vec<SnapshotState>,
     /// The later definitions of a name that are not loaded.
     pub conflicts: Vec<SegmentConflict>,
 }
@@ -225,6 +227,33 @@ impl Segments {
         lookups.chain(snapshots).map(String::as_str)
     }
 
+    /// semaphore `lookupVersions`: a lookup segment is listed when its metadata says something (`hasSDKMeta`).
+    fn lookup_state(&self, name: &str) -> Option<SnapshotState> {
+        let status = self.meta_of(name);
+        let unsupported = self.of_binding(name, |unit| unit.own_unsupported_of(name));
+        let mismatches = status
+            .as_ref()
+            .map_or_else(Vec::new, |status| self.mismatches(name, &status.meta));
+        let told = unsupported.is_some()
+            || !mismatches.is_empty()
+            || status.as_ref().is_some_and(|status| {
+                status.stale
+                    || status.meta.pending
+                    || status.meta.version.is_some_and(|version| version != 0)
+                    || status.meta.updated_at.is_some()
+                    || status.meta.writer.format.is_some()
+            });
+        told.then(|| SnapshotState {
+            name: name.to_owned(),
+            source: status.map_or(VersionSource::Unversioned, |status| VersionSource::Sdk {
+                meta: status.meta,
+                stale: status.stale,
+            }),
+            mismatches,
+            unsupported,
+        })
+    }
+
     /// The state of the dynamic segments here.
     ///
     /// ```
@@ -275,7 +304,14 @@ impl Segments {
             })
             .collect();
         snapshots.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut lookups: Vec<SnapshotState> = self
+            .lookups
+            .keys()
+            .filter_map(|name| self.lookup_state(name))
+            .collect();
+        lookups.sort_by(|a, b| a.name.cmp(&b.name));
         SegmentStates {
+            lookups,
             healthy,
             store_error: answers.len().saturating_sub(healthy),
             snapshots,

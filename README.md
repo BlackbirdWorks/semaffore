@@ -65,6 +65,40 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   out without a conflict; `config.segmentBindings.heldMembers`, the members in lookup held sets and snapshots with a
   shared one counted once; members written in files are not counted (left out at zero).
 
+### What the segment writer records
+
+The segment writer of semaphore's Go SDK keeps a metadata hash beside each set: `version`, `updatedAt`, `members`,
+`pending`, `format`, and the settings it wrote under (`layout`, `mode`, `normalize`, `maxIdBytes`). There is nothing to
+turn on: it is read for a segment that declares no version.
+
+- A new `version` reads a snapshot again, and drops the cached answers of a lookup segment.
+- A setting that differs from the relay's is warned of once. Answers do not change.
+
+This relay reads format `1`, also when `format` is not written. Another format is not guessed at:
+
+- A snapshot segment is not pulled and keeps its last set (unknown if it never had one).
+- A lookup segment asks nothing of the store and answers by its `onError`:
+
+```yaml
+segments:
+  - {name: staff, connection: main, mode: lookup, onError: notMember}   # or unknown, or member
+```
+
+The log has one line when it starts and one when it ends:
+
+```text
+WARN a segment uses an unsupported metadata format   connection=main segment=staff format=2 supportedFormat=1
+INFO a segment metadata format is supported again      connection=main segment=staff supportedFormat=1
+```
+
+`/info` on the ops port shows it under `config.flagSets[].segments.dynamicStates`, in `snapshots` or `lookups`:
+
+```json
+{"name": "staff", "sdk": {"format": "2", "formatUnsupported": true, "version": 0, "pending": false, "stale": false}}
+```
+
+To recover, upgrade the relay, or have the writer write format `1` again.
+
 ## Flag set files
 
 A `prefix`, of a source in `flagSets.sources`, of an entry in a flag set file or of the `flags` block, is a folder, as
