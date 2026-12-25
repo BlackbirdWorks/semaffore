@@ -492,7 +492,8 @@ jobs:
       # of a real release are made of optimised binaries, and the first snapshot above holds plain ones. It comes after
       # the upload, so the uploaded archives stay the reproducible plain ones. Nothing is published.
       - name: Put the optimised arm64 binary beside the optimised amd64 one
-        run: .github/ci-scripts/pgo-train.sh adopt "$RUNNER_TEMP/dry-unchecked" "$RUNNER_TEMP/dry-prebuilt" aarch64-unknown-linux-gnu
+        # its summary line says what a release ships, which a dry run does not decide: it is dropped
+        run: GITHUB_STEP_SUMMARY=/dev/null .github/ci-scripts/pgo-train.sh adopt "$RUNNER_TEMP/dry-unchecked" "$RUNNER_TEMP/dry-prebuilt" aarch64-unknown-linux-gnu
       - name: Name toolkit as the build tool of GoReleaser
         run: ln -s "$(command -v toolkit)" "$(dirname "$(command -v toolkit)")/toolkit-import-binary"
       - name: Pack the optimised binaries as a release does (nothing is published)
@@ -808,6 +809,7 @@ jobs:
         run: |
           {
             echo '### Plain against profile-guided build (training workload, shared runners, report only)'
+            echo 'Measured before publishing. A platform whose optimised binary was not adopted ships the plain one.'
             echo '```'
             cat "$RUNNER_TEMP"/pgo-numbers/*.txt 2> /dev/null || echo 'not measured'
             echo '```'

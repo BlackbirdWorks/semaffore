@@ -39,7 +39,9 @@ retry() {
 }
 
 if [ -z "${RELAY_BIN:-}" ]; then
-  cargo build --locked -p semaffore
+  # the whole workspace and `--examples` (there are none): cargo then resolves the dependency features as for
+  # `cargo test --workspace`, so the build cache of the tests serves this build
+  cargo build --locked --workspace --bins --examples
   target=$(cargo metadata --locked --no-deps --format-version 1 | jq -r .target_directory)
   RELAY_BIN=$target/debug/semaffore
 fi
