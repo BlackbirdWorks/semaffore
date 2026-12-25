@@ -104,6 +104,12 @@ To recover, upgrade the relay, or have the writer write format `1` again.
 A `prefix`, of a source in `flagSets.sources`, of an entry in a flag set file or of the `flags` block, is a folder, as
 in semaphore: a slash ends it when it has none, so `prefix: team` holds nothing of `team-secret/`.
 
+What the store credentials must allow:
+
+- a `key:` source or entry is read without a listing: read the object (S3 `s3:GetObject`);
+- a `prefix:` source or entry is listed, then read: list the bucket and read the objects (`s3:ListBucket`,
+  `s3:GetObject`).
+
 **Upgrading (breaking change).** A flag set file with no API keys and no `public: true` used to be served without a
 key. Now it is refused: the flag set is not served (not from the version served before, and not from a `cacheDir` copy
 once the file is read), `/readyz` says `degraded`, `/info` counts the file in `invalidCount`, and one `error` line names

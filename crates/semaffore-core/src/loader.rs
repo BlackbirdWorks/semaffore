@@ -5091,12 +5091,10 @@ impl Loader {
     }
 
     /// semaphore `failPrefix`: an entry that cannot be listed is told, though its pass is a partial one. Once while it
-    /// lasts, and after a second pass for a flag set that never loaded (semaphore `noteInvalid`). Not when only the
-    /// request limit refused the listing: that pass judges nobody.
+    /// lasts, and after a second pass for a flag set that never loaded (semaphore `noteInvalid`) or when the request
+    /// limit refused the listing: one refusal may only be the cut of a round.
     fn tell_unlisted_entries(&mut self) {
-        if self.round.refused() > 0 && !self.round.hard() {
-            return;
-        }
+        let throttled = self.round.refused() > 0 && !self.round.hard();
         // an entry that is listed again is forgotten: a complete pass, which also forgets, may not come for long
         let now: BTreeSet<String> = self
             .unlisted_problems
@@ -5116,7 +5114,7 @@ impl Loader {
             if self.telling.told.contains(&key) || self.telling.told.len() >= MAX_PROBLEMS {
                 continue;
             }
-            if problem.settles() && self.telling.settling.insert(key.clone()) {
+            if (problem.settles() || throttled) && self.telling.settling.insert(key.clone()) {
                 continue;
             }
             self.telling.told.insert(key);

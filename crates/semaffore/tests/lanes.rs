@@ -7785,9 +7785,20 @@ async fn a_named_object_that_is_not_described_keeps_its_version_and_date() {
         ("sets/x.yaml", true),
         ("f.yaml", false),
         ("f.yaml", true),
+        // a segments file is dated by its read too
+        ("seg/s.yaml", false),
     ] {
         let case = format!("{named}, read hangs: {read_hangs}");
-        let a = Double::new(SET, ONE);
+        let segmented = named.starts_with("seg/");
+        let set =
+            "name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n";
+        let a = Double::new(if segmented { set } else { SET }, ONE);
+        if segmented {
+            let file =
+                "apiVersion: semaphore/v1\nkind: Segments\nsegments: [{name: s, members: [u]}]\n";
+            a.put("seg/s.yaml", file);
+            a.date("seg/s.yaml", 1000);
+        }
         a.keyed_source.store(true, Ordering::SeqCst);
         // the object that is not described is the newest one, so its date is that of the flag set
         a.date("sets/x.yaml", 1000);
@@ -8057,6 +8068,7 @@ async fn a_listing_of_the_block_cut_at_the_start_bound_is_counted_as_a_pass() {
 /// semaphore `failPrefix`: a listing that the request limit refused is told by the text of the limit.
 #[tokio::test]
 async fn a_prefix_that_the_request_limit_refuses_to_list_is_told_as_semaphore_tells_it() {
+    let log = capture_logs();
     let double = Double::new(SET, ONE);
     double.put("p/f.yaml", ONE);
     double.put("sets/x.yaml", BY_PREFIX);
@@ -8066,11 +8078,24 @@ async fn a_prefix_that_the_request_limit_refuses_to_list_is_told_as_semaphore_te
         .unwrap_or_else(PoisonError::into_inner) = Some("p/");
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
+    // one pass may be a cut of a round: nothing is logged yet
+    assert_eq!(log.lines_with("a flag set file is not usable"), 0);
     assert_eq!(
         info_of_the_sources(&rig)["invalid"],
         serde_json::json!([
             "flags: request rate limit reached: connection \"c0\" allows 7 requests per second"
         ])
+    );
+    for pass in 2..=4 {
+        rig.schedule.tick();
+        rig.passes(pass).await;
+    }
+    // a refusal that lasts is logged, once
+    assert_eq!(
+        log.lines_with("a flag set file is not usable"),
+        1,
+        "{}",
+        log.text()
     );
     rig.stopped().await;
 }
