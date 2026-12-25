@@ -1,4 +1,4 @@
-# Codecov is a report only: the floor is the CI job `coverage` (.github/ci-scripts/coverage.sh).
+# Codecov is a report only: the floor is the CI job `coverage` (`toolkit coverage report --min-line 90`).
 coverage:
   status:
     project:

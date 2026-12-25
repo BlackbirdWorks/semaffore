@@ -28,7 +28,7 @@ name: Release
 #   - a keyless cosign signature and a build provenance attestation (keyless, GitHub OIDC) of every distinct image digest,
 #   - build provenance attestations for every file listed in checksums.txt,
 #   - SBOMs that list the crates of the binary (`cargo auditable` embeds them in every release build):
-#     .github/ci-scripts/check-sbom.sh fails the run when an archive or image SBOM does not,
+#     `toolkit check sbom` fails the run when an archive or image SBOM does not,
 #   - a final check (job `verify`): the archives match checksums.txt, the signature of the checksums, the attestation of
 #     every archive and of every image digest, the image index lists exactly linux/amd64 and linux/arm64, and the image
 #     of each platform (by digest) and the binary of each archive print the version of the tag (arm64 under QEMU;
@@ -98,14 +98,19 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  # The toolkit release every toolkit action downloads, and the SHA-256 of its checksums.txt.
+  # To update both: docs/releasing.md, "The toolkit pin".
+  TOOLKIT_VERSION: v0.2.2
+  TOOLKIT_CHECKSUMS_SHA256: d38d29f3102ccc0224c344e53ee249a33a898c94954d3330439145902239f08e
   # cosign: the version that signs and verifies (v3 writes the bundle format). GoReleaser is pinned in
-  # .github/goreleaser-version; zig, cargo-zigbuild and cargo-about in .github/ci-scripts/install-release-tools.sh.
+  # .github/tools.yaml, with zig, cargo-zigbuild and cargo-about.
   COSIGN_VERSION: "v3.1.5"
   # Certificate identity of every signature this workflow makes: this file as it is on main, nothing else. A signature
   # made by a run on any other ref has another identity and fails every verification below.
   IDENTITY: "https://github.com/BlackbirdWorks/semaffore/.github/workflows/release.yaml@refs/heads/main"
   ISSUER: "https://token.actions.githubusercontent.com"
   GH_MIN_VERSION: "2.86.0"
+  AUDITABLE_VERSION: "0.7.8"
 
 defaults:
   run:
@@ -136,43 +141,36 @@ jobs:
           persist-credentials: false
       - name: Compute the version and decide what the run does
         id: plan
-        uses: BlackbirdWorks/toolkit/actions/release-plan@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/release-plan@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
         with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
           bump: ${{ inputs.bump }}
           dry-run: ${{ inputs.dry_run }}
           allowed-bumps: "patch,minor,major"
           allow-major-v2: "true"
           resume-existing: "true"
           require-on-main: "true"
-      - name: Refuse a version whose release is already public
+      - name: Install toolkit
+        if: steps.plan.outputs.dry-run == 'false'
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+      # A published release is never replaced (only a 404 of the tag endpoint means "not published"; a draft is not
+      # found there), and a release is never cut from a commit where `ci-ok`, the one check main requires, did not pass.
+      - name: Refuse a published version and require a green CI on the commit
         if: steps.plan.outputs.dry-run == 'false'
         env:
           TAG: ${{ steps.plan.outputs.tag }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          # The tag endpoint answers for a published release only (a draft is not found): 404 means "not published".
-          if out=$(gh api "repos/$REPO/releases/tags/$TAG" 2>&1 < /dev/null); then
-            echo "::error::$TAG is already published: a published release is never replaced; merge a change to main and run again"; exit 1
-          fi
-          case "$out" in
-            *"Not Found"*|*"HTTP 404"*) echo "$TAG has no published release" ;;
-            *) echo "::error::cannot read the release of $TAG: $out"; exit 1 ;;
-          esac
-      - name: Require a green CI on the commit
-        if: steps.plan.outputs.dry-run == 'false'
-        env:
           COMMIT: ${{ steps.plan.outputs.commit }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          # `ci-ok` is the one check that main requires; a release is never cut from a commit where it did not pass.
-          out=$(gh api --paginate "repos/$REPO/commits/$COMMIT/check-runs?per_page=100" \
-            --jq '.check_runs[] | select(.name == "ci-ok") | .conclusion')
-          conclusion="${out%%$'\n'*}"
-          [[ "$conclusion" == success ]] || { echo "::error::ci-ok is '${conclusion:-missing}' on $COMMIT: release a commit whose CI passed"; exit 1; }
+        run: >-
+          toolkit release preflight --repo "$REPO" --tag "$TAG" --commit "$COMMIT"
+          --require-unpublished --require-check ci-ok
 
   # Creates the ANNOTATED tag on the commit this run built (main), and only after `build` succeeded: a build that fails
   # leaves no tag. It is made through the REST API with the workflow token (so it starts no other workflow). It is not
@@ -195,7 +193,11 @@ jobs:
           fetch-depth: 1
           persist-credentials: false # the API calls below take the token from the environment
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Create the annotated tag through the API
         env:
           TAG: ${{ needs.plan.outputs.tag }}
@@ -236,6 +238,13 @@ jobs:
           COMMIT: ${{ needs.plan.outputs.commit }}
         run: |
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
+      - name: Install toolkit
+        continue-on-error: true
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Cross-build the instrumented binary
         id: instrument
         continue-on-error: true
@@ -243,7 +252,10 @@ jobs:
         env:
           SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          .github/ci-scripts/pgo-step.sh .github/ci-scripts/install-release-tools.sh build
+          .github/ci-scripts/pgo-step.sh toolkit tool install --manifest .github/tools.yaml --dest "$HOME/.cargo/bin" goreleaser zig cargo-zigbuild cargo-about
+          .github/ci-scripts/pgo-step.sh rustup toolchain install
+          .github/ci-scripts/pgo-step.sh rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+          .github/ci-scripts/pgo-step.sh cargo install --locked cargo-auditable --version "$AUDITABLE_VERSION"
           PGO_CARGO=zigbuild .github/ci-scripts/pgo-step.sh .github/ci-scripts/pgo-train.sh instrument aarch64-unknown-linux-gnu.2.36 "$RUNNER_TEMP/semaffore-instrumented"
       - name: Upload the instrumented binary
         id: upload
@@ -351,7 +363,21 @@ jobs:
         run: |
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Install the release tools
-        run: .github/ci-scripts/install-release-tools.sh build
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: goreleaser zig cargo-zigbuild cargo-about
+          dest: /home/runner/.cargo/bin
+      # Two commands: `toolchain install` without a toolchain name installs what rust-toolchain.toml says and ignores
+      # --target without a word. cargo-auditable is built from its crates.io source.
+      - name: Add the linux targets and cargo-auditable
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+          cargo install --locked cargo-auditable --version "$AUDITABLE_VERSION"
       - name: Install syft (SBOMs)
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - name: Set up QEMU
@@ -367,8 +393,14 @@ jobs:
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           goreleaser release --snapshot --clean --skip=publish,sign
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Check that the archive SBOMs list the crates of the binary
-        run: .github/ci-scripts/check-sbom.sh dist/*_Linux_x86_64.tar.gz.sbom.json dist/*_Linux_arm64.tar.gz.sbom.json
+        run: toolkit check sbom --require axum,serde,tokio dist/*_Linux_x86_64.tar.gz.sbom.json dist/*_Linux_arm64.tar.gz.sbom.json
       # A snapshot image is only loaded into the daemon, without its attestation: it is scanned here with the same
       # scanner family that buildx uses for the SBOM of a pushed image.
       - name: Check that an SBOM of each snapshot image lists the crates of the binary
@@ -378,11 +410,9 @@ jobs:
           while IFS= read -r image; do
             count=$((count + 1))
             syft "docker:$image" -o "spdx-json=$RUNNER_TEMP/image-$count.json"
-            .github/ci-scripts/check-sbom.sh "$RUNNER_TEMP/image-$count.json"
+            toolkit check sbom --require axum,serde,tokio "$RUNNER_TEMP/image-$count.json"
           done < <(docker image ls --format '{{.Repository}}:{{.Tag}}' | grep '^ghcr.io/blackbirdworks/semaffore:staging-')
           [[ "$count" -eq 2 ]] || { echo "::error::expected the amd64 and the arm64 image, found $count"; exit 1; }
-      - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       # the planned version has to reach the binary
       - name: Run the amd64 snapshot image (smoke test)
         env:
@@ -408,7 +438,7 @@ jobs:
         env:
           SEMAFFORE_VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          .github/ci-scripts/pgo-step.sh .github/ci-scripts/export-binaries.sh "$RUNNER_TEMP/dry-prebuilt"
+          .github/ci-scripts/pgo-step.sh toolkit rust export-binaries --dist dist --name semaffore --triple x86_64-unknown-linux-gnu --triple aarch64-unknown-linux-gnu --out "$RUNNER_TEMP/dry-prebuilt"
           .github/ci-scripts/pgo-step.sh rustup component add llvm-tools-preview
           .github/ci-scripts/pgo-step.sh .github/ci-scripts/pgo-train.sh ship "$RUNNER_TEMP/pgo-arm64" "$RUNNER_TEMP/dry-prebuilt" "$RUNNER_TEMP/dry-unchecked" "$RUNNER_TEMP/pgo-plain"
       - name: Upload the optimised arm64 binary for its check
@@ -497,7 +527,27 @@ jobs:
         run: |
           [[ "$(git rev-parse HEAD)" == "$COMMIT" ]] || { echo "::error::the checkout is not the planned commit $COMMIT"; exit 1; }
       - name: Install the release tools
-        run: .github/ci-scripts/install-release-tools.sh build
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: goreleaser zig cargo-zigbuild cargo-about
+          dest: /home/runner/.cargo/bin
+      # Two commands: `toolchain install` without a toolchain name installs what rust-toolchain.toml says and ignores
+      # --target without a word. cargo-auditable is built from its crates.io source.
+      - name: Add the linux targets and cargo-auditable
+        run: |
+          rustup toolchain install
+          rustup target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+          cargo install --locked cargo-auditable --version "$AUDITABLE_VERSION"
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Build the binaries (nothing is archived, signed or published here)
         env:
           # The version the binaries report: the planned tag without the `v`.
@@ -508,7 +558,7 @@ jobs:
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           goreleaser build --clean --snapshot
-          .github/ci-scripts/export-binaries.sh prebuilt
+          toolkit rust export-binaries --dist dist --name semaffore --triple x86_64-unknown-linux-gnu --triple aarch64-unknown-linux-gnu --out prebuilt
       - name: Download the arm64 profile
         id: download
         continue-on-error: true
@@ -646,7 +696,7 @@ jobs:
 
   # Archives, checksums, SBOMs, the image and the GitHub Release from the binaries `build` compiled; signs and attests.
   # This job holds the write permissions and the OIDC identity and runs no cargo and no build script (GoReleaser's
-  # `build` step is replaced by import-binary.sh; the `before` hook, cargo-about, ran in `build`).
+  # `build` step is replaced by `toolkit release import-binary`; the `before` hook, cargo-about, ran in `build`).
   release:
     name: release
     needs: [plan, build, create-tag, pgo-arm64-check]
@@ -715,7 +765,14 @@ jobs:
           PREBUILT: ${{ runner.temp }}/prebuilt
         run: cp "$PREBUILT/release/THIRD_PARTY_LICENSES.txt" release/THIRD_PARTY_LICENSES.txt
       - name: Install GoReleaser (no compiler, no cargo)
-        run: .github/ci-scripts/install-release-tools.sh publish
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: goreleaser
+          dest: /home/runner/.cargo/bin
       - name: Install syft (SBOMs)
         uses: anchore/sbom-action/download-syft@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
       - name: Set up QEMU
@@ -732,25 +789,33 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+      # by this name toolkit stands in for `cargo zigbuild` (.goreleaser.yaml)
+      - name: Name toolkit as the build tool of GoReleaser
+        run: ln -s "$(command -v toolkit)" "$(dirname "$(command -v toolkit)")/toolkit-import-binary"
       - name: Run GoReleaser
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Several tags can point at HEAD (a stable tag on the commit of its -rc): pin the planned tag.
           GORELEASER_CURRENT_TAG: ${{ needs.plan.outputs.tag }}
           SEMAFFORE_PREBUILT: ${{ runner.temp }}/prebuilt/prebuilt
+          TOOLKIT_BINARY_NAME: semaffore
         run: |
           SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
           export SOURCE_DATE_EPOCH
           goreleaser release --clean --skip=before
       # the GitHub Release is still a draft: a failure here stops the run before anything is made public
       - name: Check that the archive SBOMs list the crates of the binary
-        run: .github/ci-scripts/check-sbom.sh dist/*_Linux_x86_64.tar.gz.sbom.json dist/*_Linux_arm64.tar.gz.sbom.json
+        run: toolkit check sbom --require axum,serde,tokio dist/*_Linux_x86_64.tar.gz.sbom.json dist/*_Linux_arm64.tar.gz.sbom.json
       - name: Attest the release files
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-checksums: dist/checksums.txt
-      - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
       - name: List the pushed images
         id: images
         run: |
@@ -760,18 +825,14 @@ jobs:
           echo "$images" | jq -r '.[] | "image \(.name)@\(.digest)"'
           echo "images=$images" >> "$GITHUB_OUTPUT"
 
+      # `replace_existing_draft` leaves exactly one draft with this tag; anything else stops the run.
       - name: Find the draft release (its id goes to the later jobs)
         id: draft
         env:
           TAG: ${{ needs.plan.outputs.tag }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          # `replace_existing_draft` leaves exactly one draft with this tag; anything else stops the run.
-          ids=$(gh api --paginate "repos/$REPO/releases" < /dev/null | jq -r --arg tag "$TAG" '.[] | select(.draft and .tag_name == $tag) | .id')
-          [[ "$(wc -l <<< "$ids")" -eq 1 && -n "$ids" ]] || { echo "::error::expected exactly one draft release for $TAG, found: $ids"; exit 1; }
-          echo "release-id=$ids" >> "$GITHUB_OUTPUT"
+        run: toolkit release draft-id --repo "$REPO" --tag "$TAG"
 
   # Signs and attests each distinct image digest once. `dockers_v2` makes one artifact per image
   # tag, all with the same digest, so GoReleaser's own docker_signs would sign one digest several
@@ -836,14 +897,18 @@ jobs:
       packages: read # the images may still be private on the first release
       attestations: read # read the attestations (a private repository needs it)
     steps:
-      - name: Checkout the commit that was built (the SBOM check)
+      - name: Checkout the commit that was built
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1
           persist-credentials: false
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
@@ -854,16 +919,14 @@ jobs:
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: ${{ env.COSIGN_VERSION }}
-      - name: Check the gh version (the preinstalled one, at least GH_MIN_VERSION)
-        run: |
-          # The verify flags below were checked with gh $GH_MIN_VERSION; an older gh is refused.
-          gh --version
-          v=$(gh --version | sed -n '1s/^gh version \([0-9.]*\).*/\1/p')
-          [[ -n "$v" && "$(printf '%s\n%s\n' "$v" "$GH_MIN_VERSION" | sort -V | head -n 1)" == "$GH_MIN_VERSION" ]] || { echo "::error::gh $v is older than $GH_MIN_VERSION"; exit 1; }
       - name: Set up QEMU (the arm64 image and binary are run)
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
         with:
           platforms: arm64
+      # The files come from the draft release of this run, selected by its id: a file that was not uploaded fails. Every
+      # file of checksums.txt has that hash and a provenance attestation of this workflow as it is on main, for this
+      # commit; checksums.txt is signed by this workflow; both archives are among the files. The preinstalled gh must be
+      # at least GH_MIN_VERSION (the verify flags were checked with it).
       - name: Verify the archives, the checksums and their attestations
         env:
           RELEASE_ID: ${{ needs.release.outputs.release-id }}
@@ -871,74 +934,26 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
         run: |
-          set -euo pipefail
-          # The files come from the draft release of this run, selected by its id: a file that was not uploaded fails.
-          dir="$RUNNER_TEMP/release-files"
-          mkdir "$dir"
-          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]] || { echo "::error::no release id"; exit 1; }
-          while read -r asset name; do
-            gh api -H "Accept: application/octet-stream" "repos/$REPO/releases/assets/$asset" < /dev/null > "$dir/$name"
-          done < <(gh api "repos/$REPO/releases/$RELEASE_ID" --jq '.assets[] | "\(.id) \(.name)"' < /dev/null)
-          cd "$dir"
-          # Every file listed in checksums.txt is there and has that hash.
-          sha256sum -c checksums.txt
-          # checksums.txt is signed by this workflow.
-          cosign verify-blob checksums.txt \
-            --bundle checksums.txt.sigstore.json \
-            --certificate-oidc-issuer "$ISSUER" \
-            --certificate-identity "$IDENTITY" < /dev/null
-          # Every listed file has a build provenance attestation of this workflow as it is on main, for this commit.
-          count=0
-          while read -r _ file; do
-            gh attestation verify "$file" --repo "$REPO" \
-              --cert-identity "$IDENTITY" --cert-oidc-issuer "$ISSUER" \
-              --source-ref refs/heads/main \
-              --source-digest "$COMMIT" < /dev/null > /dev/null || { echo "::error::no valid provenance attestation for $file"; exit 1; }
-            count=$((count + 1))
-          done < checksums.txt
-          [[ "$count" -ge 2 ]] || { echo "::error::checksums.txt lists $count files"; exit 1; }
-          # Both archives are among them.
-          grep -q 'Linux_x86_64.tar.gz$' checksums.txt && grep -q 'Linux_arm64.tar.gz$' checksums.txt
+          toolkit release verify-files --repo "$REPO" --release-id "$RELEASE_ID" --identity "$IDENTITY" --issuer "$ISSUER" \
+            --source-ref refs/heads/main --source-digest "$COMMIT" --min-gh-version "$GH_MIN_VERSION" \
+            --expect '*Linux_x86_64.tar.gz' --expect '*Linux_arm64.tar.gz' --out-dir "$RUNNER_TEMP/release-files"
       - name: Verify the signature and the provenance of every image digest
         env:
           IMAGES: ${{ needs.release.outputs.images }}
           COMMIT: ${{ needs.plan.outputs.commit }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          if [[ "$(jq 'length' <<< "$IMAGES")" -lt 1 ]]; then
-            echo "::error::no published image to verify"; exit 1
-          fi
-          failed=0
-          while IFS= read -r ref; do
-            echo "== $ref"
-            cosign verify "$ref" \
-              --certificate-oidc-issuer "$ISSUER" \
-              --certificate-identity "$IDENTITY" < /dev/null > /dev/null || { echo "::error::no valid cosign signature for $ref"; failed=1; }
-            gh attestation verify "oci://$ref" --repo "$REPO" \
-              --cert-identity "$IDENTITY" --cert-oidc-issuer "$ISSUER" \
-              --source-ref refs/heads/main \
-              --source-digest "$COMMIT" < /dev/null > /dev/null || { echo "::error::no valid provenance attestation for $ref"; failed=1; }
-            # The index lists both architectures.
-            docker buildx imagetools inspect "$ref" --raw < /dev/null \
-              | jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | (index("amd64") != null) and (index("arm64") != null)' > /dev/null \
-              || { echo "::error::$ref does not list linux/amd64 and linux/arm64"; failed=1; }
-          done < <(jq -r '.[] | "\(.name)@\(.digest)"' <<< "$IMAGES")
-          exit "$failed"
+        run: >-
+          toolkit release verify-images --repo "$REPO" --identity "$IDENTITY" --issuer "$ISSUER"
+          --source-ref refs/heads/main --source-digest "$COMMIT"
+          --platform linux/amd64,linux/arm64 <<< "$IMAGES"
       - name: Check that the image SBOM of every platform lists the crates of the binary
         env:
           IMAGES: ${{ needs.release.outputs.images }}
         run: |
           set -euo pipefail
           while IFS= read -r ref; do
-            sboms=$(docker buildx imagetools inspect "$ref" --format '{{ json .SBOM }}' < /dev/null)
-            for platform in linux/amd64 linux/arm64; do
-              file="$RUNNER_TEMP/image-sbom-${platform#linux/}.json"
-              jq -e --arg platform "$platform" '.[$platform].SPDX' <<< "$sboms" > "$file" \
-                || { echo "::error::$ref has no SBOM for $platform"; exit 1; }
-              .github/ci-scripts/check-sbom.sh "$file"
-            done
+            toolkit check sbom --require axum,serde,tokio --image "$ref" --platform linux/amd64,linux/arm64
           done < <(jq -r '.[] | "\(.name)@\(.digest)"' <<< "$IMAGES")
       - name: Run every platform of the image by digest and compare its version with the tag
         env:
@@ -966,7 +981,7 @@ jobs:
   # staging tag. When `verify` (or anything before it) fails, this job is skipped and the run is red: the release stays
   # a draft, no version tag exists, `latest`, `vX` and `vX.Y` stay where they were. No cargo and no build script here.
   # Every step can be repeated (re-run the failed job): tags are set again to the same digest (imagetools create of the
-  # same digest is a no-op), `toolkit release image-tags` counts the run's own version tag as existing, and PATCHing a
+  # same digest is a no-op), `toolkit release publish` counts the run's own version tag as existing, and PATCHing a
   # release that is already public with draft=false changes nothing. The staging image stays while `publish` failed
   # (cleanup-staging does not run then), so a re-run still finds it.
   #
@@ -995,69 +1010,35 @@ jobs:
       packages: write # tag the verified digest, move the image tags
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Log in to ghcr.io
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Decide the image tags (never backwards)
-        id: tags
+      # The version tag first, then the moving tags (never backwards), and the draft release is made public last, as the
+      # latest one only when the image took `latest`. The staging tag of this run was pushed by `release`, so the listing
+      # of the package must contain it: an empty or wrong answer is not "first release".
+      - name: Tag the verified digest, then publish the draft release
         env:
           TAG: ${{ needs.plan.outputs.tag }}
           IMAGES: ${{ needs.release.outputs.images }}
+          RELEASE_ID: ${{ needs.release.outputs.release-id }}
           GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
           RUN_ID: ${{ github.run_id }}
         run: |
           set -euo pipefail
           [[ "$(jq 'length' <<< "$IMAGES")" -eq 1 ]] || { echo "::error::one image is expected"; exit 1; }
-          image=$(jq -r '.[0].name' <<< "$IMAGES")
-          package="${image##*/}"
-          # The tags that exist in the registry now. The staging tag of this run was pushed by `release`, so the listing
-          # must contain it; `toolkit release image-tags` fails closed otherwise (an empty or wrong answer is not "first release").
-          gh api --paginate "/orgs/$OWNER/packages/container/$package/versions" \
-            --jq '.[].metadata.container.tags[]' < /dev/null > "$RUNNER_TEMP/existing-tags"
-          toolkit release image-tags "$TAG" --required-tag "staging-${TAG#v}-$RUN_ID" < "$RUNNER_TEMP/existing-tags" > "$RUNNER_TEMP/image-tags"
-          echo "tags to set:"; cat "$RUNNER_TEMP/image-tags"
-          if grep -qx latest "$RUNNER_TEMP/image-tags"; then echo "latest=true" >> "$GITHUB_OUTPUT"; else echo "latest=false" >> "$GITHUB_OUTPUT"; fi
-      - name: Give the verified digest its version tag
-        env:
-          IMAGES: ${{ needs.release.outputs.images }}
-          TAG: ${{ needs.plan.outputs.tag }}
-        run: |
-          set -euo pipefail
           ref=$(jq -r '.[0] | "\(.name)@\(.digest)"' <<< "$IMAGES")
-          image="${ref%@*}"
-          docker buildx imagetools create "$ref" --tag "$image:$TAG" < /dev/null
-      - name: Move the other image tags
-        env:
-          IMAGES: ${{ needs.release.outputs.images }}
-          TAG: ${{ needs.plan.outputs.tag }}
-        run: |
-          set -euo pipefail
-          ref=$(jq -r '.[0] | "\(.name)@\(.digest)"' <<< "$IMAGES")
-          image="${ref%@*}"
-          args=()
-          while IFS= read -r t; do
-            [[ "$t" == "$TAG" ]] || args+=(--tag "$image:$t")
-          done < "$RUNNER_TEMP/image-tags"
-          if [[ "${#args[@]}" -eq 0 ]]; then echo "no moving tags for $TAG"; exit 0; fi
-          docker buildx imagetools create "$ref" "${args[@]}" < /dev/null
-      - name: Publish the draft release, last, after the image tags
-        env:
-          RELEASE_ID: ${{ needs.release.outputs.release-id }}
-          LATEST: ${{ steps.tags.outputs.latest }}
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          # GitHub decides which release is the "latest" one when the draft is published, so the flag follows the
-          # image decision: a patch of an older line or a pre-release never takes it.
-          [[ "$RELEASE_ID" =~ ^[0-9]+$ ]] || { echo "::error::no release id"; exit 1; }
-          gh api -X PATCH "repos/$REPO/releases/$RELEASE_ID" -F draft=false -f "make_latest=$LATEST" \
-            --jq '{tag_name, draft, prerelease, html_url}' < /dev/null
+          toolkit release publish --repo "$REPO" --owner "$OWNER" --tag "$TAG" --image "$ref" \
+            --release-id "$RELEASE_ID" --required-tag "staging-${TAG#v}-$RUN_ID"
 
   # After a failed run: deletes the staging image of THIS run (the package version whose only tag is
   # staging-<version>-<run id>), so a failed run leaves no staging tag in the registry. It never deletes a version that
@@ -1079,7 +1060,11 @@ jobs:
       packages: write # list and delete the staging package version
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Delete the staging image of this run
         env:
           VERSION: ${{ needs.plan.outputs.version }}
@@ -1100,7 +1085,11 @@ jobs:
     permissions: {}
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Fail a run that did not publish and did not fail
         env:
           DRY_RUN: ${{ needs.plan.outputs.dry-run }}

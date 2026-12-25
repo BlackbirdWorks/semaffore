@@ -69,6 +69,9 @@ updates:
   - package-ecosystem: github-actions
     directory: "/"
     patterns: ["*"]
+    # moved by hand: the commit and the checksum of the release change together (docs/releasing.md, "The toolkit pin")
+    ignore:
+      - dependency-name: "BlackbirdWorks/toolkit*"
     multi-ecosystem-group: all-dependencies
     cooldown:
       default-days: 7

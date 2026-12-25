@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       fuzztime:
-        description: "Time for each fuzz target (such as 30s or 5m); empty: each target's own time (fuzz/run.sh)"
+        description: "Time for each fuzz target (such as 30s or 5m); empty: each target's own time (fuzz/targets.yaml)"
         type: string
         default: ""
 
@@ -19,6 +19,12 @@ concurrency:
 defaults:
   run:
     shell: bash
+
+env:
+  # The toolkit release every toolkit action downloads, and the SHA-256 of its checksums.txt.
+  # To update both: docs/releasing.md, "The toolkit pin".
+  TOOLKIT_VERSION: v0.2.2
+  TOOLKIT_CHECKSUMS_SHA256: d38d29f3102ccc0224c344e53ee249a33a898c94954d3330439145902239f08e
 
 jobs:
   plan:
@@ -37,8 +43,11 @@ jobs:
           persist-credentials: false
       - name: List fuzz targets
         id: plan
-        uses: BlackbirdWorks/toolkit/actions/fuzz-plan@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/fuzz-plan@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
         with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
           lang: rust
       - name: Require at least one fuzz target
         if: steps.plan.outputs.count == '0'
@@ -58,8 +67,6 @@ jobs:
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     env:
       RUSTUP_TOOLCHAIN: nightly
-      CARGO_FUZZ_VERSION: "0.13.2"
-      CARGO_FUZZ_SHA256: "b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c"
       FUZZ_TARGET: ${{ matrix.target }}
       FUZZ_TIME: ${{ inputs.fuzztime }}
     steps:
@@ -77,11 +84,13 @@ jobs:
           shared-key: fuzz-weekly
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Install cargo-fuzz
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/cargo-fuzz.tgz" \
-            "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${CARGO_FUZZ_VERSION}/cargo-fuzz-${CARGO_FUZZ_VERSION}-x86_64-unknown-linux-musl.tar.gz"
-          echo "${CARGO_FUZZ_SHA256}  $RUNNER_TEMP/cargo-fuzz.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/cargo-fuzz.tgz" -C "$RUNNER_TEMP" cargo-fuzz
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: cargo-fuzz
       # the corpus of the earlier runs; none on the first run, or when the cache was evicted
       - name: Restore the kept corpus
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -91,16 +100,24 @@ jobs:
           restore-keys: fuzz-corpus-
       # fuzz/ is an excluded workspace whose path dependencies track crates/*; omitting --locked avoids breaking
       # after workspace dependency changes, while fuzz/Cargo.lock stays checked in and updated by Dependabot.
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+      # an empty time takes the target's own one from fuzz/targets.yaml; another one must be from 10s to 30m
       - name: Run fuzz target
+        # toolkit v0.2.2 does not fail when it cannot replace or bound the kept corpus: it only leaves out the
+        # "-> kept" line, so that line is required here.
         run: |
-          seconds=""
-          if [[ -n "$FUZZ_TIME" ]]; then
-            [[ "$FUZZ_TIME" =~ ^([0-9]{1,4})(s|m)$ ]] || { echo "::error::fuzztime must look like 30s or 5m"; exit 1; }
-            seconds=$(( 10#${BASH_REMATCH[1]} ))
-            if [[ "${BASH_REMATCH[2]}" == "m" ]]; then seconds=$(( seconds * 60 )); fi
-            (( seconds >= 10 && seconds <= 1800 )) || { echo "::error::fuzztime must be from 10s to 30m"; exit 1; }
-          fi
-          CARGO_FUZZ="$RUNNER_TEMP/cargo-fuzz" MINIMISE=1 fuzz/run.sh "$FUZZ_TARGET" "$seconds"
+          set -euo pipefail
+          toolkit fuzz run --lang rust --config fuzz/targets.yaml \
+            --target "$FUZZ_TARGET" --keep-dir fuzz/kept --minimise --max-kept-bytes 8MiB \
+            --min-seconds 10s --max-seconds 30m --seconds "$FUZZ_TIME" | tee "$RUNNER_TEMP/fuzz.log"
+          grep -q "^-> kept [0-9]* inputs of $FUZZ_TARGET," "$RUNNER_TEMP/fuzz.log" || {
+            echo "::error::the kept corpus of $FUZZ_TARGET was not minimised and bounded"; exit 1
+          }
       # the library does not run inside the fuzz process: its answers for what was kept are recorded and compared here
       - name: Set up Go
         if: matrix.target == 'jsonlogic_differential'
@@ -157,15 +174,15 @@ jobs:
           pattern: fuzz-corpus-*
           path: fuzz/kept-new
           merge-multiple: true
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Replace the corpora that ran
         run: |
-          mkdir -p fuzz/kept fuzz/kept-new
-          for dir in fuzz/kept-new/*/; do
-            [[ -d "$dir" ]] || continue
-            name=$(basename "$dir")
-            rm -rf "fuzz/kept/$name"
-            mv "$dir" "fuzz/kept/$name"
-          done
+          toolkit fuzz corpus merge --from fuzz/kept-new --into fuzz/kept
           du -sh fuzz/kept
       - name: Save the kept corpus
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -188,7 +205,11 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Open or update the issue
         run: >-
           toolkit github issue-sync

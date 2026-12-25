@@ -12,6 +12,12 @@ concurrency:
   group: claude-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
+env:
+  # The toolkit release every toolkit action downloads, and the SHA-256 of its checksums.txt.
+  # To update both: docs/releasing.md, "The toolkit pin".
+  TOOLKIT_VERSION: v0.2.2
+  TOOLKIT_CHECKSUMS_SHA256: d38d29f3102ccc0224c344e53ee249a33a898c94954d3330439145902239f08e
+
 jobs:
   # Claude reads and returns text. Its token cannot write; the `comment` job posts.
   review:
@@ -83,6 +89,12 @@ jobs:
     permissions:
       pull-requests: write
     steps:
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Create or update the review comment
         env:
           GH_TOKEN: ${{ github.token }}
@@ -97,11 +109,4 @@ jobs:
           body="$RUNNER_TEMP/review.md"
           # GitHub refuses a comment over 65536 characters.
           printf '%s\n%s\n\n_Reviewed commit %s._\n' "$MARKER" "${text:0:60000}" "$HEAD_SHA" > "$body"
-          ids=$(gh api --paginate "repos/$REPO/issues/$PR/comments" \
-            --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith(env.MARKER))) | .id')
-          id=${ids%%$'\n'*}
-          if [ -n "$id" ]; then
-            gh api --method PATCH "repos/$REPO/issues/comments/$id" -F body=@"$body" --silent
-          else
-            gh pr comment "$PR" --repo "$REPO" --body-file "$body"
-          fi
+          toolkit github pr-comment --repo "$REPO" --pr "$PR" --marker "$MARKER" --bot-only --max-len 0 --body-file "$body"

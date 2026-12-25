@@ -1,18 +1,14 @@
 #!/usr/bin/env bash
-# Tests in an instrumented build, one lcov file for each CI job, and the merge and floor of those files.
+# Tests in an instrumented build, one lcov file for each CI job. `toolkit coverage` merges them and holds the floor.
 #
 #   coverage.sh test|emulator|differential|provider-tests <lcov file to write>
-#   coverage.sh merge <lcov file to write> <lcov file>...
-#   coverage.sh gate <lcov file>
 #
 # test: every test of a build without the `emulator` feature (no doc test: `cargo llvm-cov` needs nightly for them).
 # differential: the two test files that compare with the Go relay and its SDK. emulator: every other file behind the
 # feature. provider-tests: the provider suites against an instrumented relay.
-# merge and gate need `lcov` 2; provider-tests needs `jq`.
+# provider-tests needs `jq`.
 set -euo pipefail
 
-# the line coverage of crates/ below which `gate` fails, the test helpers not counted
-floor=90
 differential='^(differential|sdk_data)$'
 
 mode=$1
@@ -70,21 +66,6 @@ case $mode in
     cargo llvm-cov clean --workspace
     provider_tests/run.sh
     report
-    ;;
-  merge)
-    inputs=()
-    for file in "${@:3}"; do
-      inputs+=(--add-tracefile "$file")
-    done
-    lcov "${inputs[@]}" --output-file "$out"
-    ;;
-  gate)
-    total=$(mktemp)
-    trap 'rm -f "$total"' EXIT
-    # the files of the total of coverage-report.py: those under crates/ but the test helpers
-    lcov --extract "$out" '*/crates/*' --output-file "$total"
-    lcov --remove "$total" '*/crates/semaffore-testhelpers/*' --output-file "$total"
-    lcov --summary "$total" --fail-under-lines "$floor"
     ;;
   *)
     echo "unknown mode: $mode" >&2
