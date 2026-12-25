@@ -464,11 +464,8 @@ struct SnapshotSegment {
     file: Option<FileId>,
     /// As [`LookupSegment::taken`].
     taken: AtomicBool,
-    /// One first load at a time, with the failure of the last one for those that waited for it. Only background work
-    /// takes it.
-    first: tokio::sync::Mutex<Option<StoreError>>,
-    /// The first loads that ended.
-    first_loads: AtomicU64,
+    /// The first load in flight: those that find the set not loaded share its result.
+    first: Mutex<Arc<tokio::sync::OnceCell<Result<(), StoreError>>>>,
     /// As [`LookupSegment::state`].
     state: Arc<ConnState>,
 }
@@ -1427,8 +1424,7 @@ impl Segments {
                 state,
                 file: None,
                 taken: AtomicBool::new(false),
-                first: tokio::sync::Mutex::default(),
-                first_loads: AtomicU64::new(0),
+                first: Mutex::default(),
                 spec,
                 members: ArcSwap::from_pointee(None),
                 generations: Mutex::default(),
@@ -1625,20 +1621,22 @@ impl Segments {
         if snap.loaded.load(Ordering::Acquire) {
             return self.pull_snapshot(snap, version).await;
         }
-        let seen = snap.first_loads.load(Ordering::Acquire);
-        let mut turn = snap.first.lock().await;
-        if snap.loaded.load(Ordering::Acquire) {
-            return Ok(());
+        let turn = Arc::clone(&lock(&snap.first));
+        let loaded = turn
+            .get_or_init(|| async {
+                if snap.loaded.load(Ordering::Acquire) {
+                    return Ok(());
+                }
+                self.pull_snapshot(snap, version).await
+            })
+            .await
+            .clone();
+        // the result is for those that waited for it: a segment that is not loaded later reads again
+        let mut now = lock(&snap.first);
+        if Arc::ptr_eq(&now, &turn) {
+            *now = Arc::default();
         }
-        if snap.first_loads.load(Ordering::Acquire) != seen
-            && let Some(failed) = turn.as_ref()
-        {
-            return Err(failed.clone());
-        }
-        let loaded = self.pull_snapshot(snap, version).await;
-        *turn = loaded.as_ref().err().cloned();
-        snap.first_loads.fetch_add(1, Ordering::AcqRel);
-        drop(turn);
+        drop(now);
         loaded
     }
 
@@ -1676,6 +1674,8 @@ impl Segments {
         snap.members.store(held);
         *lock(&snap.seen_version) = version;
         snap.loaded.store(true, Ordering::Release);
+        // released while it was read: the next release looks at it again
+        snap.taken.store(true, Ordering::Release);
         // a load that worked ends the failure, whichever path made it (semaphore `Holder.Refresh` stores a fresh state)
         snap.failing.store(false, Ordering::Release);
         snap.broken.store(false, Ordering::Release);

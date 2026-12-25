@@ -629,13 +629,7 @@ async fn the_written_members_of_a_skipped_definition_are_not_held() {
     let files: &[(&str, &str)] = &[("a.yaml", kept), ("b.yaml", skipped)];
     let first = listing(&rig.setup, files).await;
     let second = listing(&rig.setup, files).await;
-    let held = |sets: &[&Arc<Segments>]| {
-        let mut bindings = Bindings::default();
-        for set in sets {
-            bindings.add(set);
-        }
-        bindings.static_members()
-    };
+    let held = |sets: &[&Arc<Segments>]| Bindings::static_members(sets.iter().map(AsRef::as_ref));
     assert_eq!(held(&[&first, &second]), 1, "one copy of what is kept");
     let third = listing(&rig.setup, &files[1..]).await;
     assert_eq!(held(&[&first, &second, &third]), 3, "kept by one, loaded");
@@ -710,4 +704,51 @@ async fn a_segment_that_is_taken_again_is_told_of_the_same_failure_again() {
     }
     stop.send(true).unwrap();
     task.await.unwrap();
+}
+
+// the watcher releases while its own pass still reads: what that read brings in is released at a later tick
+#[tokio::test]
+async fn a_snapshot_released_while_it_is_read_is_released_again() {
+    let rig = rig();
+    let kept = listing(&rig.setup, &[("a.yaml", STATIC), ("b.yaml", FILE)]).await;
+    let holder = listing(&rig.setup, &[("b.yaml", FILE)]).await;
+    let registry = Arc::new(Registry::new());
+    registry.store(serving(&[&kept, &holder]));
+    let waiter = Arc::new(ManualWaiter::default());
+    let passes = Arc::new(Passes::default());
+    let (stop, stopped) = watch::channel(false);
+    let watched = MetaWatch {
+        connection: "v".to_owned(),
+        registry: Arc::clone(&registry),
+        on_pass: passes.hook(),
+        tracer: None,
+    };
+    let task = tokio::spawn({
+        let waiter = Arc::clone(&waiter);
+        async move { run_meta_watch(watched, waiter.as_ref(), |_| Duration::ZERO, stopped).await }
+    });
+    while waiter.waits() < 1 {
+        tokio::task::yield_now().await;
+    }
+    let loaded = rig.store.set_reads();
+    rig.store.hold_back();
+    let tick = async || {
+        let next = waiter.waits().saturating_add(1);
+        waiter.tick();
+        while waiter.waits() < next {
+            tokio::task::yield_now().await;
+        }
+    };
+    while rig.store.set_reads() == loaded {
+        tick().await;
+    }
+    registry.store(serving(&[&kept]));
+    drop(holder);
+    tick().await;
+    rig.store.let_go();
+    passes.idle().await;
+    tick().await;
+    stop.send(true).unwrap();
+    task.await.unwrap();
+    assert_eq!(work(&rig, &[kept]).members_held, 0);
 }

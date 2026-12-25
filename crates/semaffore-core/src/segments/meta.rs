@@ -1144,6 +1144,7 @@ impl Segments {
                             members,
                             read_at: step_now,
                         })));
+                        seg.taken.store(true, Ordering::Release);
                     }
                 }
                 drop(due);

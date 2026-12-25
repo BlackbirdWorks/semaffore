@@ -112,6 +112,7 @@ pub struct MemoryStore {
     has_check: AtomicBool,
     meta_denied: AtomicBool,
     hangs: AtomicBool,
+    held_back: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
 }
 
 impl MemoryStore {
@@ -198,6 +199,19 @@ impl MemoryStore {
     /// Makes every following read of a whole set never answer.
     pub fn hang(&self) {
         self.hangs.store(true, Ordering::SeqCst);
+    }
+
+    /// Holds back the answer of every following read of a whole set until [`MemoryStore::let_go`].
+    pub fn hold_back(&self) {
+        *lock(&self.held_back) = Some(Arc::new(tokio::sync::Semaphore::new(0)));
+    }
+
+    /// Answers the reads that [`MemoryStore::hold_back`] holds, and those that follow.
+    pub fn let_go(&self) {
+        let held = lock(&self.held_back).take();
+        if let Some(gate) = held {
+            gate.close();
+        }
     }
 
     /// Makes every following call fail (or work again).
@@ -309,6 +323,11 @@ impl Store for MemoryStore {
             self.set_reads.fetch_add(1, Ordering::SeqCst);
             // as a store across a network does, this is not answered at the first poll
             tokio::task::yield_now().await;
+            let gate = lock(&self.held_back).clone();
+            if let Some(gate) = gate {
+                // nothing is ever added: the wait ends when the gate is closed
+                let _closed = gate.acquire().await;
+            }
             if self.hangs.load(Ordering::SeqCst) {
                 std::future::pending::<()>().await;
             }

@@ -97,9 +97,6 @@ pub struct Bindings {
     /// The segments already counted, by address: one that flag sets share is one segment, whatever it holds by now.
     sampled: HashSet<usize>,
     held_members: usize,
-    /// The written member sets already counted, by address.
-    written: HashSet<usize>,
-    static_members: usize,
 }
 
 impl Bindings {
@@ -133,19 +130,6 @@ impl Bindings {
                 }
             }
         }
-        let mut written: Vec<Arc<HashSet<String>>> = segments.statics.values().cloned().collect();
-        for unit in &segments.units {
-            written.extend(
-                super::lock(&unit.shared_statics)
-                    .values()
-                    .filter_map(Weak::upgrade),
-            );
-        }
-        for set in written {
-            if self.written.insert(Arc::as_ptr(&set).addr()) {
-                self.static_members = self.static_members.saturating_add(set.len());
-            }
-        }
         for (name, snap) in &segments.snapshots {
             // the file that defines it, not the files of the flag set: another set may name more of them
             if self.counted.insert((snap.file.clone(), name.clone())) {
@@ -155,11 +139,26 @@ impl Bindings {
         }
     }
 
-    /// The members of the segments written in their files that are held in memory, one set counted once however many
-    /// flag sets use it.
+    /// The members of the segments written in their files that the flag sets of `segments` hold in memory, one set
+    /// counted once however many of them use it. Not part of [`Bindings::add`]: nothing serves it.
     #[must_use]
-    pub const fn static_members(&self) -> usize {
-        self.static_members
+    pub fn static_members<'a>(segments: impl IntoIterator<Item = &'a Segments>) -> usize {
+        let mut counted = HashSet::new();
+        let mut members = 0_usize;
+        for flag_set in segments {
+            let mut written: Vec<Arc<HashSet<String>>> =
+                flag_set.statics.values().cloned().collect();
+            for unit in &flag_set.units {
+                let shared = super::lock(&unit.shared_statics);
+                written.extend(shared.values().filter_map(Weak::upgrade));
+            }
+            for set in written {
+                if counted.insert(Arc::as_ptr(&set).addr()) {
+                    members = members.saturating_add(set.len());
+                }
+            }
+        }
+        members
     }
 
     /// The members held in memory by lookup sets and snapshots, each segment counted once however many flag sets use
