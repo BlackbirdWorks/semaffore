@@ -11,7 +11,7 @@ use super::{
     Id, MAX_DEPTH, MAX_FAULTS, Marked, Node, Notes, Part, Reader, Scalar, ScalarStyle, Tree,
     Values, told_fault, whole_fault,
 };
-use crate::error::ConfigError;
+use crate::error::{ConfigError, KEY_NOT_ALLOWED, below_secret};
 use crate::rules::{Tolerant, written_places};
 use crate::{UNWRITTEN, shown_key};
 
@@ -317,7 +317,13 @@ impl<'t> Reading<'t> {
             && path.starts_with(named)
             && !told.contains("unknown field");
         if buffered {
-            fault = format!("{fault} ({path}, line {line})");
+            let (path, cut) = below_secret(path);
+            let not = if cut {
+                format!(": {KEY_NOT_ALLOWED}")
+            } else {
+                String::new()
+            };
+            fault = format!("{fault} ({path}, line {line}{not})");
         }
         self.push(fault);
     }

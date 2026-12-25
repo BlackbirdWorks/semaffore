@@ -2893,3 +2893,26 @@ fn check_of_a_thousand_faulty_entries_tells_every_rule_and_no_false_line() {
         assert!(!ran.err.contains("neither"), "{name}: {}", ran.err);
     }
 }
+
+/// Below a secret setting a key name is data of the caller too: a line names the setting and says that a key there is
+/// not allowed.
+#[test]
+fn check_tells_no_key_below_a_secret_setting() {
+    let marker = marker();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_str().unwrap();
+    let text = format!(
+        "{BOOTSTRAP}auth:\n  adminKeys:\n    - {{{marker}: null}}\n    - {{{marker}: 1, {marker}: 2}}\n"
+    );
+    write(dir.path(), "bootstrap.yaml", &text);
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    assert_eq!(ran.code, Some(1), "{}", ran.err);
+    assert!(!ran.err.contains(&marker), "{}", ran.err);
+    assert!(!ran.out.contains(&marker), "{}", ran.out);
+    for want in [
+        "auth.adminKeys[1]: a key there is not allowed: it is written twice at line",
+        "(auth.adminKeys[0]: a key there is not allowed, line",
+    ] {
+        assert!(ran.err.contains(want), "{want}: {}", ran.err);
+    }
+}
