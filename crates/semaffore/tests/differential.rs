@@ -2021,13 +2021,23 @@ fn write_block_only(dir: &std::path::Path, start: &str, store_port: u16, ports: 
     }
 }
 
-/// Is the relay ready, with `timed_out` also saying on `/info` that the start bound passed? At that bound a relay can
-/// answer ready before `/info` says so. `seen` keeps the answers, for the message of a wait that fails.
+/// What `/info` says once the start bound passed, which a wait for it looks for.
+#[derive(Clone, Copy)]
+enum Bound {
+    /// The relay says `startTimedOut`.
+    Said,
+    /// The read that the bound cut is named. semaphore says `startTimedOut` only when its timer comes before the pass
+    /// that the same deadline ended (`Consumer.expire` returns once that pass made the relay ready), so it may never.
+    Cut,
+}
+
+/// Is the relay ready, and with a `bound` does `/info` show that it passed? At that bound a relay can answer ready
+/// before `/info` says so. `seen` keeps the answers, for the message of a wait that fails.
 async fn block_only_ready(
     http: &reqwest::Client,
     url: &str,
     ops: u16,
-    timed_out: bool,
+    bound: Option<Bound>,
     seen: &std::sync::Mutex<String>,
 ) -> bool {
     let answer = async |url: &str| match http.get(url).send().await {
@@ -2039,16 +2049,21 @@ async fn block_only_ready(
     if !ready.0 {
         return false;
     }
-    if !timed_out {
+    let Some(bound) = bound else {
         return true;
-    }
+    };
     let info = answer(&format!("http://127.0.0.1:{ops}/info")).await;
     let info = info.2.unwrap_or_default();
     let info: Value = serde_json::from_str(&info).unwrap_or_default();
     let sources = &info["config"]["flagSources"];
     let said = seen.lock().unwrap().clone();
     *seen.lock().unwrap() = format!("{said} /info flagSources: {sources}");
-    sources["startTimedOut"] == true
+    match bound {
+        Bound::Said => sources["startTimedOut"] == true,
+        Bound::Cut => sources["invalid"][0]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.ends_with(semaffore_core::state::START_CUT)),
+    }
 }
 
 /// What both relays say of one run: the `/readyz` status and body, and the `/info` fields an operator reads.
@@ -2117,9 +2132,13 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
                 std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default()
             )
         };
-        let timed_out = matches!(read, BlockRead::Silent);
+        let bound = matches!(read, BlockRead::Silent).then_some(if who == "go" {
+            Bound::Cut
+        } else {
+            Bound::Said
+        });
         wait_for(&format!("{who} relay /readyz"), diag, async || {
-            block_only_ready(&http, &url, ops, timed_out, &seen).await
+            block_only_ready(&http, &url, ops, bound, &seen).await
         })
         .await;
         let ready = http.get(&url).send().await.unwrap();
@@ -2169,12 +2188,18 @@ async fn both_relays_are_ready_degraded_with_a_flags_block_that_cannot_be_read()
         ("the first listing fails", BlockRead::Refused, false),
         ("the read never answers", BlockRead::Silent, true),
     ] {
-        let [go, semaffore] = block_only_answers(read).await;
+        let [mut go, mut semaffore] = block_only_answers(read).await;
+        // semaphore may leave it out, see `Bound::Cut`
+        let [theirs, ours] = [&mut go, &mut semaffore].map(|answer| {
+            let said = answer.2.as_object_mut().unwrap().remove("startTimedOut");
+            said == Some(Value::Bool(true))
+        });
+        assert_eq!(ours, timed_out, "{name}");
+        assert!(timed_out || !theirs, "{name}");
         assert_eq!(semaffore, go, "{name}");
         assert_eq!(go.0, 200, "{name}");
         assert_eq!(go.1, r#"{"state":"degraded","ready":true}"#, "{name}");
         assert_eq!(go.2["invalidCount"], 1, "{name}");
-        assert_eq!(go.2["startTimedOut"] == true, timed_out, "{name}");
     }
 }
 

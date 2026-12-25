@@ -87,14 +87,11 @@ async fn with_both_off_new_snapshot_members_still_move_the_tag() {
     let members = "semaphore:segment:{s}";
     store.put_set(members, &["alice"]);
     let connections = ConnStates::default();
+    let connection: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     let setup = SegmentSetup {
         states: connections.clone(),
         call: CallBound::default(),
-        stores: [(
-            "m".to_owned(),
-            Arc::<MemoryStore>::clone(&store) as Arc<dyn Store>,
-        )]
-        .into(),
+        stores: [("m".to_owned(), connection)].into(),
         prefixes: BTreeMap::new(),
         clock: Arc::new(SystemTicker::start()),
         lru: None,

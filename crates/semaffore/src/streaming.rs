@@ -123,9 +123,10 @@ struct Served {
     tracer: Option<SharedTracer>,
 }
 
-/// Start the tasks of the streams, when a stream is served, and with in-process evaluation on the one that follows the
-/// snapshot members, streams or none; each ends once `stopped` says so. Called before the first publication, so that no
-/// change is missed.
+/// Start the tasks of the streams and of the snapshot members.
+///
+/// Those of the streams run when a stream is served, and with in-process evaluation on one follows the members,
+/// streams or none. Each ends once `stopped` says so. Called before the first publication, so that no change is missed.
 pub fn start(
     clients: Option<Clients>,
     members: Members,

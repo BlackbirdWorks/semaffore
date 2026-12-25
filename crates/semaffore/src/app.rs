@@ -472,11 +472,7 @@ async fn run_logged(
     tell_bounds(bounds_of(&parts));
     let ((registry, status), held) = (shared_state(&parts, &telemetry), held_stores(&parts));
     count_drops(&status, program);
-    let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
-    let members = crate::streaming::Members {
-        in_process: parts.settings.in_process.clone(),
-        connections: parts.segment_setup.states.clone(),
-    };
+    let (connections, members) = segment_followers(&parts);
     let (loader, places, clock, sources) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
         parts.config_sync_interval,
@@ -497,8 +493,7 @@ async fn run_logged(
     .await?;
     let (stop, stopped) = watch::channel(false);
     let traced = (telemetry.tracer.as_ref(), &parts.pass_trace);
-    let tracer = telemetry.tracer.as_ref();
-    let streams = crate::streaming::start(hub, members, &registry, tracer, &stopped);
+    let streams = crate::streaming::start(hub, members, &registry, traced.0, &stopped);
     let (watchers, holder) = spawn_segment_work((connections, &registry), &stopped, traced);
     // `startup: wait`: the passes run while the wait lasts and `/readyz` needs both; a store that does not answer fails
     // the start
@@ -616,6 +611,16 @@ async fn bind_or_stop(
 }
 
 /// The bounds in force, as the start line names them.
+/// The names of the segment connections, and what follows the members that their loads install.
+fn segment_followers(parts: &Parts) -> (Vec<String>, crate::streaming::Members) {
+    let setup = &parts.segment_setup;
+    let members = crate::streaming::Members {
+        in_process: parts.settings.in_process.clone(),
+        connections: setup.states.clone(),
+    };
+    (setup.stores.keys().cloned().collect(), members)
+}
+
 fn bounds_of(parts: &Parts) -> Bounds {
     Bounds {
         start_timeout: parts.start_timeout,
