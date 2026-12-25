@@ -1,5 +1,7 @@
 //! The two settings that turn every change stream off, after which nothing of them runs.
 
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -15,9 +17,9 @@ use semaffore::wire::from_bootstrap;
 use semaffore_config::ApiKey;
 use semaffore_core::inprocess::InProcess;
 use semaffore_core::segments::{
-    CallBound, ConnStates, Due, Normalize, SegmentSetup, Store, SystemTicker,
+    CallBound, ConnStates, Due, Normalize, SegmentSetup, Segments, Store, SystemTicker,
 };
-use semaffore_core::state::{Registry, SegmentsHandle, Snapshot, Status};
+use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_eval::{Clock, Queries};
 use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
 use semaffore_http::server::{AppState, Settings, ops_router, router};
@@ -75,17 +77,20 @@ impl Clock for Fixed {
 struct Seen {
     /// The value of the flag `f` in the answers of the single and of the bulk evaluation after each change.
     values: Vec<(u64, u64)>,
-    /// Publications whose flags were compared for a change stream.
-    differences: bool,
-    /// Whether `/info` of the ops port has counts of streams.
-    streams_told: bool,
-    /// Whether the SSE, WebSocket and flag configuration routes exist.
-    routes: [bool; 3],
-    /// Whether the members of a segment were written into the rules an in-process provider gets.
-    inlined: bool,
-    /// The background tasks of streams and in-process evaluation.
-    tasks: bool,
+    /// Each thing of the streams and of in-process evaluation that was seen.
+    of_both: Vec<&'static str>,
 }
+
+/// Everything a probe of [`seen`] can find.
+const ALL: [&str; 7] = [
+    "differences",
+    "streams in /info",
+    "SSE route",
+    "WebSocket route",
+    "configuration route",
+    "members in rules",
+    "tasks",
+];
 
 /// #226: with both transports and in-process evaluation off, nothing is compared, inlined or streamed while flags change
 /// and requests are served. The same changes and requests on a relay with them on show that every probe sees it.
@@ -104,11 +109,7 @@ async fn with_all_off_requests_are_served_and_nothing_is_compared_inlined_or_str
             server: "  streams: {sse: false, websocket: false}\n  inProcessEvaluation: false\n",
             want: Seen {
                 values: values.clone(),
-                differences: false,
-                streams_told: false,
-                routes: [false; 3],
-                inlined: false,
-                tasks: false,
+                of_both: Vec::new(),
             },
         },
         Case {
@@ -116,16 +117,17 @@ async fn with_all_off_requests_are_served_and_nothing_is_compared_inlined_or_str
             server: "  inProcessEvaluation: true\n",
             want: Seen {
                 values,
-                differences: true,
-                streams_told: true,
-                routes: [true; 3],
-                inlined: true,
-                tasks: true,
+                of_both: ALL.to_vec(),
             },
         },
     ];
     for case in cases {
-        assert_eq!(seen(case.server).await, case.want, "{}", case.name);
+        assert_eq!(
+            Box::pin(seen(case.server)).await,
+            case.want,
+            "{}",
+            case.name
+        );
     }
 }
 
@@ -156,19 +158,7 @@ async fn seen(server: &str) -> Seen {
     let (ops, ops_done) = serve(ops_router(state)).await;
 
     let key = String::from_utf8(BASE64.decode("a2V5LW9uZQ==").expect("base64")).expect("text");
-    let segments_text = "segments:\n  - {name: s, members: [alice]}\n";
-    let file = segments_file(segments_text);
-    let setup = SegmentSetup {
-        states: ConnStates::default(),
-        call: CallBound::default(),
-        stores: BTreeMap::new(),
-        prefixes: BTreeMap::new(),
-        clock: Arc::new(SystemTicker::start()),
-        lru: None,
-        max_id: 0,
-        normalize: Normalize::None,
-    };
-    let segments = Arc::new(setup.build(&segments_document(&file).expect("segments").segments));
+    let segments = static_segments();
 
     let http = reqwest::Client::new();
     let post = |path: &str, body: &str| {
@@ -187,24 +177,7 @@ async fn seen(server: &str) -> Seen {
     let context = r#"{"context":{"targetingKey":"u"}}"#;
     let mut values = Vec::new();
     for value in 1..=3 {
-        let text = format!(
-            "f:\n  variations: {{a: {value}, b: 0}}\n  targeting:\n    - {{query: 'targetingKey in segment(\"s\")', variation: b}}\n  defaultRule: {{variation: a}}\n"
-        );
-        let flags = semaffore_testhelpers::flags(&text).expect("flags").0;
-        let queries = Queries::for_flags(flags.values());
-        let terms: BTreeMap<_, _> = flags
-            .iter()
-            .map(|(name, flag)| (name.clone(), queries.segment_terms(flag)))
-            .collect();
-        let set = semaffore_testhelpers::flag_set(
-            "a".to_owned(),
-            vec![ApiKey::from(key.clone())],
-            (flags, queries),
-            value.to_string(),
-            Arc::default(),
-        )
-        .with_segments(terms, Some(SegmentsHandle(Arc::clone(&segments))));
-        registry.store(Snapshot::new(vec![set]));
+        registry.store(Snapshot::new(vec![flag_set(&key, &segments, value)]));
         let (status, single) = post("/ofrep/v1/evaluate/flags/f", context).await;
         assert_eq!(status, 200, "{single}");
         let (status, bulk) = post("/ofrep/v1/evaluate/flags", context).await;
@@ -224,20 +197,65 @@ async fn seen(server: &str) -> Seen {
     let (configuration, rules) = post("/v1/flag/configuration", "{}").await;
     let info = reqwest::get(format!("{ops}/info")).await.expect("answered");
     let info = json(&info.text().await.expect("a body"));
+    let found = [
+        registry.publications().differences > 0,
+        info.get("streams").is_some(),
+        sse != 404,
+        ws != 404,
+        configuration != 404,
+        rules.contains("alice"),
+        !tasks.is_empty(),
+    ];
+    let of_both = ALL.into_iter().zip(found);
     let seen = Seen {
         values,
-        differences: registry.publications().differences > 0,
-        streams_told: info.get("streams").is_some(),
-        routes: [sse, ws, configuration].map(|status| status != 404),
-        inlined: rules.contains("alice"),
-        tasks: !tasks.is_empty(),
+        of_both: of_both
+            .filter_map(|(name, is)| is.then_some(name))
+            .collect(),
     };
-    stop.send(true).ok();
+    let _ = stop.send(true);
     for task in tasks {
         task.await.expect("the task ends");
     }
     drop((main_done, ops_done));
     seen
+}
+
+/// The segments of the flag set: one static segment with the member `alice`.
+fn static_segments() -> Arc<Segments> {
+    let file = segments_file("segments:\n  - {name: s, members: [alice]}\n");
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        call: CallBound::default(),
+        stores: BTreeMap::new(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(SystemTicker::start()),
+        lru: None,
+        max_id: 0,
+        normalize: Normalize::None,
+    };
+    Arc::new(setup.build(&segments_document(&file).expect("segments").segments))
+}
+
+/// The keyed flag set `a`, whose flag `f` is `value` for who is not in the segment.
+fn flag_set(key: &str, segments: &Arc<Segments>, value: u64) -> FlagSetState {
+    let text = format!(
+        "f:\n  variations: {{a: {value}, b: 0}}\n  targeting:\n    - {{query: 'targetingKey in segment(\"s\")', variation: b}}\n  defaultRule: {{variation: a}}\n"
+    );
+    let flags = semaffore_testhelpers::flags(&text).expect("flags").0;
+    let queries = Queries::for_flags(flags.values());
+    let terms: BTreeMap<_, _> = flags
+        .iter()
+        .map(|(name, flag)| (name.clone(), queries.segment_terms(flag)))
+        .collect();
+    semaffore_testhelpers::flag_set(
+        "a".to_owned(),
+        vec![ApiKey::from(key.to_owned())],
+        (flags, queries),
+        value.to_string(),
+        Arc::default(),
+    )
+    .with_segments(terms, Some(SegmentsHandle(Arc::clone(segments))))
 }
 
 /// Serve `service` on a port of its own, until the sender that is returned is dropped.
