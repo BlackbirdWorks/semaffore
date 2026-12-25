@@ -556,8 +556,6 @@ What `check` does not tell until something else is mended:
 - A connection or exporter whose `type` or `kind` is missing or does not read: its other settings have no meaning
   without it, and only its name is judged.
 - A flag without any variation: the names that its rules use are not judged.
-- A segment definition with both a `connection` and `members`: the rules of either kind of segment are not run.
-- A flag set file entry with both or neither of `key` and `prefix` has that one problem.
 
 | exit code | meaning |
 |---|---|
