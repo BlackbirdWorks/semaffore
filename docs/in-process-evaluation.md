@@ -77,7 +77,22 @@ new-banner:
   defaultRule: {variation: "off"}
 ```
 
+The members of `beta` are read from Valkey, so start a server at `127.0.0.1:6379` before the relay. Without it,
+`new-banner` is served switched off. To give `beta` a member, add it to the set of the segment before the relay starts:
+
+```sh
+valkey-cli SADD 'semaphore:segment:{beta}' carol
+```
+
+Start the relay. It runs until it is stopped:
+
 ```sh
 SEMAPHORE_CONFIG=relay.yaml semaffore
+```
+
+In another terminal, set `KEY` to the key that you put in `apiKeys`, and ask for the configuration:
+
+```sh
+KEY='<your key>'
 curl -X POST -H "X-API-Key: $KEY" http://127.0.0.1:1031/v1/flag/configuration
 ```

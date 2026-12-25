@@ -79,10 +79,16 @@ module_tool() {
 }
 
 # files_tool <tool>: a module tool that writes its files itself. They are taken only when it ran, so that a failure half
-# way leaves none for --record to copy.
+# way, of the tool or of the copy, leaves none for --record to copy.
 files_tool() {
-  local out="$work/out-$1"
-  mkdir "$out" && module_tool "$1" "$out" && cp "$out"/* "$new"/
+  local out="$work/out-$1" file
+  mkdir "$out" && module_tool "$1" "$out" || return 1
+  cp "$out"/* "$new"/ && return
+  for file in "$out"/*; do
+    rm -f "$new/${file##*/}"
+  done
+  fail "the files of tools/golden/$1 could not be copied"
+  return 1
 }
 
 # tree_tool <dir> <args>: a tool without a go.mod, run inside the tree
