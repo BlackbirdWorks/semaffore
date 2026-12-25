@@ -481,16 +481,6 @@ pub struct MainService<S> {
 }
 
 impl<S> MainService<S> {
-    /// Wrap `inner` with the headers of the main port and its panic catch. [`router`] uses it; a test may wrap a service
-    /// of its own.
-    #[must_use]
-    pub fn new(inner: S, state: &AppState) -> Self {
-        Self {
-            inner,
-            shared: Arc::new(Shared::of(state)),
-        }
-    }
-
     /// Check the stream routes of `gate` ahead of the inner service: the key first, then the cap on open streams.
     ///
     /// ```
@@ -522,7 +512,7 @@ impl<S> MainService<S> {
     /// let limiter = Arc::new(Limiter::new(Caps::default(), clock, random_jitter()));
     /// let gate = StreamGate::new(vec![("/events", Transport::Sse)], limiter);
     /// let routes = Router::new().route("/events", get(|| async { "events" }));
-    /// let service = MainService::new(routes, &state).with_streams(&state, gate);
+    /// let service = MainService::keyed(routes, &state).with_streams(&state, gate);
     /// let request = Request::get("/events").body(Body::empty()).unwrap();
     /// let response = service.oneshot(request).await.unwrap();
     /// assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -540,8 +530,8 @@ impl<S> MainService<S> {
         }
     }
 
-    /// As [`MainService::new`], and a request of a keyed route with no accepted key of `state` is refused before it
-    /// reaches `inner`.
+    /// Wrap `inner` with the headers of the main port and its panic catch; a request of a keyed route with no accepted
+    /// key of `state` is refused before it reaches `inner`. [`router`] uses it.
     #[must_use]
     pub fn keyed(inner: S, state: &AppState) -> Self {
         Self {

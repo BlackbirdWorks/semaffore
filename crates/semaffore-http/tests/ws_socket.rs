@@ -198,7 +198,7 @@ mod rows {
                 vec![(PATH, Transport::WebSocket)],
                 Arc::clone(&self.limiter),
             );
-            let service = MainService::new(routes, &state).with_streams(&state, gate);
+            let service = MainService::keyed(routes, &state).with_streams(&state, gate);
             let request = Request::get(PATH)
                 .header("x-api-key", key())
                 .body(Body::empty())

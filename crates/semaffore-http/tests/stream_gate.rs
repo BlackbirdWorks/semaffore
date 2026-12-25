@@ -125,7 +125,7 @@ mod rows {
             .route(EVENTS, get(open))
             .route(SOCKET, get(open))
             .route("/other", get(|| async { "other" }));
-        MainService::new(routes, state).with_streams(state, gate)
+        MainService::keyed(routes, state).with_streams(state, gate)
     }
 
     fn request(target: &str, lines: &[(&str, String)]) -> Request {
