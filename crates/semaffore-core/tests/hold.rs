@@ -180,7 +180,8 @@ async fn a_missing_set_that_means_not_member_is_held_empty() {
     assert_eq!(store.calls(), 0);
 }
 
-/// Two lookup segments on each of two connections, served as one flag set to the holder.
+/// Two lookup segments of connection `a` and one of `b`, served as one flag set to the holder.
+#[cfg(test)]
 fn two_connections(
     stores: [(&str, &Arc<MemoryStore>); 2],
     clock: &Arc<ManualTicker>,

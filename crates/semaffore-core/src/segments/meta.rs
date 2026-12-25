@@ -1159,7 +1159,7 @@ impl Segments {
         &self,
         connection: &str,
         tracer: Option<&SharedTracer>,
-    ) -> HeldRound {
+    ) -> (usize, bool) {
         let now = self.clock.elapsed();
         let mut due_sets: Vec<(Duration, &Arc<super::LookupSegment>)> = self
             .used_lookups()
@@ -1171,9 +1171,10 @@ impl Segments {
                 (due <= now).then_some((due, seg))
             })
             .collect();
-        let mut round = HeldRound::default();
+        // the sets that could not be read, and whether the store did not answer
+        let (mut failed, mut silent) = (0_usize, false);
         if due_sets.is_empty() {
-            return round;
+            return (failed, silent);
         }
         due_sets.sort_by_key(|(due, _)| *due);
         let span = segment_span(tracer, "hold refresh", connection);
@@ -1191,14 +1192,14 @@ impl Segments {
             *due = Some(step_now.saturating_add(seg.hold_period()));
             match read {
                 Err(error) => {
-                    round.failed = round.failed.saturating_add(1);
+                    failed = failed.saturating_add(1);
                     let expired = (**seg.held.load())
                         .as_ref()
                         .is_some_and(|held| step_now.saturating_sub(held.read_at) >= seg.spec.ttl);
                     if expired {
                         seg.held.store(Arc::new(None));
                     }
-                    round.unanswered = unanswered(&error);
+                    silent = unanswered(&error);
                 }
                 Ok(None) => seg.held.store(Arc::new(None)),
                 Ok(Some(members)) => {
@@ -1211,12 +1212,12 @@ impl Segments {
                 }
             }
             drop(due);
-            if round.unanswered {
+            if silent {
                 break;
             }
         }
-        span.finish(round.failed > 0);
-        round
+        span.finish(failed > 0);
+        (failed, silent)
     }
 
     /// One step of the holder: every lookup segment that may hold its set and is due reads it whole (a count first)
@@ -1245,22 +1246,13 @@ impl Segments {
         connections.dedup();
         let mut failed = Vec::new();
         for connection in connections {
-            let round = self.refresh_held_of(connection, tracer).await;
-            if round.failed > 0 {
-                failed.push((connection.to_owned(), round.failed));
+            let (unread, _) = self.refresh_held_of(connection, tracer).await;
+            if unread > 0 {
+                failed.push((connection.to_owned(), unread));
             }
         }
         failed
     }
-}
-
-/// What a round of the holder met on one connection.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct HeldRound {
-    /// The sets that could not be read.
-    pub(crate) failed: usize,
-    /// The store did not answer: nothing more is asked of it in this round.
-    pub(crate) unanswered: bool,
 }
 
 /// A store that answered about one key (another type, a bad reply) still answers the next call.

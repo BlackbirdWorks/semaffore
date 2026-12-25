@@ -658,12 +658,12 @@ async fn hold_round(
     let mut panicked = Vec::new();
     for (_, set) in sets {
         let read = set.refresh_held_of(&connection, tracer.as_ref());
-        let Some(round) = crate::guard::guarded("segment holder", read).await else {
+        let Some((unread, silent)) = crate::guard::guarded("segment holder", read).await else {
             panicked.push(set);
             continue;
         };
-        failed = failed.saturating_add(round.failed);
-        if round.unanswered {
+        failed = failed.saturating_add(unread);
+        if silent {
             break;
         }
     }
