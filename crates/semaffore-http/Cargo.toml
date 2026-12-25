@@ -11,7 +11,7 @@ license.workspace = true
 arc-swap.workspace = true
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 axum = { workspace = true, features = ["http1", "tokio", "ws"] }
-futures-util = { version = "0.3", default-features = false, features = ["std"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 http-body-util = "0.1"
 hyper = { version = "1", default-features = false, features = ["http1", "http2", "server"] }
 hyper-util = { version = "0.1", default-features = false, features = ["http1", "http2", "server-auto", "tokio"] }

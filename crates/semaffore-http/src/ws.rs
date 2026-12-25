@@ -8,14 +8,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgrade, close_code};
+use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocketUpgrade, close_code};
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dashmap::DashMap;
-use futures_util::FutureExt as _;
+use futures_util::{FutureExt as _, Sink, SinkExt as _, Stream, StreamExt as _};
 use semaffore_config::normal_origin;
 use semaffore_core::changes::{Change, ChangeLane, Difference, ToldFlag};
 use semaffore_core::guard::guarded;
@@ -491,8 +491,8 @@ enum End {
 }
 
 /// What one connection holds.
-struct Connection {
-    socket: WebSocket,
+struct Connection<S> {
+    socket: S,
     broadcaster: Arc<Broadcaster>,
     publications: watch::Receiver<u64>,
     registry: Arc<Registry>,
@@ -500,8 +500,39 @@ struct Connection {
     slot: Arc<Slot>,
 }
 
-async fn serve(
-    socket: WebSocket,
+/// What a connection needs of its socket: the upgraded [`WebSocket`], or one that stands in for it.
+pub trait Socket:
+    Stream<Item = Result<Message, axum::Error>> + Sink<Message, Error = axum::Error> + Unpin + Send
+{
+}
+
+impl<S> Socket for S where
+    S: Stream<Item = Result<Message, axum::Error>>
+        + Sink<Message, Error = axum::Error>
+        + Unpin
+        + Send
+{
+}
+
+/// The task of one connection: serve the client on `socket` until either side ends it.
+///
+/// The client is registered in `broadcaster` for as long as the call runs, and `socket` is dropped with it. A panic is
+/// logged, counted as a failed write and ends this client alone. The route calls this with the upgraded socket.
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use axum::extract::ws::WebSocket;
+/// use semaffore_core::state::Registry;
+/// use semaffore_http::streams::OpenStream;
+/// use semaffore_http::ws::{Broadcaster, serve};
+///
+/// async fn upgraded(socket: WebSocket, registry: Arc<Registry>, stream: OpenStream) {
+///     serve(socket, Arc::new(Broadcaster::default()), registry, stream).await;
+/// }
+/// ```
+pub async fn serve<S: Socket>(
+    socket: S,
     broadcaster: Arc<Broadcaster>,
     registry: Arc<Registry>,
     stream: OpenStream,
@@ -524,16 +555,20 @@ async fn serve(
             slot,
         };
         // a panic is logged, and the client leaves the broadcaster all the same
-        guarded("websocket connection", async {
+        let ran = guarded("websocket connection", async {
             let end = connection.run(&mut notices, floor).await;
             connection.close(end).await;
         })
         .await;
+        // as semaphore, whose writer counts a write that panics as a failed one
+        if ran.is_none() {
+            broadcaster.write_errors.fetch_add(1, Ordering::Relaxed);
+        }
     }
     broadcaster.leave(&name, notices);
 }
 
-impl Connection {
+impl<S: Socket> Connection<S> {
     fn is_allowed(&self) -> bool {
         self.stream.is_allowed(&self.registry.load())
     }
@@ -570,7 +605,7 @@ impl Connection {
                         self.broadcaster.writes.fetch_add(1, Ordering::Relaxed);
                         // what the client sent is read between two changes (semaphore reads beside its writers):
                         // changes that keep coming hold back neither its pong nor its close
-                        let Some(received) = self.socket.recv().now_or_never() else {
+                        let Some(received) = self.socket.next().now_or_never() else {
                             continue;
                         };
                         if let Some(end) = heard(received, &mut silent_at) {
@@ -585,7 +620,7 @@ impl Connection {
                     Err(broadcast::error::RecvError::Closed) => return End::Away,
                 },
                 // last, so that a client that never stops sending holds back nothing above
-                received = self.socket.recv() => match heard(received, &mut silent_at) {
+                received = self.socket.next() => match heard(received, &mut silent_at) {
                     Some(end) => return end,
                     None => continue,
                 },
@@ -631,7 +666,7 @@ impl Connection {
             End::Gone => return,
             End::Closed => {
                 // the next read writes the close that the library holds back, as gorilla's close handler answers
-                let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.socket.recv()).await;
+                let _ = tokio::time::timeout(CLOSE_TIMEOUT, self.socket.next()).await;
                 return;
             }
             End::Away => close_code::AWAY,
