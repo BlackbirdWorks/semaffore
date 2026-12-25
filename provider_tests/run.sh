@@ -39,9 +39,9 @@ retry() {
 }
 
 if [ -z "${RELAY_BIN:-}" ]; then
-  # the whole workspace and one small test: cargo then resolves the dependencies, and shares them with the build
-  # scripts, as for `cargo test --workspace`, so the build cache of the tests serves this build
-  cargo build --locked --workspace --bins --test pins
+  # the relay alone, so with the features of the product: selecting a test target would turn on the features of the
+  # dev-dependencies, and the suites would test another relay than the one that ships
+  cargo build --locked -p semaffore --bin semaffore
   target=$(cargo metadata --locked --no-deps --format-version 1 | jq -r .target_directory)
   RELAY_BIN=$target/debug/semaffore
 fi

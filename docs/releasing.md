@@ -9,7 +9,8 @@
    - `dry_run`: on by default. A dry run prints the planned tag, builds the archives and the image for both
      architectures, runs `goreleaser check`, checks that the amd64 image prints the planned version, packs the
      profile-optimised binaries a second time as `release` does and checks the SBOMs of those archives, and publishes
-     nothing; it may run on any branch. Turn it off for a real release.
+     nothing; it may run on any branch. A dry run fails when a PGO step did not do its work (a release ships the plain
+     binary then). Turn it off for a real release.
 3. A real run: `plan` computes the tag, `build` compiles, `create tag` tags the built commit, `release` pushes the image
    under a staging tag and creates a draft GitHub Release, `images` signs and attests the digest, `verify` checks
    everything (signatures, attestations, and that the image of each platform and the binary of each archive print the
