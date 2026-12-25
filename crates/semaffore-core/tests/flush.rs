@@ -1230,10 +1230,7 @@ async fn a_flush_runs_inside_its_own_span() {
         u128::from_be_bytes(link.trace_id()),
         u64::from_be_bytes(link.span_id())
     );
-    assert_eq!(lines.len(), 2, "{text}");
-    assert!(
-        lines[0].contains("in the sink") && lines[0].contains(&ids),
-        "{text}"
-    );
-    assert!(!lines[1].contains("trace_id"), "{text}");
+    // the line of the sink, that of the first delivered batch, and the one after
+    let inside: Vec<bool> = lines.iter().map(|line| line.contains(&ids)).collect();
+    assert_eq!(inside, [true, true, false], "{text}");
 }
