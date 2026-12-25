@@ -14,11 +14,13 @@ use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use from_bootstrap::from_bootstrap;
+use semaffore_core::calls::{Call, CallTimer};
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::Loader;
 use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
+use semaffore_core::trace::PassTrace;
 use semaffore_http::server::{AppState, router};
 use semaffore_testhelpers::serve;
 use semaffore_testhelpers::{
@@ -172,6 +174,8 @@ struct Relay {
     base: String,
     http: reqwest::Client,
     flusher: Arc<Flusher>,
+    /// Holds the timer of the calls to the stores.
+    calls: PassTrace,
     stop: Option<tokio::sync::oneshot::Sender<()>>,
     task: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
     _dir: tempfile::TempDir,
@@ -211,6 +215,7 @@ impl Relay {
             .await
             .unwrap();
         let flusher = parts.flusher.unwrap();
+        let calls = parts.pass_trace;
         let registry = Arc::new(Registry::new());
         let status = Arc::new(Status::new());
         let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
@@ -236,6 +241,7 @@ impl Relay {
             base,
             http: reqwest::Client::new(),
             flusher,
+            calls,
             stop: Some(stop),
             task: Some(task),
             _dir: dir,
@@ -295,6 +301,33 @@ impl Relay {
             let _ = task.await;
         }
     }
+}
+
+/// How many calls to a store were timed; its clock stands still.
+#[derive(Debug, Default)]
+struct Timed(std::sync::atomic::AtomicU64);
+
+impl CallTimer for Timed {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn ran(&self, _: &Call<'_>, _: Duration) {
+        self.0.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Go `valkeyotel` is on the client of the exporter too: its commands are timed.
+#[tokio::test]
+async fn the_commands_of_the_usage_exporter_are_timed() {
+    let server = Server::start("timed-usage", None).await;
+    let relay = Relay::start(server.port, AT).await;
+    let timer = Arc::new(Timed::default());
+    relay.calls.calls().set(Arc::<Timed>::clone(&timer));
+    relay.evaluate().await;
+    relay.flusher.flush(&ManualWaiter::new()).await;
+    assert!(timer.0.load(Ordering::SeqCst) > 0);
+    relay.stop().await;
 }
 
 fn base64_decode(text: &str) -> Vec<u8> {

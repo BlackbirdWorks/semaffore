@@ -10,8 +10,12 @@ license.workspace = true
 [dependencies]
 aws-config = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 aws-credential-types = "1"
+# the per-request state of the interceptor that times each HTTP exchange
+aws-smithy-types = "1"
 aws-sdk-sts = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 aws-types = "1"
+# the parts of the endpoint URL, for the labels of the call durations
+http = "1"
 aws-sdk-s3 = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "http-1x", "rt-tokio"] }
 semaffore-config = { path = "../semaffore-config" }
 semaffore-core = { path = "../semaffore-core" }

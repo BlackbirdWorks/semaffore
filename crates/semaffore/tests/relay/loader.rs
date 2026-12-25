@@ -214,7 +214,7 @@ fn warned(count: usize, paths: &[String]) -> Vec<String> {
         "unknown fields in flag files and segments files".to_owned(),
         "kind=\"flags\"".to_owned(),
         format!("count={count}"),
-        format!("fields={paths:?}"),
+        format!("fields={}", serde_json::to_string(paths).unwrap()),
     ]
 }
 
@@ -551,7 +551,7 @@ async fn the_poll_loop_applies_changes_one_tick_at_a_time() {
             spread: Spread::new(7),
             stop: stopped,
         };
-        run_refreshable(polling, None).await;
+        Box::pin(run_refreshable(polling, None)).await;
     });
     passes.wait_for(|n| *n >= 1).await.unwrap();
     assert_eq!(

@@ -286,6 +286,59 @@ pub struct PlaceReport {
     /// Set when the start bound ended a request of the first pass of a place: the connections on which no read
     /// answered in that pass, each with how many reached the bound.
     pub start_cut: Option<Vec<(String, usize)>>,
+    /// The first place of the lane that could not be listed, as the log tells it: connection and error text.
+    pub listing_error: Option<String>,
+    /// When the pass of the lane started, for the duration of the reload line.
+    pub started: Option<Timestamp>,
+    /// The files that are not as the store has them now, by their state, for the reload line.
+    pub states: FileStates,
+}
+
+/// The files that the last pass could not use as they are, by semaphore's object states. Each file counts once, and the
+/// counts are of every file, also when `invalid` names only the first ones.
+///
+/// ```
+/// use semaffore_core::report::FileStates;
+///
+/// assert_eq!(FileStates::default().kept, 0);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FileStates {
+    /// Those of the three below whose last good content is still served.
+    pub kept: usize,
+    /// Content that could not be read again (semaphore `stale`).
+    pub stale: usize,
+    /// Never read (semaphore `missing`).
+    pub missing: usize,
+    /// Content that was refused (semaphore `invalid`).
+    pub invalid: usize,
+}
+
+/// The passes of one configured place: a source of flag set files, or `$bootstrap/` for the `flags` block.
+///
+/// ```
+/// use semaffore_core::report::SourceReport;
+///
+/// let source = SourceReport {
+///     source: "control/flagsets/".to_owned(),
+///     ..SourceReport::default()
+/// };
+/// assert_eq!((source.passes, source.failures), (0, 0));
+/// ```
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SourceReport {
+    /// Connection and prefix or key, as the configuration names them.
+    pub source: String,
+    /// Passes that read everything.
+    pub passes: u64,
+    /// Passes that did not.
+    pub failures: u64,
+    /// The last pass that read everything.
+    pub last_pass: Option<Timestamp>,
+    /// When the last pass that did not ended.
+    pub last_error_at: Option<Timestamp>,
+    /// What the log told of that pass; never the content of a file.
+    pub last_error: Option<String>,
 }
 
 /// One flag set as it is served.
@@ -373,6 +426,10 @@ pub struct LoadReport {
     pub public_flags: usize,
     /// The unknown fields of the files served, by kind.
     pub unknown: Vec<UnknownSummary>,
+    /// The passes of each configured place, in the order of the configuration.
+    pub sources: Vec<SourceReport>,
+    /// Connection and key of the flag set file of each served flag set that has one.
+    pub set_files: BTreeMap<String, String>,
 }
 
 /// The unknown fields of the served files of one kind (semaphore `UnknownFieldsInfo`).
@@ -425,6 +482,11 @@ pub(crate) struct Counter {
 }
 
 impl Counter {
+    /// Which publication of what is served this is.
+    pub(crate) const fn generation(&self) -> u64 {
+        self.report.tally.generation
+    }
+
     /// Count the end of a pass of one place.
     pub(crate) const fn pass(&mut self, complete: bool, now: Option<Timestamp>) {
         let tally = &mut self.report.tally;

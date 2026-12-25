@@ -18,22 +18,27 @@ use aws_credential_types::provider::{ProvideCredentials, future};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use std::time::SystemTime;
 
 use aws_config::BehaviorVersion;
 use aws_config::retry::RetryConfig;
 use aws_config::timeout::TimeoutConfig;
-use aws_sdk_s3::config::interceptors::BeforeTransmitInterceptorContextRef;
+use aws_sdk_s3::config::interceptors::{
+    BeforeTransmitInterceptorContextRef, FinalizerInterceptorContextRef,
+};
 use aws_sdk_s3::config::{
     ConfigBag, Credentials, Intercept, Region, RequestChecksumCalculation,
     ResponseChecksumValidation, RuntimeComponents,
 };
 use aws_sdk_s3::error::{BoxError, ProvideErrorMetadata, SdkError};
+use aws_smithy_types::config_bag::{Storable, StoreReplace};
+use http::Uri;
 use semaffore_config::{ChecksumMode, CredentialsKind, S3Connection};
 use thiserror::Error;
 
+use semaffore_core::calls::Call;
 use semaffore_core::ratelimit::Limit;
 use semaffore_core::secret::{Lookup, resolve_secret_with};
 use semaffore_core::source::{
@@ -155,6 +160,76 @@ impl Intercept for CountAttempts {
     }
 }
 
+/// Times each HTTP exchange with the store, as the transport of semaphore's client does.
+#[derive(Debug)]
+struct TimeCalls {
+    pass: Arc<OnceLock<PassTrace>>,
+}
+
+/// What one attempt sent and when: the request is gone when the attempt ends.
+#[derive(Debug)]
+struct Sent {
+    method: String,
+    uri: String,
+    /// On the clock of the timer.
+    at: Duration,
+}
+
+impl Storable for Sent {
+    type Storer = StoreReplace<Self>;
+}
+
+impl Intercept for TimeCalls {
+    fn name(&self) -> &'static str {
+        "TimeCalls"
+    }
+
+    fn read_before_transmit(
+        &self,
+        context: &BeforeTransmitInterceptorContextRef<'_>,
+        _runtime_components: &RuntimeComponents,
+        cfg: &mut ConfigBag,
+    ) -> Result<(), BoxError> {
+        // without a timer no clock is read and nothing is kept
+        if let Some(timer) = self.pass.get().and_then(|pass| pass.calls().timer()) {
+            cfg.interceptor_state().store_put(Sent {
+                method: context.request().method().to_owned(),
+                uri: context.request().uri().to_owned(),
+                at: timer.now(),
+            });
+        }
+        Ok(())
+    }
+
+    fn read_after_attempt(
+        &self,
+        context: &FinalizerInterceptorContextRef<'_>,
+        _runtime_components: &RuntimeComponents,
+        cfg: &mut ConfigBag,
+    ) -> Result<(), BoxError> {
+        let timer = self.pass.get().and_then(|pass| pass.calls().timer());
+        if let (Some(timer), Some(sent)) = (timer, cfg.load::<Sent>()) {
+            // the labels are those of the request as it was sent, as semaphore's transport reads them
+            let url = sent.uri.parse::<Uri>().ok();
+            let url = url.as_ref();
+            let call = Call::Http {
+                method: &sent.method,
+                status: context.response().map(|answer| answer.status().as_u16()),
+                scheme: match url.and_then(Uri::scheme_str) {
+                    Some("http") => "http",
+                    _ => "https",
+                },
+                host: url.and_then(Uri::host).unwrap_or_default(),
+                port: url.and_then(Uri::port_u16),
+            };
+            timer.ran(&call, timer.now().saturating_sub(sent.at));
+        }
+        // an attempt that fails before it sends must not report this exchange again
+        cfg.interceptor_state().unset::<Sent>();
+        Ok(())
+    }
+}
+
 /// A listing that the request limit stopped: the pages it got and where the next one starts.
 type Partial = (Option<String>, Vec<ObjectInfo>);
 
@@ -167,6 +242,8 @@ pub struct S3Source {
     limit: Option<Arc<Limit>>,
     partial: Mutex<HashMap<String, Partial>>,
     pass: PassTrace,
+    // the handle of `pass`, for the interceptor that the client holds
+    timed: Arc<OnceLock<PassTrace>>,
 }
 
 impl std::fmt::Debug for S3Source {
@@ -332,8 +409,12 @@ impl S3Source {
             builder = builder.credentials_provider(provider);
         }
         let stats = Arc::new(S3Stats::default());
+        let timed = Arc::new(OnceLock::new());
         let config = builder
             .interceptor(CountAttempts(Arc::clone(&stats)))
+            .interceptor(TimeCalls {
+                pass: Arc::clone(&timed),
+            })
             .build();
         Ok(Self {
             client: aws_sdk_s3::Client::from_conf(config),
@@ -343,6 +424,7 @@ impl S3Source {
             limit: None,
             partial: Mutex::new(HashMap::new()),
             pass: PassTrace::default(),
+            timed,
         })
     }
 
@@ -448,6 +530,7 @@ impl S3Source {
     /// The same source with its client spans under the flag source pass that `pass` follows.
     #[must_use]
     pub fn with_pass_trace(mut self, pass: PassTrace) -> Self {
+        let _ = self.timed.set(pass.clone());
         self.pass = pass;
         self
     }

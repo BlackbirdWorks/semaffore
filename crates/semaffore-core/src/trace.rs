@@ -386,6 +386,7 @@ pub type SharedTracer = Arc<dyn Tracer>;
 pub struct PassTrace {
     open: Arc<Mutex<OpenPasses>>,
     next: Arc<AtomicU64>,
+    calls: crate::calls::Calls,
 }
 
 tokio::task_local! {
@@ -410,6 +411,28 @@ pub(crate) fn of_this_pass<F: Future>(work: F) -> impl Future<Output = F::Output
 type OpenPasses = HashMap<Option<tokio::task::Id>, Vec<(u64, Component, Trace)>>;
 
 impl PassTrace {
+    /// A handle of its own whose calls are told to `calls`: its stores are timed, and no pass is followed.
+    ///
+    /// ```
+    /// use semaffore_core::calls::Calls;
+    /// use semaffore_core::trace::PassTrace;
+    ///
+    /// assert!(PassTrace::timed_by(Calls::default()).calls().timer().is_none());
+    /// ```
+    #[must_use]
+    pub fn timed_by(calls: crate::calls::Calls) -> Self {
+        Self {
+            calls,
+            ..Self::default()
+        }
+    }
+
+    /// The timer of the calls of the stores that hold this handle: they are the ones that trace under it.
+    #[must_use]
+    pub const fn calls(&self) -> &crate::calls::Calls {
+        &self.calls
+    }
+
     /// The handle that starts children of the pass of this task.
     #[must_use]
     pub fn current(&self) -> Trace {
@@ -693,4 +716,31 @@ impl Drop for BackgroundSpan {
             span.finish(SpanEnd::default());
         }
     }
+}
+
+/// The name of the `tracing` span that [`ids_span`] makes.
+pub const IDS_SPAN: &str = "trace_ids";
+
+/// The `tracing` span that gives the log lines of a request, a flush or a check their `trace_id` and `span_id` (Go takes
+/// them from the context of the line). [`tracing::Span::none`] without a link.
+///
+/// It is for log lines only: spans of a trace are passed explicitly (see [`Trace`]). A future is run in it with
+/// `tracing::Instrument`, which enters it for each poll and for the drop.
+///
+/// ```
+/// use semaffore_core::trace::{SpanLink, ids_span};
+///
+/// assert!(ids_span(None).is_none());
+/// let _span = ids_span(SpanLink::new([1; 16], [2; 8], 1));
+/// ```
+#[must_use]
+pub fn ids_span(link: Option<SpanLink>) -> tracing::Span {
+    link.map_or_else(tracing::Span::none, |link| {
+        // at `error`, so that every log level keeps it
+        tracing::error_span!(
+            "trace_ids",
+            trace_id = format_args!("{:032x}", u128::from_be_bytes(link.trace_id())),
+            span_id = format_args!("{:016x}", u64::from_be_bytes(link.span_id())),
+        )
+    })
 }

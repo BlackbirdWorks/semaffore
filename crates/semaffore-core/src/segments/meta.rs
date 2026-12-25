@@ -7,7 +7,7 @@
 //! segments file, whichever flag sets list it ([`Segments::watch_pass_lines`]); the metadata table is the file's too.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
@@ -47,6 +47,38 @@ pub struct ConnState {
     lookups_failing: AtomicBool,
     /// What the calls of lookups and pulls told last (semaphore `connection.observe`).
     calls: Mutex<Calls>,
+    /// Ids looked up in the lookup segments, those the relay answered itself, and failed lookup calls and pulls: for
+    /// the metrics, since the start of the relay.
+    lookups: AtomicU64,
+    cache_hits: AtomicU64,
+    store_errors: AtomicU64,
+}
+
+impl ConnState {
+    pub(crate) fn count_lookup(&self, hit: bool) {
+        self.lookups.fetch_add(1, Ordering::Relaxed);
+        if hit {
+            self.count_late_hit();
+        }
+    }
+
+    /// A lookup already counted that the cache answered after all.
+    pub(crate) fn count_late_hit(&self) {
+        self.cache_hits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn count_store_error(&self) {
+        self.store_errors.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Lookups, cache hits and store errors.
+    pub(crate) fn counts(&self) -> (u64, u64, u64) {
+        (
+            self.lookups.load(Ordering::Relaxed),
+            self.cache_hits.load(Ordering::Relaxed),
+            self.store_errors.load(Ordering::Relaxed),
+        )
+    }
 }
 
 /// The state of the calls of the lookups and of the snapshot pulls of a connection.
@@ -1117,10 +1149,9 @@ impl Segments {
         for connection in connections {
             let span = segment_span(tracer, "hold refresh", &connection);
             let mut conn_failed = 0_usize;
-            for seg in self
+            for (name, seg) in self
                 .used_lookups()
-                .map(|(_, seg)| seg)
-                .filter(|seg| seg.holds() && seg.spec.connection == connection)
+                .filter(|(_, seg)| seg.holds() && seg.spec.connection == connection)
             {
                 let step_now = self.clock.elapsed();
                 if lock(&seg.hold_due).is_some_and(|due| step_now < due) {
@@ -1151,6 +1182,7 @@ impl Segments {
                             read_at: step_now,
                         })));
                         seg.taken.store(true, Ordering::Release);
+                        Self::note_present(name, seg);
                     }
                 }
                 drop(due);
