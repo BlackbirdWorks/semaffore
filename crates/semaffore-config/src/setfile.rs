@@ -245,6 +245,22 @@ impl SetFile {
             .ok_or_else(|| ConfigError::invalid("flag set file", "the file is empty"))
     }
 
+    /// The `flags` and `segments` entries that decode on their own, of a file that may not decode as a whole: what a
+    /// check can still look at.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::SetFile;
+    ///
+    /// let [flags, segments] = SetFile::sound_entries("public: 1\nflags:\n  - {key: a.yaml}\n  - {key: [1]}\n");
+    /// assert_eq!((flags.len(), segments.len()), (1, 0));
+    /// ```
+    #[must_use]
+    pub fn sound_entries(text: &str) -> [Vec<Entry>; 2] {
+        ConfigError::set_file_items::<Entry, 2>(text, ["flags", "segments"])
+    }
+
     /// Every fault of a text that does not decode as a flag set file, never a value; empty for one that does.
     ///
     /// # Examples

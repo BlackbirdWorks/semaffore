@@ -1343,58 +1343,179 @@ pub(super) fn read<'a, T: Deserialize<'a>>(tree: &'a Tree) -> Result<Option<T>, 
         .transpose()
 }
 
-/// How many faults of one file are told.
+/// How many faults of one entry (a flag, a definition, a flag set file) are told.
 const MAX_FAULTS: usize = 20;
 
-/// What `tell` makes of every value of the document that `T` refuses. The decoder of `serde` stops at its first
-/// fault, so the document is read again without each entry it refused.
-fn each_fault<T: de::DeserializeOwned>(tree: &mut Tree, mut tell: impl FnMut(Marked)) {
-    for _ in 0..MAX_FAULTS {
-        tree.decodes.set(0);
-        tree.aliased.set(0);
+/// A node of the document and where it stands: each is decoded and judged on its own.
+#[derive(Debug, Clone)]
+pub(super) struct Part {
+    id: Id,
+    depth: usize,
+    aliased: bool,
+    /// The steps to it, innermost first.
+    path: Vec<String>,
+}
+
+/// What decoding one [`Part`] as `T` gave.
+pub(super) struct Judged<T> {
+    /// `T` read without the refused values; `None` when nothing could be read.
+    pub(super) value: Option<T>,
+    pub(super) faults: Vec<Marked>,
+    /// More faults than [`MAX_FAULTS`]: the rest is not told.
+    pub(super) more: bool,
+    /// The alias bound of the document is used up: nothing further can be judged.
+    pub(super) stop: bool,
+}
+
+/// What `T` makes of `part`. The decoder of `serde` stops at its first fault, so the part is read again without each
+/// value it refused.
+pub(super) fn judge<T: de::DeserializeOwned>(tree: &mut Tree, part: &Part) -> Judged<T> {
+    // a value one part refused is judged again where an alias brings it into another
+    tree.skipped.clear();
+    let mut judged = Judged {
+        value: None,
+        faults: Vec::new(),
+        more: false,
+        stop: false,
+    };
+    loop {
         *tree.notes.borrow_mut() = Notes::default();
-        let Some(reader) = tree.deserializer() else {
-            return;
+        let reader = Reader {
+            tree,
+            id: part.id,
+            depth: part.depth,
+            top: Values::Plain,
+            aliased: part.aliased,
         };
-        let at = tree.place(reader.id);
-        let Err(error) = T::deserialize(reader) else {
-            return;
+        let at = tree.place(part.id);
+        let error = match T::deserialize(reader) {
+            Ok(value) => {
+                judged.value = Some(value);
+                return judged;
+            }
+            Err(error) => error,
         };
-        let marked = error.at(at).marked();
+        let mut marked = error.at(at).marked();
         let node = marked.node;
+        judged.stop = matches!(marked.error, ReadError::Reason(TOO_BIG));
         // a field that is missing only because its refused value was left out is no fault of the file
         if tree.skipped.is_empty() || !marked.error.to_string().starts_with("missing field") {
-            tell(marked);
+            if judged.faults.len() == MAX_FAULTS {
+                judged.more = true;
+                return judged;
+            }
+            marked.path.extend(part.path.iter().cloned());
+            judged.faults.push(marked);
         }
-        if !node.is_some_and(|node| tree.skipped.insert(node)) {
-            return;
+        if judged.stop || !node.is_some_and(|node| tree.skipped.insert(node)) {
+            return judged;
         }
     }
 }
 
-/// Every fault of a flag or segments file, one line each: the path of keys and the line, never a value. Empty when
-/// all the decoder refuses is what the flag check refuses (the pass names the flag of that itself).
-pub(super) fn faults<T: de::DeserializeOwned>(tree: &mut Tree) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut decoder = false;
-    each_fault::<T>(tree, |marked| {
-        let mut path = String::new();
-        push_capped(&mut path, &path_text(&marked.path));
-        let error = ConfigError::from(ReadError::Marked(Box::new(marked)));
-        decoder |= !matches!(error, ConfigError::Read(ReadFault::Value { .. }));
-        found.push(match error {
-            ConfigError::Read(ReadFault::Decode { .. } | ReadFault::Value { .. })
-                if !path.is_empty() =>
-            {
-                format!("{path}: {error}")
-            }
-            other => other.to_string(),
-        });
-    });
-    if !decoder {
-        found.clear();
+/// The line for the faults of one part that are not told.
+pub(super) fn more_faults(part: &Part) -> String {
+    let mut path = String::new();
+    push_capped(&mut path, &path_text(&part.path));
+    let lead = if path.is_empty() { "" } else { ": " };
+    format!("{path}{lead}more faults are not told")
+}
+
+/// One fault of a flag or segments file: the path of keys and the line, never a value. The flag says whether the
+/// decoder refused it, rather than the flag check.
+pub(super) fn fault_line(marked: Marked) -> (String, bool) {
+    let mut path = String::new();
+    push_capped(&mut path, &path_text(&marked.path));
+    let error = ConfigError::from(ReadError::Marked(Box::new(marked)));
+    let decoder = !matches!(error, ConfigError::Read(ReadFault::Value { .. }));
+    let line = match error {
+        ConfigError::Read(ReadFault::Decode { .. } | ReadFault::Value { .. })
+            if !path.is_empty() =>
+        {
+            format!("{path}: {error}")
+        }
+        other => other.to_string(),
+    };
+    (line, decoder)
+}
+
+impl Tree {
+    /// The whole document as one part.
+    pub(super) fn whole(&self) -> Option<Part> {
+        self.root.map(|id| Part {
+            id,
+            depth: 0,
+            aliased: false,
+            path: Vec::new(),
+        })
     }
-    found
+
+    /// The values of the root mapping by their keys, merge keys expanded; `None` for a document that is no mapping or
+    /// whose keys are refused.
+    pub(super) fn root_parts(&self, strings: bool) -> Option<Vec<(String, Part)>> {
+        let root = self.root?;
+        if !matches!(self.nodes.get(self.target(root)), Some(Node::Map(..))) {
+            return None;
+        }
+        let keys = if strings {
+            Keys::Strings
+        } else {
+            Keys::Scalars
+        };
+        let entries = self.entries(root, keys, 0, false).ok()?;
+        Some(
+            entries
+                .into_iter()
+                .map(|(name, id, aliased, _)| {
+                    let part = Part {
+                        id,
+                        depth: 1,
+                        aliased,
+                        path: vec![name.to_owned()],
+                    };
+                    (name.to_owned(), part)
+                })
+                .collect(),
+        )
+    }
+
+    /// The items of a list that are not null (a null is no item of the typed lists), each with its path as the
+    /// decoder counts it; `None` for a part that is no list.
+    pub(super) fn item_parts(&self, list: &Part) -> Option<Vec<Part>> {
+        let Some(Node::Seq(items, _)) = self.nodes.get(self.target(list.id)) else {
+            return None;
+        };
+        let aliased = list.aliased || matches!(self.nodes.get(list.id), Some(Node::Alias(_)));
+        Some(
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, id)| !self.is_null(self.target(**id)))
+                .map(|(index, id)| {
+                    let mut path = vec![format!("[{index}]")];
+                    path.extend(list.path.iter().cloned());
+                    Part {
+                        id: *id,
+                        depth: list.depth.saturating_add(1),
+                        aliased,
+                        path,
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// The line of the deepest part of `path` (`members[2]`, `version.key`) that `part` writes.
+    pub(super) fn line_in(&self, part: &Part, path: &str) -> Option<usize> {
+        Some(self.line_below(part.id, self.place(part.id).0, path, false)).filter(|line| *line > 0)
+    }
+
+    /// The line of the key `name` of the root mapping.
+    pub(super) fn root_key_line(&self, name: &str) -> Option<usize> {
+        let entries = self.entries(self.root?, Keys::Strings, 0, false).ok()?;
+        let (.., key) = entries.into_iter().find(|entry| entry.0 == name)?;
+        Some(self.place(key).0).filter(|line| *line > 0)
+    }
 }
 
 /// A fault of a file that is read with its reason told: the path, the reason without the value, and the place.
@@ -1415,20 +1536,37 @@ fn told_fault(mut marked: Marked, bootstrap: bool) -> ConfigError {
 }
 
 impl Tree {
-    /// The line of what `path` (`targeting[2]`, `defaultRule`, `scheduledRollout[0]`) of the flag `flag` names: the
-    /// deepest part of it that the file writes. A list item that is null is no rule, so it is not counted.
-    pub(super) fn line_of(&self, flag: &str, path: &str) -> Option<usize> {
-        let entry = |map: Id, name: &str| {
-            let entries = self.entries(map, Keys::Scalars, 0, false).ok()?;
-            entries.into_iter().find(|entry| entry.0 == name)
-        };
-        let (_, mut at, _, key) = entry(self.root?, flag)?;
-        let mut line = self.place(key).0;
+    /// The line of what each `(flag, path)` names (`targeting[2]`, `defaultRule`, `scheduledRollout[0]`): the deepest
+    /// part of it that the file writes. A list item that is null is no rule, so it is not counted.
+    pub(super) fn lines_of<'a>(
+        &self,
+        places: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> Vec<Option<usize>> {
+        let flags: BTreeMap<&str, (Id, Id)> = self
+            .root
+            .and_then(|root| self.entries(root, Keys::Scalars, 0, false).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, value, _, key)| (name, (value, key)))
+            .collect();
+        places
+            .map(|(flag, path)| {
+                let (value, key) = flags.get(flag)?;
+                Some(self.line_below(*value, self.place(*key).0, path, true))
+                    .filter(|line| *line > 0)
+            })
+            .collect()
+    }
+
+    fn line_below(&self, mut at: Id, mut line: usize, path: &str, nulls_left_out: bool) -> usize {
         for part in path.split('.') {
             let (name, index) = part.split_once('[').map_or((part, None), |(name, rest)| {
                 (name, rest.trim_end_matches(']').parse::<usize>().ok())
             });
-            let Some((_, value, _, key)) = entry(at, name) else {
+            let entries = self
+                .entries(at, Keys::Scalars, 0, false)
+                .unwrap_or_default();
+            let Some((_, value, _, key)) = entries.into_iter().find(|entry| entry.0 == name) else {
                 break;
             };
             (at, line) = (value, self.place(key).0);
@@ -1440,14 +1578,14 @@ impl Tree {
             };
             let Some(item) = items
                 .iter()
-                .filter(|item| !self.is_null(self.target(**item)))
+                .filter(|item| !(nulls_left_out && self.is_null(self.target(**item))))
                 .nth(index)
             else {
                 break;
             };
             (at, line) = (*item, self.place(*item).0);
         }
-        Some(line).filter(|line| *line > 0)
+        line
     }
 }
 
@@ -1497,11 +1635,46 @@ impl ConfigError {
         let Ok(mut tree) = Tree::parse_as(text, true) else {
             return Vec::new();
         };
-        let mut found = Vec::new();
-        each_fault::<T>(&mut tree, |marked| {
-            found.push(told_fault(marked, false).to_string());
-        });
-        found
+        let Some(whole) = tree.whole() else {
+            return Vec::new();
+        };
+        let judged = judge::<T>(&mut tree, &whole);
+        let more = judged.more.then(|| more_faults(&whole));
+        judged
+            .faults
+            .into_iter()
+            .map(|marked| told_fault(marked, false).to_string())
+            .chain(more)
+            .collect()
+    }
+
+    /// The items of the lists `lists` of a flag set file that decode on their own, list by list.
+    pub(crate) fn set_file_items<T: de::DeserializeOwned, const N: usize>(
+        text: &str,
+        lists: [&str; N],
+    ) -> [Vec<T>; N] {
+        let Ok(mut tree) = Tree::parse_as(text, true) else {
+            return lists.map(|_| Vec::new());
+        };
+        let parts = tree.root_parts(true).unwrap_or_default();
+        lists.map(|list| {
+            let items = parts
+                .iter()
+                .find(|(name, _)| name == list)
+                .and_then(|(_, part)| tree.item_parts(part))
+                .unwrap_or_default();
+            let mut read = Vec::new();
+            for item in items {
+                let judged = judge::<T>(&mut tree, &item);
+                if judged.faults.is_empty() {
+                    read.extend(judged.value);
+                }
+                if judged.stop {
+                    break;
+                }
+            }
+            read
+        })
     }
 }
 

@@ -644,6 +644,123 @@ async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
     }
 }
 
+/// Each row: the files, and every line the check writes for them, sorted.
+#[test]
+fn check_tells_every_fault_of_every_file_by_line_and_key() {
+    struct Row {
+        name: &'static str,
+        files: Vec<(&'static str, String)>,
+        code: i32,
+        want: Vec<&'static str>,
+    }
+    let marker = marker();
+    let segments =
+        |body: &str| format!("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n{body}");
+    let with_segments = |body: &str| {
+        vec![
+            (
+                "flagsets/a.yaml",
+                format!(
+                    "{}segments:\n  - key: segs.yaml\n",
+                    set(PUBLIC, "flags/a.yaml")
+                ),
+            ),
+            ("flags/a.yaml", FLAG.to_owned()),
+            ("segs.yaml", segments(body)),
+        ]
+    };
+    let rows = [
+        Row {
+            name: "a wrong type in one flag hides no fault of another",
+            files: one(
+                "dec:\n  variations: {a: 1}\n  disable: [1]\nunknownvar:\n  variations: {a: 1}\n  defaultRule: {variation: zz}\nbadquery:\n  variations: {a: 1}\n  targeting:\n    - query: a eq\n      variation: a\n  defaultRule: {variation: a}\n",
+            ),
+            code: 1,
+            want: vec![
+                "error: flags/a.yaml: dec.disable: decode error at line 3 (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 10: badquery.targeting[0]: invalid query (named by flagsets/a.yaml)",
+                "error: flags/a.yaml: line 6: unknownvar.defaultRule: invalid variation: it does not exist (named by flagsets/a.yaml)",
+            ],
+        },
+        Row {
+            name: "a refused variation value hides no fault of another flag",
+            files: one(
+                "stamp:\n  variations: {a: 2030-01-01, b: x}\n  defaultRule: {variation: a}\nnodefault:\n  variations: {a: 1}\n",
+            ),
+            code: 1,
+            want: vec![
+                "error: flags/a.yaml: line 4: nodefault.defaultRule: missing default rule (named by flagsets/a.yaml)",
+                r#"error: flags/a.yaml: the object is not valid: 1 problems, first problem: invalid-value, in flags "stamp" (named by flagsets/a.yaml)"#,
+            ],
+        },
+        Row {
+            name: "a decode fault hides no broken rule of a segments file",
+            files: with_segments(
+                "  - {name: a, members: text}\n  - {name: BadName, members: [u]}\n  - {name: c, connection: main, mode: sometimes}\n  - name: D\n    members:\n      - u\n      - u\n    lru: 7\n",
+            ),
+            code: 1,
+            want: vec![
+                "error: segs.yaml: line 10: segments[3].members[1]: is a duplicate of an earlier member (named by flagsets/a.yaml)",
+                "error: segs.yaml: line 5: segments[1].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
+                "error: segs.yaml: line 7: segments[3].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
+                "error: segs.yaml: segments[0].members: decode error at line 4 (named by flagsets/a.yaml)",
+                "error: segs.yaml: segments[2].mode: decode error at line 6 (named by flagsets/a.yaml)",
+                "error: segs.yaml: segments[3].lru: decode error at line 11 (named by flagsets/a.yaml)",
+            ],
+        },
+        Row {
+            name: "a flag set file with several wrong fields, and the files it names",
+            files: vec![
+                (
+                    "flagsets/a.yaml",
+                    format!(
+                        "apiKeys: {marker}\npublic: [{marker}]\ncolour: red\nflags:\n  - key: flags/a.yaml\n  - key: [1]\nsegments:\n  - key: segs.yaml\n"
+                    ),
+                ),
+                ("flags/a.yaml", "f:\n  variations: {a: 1}\n".to_owned()),
+                ("segs.yaml", segments("  - {name: Beta, members: [u]}\n")),
+            ],
+            code: 1,
+            want: vec![
+                "error: control/flagsets/a.yaml: not a flag set file: line 1: wrong type",
+                "error: control/flagsets/a.yaml: yaml: apiKeys: wrong type at line 1 column 10",
+                "error: control/flagsets/a.yaml: yaml: flags[1].key: invalid value, expected a string at line 6 column 10",
+                "error: control/flagsets/a.yaml: yaml: public: wrong type at line 2 column 9",
+                "error: control/flagsets/a.yaml: yaml: unknown field `colour`, expected one of `name`, `apiKeys`, `public`, `flags`, `segments` at line 3 column 1",
+                "error: flags/a.yaml: line 1: f.defaultRule: missing default rule (named by flagsets/a.yaml)",
+                "error: segs.yaml: line 4: segments[0].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
+            ],
+        },
+        Row {
+            name: "a definition of a connection that is not there",
+            files: with_segments("  - {name: beta, connection: typo, mode: lookup}\n"),
+            code: 0,
+            want: vec![
+                "warning: a: dynamic segment definitions rejected: the connections cannot serve them, the others are applied (rejected: 1)",
+                "warning: segs.yaml: line 4: segments[0].connection: the connection cannot serve this definition",
+            ],
+        },
+    ];
+    for row in rows {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in &row.files {
+            write(dir.path(), name, text);
+        }
+        write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+        let root = dir.path().to_str().unwrap();
+        let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+        let mut told: Vec<&str> = ran
+            .err
+            .lines()
+            .filter(|line| !line.contains("not checked:"))
+            .collect();
+        told.sort_unstable();
+        assert_eq!(told, row.want, "{}", row.name);
+        assert_eq!(ran.code, Some(row.code), "{}", row.name);
+        assert!(!ran.err.contains(&marker), "{}: the marker", row.name);
+    }
+}
+
 #[test]
 fn check_of_the_bootstrap_file_and_the_arguments() {
     struct Row {

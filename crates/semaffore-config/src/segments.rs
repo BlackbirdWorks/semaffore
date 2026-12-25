@@ -224,74 +224,81 @@ impl SegmentsDocument {
 
     fn validate(&self) -> Result<(), ConfigError> {
         // a name defined twice is not refused: the first definition stands and the relay warns of the later one
-        self.validations().next().map_or(Ok(()), Err)
-    }
-
-    /// Every broken rule of every definition, in the order of `flagspec.checkSegments`.
-    fn validations(&self) -> impl Iterator<Item = ConfigError> {
-        self.segments.iter().enumerate().flat_map(|(index, seg)| {
-            let path = format!("segments[{index}]");
-            let mut broken = Broken(Vec::new());
-            if !valid_name(&seg.name) {
-                broken.add(
-                    format!("{path}.name"),
-                    "not 1 to 64 characters of a-z, 0-9, _ and -",
-                );
-            }
-            match (&seg.connection, &seg.members) {
-                (Some(_), Some(_)) => broken.add(
-                    path,
-                    "has both a connection (dynamic) and members (static): give one",
-                ),
-                (None, None) => broken.add(
-                    path,
-                    "needs a connection (dynamic segment) or members (static segment)",
-                ),
-                (None, Some(members)) => validate_static(&mut broken, &path, seg, members),
-                (Some(_), None) => validate_dynamic(&mut broken, &path, seg),
-            }
-            broken.0
-        })
-    }
-
-    /// Every broken rule of a file that decodes: of the header, then of each definition. Empty for a file that does
-    /// not decode.
-    pub(crate) fn broken_rules(text: &str) -> Vec<String> {
-        let Ok((doc, _, header)) = Self::read(text) else {
-            return Vec::new();
-        };
-        Self::rules_of(&doc, &header)
-    }
-
-    pub(crate) fn rules_of(doc: &Self, header: &Header) -> Vec<String> {
-        require_header(header)
-            .err()
-            .into_iter()
-            .chain(doc.validations())
-            .map(|error| error.to_string())
-            .collect()
+        self.segments
+            .iter()
+            .enumerate()
+            // one is told, so no more are built: a definition can break a rule with every member
+            .find_map(|(index, seg)| broken_rules(index, seg, 1).list.into_iter().next())
+            .map_or(Ok(()), Err)
     }
 }
 
-/// The broken rules of one definition.
-struct Broken(Vec<ConfigError>);
+/// How many broken rules of one definition are told.
+const MAX_BROKEN: usize = 20;
+
+/// The broken rules of one definition, in the order of `flagspec.checkSegments`, and whether there are more.
+pub(crate) fn definition_faults(index: usize, seg: &SegmentDefinition) -> (Vec<ConfigError>, bool) {
+    let broken = broken_rules(index, seg, MAX_BROKEN);
+    (broken.list, broken.more)
+}
+
+fn broken_rules(index: usize, seg: &SegmentDefinition, cap: usize) -> Broken {
+    let path = format!("segments[{index}]");
+    let mut broken = Broken {
+        list: Vec::new(),
+        cap,
+        more: false,
+    };
+    if !valid_name(&seg.name) {
+        broken.add(
+            format!("{path}.name"),
+            "not 1 to 64 characters of a-z, 0-9, _ and -",
+        );
+    }
+    match (&seg.connection, &seg.members) {
+        (Some(_), Some(_)) => broken.add(
+            path,
+            "has both a connection (dynamic) and members (static): give one",
+        ),
+        (None, None) => broken.add(
+            path,
+            "needs a connection (dynamic segment) or members (static segment)",
+        ),
+        (None, Some(members)) => validate_static(&mut broken, &path, seg, members),
+        (Some(_), None) => validate_dynamic(&mut broken, &path, seg),
+    }
+    broken
+}
+
+/// The broken rules of one definition, `cap` at most.
+struct Broken {
+    list: Vec<ConfigError>,
+    cap: usize,
+    more: bool,
+}
 
 impl Broken {
     fn add(&mut self, path: impl Into<String>, reason: &'static str) {
-        self.0.push(ConfigError::invalid(path, reason));
+        if self.list.len() < self.cap {
+            self.list.push(ConfigError::invalid(path, reason));
+        } else {
+            self.more = true;
+        }
     }
 }
 
 /// A file names its kind and version (`flagspec.UnmarshalSegments`). The text as written counts, so a `!!binary`
 /// header is refused.
-fn require_header([api_version, kind]: &Header) -> Result<(), ConfigError> {
-    if kind.as_deref() != Some("Segments") {
-        return Err(ConfigError::invalid("kind", "kind must be Segments"));
-    }
-    if api_version.as_deref() != Some(API_VERSION) {
-        return Err(ConfigError::invalid("apiVersion", "unsupported apiVersion"));
-    }
-    Ok(())
+pub(crate) fn header_faults([api_version, kind]: &Header) -> impl Iterator<Item = ConfigError> {
+    let kind = (kind.as_deref() != Some("Segments"))
+        .then(|| ConfigError::invalid("kind", "kind must be Segments"));
+    let version = (api_version.as_deref() != Some(API_VERSION))
+        .then(|| ConfigError::invalid("apiVersion", "unsupported apiVersion"));
+    kind.into_iter().chain(version)
+}
+
+fn require_header(header: &Header) -> Result<(), ConfigError> {
+    header_faults(header).next().map_or(Ok(()), Err)
 }
 
 /// Empty strings are absent keys (semaphore keeps the fields as strings and tests them against `""`).
@@ -376,10 +383,15 @@ fn validate_static(broken: &mut Broken, path: &str, seg: &SegmentDefinition, mem
         }
     }
     if members.len() > MAX_MEMBERS {
+        // not walked, as semaphore: each member would be kept to find duplicates
         broken.add(format!("{path}.members"), "too many members");
+        return;
     }
     let mut seen = BTreeSet::new();
     for (index, member) in members.iter().enumerate() {
+        if broken.more {
+            break;
+        }
         if member.is_empty() || member.len() > MAX_MEMBER_LEN {
             broken.add(
                 format!("{path}.members[{index}]"),

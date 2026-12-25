@@ -9,7 +9,7 @@ use yaml_serde::Value;
 use crate::Header;
 use crate::date::UtcTime;
 use crate::error::ConfigError;
-use crate::segments::SegmentsDocument;
+use crate::segments::{self, SegmentDefinition, SegmentsDocument};
 mod events;
 mod json;
 mod yamltree;
@@ -436,10 +436,10 @@ impl Flags {
         text: &str,
         places: impl Iterator<Item = (&'a str, &'a str)>,
     ) -> Vec<Option<usize>> {
-        let tree = yamltree::Tree::parse(text).ok();
-        places
-            .map(|(flag, path)| tree.as_ref()?.line_of(flag, path))
-            .collect()
+        match yamltree::Tree::parse(text).ok() {
+            Some(tree) => tree.lines_of(places),
+            None => places.map(|_| None).collect(),
+        }
     }
 
     /// Every fault of a flag file that does not decode, each as `path: what at line N`, never a value. A text that is
@@ -455,15 +455,67 @@ impl Flags {
     /// ```
     #[must_use]
     pub fn read_faults(text: &str) -> Vec<String> {
+        Self::read_each(text).1
+    }
+
+    /// Each flag decoded on its own: the flags that decode, to be judged by the flag check, and the faults of the
+    /// others as [`Self::read_faults`] tells them. No fault is listed when all the decoder refuses is what the flag
+    /// check refuses (the pass names the flag of that itself).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    ///
+    /// let (flags, faults) = Flags::read_each("a: {targeting: 1}\nb: {}\n");
+    /// assert_eq!((flags.0.len(), faults.len()), (1, 1));
+    /// ```
+    #[must_use]
+    pub fn read_each(text: &str) -> (Self, Vec<String>) {
+        let mut flags = BTreeMap::new();
+        let failed = |error: ConfigError| (Self(BTreeMap::new()), vec![error.to_string()]);
         if yamltree::is_json(text)
             && let Err(error) = yamltree::Tree::parse_json(text)
         {
-            return vec![error.to_string()];
+            return failed(error);
         }
-        match yamltree::Tree::parse(text) {
-            Ok(mut tree) => yamltree::faults::<Self>(&mut tree),
-            Err(error) => vec![error.to_string()],
+        let mut tree = match yamltree::Tree::parse(text) {
+            Ok(tree) => tree,
+            Err(error) => return failed(error),
+        };
+        let mut faults = Vec::new();
+        let mut decoder = false;
+        if let Some(parts) = tree.root_parts(false) {
+            for (name, part) in parts {
+                let judged = yamltree::judge::<Flag>(&mut tree, &part);
+                let sound = judged.faults.is_empty();
+                let more = judged.more.then(|| yamltree::more_faults(&part));
+                tell(&mut faults, &mut decoder, judged.faults);
+                if let Some(flag) = judged.value.filter(|_| sound) {
+                    flags.insert(name, flag);
+                }
+                faults.extend(more);
+                if judged.stop {
+                    break;
+                }
+            }
+        } else if let Some(whole) = tree.whole() {
+            let judged = yamltree::judge::<Self>(&mut tree, &whole);
+            tell(&mut faults, &mut decoder, judged.faults);
         }
+        if !decoder {
+            faults.clear();
+        }
+        (Self(flags), faults)
+    }
+}
+
+/// Add the lines of `marked` to `faults`; `decoder` is set once one of them is the decoder's own.
+fn tell(faults: &mut Vec<String>, decoder: &mut bool, marked: Vec<yamltree::Marked>) {
+    for marked in marked {
+        let (line, refused) = yamltree::fault_line(marked);
+        *decoder |= refused;
+        faults.push(line);
     }
 }
 
@@ -481,6 +533,50 @@ fn read_noting<T: serde::de::DeserializeOwned>(
     Ok((doc, tree.unknown_keys()))
 }
 
+fn at_line(line: Option<usize>, error: &ConfigError) -> String {
+    line.map_or_else(|| error.to_string(), |line| format!("line {line}: {error}"))
+}
+
+/// The broken rules of one definition, decoded without the values that `faults` tells: a rule of such a value, or one
+/// that only its absence breaks, is not told.
+fn definition_rules(
+    tree: &yamltree::Tree,
+    part: &yamltree::Part,
+    index: usize,
+    definition: &SegmentDefinition,
+    faults: &[String],
+) -> Vec<String> {
+    let own = format!("segments[{index}]");
+    let refused: Vec<&str> = faults
+        .iter()
+        .filter_map(|fault| fault.split_once(": "))
+        .filter_map(|(path, _)| path.split_once("]."))
+        .map(|(_, field)| field.split(['.', '[']).next().unwrap_or(field))
+        .collect();
+    let lost = |field: &str| refused.contains(&field);
+    let (rules, more) = segments::definition_faults(index, definition);
+    let mut lines: Vec<String> = rules
+        .into_iter()
+        .filter_map(|error| {
+            let ConfigError::Invalid { path, .. } = &error else {
+                return None;
+            };
+            let below = path.strip_prefix(&own).unwrap_or(path);
+            let below = below.strip_prefix('.').unwrap_or(below);
+            let field = below.split(['.', '[']).next().unwrap_or(below);
+            // without its connection a definition reads as a static one, without its mode as a snapshot one
+            let by_absence = (below.is_empty() && (lost("connection") || lost("members")))
+                || (field == "layout" && lost("mode"))
+                || (lost("connection") && !matches!(field, "name" | "members"));
+            (!lost(field) && !by_absence).then(|| at_line(tree.line_in(part, below), &error))
+        })
+        .collect();
+    if more {
+        lines.push(format!("{own}: more broken rules are not told"));
+    }
+    lines
+}
+
 /// Stands for a byte order mark in front of a line: the last private-use character.
 const STAND_IN: &str = "\u{10fffd}";
 
@@ -496,59 +592,121 @@ impl SegmentsDocument {
         Ok((doc, tree.unknown_keys(), header))
     }
 
-    /// Every fault of a segments file that does not decode, as [`Flags::read_faults`] tells those of a flag file; of
-    /// one that decodes, every broken rule of every definition.
+    /// Every fault of a segments file, each key and definition judged on its own: what does not decode and every
+    /// broken rule of what does, with its key path and line, never a value.
     ///
     /// # Examples
     ///
     /// ```
     /// use semaffore_config::SegmentsDocument;
     ///
-    /// let text = "kind: Segments\nsegments:\n  - {name: [1]}\n  - {name: b, members: 2}\n";
+    /// let text = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: B, members: [u]}\n  - {name: b, members: 2}\n";
     /// assert_eq!(SegmentsDocument::read_faults(text).len(), 2);
     /// ```
     #[must_use]
     pub fn read_faults(text: &str) -> Vec<String> {
-        match Self::tree(text) {
-            Ok(mut tree) => {
-                let faults = yamltree::faults::<Self>(&mut tree);
-                if faults.is_empty() {
-                    Self::broken_rules(text)
-                } else {
-                    // `tree` now holds the document without the values it refused
-                    let rules = Self::rules_beside(&tree, &faults);
-                    faults.into_iter().chain(rules).collect()
-                }
+        let mut tree = match Self::tree(text) {
+            Ok(tree) => tree,
+            Err(error) => return vec![error.to_string()],
+        };
+        let mut faults = Vec::new();
+        let root = tree.root_parts(true);
+        if root.is_none()
+            && let Some(whole) = tree.whole()
+        {
+            let judged = yamltree::judge::<Self>(&mut tree, &whole);
+            if !judged.faults.is_empty() {
+                return judged
+                    .faults
+                    .into_iter()
+                    .map(|marked| yamltree::fault_line(marked).0)
+                    .collect();
             }
-            Err(error) => vec![error.to_string()],
         }
+        let mut header: Header = tree.written_at_root(["apiVersion", "kind"]);
+        let mut refused = [false; 2];
+        let mut list = None;
+        for (name, part) in root.unwrap_or_default() {
+            match name.as_str() {
+                "apiVersion" | "kind" => {
+                    let judged = yamltree::judge::<Option<String>>(&mut tree, &part);
+                    if let Some(refused) = refused.get_mut(usize::from(name == "kind")) {
+                        *refused = !judged.faults.is_empty();
+                    }
+                    faults.extend(judged.faults.into_iter().map(|m| yamltree::fault_line(m).0));
+                }
+                "segments" => list = Some(part),
+                _ => {}
+            }
+        }
+        for (value, refused) in header.iter_mut().zip(refused) {
+            if refused {
+                *value = None;
+            }
+        }
+        for error in segments::header_faults(&header) {
+            let ConfigError::Invalid { path, .. } = &error else {
+                continue;
+            };
+            if refused.get(usize::from(path == "kind")) != Some(&true) {
+                faults.push(at_line(tree.root_key_line(path), &error));
+            }
+        }
+        let Some(list) = list else {
+            return faults;
+        };
+        let Some(items) = tree.item_parts(&list) else {
+            let judged = yamltree::judge::<Option<Vec<Value>>>(&mut tree, &list);
+            faults.extend(judged.faults.into_iter().map(|m| yamltree::fault_line(m).0));
+            return faults;
+        };
+        for (index, part) in items.iter().enumerate() {
+            let judged = yamltree::judge::<SegmentDefinition>(&mut tree, part);
+            let lines: Vec<String> = judged
+                .faults
+                .into_iter()
+                .map(|marked| yamltree::fault_line(marked).0)
+                .collect();
+            if let Some(definition) = &judged.value {
+                faults.extend(definition_rules(&tree, part, index, definition, &lines));
+            }
+            faults.extend(lines);
+            if judged.more {
+                faults.push(yamltree::more_faults(part));
+            }
+            if judged.stop {
+                break;
+            }
+        }
+        faults
     }
 
-    /// The rules broken beside the faults of words (`mode`, `layout`, `missingKey`, `onError`): semaphore keeps those
-    /// as text and judges them with its other rules, so they hide none. Nothing when another value did not decode.
-    fn rules_beside(tree: &yamltree::Tree, faults: &[String]) -> Vec<String> {
-        let words = faults.iter().all(|fault| {
-            fault.split_once(": ").is_some_and(|(path, _)| {
-                [".mode", ".layout", ".missingKey", ".onError"]
-                    .iter()
-                    .any(|word| path.ends_with(word))
-            })
-        });
-        if !words {
-            return Vec::new();
-        }
-        let Ok(Some(doc)) = yamltree::read::<Self>(tree) else {
+    /// The line each definition writes its `connection` on (its own line without one), in the order of
+    /// [`Self::segments`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::SegmentsDocument;
+    ///
+    /// let text = "segments:\n  - name: a\n    connection: main\n";
+    /// assert_eq!(SegmentsDocument::connection_lines(text), [Some(3)]);
+    /// ```
+    #[must_use]
+    pub fn connection_lines(text: &str) -> Vec<Option<usize>> {
+        let Ok(tree) = Self::tree(text) else {
             return Vec::new();
         };
-        let mut rules = Self::rules_of(&doc, &tree.written_at_root(["apiVersion", "kind"]));
-        // without its mode a definition reads as a snapshot one, which would refuse the keys layout
-        rules.retain(|rule| {
-            !rule.split_once(".layout: ").is_some_and(|(seg, _)| {
-                let mode = format!("{seg}.mode: ");
-                faults.iter().any(|fault| fault.starts_with(&mode))
-            })
-        });
-        rules
+        let list = tree
+            .root_parts(true)
+            .into_iter()
+            .flatten()
+            .find(|(name, _)| name == "segments");
+        list.and_then(|(_, list)| tree.item_parts(&list))
+            .unwrap_or_default()
+            .iter()
+            .map(|part| tree.line_in(part, "connection"))
+            .collect()
     }
 
     fn tree(text: &str) -> Result<yamltree::Tree, ConfigError> {
