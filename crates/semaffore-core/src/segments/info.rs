@@ -1,8 +1,8 @@
 //! What `GET /info` says of the dynamic segments: plain reads of what is held, no call to a store.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 
 use super::{
     BreakerState, FileId, SdkMeta, SegmentConflict, Segments, SnapshotSegment, SnapshotVersion,
@@ -94,9 +94,12 @@ pub struct Bindings {
     live: HashSet<(Option<FileId>, String)>,
     counted: HashSet<(Option<FileId>, String)>,
     snapshots: BTreeMap<String, HeldSets>,
-    /// The member sets already counted, by address: a set that flag sets share is one set.
-    sets: HashSet<usize>,
+    /// The segments already counted, by address: one that flag sets share is one segment, whatever it holds by now.
+    sampled: HashSet<usize>,
     held_members: usize,
+    /// The written member sets already counted, by address.
+    written: HashSet<usize>,
+    static_members: usize,
 }
 
 impl Bindings {
@@ -108,20 +111,42 @@ impl Bindings {
                 .iter()
                 .map(|check| (check.file.clone(), check.connection.clone())),
         );
-        for seg in segments.lookups.values() {
-            if let Some(held) = (**seg.held.load()).as_ref()
-                && self.sets.insert(std::ptr::from_ref(held).addr())
-            {
-                self.held_members = self.held_members.saturating_add(held.members.len());
+        // what a binding holds that no flag set does is in memory too, until the watcher releases it
+        let holders: Vec<&Segments> = if segments.units.is_empty() {
+            vec![segments]
+        } else {
+            segments.units.iter().map(AsRef::as_ref).collect()
+        };
+        for holder in &holders {
+            for seg in holder.lookups.values() {
+                if self.sampled.insert(Arc::as_ptr(seg).addr())
+                    && let Some(held) = (**seg.held.load()).as_ref()
+                {
+                    self.held_members = self.held_members.saturating_add(held.members.len());
+                }
+            }
+            for snap in holder.snapshots.values() {
+                if self.sampled.insert(Arc::as_ptr(snap).addr())
+                    && let Some(set) = (**snap.members.load()).as_ref()
+                {
+                    self.held_members = self.held_members.saturating_add(set.len());
+                }
+            }
+        }
+        let mut written: Vec<Arc<HashSet<String>>> = segments.statics.values().cloned().collect();
+        for unit in &segments.units {
+            written.extend(
+                super::lock(&unit.shared_statics)
+                    .values()
+                    .filter_map(Weak::upgrade),
+            );
+        }
+        for set in written {
+            if self.written.insert(Arc::as_ptr(&set).addr()) {
+                self.static_members = self.static_members.saturating_add(set.len());
             }
         }
         for (name, snap) in &segments.snapshots {
-            let members = snap.members.load();
-            if let Some(set) = (**members).as_ref()
-                && self.sets.insert(std::ptr::from_ref(set).addr())
-            {
-                self.held_members = self.held_members.saturating_add(set.len());
-            }
             // the file that defines it, not the files of the flag set: another set may name more of them
             if self.counted.insert((snap.file.clone(), name.clone())) {
                 let into = self.snapshots.entry(snap.spec.connection.clone());
@@ -130,8 +155,15 @@ impl Bindings {
         }
     }
 
-    /// The members held in memory by lookup sets and snapshots, each set in memory counted once however many flag
-    /// sets use it.
+    /// The members of the segments written in their files that are held in memory, one set counted once however many
+    /// flag sets use it.
+    #[must_use]
+    pub const fn static_members(&self) -> usize {
+        self.static_members
+    }
+
+    /// The members held in memory by lookup sets and snapshots, each segment counted once however many flag sets use
+    /// it.
     #[must_use]
     pub const fn held_members(&self) -> usize {
         self.held_members

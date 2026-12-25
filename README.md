@@ -52,8 +52,8 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
 - One segment is held once. Every flag set that lists the same segments file (same connection, key and content) shares
   its held set, its cache of answers, its snapshot, its refresh reads and its store check, as in semaphore; a file with
   other content is another one. Flags, rules and definitions stay with their flag set. A public flag set that lists the
-  same file as a flag set with API keys reuses the members already in memory. The state goes when no flag set lists the
-  file any more.
+  same file as a flag set with API keys reuses the members already in memory. What no flag set keeps any more is released
+  by the segment watcher (a request releases nothing), and the state goes when no flag set lists the file.
 - A segment name belongs to a flag set. When the listed files define it twice, the first definition stands, in the order
   of the `segments` list, of the keys under a prefix and of each file; the later one is not loaded. It costs no store
   command and nothing of it is read from a store, unless another flag set that lists the file keeps it. A `warn` line names the flag set,

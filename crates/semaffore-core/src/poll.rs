@@ -804,6 +804,7 @@ pub async fn run_meta_watch(
             for set in bindings(&snapshot) {
                 if !resting.holds(set)
                     && crate::guard::guarded_call("segment watcher", || {
+                        set.release_unheld();
                         set.watch_overdue(&connection, now);
                     })
                     .is_none()

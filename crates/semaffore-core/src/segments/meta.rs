@@ -293,7 +293,7 @@ pub(super) struct Watch {
     /// `metaErr`: the text of the metadata failure told last (`failureNote`).
     meta_text: Option<String>,
     /// `lastClass`: the class of the failure told last for each snapshot segment.
-    classes: HashMap<String, Class>,
+    pub(super) classes: HashMap<String, Class>,
 }
 
 /// What one tick decided for a snapshot segment.

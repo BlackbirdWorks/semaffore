@@ -307,6 +307,8 @@ impl Store for MemoryStore {
     ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
         Box::pin(async move {
             self.set_reads.fetch_add(1, Ordering::SeqCst);
+            // as a store across a network does, this is not answered at the first poll
+            tokio::task::yield_now().await;
             if self.hangs.load(Ordering::SeqCst) {
                 std::future::pending::<()>().await;
             }

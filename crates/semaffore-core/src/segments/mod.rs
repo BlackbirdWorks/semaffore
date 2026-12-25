@@ -363,6 +363,8 @@ struct LookupSegment {
     flights: Arc<Flights>,
     /// The state of its connection, resolved when the segment is built: the request path takes no lock for it.
     state: Arc<ConnState>,
+    /// A flag set took it since it was last forgotten ([`Segments::release_unheld`]).
+    taken: AtomicBool,
 }
 
 /// The leave of a breaker for one call. A call that is dropped before its end records nothing about the store, and a
@@ -460,6 +462,13 @@ struct SnapshotSegment {
     missing: AtomicBool,
     /// The file whose definition this is (`checked_by_object`).
     file: Option<FileId>,
+    /// As [`LookupSegment::taken`].
+    taken: AtomicBool,
+    /// One first load at a time, with the failure of the last one for those that waited for it. Only background work
+    /// takes it.
+    first: tokio::sync::Mutex<Option<StoreError>>,
+    /// The first loads that ended.
+    first_loads: AtomicU64,
     /// As [`LookupSegment::state`].
     state: Arc<ConnState>,
 }
@@ -477,6 +486,9 @@ pub struct Segments {
     /// file (semaphore keeps one state for each segments object): the background work is theirs, and the maps above
     /// hold their segments. Empty for segments that no file made, and in a binding itself.
     units: Vec<Arc<Self>>,
+    /// In a binding, the members written in its file that a flag set holds, so that all flag sets hold one copy; a
+    /// binding builds none itself, or a definition that no flag set keeps would be in memory.
+    shared_statics: Mutex<HashMap<String, Weak<HashSet<String>>>>,
     /// These segments are such a binding: it holds every definition of its file, and works only on those that a flag
     /// set holds too ([`Segments::used_lookups`], [`Segments::used_snapshots`]).
     shared: bool,
@@ -502,34 +514,6 @@ pub struct Segments {
     checks: Vec<StoreCheck>,
     /// The check of each connection of segments that no file made; only the watcher reads it.
     probes: Mutex<HashMap<String, Arc<Mutex<Probe>>>>,
-}
-
-impl Drop for Segments {
-    /// The segments of a flag set that goes: what no other flag set holds of its bindings is forgotten.
-    fn drop(&mut self) {
-        if self.units.is_empty() {
-            return;
-        }
-        let _one_at_a_time = self.states.adopting();
-        for unit in &self.units {
-            // the binding holds one, these segments the other
-            for (name, seg) in &self.lookups {
-                let ours = unit.lookups.get(name).is_some_and(|u| Arc::ptr_eq(u, seg));
-                if ours && Arc::strong_count(seg) == 2 {
-                    unit.forget(name);
-                }
-            }
-            for (name, snap) in &self.snapshots {
-                let ours = unit
-                    .snapshots
-                    .get(name)
-                    .is_some_and(|u| Arc::ptr_eq(u, snap));
-                if ours && Arc::strong_count(snap) == 2 {
-                    unit.forget(name);
-                }
-            }
-        }
-    }
 }
 
 /// What the in-process providers are told of a segment definition.
@@ -984,6 +968,7 @@ impl Segments {
             lookups: HashMap::new(),
             snapshots: HashMap::new(),
             units: Vec::new(),
+            shared_statics: Mutex::default(),
             shared: false,
             conflicts: Vec::new(),
             followed_first: AtomicBool::new(false),
@@ -1063,6 +1048,28 @@ impl Segments {
             .filter(|(_, snap)| !self.shared || Arc::strong_count(snap) > 1)
     }
 
+    /// Forget what was read for the segments of this binding that no flag set holds any more.
+    ///
+    /// The watcher does it, and never the drop of a flag set's segments: a request can be their last holder, and it
+    /// takes no lock. The counts only fall while the lock is held, so a segment that two holders leave at once is seen
+    /// here at the latest.
+    pub(crate) fn release_unheld(&self) {
+        if !self.shared {
+            return;
+        }
+        let _one_at_a_time = self.states.adopting();
+        for (name, seg) in &self.lookups {
+            if Arc::strong_count(seg) == 1 && seg.taken.swap(false, Ordering::AcqRel) {
+                self.forget(name);
+            }
+        }
+        for (name, snap) in &self.snapshots {
+            if Arc::strong_count(snap) == 1 && snap.taken.swap(false, Ordering::AcqRel) {
+                self.forget(name);
+            }
+        }
+    }
+
     /// Forget all that was read for the segment `name` of this binding, which no flag set holds: a flag set that
     /// takes it later loads it, and its store is checked for it.
     fn forget(&self, name: &str) {
@@ -1097,9 +1104,12 @@ impl Segments {
             let mut table = lock(&self.meta);
             table.seen.remove(name);
             table.failed.remove(name);
+            table.bad.remove(name);
         }
         if let Some(watch) = lock(&self.watch).get_mut(connection) {
             watch.last_ok.remove(name);
+            // the next holder of the segment is told of its failures, the same ones included
+            watch.classes.remove(name);
         }
         for check in self.checks.iter().filter(|c| c.connection == connection) {
             *lock(&check.probe) = Probe::default();
@@ -1403,6 +1413,7 @@ impl Segments {
                 hold_due: Mutex::new(None),
                 followed: Mutex::new(None),
                 epoch: AtomicU64::new(0),
+                taken: AtomicBool::new(false),
             }),
         );
     }
@@ -1415,6 +1426,9 @@ impl Segments {
             Arc::new(SnapshotSegment {
                 state,
                 file: None,
+                taken: AtomicBool::new(false),
+                first: tokio::sync::Mutex::default(),
+                first_loads: AtomicU64::new(0),
                 spec,
                 members: ArcSwap::from_pointee(None),
                 generations: Mutex::default(),
@@ -1600,7 +1614,35 @@ impl Segments {
     }
 
     /// Read the set of a snapshot segment and keep it with the version it was read under. A failure keeps the last good set.
+    ///
+    /// The flag sets of several loader lanes, and the watcher, can all find the set not loaded yet: one of them reads,
+    /// and those that waited for it have its result.
     async fn load_snapshot(
+        &self,
+        snap: &SnapshotSegment,
+        version: Option<String>,
+    ) -> Result<(), StoreError> {
+        if snap.loaded.load(Ordering::Acquire) {
+            return self.pull_snapshot(snap, version).await;
+        }
+        let seen = snap.first_loads.load(Ordering::Acquire);
+        let mut turn = snap.first.lock().await;
+        if snap.loaded.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if snap.first_loads.load(Ordering::Acquire) != seen
+            && let Some(failed) = turn.as_ref()
+        {
+            return Err(failed.clone());
+        }
+        let loaded = self.pull_snapshot(snap, version).await;
+        *turn = loaded.as_ref().err().cloned();
+        snap.first_loads.fetch_add(1, Ordering::AcqRel);
+        drop(turn);
+        loaded
+    }
+
+    async fn pull_snapshot(
         &self,
         snap: &SnapshotSegment,
         version: Option<String>,

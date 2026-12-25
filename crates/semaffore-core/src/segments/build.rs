@@ -1,7 +1,8 @@
 //! Segments made from the definitions of the segments files (port of semaphore's segment bindings).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use semaffore_config::{
@@ -206,6 +207,7 @@ impl Segments {
                     unit.forget(name);
                 }
                 used.insert((id, shared.spec.connection.clone()));
+                shared.taken.store(true, Ordering::Release);
                 *own = Arc::clone(shared);
             }
             if let (Some(own), Some(shared)) =
@@ -215,11 +217,16 @@ impl Segments {
                     unit.forget(name);
                 }
                 used.insert((id, shared.spec.connection.clone()));
+                shared.taken.store(true, Ordering::Release);
                 *own = Arc::clone(shared);
             }
-            if let (Some(own), Some(shared)) = (self.statics.get_mut(name), unit.statics.get(name))
-            {
-                *own = Arc::clone(shared);
+            if let Some(own) = self.statics.get_mut(name) {
+                let mut shared = super::lock(&unit.shared_statics);
+                if let Some(set) = shared.get(name).and_then(Weak::upgrade) {
+                    *own = set;
+                } else {
+                    shared.insert(name.to_owned(), Arc::downgrade(own));
+                }
             }
         }
         drop(one_at_a_time);
@@ -281,7 +288,9 @@ impl SegmentSetup {
     /// The binding of one segments file: its segments and the check of its store on each connection.
     fn unit(&self, id: &FileId, file: &SegmentsDocument) -> Segments {
         // only the reads are wanted: `build` of the whole has hashed the definitions
-        let mut unit = self.bind(&effective(&file.segments));
+        let mut stored = effective(&file.segments);
+        stored.retain(|_, def| def.connection.is_some() && def.members.is_none());
+        let mut unit = self.bind(&stored);
         for snap in unit.snapshots.values_mut().filter_map(Arc::get_mut) {
             snap.file = Some(id.clone());
         }

@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use semaffore_core::poll::{MetaWatch, run_meta_watch};
 use semaffore_core::segments::{
-    Bindings, CallBound, ConnStates, FileId, MetaRead, Normalize, SdkMeta, SegmentSetup, Segments,
-    Store, VersionSource,
+    Bindings, CallBound, ConnStates, Due, FileId, MetaRead, Normalize, PassLines, SdkMeta,
+    SegmentSetup, Segments, Store, VersionSource,
 };
 use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
 use semaffore_core::trace::Trace;
@@ -500,4 +500,214 @@ async fn a_skipped_snapshot_is_not_pulled_with_the_others_of_its_file() {
         (beside.set_reads, beside.members_held),
         (alone.set_reads, 1)
     );
+}
+
+// a request can be the last holder of a flag set's segments, so their drop releases nothing and takes no lock: the
+// watcher releases what no flag set holds any more
+#[tokio::test]
+async fn what_the_last_holder_of_a_segment_leaves_is_released_by_the_watcher() {
+    let rig = rig();
+    // lists the file and keeps neither of its names, so the binding outlives the holder
+    let keeper = listing(&rig.setup, &[("a.yaml", STATIC), ("b.yaml", FILE)]).await;
+    let holder = listing(&rig.setup, &[("b.yaml", FILE)]).await;
+    refresh_held(&holder, None).await;
+    let kept = [keeper];
+    assert_eq!(work(&rig, &kept).members_held, 3, "held");
+    drop(holder);
+    assert_eq!(work(&rig, &kept).members_held, 3, "the drop does no work");
+    served(&kept).await;
+    assert_eq!(work(&rig, &kept).members_held, 0, "after the watcher");
+}
+
+#[test]
+fn holders_that_go_at_the_same_time_leave_nothing_behind() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let rig = rig();
+    let kept = [runtime.block_on(listing(&rig.setup, &[("a.yaml", STATIC), ("b.yaml", FILE)]))];
+    for round in 0..200 {
+        let holders: Vec<_> = runtime.block_on(async {
+            let mut holders = Vec::new();
+            for _ in 0..2 {
+                let holder = listing(&rig.setup, &[("b.yaml", FILE)]).await;
+                refresh_held(&holder, None).await;
+                holders.push(holder);
+            }
+            holders
+        });
+        let start = std::sync::Barrier::new(holders.len());
+        std::thread::scope(|scope| {
+            for holder in holders {
+                let start = &start;
+                scope.spawn(move || {
+                    start.wait();
+                    drop(holder);
+                });
+            }
+        });
+        runtime.block_on(served(&kept));
+        assert_eq!(work(&rig, &kept).members_held, 0, "round {round}");
+    }
+}
+
+#[tokio::test]
+async fn flag_sets_that_become_ready_at_once_load_a_shared_snapshot_once() {
+    struct Case {
+        name: &'static str,
+        down: bool,
+        failed: usize,
+    }
+    for case in [
+        Case {
+            name: "the store answers",
+            down: false,
+            failed: 0,
+        },
+        Case {
+            name: "the store fails, and both are told",
+            down: true,
+            failed: 1,
+        },
+    ] {
+        let rig = rig();
+        rig.store.set_down(case.down);
+        let body = semaffore_testhelpers::segments_file(
+            "segments:\n  - {name: snap, connection: v, mode: snapshot}\n",
+        );
+        let doc = Arc::new(semaffore_testhelpers::segments_document(&body).unwrap());
+        let files = [(FileId::new("files", "beta.yaml", body.as_bytes()), doc)];
+        let build = || {
+            rig.setup
+                .build(&files[0].1.segments)
+                .checked_by_object(&rig.setup, &files)
+        };
+        let (first, second) = (build(), build());
+        let failed = tokio::join!(first.refresh(), second.refresh());
+        assert_eq!(rig.store.set_reads(), 1, "{}", case.name);
+        assert_eq!(failed, (case.failed, case.failed), "{}", case.name);
+        // the failure of the first load is not kept: a later pass reads again
+        rig.store.set_down(false);
+        assert_eq!(second.refresh().await, 0, "{}", case.name);
+        assert_eq!(
+            rig.store.set_reads(),
+            u64::from(case.down).saturating_add(1),
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            ask(&first, "snap", "carol").await,
+            SegmentState::Member,
+            "{}",
+            case.name
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refresh_between_two_flag_sets_does_not_count_a_shared_segment_twice() {
+    let rig = rig();
+    let first = flag_set(&rig.setup, FILE).await;
+    let second = flag_set(&rig.setup, FILE).await;
+    refresh_held(&first, None).await;
+    let mut bindings = Bindings::default();
+    bindings.add(&first);
+    let mut lines = PassLines::default();
+    first
+        .watch_pass_lines("v", Due::ALL, None, &mut lines)
+        .await;
+    refresh_held(&first, None).await;
+    bindings.add(&second);
+    assert_eq!(bindings.held_members(), 3);
+}
+
+#[tokio::test]
+async fn the_written_members_of_a_skipped_definition_are_not_held() {
+    let rig = rig();
+    let kept = "segments:\n  - {name: held, members: [x]}\n";
+    let skipped = "segments:\n  - {name: held, members: [y, z]}\n";
+    let files: &[(&str, &str)] = &[("a.yaml", kept), ("b.yaml", skipped)];
+    let first = listing(&rig.setup, files).await;
+    let second = listing(&rig.setup, files).await;
+    let held = |sets: &[&Arc<Segments>]| {
+        let mut bindings = Bindings::default();
+        for set in sets {
+            bindings.add(set);
+        }
+        bindings.static_members()
+    };
+    assert_eq!(held(&[&first, &second]), 1, "one copy of what is kept");
+    let third = listing(&rig.setup, &files[1..]).await;
+    assert_eq!(held(&[&first, &second, &third]), 3, "kept by one, loaded");
+    assert_eq!(ask(&third, "held", "z").await, SegmentState::Member);
+    drop(third);
+    assert_eq!(held(&[&first, &second]), 1, "gone with its last holder");
+}
+
+/// The snapshot a registry holds when `sets` are the flag sets served.
+fn serving(sets: &[&Arc<Segments>]) -> Snapshot {
+    let flag_sets = sets
+        .iter()
+        .enumerate()
+        .map(|(at, set)| {
+            semaffore_testhelpers::flag_set(
+                format!("set{at}"),
+                Vec::new(),
+                (BTreeMap::new(), Queries::default()),
+                "v".to_owned(),
+                Arc::new(AtomicU64::new(0)),
+            )
+            .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(set))))
+        })
+        .collect();
+    Snapshot::new(flag_sets)
+}
+
+#[tokio::test]
+async fn a_segment_that_is_taken_again_is_told_of_the_same_failure_again() {
+    let rig = rig();
+    rig.store.set_wrong_type(true);
+    let logs = semaffore_testhelpers::capture_logs();
+    let kept = listing(&rig.setup, &[("a.yaml", STATIC), ("b.yaml", FILE)]).await;
+    // one watcher for the whole row, as the relay has one for each connection
+    let registry = Arc::new(Registry::new());
+    let waiter = Arc::new(ManualWaiter::default());
+    let passes = Arc::new(Passes::default());
+    let (stop, stopped) = watch::channel(false);
+    let watched = MetaWatch {
+        connection: "v".to_owned(),
+        registry: Arc::clone(&registry),
+        on_pass: passes.hook(),
+        tracer: None,
+    };
+    let task = tokio::spawn({
+        let waiter = Arc::clone(&waiter);
+        async move { run_meta_watch(watched, waiter.as_ref(), |_| Duration::ZERO, stopped).await }
+    });
+    while waiter.waits() < 1 {
+        tokio::task::yield_now().await;
+    }
+    for (name, told) in [("first holder", 1), ("after the release", 2)] {
+        let holder = listing(&rig.setup, &[("b.yaml", FILE)]).await;
+        for served in [serving(&[&kept, &holder]), serving(&[&kept])] {
+            registry.store(served);
+            for _ in 0..120 {
+                let next = waiter.waits().saturating_add(1);
+                waiter.tick();
+                while waiter.waits() < next {
+                    tokio::task::yield_now().await;
+                }
+                passes.idle().await;
+            }
+        }
+        assert_eq!(
+            logs.lines_with("a segment could not be refreshed"),
+            told,
+            "{name}: {}",
+            logs.text()
+        );
+        drop(holder);
+    }
+    stop.send(true).unwrap();
+    task.await.unwrap();
 }
