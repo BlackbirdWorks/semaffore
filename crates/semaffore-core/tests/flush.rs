@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use semaffore_core::flush::{FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted, RetrySettings};
 use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::{Attr, Component, ServerStart, Span, SpanEnd, Trace, Tracer};
+use semaffore_core::trace::{
+    Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanKind, SpanLink, Trace, Tracer,
+};
 use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
@@ -988,7 +990,7 @@ impl Span for WatchSpan {
     fn finish(&mut self, _: SpanEnd) {}
 
     fn trace(&self) -> Trace {
-        Trace::off()
+        Trace::on(Arc::new(Linked))
     }
 
     fn set(&mut self, key: &'static str, value: Attr) {
@@ -1121,4 +1123,95 @@ async fn a_flush_that_panics_every_time_keeps_no_more_than_the_bound() {
         (3, 2),
         "one parked record, two owed, the two oldest dropped"
     );
+}
+
+/// Go `the exporter delivered its first batch`: once for the life of the exporter.
+#[tokio::test]
+async fn the_first_delivered_batch_is_logged_once() {
+    let log = capture_logs();
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(MemoryUsageSink::new());
+    let flusher = flusher(&ledger, &sink, FlushSettings::default());
+    let waiter = ManualWaiter::new();
+    for now in [3, 4] {
+        count(&ledger, "one", "a", now);
+        flusher.flush(&waiter).await;
+    }
+    let lines = log.text();
+    let told: Vec<&str> = lines
+        .lines()
+        .filter(|line| line.contains("the exporter delivered its first batch"))
+        .collect();
+    assert_eq!(told.len(), 1, "{lines}");
+    assert!(told[0].ends_with("exporter=usage events=1"), "{lines}");
+}
+
+/// The span of every [`Watch`] pass, as a link.
+const PASS: ([u8; 16], [u8; 8]) = ([7; 16], [9; 8]);
+
+struct Linked;
+
+impl Parent for Linked {
+    fn child(&self, _: &str, _: SpanKind) -> Box<dyn Span> {
+        Watch::default().background(Component::Exporter, "child")
+    }
+
+    fn link(&self) -> Option<SpanLink> {
+        SpanLink::new(PASS.0, PASS.1, 1)
+    }
+}
+
+/// A sink that logs a line after it has been suspended once.
+#[derive(Default)]
+struct Logging;
+
+impl UsageSink for Logging {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        _records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(async move {
+            tokio::task::yield_now().await;
+            tracing::warn!("in the sink");
+            Ok(())
+        })
+    }
+}
+
+/// Go logs the lines of a pass with the context of its root span: the lines of a flush are inside the IDs of the flush.
+#[tokio::test]
+async fn a_flush_runs_inside_its_own_span() {
+    // the one subscriber of the binary: one scoped to this thread can find a callsite cached as disabled, when another
+    // row reaches it first
+    let written = capture_logs();
+    let ledger = Arc::new(UsageLedger::new());
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::new(Logging),
+        FlushSettings::default(),
+    );
+    flusher.set_tracer(Arc::new(Watch::default()));
+    count(&ledger, "tenant", "a", 10);
+    flusher.flush(&ManualWaiter::new()).await;
+    tracing::warn!("after the flush");
+    let text = written.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.contains(" DEBUG "))
+        .collect();
+    let link = SpanLink::new(PASS.0, PASS.1, 1).unwrap();
+    let ids = format!(
+        "trace_id={:032x} span_id={:016x}",
+        u128::from_be_bytes(link.trace_id()),
+        u64::from_be_bytes(link.span_id())
+    );
+    // the line of the sink, that of the first delivered batch, and the one after
+    let inside: Vec<bool> = lines.iter().map(|line| line.contains(&ids)).collect();
+    assert_eq!(inside, [true, true, false], "{text}");
 }

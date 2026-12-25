@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use super::{
-    BreakerState, FileId, SdkMeta, SegmentConflict, Segments, SnapshotSegment, SnapshotVersion,
-    Store,
+    BreakerState, ConnState, FileId, SdkMeta, SegmentConflict, Segments, SnapshotSegment,
+    SnapshotVersion, Store,
 };
 
 /// The segment stores of the connections, by name.
@@ -270,4 +270,66 @@ impl Segments {
             conflicts: self.conflicts().to_vec(),
         }
     }
+}
+
+/// What the segments of one connection counted.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionCounts {
+    /// Ids looked up in lookup segments.
+    pub lookups: u64,
+    /// Those the relay answered from its own memory.
+    pub cache_hits: u64,
+    /// Failed lookup calls and snapshot pulls.
+    pub store_errors: u64,
+    /// Lookup segments whose breaker is closed, open and half open; a segment with `noBreaker` is in none.
+    pub closed: u64,
+    /// As [`ConnectionCounts::closed`].
+    pub open: u64,
+    /// As [`ConnectionCounts::closed`].
+    pub half_open: u64,
+}
+
+/// The counts of the dynamic segments of `sets`, by connection name. A segment that several flag sets hold is counted
+/// once. It takes no lock: a request is not delayed by it.
+///
+/// ```
+/// use semaffore_core::segments::connection_counts;
+///
+/// assert!(connection_counts(std::iter::empty()).is_empty());
+/// ```
+#[must_use]
+pub fn connection_counts<'a>(
+    sets: impl IntoIterator<Item = &'a Arc<Segments>>,
+) -> BTreeMap<String, ConnectionCounts> {
+    let mut found: BTreeMap<String, ConnectionCounts> = BTreeMap::new();
+    let mut seen = HashSet::new();
+    for segments in sets {
+        for seg in segments.lookups.values() {
+            let counts = entry(&mut found, &seg.spec.connection, &seg.state);
+            if let Some(breaker) = &seg.breaker
+                && seen.insert(Arc::as_ptr(seg))
+            {
+                let slot = match breaker.state() {
+                    BreakerState::Closed => &mut counts.closed,
+                    BreakerState::Open => &mut counts.open,
+                    BreakerState::HalfOpen => &mut counts.half_open,
+                };
+                *slot = slot.saturating_add(1);
+            }
+        }
+        for snap in segments.snapshots.values() {
+            entry(&mut found, &snap.spec.connection, &snap.state);
+        }
+    }
+    found
+}
+
+fn entry<'a>(
+    found: &'a mut BTreeMap<String, ConnectionCounts>,
+    connection: &str,
+    state: &ConnState,
+) -> &'a mut ConnectionCounts {
+    let counts = found.entry(connection.to_owned()).or_default();
+    (counts.lookups, counts.cache_hits, counts.store_errors) = state.counts();
+    counts
 }

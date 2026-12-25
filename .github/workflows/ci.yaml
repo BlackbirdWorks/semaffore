@@ -141,6 +141,8 @@ jobs:
           persist-credentials: false
       - name: Install the pinned toolchain
         run: rustup toolchain install
+      # The relay under test is built with the features of the product (provider_tests/run.sh), so the crates whose
+      # features the tests change, and what depends on them, are compiled here and not saved.
       - name: Cache cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -182,8 +184,10 @@ jobs:
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           dotnet-version: "9.0.x"
+      # setup-python sets PKG_CONFIG_PATH, which the build script of aws-lc-sys watches: with it, that crate and all
+      # that depends on it would be compiled again although the cache holds them
       - name: Run the provider suites
-        run: .github/ci-scripts/coverage.sh provider-tests "$RUNNER_TEMP/lcov.info"
+        run: env -u PKG_CONFIG_PATH .github/ci-scripts/coverage.sh provider-tests "$RUNNER_TEMP/lcov.info"
       - name: Keep the line coverage for the job `coverage`
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

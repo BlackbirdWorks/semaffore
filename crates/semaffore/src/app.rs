@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use crate::describe;
 
+use crate::logs;
 use crate::reload::{ReloadFile, ReloadTarget, Reloader};
 use crate::signals::{Drain, Signals, spawn_signals};
 use crate::wire::{Parts, WireError, check_roots, from_bootstrap, offline_rules, with_cache};
@@ -180,7 +181,7 @@ const OTEL_TARGETS: [&str; 7] = [
     "opentelemetry_proto",
 ];
 
-fn logging(bootstrap: &Bootstrap) {
+fn logging(bootstrap: &Bootstrap, program: &mut Program) {
     let level = match bootstrap
         .observability
         .logging
@@ -192,21 +193,30 @@ fn logging(bootstrap: &Bootstrap) {
         LogLevel::Warn => tracing::Level::WARN,
         LogLevel::Error => tracing::Level::ERROR,
     };
-    let layer = tracing_subscriber::fmt::layer();
     let format = bootstrap
         .observability
         .logging
         .and_then(|l| l.format)
         .unwrap_or(LogFormat::Json);
-    // a logger is set once; a second set (tests) is not an error
-    let _ = match format {
-        LogFormat::Json => tracing_subscriber::registry()
-            .with(layer.json().with_filter(log_filter(level)))
-            .try_init(),
-        LogFormat::Text => tracing_subscriber::registry()
-            .with(layer.with_filter(log_filter(level)))
-            .try_init(),
-    };
+    // semaphore writes its log on standard error; a logger is set once, and a second set (tests) is not an error
+    // the line is queued and written by a thread of the writer, so that no request waits for the reader
+    let output = logs::Output::new(io::stderr(), logs::QUEUED_LINES);
+    let set = tracing_subscriber::registry()
+        .with(logs::layer(format, output.writer()).with_filter(log_filter(level)))
+        .try_init();
+    if set.is_ok() {
+        program.log = Some(output);
+    }
+    if let Some(allocator) = program.allocator {
+        tracing::info!(allocator, "memory allocator");
+    }
+}
+
+/// `/info` and the metrics tell the lines that the writer of the log dropped.
+fn count_drops(status: &Status, program: &Program) {
+    if let Some(output) = &program.log {
+        status.set_line_drops(output.drops());
+    }
 }
 
 /// The gate of the checks that clients ask for, on the real clock and timer; the poll loop runs it and the HTTP
@@ -218,7 +228,7 @@ fn timed_places(count: usize, interval: Duration) -> (Places, Arc<dyn Elapsed>) 
 }
 
 /// The registry and the probe facts that the tasks share.
-fn shared_state(parts: &Parts) -> (Arc<Registry>, Arc<Status>) {
+fn shared_state(parts: &Parts, telemetry: &Telemetry) -> (Arc<Registry>, Arc<Status>) {
     let status = Arc::new(Status::new());
     status.set_request_limits(parts.request_limits.clone());
     status.set_adapters(
@@ -229,7 +239,9 @@ fn shared_state(parts: &Parts) -> (Arc<Registry>, Arc<Status>) {
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
     status.waiting_for_connections(!parts.waits.is_empty());
     status.bootstrapped();
-    (Arc::new(registry), status)
+    let registry = Arc::new(registry);
+    report_state(telemetry, &registry, &status);
+    (registry, status)
 }
 
 /// The loader of the flag sources, with the gate of the checks that clients ask for.
@@ -327,18 +339,23 @@ pub async fn run_with(
     var: Arc<Lookup>,
 ) -> Result<(), RunError> {
     // a caller of the library chose its own allocator, which the relay cannot see
-    Box::pin(run_logged(None, config, overrides, variables, var)).await
+    let mut program = Program::default();
+    Box::pin(run_logged(&mut program, config, overrides, variables, var)).await
 }
 
-/// [`run_with`], saying in the start log which global allocator the program runs on.
+/// [`run_with`] for a program: the start log names its allocator, and it keeps the writer of the log.
 ///
 /// ```no_run
 /// use semaffore_config::Overrides;
 /// use semaffore_otel::Variables;
 ///
 /// # async fn serve() -> Result<(), semaffore::app::RunError> {
+/// let mut program = semaffore::app::Program {
+///     allocator: Some("system"),
+///     log: None,
+/// };
 /// semaffore::app::run_announcing(
-///     "system",
+///     &mut program,
 ///     std::path::Path::new("bootstrap.yaml"),
 ///     &Overrides::default(),
 ///     &Variables::default(),
@@ -351,25 +368,32 @@ pub async fn run_with(
 /// # Errors
 /// As [`run_with`].
 pub async fn run_announcing(
-    allocator: &'static str,
+    program: &mut Program,
     config: &Path,
     overrides: &Overrides,
     variables: &Variables,
     var: Arc<Lookup>,
 ) -> Result<(), RunError> {
-    Box::pin(run_logged(
-        Some(allocator),
-        config,
-        overrides,
-        variables,
-        var,
-    ))
-    .await
+    Box::pin(run_logged(program, config, overrides, variables, var)).await
 }
 
-/// The run of [`run_with`] and [`run_announcing`]; the start log names the allocator when the program said it.
+/// What the program that runs the relay says of itself, and what the relay hands back to it.
+///
+/// ```
+/// assert!(semaffore::app::Program::default().log.is_none());
+/// ```
+#[derive(Default)]
+pub struct Program {
+    /// The global allocator, for the start log; none when the caller did not say.
+    pub allocator: Option<&'static str>,
+    /// The writer of the log, once the relay set the log up. Keep it until nothing logs any more: dropping it writes the
+    /// lines that are still queued.
+    pub log: Option<logs::Output>,
+}
+
+/// The run of [`run_with`] and [`run_announcing`].
 async fn run_logged(
-    allocator: Option<&'static str>,
+    program: &mut Program,
     config: &Path,
     overrides: &Overrides,
     variables: &Variables,
@@ -377,10 +401,7 @@ async fn run_logged(
 ) -> Result<(), RunError> {
     let text = tokio::fs::read_to_string(config).await?;
     let bootstrap = Bootstrap::from_yaml_with(&text, overrides)?;
-    logging(&bootstrap);
-    if let Some(allocator) = allocator {
-        tracing::info!(allocator, "memory allocator");
-    }
+    logging(&bootstrap, program);
     // registered before the relay serves, so a SIGHUP that comes early reloads and does not end the process
     let hangup = signal(SignalKind::hangup());
     offline_rules(&bootstrap).await?;
@@ -389,7 +410,8 @@ async fn run_logged(
     let (telemetry, parts) = wired(&bootstrap, variables, var.as_ref()).await?;
     report_to(&telemetry, &parts);
     tell_bounds(bounds_of(&parts));
-    let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
+    let ((registry, status), held) = (shared_state(&parts, &telemetry), held_stores(&parts));
+    count_drops(&status, program);
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock, sources) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
@@ -397,7 +419,8 @@ async fn run_logged(
         (&registry, &status),
         (telemetry.tracer.as_ref(), &parts.pass_trace),
     );
-    let loader = bounded(loader, parts.max_objects, &parts.refused_span_headers);
+    let loader = bounded(loader, parts.max_objects, &parts.refused_span_headers)
+        .with_in_process(parts.settings.in_process.clone());
     let (listeners, telemetry) = bind_or_stop(
         Wanted {
             address: &parts.address,
@@ -542,6 +565,9 @@ fn bounds_of(parts: &Parts) -> Bounds {
 /// The usage flusher starts its spans in the tracer of the relay, and the counts of the change streams go out with its
 /// metrics, when these are on.
 fn report_to(telemetry: &Telemetry, parts: &Parts) {
+    if let Some(metrics) = &telemetry.metrics {
+        parts.pass_trace.calls().set(metrics.call_timer());
+    }
     if let Some(flusher) = &parts.flusher
         && let Some(tracer) = &telemetry.tracer
     {
@@ -556,6 +582,13 @@ fn report_to(telemetry: &Telemetry, parts: &Parts) {
         && !parts.segment_setup.stores.is_empty()
     {
         metrics.observe_segment_stores(parts.segment_setup.stores.values().cloned().collect());
+    }
+}
+
+/// The state of the relay goes out with its metrics, when these are on.
+fn report_state(telemetry: &Telemetry, registry: &Arc<Registry>, status: &Arc<Status>) {
+    if let Some(metrics) = &telemetry.metrics {
+        metrics.observe_relay(registry, status, Arc::new(WallClock));
     }
 }
 
@@ -1440,6 +1473,13 @@ async fn serve_listeners(
     if listeners.ops.is_none() && connections.api.max().is_some() {
         tracing::warn!(
             "maxConnections is set on the only listener: at the limit the health probes wait too; add a listener with the role ops"
+        );
+    }
+    if listeners.ops.is_none() {
+        // Go `logOpsListener`
+        tracing::info!(
+            notServed = "/info",
+            "The ops listener is not configured: the main listener serves the client APIs, the health and the probes only, the other ops endpoints are not served (define a listener with the role ops to serve them)"
         );
     }
     let main_listener = Counted::new(main_listener, connections.api);

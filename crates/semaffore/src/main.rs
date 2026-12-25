@@ -79,27 +79,37 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // kept until the runtime is gone: its drop writes the lines that are still queued
+    let mut program = app::Program {
+        allocator: Some(ALLOCATOR_NAME),
+        log: None,
+    };
     let result = runtime.block_on(Box::pin(app::run_announcing(
-        ALLOCATOR_NAME,
+        &mut program,
         &config,
         &resolved.overrides,
         &resolved.telemetry,
         std::sync::Arc::new(|name: &str| std::env::var(name).ok()),
     )));
-    let code = match &result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            tracing::error!(error = %err, "the relay stopped");
-            // logging is not set up when the bootstrap file is refused, so the reason goes to stderr as well
-            let _ = writeln!(std::io::stderr(), "semaffore: {}", err.report());
-            ExitCode::FAILURE
-        }
-    };
+    if let Err(err) = &result {
+        tracing::error!(error = %err, "the relay stopped");
+    }
     if matches!(result, Err(app::RunError::HardStop)) {
         // a second signal asked for the end at once: no wait for a thread stuck in a blocking call
         runtime.shutdown_background();
     } else {
         runtime.shutdown_timeout(app::RUNTIME_SHUTDOWN);
     }
-    code
+    let Err(err) = result else {
+        return ExitCode::SUCCESS;
+    };
+    // logging is not set up when the bootstrap file is refused, so the reason goes to stderr as well; with a log it goes
+    // through its queue, so that a stalled reader does not hold the exit
+    let report = format!("semaffore: {}\n", err.report());
+    let Some(output) = &program.log else {
+        let _ = std::io::stderr().write_all(report.as_bytes());
+        return ExitCode::FAILURE;
+    };
+    let _ = output.writer().write_all(report.as_bytes());
+    ExitCode::FAILURE
 }

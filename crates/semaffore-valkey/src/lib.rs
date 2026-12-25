@@ -34,6 +34,7 @@ use glide::{
 };
 use reply::{META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version};
 use semaffore_config::ValkeyConnection;
+use semaffore_core::calls;
 use semaffore_core::poll::{Check, Class, TimerWaiter, Waiter};
 use semaffore_core::secret::Lookup;
 use semaffore_core::segments::{
@@ -165,6 +166,22 @@ impl GlideOptions {
 /// ```
 #[derive(Clone)]
 pub struct RetryWaiter(pub Arc<dyn Waiter>);
+
+/// One call to the store, told when it ends. A call that its bound drops ends as failed.
+struct Timed<'a> {
+    timer: &'a dyn calls::CallTimer,
+    /// On the clock of the timer.
+    started: Duration,
+    failed: bool,
+}
+
+impl Drop for Timed<'_> {
+    fn drop(&mut self) {
+        let failed = self.failed;
+        let took = self.timer.now().saturating_sub(self.started);
+        self.timer.ran(&calls::Call::Command { failed }, took);
+    }
+}
 
 /// The tracer of the background work of a store: the dial of the connection and the recheck of the transaction.
 ///
@@ -1281,6 +1298,30 @@ impl ValkeyStore {
         via: Via<'_>,
     ) -> Result<Vec<ValkeyValue>, GlideError> {
         self.phases.ready().await?;
+        let mut timed = self.pass_trace.calls().timer().map(|timer| Timed {
+            timer,
+            started: timer.now(),
+            failed: true,
+        });
+        let result = self.send(pipeline, inline, via).await;
+        if let Some(timed) = &mut timed {
+            // an error reply of one command of a pipeline is a failure too, as it is for the span
+            timed.failed = result.as_ref().map_or(true, |values| {
+                values
+                    .iter()
+                    .any(|value| matches!(value, ValkeyValue::ServerError(_)))
+            });
+        }
+        result
+    }
+
+    /// The pipeline of [`Self::run_mode`] on the shard or the client.
+    async fn send(
+        &self,
+        pipeline: &glide::pipeline::Pipeline,
+        inline: bool,
+        via: Via<'_>,
+    ) -> Result<Vec<ValkeyValue>, GlideError> {
         let shard = match via {
             Via::Cluster => None,
             Via::Slot(shard) | Via::Node(shard) => Some(shard),

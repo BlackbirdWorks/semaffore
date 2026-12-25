@@ -896,7 +896,11 @@ fn start_loop(
             spread: semaffore_core::poll::Spread::new(1),
             stop: stopped,
         };
-        semaffore_core::poll::run_refreshable(polling, Some(places_for_loop)).await;
+        Box::pin(semaffore_core::poll::run_refreshable(
+            polling,
+            Some(places_for_loop),
+        ))
+        .await;
     });
     LoopRig {
         places,
@@ -984,7 +988,11 @@ fn start_paused_loop(
             spread: semaffore_core::poll::Spread::new(1),
             stop: stopped,
         };
-        semaffore_core::poll::run_refreshable(polling, Some(places_for_loop)).await;
+        Box::pin(semaffore_core::poll::run_refreshable(
+            polling,
+            Some(places_for_loop),
+        ))
+        .await;
     });
     (places, stop, task)
 }

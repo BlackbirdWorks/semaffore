@@ -60,6 +60,12 @@ impl Steps {
         Self::new(change(self.loader))
     }
 
+    /// The merge of the lanes, for a test that publishes without a pass.
+    #[must_use]
+    pub const fn gather(&self) -> &Arc<Gather> {
+        &self.gather
+    }
+
     /// The loader the lanes were made from.
     #[must_use]
     pub const fn loader(&self) -> &Loader {

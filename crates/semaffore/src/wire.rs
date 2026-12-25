@@ -434,14 +434,16 @@ pub async fn from_bootstrap(
     offline_rules(bootstrap).await?;
     let dial_tracer = tracer.map(|tracer| DialTracer(Arc::clone(tracer)));
     crate::unapplied::warn(&bootstrap.ignored);
-    let usage = usage_exporter(bootstrap, dial_tracer.clone(), var).await?;
+    let (pass_trace, store_options) = segment_options(dial_tracer.clone());
+    // the exporter's client is timed with the others, under no pass of its own
+    let timed = PassTrace::timed_by(pass_trace.calls().clone());
+    let usage = usage_exporter(bootstrap, (dial_tracer.clone(), timed), var).await?;
     let mut sources: BTreeMap<String, Arc<dyn Source>> = BTreeMap::new();
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     let mut prefixes: BTreeMap<String, String> = BTreeMap::new();
     let mut gates = Gates::default();
     let mut read_only: Vec<String> = Vec::new();
     let mut limits: Vec<RequestLimit> = Vec::new();
-    let (pass_trace, store_options) = segment_options(dial_tracer.clone());
     for (name, connection) in &bootstrap.connections {
         let built = build(
             bootstrap,
@@ -739,7 +741,7 @@ fn instance_id() -> String {
 /// every exporter would take its share of one ledger.
 async fn usage_exporter(
     bootstrap: &Bootstrap,
-    dial_tracer: Option<DialTracer>,
+    telemetry: (Option<DialTracer>, PassTrace),
     var: &Lookup,
 ) -> Result<Option<(Arc<UsageLedger>, Arc<Flusher>)>, WireError> {
     let Some(ExporterTarget {
@@ -752,7 +754,7 @@ async fn usage_exporter(
         return Ok(None);
     };
     let target = (connection, valkey);
-    let sink = build_valkey_usage_sink((name, exporter), target, dial_tracer, var).await?;
+    let sink = build_valkey_usage_sink((name, exporter), target, telemetry, var).await?;
     let settings = flush_settings(name, exporter)?;
     let ledger = Arc::new(UsageLedger::new());
     let flusher = Arc::new(Flusher::new(name, Arc::clone(&ledger), sink, settings));
@@ -831,7 +833,7 @@ fn usage_layout(
 async fn build_valkey_usage_sink(
     (name, exporter): (&str, &semaffore_config::Exporter),
     (connection, valkey): (&str, &ValkeyConnection),
-    dial_tracer: Option<DialTracer>,
+    (dial_tracer, pass_trace): (Option<DialTracer>, PassTrace),
     var: &Lookup,
 ) -> Result<Arc<dyn UsageSink>, WireError> {
     let (retention, layout) = usage_layout(name, exporter)?;
@@ -839,6 +841,7 @@ async fn build_valkey_usage_sink(
     let options = GlideOptions {
         default_io_timeout: Some(EXPORTER_TIMEOUT),
         dial_tracer,
+        pass_trace,
         ..GlideOptions::default()
     };
     let store = ValkeyStore::connect_with(connection, valkey, &options, var).await?;
