@@ -301,9 +301,13 @@ impl Loader {
             } else if complete || found_all {
                 self.round.keep(connection, key, true, &[]);
             } else if let Some(error) = &failed {
-                // another failure: the key is asked for alone, and that answer says what the store says
                 if refused(error) {
                     self.round.fail(connection, key, true, error);
+                } else {
+                    // another failure: the key is read instead, and the read says what the store says (semaphore
+                    // `lists.refused`)
+                    self.round
+                        .keep(connection, key, true, &[super::unseen(key)]);
                 }
             } else {
                 fell_back.push(key.clone());

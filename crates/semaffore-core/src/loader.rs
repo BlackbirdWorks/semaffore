@@ -1427,6 +1427,8 @@ pub struct Loader {
     reads: slow::Reads,
     // the connections a request for a listing or a head succeeded on in this pass (semaphore `listCache.alive`)
     reached: BTreeSet<String>,
+    // the connections whose listing of a missing key failed in this pass: they are asked for no more keys
+    unconfirmed: BTreeSet<String>,
     // the start bound over the first pass
     starting: cut::Starting,
     // the pass could not read everything (a listing failed, the request limit stopped it)
@@ -1623,6 +1625,7 @@ impl Loader {
             reads: slow::Reads::default(),
             starting: cut::Starting::default(),
             reached: BTreeSet::new(),
+            unconfirmed: BTreeSet::new(),
             incomplete: false,
             listing_failures: Vec::new(),
             listed_keys: 0,
@@ -2471,7 +2474,8 @@ impl Loader {
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
             | SourceError::StartCut
-            | SourceError::Failed { .. } => ProblemKind::Unreadable,
+            | SourceError::Failed { .. }
+            | SourceError::Unseen { .. } => ProblemKind::Unreadable,
         };
         // semaphore: `the object is over N bytes`
         let reason = match err {
@@ -2485,7 +2489,8 @@ impl Loader {
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
             | SourceError::StartCut
-            | SourceError::Failed { .. } => err.to_string(),
+            | SourceError::Failed { .. }
+            | SourceError::Unseen { .. } => err.to_string(),
         };
         (kind, reason)
     }
@@ -2513,6 +2518,7 @@ impl Loader {
             SourceError::NotFound | SourceError::BadKey => "unresolved",
             SourceError::Throttled => "refused",
             SourceError::Failed { .. }
+            | SourceError::Unseen { .. }
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
             | SourceError::StartCut
@@ -2746,8 +2752,7 @@ impl Loader {
                 *failures = failures.saturating_add(1);
                 self.refusal_failures = self.refusal_failures.saturating_add(1);
                 self.refusals.insert(id.clone(), reason.clone());
-                self.segment_refused
-                    .insert(id.clone(), info.version.clone());
+                self.segment_refused.insert(id.clone(), object.version);
                 self.note_child(owner, Child::segments(&id), invalid(reason), kept);
                 self.lacks.segments |= !kept;
                 previous
@@ -2929,6 +2934,11 @@ impl Loader {
         prefix: &str,
         exact: bool,
     ) -> Result<Vec<ObjectInfo>, SourceError> {
+        if exact && self.unconfirmed.contains(connection) {
+            let found = vec![unseen(prefix)];
+            self.round.keep(connection, prefix, exact, &found);
+            return Ok(found);
+        }
         let source = self
             .sources
             .get(connection)
@@ -2957,9 +2967,22 @@ impl Loader {
             self.starting
                 .was_cut((connection.to_owned(), prefix.to_owned()));
         }
-        if outcome.is_ok() {
-            self.reached.insert(connection.to_owned());
-        }
+        // a key the store did not describe is read next, and that read says why; it is no success of the connection
+        // (semaphore `probe`, `confirmAbsent`)
+        let outcome = match outcome {
+            Err(SourceError::Unseen { down }) => {
+                if down {
+                    self.unconfirmed.insert(connection.to_owned());
+                }
+                Ok(vec![unseen(prefix)])
+            }
+            answered => {
+                if answered.is_ok() {
+                    self.reached.insert(connection.to_owned());
+                }
+                answered
+            }
+        };
         if paged {
             self.round.paid_part();
         }
@@ -3026,7 +3049,6 @@ impl Loader {
             info,
             limit,
             keyed,
-            bounded: self.status.ended_at_bound(),
         };
         let outcome = if self.starting.on {
             let request = fetch(source.as_ref(), info, limit);
@@ -3162,7 +3184,8 @@ impl Loader {
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
             | SourceError::StartCut
-            | SourceError::Failed { .. } => "unavailable",
+            | SourceError::Failed { .. }
+            | SourceError::Unseen { .. } => "unavailable",
         };
         let reason = err.to_string();
         self.set_failure.get_or_insert(UnreadFiles { code, reason });
@@ -3269,7 +3292,7 @@ impl Loader {
                 RefusedSet {
                     revoked: matches!(reason, Refusal::KeySettings(_)),
                     id,
-                    listed: &info.version,
+                    listed: &object.version.clone(),
                     read: object.version,
                     reason: reason.to_string(),
                     previous,
@@ -3469,7 +3492,7 @@ impl Loader {
                 }
                 self.refusals.insert(id.clone(), reason.clone());
                 self.note_child(owner, Child::flags(&id), invalid(reason), kept);
-                self.remember_refused_flags(id, &info.version, object.version, parse);
+                self.remember_refused_flags(id, &object.version.clone(), object.version, parse);
                 stand_in
             }
         }
@@ -5624,7 +5647,9 @@ impl Loader {
         self.incomplete = false;
         self.round.begin();
         self.starting.begin(&self.status);
+        self.reads.pass_began();
         self.reached.clear();
+        self.unconfirmed.clear();
         self.collapsed.clear();
         let defs = Box::pin(self.discover(&mut failures)).await;
         let unlisted = self.nothing_listed();
@@ -5838,5 +5863,15 @@ fn tell(file: &str, problem: &Problem) {
             serving = problem.serving(),
             "{MSG_NOT_USABLE}"
         );
+    }
+}
+
+/// The entry of a named key that the store did not describe.
+fn unseen(key: &str) -> ObjectInfo {
+    ObjectInfo {
+        key: key.to_owned(),
+        version: Version::new(""),
+        size: None,
+        modified: None,
     }
 }

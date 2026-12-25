@@ -108,6 +108,13 @@ pub enum SourceError {
     /// The start bound ended a request of the first pass ([`crate::state::START_CUT`]).
     #[error("{reason}", reason = crate::state::START_CUT)]
     StartCut,
+    /// A `HeadObject` did not describe a named key: the key is read, and the read says why.
+    #[error("the store does not describe the key")]
+    Unseen {
+        /// The listing that tells a missing bucket from a missing key failed too: the store is asked for no more keys
+        /// in this pass.
+        down: bool,
+    },
     /// The store failed.
     #[error("source failed: {detail}")]
     Failed {

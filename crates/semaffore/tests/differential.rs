@@ -2571,3 +2571,167 @@ async fn both_relays_are_ready_at_once_with_a_restored_source_whose_first_pass_f
     }
     assert_eq!(answers[1], answers[0]);
 }
+
+/// The requests for the objects of `names` among `requests`, sorted: a listing by its prefix, else the method and path.
+fn asked_of(requests: &[String], names: &[&str]) -> Vec<String> {
+    let mut asked: Vec<String> = requests
+        .iter()
+        .filter(|request| names.iter().any(|name| request.contains(name)))
+        .map(|request| match request.split_once("prefix=") {
+            Some((_, rest)) => {
+                let prefix = rest.split('&').next().unwrap_or_default();
+                format!("LIST {}", prefix.replace("%2F", "/"))
+            }
+            None => request.split('?').next().unwrap_or_default().to_owned(),
+        })
+        .collect();
+    asked.sort();
+    asked
+}
+
+/// semaphore `probe`, `confirmAbsent`: what a `flags` block of named keys asks a store that refuses a key or a listing,
+/// and what `/info` then says. A refused listing also stands for an identity that may not list the bucket.
+#[tokio::test]
+async fn both_relays_ask_the_same_of_named_keys_and_count_the_same() {
+    struct Case {
+        name: &'static str,
+        sources: &'static str,
+        present: &'static [&'static str],
+        fault: Fault,
+        asked: &'static [&'static str],
+    }
+    if without_go_image() {
+        return;
+    }
+    let cases = [
+        Case {
+            name: "the first key refused, the second missing",
+            sources: "{connection: s, key: a1.yaml}, {connection: s, key: a2.yaml}",
+            present: &["a1.yaml"],
+            fault: Fault::Refuse("/diff/a1.yaml"),
+            asked: &["a1.yaml", "a2.yaml"],
+        },
+        Case {
+            name: "two missing keys, listing refused",
+            sources: "{connection: s, key: b1.yaml}, {connection: s, key: b2.yaml}",
+            present: &[],
+            fault: Fault::Refuse("list-type=2"),
+            asked: &["b1.yaml", "b2.yaml"],
+        },
+        Case {
+            name: "a refused key and a missing one, each in a folder of its own",
+            sources: "{connection: s, key: r1/e1.yaml}, {connection: s, key: r2/e2.yaml}",
+            present: &["r1/e1.yaml"],
+            fault: Fault::Refuse("/diff/r1/e1.yaml"),
+            asked: &["e1.yaml", "e2.yaml"],
+        },
+        Case {
+            name: "two missing keys in two folders, listing refused",
+            sources: "{connection: s, key: d1/f1.yaml}, {connection: s, key: d2/f2.yaml}",
+            present: &[],
+            fault: Fault::Refuse("list-type=2"),
+            asked: &["f1.yaml", "f2.yaml"],
+        },
+        Case {
+            name: "two keys, listing refused",
+            sources: "{connection: s, key: c1.yaml}, {connection: s, key: c2.yaml}",
+            present: &["c1.yaml", "c2.yaml"],
+            fault: Fault::Refuse("list-type=2"),
+            asked: &["c1.yaml", "c2.yaml"],
+        },
+    ];
+    let mut behind = Behind::start().await;
+    for case in cases {
+        for key in case.present {
+            put(&behind.admin, key, BLOCK_FLAGS).await;
+        }
+        let mut answers = Vec::new();
+        for go in [true, false] {
+            behind.proxy.set(case.fault.clone());
+            drop(behind.proxy.take_requests());
+            let dir = shared_dir();
+            let places = format!("flags: {{sources: [{}]}}\n", case.sources);
+            let side = behind.side(dir.path(), go, &places);
+            behind.run(&side);
+            behind
+                .until(&side, case.name, |s| s["passes"] == 1 || s["failures"] == 1)
+                .await;
+            let seen = behind
+                .seen(
+                    &side,
+                    &[
+                        "passes",
+                        "failures",
+                        "invalid",
+                        "invalidCount",
+                        "incompleteSources",
+                        "flags",
+                    ],
+                )
+                .await;
+            let asked = asked_of(&behind.proxy.take_requests(), case.asked);
+            answers.push((seen, asked));
+            behind.halt(&side);
+        }
+        assert_eq!(answers[1], answers[0], "{}", case.name);
+    }
+}
+
+/// semaphore `readBound`: a source that a reload adds after the start deadline has the read bound at its first pass.
+#[tokio::test]
+async fn both_relays_count_a_slow_read_of_a_source_added_by_a_reload() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    put(&behind.admin, "slow.yaml", BLOCK_FLAGS).await;
+    for (key, name, file) in [
+        ("sets/s.yaml", "s", "flags.yaml"),
+        ("more/t.yaml", "t", "slow.yaml"),
+    ] {
+        let set = format!("name: {name}\npublic: true\nflags:\n  - key: {file}\n");
+        put(&behind.admin, key, &set).await;
+    }
+    let mut answers = Vec::new();
+    for go in [true, false] {
+        behind.proxy.set(Fault::None);
+        let dir = shared_dir();
+        let side = behind.side(
+            dir.path(),
+            go,
+            &format!("startTimeout: 3s\n{ONE_SOURCE_POLLED}"),
+        );
+        behind.run(&side);
+        // the second pass is 5 s after the first: the start deadline has passed
+        behind
+            .until(&side, "the second pass", |s| {
+                s["passes"].as_u64().unwrap_or_default() >= 2
+            })
+            .await;
+        behind
+            .proxy
+            .set(Fault::Hang("/diff/slow.yaml?x-id=GetObject"));
+        let file = dir
+            .path()
+            .join(if go { "go.yaml" } else { "semaffore.yaml" });
+        let text = std::fs::read_to_string(&file).unwrap().replace(
+            "prefix: sets/}",
+            "prefix: sets/}, {connection: s, prefix: more/}",
+        );
+        std::fs::write(&file, text).unwrap();
+        if let Some(id) = &side.go {
+            docker(&["kill", "--signal", "HUP", id]);
+        } else {
+            let pid = behind.rig.child.as_ref().unwrap().id().to_string();
+            Command::new("kill").args(["-HUP", &pid]).status().unwrap();
+        }
+        behind
+            .until(&side, "the slow read", |s| s["slowReads"] == 1)
+            .await;
+        let sources = behind.sources(&side).await;
+        answers.push((sources["slowReads"].clone(), sources["invalid"].clone()));
+        behind.halt(&side);
+    }
+    assert_eq!(answers[1], answers[0]);
+}

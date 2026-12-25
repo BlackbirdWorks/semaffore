@@ -306,6 +306,41 @@ async fn a_missing_key_is_listed_only_before_the_pass_has_an_answer() {
     }
 }
 
+/// A key the store does not describe is told as such, so that it is read and counts as no success; a refused listing of
+/// a missing key says that the store is to be asked for no more keys (semaphore `probe`, `confirmAbsent`).
+#[tokio::test]
+async fn a_key_the_store_does_not_describe_is_told_as_unseen() {
+    struct Case {
+        name: &'static str,
+        steps: Vec<(u16, &'static str)>,
+        want: SourceError,
+    }
+    const DENIED: &str = "<Error><Code>AccessDenied</Code></Error>";
+    let cases = [
+        Case {
+            name: "a refused HeadObject",
+            steps: vec![(403, "")],
+            want: SourceError::Unseen { down: false },
+        },
+        Case {
+            name: "a missing key and a refused listing",
+            steps: vec![(404, ""), (403, DENIED)],
+            want: SourceError::Unseen { down: true },
+        },
+    ];
+    for case in cases {
+        let steps = case
+            .steps
+            .into_iter()
+            .map(|(status, body)| answer(status, "", body))
+            .collect();
+        let (endpoint, _requests) = server(steps).await;
+        let store = source(&endpoint, "").await;
+        let (found, _) = store.head("f.yaml").await;
+        assert_eq!(found, Err(case.want), "{}", case.name);
+    }
+}
+
 #[tokio::test]
 async fn a_source_names_its_bucket_and_its_request_limit_only() {
     struct Case {

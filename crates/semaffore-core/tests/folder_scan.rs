@@ -1039,7 +1039,8 @@ async fn a_refused_folder_listing_is_asked_once_in_a_round() {
             name: "only the listing is refused",
             limit: 1,
             keys_refused: false,
-            want: (10, 3),
+            // the keys of the refused folder are read with no HeadObject of their own
+            want: (8, 3),
         },
     ];
     for case in cases {

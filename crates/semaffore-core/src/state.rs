@@ -1116,6 +1116,7 @@ pub struct Status {
     start_timed_out: AtomicBool,
     restoring: AtomicBool,
     ended_at_bound: AtomicBool,
+    deadline_over: AtomicBool,
     slow_reads: AtomicUsize,
     start_places: ArcSwapOption<StartPlaces>,
     bound_hook: OnceLock<BoundHook>,
@@ -1194,6 +1195,7 @@ impl Default for Status {
             start_timed_out: AtomicBool::new(false),
             restoring: AtomicBool::new(false),
             ended_at_bound: AtomicBool::new(false),
+            deadline_over: AtomicBool::new(false),
             slow_reads: AtomicUsize::new(0),
             start_places: ArcSwapOption::default(),
             bound_hook: OnceLock::new(),
@@ -1483,6 +1485,36 @@ impl Status {
     #[must_use]
     pub fn ended_at_bound(&self) -> bool {
         self.ended_at_bound.load(Ordering::Acquire)
+    }
+
+    /// The start deadline passed, whether or not the start was over by then (semaphore `StartDeadline`): from now on no
+    /// pass is a first one of the start, and each read has its own bound.
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// let status = Status::new();
+    /// assert!(!status.start_deadline_passed());
+    /// status.pass_start_deadline();
+    /// assert!(status.start_deadline_passed() && !status.ended_at_bound());
+    /// ```
+    pub fn pass_start_deadline(&self) {
+        self.deadline_over.store(true, Ordering::Release);
+        self.passes_tx.send_modify(|_| {});
+    }
+
+    /// Whether the start deadline passed: [`Status::pass_start_deadline`] or [`Status::end_first_pull_at_bound`].
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// let status = Status::new();
+    /// status.end_first_pull_at_bound();
+    /// assert!(status.start_deadline_passed());
+    /// ```
+    #[must_use]
+    pub fn start_deadline_passed(&self) -> bool {
+        self.deadline_over.load(Ordering::Acquire) || self.ended_at_bound()
     }
 
     /// The reads of flag set files and flag files that reached their time bound and still run.

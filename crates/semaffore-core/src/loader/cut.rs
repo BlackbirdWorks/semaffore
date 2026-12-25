@@ -24,7 +24,7 @@ pub(super) struct Starting {
 
 impl Starting {
     pub(super) fn begin(&mut self, status: &Status) {
-        self.on = !self.begun && !status.ended_at_bound();
+        self.on = !self.begun && !status.start_deadline_passed();
         self.begun = true;
         self.answered.clear();
         self.cut.clear();
@@ -64,10 +64,10 @@ impl Starting {
     }
 }
 
-/// Resolves when the first pull ended at the start bound.
+/// Resolves when the start deadline has passed.
 async fn bound_over(status: &Status) {
     let mut passes = status.subscribe();
-    while !status.ended_at_bound() {
+    while !status.start_deadline_passed() {
         if passes.changed().await.is_err() {
             return std::future::pending().await;
         }

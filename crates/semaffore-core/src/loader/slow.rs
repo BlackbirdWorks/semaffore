@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use tokio::sync::Notify;
@@ -15,6 +15,7 @@ use super::{ObjectId, fetch, label};
 use crate::poll::Waiter;
 use crate::source::{Object, ObjectInfo, Source, SourceError};
 use crate::state::Status;
+use crate::trace::of_this_pass;
 
 /// The bounds of the wait (semaphore `minReadBound`, `maxReadBound`): the interval, kept between them.
 const MIN_BOUND: Duration = Duration::from_secs(5);
@@ -35,13 +36,19 @@ struct Ending {
     state: Arc<AtomicU8>,
     status: Arc<Status>,
     woken: Arc<Notify>,
+    // the read answered with content
+    good: Arc<AtomicBool>,
+    starved: Arc<AtomicBool>,
 }
 
 impl Drop for Ending {
     fn drop(&mut self) {
         if self.state.swap(DONE, Ordering::AcqRel) == ABANDONED {
             self.status.slow_read_ended();
-            self.woken.notify_one();
+            // semaphore `settle`: a failure wakes no pass, unless the last one left a read unstarted
+            if self.good.load(Ordering::Acquire) || self.starved.load(Ordering::Acquire) {
+                self.woken.notify_one();
+            }
         }
     }
 }
@@ -49,6 +56,7 @@ impl Drop for Ending {
 struct Flight {
     task: JoinHandle<Outcome>,
     state: Arc<AtomicU8>,
+    good: Arc<AtomicBool>,
     // the read was started for a flag set with API keys: its bytes are not given to one without
     keyed: bool,
     unasked: u8,
@@ -78,8 +86,8 @@ pub(super) struct Reads {
     bound: Option<(Arc<dyn Waiter>, Duration)>,
     flights: HashMap<ObjectId, Flight>,
     woken: Arc<Notify>,
-    // a pass of the loader has ended
-    passed: bool,
+    // the pass left a read unstarted: every reader was busy
+    starved: Arc<AtomicBool>,
     // the objects that were told to be slow
     told: BTreeSet<ObjectId>,
 }
@@ -90,8 +98,6 @@ pub(super) struct Ask<'a> {
     pub info: &'a ObjectInfo,
     pub limit: u64,
     pub keyed: bool,
-    /// The start bound has passed. Before it, the first pass waits as long as its reads take.
-    pub bounded: bool,
 }
 
 impl Reads {
@@ -115,12 +121,16 @@ impl Reads {
     pub(super) fn answered(&self, id: &ObjectId) -> bool {
         self.flights
             .get(id)
-            .is_some_and(|flight| flight.task.is_finished())
+            .is_some_and(|flight| flight.task.is_finished() && flight.good.load(Ordering::Acquire))
+    }
+
+    /// The start of a pass.
+    pub(super) fn pass_began(&self) {
+        self.starved.store(false, Ordering::Release);
     }
 
     /// The end of a pass: answers that no pass asked for are dropped in time.
     pub(super) fn pass_ended(&mut self) {
-        self.passed = true;
         self.flights.retain(|_, flight| {
             if flight.task.is_finished() {
                 flight.unasked = flight.unasked.saturating_add(1);
@@ -153,25 +163,27 @@ impl Reads {
                 }
             }
         }
-        if !(ask.bounded || self.passed) {
-            return fetch(source.as_ref(), ask.info, ask.limit).await;
-        }
         let running = self.flights.values().filter(|f| !f.task.is_finished());
         if running.count() >= MAX_RUNNING {
+            self.starved.store(true, Ordering::Release);
             return Err(SourceError::NotStarted);
         }
         let state = Arc::new(AtomicU8::new(RUNNING));
+        let good = Arc::new(AtomicBool::new(false));
         let ending = Ending {
+            good: Arc::clone(&good),
+            starved: Arc::clone(&self.starved),
             state: Arc::clone(&state),
             status: Arc::clone(status),
             woken: Arc::clone(&self.woken),
         };
         let (info, limit) = (ask.info.clone(), ask.limit);
         let task = tokio::spawn(
-            async move {
-                let _ending = ending;
-                fetch(source.as_ref(), &info, limit).await
-            }
+            of_this_pass(async move {
+                let answer = fetch(source.as_ref(), &info, limit).await;
+                ending.good.store(answer.is_ok(), Ordering::Release);
+                answer
+            })
             .in_current_span()
             .with_current_subscriber(),
         );
@@ -179,6 +191,7 @@ impl Reads {
         let flight = self.flights.entry(ask.id.clone()).or_insert(Flight {
             task,
             state,
+            good,
             keyed: ask.keyed,
             unasked: 0,
         });

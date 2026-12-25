@@ -5,6 +5,8 @@ use axum::body::Body;
 use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
 use axum::response::Response;
+use std::sync::{Arc, Mutex, PoisonError};
+
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
@@ -36,6 +38,7 @@ pub struct StoreProxy {
     port: u16,
     fault: watch::Sender<Fault>,
     task: tokio::task::JoinHandle<()>,
+    seen: Arc<Mutex<Vec<String>>>,
 }
 
 #[derive(Clone)]
@@ -43,6 +46,7 @@ struct Inner {
     store: String,
     client: reqwest::Client,
     fault: watch::Sender<Fault>,
+    seen: Arc<Mutex<Vec<String>>>,
 }
 
 impl StoreProxy {
@@ -54,7 +58,9 @@ impl StoreProxy {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let fault = watch::channel(Fault::None).0;
+        let seen = Arc::new(Mutex::new(Vec::new()));
         let inner = Inner {
+            seen: Arc::clone(&seen),
             store: format!("http://127.0.0.1:{target}"),
             client: reqwest::Client::new(),
             fault: fault.clone(),
@@ -63,13 +69,24 @@ impl StoreProxy {
         let task = tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        Ok(Self { port, fault, task })
+        Ok(Self {
+            port,
+            fault,
+            task,
+            seen,
+        })
     }
 
     /// The port of the listener.
     #[must_use]
     pub const fn port(&self) -> u16 {
         self.port
+    }
+
+    /// The requests since the last call, each as its method, a space and its path and query.
+    #[must_use]
+    pub fn take_requests(&self) -> Vec<String> {
+        std::mem::take(&mut self.seen.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// The fault of the requests from now on; the held ones are looked at again.
@@ -97,6 +114,11 @@ async fn pass(State(inner): State<Inner>, request: Request) -> Response {
         .path_and_query()
         .map_or("/", |path| path.as_str())
         .to_owned();
+    inner
+        .seen
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push(format!("{} {path}", head.method));
     let mut fault = inner.fault.subscribe();
     let hangs = |fault: &Fault| matches!(fault, Fault::Hang(marker) if path.contains(marker));
     if fault.wait_for(|now| !hangs(now)).await.is_err() {

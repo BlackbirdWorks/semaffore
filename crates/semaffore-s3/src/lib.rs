@@ -498,19 +498,18 @@ impl S3Source {
             Err(err) if status_of(&err) == Some(404) => {
                 let mut paged = false;
                 let found = self.pages(key, usize::MAX, &mut paged).await;
-                let found = found.map(|mut found| {
-                    found.retain(|o| o.key == key);
-                    found
-                });
+                let found = match found {
+                    Ok(mut found) => {
+                        found.retain(|o| o.key == key);
+                        Ok(found)
+                    }
+                    Err(SourceError::Throttled) => Err(SourceError::Throttled),
+                    Err(_) => Err(SourceError::Unseen { down: true }),
+                };
                 return (found, paged);
             }
             // the object is read next, and that read says why the store does not give it (semaphore `probe`)
-            Err(_) => ObjectInfo {
-                key: key.to_owned(),
-                version: Version::new(""),
-                size: None,
-                modified: None,
-            },
+            Err(_) => return (Err(SourceError::Unseen { down: false }), false),
         };
         (Ok(vec![info]), false)
     }

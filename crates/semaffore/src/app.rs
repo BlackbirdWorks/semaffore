@@ -1209,18 +1209,24 @@ pub async fn start_watchdog(
             waiter.wait(Duration::from_millis(20)).await;
         }
     };
+    tokio::pin!(expired);
     tokio::select! {
         // a stop wins over the deadline (semaphore: a run that ends is a stop, not a start timeout); the deadline wins
         // over the read: with both ready, the check below decides, and its row runs it every time
         biased;
         _ = signal_rx.changed() => {}
-        () = expired => {
+        () = &mut expired => {
             // a source read just as the deadline fell made the start
             if !status.flag_sources_read() {
                 end_at_bound(&status, deadline)?;
             }
+            status.pass_start_deadline();
         }
-        () = read => {}
+        () = read => {
+            // the start is over; a pass that a reload begins after the deadline is still to be told that it passed
+            expired.await;
+            status.pass_start_deadline();
+        }
     }
     std::future::pending().await
 }

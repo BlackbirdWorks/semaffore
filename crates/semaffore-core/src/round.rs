@@ -162,7 +162,8 @@ impl Round {
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
             | SourceError::StartCut
-            | SourceError::Failed { .. } => return,
+            | SourceError::Failed { .. }
+            | SourceError::Unseen { .. } => return,
         };
         self.answers
             .insert((connection.to_owned(), key.to_owned()), found);
@@ -244,7 +245,10 @@ impl Round {
                 self.wanted.insert((connection.to_owned(), key.to_owned()));
             }
             Err(
-                SourceError::Failed { .. } | SourceError::BadKey | SourceError::RootUnavailable,
+                SourceError::Failed { .. }
+                | SourceError::Unseen { .. }
+                | SourceError::BadKey
+                | SourceError::RootUnavailable,
             ) => {
                 self.hard = true;
             }

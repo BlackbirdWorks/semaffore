@@ -197,10 +197,16 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   `server.inProcessEvaluation` and `server.collector` every fault of reading is told at once, as semaphore tells them;
   elsewhere in the file only the first. A key holding `:` is named up to it, since a value can be written there.
 - A read of a flag file, segments file or flag set file that passes its time bound is left running, as in semaphore:
-  the last good version stays, the pass goes on and `slowReads` of `config.flagSources` in `/info` counts it. The bound
+  the last good version stays, the pass goes on and `slowReads` of `config.flagSources` in `/info` counts it. Only the
+  first pass of a place that begins before the start deadline (`startTimeout`) is different, again as in semaphore: its
+  requests are given up at the deadline and counted in no `slowReads`. A place that a reload adds after the deadline has
+  the bound from its first pass. The bound
   is the polling interval, at least 5 s and at most 30 s (30 s with the default interval of 60 s), and is not a setting of
   its own. semaphore reads several files at once; this relay reads them one after another, so several files that hang
   delay one pass by the bound each, once. A read whose bound is over while 8 reads still run is not started.
+- A `flags` block whose `prefix:` entry the store refuses to list is counted as a failed pass, listed in
+  `incompleteSources` and named by the entry in `invalid`; semaphore counts a pass, lists no incomplete source and names
+  the `flags` section.
 - `contentChecksum` of `config.flagSources` is computed by another rule: it moves when the served content moves, and its
   value is not the one semaphore shows.
 - Whether a setting holds a URL is the verdict of the `url` library (the WHATWG rules), so a start that semaphore makes
