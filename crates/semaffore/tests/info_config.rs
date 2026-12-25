@@ -891,12 +891,22 @@ async fn bindings_of(sets: &[(&str, &[&str])]) -> Value {
 /// The `config` of `/info` of that relay, with each file of `files` defining one snapshot segment of the given name,
 /// whose set has the key of the file name's letter.
 async fn config_of(sets: &[(&str, &[&str])], files: &[(&str, &str)]) -> Value {
+    config_after(sets, files, "snapshot", &[]).await
+}
+
+/// [`config_of`] with the segments of `mode`, after each id of `asked` was looked up by each flag set in each segment.
+async fn config_after(
+    sets: &[(&str, &[&str])],
+    files: &[(&str, &str)],
+    mode: &str,
+    asked: &[&str],
+) -> Value {
     let dir = tempfile::tempdir().unwrap();
     write(dir.path(), "f.yaml", FLAG_A);
     for (file, segment) in files {
         let key = if *file == "x.yaml" { "a" } else { "b" };
         let text = format!(
-            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: {segment}, connection: v, mode: snapshot, key: {key}}}\n"
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: {segment}, connection: v, mode: {mode}, key: {key}}}\n"
         );
         write(dir.path(), file, &text);
     }
@@ -968,8 +978,19 @@ async fn config_of(sets: &[(&str, &[&str])], files: &[(&str, &str)]) -> Value {
         .is_ok_and(|waited| waited.is_ok());
     assert!(passed, "the pass did not end");
     for set in registry.load().sets() {
-        set.segments.as_ref().unwrap().0.refresh().await;
+        let segments = &set.segments.as_ref().unwrap().0;
+        segments.refresh().await;
+        for (_, name) in files {
+            for id in asked {
+                segments.prefetch_traced(&[(name, id)], &Trace::off()).await;
+            }
+        }
     }
+    config_over_http(registry, status).await
+}
+
+/// The `config` of `/info`, asked over HTTP of an ops listener on what was loaded.
+async fn config_over_http(registry: Arc<Registry>, status: Arc<Status>) -> Value {
     let state = AppState {
         registry,
         status,
@@ -1028,6 +1049,47 @@ async fn a_segments_file_is_one_binding_however_many_flag_sets_and_places_name_i
             case.name
         );
         assert_eq!(got, want, "{}", case.name);
+    }
+}
+
+// `entries` of each lookup segment is this relay's own on `/info` (semaphore keeps the number as
+// `SegmentLookupState.Entries`): a cache that flag sets share is told once, by connection and name
+#[tokio::test]
+async fn info_tells_the_entries_of_each_lookup_cache() {
+    struct Case {
+        name: &'static str,
+        asked: &'static [&'static str],
+        entries: u64,
+    }
+    let cases = [
+        Case {
+            name: "nothing asked",
+            asked: &[],
+            entries: 0,
+        },
+        Case {
+            name: "two distinct ids, one of them twice",
+            asked: &["1", "2", "1"],
+            entries: 2,
+        },
+    ];
+    for case in cases {
+        let config = config_after(
+            &[
+                ("flagsets/s", &["x.yaml"]),
+                ("flagsets/t", &["x.yaml", "y.yaml"]),
+            ],
+            &[("y.yaml", "b"), ("x.yaml", "a")],
+            "lookup",
+            case.asked,
+        )
+        .await;
+        // `t` alone lists `b`; both list `a`
+        let want = serde_json::json!([
+            {"connection": "v", "name": "a", "entries": case.entries},
+            {"connection": "v", "name": "b", "entries": case.entries},
+        ]);
+        assert_eq!(config["segmentBindings"]["lookups"], want, "{}", case.name);
     }
 }
 

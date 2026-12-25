@@ -266,6 +266,16 @@ struct SegmentBindings {
     /// Members held in memory, a set that flag sets share counted once.
     #[serde(rename = "heldMembers", skip_serializing_if = "is_zero")]
     held_members: usize,
+    /// The answer cache of each lookup segment, one that flag sets share told once.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    lookups: Vec<LookupCache>,
+}
+
+#[derive(Serialize)]
+struct LookupCache {
+    connection: String,
+    name: String,
+    entries: usize,
 }
 
 #[derive(Serialize)]
@@ -350,6 +360,7 @@ fn segment_info(status: &Status, served: &Snapshot) -> SegmentInfo {
     let bindings = (bindings.live() > 0).then(|| SegmentBindings {
         live: bindings.live(),
         held_members: bindings.held_members(),
+        lookups: lookup_caches(&bindings),
         snapshots: bindings
             .snapshots()
             .iter()
@@ -368,6 +379,20 @@ fn segment_info(status: &Status, served: &Snapshot) -> SegmentInfo {
         stores,
         bindings,
     }
+}
+
+/// The caches of the lookup segments, by connection and name.
+fn lookup_caches(bindings: &Bindings) -> Vec<LookupCache> {
+    let mut found = bindings.lookups().to_vec();
+    found.sort();
+    found
+        .into_iter()
+        .map(|seg| LookupCache {
+            connection: seg.connection,
+            name: seg.name,
+            entries: seg.entries,
+        })
+        .collect()
 }
 
 #[expect(

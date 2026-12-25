@@ -85,6 +85,13 @@ impl ShardedLru {
         }
     }
 
+    /// Entries held now: the length of each shard in turn, under the lock a lookup takes.
+    pub(super) fn len(&self) -> usize {
+        self.0
+            .all()
+            .fold(0, |sum, shard| sum.saturating_add(lock(shard).len()))
+    }
+
     /// Forget every entry, one shard after the other.
     pub(super) fn clear(&self) {
         for shard in self.0.all() {

@@ -78,6 +78,17 @@ pub struct HeldSets {
     pub members: usize,
 }
 
+/// The answers that the cache of one lookup segment holds (semaphore `SegmentLookupState.Entries`).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct LookupEntries {
+    /// The connection of the segment.
+    pub connection: String,
+    /// The segment.
+    pub name: String,
+    /// Cached answers.
+    pub entries: usize,
+}
+
 /// What the flag sets share of the dynamic segments: one binding for each segments file and connection, counted once
 /// however many flag sets use it (semaphore `Bindings`).
 ///
@@ -97,6 +108,7 @@ pub struct Bindings {
     /// The segments already counted, by address: one that flag sets share is one segment, whatever it holds by now.
     sampled: HashSet<usize>,
     held_members: usize,
+    lookups: Vec<LookupEntries>,
 }
 
 impl Bindings {
@@ -115,10 +127,16 @@ impl Bindings {
             segments.units.iter().map(AsRef::as_ref).collect()
         };
         for holder in &holders {
-            for seg in holder.lookups.values() {
-                if self.sampled.insert(Arc::as_ptr(seg).addr())
-                    && let Some(held) = (**seg.held.load()).as_ref()
-                {
+            for (name, seg) in &holder.lookups {
+                if !self.sampled.insert(Arc::as_ptr(seg).addr()) {
+                    continue;
+                }
+                self.lookups.push(LookupEntries {
+                    connection: seg.spec.connection.clone(),
+                    name: name.clone(),
+                    entries: seg.cache.len(),
+                });
+                if let Some(held) = (**seg.held.load()).as_ref() {
                     self.held_members = self.held_members.saturating_add(held.members.len());
                 }
             }
@@ -166,6 +184,12 @@ impl Bindings {
     #[must_use]
     pub const fn held_members(&self) -> usize {
         self.held_members
+    }
+
+    /// The cache of each lookup segment, one that flag sets share once, in no order.
+    #[must_use]
+    pub fn lookups(&self) -> &[LookupEntries] {
+        &self.lookups
     }
 
     /// The number of bindings in use.

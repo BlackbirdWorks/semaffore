@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_core::segments::{
-    Command, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
+    Bindings, Command, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::Trace;
@@ -300,4 +300,33 @@ async fn a_retry_after_a_version_change_joins_the_newer_call() {
         (Member, Member)
     );
     assert_eq!(gated.calls.load(Ordering::SeqCst), 2);
+}
+
+/// The entries of a cache are told as they are now: one for each distinct id, never more than `maxEntries`, none after
+/// a new generation.
+#[tokio::test]
+async fn the_entries_of_a_cache_are_counted() {
+    let (segments, store, _gated) = rig(
+        "segments:\n  - {name: s, connection: v, mode: lookup, lru: {hold: false, maxEntries: 2, shards: 1}}\n",
+    );
+    assert_eq!(pass(&segments).await, 0);
+    let counted = || {
+        let mut bindings = Bindings::default();
+        bindings.add(&segments);
+        let listed: Vec<usize> = bindings.lookups().iter().map(|seg| seg.entries).collect();
+        (segments.stats().entries, listed)
+    };
+    let mut got = vec![counted()];
+    for id in ["alice", "alice", "bob", "carol"] {
+        ask(&segments, id).await;
+        got.push(counted());
+    }
+    store.put_meta(META, announced(2));
+    assert_eq!(pass(&segments).await, 0);
+    got.push(counted());
+    let want: Vec<(u64, Vec<usize>)> = [0, 1, 1, 2, 2, 0]
+        .into_iter()
+        .map(|n: u8| (u64::from(n), vec![usize::from(n)]))
+        .collect();
+    assert_eq!(got, want);
 }
