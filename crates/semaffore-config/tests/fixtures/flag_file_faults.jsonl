@@ -55,3 +55,8 @@
 {"name": "twice-nested-step-type", "input": "f:\n  variations:\n    a: 1\n    b: 2\n  defaultRule:\n    variation: a\n  scheduledRollout:\n    - scheduledRollout:\n        - scheduledRollout:\n            - disable: x\n", "go": "the object is not valid"}
 {"name": "alias-inside-its-anchor", "input": "f:\n  variations:\n    a: 1\n    b: 2\n  defaultRule:\n    variation: a\n  self: &s [*s]\n", "go": "the object is not valid"}
 {"name": "alias-inside-the-flag", "input": "f: &f\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  self: *f\n", "go": "the object is not valid"}
+{"name": "alias-inside-the-flag-read-field", "input": "f: &f\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  metadata: *f\n", "go": "decode error"}
+{"name": "alias-inside-its-anchor-in-variations", "input": "f:\n  variations: &v\n    a: *v\n  defaultRule: {variation: a}\n", "go": "decode error"}
+{"name": "alias-merges-itself", "input": "f: &f\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  <<: *f\n", "go": "decode error at line 1"}
+{"name": "alias-inside-its-anchor-in-metadata-list", "input": "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  metadata:\n    x: &s [*s]\n", "go": "decode error"}
+{"name": "alias-sequence-cycle", "input": "f: &f {variations: {a: 1}, defaultRule: {variation: a}, metadata: {m: &c [*c, *c]}}\n", "go": "decode error"}

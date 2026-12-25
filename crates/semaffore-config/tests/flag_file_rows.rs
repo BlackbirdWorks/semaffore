@@ -257,12 +257,17 @@ fn alias_bombs_are_refused() {
             format!("{}f: {{<<: *m3, {head}}}\n", anchors(&small_merge)),
             None,
         ),
-        (
-            "sequence cycle",
-            format!("f: &f {{{head}, metadata: {{m: &c [*c, *c]}}}}\n"),
-            Some(too_big),
-        ),
     ];
+    // a cycle in a field that is read: the decoder fails at it, before the flag check (`flag_file_faults.jsonl`)
+    let cycle = format!("f: &f {{{head}, metadata: {{m: &c [*c, *c]}}}}\n");
+    let got = semaffore_testhelpers::flags(&cycle);
+    assert!(
+        matches!(
+            got,
+            Err(ConfigError::Read(ReadFault::Decode { line: None }))
+        ),
+        "sequence cycle: {got:?}"
+    );
     for (name, text) in [
         ("large bomb, small use", &bomb),
         ("large merge, unused", &merge),

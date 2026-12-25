@@ -67,6 +67,8 @@ enum Keys {
 }
 
 const TOO_BIG: &str = "the document is too deep or too large";
+/// An alias inside its own anchor in a value that is read: `yaml.v3` fails there, and its error has no line.
+const CONTAINS_ITSELF: &str = "an alias is inside its own anchor";
 const NOT_YAML: &str = "the file is not valid YAML";
 const NOT_STRING: &str = "a key is not a string";
 
@@ -210,6 +212,7 @@ impl From<ReadError> for ConfigError {
         let line = at.map(|(line, _)| line).filter(|line| *line > 0);
         match error {
             ReadError::Reason(TOO_BIG) => Self::invalid("variations", TOO_BIG),
+            ReadError::Reason(CONTAINS_ITSELF) => Self::Read(ReadFault::Decode { line: None }),
             ReadError::Reason(UNSIGNED | TIMESTAMP) => Self::Read(ReadFault::Value { flag }),
             ReadError::Decode(text) if text.starts_with(DATE_EXPECTED) => {
                 Self::Read(ReadFault::Date {
@@ -288,6 +291,8 @@ pub(super) struct Tree {
     /// The line and column each node starts at.
     places: Vec<(usize, usize)>,
     root: Option<Id>,
+    /// The aliases that stand inside their own anchor: what reads one comes to it again.
+    cyclic: BTreeSet<Id>,
     decodes: Cell<usize>,
     aliased: Cell<usize>,
     /// The nodes are walked, not decoded: nothing counts.
@@ -457,7 +462,13 @@ impl Tree {
                     let target = *anchors
                         .get(&anchor)
                         .ok_or(Stop::Refused("an alias names no anchor"))?;
-                    Some(tree.add(Node::Alias(target), at))
+                    // a collection that is still open holds this alias
+                    let inside = matches!(tree.nodes.get(target), Some(Node::Open));
+                    let id = tree.add(Node::Alias(target), at);
+                    if inside {
+                        tree.cyclic.insert(id);
+                    }
+                    Some(id)
                 }
                 Event::SequenceStart(anchor, tag) => {
                     let id = tree.add(Node::Open, at);
@@ -560,6 +571,7 @@ impl Tree {
             nodes: Vec::new(),
             places: Vec::new(),
             root: None,
+            cyclic: BTreeSet::new(),
             decodes: Cell::new(0),
             aliased: Cell::new(0),
             walking: Cell::new(false),
@@ -656,6 +668,7 @@ impl Tree {
             depth: 0,
             top: Values::Plain,
             aliased: false,
+            passed: None,
         })
     }
 
@@ -753,7 +766,12 @@ impl Tree {
         aliased: bool,
     ) -> Result<Vec<Entry<'_>>, ReadError> {
         if merging > MAX_DEPTH {
-            return Err(ReadError::Reason(TOO_BIG));
+            // a map that merges itself: the walker of semaphore tells line 1
+            return Err(if self.cyclic.is_empty() {
+                ReadError::Reason(TOO_BIG)
+            } else {
+                ReadError::Decode("a map merges itself".to_owned()).at(TAG_AT)
+            });
         }
         let Some(Node::Map(pairs, _)) = self.nodes.get(self.target(id)) else {
             return Err(ReadError::Reason("a merge key needs a mapping"));
@@ -910,6 +928,8 @@ pub(super) struct Reader<'a> {
     top: Values,
     /// The node lies below an alias, so each decode of it counts against the alias ratio.
     aliased: bool,
+    /// The last alias inside its own anchor that was read through to get here.
+    passed: Option<Id>,
 }
 
 impl<'a> Reader<'a> {
@@ -920,11 +940,20 @@ impl<'a> Reader<'a> {
             depth: self.depth.saturating_add(1),
             top,
             aliased: self.aliased || matches!(self.tree.nodes.get(self.id), Some(Node::Alias(_))),
+            passed: if self.tree.cyclic.contains(&self.id) {
+                Some(self.id)
+            } else {
+                self.passed
+            },
         }
     }
 
     /// The node after aliases, counted against the bounds.
     fn node(&self) -> Result<(Id, &'a Node), ReadError> {
+        // as `yaml.v3`, which fails when it comes to an alias that it is already inside
+        if self.passed == Some(self.id) {
+            return Err(ReadError::Reason(CONTAINS_ITSELF));
+        }
         // `yaml.v3` decodes the alias itself and then the node it names; only the second is alias-driven
         let alias = matches!(self.tree.nodes.get(self.id), Some(Node::Alias(_)));
         if alias {
@@ -1455,6 +1484,7 @@ pub(super) fn judge<T: de::DeserializeOwned>(tree: &mut Tree, part: &Part) -> Ju
             depth: part.depth,
             top: Values::Plain,
             aliased: part.aliased,
+            passed: None,
         };
         let at = tree.place(part.id);
         let error = match T::deserialize(reader) {
@@ -1466,7 +1496,7 @@ pub(super) fn judge<T: de::DeserializeOwned>(tree: &mut Tree, part: &Part) -> Ju
         };
         let mut marked = error.at(at).marked();
         let node = marked.node;
-        judged.stop = matches!(marked.error, ReadError::Reason(TOO_BIG));
+        judged.stop = matches!(marked.error, ReadError::Reason(TOO_BIG | CONTAINS_ITSELF));
         // a field that is missing only because its refused value was left out is no fault of the file
         let lacking = node.unwrap_or(part.id);
         if !tree.left_out(lacking, &marked.error.to_string()) {
