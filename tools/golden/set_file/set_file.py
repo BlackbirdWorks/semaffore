@@ -105,7 +105,20 @@ def candidates(written):
     return keys
 
 
+class PortTaken(Exception):
+    """Another process took the port between the probe and the bind of the relay."""
+
+
 def serve(relay, work, index, case):
+    for attempt in range(3):
+        try:
+            return serve_once(relay, work, index, case)
+        except PortTaken:
+            if attempt == 2:
+                raise
+
+
+def serve_once(relay, work, index, case):
     name, text, written = case
     d = os.path.join(work, "set-%d" % index)
     shutil.rmtree(d, ignore_errors=True)
@@ -149,6 +162,10 @@ def serve(relay, work, index, case):
                     pass
                 time.sleep(0.1)
             time.sleep(0.7)
+            if proc.poll() is not None:
+                with open(d + ".log", errors="replace") as said:
+                    if "address already in use" in said.read():
+                        raise PortTaken(name)
             code = lambda key: ask("POST", "/ofrep/v1/evaluate/flags", key) == 200
             b64 = lambda t: base64.b64encode(t.encode("utf-8", "surrogatepass")).decode()
             return {

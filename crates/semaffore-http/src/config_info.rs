@@ -236,7 +236,7 @@ struct SdkInfo {
     version: i64,
     pending: bool,
     stale: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    // semaphore says `false` too: its JSON writer leaves no false value out
     format_unsupported: bool,
 }
 
@@ -328,7 +328,8 @@ fn snapshot_version(state: SnapshotState) -> SnapshotVersionInfo {
         VersionSource::Sdk { meta, stale } => (
             meta.version.map(|_| "sdk"),
             Some(SdkInfo {
-                format: meta.writer.format,
+                // a writer that names no format wrote the first one (semaphore `FormatLabel`)
+                format: meta.writer.format.or_else(|| Some("1".to_owned())),
                 mismatches,
                 format_unsupported: false,
                 updated_at: meta.updated_at,

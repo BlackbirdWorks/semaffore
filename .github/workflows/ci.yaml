@@ -563,11 +563,33 @@ jobs:
           files: lcov.info
           fail_ci_if_error: false
 
+  # Every vector recorded from semaphore is recorded again at the commit it came from (tools/golden/semaphore.pin): a
+  # vector edited by hand (but for the fields tools/golden/README.md names) or a recorder that no longer runs fails here. A change of semaphore does not: the nightly job
+  # `drift` records at semaphore `main`.
+  vectors:
+    name: vectors
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: tools/golden/data_contract/go.mod
+          cache-dependency-path: tools/golden/*/go.sum
+      - name: Record the vectors at the pinned semaphore commit and compare
+        run: tools/golden/drift.sh "$(cat tools/golden/semaphore.pin)"
+
   # The one required check: every required job succeeded (skipped or cancelled counts as failed).
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [fmt, clippy, doc, test, provider-tests, emulator, differential, deny, secrets, build, actionlint, zizmor, fuzz, coverage]
+    needs: [fmt, clippy, doc, test, provider-tests, emulator, differential, deny, secrets, build, actionlint, zizmor, fuzz, coverage, vectors]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

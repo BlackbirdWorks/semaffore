@@ -9,7 +9,7 @@ it `ok`, and, when served, the answers `a` of the bulk route for two contexts (t
 files match). The flag key of each file is made unique (`c<n>_f`) for the relay and written as `f` in the row. The relay is stopped by its pid. Copy the output to
 `crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl`.
 """
-import json, os, shutil, signal, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import json, os, shutil, signal, socket, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 
 class Number(str):
@@ -188,6 +188,13 @@ def open_url(target, timeout):
     return urllib.request.urlopen(target, timeout=timeout)  # nosec B310  # scheme checked above
 
 
+def free_port():
+    """A port the system gives as free now, so that two runs on one machine do not clash."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 def run(relay, work, out, port):
     files = os.path.join(work, "files")
     shutil.rmtree(files, ignore_errors=True)
@@ -252,4 +259,4 @@ def run(relay, work, out, port):
 
 
 if __name__ == "__main__":
-    run(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else "18090")
+    run(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else free_port())
