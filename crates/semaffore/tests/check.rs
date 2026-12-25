@@ -1972,10 +1972,6 @@ struct Together {
 
 fn together_cases(marker: &str) -> Vec<Together> {
     let boot = |text: String| vec![("bootstrap.yaml", text)];
-    let ignored: Vec<String> = (10..32)
-        .map(|at| format!("  zz{at}: {{x: 1, x: 2}}\n"))
-        .collect();
-    let ignored = ignored.concat();
     vec![
         Together {
             name: "bootstrap: names, connection types, declared checks, rules and wiring",
@@ -2012,6 +2008,15 @@ fn together_cases(marker: &str) -> Vec<Together> {
             ],
             untold: &["unwritten", "version 2 required", "connections.b.region"],
         },
+    ]
+}
+
+fn together_file_cases(marker: &str) -> Vec<Together> {
+    let ignored: Vec<String> = (10..32)
+        .map(|at| format!("  zz{at}: {{x: 1, x: 2}}\n"))
+        .collect();
+    let ignored = ignored.concat();
+    vec![
         Together {
             name: "flag file: a flag with a value that does not decode is judged by the other rules",
             files: one(&format!(
@@ -2035,11 +2040,17 @@ fn together_cases(marker: &str) -> Vec<Together> {
         Together {
             name: "the flag files are checked beside a broken rule of the bootstrap file",
             files: vec![
-                ("bootstrap.yaml", BOOTSTRAP.replace("flagSets:\n", "flagSets:\n  jitter: 7\n")),
+                (
+                    "bootstrap.yaml",
+                    BOOTSTRAP.replace("flagSets:\n", "flagSets:\n  jitter: 7\n"),
+                ),
                 ("flagsets/a.yaml", set(PUBLIC, "flags/a.yaml")),
                 ("flags/a.yaml", "f:\n  variations: {a: 1}\n".to_owned()),
             ],
-            told: &["flagSets.jitter: expected", "f.defaultRule: missing default rule"],
+            told: &[
+                "flagSets.jitter: expected",
+                "f.defaultRule: missing default rule",
+            ],
             untold: &["Valid"],
         },
         Together {
@@ -2059,7 +2070,10 @@ fn together_cases(marker: &str) -> Vec<Together> {
         },
         Together {
             name: "set file: a refused public hides no key setting",
-            files: vec![("flagsets/a.yaml", "public: maybe\napiKeys: [' ']\n".to_owned())],
+            files: vec![(
+                "flagsets/a.yaml",
+                "public: maybe\napiKeys: [' ']\n".to_owned(),
+            )],
             told: &[
                 "public: wrong type",
                 "apiKeys[0]: apiKeys must not contain an empty key",
@@ -2082,7 +2096,10 @@ fn together_cases(marker: &str) -> Vec<Together> {
 fn check_tells_every_fault_at_once() {
     let marker = marker();
     let mut wrong = Vec::new();
-    for row in together_cases(&marker) {
+    let rows = together_cases(&marker)
+        .into_iter()
+        .chain(together_file_cases(&marker));
+    for row in rows {
         let dir = tempfile::tempdir().unwrap();
         write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
         for (name, text) in &row.files {

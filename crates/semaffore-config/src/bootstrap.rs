@@ -757,8 +757,8 @@ impl std::fmt::Debug for Tracing {
 impl Tracing {
     // Go `validator.observability`: skipPaths entries start with `/`; `otlpEndpoint` is an `http` or `https` URL with a
     // host, no user name or password (the text of the error never quotes it).
-    // the faults of each of its three settings: a load takes the first of the first that has any
-    fn faults(&self) -> Vec<Vec<ConfigError>> {
+    // the faults of each of its three settings
+    fn faults(&self) -> [Vec<ConfigError>; 3] {
         let mut paths = Vec::new();
         let mut endpoint_faults = Vec::new();
         for (index, entry) in self.skip_paths.iter().enumerate() {
@@ -782,7 +782,7 @@ impl Tracing {
             Some(Err(ConfigError::Many(many))) => many,
             Some(Err(one)) => vec![one],
         };
-        vec![paths, endpoint_faults, attributes]
+        [paths, endpoint_faults, attributes]
     }
 }
 
@@ -1526,29 +1526,31 @@ impl Bootstrap {
 
     /// The tracing section and the server keys that this relay does not serve.
     fn validate_served_keys(&self, errs: &mut Vec<ConfigError>, every: bool) {
-        let mut take = |found: Vec<ConfigError>| {
-            errs.extend(found.into_iter().take(if every { usize::MAX } else { 1 }));
-        };
+        let load_takes = if every { usize::MAX } else { 1 };
         if let Some(tracing) = &self.observability.tracing {
-            let blocks = tracing
-                .faults()
-                .into_iter()
-                .filter(|found| !found.is_empty());
-            blocks.take(if every { 3 } else { 1 }).for_each(&mut take);
+            let [paths, endpoint, attributes] = tracing.faults();
+            if every {
+                errs.extend(paths.into_iter().chain(endpoint).chain(attributes));
+            } else if let Some(first) = paths.into_iter().chain(endpoint).next() {
+                errs.push(first);
+            } else {
+                errs.extend(attributes);
+            }
         }
         let server = &self.server;
-        let mut unserved: Vec<ConfigError> = [
+        let sockets = [
             (server.unix_socket_path.is_some(), "server.unixSocketPath"),
             (server.unix_socket_mode.is_some(), "server.unixSocketMode"),
         ]
         .into_iter()
         .filter(|(set, _)| *set)
-        .map(|(_, key)| ConfigError::not_supported(key))
-        .collect();
-        for (index, listener) in server.listeners.iter().enumerate() {
-            unserved.extend(listener.tls_faults(&format!("server.listeners[{index}]")));
-        }
-        take(unserved);
+        .map(|(_, key)| ConfigError::not_supported(key));
+        let listeners = server
+            .listeners
+            .iter()
+            .enumerate()
+            .flat_map(|(at, listener)| listener.tls_faults(&format!("server.listeners[{at}]")));
+        errs.extend(sockets.chain(listeners).take(load_takes));
     }
 
     /// `server.configSync.minInterval` (`server_settings.go`: `configSync`): from 1s, at most the wait of a request,
