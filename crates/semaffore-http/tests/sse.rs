@@ -162,11 +162,7 @@ async fn a_stream_has_the_headers_and_frames_of_semaphore() {
     let headers = ["content-type", "cache-control", "connection"].map(header);
     assert_eq!(
         headers.map(Option::unwrap_or_default),
-        [
-            "text/event-stream",
-            "private, no-store, no-cache",
-            "keep-alive"
-        ]
+        ["text/event-stream", "no-cache", "keep-alive"]
     );
 
     let mut body = rig.stream(Some(KEY_A_B64)).await;

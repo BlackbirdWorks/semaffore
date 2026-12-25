@@ -290,7 +290,7 @@ const VARY: HeaderValue = HeaderValue::from_static("Authorization, X-API-Key, Or
 const VARY_ORIGIN: HeaderValue = HeaderValue::from_static("Origin");
 const NO_SNIFF: HeaderValue = HeaderValue::from_static("nosniff");
 const PRIVATE: HeaderValue = HeaderValue::from_static("private, no-store");
-const PRIVATE_STREAM: HeaderValue = HeaderValue::from_static("private, no-store, no-cache");
+const NO_CACHE: HeaderValue = HeaderValue::from_static("no-cache");
 const CLOSE: HeaderValue = HeaderValue::from_static("close");
 const VERSION_HEADERS: [HeaderName; 2] = [
     HeaderName::from_static("x-semaphore-version"),
@@ -409,7 +409,7 @@ impl Shared {
             // so no answer of a keyed route may be kept by a shared cache, whatever the flag sets are
             headers.insert(header::CACHE_CONTROL, PRIVATE);
         }
-        // a stream says `no-cache` too, next to what the port says (semaphore `setSSEHeaders`)
+        // a stream says `no-cache` alone, as the Go relay answers it
         match cors {
             cors::Request::Simple => cors::grant(headers),
             cors::Request::Preflight(_) => cors::vary_preflight(headers),
@@ -419,7 +419,7 @@ impl Shared {
         if self.streams.is_some() && response.extensions().get::<Streamed>().is_some() {
             response
                 .headers_mut()
-                .insert(header::CACHE_CONTROL, PRIVATE_STREAM);
+                .insert(header::CACHE_CONTROL, NO_CACHE);
         }
     }
 

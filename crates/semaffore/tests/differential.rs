@@ -2096,3 +2096,236 @@ async fn both_relays_are_ready_degraded_with_a_flags_block_that_cannot_be_read()
         assert_eq!(go.2["startTimedOut"] == true, timed_out, "{name}");
     }
 }
+
+/// The blocks of an event stream as they arrive, each ended by an empty line.
+struct Blocks {
+    response: reqwest::Response,
+    held: String,
+}
+
+impl Blocks {
+    /// The next block; the wait is for the block itself, up to a far bound.
+    async fn next(&mut self, what: &str) -> String {
+        let read = async {
+            loop {
+                if let Some(end) = self.held.find("\n\n") {
+                    let rest = self.held.split_off(end + 2);
+                    return Some(std::mem::replace(&mut self.held, rest));
+                }
+                let chunk = self.response.chunk().await.ok()??;
+                self.held.push_str(&String::from_utf8_lossy(&chunk));
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(90), read)
+            .await
+            .unwrap_or_else(|_| panic!("{what}: no block"))
+            .unwrap_or_else(|| panic!("{what}: the stream ended"))
+    }
+}
+
+/// The headers of an answer that a client of the stream acts on.
+fn stream_headers(response: &reqwest::Response) -> Vec<(&'static str, Vec<String>)> {
+    [
+        "content-type",
+        "cache-control",
+        "vary",
+        "x-content-type-options",
+        "retry-after",
+    ]
+    .into_iter()
+    .map(|name| {
+        let values = response.headers().get_all(name).iter();
+        let values = values.map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+        (name, values.collect())
+    })
+    .collect()
+}
+
+/// Put a file in place in one step, readable by the user of the Go image.
+fn replace_file(path: &std::path::Path, text: &str) {
+    let next = path.with_extension("next");
+    std::fs::write(&next, text).unwrap();
+    std::fs::set_permissions(&next, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
+    std::fs::rename(next, path).unwrap();
+}
+
+/// Both relays over one folder of files: the frames of the SSE stream for a change and for a scheduled date, the
+/// catch-up, the refusals, the heartbeat and `eventStreams` of a bulk answer, byte for byte.
+#[tokio::test]
+async fn both_relays_stream_changes_alike() {
+    if !image_present(GO_RELAY_IMAGE) {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+        );
+        eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
+        return;
+    }
+    let tenant = decode(TENANT_B64);
+    let dir = tempfile::tempdir().unwrap();
+    let readable: std::fs::Permissions = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    for folder in ["", "flagsets", "flags"] {
+        let folder = dir.path().join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, readable.clone()).unwrap();
+    }
+    let flags = dir.path().join("flags/main.yaml");
+    let flag = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
+    replace_file(&flags, flag);
+    replace_file(
+        &dir.path().join("flagsets/diff.yaml"),
+        &format!("name: diff\napiKeys: [{tenant}]\nflags:\n  - key: flags/main.yaml\n"),
+    );
+    let ports = [free_port(), free_port()];
+    let host = dir.path().display().to_string();
+    for (name, root, port) in [
+        ("go.yaml", "/cfg", ports[0]),
+        ("semaffore.yaml", host.as_str(), ports[1]),
+    ] {
+        replace_file(
+            &dir.path().join(name),
+            &format!(
+                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n  streams: {{websocket: false, reconnectMin: 2s, reconnectMax: 2s}}\n  ofrepEventStream: {{baseUrl: \"https://flags.example.com\", inactivityDelaySec: 9}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+            ),
+        );
+    }
+    let mut rig = Rig::default();
+    let id = docker(&[
+        "run",
+        "--label",
+        &semaffore_testhelpers::containers::owned(),
+        "-d",
+        "--network",
+        "host",
+        "-v",
+        &format!("{host}:/cfg:ro"),
+        GO_RELAY_IMAGE,
+        "--config",
+        "/cfg/go.yaml",
+    ]);
+    assert!(!id.is_empty(), "the Go relay container did not start");
+    rig.containers.push(id.clone());
+    let log = std::fs::File::create(dir.path().join("semaffore.log")).unwrap();
+    rig.child = Some(
+        Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .env("SEMAPHORE_CONFIG", dir.path().join("semaffore.yaml"))
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .unwrap(),
+    );
+    let http = reqwest::Client::new();
+    let bases = ports.map(|port| format!("http://127.0.0.1:{port}"));
+    for base in &bases {
+        let diag = || {
+            let out = Command::new("docker").args(["logs", &id]).output().unwrap();
+            format!(
+                "go: {}{}\nsemaffore: {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+                std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default()
+            )
+        };
+        wait_for(&format!("{base}/readyz"), diag, async || {
+            let ready = http.get(format!("{base}/readyz")).send().await;
+            ready.is_ok_and(|r| r.status().is_success())
+        })
+        .await;
+    }
+    let path = "/stream/v1/sse/flag/change";
+    let open = async |base: &str, key: &str, last: Option<&str>| {
+        let request = http.get(format!("{base}{path}")).header("X-API-Key", key);
+        let request = last
+            .into_iter()
+            .fold(request, |request, id| request.header("Last-Event-ID", id));
+        request.send().await.unwrap()
+    };
+
+    let mut refusals = Vec::new();
+    for base in &bases {
+        let mut told = Vec::new();
+        for key in [String::new(), decode(WRONG_B64)] {
+            let answer = open(base, &key, None).await;
+            let head = (answer.status().as_u16(), stream_headers(&answer));
+            told.push((head, answer.text().await.unwrap()));
+        }
+        refusals.push(told);
+    }
+    assert_eq!(refusals[1], refusals[0], "refusals");
+
+    let mut streams = Vec::new();
+    let mut opened = Vec::new();
+    for base in &bases {
+        let answer = open(base, &tenant, None).await;
+        let head = (answer.status().as_u16(), stream_headers(&answer));
+        let mut blocks = Blocks {
+            response: answer,
+            held: String::new(),
+        };
+        opened.push((head, [blocks.next("open").await, blocks.next("open").await]));
+        streams.push(blocks);
+    }
+    assert_eq!(opened[1], opened[0], "open");
+
+    let due = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + 12).unwrap();
+    replace_file(
+        &flags,
+        &format!(
+            "f:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: {due}\n      defaultRule: {{variation: b}}\n"
+        ),
+    );
+    let mut last_id = String::new();
+    for what in ["change", "scheduled date"] {
+        let go = streams[0].next(what).await;
+        let ours = streams[1].next(what).await;
+        assert_eq!(ours, go, "{what}");
+        assert!(go.contains("refetchEvaluation"), "{what}: {go}");
+        go.lines()
+            .find_map(|line| line.strip_prefix("id: "))
+            .unwrap()
+            .clone_into(&mut last_id);
+    }
+    assert!(last_id.contains('~'), "the date has a stamp: {last_id}");
+
+    for (what, last, count) in [
+        ("catch-up with stamp", "0", 3),
+        ("not behind", last_id.as_str(), 2),
+    ] {
+        let mut told = Vec::new();
+        for base in &bases {
+            let mut blocks = Blocks {
+                response: open(base, &tenant, Some(last)).await,
+                held: String::new(),
+            };
+            let mut seen = Vec::new();
+            for _ in 0..count {
+                seen.push(blocks.next(what).await);
+            }
+            told.push(seen);
+        }
+        assert_eq!(told[1], told[0], "{what}");
+    }
+
+    let mut bulks = Vec::new();
+    for base in &bases {
+        let request = http
+            .post(format!("{base}/ofrep/v1/evaluate/flags"))
+            .header("X-API-Key", &tenant)
+            .header("Content-Type", "application/json")
+            .body("{\"context\": {\"targetingKey\": \"a\"}}");
+        let again = request.try_clone().unwrap();
+        let answer = request.send().await.unwrap();
+        let tag = answer.headers()["etag"].clone();
+        let body = answer.text().await.unwrap();
+        let not_modified = again.header("If-None-Match", &tag).send().await.unwrap();
+        bulks.push((tag, body, not_modified.status().as_u16()));
+    }
+    assert_eq!(bulks[1], bulks[0], "bulk");
+    assert!(bulks[0].1.contains("eventStreams"), "{}", bulks[0].1);
+    assert_eq!(bulks[0].2, 304);
+
+    let go = streams[0].next("heartbeat").await;
+    let ours = streams[1].next("heartbeat").await;
+    assert_eq!(ours, go, "heartbeat");
+    assert_eq!(go, ": heartbeat\n\n");
+}
