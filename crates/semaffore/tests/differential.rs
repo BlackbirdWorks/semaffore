@@ -65,19 +65,6 @@ const KNOWN_DIFFERENCES: &[(&[&str], &[&str], &str)] = &[
         &["status", "body"],
         "a context nested deeper than about 125 levels: Go's JSON reader takes 10000 and answers 200; semaffore keeps the limit of its JSON library, which protects the stack, and answers 400 INVALID_CONTEXT",
     ),
-    (
-        &["int/match-float-context"],
-        &["body"],
-        "a float against an integer literal: semaphore compares by exact value since 39ac20a1c (#843), so 10.5 gt 10 holds; the change is in no release yet, and the pinned v1.15.0 still truncates. Remove when the pin moves to a release that has it",
-    ),
-    (
-        &[
-            "inprocess/snapshot-segment",
-            "inprocess/every-flag-with-segments",
-        ],
-        &["headers"],
-        "the `ETag` of flags with segments written into their rules: the pinned v1.15.0 tags them with the `v1` form, the Go fix of semaphore#851, in no release yet, with `v2`. Remove when the pin moves to a release that has it",
-    ),
 ];
 
 fn decode(b64: &str) -> String {
@@ -204,6 +191,15 @@ look-flag:
   variations: {in: true, out: false}
   targeting:
     - {name: staff, query: 'targetingKey in segment("staff")', variation: in}
+  defaultRule: {name: default, variation: out}
+lines-flag:
+  variations: {in: true, out: false}
+  targeting:
+    - name: beta
+      query: |-
+        region eq "eu" or
+        targetingKey in segment("beta")
+      variation: in
   defaultRule: {name: default, variation: out}
 "#;
 
@@ -1236,6 +1232,10 @@ fn in_process_cases(k: &str) -> Vec<Case> {
             .key(&plain)
             .json("{}"),
         config("inprocess/snapshot-segment", r#"{"flags":["snap-flag"]}"#),
+        config(
+            "inprocess/segment-rule-over-lines",
+            r#"{"flags":["lines-flag"]}"#,
+        ),
         config("inprocess/every-flag-with-segments", "{}"),
         config("inprocess/lookup-segment", r#"{"flags":["look-flag"]}"#),
         config(
@@ -3785,4 +3785,238 @@ async fn both_relays_take_a_prefix_for_a_folder() {
         behind.halt(&side);
     }
     assert_eq!(answers[1], answers[0]);
+}
+
+/// What a relay shows of the segment names defined twice: `conflictCount` and `conflicts`, null when `/info` has none.
+fn conflicts_of(info: &Value) -> Value {
+    match info {
+        Value::Object(fields) => fields.get("conflictCount").map_or_else(
+            || {
+                fields
+                    .values()
+                    .map(conflicts_of)
+                    .find(|found| !found.is_null())
+                    .unwrap_or_default()
+            },
+            |count| {
+                serde_json::json!({
+                    "conflictCount": count,
+                    "conflicts": fields.get("conflicts").cloned().unwrap_or_default(),
+                })
+            },
+        ),
+        Value::Array(items) => items
+            .iter()
+            .map(conflicts_of)
+            .find(|found| !found.is_null())
+            .unwrap_or_default(),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => Value::Null,
+    }
+}
+
+/// The first warning of a skipped definition in a relay's log: message, level and the fields.
+fn defined_twice_line(log: &str) -> Value {
+    log.lines()
+        .filter(|line| line.contains("a segment name is defined twice"))
+        .find_map(|line| serde_json::from_str::<Value>(line).ok())
+        .map_or(Value::Null, |line| {
+            let fields = line.get("fields").unwrap_or(&line);
+            let message = fields.get("message").or_else(|| fields.get("msg"));
+            // a log field of this relay holds no list: the value is the JSON text of one
+            let sets = match &fields["flagSets"] {
+                Value::String(text) => serde_json::from_str(text).unwrap_or_default(),
+                list => list.clone(),
+            };
+            serde_json::json!({
+                "message": message,
+                "level": line["level"].as_str().map(str::to_lowercase),
+                "segment": fields["segment"],
+                "kept": fields["kept"],
+                "skipped": fields["skipped"],
+                "flagSetCount": fields["flagSetCount"],
+                "flagSets": sets,
+            })
+        })
+}
+
+/// The two segments files of a flag set, each a list of `(name, member)`.
+type Files = [&'static [(&'static str, &'static str)]; 2];
+
+/// One state of the files and what both relays make of it.
+struct Defined {
+    files: Files,
+    /// Is each of `DEFINED_ASKED` a member of the segment `dup`?
+    members: [bool; 3],
+    /// The file whose definition is skipped, none where no name is defined twice.
+    skipped: Option<&'static str>,
+}
+
+const DEFINED_ASKED: [&str; 3] = ["alice", "bob", "carol"];
+
+impl Behind {
+    async fn put_segments(&self, files: Files) {
+        for (key, definitions) in ["seg/a.yaml", "seg/b.yaml"].into_iter().zip(files) {
+            let mut text = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n".to_owned();
+            for (name, member) in definitions {
+                let _ = writeln!(text, "  - {{name: {name}, members: [{member}]}}");
+            }
+            put(&self.admin, key, &text).await;
+        }
+    }
+
+    /// The whole answer for each of `DEFINED_ASKED`.
+    async fn defined_answers(&self, side: &Side) -> Vec<(u16, String)> {
+        let mut out = Vec::new();
+        for id in DEFINED_ASKED {
+            let url = format!("http://127.0.0.1:{}/ofrep/v1/evaluate/flags/f", side.api);
+            let reply = self
+                .http
+                .post(url)
+                .header("content-type", "application/json")
+                .body(format!(r#"{{"context":{{"targetingKey":"{id}"}}}}"#))
+                .send()
+                .await;
+            out.push(match reply {
+                Ok(reply) => (
+                    reply.status().as_u16(),
+                    reply.text().await.unwrap_or_default(),
+                ),
+                Err(_) => (0, String::new()),
+            });
+        }
+        out
+    }
+
+    /// Waits until the relay answers and shows what `state` says, then gives the answers and the `/info` entries.
+    async fn defined(
+        &self,
+        side: &Side,
+        what: &str,
+        state: &Defined,
+    ) -> (Vec<(u16, String)>, Value) {
+        let want_info = state.skipped.map_or(Value::Null, |skipped| {
+            serde_json::json!({
+                "conflictCount": 1,
+                "conflicts": [{"name": "dup", "kept": "s/seg/a.yaml", "skipped": skipped}],
+            })
+        });
+        let url = format!("http://127.0.0.1:{}/info", side.ops);
+        let mut got = (Vec::new(), Value::Null);
+        let met = wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(90),
+            async || {
+                let answers = self.defined_answers(side).await;
+                let info = match self.http.get(&url).send().await {
+                    Ok(reply) => serde_json::from_str(&reply.text().await.unwrap_or_default())
+                        .unwrap_or_default(),
+                    Err(_) => Value::Null,
+                };
+                got = (answers, conflicts_of(&info));
+                let members: Vec<bool> = got
+                    .0
+                    .iter()
+                    .map(|(_, body)| body.contains(r#""value":true"#))
+                    .collect();
+                got.0.iter().all(|(status, _)| *status == 200)
+                    && members == state.members
+                    && got.1 == want_info
+            },
+        )
+        .await;
+        assert!(met, "{what}: {got:?}, want {:?} {want_info}", state.members);
+        got
+    }
+}
+
+/// The log of one of the two relays.
+fn side_log(side: &Side) -> String {
+    let Some(id) = &side.go else {
+        return std::fs::read_to_string(side.dir.join("semaffore.log")).unwrap_or_default();
+    };
+    let out = Command::new("docker").args(["logs", id]).output().unwrap();
+    String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
+}
+
+const FLAG: &str = "f:\n  variations: {in: true, out: false}\n  targeting:\n    - {query: 'targetingKey in segment(\"dup\")', variation: in}\n  defaultRule: {variation: out}\n";
+const SET: &str = "name: s\npublic: true\nflags:\n  - key: f/f.yaml\nsegments:\n  - key: seg/a.yaml\n  - key: seg/b.yaml\n";
+
+/// semaphore #854: the first definition of a segment name of a flag set stands in both relays, a later one is warned of
+/// and listed on `/info`; across two files, inside one file, and after a reload.
+#[tokio::test]
+async fn both_relays_take_the_first_definition_of_a_segment_name() {
+    if without_go_image() {
+        return;
+    }
+    let cases: [(&str, Defined, Defined); 3] = [
+        (
+            "two files",
+            Defined {
+                files: [&[("dup", "alice")], &[("dup", "bob")]],
+                members: [true, false, false],
+                skipped: Some("s/seg/b.yaml"),
+            },
+            Defined {
+                files: [&[("dup", "carol")], &[("dup", "bob")]],
+                members: [false, false, true],
+                skipped: Some("s/seg/b.yaml"),
+            },
+        ),
+        (
+            "one file twice",
+            Defined {
+                files: [&[("dup", "alice"), ("dup", "bob")], &[("other", "carol")]],
+                members: [true, false, false],
+                skipped: Some("s/seg/a.yaml"),
+            },
+            Defined {
+                files: [&[("dup", "bob"), ("dup", "alice")], &[("other", "carol")]],
+                members: [false, true, false],
+                skipped: Some("s/seg/a.yaml"),
+            },
+        ),
+        (
+            "defined twice by a reload",
+            Defined {
+                files: [&[("dup", "alice")], &[("other", "carol")]],
+                members: [true, false, false],
+                skipped: None,
+            },
+            Defined {
+                files: [&[("dup", "alice")], &[("dup", "bob")]],
+                members: [true, false, false],
+                skipped: Some("s/seg/b.yaml"),
+            },
+        ),
+    ];
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "f/f.yaml", FLAG).await;
+    put(&behind.admin, "sets/s.yaml", SET).await;
+    for (name, before, after) in &cases {
+        let mut seen = Vec::new();
+        for go in [true, false] {
+            let what = format!("{name}: go={go}");
+            behind.put_segments(before.files).await;
+            let dir = shared_dir();
+            let side = behind.side(dir.path(), go, ONE_SOURCE_POLLED);
+            behind.run(&side);
+            let first = behind.defined(&side, &what, before).await;
+            behind.put_segments(after.files).await;
+            let second = behind.defined(&side, &what, after).await;
+            let mut line = Value::Null;
+            let told = wait_until(
+                Duration::from_millis(200),
+                Duration::from_secs(90),
+                async || {
+                    line = defined_twice_line(&side_log(&side));
+                    !line.is_null()
+                },
+            )
+            .await;
+            assert!(told, "{what}: no warning");
+            behind.halt(&side);
+            seen.push((first, second, line));
+        }
+        assert_eq!(seen[1], seen[0], "{name}: this relay and the Go relay");
+    }
 }

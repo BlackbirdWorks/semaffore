@@ -682,11 +682,11 @@ impl Passes {
 /// workflow `.github/workflows/ci.yaml` pulls the same digest (a test compares the two).
 pub const GOPHERSTACK_IMAGE: &str = "ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302";
 
-/// The Go relay of the differential test: semaphore v1.15.0, by digest of the multi-arch index.
+/// The Go relay of the differential test: semaphore v1.16.0, by digest of the multi-arch index.
 ///
 /// To refresh: `docker buildx imagetools inspect ghcr.io/blackbirdworks/semaphore:<tag>`, then change this constant
 /// and the digest in the `differential` job of the workflow (a test compares the two).
-pub const GO_RELAY_IMAGE: &str = "ghcr.io/blackbirdworks/semaphore@sha256:d610110b56daf391af9ac65ae1cd695f08247ae6eee61db6aaa0b9ecc3a40523";
+pub const GO_RELAY_IMAGE: &str = "ghcr.io/blackbirdworks/semaphore@sha256:d6d54c50de9d7b78ef93099bddc36914c869b881950ec601c3926f8da4f6d27b";
 
 /// A full tick of the watcher of `connection` for what is `due`, with its lines written at once, as for a connection
 /// that is up. Returns how many segments could not be read.

@@ -190,6 +190,30 @@ impl Relay {
         sdk_version(&info, segment)
     }
 
+    /// Waits until `/info` marks the format of every segment as not read, and gives those entries.
+    async fn unsupported(&self, http: &reqwest::Client, what: &str) -> Vec<Value> {
+        let url = format!("http://127.0.0.1:{}/info", self.ops);
+        let mut entries = Vec::new();
+        let told = wait_until(Duration::from_millis(100), SETTLE, async || {
+            let Ok(answer) = http.get(&url).send().await else {
+                return false;
+            };
+            let info: Value =
+                serde_json::from_slice(&answer.bytes().await.unwrap()).unwrap_or_default();
+            entries = SEGMENTS
+                .iter()
+                .filter_map(|(segment, _, _)| sdk_entry(&info, segment))
+                .collect();
+            entries.len() == SEGMENTS.len()
+                && entries
+                    .iter()
+                    .all(|entry| entry["sdk"]["formatUnsupported"] == json!(true))
+        })
+        .await;
+        assert!(told, "{what}: {}: /info shows {entries:?}", self.name);
+        entries
+    }
+
     /// Is each asked id a member of each segment? In the order of `SEGMENTS`, then of `ASKED`.
     async fn members(&mut self, http: &reqwest::Client) -> Vec<Vec<bool>> {
         let mut out = Vec::new();
@@ -216,6 +240,22 @@ impl Relay {
             out.push(row);
         }
         out
+    }
+}
+
+/// The entry of the segment that has an `sdk` block, wherever `/info` has it.
+fn sdk_entry(info: &Value, segment: &str) -> Option<Value> {
+    match info {
+        Value::Object(fields) => {
+            if fields.get("name").and_then(Value::as_str) == Some(segment)
+                && fields.contains_key("sdk")
+            {
+                return Some(info.clone());
+            }
+            fields.values().find_map(|value| sdk_entry(value, segment))
+        }
+        Value::Array(items) => items.iter().find_map(|value| sdk_entry(value, segment)),
+        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => None,
     }
 }
 
@@ -337,6 +377,68 @@ async fn follows(
     assert!(answered, "{what}: got {got:?}, want {want:?}");
 }
 
+/// Runs one command of `valkey-cli`.
+fn valkey_cli(valkey: &Container, port: u16, command: &[&str]) {
+    let port = port.to_string();
+    let mut args = vec!["exec", &valkey.0, "valkey-cli", "-e", "-p", &port];
+    args.extend_from_slice(command);
+    docker(&args);
+}
+
+/// Over the data of the SDK, a metadata record of format 2 (no writer makes one yet), with a member that no write
+/// announced: a snapshot segment keeps its last good set, a lookup segment is unknown and so not a member, and both
+/// relays say so alike on `/info`. With the format read again, both take the member.
+async fn a_format_that_is_not_read(
+    relays: &mut [Relay; 2],
+    http: &reqwest::Client,
+    setup: &Setup,
+    (valkey, port): (&Container, u16),
+) {
+    let prefix = if setup.prefix.is_empty() {
+        "semaphore:segment:"
+    } else {
+        setup.prefix
+    };
+    let folded = setup.normalize == "trimLower";
+    let grace = if folded { "grace" } else { "Grace" };
+    for (segment, _, layout) in SEGMENTS {
+        if layout == "keys" {
+            let member = format!("{prefix}{segment}:{grace}");
+            valkey_cli(valkey, port, &["SET", &member, "1"]);
+        } else {
+            let set = format!("{prefix}{{{segment}}}");
+            valkey_cli(valkey, port, &["SADD", &set, grace]);
+        }
+    }
+    let record = |format: &str, version: &str| {
+        for (segment, _, _) in SEGMENTS {
+            let meta = format!("{prefix}{{{segment}}}:meta");
+            let command = ["HSET", &meta, "format", format, "version", version];
+            valkey_cli(valkey, port, &command);
+        }
+    };
+    // the last write left `Ada` alone
+    let before = [true, folded, false, false, false].to_vec();
+    let after = [true, folded, true, false, false].to_vec();
+
+    record("2", "1000");
+    let want = vec![before, vec![false; 5], vec![false; 5]];
+    let mut shown = Vec::new();
+    for relay in relays.iter_mut() {
+        let what = format!("{}: {}: format 2", setup.name, relay.name);
+        shown.push(relay.unsupported(http, &what).await);
+        follows(relay, http, &[], &want, &what).await;
+    }
+    assert_eq!(shown[1], shown[0], "{}: format 2 on /info", setup.name);
+
+    record("1", "1001");
+    let want = vec![after; SEGMENTS.len()];
+    for relay in relays.iter_mut() {
+        let what = format!("{}: {}: format 1 again", setup.name, relay.name);
+        follows(relay, http, &[1001; 3], &want, &what).await;
+    }
+}
+
 /// An empty Valkey that answers, and its port.
 async fn start_valkey(setup: &str) -> (Container, u16) {
     let port = free_port();
@@ -388,7 +490,7 @@ async fn check(setup: &Setup, writer: &SdkWriter) {
     )
     .unwrap();
     write_flags(dir.path());
-    let (_valkey, valkey_port) = start_valkey(setup.name).await;
+    let (valkey, valkey_port) = start_valkey(setup.name).await;
 
     let mut relays = [Relay::new("go"), Relay::new("semaffore")];
     let [go_config, own_config] = relays
@@ -453,6 +555,8 @@ async fn check(setup: &Setup, writer: &SdkWriter) {
             follows(relay, &http, &versions, &want, &what).await;
         }
     }
+
+    a_format_that_is_not_read(&mut relays, &http, setup, (&valkey, valkey_port)).await;
 
     for relay in &relays {
         reads_counts(relay, setup.name, writer, valkey_port).await;

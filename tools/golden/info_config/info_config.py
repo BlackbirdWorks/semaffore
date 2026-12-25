@@ -7,7 +7,7 @@ The states and the files are those of `crates/semaffore/tests/info_config.rs`, a
 those of `info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does` in `valkey_usage.rs`; the last two need
 Docker for a Valkey server. It also writes the `openTelemetry` object for the rows of `info_otel.rs`
 (`info_otel_*.json`, which lie in the folder above the recorded one). An answer that differs from its recorded file only in what changes by run (times, pass
-counts) is written as the recorded file, so that only a real difference shows.
+counts, and the start-up counts of `settle`) is written as the recorded file, so that only a real difference shows.
 """
 import base64, http.server, json, os, re, shutil, signal, socket, subprocess, sys, threading, time
 
@@ -96,6 +96,33 @@ def same(recorded, name, got):
         return comparable(json.load(f)) == comparable(got)
 
 
+def applied(sets, proc, ops):
+    """The object once the first round that holds `sets` flag sets is applied. A pass is counted before its content
+    is applied, so the count of passes alone does not say that."""
+    def check():
+        got = info(ops)
+        return got if "lastApplied" in got and len(got["flagSets"]) == sets else None
+    return until("the first apply", check, proc)
+
+
+def settle(recorded, name, got, both=False):
+    """What the order of the goroutines decides at the start of the Go relay, taken back to the recorded value. Whether
+    the empty round of the start runs before the first source is read is one ignored reload more or less; with `both`
+    connections, whether the two are applied in one round or in two is one apply and one snapshot more or less. Returns
+    the ignored reloads to add to the later answers of this relay."""
+    with open(os.path.join(recorded, name + ".json"), encoding="utf-8") as f:
+        want = json.load(f)
+    offset = want["reloads"]["ignored"] - got["reloads"]["ignored"]
+    if offset not in (0, 1):
+        return 0
+    got["reloads"]["ignored"] += offset
+    if both and want["reloads"]["applied"] - got["reloads"]["applied"] in (0, 1):
+        got["reloads"]["applied"] = want["reloads"]["applied"]
+        if want["snapshot"] - got["snapshot"] in (0, 1):
+            got["snapshot"] = want["snapshot"]
+    return offset
+
+
 def emit(recorded, out, name, got):
     with open(os.path.join(recorded, name + ".json"), encoding="utf-8") as f:
         old = f.read()
@@ -146,7 +173,8 @@ class Relay:
 def life(binary, work, recorded, out):
     relay = Relay(binary, work)
     try:
-        got = until("the first pass", lambda: (i := info(relay.ops))["flagSources"]["passes"] >= 1 and i, relay.proc)
+        got = applied(1, relay.proc, relay.ops)
+        offset = settle(recorded, "fresh", got)
         emit(recorded, out, "fresh", got)
         for state, name, text in [
             ("changed", "f.yaml", FLAG_B), ("invalid", "f.yaml", "on: [unclosed\n"), ("repaired", "f.yaml", FLAG_A),
@@ -160,12 +188,17 @@ def life(binary, work, recorded, out):
                 os.remove(os.path.join(relay.files, name))
             else:
                 write(relay.files, name, text)
-            got = relay.passed(before["flagSources"]["passes"])
+            def settled(after):
+                answer = relay.passed(after)
+                answer["reloads"]["ignored"] += offset
+                return answer
+
+            got = settled(before["flagSources"]["passes"])
             # a pass that met a file being written says so until the next one: a few more passes, then the answer counts
             for _ in range(3):
                 if same(recorded, state, got):
                     break
-                got = relay.passed(got["flagSources"]["passes"])
+                got = settled(got["flagSources"]["passes"])
             emit(recorded, out, state, got)
     finally:
         relay.stop()
@@ -174,7 +207,9 @@ def life(binary, work, recorded, out):
 def one(binary, work, recorded, out, name, **setup):
     relay = Relay(binary, work, **setup)
     try:
-        got = until("the first pass", lambda: (i := info(relay.ops))["flagSources"]["passes"] >= 1 and i, relay.proc)
+        two = setup.get("two", False)
+        got = applied(2 if two else 1, relay.proc, relay.ops)
+        settle(recorded, name, got, both=two)
         emit(recorded, out, name, got)
     finally:
         relay.stop()
