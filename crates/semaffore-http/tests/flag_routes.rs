@@ -1008,3 +1008,29 @@ async fn the_forms_follow_the_flag_set_across_loads() {
     let third = Snapshot::after(&second, vec![public]);
     assert!(!Arc::ptr_eq(&made, &of(&third)), "no key any more");
 }
+
+/// `anonymous` is read like any other attribute: the one of the enrichment wins over the request's.
+#[tokio::test]
+async fn an_enrichment_that_says_anonymous_wins_over_the_request() {
+    let flags = r"
+anon:
+  variations: {on: true, off: false}
+  targeting:
+    - {query: 'anonymous eq true', variation: on}
+  defaultRule: {variation: off}
+";
+    for (enrichment, want) in [(json!({}), false), (json!({"anonymous": true}), true)] {
+        let mut relay = Relay::on(flags);
+        let settings = Arc::get_mut(&mut relay.state.settings).expect("not shared yet");
+        settings.context_enrichment = Arc::new(enrichment.as_object().cloned().unwrap_or_default());
+        let request = Request::post("/ofrep/v1/evaluate/flags/anon")
+            .header("x-api-key", key())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"context":{"targetingKey":"u1","anonymous":false}}"#,
+            ))
+            .expect("request");
+        let answer = relay.send(request).await;
+        assert_eq!(answer.json()["value"], json!(want), "{enrichment}");
+    }
+}

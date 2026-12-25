@@ -106,3 +106,22 @@ fn the_merged_attributes_are_one_map_with_the_enrichment_on_top() {
         assert_eq!(got, want, "{request} {enrichment}");
     }
 }
+
+/// The attribute a flag's `bucketingKey` names is read like any other: the one of the enrichment wins.
+#[test]
+fn the_bucketing_key_is_read_from_the_enrichment_over_the_request() {
+    let text = r"
+split:
+  bucketingKey: team
+  variations: {on: true, off: false}
+  defaultRule: {percentage: {on: 100, off: 0}}
+";
+    let flags = semaffore_testhelpers::flags(text).unwrap().0;
+    let flag = PreparedFlag::new(flags["split"].clone(), &Queries::for_flags(flags.values()));
+    // the request's key is empty, which a flag that splits users cannot use
+    for (enrichment, want) in [("{}", "SdkDefault"), (r#"{"team":"a"}"#, "on")] {
+        let ctx = context(r#"{"team":""}"#, enrichment);
+        let outcome = evaluate(&flag, "split", &ctx, EvalInputs::new(&Fixed, &Bob));
+        assert_eq!(outcome.variation, want, "{enrichment}");
+    }
+}
