@@ -12,9 +12,9 @@ pub mod validate;
 
 pub use engine::{
     COSTLY_NODES, COSTLY_STEPS, Clock, Context, ErrorCode, EvalInputs, Outcome, Reason, RuleCost,
-    RuleFailure, RuleKind, evaluate,
+    RuleFailure, RuleKind, evaluate, evaluate_folding,
 };
 pub use prepared::PreparedFlag;
 pub use queries::Queries;
-pub use semaffore_rules::SegmentStatus;
+pub use semaffore_rules::{Folds, SegmentStatus};
 pub use validate::{FindingKind, FlagFinding, validate_flag_file};

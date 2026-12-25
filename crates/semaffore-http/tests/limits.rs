@@ -19,6 +19,7 @@ mod rows {
         DEFAULT_DRAIN, IDLE_TIMEOUT, Limits, READ_HEADER_TIMEOUT, READ_TIMEOUT, WRITE_TIMEOUT,
         serve_any, speaks_http,
     };
+    use semaffore_testhelpers::capture_logs;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::oneshot;
@@ -1084,5 +1085,40 @@ mod rows {
         }
         drop(server.stop);
         server.task.await.expect("ends");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_hard_stop_tells_the_requests_in_flight_of_all_connections() {
+        let logs = capture_logs();
+        let (entered, mut handlers) = tokio::sync::mpsc::unbounded_channel();
+        let router = routes().route(
+            "/held",
+            get(move || {
+                let _ = entered.send(());
+                pending::<&'static str>()
+            }),
+        );
+        let server = start_with(router, Limits::ops(false, Duration::from_secs(1))).await;
+        let mut done = connect(server.address).await;
+        done.write_all(HEADERS.as_bytes()).await.expect("write");
+        let mut held = Vec::new();
+        for _ in 0..3 {
+            let mut client = connect(server.address).await;
+            client
+                .write_all(b"GET /held HTTP/1.1\r\nHost: x\r\n\r\n")
+                .await
+                .expect("write");
+            handlers.recv().await.expect("the handler runs");
+            held.push(client);
+        }
+        drop(server.stop);
+        server.task.await.expect("ends");
+        drop(held);
+        assert_eq!(
+            logs.lines_with("in_flight_requests=3"),
+            1,
+            "{}",
+            logs.text()
+        );
     }
 }

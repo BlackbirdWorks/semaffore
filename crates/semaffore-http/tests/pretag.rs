@@ -928,3 +928,33 @@ async fn a_304_from_the_memo_has_the_bulk_span_without_a_count_of_evaluations() 
         assert_eq!(got, vec![("AllFlagsState".to_owned(), want)], "{name}");
     }
 }
+
+#[tokio::test]
+async fn a_request_holds_no_count_of_the_relay_snapshot_while_its_body_arrives() {
+    let relay = relay_with(FLAGS, DEFAULT_BULK_TAG_MEMO);
+    let owners = |registry: &Registry| Arc::strong_count(&registry.load());
+    let before = owners(&relay.state.registry);
+    let during = Arc::new(Mutex::new(0));
+    let (registry, seen) = (Arc::clone(&relay.state.registry), Arc::clone(&during));
+    let body = futures_util::stream::once(async move {
+        *seen.lock().unwrap_or_else(PoisonError::into_inner) = Arc::strong_count(&registry.load());
+        Ok::<_, std::convert::Infallible>(VIP)
+    });
+    let request = Request::builder()
+        .header("x-api-key", key(KEY_ONE))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from_stream(body))
+        .expect("request");
+    let response = evaluate_bulk(
+        State(relay.state.clone()),
+        Uri::from_static("/ofrep/v1/evaluate/flags"),
+        None,
+        request,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        *during.lock().unwrap_or_else(PoisonError::into_inner),
+        before
+    );
+}

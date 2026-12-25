@@ -502,3 +502,40 @@ async fn the_host_of_a_timed_exchange_is_the_one_of_its_request() {
         "{told:?}"
     );
 }
+
+/// A read that its caller gives up on (the start bound) is timed too, with no status.
+#[tokio::test]
+async fn an_exchange_that_is_given_up_is_timed() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let told = Arc::new(Told::default());
+    let pass = PassTrace::default();
+    pass.calls().set(Arc::<Told>::clone(&told));
+    let source = source(&format!("http://127.0.0.1:{port}"), "")
+        .await
+        .with_pass_trace(pass);
+    // the read is dropped once the server has the request in front of it
+    let asked = async {
+        let (mut stream, _) = silent.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut chunk = [0; 1024];
+        while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+            let read = tokio::io::AsyncReadExt::read(&mut stream, &mut chunk)
+                .await
+                .unwrap();
+            assert!(read > 0, "the request ended early");
+            request.extend_from_slice(&chunk[..read]);
+        }
+        stream
+    };
+    tokio::select! {
+        answered = source.read("f.json") => panic!("the server answered nothing: {answered:?}"),
+        _stream = asked => {}
+    }
+    assert_eq!(
+        *told.0.lock().unwrap(),
+        [format!(
+            "Http {{ method: \"GET\", status: None, scheme: \"http\", host: \"127.0.0.1\", port: Some({port}) }}"
+        )]
+    );
+}

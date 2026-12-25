@@ -52,8 +52,9 @@ pub trait Node: Send + Sync + 'static {
 pub enum Sent {
     /// The answer of the node, or the failure of the call.
     Answer(Result<Vec<ValkeyValue>, GlideError>),
-    /// The node said that the slot is elsewhere (`MOVED`, `ASK`): the request is for another node.
-    Redirected,
+    /// The node said that a slot is elsewhere (`MOVED`, `ASK`): the commands it said so of are for another node.
+    /// The answer as it came, the replies of the other commands with it.
+    Redirected(Result<Vec<ValkeyValue>, GlideError>),
 }
 
 /// One primary: its connection, and whether it is down.
@@ -131,7 +132,7 @@ impl<N: Node> Shard<N> {
             answer = self.node.send(pipeline) => {
                 unanswered.0 = None;
                 if redirected(&answer) {
-                    Sent::Redirected
+                    Sent::Redirected(answer)
                 } else {
                     Sent::Answer(answer)
                 }
@@ -457,11 +458,17 @@ async fn slots(client: &Client) -> Result<Vec<(u16, u16, Address)>, GlideError> 
 
 /// Did the node say that the slot is elsewhere?
 fn redirected(answer: &Result<Vec<ValkeyValue>, GlideError>) -> bool {
-    let moved = |code: &str| matches!(code, "MOVED" | "ASK");
     match answer {
-        Ok(values) => values
-            .iter()
-            .any(|v| matches!(v, ValkeyValue::ServerError(e) if moved(e.err_code()))),
+        Ok(values) => values.iter().any(is_redirect),
         Err(err) => reply_code(err).as_deref().is_some_and(moved),
     }
+}
+
+/// Is the reply one command's `MOVED` or `ASK`?
+pub(super) fn is_redirect(value: &ValkeyValue) -> bool {
+    matches!(value, ValkeyValue::ServerError(e) if moved(e.err_code()))
+}
+
+fn moved(code: &str) -> bool {
+    matches!(code, "MOVED" | "ASK")
 }
