@@ -117,13 +117,11 @@ impl StoreWait {
 
 /// Has a segment store that the served flag sets need no outcome of its first dial yet?
 fn awaits_stores(snapshot: &Snapshot) -> bool {
-    let public = snapshot.public();
-    snapshot.sets().chain(public.iter()).any(|set| {
-        set.segments
-            .iter()
-            .chain(set.flag_segments.values())
-            .any(|handle| handle.0.awaiting_first_dial())
-    })
+    // the public flag set serves the segments of keyless sets, which are among these
+    snapshot
+        .sets()
+        .filter_map(|set| set.segments.as_ref())
+        .any(|handle| handle.0.awaiting_first_dial())
 }
 
 /// Does a flag that the in-process providers read wait for the first load of its snapshot segments? It only counts:

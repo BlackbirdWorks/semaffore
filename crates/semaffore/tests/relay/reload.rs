@@ -1855,7 +1855,7 @@ async fn a_due_step_of_a_shared_flag_file_is_advanced_once() {
     let one = registry.resolve(KEY).unwrap();
     let two = registry.resolve(&other_key).unwrap();
     assert!(
-        Arc::ptr_eq(&one.flags["f"], &two.flags["f"]),
+        Arc::ptr_eq(&one.flags["f"].prepared, &two.flags["f"].prepared),
         "advanced once"
     );
 }

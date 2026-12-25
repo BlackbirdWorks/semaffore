@@ -147,7 +147,7 @@ impl<'a> State<'a> {
                 .set
                 .flags
                 .iter()
-                .map(move |(key, flag)| (key, flag, state))
+                .map(move |(key, entry)| (key, &entry.prepared, state))
         })
     }
 
@@ -269,7 +269,7 @@ impl Difference {
         let mut found = Self::default();
         for (key, flag, state) in State::flags(new) {
             let after = state.told(key, flag);
-            let held = old.and_then(|old| Some(old.told(key, old.set.flags.get(key)?)));
+            let held = old.and_then(|old| Some(old.told(key, &old.set.flags.get(key)?.prepared)));
             found.put(key, (held, Some(after)));
         }
         for (key, flag, state) in State::flags(old) {
@@ -454,7 +454,7 @@ pub(crate) fn tell_dated(
             }
             let side = |at| ToldFlag {
                 at: Some(at),
-                ..state.told(key, flag)
+                ..state.told(key, &flag.prepared)
             };
             let (before, after) = (side(from), side(now));
             difference

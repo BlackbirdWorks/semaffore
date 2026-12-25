@@ -367,12 +367,12 @@ fn usage(meter: &Meter, status: &Arc<Status>) {
 /// The segment counts by connection, read from the flag sets that are served. No request waits for it.
 fn segment_counts(registry: &Registry) -> BTreeMap<String, ConnectionCounts> {
     let snapshot = registry.load();
-    connection_counts(snapshot.sets().flat_map(|set| {
-        set.segments
-            .iter()
-            .chain(set.flag_segments.values())
-            .map(|handle| &handle.0)
-    }))
+    connection_counts(
+        snapshot
+            .sets()
+            .filter_map(|set| set.segments.as_ref())
+            .map(|handle| &handle.0),
+    )
 }
 
 type Count = fn(&ConnectionCounts) -> u64;

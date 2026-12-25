@@ -532,9 +532,9 @@ fn shared_flags(flags: Flags, queries: &Queries, (before, now): (&FlagMap, i128)
                 .filter(|held| held.flag().same_definition(&flag));
             let shared = held.map_or_else(
                 || Arc::new(PreparedFlag::new_at(flag, queries, now)),
-                Arc::clone,
+                |held| Arc::clone(&held.prepared),
             );
-            (key, shared)
+            (key, shared.into())
         })
         .collect()
 }
@@ -546,8 +546,8 @@ fn advanced_flags(flags: &FlagMap, now: i128) -> FlagMap {
         .map(|(key, flag)| {
             let next = flag
                 .advanced(now)
-                .map_or_else(|| Arc::clone(flag), Arc::new);
-            (key.clone(), next)
+                .map_or_else(|| Arc::clone(&flag.prepared), Arc::new);
+            (key.clone(), next.into())
         })
         .collect()
 }
@@ -4753,7 +4753,7 @@ impl Loader {
         for (file, file_queries) in parts {
             queries.merge(file_queries.as_ref());
             for (key, flag) in file.iter() {
-                flags.insert(key.clone(), Arc::clone(flag));
+                flags.insert(key.clone(), flag.clone());
             }
         }
         // a collect fills the map nodes that the inserts left half empty

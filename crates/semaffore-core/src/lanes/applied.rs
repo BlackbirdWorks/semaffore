@@ -19,7 +19,10 @@ fn flags_of(old: &FlagMap, new: &FlagMap, flags: &mut Changes) {
     for (key, flag) in new {
         match old.get(key) {
             None => flags.created = flags.created.saturating_add(1),
-            Some(held) if !Arc::ptr_eq(held, flag) && held != flag => {
+            Some(held)
+                if !Arc::ptr_eq(&held.prepared, &flag.prepared)
+                    && held.prepared != flag.prepared =>
+            {
                 flags.updated = flags.updated.saturating_add(1);
             }
             Some(_) => {}

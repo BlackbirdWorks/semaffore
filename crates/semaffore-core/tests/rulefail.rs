@@ -74,7 +74,7 @@ fn load(name: &str, yaml: &str, failures: &Arc<RuleFailureLog>) -> FlagSetState 
             Arc::new(
                 flags
                     .into_iter()
-                    .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries))))
+                    .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries)).into()))
                     .collect(),
             ),
             Arc::new(queries),

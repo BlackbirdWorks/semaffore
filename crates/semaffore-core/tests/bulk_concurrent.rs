@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
-use semaffore_core::evaluation::evaluate_many_in;
+use semaffore_core::evaluation::{evaluate_many_in, evaluate_one_in};
 use semaffore_core::poll::Waiter;
 use semaffore_core::segments::{
     BreakerTuning, CallBound, Command, ConnStates, FileId, LookupSpec, Normalize, Reply,
@@ -173,6 +173,38 @@ async fn the_lookups_of_several_keyless_sets_are_waited_for_at_once() {
             .map(|(flag, outcome)| format!("{flag}={}", outcome.variation))
             .collect();
         assert_eq!(got.join(" "), case.want, "{}", case.name);
+    }
+}
+
+/// The public set of one keyless set shares its flags, that of several has one entry for each flag: either way the flag
+/// is answered from the segments of the set it comes from, alone and in a bulk.
+#[tokio::test]
+async fn a_flag_of_the_public_set_asks_the_segments_of_its_own_set() {
+    for names in [&SETS[..1], &SETS[..]] {
+        let sets: Vec<FlagSetState> = names
+            .iter()
+            .map(|name| {
+                let store = MemoryStore::new();
+                let key = default_key("", &format!("s-{name}"), Layout::Set);
+                store.put_set(&key, &["alice"]);
+                set_over(name, Arc::new(store), CallBound::default())
+            })
+            .collect();
+        let public = Snapshot::new(sets).public().unwrap();
+        let context = Context {
+            key: "alice".to_owned(),
+            ..Context::default()
+        };
+        let mut span = Child::default();
+        for name in names {
+            let flag = format!("f-{name}");
+            let one = evaluate_one_in(&public, &flag, &context, &Fixed, &mut span).await;
+            assert_eq!(one.unwrap().variation, "on", "{flag} of {}", names.len());
+            assert!(public.segments_of(&flag).is_some(), "{flag}");
+        }
+        let all = evaluate_many_in(&public, &BTreeSet::new(), &context, &Fixed, &mut span).await;
+        assert_eq!(all.len(), names.len());
+        assert!(all.iter().all(|(_, outcome)| outcome.variation == "on"));
     }
 }
 

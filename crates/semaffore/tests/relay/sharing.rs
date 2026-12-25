@@ -134,7 +134,7 @@ async fn the_public_set_of_one_keyless_set_shares_its_flags() {
         assert_eq!(keys, case.want, "{}", case.name);
         assert_eq!(public.flags.get("f"), first.flags.get("f"), "{}", case.name);
         assert!(
-            Arc::ptr_eq(&public.flags["f"], &first.flags["f"]),
+            Arc::ptr_eq(&public.flags["f"].prepared, &first.flags["f"].prepared),
             "{}: the flag is not copied",
             case.name
         );
@@ -201,7 +201,10 @@ async fn a_flag_set_of_several_files_serves_each_key_from_the_last_file_that_def
     }
     // a flag file named by two sets is held once: both point at the same flag
     let (one, two) = (set_of(&rig, KEY_ONE), set_of(&rig, KEY_TWO));
-    assert!(Arc::ptr_eq(&one.flags["g"], &two.flags["g"]));
+    assert!(Arc::ptr_eq(
+        &one.flags["g"].prepared,
+        &two.flags["g"].prepared
+    ));
     rig.stop().await;
 }
 

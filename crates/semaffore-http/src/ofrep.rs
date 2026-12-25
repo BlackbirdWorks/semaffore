@@ -436,21 +436,22 @@ async fn evaluate_in_span<'a>(
         headers,
         ctx,
     } = asked;
-    let outcome = match set {
-        Some(set) => {
-            evaluation::evaluate_one_in(set, flag_key, ctx, &*state.clock, &mut span).await
-        }
+    // the one search for the flag
+    let found = set.and_then(|set| Some((set, set.flags.get(flag_key)?)));
+    let outcome = match found {
+        Some((set, entry)) => Some(
+            evaluation::evaluate_entry_in(set, (flag_key, entry), ctx, &*state.clock, &mut span)
+                .await,
+        ),
         None => None,
     };
     if let Some(outcome) = outcome.as_ref().filter(|o| o.reason != Reason::Error) {
         describe_evaluation(&mut span, flag_key, outcome);
-        // the flag is searched again only for what a span that records is given
         if span.is_on() {
             state.settings.span_entries.record_flag(
                 &mut span,
                 headers,
-                set.and_then(|set| set.flags.get(flag_key))
-                    .map(|prepared| prepared.flag()),
+                found.map(|(_, entry)| entry.flag()),
                 outcome,
             );
         }
