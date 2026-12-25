@@ -2202,7 +2202,20 @@ impl Blocks {
             .unwrap_or_else(|_| panic!("{what}: no block"))
             .unwrap_or_else(|| panic!("{what}: the stream ended"))
     }
+
+    /// The next block that is no heartbeat.
+    async fn next_event(&mut self, what: &str) -> String {
+        loop {
+            let block = self.next(what).await;
+            if block != HEARTBEAT {
+                return block;
+            }
+        }
+    }
 }
+
+/// The block that keeps a quiet stream open.
+const HEARTBEAT: &str = ": heartbeat\n\n";
 
 /// Whether the stream ends with nothing more on it, up to a far bound.
 async fn ends(mut blocks: Blocks) -> bool {
@@ -2240,8 +2253,10 @@ fn replace_file(path: &std::path::Path, text: &str) {
 
 /// The next event of the stream of each relay, the same on both: its id.
 async fn sse_alike(streams: &mut [Blocks], what: &str) -> String {
-    let go = streams[0].next(what).await;
-    let ours = streams[1].next(what).await;
+    let [go, ours] = [
+        streams[0].next_event(what).await,
+        streams[1].next_event(what).await,
+    ];
     assert_eq!(ours, go, "{what}");
     assert!(go.contains("refetchEvaluation"), "{what}: {go}");
     go.lines()
@@ -2275,6 +2290,9 @@ async fn sockets_told(sockets: &mut [WebSocket], what: &str, flag: &str) {
 async fn both_relays_stream_changes_alike() {
     stream_changes_alike(false).await;
 }
+
+/// How far ahead the scheduled step of a comparison lies: the limit for both relays to load the file that holds it.
+const SCHEDULE_LEAD_SECS: i64 = 30;
 
 /// The same with in-process evaluation on: a WebSocket message holds the definitions, in the form such a client gets
 /// them, also of a flag with a segment and of one with a number that it would read wrongly.
@@ -2647,27 +2665,28 @@ async fn stream_changes_alike(in_process: bool) {
     }
     assert_eq!(refusals[1], refusals[0], "WebSocket refusals");
 
-    // a relay that loads the file after its date has passed stamps the change and has no step left to tell: the run is
-    // made again with a fresh date until both loaded it in time
-    let mut in_time = false;
-    for _ in 0..3 {
-        let due =
-            jiff::Timestamp::from_second(jiff::Timestamp::now().as_second().saturating_add(12))
-                .unwrap();
-        replace_file(
-            &flags,
-            &format!(
-                "f:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: {due}\n      defaultRule: {{variation: b}}\n{}",
-                others(2)
-            ),
-        );
-        in_time = !sse_alike(&mut streams, "change").await.contains('~');
-        sockets_alike(&mut sockets, "change").await;
-        if in_time {
-            break;
-        }
-    }
-    assert!(in_time, "the file was never loaded ahead of its date");
+    // the one step that depends on the wall clock: both relays are processes of their own, so no date can be given to
+    // them. Each step below is waited for as its message; the date only has to lie ahead when both relays load the file
+    let due = jiff::Timestamp::from_second(
+        jiff::Timestamp::now()
+            .as_second()
+            .saturating_add(SCHEDULE_LEAD_SECS),
+    )
+    .unwrap();
+    replace_file(
+        &flags,
+        &format!(
+            "f:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: {due}\n      defaultRule: {{variation: b}}\n{}",
+            others(2)
+        ),
+    );
+    // a relay that loads the file after its date stamps the change itself and has no step left to tell
+    let change = sse_alike(&mut streams, "change").await;
+    assert!(
+        !change.contains('~'),
+        "the file was not loaded ahead of its date"
+    );
+    sockets_alike(&mut sockets, "change").await;
     let last_id = sse_alike(&mut streams, "scheduled date").await;
     assert!(last_id.contains('~'), "the date has a stamp: {last_id}");
     sockets_alike(&mut sockets, "scheduled date").await;
@@ -2696,11 +2715,7 @@ async fn stream_changes_alike(in_process: bool) {
         audience.put(&["alice", "bob"]);
         let mut told = Vec::new();
         for blocks in &mut streams {
-            let mut block = blocks.next("snapshot members").await;
-            while block == ": heartbeat\n\n" {
-                block = blocks.next("snapshot members").await;
-            }
-            told.push(block);
+            told.push(blocks.next_event("snapshot members").await);
         }
         assert_eq!(told[1], told[0], "snapshot members");
         assert!(told[0].contains("refetchEvaluation"), "{}", told[0]);
