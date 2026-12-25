@@ -279,41 +279,6 @@ fn a_value_that_does_not_read_is_told_in_the_words_of_semaphore() {
             SIZE,
         ),
         (
-            "collector: {maxInFlightSize: banana}",
-            "server.collector.maxInFlightSize",
-            SIZE,
-        ),
-        (
-            "collector: {maxInFlightSize: 100}",
-            "server.collector.maxInFlightSize",
-            UNTEXT,
-        ),
-        (
-            "collector: {maxInFlightSize: -1}",
-            "server.collector.maxInFlightSize",
-            UNTEXT,
-        ),
-        (
-            "collector: {maxInFlightSize: -1MiB}",
-            "server.collector.maxInFlightSize",
-            SIZE,
-        ),
-        (
-            "collector: {maxInFlightSize: \"0.5B\"}",
-            "server.collector.maxInFlightSize",
-            SIZE,
-        ),
-        (
-            "collector: {maxInFlightSize: 1PiB}",
-            "server.collector.maxInFlightSize",
-            SIZE,
-        ),
-        (
-            "collector: {maxInFlightSize: 9000000TiB}",
-            "server.collector.maxInFlightSize",
-            SIZE,
-        ),
-        (
             "inProcessEvaluation: {maxInlinedSegmentSize: {bytes: x}}",
             "server.inProcessEvaluation.maxInlinedSegmentSize.bytes",
             SIZE,
@@ -344,6 +309,27 @@ fn a_value_that_does_not_read_is_told_in_the_words_of_semaphore() {
     ] {
         let want = vec![format!("yaml: {path}: {reason}")];
         assert_eq!(refusals(&format!("  {server}")), want, "{server}");
+    }
+}
+
+/// A size that is not applied here is refused where semaphore refuses it.
+#[test]
+fn the_size_in_flight_that_is_not_applied_is_still_checked() {
+    const UNTEXT: &str = "invalid size: write it as a string such as \"64KiB\"";
+    const SIZE: &str =
+        "invalid size: expected a size such as \"64KiB\", with a fraction only above the byte";
+    for (value, reason) in [
+        ("banana", SIZE),
+        ("100", UNTEXT),
+        ("-1", UNTEXT),
+        ("-1MiB", SIZE),
+        ("\"0.5B\"", SIZE),
+        ("1PiB", SIZE),
+        ("9000000TiB", SIZE),
+    ] {
+        let server = format!("  collector: {{maxInFlightSize: {value}}}");
+        let want = vec![format!("yaml: server.collector.maxInFlightSize: {reason}")];
+        assert_eq!(refusals(&server), want, "{value}");
     }
 }
 
