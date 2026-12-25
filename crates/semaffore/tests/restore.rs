@@ -3042,61 +3042,66 @@ fn listed(status: &Status) -> Vec<String> {
     keys
 }
 
-/// Two files of one place name one flag set (semaphore keeps the last good content of each file, `unit.good` and
-/// `lastGood`): when the winner goes while the flag file of the other does not parse, what the other served before is
-/// served again. Content read under API keys is never served without one.
-#[tokio::test]
-async fn a_file_that_lost_its_name_keeps_its_own_last_good_content() {
-    struct Case {
-        name: &'static str,
-        /// Whether the file that loses has its API key at first, and whether it has one when the winner goes.
-        keyed: (bool, bool),
-        /// The winner has no API key.
-        public_winner: bool,
-        /// The loser is given its key again before the winner goes.
-        again: bool,
-        /// The flags behind the key of the loser and without a key, once the winner is gone.
-        want: (&'static [&'static str], &'static [&'static str]),
-    }
-    let cases = [
-        Case {
+/// One way for two files of one name to lose their winner.
+struct LostName {
+    name: &'static str,
+    /// Whether the file that loses has its API key at first, and whether it has one when the winner goes.
+    keyed: (bool, bool),
+    /// The winner has no API key.
+    public_winner: bool,
+    /// The loser is given its key again before the winner goes.
+    again: bool,
+    /// The flags behind the key of the loser and without a key, once the winner is gone.
+    want: (&'static [&'static str], &'static [&'static str]),
+}
+
+const fn lost_name_cases() -> [LostName; 5] {
+    [
+        LostName {
             name: "keyed, as it was",
             public_winner: false,
             again: false,
             keyed: (true, true),
             want: (&["lo-flag"], &[]),
         },
-        Case {
+        LostName {
             name: "public, as it was",
             public_winner: false,
             again: false,
             keyed: (false, false),
             want: (&[], &["lo-flag"]),
         },
-        Case {
+        LostName {
             name: "read under its key, public now",
             public_winner: false,
             again: false,
             keyed: (true, false),
             want: (&[], &[]),
         },
-        Case {
+        LostName {
             name: "read under its key, public for a while",
             keyed: (true, false),
             public_winner: false,
             again: true,
             want: (&[], &[]),
         },
-        Case {
+        LostName {
             name: "keyed, the winner public",
             keyed: (true, true),
             public_winner: true,
             again: false,
             want: (&["lo-flag"], &[]),
         },
-    ];
+    ]
+}
+
+/// Two files of one place name one flag set (semaphore keeps the last good content of each file, `unit.good` and
+/// `lastGood`): when the winner goes while the flag file of the other does not parse, what the other served before is
+/// served again. Content read under API keys is never served without one.
+#[tokio::test]
+async fn a_file_that_lost_its_name_keeps_its_own_last_good_content() {
     let (winner_key, key) = (set_key(), loser_key());
-    for case in cases {
+    for case in lost_name_cases() {
         let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
         put(&files, "lo.yaml", &flag_named("lo-flag"));
         put(&files, "hi.yaml", &flag_named("hi-flag"));
