@@ -2124,23 +2124,24 @@ impl Tree {
 impl ConfigError {
     /// Read `T` from the bootstrap file through the same tree, with the loader's extra rules.
     pub(crate) fn read_bootstrap<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
-        Self::read_config(text, false, true)
+        Self::read_config(text, schema::BOOTSTRAP, false, true)
     }
 
     /// Read `T` from a flag set file or document; `None` for a text without a document.
     pub(crate) fn read_yaml<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
-        Self::read_config(text, false, false)
+        Self::read_config(text, schema::FLAG_SET_DOCUMENT, false, false)
     }
 
     /// As [`ConfigError::read_yaml`] for a flag set file, which semaphore reads one document of.
     pub(crate) fn read_set_file<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
-        Self::read_config(text, true, false)
+        Self::read_config(text, schema::SET_FILE, true, false)
     }
 
     /// Every refusal is a reading error with its reason, the path to the node and its
-    /// place, never a value. The path is told whole, as semaphore tells it: only a check cuts it.
+    /// place, never a value.
     fn read_config<T: de::DeserializeOwned>(
         text: &str,
+        schema: &'static schema::Node,
         loose_tail: bool,
         bootstrap: bool,
     ) -> Result<Option<T>, Self> {
@@ -2154,11 +2155,12 @@ impl ConfigError {
             | Self::Many(_)) => other,
         })?;
         tree.bootstrap = bootstrap;
+        tree.schema = Some(schema);
         tree.deserializer()
             .map(|reader| {
                 let at = tree.place(reader.id);
                 T::deserialize(reader)
-                    .map_err(|error| told_fault(error.at(at).marked(), bootstrap, None))
+                    .map_err(|error| told_fault(error.at(at).marked(), bootstrap, tree.schema))
             })
             .transpose()
     }

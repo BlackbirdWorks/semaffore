@@ -63,7 +63,7 @@ pub(super) struct Standing<'a> {
 }
 
 impl<'a> Standing<'a> {
-    pub(super) fn new(lost: &'a BTreeSet<String>, flags: &'a BTreeMap<String, Flag>) -> Self {
+    pub(super) const fn new(lost: &'a BTreeSet<String>, flags: &'a BTreeMap<String, Flag>) -> Self {
         Self {
             lost,
             flags,

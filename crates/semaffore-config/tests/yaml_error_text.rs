@@ -56,8 +56,8 @@ fn an_unknown_key_is_named() {
     assert!(err.to_string().contains("zzUnknown"), "{err}");
 }
 
-/// Below a free-form block the start tells the whole path, as semaphore; a check tells no key of the owner's data,
-/// and keeps the reason.
+/// Below a free-form block neither the start nor a check names a key of the owner's data, and both keep the reason.
+/// Where no such key stands on the way, the path is told whole.
 #[test]
 fn a_bad_value_in_a_free_form_block_keeps_its_reason() {
     struct Case {
@@ -70,7 +70,7 @@ fn a_bad_value_in_a_free_form_block_keeps_its_reason() {
         Case {
             name: "context enrichment",
             text: "version: 2\nevaluation: {contextEnrichment: {team: {ids: [a, ~]}}}\n",
-            start: "yaml: evaluation.contextEnrichment.team.ids[1]: empty list entry at line 2 column 50",
+            start: "yaml: evaluation.contextEnrichment.team: empty list entry at line 2 column 50",
             check: &[
                 "yaml: evaluation.contextEnrichment.team: empty list entry at line 2 column 50",
             ],
@@ -78,10 +78,18 @@ fn a_bad_value_in_a_free_form_block_keeps_its_reason() {
         Case {
             name: "client block",
             text: "version: 2\nconnections: {control: {type: s3, bucket: b, client: {team: {ids: [a, ~]}}}}\n",
-            start: "yaml: connections.control.client.team.ids[1]: empty list entry at line 2 column 71",
+            start: "yaml: connections.control.client: empty list entry at line 2 column 71",
             check: &[
                 "yaml: connections.control.client: empty list entry at line 2 column 71",
                 "yaml: connections.control: missing field `region` at line 2 column 24",
+            ],
+        },
+        Case {
+            name: "a list directly under context enrichment",
+            text: "version: 2\nevaluation: {contextEnrichment: {ids: [a, ~]}}\n",
+            start: "yaml: evaluation.contextEnrichment.ids[1]: empty list entry at line 2 column 43",
+            check: &[
+                "yaml: evaluation.contextEnrichment.ids[1]: empty list entry at line 2 column 43",
             ],
         },
     ];
