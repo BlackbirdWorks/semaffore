@@ -15,7 +15,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use semaffore_config::ApiKey;
-use semaffore_core::cache::{SetRecord, SnapshotCache};
+use semaffore_core::cache::{ObjectRecord, SetRecord, SnapshotCache, set_id};
 use semaffore_core::lanes::{Gather, LaneOut};
 use semaffore_core::loader::{
     DefaultSet, Loader, LoaderConfig, LoaderStats, ReloadedPlaces, SetSource,
@@ -102,6 +102,10 @@ struct Double {
     panic_read: Mutex<Option<&'static str>>,
     /// The flag set source names `sets/x.yaml` by its key, not the folder.
     keyed_source: AtomicBool,
+    /// Every `HeadObject` says nothing, as a store that answers it with an error.
+    unseen_heads: AtomicBool,
+    /// The listing of this prefix never answers.
+    hang_list: Mutex<Option<&'static str>>,
 }
 
 /// Held by a hung listing of a double with `hold_drop`.
@@ -150,6 +154,8 @@ impl Double {
             throttled: Mutex::new(None),
             panic_read: Mutex::new(None),
             keyed_source: AtomicBool::new(false),
+            unseen_heads: AtomicBool::new(false),
+            hang_list: Mutex::new(None),
             files: Mutex::new(files),
             dates: Mutex::new(BTreeMap::new()),
             lists: watch::channel(0).0,
@@ -280,6 +286,9 @@ impl Source for Double {
                 self.parked.send_modify(|n| *n = n.saturating_add(1));
                 std::future::pending::<()>().await;
             }
+            if self.unseen_heads.load(Ordering::SeqCst) {
+                return (Err(SourceError::Unseen { down: false }), false);
+            }
             let found = self.list(key).await.map(|mut found| {
                 found.retain(|o| o.key == key);
                 found
@@ -298,6 +307,14 @@ impl Source for Double {
 
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
+            let held = *self
+                .hang_list
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if held == Some(prefix) {
+                self.parked.send_modify(|n| *n = n.saturating_add(1));
+                std::future::pending::<()>().await;
+            }
             let throttled = *self
                 .throttled
                 .lock()
@@ -8086,5 +8103,89 @@ async fn what_names_a_file_publicly_is_told_by_the_kind_of_naming() {
     let rig = Rig::start(&[Arc::clone(&double)]);
     rig.passes(1).await;
     assert_eq!(asked(&double, "f.yaml"), 2, "read for each");
+    rig.stopped().await;
+}
+
+/// The `flags` block that names one file of [`BLOCK_PLACE`] by its key.
+fn block_of_one_key() -> DefaultSet {
+    let mut block = block_of_one_file();
+    for entry in &mut block.sources {
+        entry.key = entry.prefix.take().map(|prefix| format!("{prefix}f.yaml"));
+    }
+    block
+}
+
+/// semaphore `Consumer.expire`: the copy of a block that the start bound cut is gone. A later pass whose `HeadObject`
+/// says nothing and whose read fails does not bring it back.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cut_block_that_names_a_key_stays_cut_while_the_store_does_not_answer() {
+    let (a, cache) = restored_block_of(block_of_one_key).await;
+    a.gated.store(true, Ordering::SeqCst);
+    let looks = a.lists().saturating_add(1);
+    let rig = Rig::start_from(
+        &[Arc::clone(&a)],
+        &[],
+        Some(Box::new(cache)),
+        Some(block_of_one_key()),
+    );
+    rig.status.bootstrapped();
+    a.listed(looks).await;
+    assert_eq!(rig.serves("default"), Some(1), "before the bound");
+    assert!(!start_bound_falls(&rig.status));
+    assert_eq!(rig.serves("default"), None, "after the bound");
+    rig.passes(1).await;
+
+    a.unseen_heads.store(true, Ordering::SeqCst);
+    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(|| SourceError::failed("down"));
+    a.gate.add_permits(100);
+    rig.schedule.tick();
+    rig.passes(2).await;
+    assert_eq!(rig.serves("default"), None, "no answer");
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+
+    a.unseen_heads.store(false, Ordering::SeqCst);
+    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    a.gate.add_permits(100);
+    rig.schedule.tick();
+    rig.passes(3).await;
+    assert_eq!(rig.serves("default"), Some(1), "the store answers");
+    rig.stopped().await;
+}
+
+/// A copy that was saved while `prefix: team` also took `team-secret/`: once the flag set file is read, what is of
+/// another folder is not served, also while the folder is not listed yet.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_set_drops_the_files_beside_its_folder_before_the_folder_is_listed() {
+    let object = |key: &str, text: &str| ObjectRecord {
+        connection: "c0".to_owned(),
+        key: key.to_owned(),
+        body: Arc::from(text.as_bytes()),
+        modified: None,
+        segments: false,
+    };
+    let record = SetRecord {
+        name: "x".to_owned(),
+        connection: "c0".to_owned(),
+        id: set_id(Some(("c0", "sets/x.yaml"))),
+        api_keys: Vec::new(),
+        objects: vec![
+            object("team/a.yaml", ONE),
+            object("team-secret/b.yaml", &ONE.replace("one:", "other:")),
+        ],
+        modified: None,
+        definition: None,
+    };
+    let cache = Saved {
+        names: watch::channel(Vec::new()).0,
+        records: watch::channel(Vec::new()).0,
+        restores: vec![Arc::new(record)],
+    };
+    let a = Double::new("name: x\npublic: true\nflags:\n  - prefix: team\n", ONE);
+    *a.hang_list.lock().unwrap_or_else(PoisonError::into_inner) = Some("team/");
+    let rig = Rig::start_from(&[Arc::clone(&a)], &[0], Some(Box::new(cache)), None);
+    rig.status.bootstrapped();
+    a.parked().await;
+    assert_eq!(rig.serves("x"), Some(1));
     rig.stopped().await;
 }

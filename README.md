@@ -263,9 +263,14 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   stood in (a file of the new block not yet listed or read) records none, so it is not restored: after a restart the set
   starts as without a copy until a pass reads it. The settings of the connections are not compared. semaphore restores
   the copy without this check.
-- A `cacheDir` copy of the flag set of a flag set file that was written by v0.2.0 or earlier can hold what a `prefix:`
-  without a slash took from a sibling folder. The copy does not say what it was read by, so it is restored, and served
-  until the folder is listed once. Remove `cacheDir` when you upgrade if that matters.
+- A `prefix:` without a slash is now a folder, so an upgrade drops some of what `cacheDir` holds: a copy of the flag set
+  of the `flags` block that was saved under such a prefix is not restored, and a restored flag set of a flag set file
+  loses what was taken from a sibling folder once that flag set file is read. The copy does not say what it was read by,
+  so until then (while the store does not give the flag set file) it is served whole. Remove `cacheDir` when you upgrade
+  if that matters.
+- A public flag set whose flag set file has a problem that is known before its files are read (a prefix that cannot be
+  listed, for one) reads for itself what a flag set with API keys read from the same object; semaphore reads nothing for
+  it.
 - A SIGHUP that arrives while flag sets are still being restored from `cacheDir` at the start is applied when the restore
   ends. Once the restore has run for the pass timeout (the larger of five minutes and five polling intervals), it stops
   waiting for segment stores; reading the copy and parsing its files are not bounded by that time. Until the restore ends

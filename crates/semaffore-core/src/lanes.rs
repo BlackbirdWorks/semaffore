@@ -207,7 +207,8 @@ pub enum Coverage {
 /// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum Missed {
-    /// A place, or a request that the limit refused: the pass failed.
+    /// A place, or a read that the request limit refused: the pass failed. A listing of an entry that the limit
+    /// refused is told like any entry ([`Missed::Entries`]), as in semaphore.
     #[default]
     Place,
     /// Only entries of flag sets could not be listed.
@@ -1172,6 +1173,27 @@ impl Gather {
             public.retain(|(_, name)| slots.told_restored.insert(name.clone()));
             tell_public(public);
         });
+        drop(slots);
+    }
+
+    /// Whether the start bound cut the `flags` block and nothing of it was read since.
+    pub(crate) fn block_cut(&self) -> bool {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        slots.cut.is_some()
+    }
+
+    /// The restored flag set `id` serves `state` from now on; none when nothing of its copy is left.
+    pub(crate) fn narrow_ghost(&self, id: &str, state: Option<FlagSetState>) {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(at) = slots.ghosts.iter().position(|ghost| ghost.id == id) else {
+            return;
+        };
+        if let (Some(state), Some(ghost)) = (state, slots.ghosts.get_mut(at)) {
+            ghost.entry.state = Some(state);
+        } else {
+            slots.ghosts.remove(at);
+        }
+        self.serve(&mut slots, None, |_, _, _| {});
         drop(slots);
     }
 

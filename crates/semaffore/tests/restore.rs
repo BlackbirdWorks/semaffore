@@ -2833,3 +2833,16 @@ async fn a_public_flag_set_turned_keyed_keeps_serving_through_a_failed_flag_file
         assert!(snapshot.public().is_none(), "{pass}: behind the keys");
     }
 }
+
+/// The lane of the `flags` block is given every saved flag set of the bootstrap file and of flag set files; only its own
+/// copy can be said not to be restored.
+#[tokio::test]
+async fn a_restored_default_flag_set_is_not_told_as_refused_for_the_other_copies() {
+    let (files, cache) = source(false);
+    lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+    run(&files, &cache, "d/g.yaml").await;
+    let logs = capture_logs();
+    run(&files, &cache, "d/g.yaml").await;
+    let told = "was read under other sources or segments";
+    assert_eq!(logs.lines_with(told), 0, "{}", logs.text());
+}

@@ -1511,6 +1511,8 @@ pub struct Loader {
     listing: Listing,
     // what was restored for the flag sets, until their place says they are gone
     restored_records: HashMap<String, Arc<SetRecord>>,
+    /// The merge of a lane of [`Loader::into_lanes`]: a restored copy that changes within a pass is told to it.
+    gather: std::sync::Weak<Gather>,
     // a connection has several places, and two of them may use one name: what was saved is a lane's own only once its
     // listing shows the flag set file
     unclaimed: Unlisted,
@@ -1672,6 +1674,7 @@ impl Loader {
             revoked_names: BTreeMap::new(),
             restored: HashMap::new(),
             restored_records: HashMap::new(),
+            gather: std::sync::Weak::new(),
             unclaimed: HashMap::new(),
             listing: Listing::Read,
             found_set_files: None,
@@ -1769,7 +1772,11 @@ impl Loader {
         });
         let lanes = configs
             .into_iter()
-            .map(|(place, key)| self.lane_of(key, place))
+            .map(|(place, key)| {
+                let mut lane = self.lane_of(key, place);
+                lane.gather = Arc::downgrade(&gather);
+                lane
+            })
             .collect();
         (gather, lanes)
     }
@@ -1880,7 +1887,8 @@ impl Loader {
                 LaneKey::Default(_) => record.connection == BOOTSTRAP_CONNECTION,
                 LaneKey::Source(spec) => record.connection == spec.connection,
             };
-            let Some(record) = under_keys(&key, record).filter(|_| mine) else {
+            // only a copy of this place is judged: the others are not said to be refused
+            let Some(record) = mine.then(|| under_keys(&key, record)).flatten() else {
                 continue;
             };
             let record = &record;
@@ -2032,6 +2040,76 @@ impl Loader {
         self.served.insert(record.name.clone(), state);
         self.restored_records
             .insert(record.name.clone(), Arc::clone(record));
+    }
+
+    /// Forget what was restored for the flag set `name`: its content and the copies of its files.
+    fn forget_copy(&mut self, name: &str) {
+        let Some(record) = self.restored_records.remove(name) else {
+            return;
+        };
+        for object in &record.objects {
+            let id = (object.connection.clone(), object.key.clone());
+            self.flag_files.remove(&id);
+            self.segment_files.remove(&id);
+            self.segment_bodies.remove(&id);
+            self.segment_digests.remove(&id);
+        }
+        self.served.remove(name);
+        self.served_objects.remove(name);
+        self.served_files.remove(name);
+        self.served_place.remove(name);
+        self.modified.remove(name);
+        self.good.remove(name);
+        self.segment_ids.remove(name);
+        self.built_segments.remove(name);
+    }
+
+    /// The start bound cut the `flags` block: its restored copy is gone for good (semaphore `Consumer.expire`), so a
+    /// later pass that the store does not answer cannot serve it again.
+    fn forget_cut_copy(&mut self) {
+        let block = matches!(self.lane_key(), Some(LaneKey::Default(_)));
+        if !block
+            || self.restored_records.is_empty()
+            || !self.gather.upgrade().is_some_and(|g| g.block_cut())
+        {
+            return;
+        }
+        let names: Vec<String> = self.restored_records.keys().cloned().collect();
+        for name in &names {
+            self.forget_copy(name);
+        }
+        self.published = None;
+    }
+
+    /// A restored flag set whose flag set file is read now loses the files that only a `prefix:` without its slash
+    /// takes: they are of another folder, so they are not served while the folder is listed.
+    async fn narrow_restored(&mut self, defs: &[SetDef]) {
+        for def in defs.iter().filter(|def| !def.cached) {
+            let Some(record) = self.restored_records.get(&def.name) else {
+                continue;
+            };
+            if record.id != set_id(def.file.as_ref().map(|(c, k)| (c.as_str(), k.as_str()))) {
+                continue;
+            }
+            let mut narrowed = SetRecord::clone(record);
+            narrowed
+                .objects
+                .retain(|object| !beside_folder(def, object));
+            if narrowed.objects.len() == record.objects.len() {
+                continue;
+            }
+            let narrowed = Arc::new(narrowed);
+            let (_waits, give_up) = watch::channel(false);
+            let mut built = RebuiltSets::until(give_up);
+            let rebuilt = self.rebuild(&narrowed, &mut built).await;
+            self.forget_copy(&def.name);
+            if let Some(rebuilt) = &rebuilt {
+                self.take_over(&narrowed, rebuilt);
+            }
+            if let Some(gather) = self.gather.upgrade() {
+                gather.narrow_ghost(&narrowed.id, rebuilt.map(|rebuilt| rebuilt.state));
+            }
+        }
     }
 
     /// What an entry named the last time it was listed, else what was restored for it.
@@ -5909,6 +5987,7 @@ impl Loader {
         // a pass that was abandoned or panicked never handed this on
         self.listed_entry = Listed::Nothing;
         self.found_set_files = None;
+        self.forget_cut_copy();
         self.incomplete = false;
         self.missed = Missed::Entries;
         self.round.begin();
@@ -5922,6 +6001,7 @@ impl Loader {
         if let Some(report) = self.keep_published(failures).await {
             return report;
         }
+        self.narrow_restored(&defs).await;
         self.forget_keyed(&defs);
         self.public_names = self.public_names_of(&defs).await;
         self.forget_places(self.places_of(&defs));
@@ -6020,6 +6100,32 @@ fn undefined_in(
 /// before the copy: the keys of its `flags` block replace the saved ones before anything is served, and what was saved
 /// for key holders is not served without a key, only a pass may make the set public. A copy read under other `sources`
 /// or `segments` is not restored: a key added with that change must not read the old files.
+/// Whether `object` is no file of the folder that an entry of `def` names, and was taken only because a prefix was
+/// once matched as a string (`team` took `team-secret/`).
+fn beside_folder(def: &SetDef, object: &ObjectRecord) -> bool {
+    let entries = if object.segments {
+        &def.segment_entries
+    } else {
+        &def.entries
+    };
+    let here =
+        |entry: &&Entry| *entry.connection.as_ref().unwrap_or(&def.connection) == object.connection;
+    let named = entries.iter().filter(here).any(|entry| {
+        entry.key.as_ref() == Some(&object.key)
+            || entry
+                .prefix
+                .as_ref()
+                .is_some_and(|prefix| object.key.starts_with(prefix.as_str()))
+    });
+    !named
+        && entries.iter().filter(here).any(|entry| {
+            entry
+                .prefix
+                .as_ref()
+                .is_some_and(|prefix| object.key.starts_with(prefix.trim_end_matches('/')))
+        })
+}
+
 fn under_keys(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> {
     let mut record = Arc::clone(record);
     if let LaneKey::Default(default) = key
