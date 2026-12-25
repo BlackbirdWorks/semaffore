@@ -534,7 +534,7 @@ or a store that does not answer.
 What `check` does not tell:
 
 - At most 20 faults and 20 broken rules of one flag, definition or file are told (of a flag set file, its flag set
-  rules together); a line says when there are more.
+  rules together), and 20 repeated keys of a file; a line says when there are more.
 - A flag with a value that does not decode is not judged by the rules. A segment definition is judged, but not by the
   rules of the refused value. Of the key settings of a flag set file, none are judged when `apiKeys` or `public` does not
   decode.

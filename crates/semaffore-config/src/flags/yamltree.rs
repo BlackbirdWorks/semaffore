@@ -1680,6 +1680,7 @@ impl Tree {
     /// that can hold a secret where a key name stands.
     fn drop_repeated_hiding(&mut self, hidden: bool) -> Vec<String> {
         let mut told = Vec::new();
+        let mut more = false;
         // each step once, with the one above it: a long name is not copied for everything below it
         let mut steps: Vec<(Option<usize>, Step)> = Vec::new();
         let mut open: Vec<(Id, Option<usize>)> =
@@ -1706,6 +1707,8 @@ impl Tree {
                             kept.push((*key, *value));
                             inner.push((*value, Some(steps.len())));
                             steps.push((above, Step::Key(*key)));
+                        } else if told.len() == MAX_FAULTS {
+                            more = true;
                         } else {
                             let line = self.place(*key).0;
                             let path = self.path_of(&steps, above, (*key, hidden));
@@ -1720,6 +1723,7 @@ impl Tree {
             }
             open.extend(inner.into_iter().rev());
         }
+        told.extend(more.then(|| "more faults are not told".to_owned()));
         told
     }
 

@@ -258,6 +258,7 @@ async fn a_store_that_never_answers_delays_no_other_connection_and_stop_ends_the
     assert_eq!(silent.set_reads(), 1, "one round of a connection at a time");
     stop.send_replace(true);
     until("stop ends the holder", || task.is_finished()).await;
+    task.await.expect("the holder exits without a panic");
 }
 
 #[tokio::test]

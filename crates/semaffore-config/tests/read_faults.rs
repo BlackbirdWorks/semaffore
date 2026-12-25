@@ -1,6 +1,6 @@
 //! How much `read_faults` tells of one definition and of one flag.
 
-use semaffore_config::{Flags, SegmentsDocument};
+use semaffore_config::{Bootstrap, Flags, SegmentsDocument};
 
 struct Case {
     name: &'static str,
@@ -39,4 +39,15 @@ fn read_faults_of_one_entry_are_bounded_and_say_so() {
             case.name
         );
     }
+}
+
+#[test]
+fn the_repeated_keys_of_a_file_are_cut_at_twenty() {
+    let text = "version: 2\n".repeat(31);
+    let faults = Bootstrap::read_faults(&text);
+    let mut want: Vec<String> = (2..22)
+        .map(|line| format!("version: the key is written twice at line {line}"))
+        .collect();
+    want.push("more faults are not told".to_owned());
+    assert_eq!(faults, want);
 }
