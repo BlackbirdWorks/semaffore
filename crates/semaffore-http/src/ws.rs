@@ -120,7 +120,31 @@ pub fn message(difference: &Difference) -> Result<String, serde_json::Error> {
 
 impl Broadcaster {
     /// Queue `change` for the clients of its flag set. It waits for none of them.
-    fn publish(&self, change: &Change) {
+    ///
+    /// ```
+    /// use semaffore_core::changes::{Change, ConfigIdentity, Difference};
+    /// use semaffore_core::state::{FlagSetState, Snapshot};
+    /// use semaffore_http::ws::Broadcaster;
+    ///
+    /// let set = FlagSetState::shared(
+    ///     "a".to_owned(),
+    ///     Vec::new(),
+    ///     Default::default(),
+    ///     "1".to_owned(),
+    ///     Default::default(),
+    /// );
+    /// let snapshot = Snapshot::new(vec![set]);
+    /// let identity: ConfigIdentity = snapshot.identity(&snapshot.public().expect("public"));
+    /// let broadcaster = Broadcaster::default();
+    /// broadcaster.publish(&Change {
+    ///     flag_set: "a".to_owned(),
+    ///     difference: Difference::default(),
+    ///     identity,
+    ///     removed: false,
+    /// });
+    /// assert_eq!(broadcaster.clients(), 0);
+    /// ```
+    pub fn publish(&self, change: &Change) {
         let Some(group) = self.groups.get(&change.flag_set) else {
             return;
         };
@@ -385,8 +409,9 @@ impl Connection {
     }
 
     async fn run(&mut self, notices: &mut broadcast::Receiver<Notice>, floor: u64) -> End {
-        let mut pings = tokio::time::interval(PING_INTERVAL);
-        pings.tick().await;
+        let start = Instant::now();
+        let first = start.checked_add(PING_INTERVAL).unwrap_or(start);
+        let mut pings = tokio::time::interval_at(first, PING_INTERVAL);
         let mut silent_at = pong_due();
         loop {
             let next = tokio::select! {
