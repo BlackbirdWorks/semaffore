@@ -206,7 +206,8 @@ impl Loader {
         for lane in &lanes {
             found.extend(lane.findings().await);
         }
-        let told: BTreeSet<ObjectId> = lanes.iter().flat_map(Self::told_files).collect();
+        let told: BTreeSet<(FileKind, ObjectId)> =
+            lanes.iter().flat_map(Self::told_files).collect();
         for lane in &lanes {
             found.extend(lane.audit(&told).await);
             for (file, reason) in &lost_names {
@@ -227,7 +228,7 @@ impl Loader {
     }
 
     /// The flags and segments files whose faults the pass of this lane told.
-    fn told_files(&self) -> impl Iterator<Item = ObjectId> {
+    fn told_files(&self) -> impl Iterator<Item = (FileKind, ObjectId)> {
         let explained = |(name, problem): (&String, &Problem)| {
             let files = self.collapsed.get(name).filter(|files| !files.is_empty());
             files.map_or_else(
@@ -245,7 +246,6 @@ impl Loader {
             .flat_map(explained)
             .flatten()
             .filter(|(of, _)| matches!(of, FileKind::Flags | FileKind::Segments))
-            .map(|(_, id)| id)
     }
 
     /// Where a flag set file of this lane writes the claim it lost.
@@ -406,7 +406,7 @@ impl Loader {
 
     /// Everything wrong with each flag set of this lane, read on its own: a pass stops at the first fault of a flag set
     /// file and reads nothing that a refused one names. `told` are the named files whose faults the pass has told.
-    async fn audit(&self, told: &BTreeSet<ObjectId>) -> BTreeSet<Finding> {
+    async fn audit(&self, told: &BTreeSet<(FileKind, ObjectId)>) -> BTreeSet<Finding> {
         let mut found = BTreeSet::new();
         if let Some(block) = &self.cfg.default_set {
             let entries = |list: &'static str, entries: &[Entry]| {
@@ -438,7 +438,11 @@ impl Loader {
         found
     }
 
-    async fn audit_set(&self, set: &ObjectId, told: &BTreeSet<ObjectId>) -> Vec<Finding> {
+    async fn audit_set(
+        &self,
+        set: &ObjectId,
+        told: &BTreeSet<(FileKind, ObjectId)>,
+    ) -> Vec<Finding> {
         let Some(text) = self.text_of(FileKind::Set, set).await else {
             return Vec::new();
         };
@@ -540,7 +544,7 @@ impl Loader {
         set: Option<&ObjectId>,
         own: &str,
         entries: Vec<(EntryAt, Entry)>,
-        told: &BTreeSet<ObjectId>,
+        told: &BTreeSet<(FileKind, ObjectId)>,
     ) -> Vec<Finding> {
         let mut found = Vec::new();
         let mut files: Vec<(FileKind, ObjectId)> = Vec::new();
@@ -606,9 +610,6 @@ impl Loader {
         let mut definitions = Vec::new();
         let mut places = Vec::new();
         for (of, id) in &files {
-            if set == Some(id) {
-                continue;
-            }
             found.extend(self.named_file(id, *of, set, told).await);
             if *of == FileKind::Segments
                 && let Some(text) = self.text_of(*of, id).await
@@ -662,9 +663,9 @@ impl Loader {
         id: &ObjectId,
         of: FileKind,
         set: Option<&ObjectId>,
-        told: &BTreeSet<ObjectId>,
+        told: &BTreeSet<(FileKind, ObjectId)>,
     ) -> Vec<Finding> {
-        let faults = if told.contains(id) {
+        let faults = if told.contains(&(of, id.clone())) {
             Vec::new()
         } else if let Err(error) = require_yaml(&id.1) {
             vec![error.to_string()]

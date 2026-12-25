@@ -51,3 +51,48 @@ fn the_repeated_keys_of_a_file_are_cut_at_twenty() {
     want.push("more faults are not told".to_owned());
     assert_eq!(faults, want);
 }
+
+/// A value that does not decode hides only the rules that depend on it, not every rule of the mapping it is in.
+#[test]
+fn a_refused_value_hides_only_the_rules_that_depend_on_it() {
+    struct Case {
+        definition: &'static str,
+        told: &'static str,
+        hidden: &'static str,
+    }
+    let cases = [
+        Case {
+            definition: "{name: a, connection: m, mode: lookup, lru: {maxEntries: 0, shards: []}}",
+            told: "segments[0].lru.maxEntries: must be at least 1",
+            hidden: "segments[0].lru:",
+        },
+        Case {
+            definition: "{name: a, connection: m, mode: [bad], lru: {maxEntries: 0}}",
+            told: "segments[0].lru.maxEntries: must be at least 1",
+            hidden: "applies to lookup mode only",
+        },
+        Case {
+            definition: "{name: a, connection: m, version: {interval: 5s, key: [bad]}}",
+            told: "segments[0].version.key:",
+            hidden: "needs a key",
+        },
+        Case {
+            definition: "{name: a, connection: m, version: {value: v, key: k, interval: []}}",
+            told: "value and key are mutually exclusive",
+            hidden: "not a duration",
+        },
+    ];
+    for case in cases {
+        let text = format!(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {}\n",
+            case.definition
+        );
+        let faults = SegmentsDocument::read_faults(&text).join("\n");
+        assert!(faults.contains(case.told), "{}: {faults}", case.definition);
+        assert!(
+            !faults.contains(case.hidden),
+            "{}: {faults}",
+            case.definition
+        );
+    }
+}

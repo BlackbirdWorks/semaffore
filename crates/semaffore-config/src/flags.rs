@@ -570,9 +570,17 @@ fn definition_rules(
         .iter()
         .filter_map(|fault| fault.split_once(": "))
         .filter_map(|(path, _)| path.split_once("]."))
-        .map(|(_, field)| field.split(['.', '[']).next().unwrap_or(field))
+        .map(|(_, below)| below)
         .collect();
-    let lost = |field: &str| refused.contains(&field);
+    let top = |path: &str| path.split(['.', '[']).next().unwrap_or_default().to_owned();
+    let lost = |field: &str| refused.iter().any(|path| top(path) == field);
+    // a refused value, or one around it: a rule beside it still stands
+    let within = |rule: &str| {
+        refused.iter().any(|path| {
+            rule.strip_prefix(path)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+        })
+    };
     let (rules, more) = definition.faults(index);
     let mut lines: Vec<String> = rules
         .into_iter()
@@ -582,12 +590,21 @@ fn definition_rules(
             };
             let below = path.strip_prefix(&own).unwrap_or(path);
             let below = below.strip_prefix('.').unwrap_or(below);
-            let field = below.split(['.', '[']).next().unwrap_or(below);
+            let field = top(below);
+            let field = field.as_str();
+            // the elements of a list with a refused one move up: none of its rules is told
+            let gone = if field == "members" {
+                lost(field)
+            } else {
+                within(below)
+            };
             // without its connection a definition reads as a static one, without its mode as a snapshot one
             let by_absence = (below.is_empty() && (lost("connection") || lost("members")))
                 || (field == "layout" && lost("mode"))
+                || (below == "lru" && lost("mode"))
+                || (below == "version.interval" && within("version.key"))
                 || (lost("connection") && !matches!(field, "name" | "members"));
-            (!lost(field) && !by_absence).then(|| at_line(tree.line_in(part, below), &error))
+            (!gone && !by_absence).then(|| at_line(tree.line_in(part, below), &error))
         })
         .collect();
     if more {

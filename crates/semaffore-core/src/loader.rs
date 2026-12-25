@@ -410,7 +410,7 @@ const fn invalid(reason: String) -> (ProblemKind, String) {
 }
 
 /// What a file of a problem holds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum FileKind {
     /// A flag set file.
     Set,
