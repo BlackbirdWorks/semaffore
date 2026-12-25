@@ -43,6 +43,8 @@ struct Store {
     /// Listings of the flag set files and listings of folders that reached the store.
     set_listings: AtomicU64,
     folder_listings: AtomicU64,
+    /// Folder listings never answer.
+    hang_folders: AtomicBool,
 }
 
 impl Store {
@@ -169,6 +171,9 @@ impl Source for Shared {
         Box::pin(async move {
             self.0.lists.fetch_add(1, Ordering::SeqCst);
             self.0.folder_listings.fetch_add(1, Ordering::SeqCst);
+            if self.0.hang_folders.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
             self.0.allowed(folder)?;
             let mut entries: Vec<ObjectInfo> = lock(&self.0.objects)
                 .iter()
@@ -222,6 +227,7 @@ struct Rig {
     loader: semaffore_testhelpers::Steps,
     registry: Arc<Registry>,
     clock: Clock,
+    status: Arc<Status>,
 }
 
 impl Rig {
@@ -253,17 +259,19 @@ impl Rig {
             }],
             default_set: None,
         };
+        let status = Arc::new(Status::new());
         let loader = semaffore_testhelpers::Steps::new(Loader::new(
             config,
             sources,
             Arc::clone(&registry),
-            Arc::new(Status::new()),
+            Arc::clone(&status),
         ));
         Self {
             store: Arc::clone(store),
             loader,
             registry,
             clock,
+            status,
         }
     }
 
@@ -987,6 +995,33 @@ async fn a_key_that_cannot_be_asked_for_refuses_the_flag_set_file() {
         rig.pass().await;
         assert_eq!(log.lines_with(problem), 1, "{name}: {}", log.text());
     }
+}
+
+/// semaphore `listFolder`: the folder listing of the first pass carries the start deadline like every other request;
+/// the pass ends at it.
+#[tokio::test]
+async fn a_folder_listing_that_hangs_is_cut_at_the_start_bound() {
+    let store = Store::paged(1000);
+    let keys = store.flag_files("team/", 2);
+    store.set("a", &keys);
+    store.hang_folders.store(true, Ordering::SeqCst);
+    let mut rig = Rig::new(&store, None);
+    let status = Arc::clone(&rig.status);
+    let bound = async {
+        while store.folder_listings.load(Ordering::SeqCst) == 0 {
+            tokio::task::yield_now().await;
+        }
+        status.end_first_pull_at_bound();
+    };
+    // ends the row if the pass outlasts the bound
+    let pass = tokio::time::timeout(Duration::from_secs(20), rig.pass());
+    let (passed, ()) = tokio::join!(pass, bound);
+    assert!(passed.is_ok(), "the pass waits for the folder listing");
+    // every request after the deadline is given up too: the next pass reads the files
+    assert_eq!(rig.flags(), 0);
+    store.hang_folders.store(false, Ordering::SeqCst);
+    rig.pass().await;
+    assert_eq!(rig.flags(), 2);
 }
 
 /// Go `resolveLoc`: an empty `key` or `prefix` is one that is not set.

@@ -203,7 +203,8 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   the bound from its first pass. The bound
   is the polling interval, at least 5 s and at most 30 s (30 s with the default interval of 60 s), and is not a setting of
   its own. semaphore reads several files at once; this relay reads them one after another, so several files that hang
-  delay one pass by the bound each, once. A read whose bound is over while 8 reads still run is not started.
+  delay a pass by
+  the bound each, again at every pass that asks for them anew. A read whose bound is over while 8 reads still run is not started.
 - A `flags` block whose `prefix:` entry the store refuses to list is counted as a failed pass, listed in
   `incompleteSources` and named by the entry in `invalid`; semaphore counts a pass, lists no incomplete source and names
   the `flags` section.

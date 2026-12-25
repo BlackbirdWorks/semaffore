@@ -261,7 +261,12 @@ impl Loader {
             if all(&scan.seen) {
                 break;
             }
-            let outcome = source.list_folder(folder, scan.token.as_deref()).await;
+            let request = source.list_folder(folder, scan.token.as_deref());
+            let outcome = if self.starting.on {
+                super::cut::until_bound(&self.status, request).await
+            } else {
+                request.await
+            };
             match outcome {
                 Ok(page) => {
                     self.round.paid_part();
