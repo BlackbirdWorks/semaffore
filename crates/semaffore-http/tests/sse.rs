@@ -255,7 +255,7 @@ async fn a_stream_hands_the_listener_a_cut_that_resolves_when_its_key_is_revoked
     let cut = response
         .extensions()
         .get::<CutWrite>()
-        .and_then(CutWrite::take);
+        .map(CutWrite::signal);
     let mut cut = cut.expect("a stream has a cut");
     let previous = rig.state.registry.load();
     let same = vec![

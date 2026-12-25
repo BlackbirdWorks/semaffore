@@ -161,13 +161,16 @@ impl Live {
 
 /// A write that the client holds back is cut as soon as its access ends (semaphore `DisconnectRevoked`).
 fn cut_on_revocation(registry: &Arc<Registry>, stream: &OpenStream) -> CutWrite {
-    let mut publications = registry.watch_publications();
     let (registry, allowed) = (Arc::clone(registry), stream.access());
-    CutWrite::new(async move {
-        // looked at first: what was published since the request was admitted counts
-        while allowed(&registry.load()) {
-            if publications.changed().await.is_err() {
-                return std::future::pending().await;
+    CutWrite::new(move || {
+        let (registry, allowed) = (Arc::clone(&registry), allowed.clone());
+        async move {
+            // watched before the look: what was published since the request was admitted counts
+            let mut publications = registry.watch_publications();
+            while allowed(&registry.load()) {
+                if publications.changed().await.is_err() {
+                    return std::future::pending().await;
+                }
             }
         }
     })

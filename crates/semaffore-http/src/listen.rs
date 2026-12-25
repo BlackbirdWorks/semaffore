@@ -11,10 +11,10 @@ use std::num::NonZeroUsize;
 use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
-use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll, ready};
 use std::time::Duration;
 
+use arc_swap::ArcSwapOption;
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{HeaderValue, StatusCode, Version, header};
 use axum::response::Response;
@@ -723,33 +723,36 @@ pub struct Streamed;
 /// is reset. An answer that writes freely ends through its body. semaphore does the same with a write deadline in the
 /// past, when the access of a caller ends.
 ///
-/// The future is polled only while a write waits, and is kept until the connection moves on: it should hold nothing
-/// that has to be given back when the answer ends.
+/// The listener makes the future it waits on with [`CutWrite::signal`]. It is polled only while a write waits, and is
+/// kept until the connection moves on: it should hold nothing that has to be given back when the answer ends.
 ///
 /// ```
+/// use futures_util::FutureExt as _;
 /// use semaffore_http::listen::CutWrite;
 ///
-/// let cut = CutWrite::new(std::future::pending());
-/// assert!(cut.take().is_some());
-/// assert!(cut.take().is_none(), "the listener takes it once");
+/// let cut = CutWrite::new(|| std::future::ready(()));
+/// assert!(cut.signal().now_or_never().is_some());
 /// ```
 #[derive(Clone)]
-pub struct CutWrite(Arc<Mutex<Option<CutSignal>>>);
+pub struct CutWrite(Arc<dyn Fn() -> CutSignal + Send + Sync>);
 
 /// The future of a [`CutWrite`].
 type CutSignal = Pin<Box<dyn Future<Output = ()> + Send>>;
 
 impl CutWrite {
-    /// Cut once `signal` resolves.
+    /// Cut once a future of `signal` resolves.
     #[must_use]
-    pub fn new(signal: impl Future<Output = ()> + Send + 'static) -> Self {
-        Self(Arc::new(Mutex::new(Some(Box::pin(signal)))))
+    pub fn new<F>(signal: impl Fn() -> F + Send + Sync + 'static) -> Self
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        Self(Arc::new(move || Box::pin(signal())))
     }
 
-    /// The signal, for the one that waits on it.
-    #[must_use]
-    pub fn take(&self) -> Option<Pin<Box<dyn Future<Output = ()> + Send>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    /// A signal of its own, for the one that waits on it. A future is not [`Sync`], as the extensions of an answer have
+    /// to be, so the answer carries what makes it.
+    pub fn signal(&self) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        (self.0)()
     }
 }
 
@@ -1240,7 +1243,7 @@ struct Requests {
     /// The listener closed a connection that was handed over.
     cut: AtomicBool,
     /// HTTP/1.1: the [`CutWrite`] of the answer that is [`Streamed`], until the socket takes it.
-    cut_write: Mutex<Option<CutSignal>>,
+    cut_write: ArcSwapOption<CutWrite>,
     /// The socket is closed.
     closed: AtomicBool,
     /// The socket of a listener that serves streams, so it can close a connection that was handed over whatever its
@@ -1264,7 +1267,7 @@ impl Requests {
             streamed: AtomicBool::new(false),
             writer: AtomicWaker::new(),
             cut: AtomicBool::new(false),
-            cut_write: Mutex::new(None),
+            cut_write: ArcSwapOption::empty(),
             closed: AtomicBool::new(false),
             socket: OnceLock::new(),
         }
@@ -1641,10 +1644,8 @@ impl<S> Guarded<S> {
         if self.write_seen != EACH_WRITE {
             return false;
         }
-        let held = &self.requests.cut_write;
-        let taken = held.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if let Some(signal) = taken {
-            self.cut_write = Some(signal);
+        if let Some(cut) = self.requests.cut_write.swap(None) {
+            self.cut_write = Some(cut.signal());
         }
         if let Some(signal) = &mut self.cut_write
             && signal.as_mut().poll(cx).is_ready()
@@ -1982,19 +1983,13 @@ fn limit_of(
     if response.extensions().get::<Streamed>().is_none() {
         return BodyLimit::Whole(until);
     }
-    let cut = response
-        .extensions()
-        .get::<CutWrite>()
-        .and_then(CutWrite::take);
+    let cut = response.extensions().get::<CutWrite>();
     if h2 {
         set_stream_clock(StreamClock::Quiet);
-        let _ = STREAM_CUT.try_with(|cell| cell.set(cut));
+        let _ = STREAM_CUT.try_with(|cell| cell.set(cut.map(CutWrite::signal)));
         return BodyLimit::EachOverH2(each);
     }
-    *requests
-        .cut_write
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner) = cut;
+    requests.cut_write.store(cut.cloned().map(Arc::new));
     requests.write_until.store(EACH_WRITE, Ordering::Release);
     BodyLimit::EachOverH1
 }

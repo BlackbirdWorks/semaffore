@@ -587,7 +587,6 @@ fn report_to(telemetry: &Telemetry, parts: &Parts) {
     {
         metrics.observe_segment_stores(parts.segment_setup.stores.values().cloned().collect());
     }
-    tell_bounds(bounds_of(parts));
 }
 
 /// The state of the relay goes out with its metrics, when these are on.

@@ -205,6 +205,12 @@ async fn the_line_of_the_bound_names_each_unread_source_and_its_cause() {
         for part in case.want {
             assert!(bound.contains(part), "{}: {part}: {bound}", case.name);
         }
+        assert_eq!(
+            text.matches("relay: starting").count(),
+            1,
+            "{}: {text}",
+            case.name
+        );
         let start = line(&text, "relay: starting");
         for part in [
             r#""drainDelay":"0ns""#,

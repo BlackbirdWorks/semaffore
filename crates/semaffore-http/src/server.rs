@@ -333,6 +333,9 @@ struct Shared {
     streams: Option<StreamGate>,
     /// The flag configuration route is there.
     configuration: bool,
+    /// The routes of the change streams are there, over SSE and over a WebSocket.
+    sse: bool,
+    websocket: bool,
     /// The clock of the `latency` of the access log.
     clock: Arc<dyn Elapsed>,
 }
@@ -457,6 +460,9 @@ impl Shared {
             registry: None,
             streams: None,
             configuration: settings.in_process.is_some(),
+            // as `router` installs them: a stream without the limiter has no route
+            sse: settings.streams.is_some() && settings.sse.is_some(),
+            websocket: settings.streams.is_some() && settings.ws.is_some(),
             clock: Arc::clone(&settings.access_clock.0),
             version: settings
                 .version_header
@@ -624,6 +630,8 @@ where
         let mut traced = None;
         let port = Port::Main {
             configuration: shared.configuration,
+            sse: shared.sse,
+            websocket: shared.websocket,
         };
         // the panic catch of the main port (semaphore's recovery middleware): a handler that panics, while it is called or
         // while its future runs, becomes a 500 under the headers below and the process keeps serving
@@ -971,6 +979,22 @@ pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
                 .find(|stream| *stream == path),
             _ => None,
         })
+}
+
+/// Whether the main port has the route of `template`: the access log and the server span name no route of a request
+/// for one that is off.
+pub(crate) fn is_installed(
+    template: &str,
+    configuration: bool,
+    sse: bool,
+    websocket: bool,
+) -> bool {
+    match template {
+        FLAG_CONFIGURATION => configuration,
+        sse::PATH => sse,
+        ws::PATH => websocket,
+        _ => true,
+    }
 }
 
 /// The service of the main port.

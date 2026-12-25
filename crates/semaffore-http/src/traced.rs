@@ -15,8 +15,7 @@ use std::task::{Context, Poll};
 
 use crate::cleanpath;
 use crate::listen::{BodyRead, OverTls};
-use crate::server::{FLAG_CONFIGURATION, Panicked, route_template};
-use crate::{sse, ws};
+use crate::server::{Panicked, is_installed, route_template};
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{Version, header};
@@ -221,14 +220,8 @@ where
         let shown_agent = text("user-agent").map(bound);
         let start = ServerStart {
             method: &shown_method,
-            route: route_template(request.method(), &cleanpath::clean(path)).filter(|route| {
-                match *route {
-                    FLAG_CONFIGURATION => self.in_process,
-                    sse::PATH => self.sse,
-                    ws::PATH => self.websocket,
-                    _ => true,
-                }
-            }),
+            route: route_template(request.method(), &cleanpath::clean(path))
+                .filter(|route| is_installed(route, self.in_process, self.sse, self.websocket)),
             path: &shown_path,
             host: &shown_host,
             peer,

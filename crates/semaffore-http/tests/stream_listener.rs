@@ -22,7 +22,7 @@ mod rows {
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
-    use tokio::sync::{mpsc, oneshot};
+    use tokio::sync::{mpsc, oneshot, watch};
 
     const SECOND: Duration = Duration::from_secs(1);
     /// Under the ping interval of HTTP/2, so no ping crosses the mock clock.
@@ -45,7 +45,7 @@ mod rows {
         events: Arc<Mutex<Option<mpsc::Receiver<Bytes>>>>,
         dropped: Arc<Mutex<Option<oneshot::Sender<tokio::time::Instant>>>>,
         upgraded: Arc<Mutex<Option<oneshot::Sender<std::io::ErrorKind>>>>,
-        cut: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
+        cut: Arc<Mutex<Option<watch::Receiver<bool>>>>,
     }
 
     fn streamed(body: Body, mark: bool) -> Response {
@@ -73,8 +73,11 @@ mod rows {
         fn held(&self) -> Response {
             let cut = self.cut.lock().unwrap().take().expect("one request");
             let mut response = streamed(self.flood_body(), true);
-            response.extensions_mut().insert(CutWrite::new(async move {
-                let _ = cut.await;
+            response.extensions_mut().insert(CutWrite::new(move || {
+                let mut cut = cut.clone();
+                async move {
+                    let _ = cut.wait_for(|cut| *cut).await;
+                }
             }));
             response
         }
@@ -285,7 +288,7 @@ mod rows {
     #[tokio::test]
     async fn a_held_write_is_cut_by_the_signal_of_its_answer() {
         for h2 in [false, true] {
-            let (cut, signal) = oneshot::channel();
+            let (cut, signal) = watch::channel(false);
             let (dropped, mut gone) = oneshot::channel();
             let ends = Ends::default();
             *ends.cut.lock().unwrap() = Some(signal);
@@ -304,7 +307,7 @@ mod rows {
                 (Some(client), None)
             };
             assert!(gone.try_recv().is_err(), "h2 {h2}: open before the signal");
-            cut.send(()).expect("listened to");
+            cut.send(true).expect("listened to");
             // a guard against a hang only: a cut that does not happen fails here
             let ended = tokio::time::timeout(Duration::from_secs(120), gone).await;
             assert!(ended.is_ok(), "h2 {h2}: the stream was not cut");

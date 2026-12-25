@@ -190,7 +190,7 @@ impl OpenStream {
     }
 
     /// [`Self::is_allowed`] on its own: it holds no slot and no flags, so it may outlive the stream.
-    pub(crate) fn access(&self) -> impl Fn(&Snapshot) -> bool + Send + 'static {
+    pub(crate) fn access(&self) -> impl Fn(&Snapshot) -> bool + Clone + Send + Sync + 'static {
         let (key, name) = (self.key, Arc::clone(&self.set));
         move |snapshot| may_read(snapshot, key, &name)
     }
