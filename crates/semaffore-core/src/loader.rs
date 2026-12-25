@@ -61,6 +61,18 @@ use crate::source::{
 };
 use crate::state::{FlagMap, FlagSetState, Parse, Parsed, Registry, SegmentsHandle, Status};
 
+const NO_SOURCE: &str = "needs at least one source";
+
+/// Why a flag set cannot use a connection of a type with no adapter.
+fn unusable_reason(connection: &str, kind: &str) -> String {
+    format!("connection {connection:?} has type {kind:?}, which this relay cannot use")
+}
+
+/// Why an entry cannot read files of a connection.
+fn without_files_reason(connection: &str) -> String {
+    format!("connection {connection:?} is not one that holds files")
+}
+
 /// One place that holds flag set files: a connection and a prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetSource {
@@ -636,48 +648,61 @@ fn check_flags(flags: &Flags) -> Result<(), Refusal> {
 }
 
 /// What `claimsOf` and `flagspec.validateAPIKeys` refuse in a flag set file: a name that is not a valid flag set name
-/// or is the reserved `default`, key settings that are not usable and a repeated key.
-fn check_set_file(file: &SetFile, key: &str) -> Result<(), SetFault> {
+/// or is the reserved `default`, key settings that are not usable and a repeated key. Every one of them, with its key
+/// path: a load refuses the file for the first ([`check_set_file`]), a check tells all.
+fn set_file_rules(file: &SetFile, key: &str) -> Vec<(String, SetFault)> {
+    let mut faults = Vec::new();
     let name = file
         .name
         .clone()
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| stem(key));
     if !valid_name(&name) {
-        return Err(SetFault::Name(format!(
-            "the flag set name {name:?} does not match ^[a-z][a-z0-9-]{{0,62}}$"
-        )));
-    }
-    if name == "default" {
-        return Err(SetFault::Name(
-            "the flag set name \"default\" is the one of the flags section of the bootstrap file"
-                .to_owned(),
-        ));
+        let reason = format!("the flag set name {name:?} does not match ^[a-z][a-z0-9-]{{0,62}}$");
+        faults.push(("name".to_owned(), SetFault::Name(reason)));
+    } else if name == "default" {
+        let reason =
+            "the flag set name \"default\" is the one of the flags section of the bootstrap file";
+        faults.push(("name".to_owned(), SetFault::Name(reason.to_owned())));
     }
     // semaphore `validateSetKeys`: a flag set file is public only when it says so
-    if let Some(reason) = file.key_settings_fault() {
-        return Err(SetFault::Settings(reason));
-    }
+    let settings = file.key_settings_faults().into_iter();
+    faults.extend(settings.map(|(path, reason)| (path, SetFault::Settings(reason))));
     let mut first_at: BTreeMap<&str, usize> = BTreeMap::new();
-    let mut problems: Vec<String> = Vec::new();
     for (at, api_key) in file.api_keys.iter().enumerate() {
         let text = api_key.expose();
-        let path = format!("documents[0].flagSets[0].apiKeys[{at}]");
         if let Some(first) = first_at.get(text) {
-            problems.push(format!(
-                "{path}: duplicate of documents[0].flagSets[0].apiKeys[{first}]"
-            ));
+            let problem = format!(
+                "documents[0].flagSets[0].apiKeys[{at}]: duplicate of documents[0].flagSets[0].apiKeys[{first}]"
+            );
+            faults.push((format!("apiKeys[{at}]"), SetFault::Keys(problem)));
         } else {
             first_at.insert(text, at);
         }
     }
-    if !problems.is_empty() {
-        return Err(SetFault::Keys(format!(
-            "flag set: flagspec: invalid document: {}",
-            problems.join("; ")
-        )));
+    faults
+}
+
+/// The first of [`set_file_rules`]; the repeated keys are told in one text.
+fn check_set_file(file: &SetFile, key: &str) -> Result<(), SetFault> {
+    let mut faults = set_file_rules(file, key)
+        .into_iter()
+        .map(|(_, fault)| fault);
+    match faults.next() {
+        None => Ok(()),
+        // the repeated keys come last, so what follows one is another
+        Some(SetFault::Keys(first)) => {
+            let problems: Vec<String> = std::iter::once(SetFault::Keys(first))
+                .chain(faults)
+                .map(SetFault::into_text)
+                .collect();
+            Err(SetFault::Keys(format!(
+                "flag set: flagspec: invalid document: {}",
+                problems.join("; ")
+            )))
+        }
+        Some(fault) => Err(fault),
     }
-    Ok(())
 }
 
 /// The reason of bytes that are not text (semaphore: `redactDecode`, a decoder error without a line).
@@ -944,7 +969,17 @@ impl UnreadConnections {
                 let count = self.deadlined.entry(connection.to_owned()).or_default();
                 *count = count.saturating_add(1);
             }
-            Some(_) => {}
+            Some(
+                SourceError::NotFound
+                | SourceError::BadKey
+                | SourceError::TooLarge
+                | SourceError::Empty
+                | SourceError::RootUnavailable
+                | SourceError::Denied
+                | SourceError::Throttled
+                | SourceError::NotStarted
+                | SourceError::Unseen { .. },
+            ) => {}
         }
     }
 
@@ -1271,31 +1306,41 @@ fn key_problem(text: &str) -> Option<&'static str> {
     }
 }
 
-/// Why semaphore refuses the flag set file for what its entries are, before anything of them is asked for; the `flags`
-/// block of the bootstrap is no flag set file.
-fn refused_entries(def: &SetDef) -> Option<String> {
-    def.file.as_ref()?;
-    let all = || def.entries.iter().chain(&def.segment_entries);
-    if all().count() > MAX_SET_ENTRIES {
-        return Some(format!(
-            "the file lists more than {MAX_SET_ENTRIES} flag files and segments files"
-        ));
-    }
-    let prefixes = all().filter(|e| e.prefix.is_some());
-    if prefixes.count() > MAX_PREFIX_ENTRIES {
-        return Some(format!(
-            "the file has more than {MAX_PREFIX_ENTRIES} prefix entries"
-        ));
-    }
-    let flags = def.entries.iter().map(|entry| ("flags", entry));
-    let segments = def.segment_entries.iter().map(|e| ("segments", e));
-    flags.chain(segments).find_map(|(kind, entry)| {
+/// The place of one entry in a flag set file: its list and its index there.
+type EntryAt = (&'static str, usize);
+
+/// What semaphore refuses in the entries of a flag set file before anything of them is asked for, each rule with the
+/// entry that breaks it (none for a bound of the file as a whole): a load refuses the file for the first, a check tells
+/// all.
+fn entry_rules<'a>(
+    entries: impl Iterator<Item = (EntryAt, &'a Entry)> + Clone,
+) -> impl Iterator<Item = (Option<EntryAt>, String)> {
+    let many = (entries.clone().count() > MAX_SET_ENTRIES).then(|| {
+        format!("the file lists more than {MAX_SET_ENTRIES} flag files and segments files")
+    });
+    let prefixes = entries.clone().filter(|(_, e)| e.prefix.is_some()).count();
+    let over = (prefixes > MAX_PREFIX_ENTRIES)
+        .then(|| format!("the file has more than {MAX_PREFIX_ENTRIES} prefix entries"));
+    let bounds = many.into_iter().chain(over).map(|reason| (None, reason));
+    bounds.chain(entries.filter_map(|(at, entry)| {
         let problem = match (&entry.key, &entry.prefix) {
             (Some(text), None) | (None, Some(text)) => key_problem(text)?,
             (Some(_), Some(_)) | (None, None) => "each entry sets exactly one of key and prefix",
         };
-        Some(format!("{kind}: {problem}"))
-    })
+        Some((Some(at), format!("{}: {problem}", at.0)))
+    }))
+}
+
+/// Why semaphore refuses the flag set file for what its entries are; the `flags` block of the bootstrap is no flag set
+/// file.
+fn refused_entries(def: &SetDef) -> Option<String> {
+    def.file.as_ref()?;
+    let flags = def.entries.iter().enumerate();
+    let segments = def.segment_entries.iter().enumerate();
+    let all = flags
+        .map(|(at, entry)| (("flags", at), entry))
+        .chain(segments.map(|(at, entry)| (("segments", at), entry)));
+    entry_rules(all).next().map(|(_, reason)| reason)
 }
 
 /// What a flag set file is now, for what its definition may serve and claim.
@@ -1344,6 +1389,15 @@ enum SetFault {
     Keys(String),
     /// `apiKeys` and `public` are empty, missing or conflicting: the file claims nothing and is never served.
     Settings(&'static str),
+}
+
+impl SetFault {
+    fn into_text(self) -> String {
+        match self {
+            Self::Name(text) | Self::Keys(text) => text,
+            Self::Settings(text) => text.to_owned(),
+        }
+    }
 }
 
 /// How the last flag set file read went.
@@ -2984,8 +3038,7 @@ impl Loader {
         };
         self.lacks.segments = true;
         let id = (connection.to_owned(), "type".to_owned());
-        let reason =
-            format!("connection {connection:?} has type {kind:?}, which this relay cannot use");
+        let reason = unusable_reason(connection, &kind);
         if self
             .told_unusable
             .insert((set.to_owned(), connection.to_owned()))
@@ -3010,7 +3063,7 @@ impl Loader {
     fn refuse_without_files(&mut self, owner: &Owner<'_>, set: &str, connection: &str) {
         self.lacks.segments = true;
         let id = (connection.to_owned(), "files".to_owned());
-        let reason = format!("connection {connection:?} is not one that holds files");
+        let reason = without_files_reason(connection);
         let kept = self.served.contains_key(set);
         self.note_child(
             owner,
@@ -5294,8 +5347,7 @@ impl Loader {
         }
         let reason = first.or_else(|| {
             self.lacks.flag_file.then(|| {
-                "flag set: flagspec: invalid document: documents[0].flagSets[0].sources: needs at least one source"
-                    .to_owned()
+                format!("flag set: flagspec: invalid document: documents[0].flagSets[0].sources: {NO_SOURCE}")
             })
         });
         // semaphore: a flag set with an entry that could not be listed is an unusable one too

@@ -1356,6 +1356,14 @@ pub(super) struct Part {
     path: Vec<String>,
 }
 
+impl Part {
+    /// Its place in the list it is an item of.
+    fn index(&self) -> usize {
+        let step = self.path.first().map(|step| step.trim_matches(['[', ']']));
+        step.and_then(|step| step.parse().ok()).unwrap_or_default()
+    }
+}
+
 /// What decoding one [`Part`] as `T` gave.
 pub(super) struct Judged<T> {
     /// `T` read without the refused values; `None` when nothing could be read.
@@ -1593,6 +1601,126 @@ impl Tree {
     }
 }
 
+const STRAY_ALIAS: &str = "an alias names no anchor";
+
+/// The line of the first alias of `text` that names no anchor.
+fn stray_alias_line(text: &str) -> Option<usize> {
+    let mut anchors = BTreeSet::new();
+    let mut line = None;
+    let _ = Events::new(text).for_each(|event, at| {
+        match event {
+            Event::Scalar(_, _, anchor, _)
+            | Event::SequenceStart(anchor, _)
+            | Event::MappingStart(anchor, _)
+                if anchor != 0 =>
+            {
+                anchors.insert(anchor);
+            }
+            Event::Alias(anchor) if !anchors.contains(&anchor) => {
+                line = Some(at.0);
+                return Ok::<bool, Stop>(false);
+            }
+            Event::Scalar(..)
+            | Event::SequenceStart(..)
+            | Event::MappingStart(..)
+            | Event::Alias(_)
+            | Event::SequenceEnd
+            | Event::MappingEnd
+            | Event::DocumentStart
+            | Event::DocumentEnd(_)
+            | Event::StreamStart
+            | Event::StreamEnd => {}
+        }
+        Ok(true)
+    });
+    line
+}
+
+/// A refusal of a whole text as a check tells it: with the line where the library gives one that the reader drops.
+pub(super) fn whole_fault(text: &str, error: &ConfigError) -> String {
+    let told = error.to_string();
+    let line = told
+        .contains(STRAY_ALIAS)
+        .then(|| stray_alias_line(text))
+        .flatten();
+    line.map_or_else(|| told.clone(), |line| format!("line {line}: {told}"))
+}
+
+impl Tree {
+    /// Take out every key a mapping writes again, and tell each: a reader refuses the whole document for one, and a
+    /// check still judges the rest.
+    pub(super) fn drop_repeated(&mut self) -> Vec<String> {
+        let mut told = Vec::new();
+        // each step once, with the one above it: a long name is not copied for everything below it
+        let mut steps: Vec<(Option<usize>, Step)> = Vec::new();
+        let mut open: Vec<(Id, Option<usize>)> =
+            self.root.map(|id| (id, None)).into_iter().collect();
+        // an alias is a leaf here, so each node is visited once
+        while let Some((id, above)) = open.pop() {
+            let mut inner = Vec::new();
+            match self.nodes.get(id) {
+                Some(Node::Seq(items, _)) => {
+                    for (at, item) in items.iter().enumerate() {
+                        inner.push((*item, Some(steps.len())));
+                        steps.push((above, Step::Index(at)));
+                    }
+                }
+                Some(Node::Map(pairs, _)) => {
+                    let mut written = BTreeSet::new();
+                    let mut kept = Vec::with_capacity(pairs.len());
+                    for (key, value) in pairs {
+                        let Some(Node::Scalar(scalar)) = self.nodes.get(self.target(*key)) else {
+                            kept.push((*key, *value));
+                            continue;
+                        };
+                        if written.insert(scalar.text.as_str()) {
+                            kept.push((*key, *value));
+                            inner.push((*value, Some(steps.len())));
+                            steps.push((above, Step::Key(*key)));
+                        } else {
+                            let line = self.place(*key).0;
+                            let path = self.path_of(&steps, above, *key);
+                            told.push(format!("{path}: the key is written twice at line {line}"));
+                        }
+                    }
+                    if let Some(Node::Map(pairs, _)) = self.nodes.get_mut(id) {
+                        *pairs = kept;
+                    }
+                }
+                Some(Node::Open | Node::Scalar(_) | Node::Alias(_)) | None => {}
+            }
+            open.extend(inner.into_iter().rev());
+        }
+        told
+    }
+
+    /// The path of the key `key` below the steps that end at `above`, cut as every told path is.
+    fn path_of(&self, steps: &[(Option<usize>, Step)], above: Option<usize>, key: Id) -> String {
+        let name = |step: Step| match step {
+            Step::Index(at) => format!("[{at}]"),
+            Step::Key(key) => {
+                let Some(Node::Scalar(scalar)) = self.nodes.get(self.target(key)) else {
+                    return String::new();
+                };
+                if self.bootstrap {
+                    shown_key(&scalar.text)
+                } else {
+                    scalar.text.chars().take(MAX_UNKNOWN_PATH_BYTES).collect()
+                }
+            }
+        };
+        let mut path = vec![name(Step::Key(key))];
+        let mut at = above;
+        while let Some(&(parent, step)) = at.and_then(|at| steps.get(at)) {
+            path.push(name(step));
+            at = parent;
+        }
+        let mut shown = String::new();
+        push_capped(&mut shown, &path_text(&path));
+        shown
+    }
+}
+
 impl ConfigError {
     /// Read `T` from the bootstrap file through the same tree, with the loader's extra rules.
     pub(crate) fn read_bootstrap<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
@@ -1636,30 +1764,46 @@ impl ConfigError {
 
     /// Every fault of a flag set file that does not decode, as [`ConfigError::read_set_file`] words them.
     pub(crate) fn set_file_faults<T: de::DeserializeOwned>(text: &str) -> Vec<String> {
-        let Ok(mut tree) = Tree::parse_as(text, true) else {
-            return Vec::new();
+        Self::config_faults::<T>(text, false, true)
+    }
+
+    /// As [`ConfigError::set_file_faults`], for the bootstrap file.
+    pub(crate) fn bootstrap_faults<T: de::DeserializeOwned>(text: &str) -> Vec<String> {
+        Self::config_faults::<T>(text, true, false)
+    }
+
+    fn config_faults<T: de::DeserializeOwned>(
+        text: &str,
+        bootstrap: bool,
+        loose_tail: bool,
+    ) -> Vec<String> {
+        let mut tree = match Tree::parse_as(text, loose_tail) {
+            Ok(tree) => tree,
+            Err(error) => return vec![whole_fault(text, &error)],
         };
+        tree.bootstrap = bootstrap;
+        let mut faults = tree.drop_repeated();
         let Some(whole) = tree.whole() else {
-            return Vec::new();
+            return faults;
         };
         let judged = judge::<T>(&mut tree, &whole);
         let more = judged.more.then(|| more_faults(&whole));
-        judged
-            .faults
-            .into_iter()
-            .map(|marked| told_fault(marked, false).to_string())
-            .chain(more)
-            .collect()
+        let told = judged.faults.into_iter();
+        faults.extend(told.map(|marked| told_fault(marked, bootstrap).to_string()));
+        faults.extend(more);
+        faults
     }
 
-    /// The items of the lists `lists` of a flag set file that decode on their own, list by list.
+    /// The items of the lists `lists` of a flag set file that decode on their own, list by list, each with its place in
+    /// the list.
     pub(crate) fn set_file_items<T: de::DeserializeOwned, const N: usize>(
         text: &str,
         lists: [&str; N],
-    ) -> [Vec<T>; N] {
+    ) -> [Vec<(usize, T)>; N] {
         let Ok(mut tree) = Tree::parse_as(text, true) else {
             return lists.map(|_| Vec::new());
         };
+        tree.drop_repeated();
         let parts = tree.root_parts(true).unwrap_or_default();
         lists.map(|list| {
             let items = parts
@@ -1671,7 +1815,7 @@ impl ConfigError {
             for item in items {
                 let judged = judge::<T>(&mut tree, &item);
                 if judged.faults.is_empty() {
-                    read.extend(judged.value);
+                    read.extend(judged.value.map(|value| (item.index(), value)));
                 }
                 if judged.stop {
                     break;
@@ -1679,6 +1823,34 @@ impl ConfigError {
             }
             read
         })
+    }
+
+    /// What `T` reads of a flag set file or bootstrap file without the values it refuses.
+    pub(crate) fn partial<T: de::DeserializeOwned>(text: &str, bootstrap: bool) -> Option<T> {
+        let mut tree = Tree::parse_as(text, !bootstrap).ok()?;
+        tree.bootstrap = bootstrap;
+        tree.drop_repeated();
+        let whole = tree.whole()?;
+        judge::<T>(&mut tree, &whole).value
+    }
+
+    /// The line of the deepest part of each path (`flags[2].connection`) that a file writes, from one reading of it.
+    pub(crate) fn lines_of_paths<'a>(
+        text: &str,
+        paths: impl Iterator<Item = &'a str>,
+    ) -> Vec<Option<usize>> {
+        let tree = Tree::parse_as(text, true).ok().map(|mut tree| {
+            tree.drop_repeated();
+            tree
+        });
+        let line = |path: &str| {
+            let tree = tree.as_ref()?;
+            // a path whose first key the file does not write has no line
+            let first = path.split(['.', '[']).next().unwrap_or(path);
+            tree.root_key_line(first)?;
+            tree.line_in(&tree.whole()?, path)
+        };
+        paths.map(line).collect()
     }
 }
 

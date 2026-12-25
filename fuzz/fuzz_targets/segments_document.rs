@@ -189,6 +189,12 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
+    // what `check` reads of the same text
+    let _ = (
+        SegmentsDocument::read_faults(text),
+        SegmentsDocument::sound_definitions(text),
+        SegmentsDocument::unknown_of(text),
+    );
     let first = SegmentsDocument::from_yaml_noting(text);
     let second = SegmentsDocument::from_yaml_noting(text);
     assert_eq!(first.is_ok(), second.is_ok());

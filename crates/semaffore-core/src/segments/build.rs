@@ -285,6 +285,11 @@ impl SegmentSetup {
         segments
     }
 
+    /// Whether the definitions of `connection` can be served.
+    pub(crate) fn serves_dynamic(&self, connection: &str) -> bool {
+        self.stores.contains_key(connection)
+    }
+
     /// The binding of one segments file: its segments and the check of its store on each connection.
     fn unit(&self, id: &FileId, file: &SegmentsDocument) -> Segments {
         // only the reads are wanted: `build` of the whole has hashed the definitions
@@ -329,7 +334,7 @@ impl SegmentSetup {
         };
         // `segmentruntime.CheckDynamic`: a definition whose connection is not there is not served at all, so its
         // `onError` says nothing; the loader warns of it
-        if !self.stores.contains_key(connection) {
+        if !self.serves_dynamic(connection) {
             segments.add_rejected(&def.name, connection);
             return;
         }

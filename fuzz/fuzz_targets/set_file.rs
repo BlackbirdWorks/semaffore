@@ -18,6 +18,11 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     assert_eq!(SetFile::from_yaml(text).ok(), SetFile::from_yaml(text).ok());
+    // what `check` reads of the same text
+    let entries = SetFile::sound_entries(text);
+    let lines = SetFile::lines_of(text, ["flags[0]", "apiKeys"].into_iter());
+    assert_eq!((entries.len(), lines.len()), (2, 2));
+    let _ = (SetFile::read_faults(text), SetFile::partial(text));
     assert_eq!(
         FlagSetDocument::from_yaml(text).ok(),
         FlagSetDocument::from_yaml(text).ok()

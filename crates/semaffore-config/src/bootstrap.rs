@@ -1205,6 +1205,34 @@ impl Bootstrap {
         Ok(parsed)
     }
 
+    /// Every value of a bootstrap file that does not decode, with its key path and line, never a value; empty for a
+    /// file that decodes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Bootstrap;
+    ///
+    /// assert_eq!(Bootstrap::read_faults("flags: 1\nflagSets: 2\n").len(), 2);
+    /// ```
+    #[must_use]
+    pub fn read_faults(text: &str) -> Vec<String> {
+        ConfigError::bootstrap_faults::<Self>(text)
+    }
+
+    /// The line of the deepest part of `path` (`server.listeners[0].name`) that the text writes.
+    ///
+    /// ```
+    /// use semaffore_config::Bootstrap;
+    ///
+    /// assert_eq!(Bootstrap::line_of("version: 2\nflags:\n  x: 1\n", "flags.x"), Some(3));
+    /// ```
+    #[must_use]
+    pub fn line_of(text: &str, path: &str) -> Option<usize> {
+        let found = ConfigError::lines_of_paths(text, std::iter::once(path));
+        found.into_iter().next().flatten()
+    }
+
     /// Every URL setting of the checked file is held as the `url` library read it, never as the text of the file.
     fn urls_as_read(&mut self) {
         for connection in self.connections.values_mut() {
@@ -1224,6 +1252,74 @@ impl Bootstrap {
             || self.flags.as_ref().is_some_and(|f| !f.sources.is_empty())
     }
 
+    /// Every place that names a connection: its key path and the name, in the order of the check.
+    fn connection_refs(&self) -> impl Iterator<Item = (String, &str)> {
+        let block = self.flags.iter().flat_map(|flags| {
+            let sources = flags
+                .sources
+                .iter()
+                .enumerate()
+                .map(|entry| ("sources", entry));
+            let segments = flags
+                .segments
+                .iter()
+                .enumerate()
+                .map(|entry| ("segments", entry));
+            sources.chain(segments).map(|(list, (at, entry))| {
+                (
+                    format!("flags.{list}[{at}].connection"),
+                    entry.connection.as_str(),
+                )
+            })
+        });
+        let sets = self.flag_sets.iter().flat_map(|sets| {
+            sets.sources.iter().enumerate().map(|(at, source)| {
+                (
+                    format!("flagSets.sources[{at}].connection"),
+                    source.connection.as_str(),
+                )
+            })
+        });
+        let exporters = self.exporters.iter().flat_map(|(name, exporter)| {
+            let own = exporter.connection.iter().map(|c| ("connection", c));
+            let read = exporter.read_connection.iter().filter(|c| !c.is_empty());
+            own.chain(read.map(|c| ("readConnection", c)))
+                .map(move |(key, connection)| {
+                    (
+                        format!("exporters.{}.{key}", shown_key(name)),
+                        connection.as_str(),
+                    )
+                })
+        });
+        block.chain(sets).chain(exporters)
+    }
+
+    /// The places of a file that name a connection the file does not declare, each with its line, in the order in which
+    /// the reader of the file tells them.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Bootstrap;
+    ///
+    /// let text = "version: 2\nflagSets:\n  sources:\n    - {connection: nowhere, prefix: a/}\n";
+    /// let places = Bootstrap::unknown_connections(text);
+    /// assert_eq!(places, [("flagSets.sources[0].connection".to_owned(), Some(4))]);
+    /// ```
+    #[must_use]
+    pub fn unknown_connections(text: &str) -> Vec<(String, Option<usize>)> {
+        let Some(file) = ConfigError::partial::<Self>(text, true) else {
+            return Vec::new();
+        };
+        let unknown: Vec<String> = file
+            .connection_refs()
+            .filter(|(_, name)| !file.connections.contains_key(*name))
+            .map(|(path, _)| path)
+            .collect();
+        let lines = ConfigError::lines_of_paths(text, unknown.iter().map(String::as_str));
+        unknown.into_iter().zip(lines).collect()
+    }
+
     /// Every failure, in the order of the checks, as semaphore's `validate` collects them (`v.failf`).
     fn validate(&self) -> Result<(), ConfigError> {
         let mut errs: Vec<ConfigError> = Vec::new();
@@ -1234,27 +1330,7 @@ impl Bootstrap {
         for (name, connection) in &self.connections {
             connection.check_declared(&shown_key(name), &mut errs)?;
         }
-        let entries = self
-            .flags
-            .iter()
-            .flat_map(|f| f.sources.iter().chain(f.segments.iter()))
-            .map(|e| e.connection.as_str())
-            .chain(
-                self.flag_sets
-                    .iter()
-                    .flat_map(|f| f.sources.iter().map(|s| s.connection.as_str())),
-            )
-            .chain(
-                self.exporters
-                    .values()
-                    .flat_map(|e| {
-                        e.connection
-                            .iter()
-                            .chain(e.read_connection.iter().filter(|c| !c.is_empty()))
-                    })
-                    .map(String::as_str),
-            );
-        for connection in entries {
+        for (_, connection) in self.connection_refs() {
             if !known(connection) {
                 errs.push(ConfigError::invalid(
                     "connection",

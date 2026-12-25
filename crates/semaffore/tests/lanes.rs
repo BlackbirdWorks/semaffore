@@ -100,7 +100,6 @@ struct Double {
     throttled: Mutex<Option<&'static str>>,
     /// The key whose next read waits for `slow_gate` and then panics.
     panic_read: Mutex<Option<&'static str>>,
-    /// The flag set source names `sets/x.yaml` by its key, not the folder.
     /// Every `HeadObject` says nothing, as a store that answers it with an error.
     unseen_heads: AtomicBool,
     /// The listing of this prefix never answers.

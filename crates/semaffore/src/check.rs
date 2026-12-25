@@ -9,7 +9,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use semaffore_config::{AdminKey, ApiKey, Bootstrap, Connection, Overrides, Startup};
+use semaffore_config::{AdminKey, ApiKey, Bootstrap, ConfigError, Connection, Overrides, Startup};
 use semaffore_core::loader::Loader;
 use semaffore_core::loader::check::{Finding, Severity};
 use semaffore_core::segments::{Command, Reply, Store, StoreError};
@@ -113,7 +113,6 @@ pub fn command(
     };
     let Told {
         findings,
-        refused,
         wrong_arguments,
     } = runtime.block_on(findings(&arguments, overrides, telemetry));
     for finding in &findings {
@@ -121,17 +120,7 @@ pub fn command(
             Severity::Problem => "error",
             Severity::Warning => "warning",
         };
-        // a refusal of the bootstrap file has one line per fault, and its names hold no control character
-        let text = if refused {
-            finding
-                .text
-                .split('\n')
-                .map(shown)
-                .collect::<Vec<_>>()
-                .join("\n")
-        } else {
-            shown(&finding.text)
-        };
+        let text = shown(&finding.text);
         let _ = writeln!(
             std::io::stderr(),
             "{level}: {}: {text}",
@@ -174,8 +163,6 @@ fn finding(severity: Severity, file: &str, text: String) -> Finding {
 /// What a check has to tell.
 struct Told {
     findings: Vec<Finding>,
-    /// The only finding is the refusal of the bootstrap file.
-    refused: bool,
     /// An argument does not fit the file.
     wrong_arguments: bool,
 }
@@ -184,25 +171,31 @@ async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Vari
     let file = arguments.bootstrap.display().to_string();
     let refused = |error: RunError| Told {
         findings: vec![finding(Severity::Problem, &file, error.report())],
-        refused: true,
         wrong_arguments: false,
     };
     let text = match tokio::fs::read_to_string(&arguments.bootstrap).await {
         Ok(text) => text,
         Err(error) => return refused(error.into()),
     };
+    let told = |faults: Vec<String>| Told {
+        findings: faults
+            .into_iter()
+            .map(|fault| finding(Severity::Problem, &file, fault))
+            .collect(),
+        wrong_arguments: false,
+    };
     let bootstrap = match Bootstrap::from_yaml_with(&text, overrides) {
         Ok(bootstrap) => bootstrap,
-        Err(error) => return refused(error.into()),
+        Err(error) => return told(bootstrap_faults(&text, error)),
     };
-    if let Err(error) = wire::offline_rules(&bootstrap).await {
-        return refused(error.into());
-    }
-    let mut found: Vec<Finding> = bootstrap
-        .ignored
-        .iter()
-        .map(|key| finding(Severity::Warning, &file, format!("ignored: {key}")))
+    // a rule of the wiring does not stop the check of the files
+    let broken = wire::offline_faults(&bootstrap).await.into_iter();
+    let mut found: Vec<Finding> = broken
+        .flat_map(|error| lines_told(&text, &RunError::from(error).report()))
+        .map(|fault| finding(Severity::Problem, &file, fault))
         .collect();
+    let ignored = bootstrap.ignored.iter();
+    found.extend(ignored.map(|key| finding(Severity::Warning, &file, format!("ignored: {key}"))));
     found.extend(
         telemetry_warnings(&bootstrap, telemetry)
             .into_iter()
@@ -239,9 +232,46 @@ async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Vari
     }
     Told {
         findings: found,
-        refused: false,
         wrong_arguments,
     }
+}
+
+/// Each line of a refusal of the start, with the line of the file where its key path stands.
+fn lines_told(text: &str, report: &str) -> Vec<String> {
+    report
+        .split('\n')
+        .map(|fault| {
+            let told = fault.strip_prefix("bootstrap file: ").unwrap_or(fault);
+            let path = told.split_once(": ").map_or(told, |(path, _)| path);
+            Bootstrap::line_of(text, path)
+                .map_or_else(|| fault.to_owned(), |line| format!("{fault} (line {line})"))
+        })
+        .collect()
+}
+
+/// Every fault of a bootstrap file the start refuses: each value that does not decode, and each broken rule.
+fn bootstrap_faults(text: &str, error: ConfigError) -> Vec<String> {
+    let mut faults: Vec<String> = Bootstrap::read_faults(text)
+        .into_iter()
+        .map(|fault| format!("bootstrap file: {fault}"))
+        .collect();
+    if matches!(error, ConfigError::Yaml(_) | ConfigError::Read(_)) && !faults.is_empty() {
+        return faults;
+    }
+    let report = RunError::from(error).report();
+    let mut unknown = Bootstrap::unknown_connections(text).into_iter();
+    let rules = lines_told(text, &report).into_iter().map(|fault| {
+        // the reader names no path for a connection that is not declared
+        if fault.starts_with("connection: ")
+            && let Some((path, Some(line))) = unknown.next()
+        {
+            format!("{fault} ({path}, line {line})")
+        } else {
+            fault
+        }
+    });
+    faults.extend(rules);
+    faults
 }
 
 /// The folder of each flag connection, none when no folder was given. This alone says which connection a folder stands

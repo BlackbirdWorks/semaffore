@@ -178,13 +178,58 @@ impl SetFile {
     /// `validateSetKeys`): a blank key, both of them, or neither.
     #[must_use]
     pub fn key_settings_fault(&self) -> Option<&'static str> {
-        if self.api_keys.iter().any(|k| k.expose().trim().is_empty()) {
-            Some(EMPTY_KEY)
-        } else if self.public && !self.api_keys.is_empty() {
-            Some(PUBLIC_AND_KEYS)
-        } else {
-            (!self.public && self.api_keys.is_empty()).then_some(NO_KEYS)
+        let first = self.key_settings_faults().into_iter().next();
+        first.map(|(_, reason)| reason)
+    }
+
+    /// Every such reason with the key path it is about; the first is that of [`SetFile::key_settings_fault`].
+    ///
+    /// ```
+    /// use semaffore_config::SetFile;
+    ///
+    /// let set = SetFile::from_yaml("apiKeys: [' ', ' ']\npublic: true\n")?;
+    /// assert_eq!(set.key_settings_faults().len(), 3);
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
+    #[must_use]
+    pub fn key_settings_faults(&self) -> Vec<(String, &'static str)> {
+        let blank = self.api_keys.iter().enumerate();
+        let mut faults: Vec<(String, &'static str)> = blank
+            .filter(|(_, key)| key.expose().trim().is_empty())
+            .map(|(at, _)| (format!("apiKeys[{at}]"), EMPTY_KEY))
+            .collect();
+        if self.public && !self.api_keys.is_empty() {
+            faults.push(("public".to_owned(), PUBLIC_AND_KEYS));
+        } else if !self.public && self.api_keys.is_empty() {
+            faults.push(("apiKeys".to_owned(), NO_KEYS));
         }
+        faults
+    }
+
+    /// What can be read of a text that does not decode, without the values that are refused.
+    ///
+    /// ```
+    /// use semaffore_config::SetFile;
+    ///
+    /// let set = SetFile::partial("name: a\ncolour: 1\n");
+    /// assert_eq!(set.and_then(|set| set.name).as_deref(), Some("a"));
+    /// ```
+    #[must_use]
+    pub fn partial(text: &str) -> Option<Self> {
+        ConfigError::partial(text, false)
+    }
+
+    /// The line of the deepest part of each path (`flags[1].connection`) that the text writes.
+    ///
+    /// ```
+    /// use semaffore_config::SetFile;
+    ///
+    /// let lines = SetFile::lines_of("name: a\nflags:\n  - {}\n", ["flags[0]", "public"].into_iter());
+    /// assert_eq!(lines, [Some(3), None]);
+    /// ```
+    #[must_use]
+    pub fn lines_of<'a>(text: &str, paths: impl Iterator<Item = &'a str>) -> Vec<Option<usize>> {
+        ConfigError::lines_of_paths(text, paths)
     }
 
     /// The definition as JSON, without the API keys: what a served checksum or size may be computed over. A hash of
@@ -257,7 +302,7 @@ impl SetFile {
     /// assert_eq!((flags.len(), segments.len()), (1, 0));
     /// ```
     #[must_use]
-    pub fn sound_entries(text: &str) -> [Vec<Entry>; 2] {
+    pub fn sound_entries(text: &str) -> [Vec<(usize, Entry)>; 2] {
         ConfigError::set_file_items::<Entry, 2>(text, ["flags", "segments"])
     }
 

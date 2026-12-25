@@ -339,44 +339,73 @@ async fn build_valkey(
 /// # });
 /// ```
 pub async fn offline_rules(bootstrap: &Bootstrap) -> Result<(), WireError> {
-    if let Some(target) = exporter_target(bootstrap)? {
-        usage_layout(target.name, target.exporter)?;
-        ValkeyStore::rules(target.connection, target.valkey, &GlideOptions::default())?;
-        flush_settings(target.name, target.exporter)?;
+    let first = offline_faults(bootstrap).await.into_iter().next();
+    first.map_or(Ok(()), Err)
+}
+
+fn note<E: Into<WireError>>(faults: &mut Vec<WireError>, ruled: Result<(), E>) {
+    faults.extend(ruled.err().map(Into::into));
+}
+
+/// Every rule of [`offline_rules`] that the file breaks, in the order the start meets them: the start refuses the
+/// first, a check tells all.
+pub(crate) async fn offline_faults(bootstrap: &Bootstrap) -> Vec<WireError> {
+    let mut faults = Vec::new();
+    match exporter_target(bootstrap) {
+        Err(error) => faults.push(error),
+        Ok(None) => {}
+        Ok(Some(target)) => {
+            let layout = usage_layout(target.name, target.exporter).map(drop);
+            note(&mut faults, layout);
+            let options = GlideOptions::default();
+            let store = ValkeyStore::rules(target.connection, target.valkey, &options).map(drop);
+            note(&mut faults, store);
+            note(
+                &mut faults,
+                flush_settings(target.name, target.exporter).map(drop),
+            );
+        }
     }
     for (name, connection) in &bootstrap.connections {
         if connection.serves().is_some_and(|serves| !serves.flags)
             && bootstrap_reads_flags_from(bootstrap, name)
         {
-            return Err(WireError::SourceNotBuilt(name.clone()));
+            faults.push(WireError::SourceNotBuilt(name.clone()));
         }
         match connection {
-            Connection::File(file) => drop(build_file(name, file)?),
-            Connection::S3(s3) => S3Source::rules(name, s3)?,
+            Connection::File(file) => note(&mut faults, build_file(name, file).map(drop)),
+            Connection::S3(s3) => note(&mut faults, S3Source::rules(name, s3).map(drop)),
             Connection::Valkey(valkey) => {
-                ValkeyStore::rules(name, valkey, &GlideOptions::default())?;
+                let store = ValkeyStore::rules(name, valkey, &GlideOptions::default()).map(drop);
+                note(&mut faults, store);
             }
             Connection::Unsupported => {}
         }
     }
-    let address = api_address(bootstrap)?;
+    let address = api_address(bootstrap)
+        .map_err(|error| faults.push(error))
+        .ok();
     // for its refusals only
-    settings_of(bootstrap, None)?;
-    let ops = ops_address(bootstrap)?;
+    note(&mut faults, settings_of(bootstrap, None).map(drop));
+    let ops = ops_address(bootstrap)
+        .map_err(|error| faults.push(error))
+        .ok();
     // a generated certificate needs nothing from outside; one of files or secrets is loaded by the start only. None
     // is made here: the start logs the fingerprint of each one it makes, and makes only the one it serves
-    for (role, address) in [(Role::Api, Some(address)), (Role::Ops, ops)] {
+    for (role, address) in [(Role::Api, address), (Role::Ops, ops.flatten())] {
         if let Some(address) = address
             && let Some((index, listener)) = listener_of(bootstrap, role)
             && generates(listener)
             && let Some(block) = tls_block(listener)
-            && let CertSource::SelfSigned(spec) =
-                cert_source(&block, index, &address, &|_| None, false).await?
         {
-            spec.check()?;
+            match cert_source(&block, index, &address, &|_| None, false).await {
+                Ok(CertSource::SelfSigned(spec)) => note(&mut faults, spec.check()),
+                Ok(_) => {}
+                Err(error) => faults.push(error),
+            }
         }
     }
-    Ok(())
+    faults
 }
 
 /// Whether the certificate of a listener is generated: it names no pair of files and no pair of secrets.
