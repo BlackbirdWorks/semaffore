@@ -372,7 +372,7 @@ async fn info_shows_the_writer_metadata_of_snapshot_and_lookup_segments() {
         json!([
             {"name": "l1", "sdk": unsupported},
             {"name": "l2", "versionSource": "sdk", "sdk": {
-                "version": 3, "pending": false, "stale": false,
+                "format": "1", "formatUnsupported": false, "version": 3, "pending": false, "stale": false,
                 "mismatches": [{"field": "mode", "writer": "snapshot", "relay": "lookup"}],
             }},
         ]),

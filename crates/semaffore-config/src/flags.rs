@@ -8,7 +8,7 @@ use yaml_serde::Value;
 
 use crate::Header;
 use crate::date::UtcTime;
-use crate::error::ConfigError;
+use crate::error::{ConfigError, ReadFault};
 use crate::segments::{SegmentDefinition, SegmentsDocument};
 mod events;
 mod json;
@@ -400,7 +400,14 @@ impl Flags {
     /// # Ok::<(), semaffore_config::ConfigError>(())
     /// ```
     pub fn from_yaml_noting(text: &str) -> Result<(Self, UnknownKeys), ConfigError> {
-        let (flags, unknown) = read_noting::<Self>(text)?;
+        // the flag check of semaphore follows every alias before it decodes (`dto.decodeYAMLFlags`): 50 steps for each
+        // byte, at least 5 and at most 25 million
+        let steps = text.len().saturating_mul(50).clamp(5_000_000, 25_000_000);
+        let (flags, unknown) = read_noting::<Self>(text, |tree| {
+            tree.expands_within(steps)
+                .then_some(())
+                .ok_or(ConfigError::Read(ReadFault::Unchecked))
+        })?;
         // the reader inserts one by one, which leaves the map nodes half empty; a collect fills them
         let flags = flags.map_or_else(BTreeMap::new, |flags| flags.0.into_iter().collect());
         Ok((Self(flags), unknown))
@@ -543,6 +550,7 @@ impl Flags {
 /// document.
 fn read_noting<T: serde::de::DeserializeOwned>(
     text: &str,
+    check: impl FnOnce(&yamltree::Tree) -> Result<(), ConfigError>,
 ) -> Result<(Option<T>, UnknownKeys), ConfigError> {
     // semaphore reads a JSON text with its JSON reader before its YAML reader, and the first refuses numbers out of range
     if yamltree::is_json(text) {
@@ -550,6 +558,7 @@ fn read_noting<T: serde::de::DeserializeOwned>(
     }
     let tree = yamltree::Tree::parse(text)?;
     let doc = yamltree::read(&tree)?;
+    check(&tree)?;
     Ok((doc, tree.unknown_keys()))
 }
 

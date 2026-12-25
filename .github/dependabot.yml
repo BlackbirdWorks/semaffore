@@ -42,6 +42,12 @@ updates:
     multi-ecosystem-group: all-dependencies
     cooldown:
       default-days: 7
+  - package-ecosystem: npm
+    directory: "/provider_tests/js-provider"
+    patterns: ["*"]
+    multi-ecosystem-group: all-dependencies
+    cooldown:
+      default-days: 7
   - package-ecosystem: pip
     directory: "/provider_tests/ofrep-python"
     patterns: ["*"]
@@ -62,6 +68,12 @@ updates:
       default-days: 7
   - package-ecosystem: nuget
     directory: "/provider_tests/dotnet-integration-tests"
+    patterns: ["*"]
+    multi-ecosystem-group: all-dependencies
+    cooldown:
+      default-days: 7
+  - package-ecosystem: nuget
+    directory: "/provider_tests/dotnet-inprocess-tests"
     patterns: ["*"]
     multi-ecosystem-group: all-dependencies
     cooldown:
