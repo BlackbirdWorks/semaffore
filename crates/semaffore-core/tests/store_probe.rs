@@ -305,9 +305,17 @@ async fn the_line_of_held_sets_is_detail_while_the_connection_is_down() {
             let waiter = Arc::clone(&waiter);
             async move { run_holder_traced(registry, waiter.as_ref(), stopped, None).await }
         });
-        while waiter.waits() < 1 {
-            tokio::task::yield_now().await;
-        }
+        let told = async || {
+            log.text()
+                .lines()
+                .skip(seen)
+                .any(|line| line.contains("held segment sets"))
+        };
+        assert!(
+            wait_until(Duration::from_millis(1), Duration::from_secs(10), told).await,
+            "{}",
+            case.name
+        );
         stop.send_replace(true);
         task.await.unwrap();
         let text = log.text();

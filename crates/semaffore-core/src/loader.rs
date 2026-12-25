@@ -4060,12 +4060,18 @@ impl Loader {
     /// The build is served: its stores are told its commands and what it found is logged. The Go relay builds only
     /// what it serves, so a build that is not served does neither.
     fn tell_served(&mut self, set: &str) {
-        for (flag, segment) in std::mem::take(&mut self.made.undefined) {
-            let found = (set.to_owned(), flag, segment);
-            if self.warned_undefined.insert(found.clone()) {
-                tracing::warn!(flag_set = %set, flag = %found.1, segment = %found.2, "{UNDEFINED_SEGMENT}");
-            }
+        let mut found: BTreeSet<(String, String, String)> =
+            std::mem::take(&mut self.made.undefined)
+                .into_iter()
+                .map(|(flag, segment)| (set.to_owned(), flag, segment))
+                .collect();
+        for told in found.difference(&self.warned_undefined) {
+            tracing::warn!(flag_set = %set, flag = %told.1, segment = %told.2, "{UNDEFINED_SEGMENT}");
         }
+        // only what this build found is kept, so a problem that was fixed is told again when it comes back
+        self.warned_undefined.retain(|(of, _, _)| of != set);
+        self.warned_undefined.append(&mut found);
+        self.told_unusable.retain(|(of, _)| of != set);
         let Some((Provider { files, handle, .. }, rejected)) = self.made.provider.take() else {
             return;
         };
@@ -4076,6 +4082,8 @@ impl Loader {
             // no segment name: it is user data
             tracing::warn!(flag_set = %set, rejected, "{REJECTED_DEFINITIONS}");
             self.told_rejected.insert(set.to_owned(), rejected);
+        } else {
+            self.told_rejected.remove(set);
         }
         handle.0.declare_uses();
         self.declared.insert(set.to_owned(), files);
@@ -4684,6 +4692,9 @@ impl Loader {
             .retain(|name, _| names.contains_key(name) || revoked.contains(name));
         self.built_segments.retain(|name, _| stays(name));
         self.entry_objects.retain(|name, _| stays(name));
+        self.warned_undefined.retain(|(name, _, _)| stays(name));
+        self.told_rejected.retain(|name, _| stays(name));
+        self.told_unusable.retain(|(name, _)| stays(name));
     }
 
     /// Tell of the flag sets whose version changed.

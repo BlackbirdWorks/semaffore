@@ -1085,11 +1085,90 @@ impl Segments {
         unread
     }
 
+    /// The connections with a held set that is due, each with the time its longest waiting set became due.
+    pub(crate) fn held_due(&self) -> Vec<(&str, Duration)> {
+        let now = self.clock.elapsed();
+        self.used_lookups()
+            .map(|(_, seg)| seg)
+            .filter(|seg| seg.holds())
+            .filter_map(|seg| {
+                let due = lock(&seg.hold_due).unwrap_or_default();
+                (due <= now).then_some((seg.spec.connection.as_str(), due))
+            })
+            .collect()
+    }
+
+    /// Read the due held sets of one connection, the one that waits longest first. The round ends at the first call
+    /// the store does not answer: the sets after it stay due, and are read before it in a later round.
+    pub(crate) async fn refresh_held_of(
+        &self,
+        connection: &str,
+        tracer: Option<&SharedTracer>,
+    ) -> HeldRound {
+        let now = self.clock.elapsed();
+        let mut due_sets: Vec<(Duration, &Arc<super::LookupSegment>)> = self
+            .used_lookups()
+            .map(|(_, seg)| seg)
+            .filter(|seg| seg.holds() && seg.spec.connection == connection)
+            .filter_map(|seg| {
+                let due = lock(&seg.hold_due).unwrap_or_default();
+                (due <= now).then_some((due, seg))
+            })
+            .collect();
+        let mut round = HeldRound::default();
+        if due_sets.is_empty() {
+            return round;
+        }
+        due_sets.sort_by_key(|(due, _)| *due);
+        let span = segment_span(tracer, "hold refresh", connection);
+        for (_, seg) in due_sets {
+            let step_now = self.clock.elapsed();
+            if lock(&seg.hold_due).is_some_and(|due| step_now < due) {
+                continue;
+            }
+            let epoch = seg.epoch.load(Ordering::Acquire);
+            let read = self.read_whole(seg).await;
+            let mut due = lock(&seg.hold_due);
+            if seg.epoch.load(Ordering::Acquire) != epoch {
+                continue;
+            }
+            *due = Some(step_now.saturating_add(seg.hold_period()));
+            match read {
+                Err(error) => {
+                    round.failed = round.failed.saturating_add(1);
+                    let expired = (**seg.held.load())
+                        .as_ref()
+                        .is_some_and(|held| step_now.saturating_sub(held.read_at) >= seg.spec.ttl);
+                    if expired {
+                        seg.held.store(Arc::new(None));
+                    }
+                    round.unanswered = unanswered(&error);
+                }
+                Ok(None) => seg.held.store(Arc::new(None)),
+                Ok(Some(members)) => {
+                    seg.cache.clear();
+                    seg.held.store(Arc::new(Some(HeldSet {
+                        members,
+                        read_at: step_now,
+                    })));
+                    seg.taken.store(true, Ordering::Release);
+                }
+            }
+            drop(due);
+            if round.unanswered {
+                break;
+            }
+        }
+        span.finish(round.failed > 0);
+        round
+    }
+
     /// One step of the holder: every lookup segment that may hold its set and is due reads it whole (a count first)
-    /// and holds it when it fits in `max_entries`; a read that fails keeps the old set until it is a ttl old.
+    /// and holds it when it fits in `max_entries`; a read that fails keeps the old set until it is a ttl old. A store
+    /// that does not answer ends the step of its connection.
     ///
-    /// Returns how many segments failed on each connection with a failure. A `segments hold refresh` root span is started per connection with due held
-    /// sets when `tracer` is set.
+    /// Returns how many segments failed on each connection with a failure. A `segments hold refresh` root span is
+    /// started per connection with due held sets when `tracer` is set.
     ///
     /// ```
     /// use std::sync::Arc;
@@ -1104,62 +1183,34 @@ impl Segments {
         &self,
         tracer: Option<&SharedTracer>,
     ) -> Vec<(String, usize)> {
-        let now = self.clock.elapsed();
-        let mut connections: Vec<String> = self
-            .used_lookups()
-            .map(|(_, seg)| seg)
-            .filter(|seg| seg.holds() && !lock(&seg.hold_due).is_some_and(|due| now < due))
-            .map(|seg| seg.spec.connection.clone())
-            .collect();
+        let mut connections: Vec<&str> =
+            self.held_due().into_iter().map(|(name, _)| name).collect();
         connections.sort_unstable();
         connections.dedup();
         let mut failed = Vec::new();
         for connection in connections {
-            let span = segment_span(tracer, "hold refresh", &connection);
-            let mut conn_failed = 0_usize;
-            for seg in self
-                .used_lookups()
-                .map(|(_, seg)| seg)
-                .filter(|seg| seg.holds() && seg.spec.connection == connection)
-            {
-                let step_now = self.clock.elapsed();
-                if lock(&seg.hold_due).is_some_and(|due| step_now < due) {
-                    continue;
-                }
-                let epoch = seg.epoch.load(Ordering::Acquire);
-                let read = self.read_whole(seg).await;
-                let mut due = lock(&seg.hold_due);
-                if seg.epoch.load(Ordering::Acquire) != epoch {
-                    continue;
-                }
-                *due = Some(step_now.saturating_add(seg.hold_period()));
-                match read {
-                    Err(_) => {
-                        conn_failed = conn_failed.saturating_add(1);
-                        let expired = (**seg.held.load()).as_ref().is_some_and(|held| {
-                            step_now.saturating_sub(held.read_at) >= seg.spec.ttl
-                        });
-                        if expired {
-                            seg.held.store(Arc::new(None));
-                        }
-                    }
-                    Ok(None) => seg.held.store(Arc::new(None)),
-                    Ok(Some(members)) => {
-                        seg.cache.clear();
-                        seg.held.store(Arc::new(Some(HeldSet {
-                            members,
-                            read_at: step_now,
-                        })));
-                        seg.taken.store(true, Ordering::Release);
-                    }
-                }
-                drop(due);
-            }
-            span.finish(conn_failed > 0);
-            if conn_failed > 0 {
-                failed.push((connection, conn_failed));
+            let round = self.refresh_held_of(connection, tracer).await;
+            if round.failed > 0 {
+                failed.push((connection.to_owned(), round.failed));
             }
         }
         failed
+    }
+}
+
+/// What a round of the holder met on one connection.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HeldRound {
+    /// The sets that could not be read.
+    pub(crate) failed: usize,
+    /// The store did not answer: nothing more is asked of it in this round.
+    pub(crate) unanswered: bool,
+}
+
+/// A store that answered about one key (another type, a bad reply) still answers the next call.
+const fn unanswered(error: &StoreError) -> bool {
+    match error {
+        StoreError::Unavailable | StoreError::Unreached(_) | StoreError::Timeout => true,
+        StoreError::ReadOnly | StoreError::Protocol | StoreError::WrongType => false,
     }
 }

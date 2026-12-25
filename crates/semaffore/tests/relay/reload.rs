@@ -1910,6 +1910,35 @@ fn members(member: &str) -> String {
     )
 }
 
+/// What was told of a flag set is kept for its last build alone: a problem that was fixed, or left with its set, is
+/// told again when it comes back.
+#[tokio::test]
+async fn an_undefined_segment_that_comes_back_is_told_again() {
+    let sink = capture();
+    let mem = segments_bucket();
+    let defined = members("alice");
+    let without = defined.replace("name: beta", "name: gamma");
+    mem.put("f.yaml", RULED);
+    mem.put("segs.yaml", &without);
+    let mut rig = segments_rig(&mem);
+    let told = || sink.count("the rule uses a segment that is not defined");
+    for (name, segments, want) in [
+        ("undefined", &without, 1),
+        ("still undefined", &without, 1),
+        ("defined", &defined, 1),
+        ("undefined again", &without, 2),
+    ] {
+        mem.put("segs.yaml", segments);
+        rig.loader.pass().await;
+        assert_eq!(told(), want, "{name}");
+    }
+    mem.delete("sets/s.yaml");
+    rig.loader.pass().await;
+    mem.put("sets/s.yaml", SEGMENTS_SET);
+    rig.loader.pass().await;
+    assert_eq!(told(), 3, "the set left and came back");
+}
+
 /// A build that the request limit cut does not lose the served segments file: new flags are served when the file
 /// cannot be read after the edit is taken back.
 #[tokio::test]
