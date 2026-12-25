@@ -218,7 +218,7 @@ async function startOnce(store, opts) {
     await stop();
     throw err;
   }
-  return { url, stop };
+  return { url, opsUrl, stop };
 }
 
 // exitError ends a wait at once.

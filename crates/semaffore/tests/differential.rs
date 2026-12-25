@@ -2169,6 +2169,23 @@ async fn block_only_answers(read: BlockRead) -> [(u16, String, Value); 2] {
     answers.try_into().unwrap()
 }
 
+/// Takes `startTimedOut` out of what `/info` says of the flag sources. A relay says `true` or leaves it out (semaphore:
+/// `omitzero`); anything else is no answer of a relay.
+fn said_timed_out(sources: &mut Value) -> bool {
+    match sources.as_object_mut().unwrap().remove("startTimedOut") {
+        // `block_only_answers` writes null for a field that `/info` left out
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(true)) => true,
+        Some(other) => panic!("startTimedOut: {other}"),
+    }
+}
+
+#[test]
+#[should_panic(expected = "startTimedOut: false")]
+fn a_start_timed_out_that_no_relay_writes_is_refused() {
+    said_timed_out(&mut serde_json::json!({"startTimedOut": false}));
+}
+
 /// A relay with a `flags` block alone whose first read fails, or never answers: both relays are ready, `degraded`, and
 /// say the same of it on `/info`. Not compared, all older than the rule and no part of it: the name and reason of the
 /// `invalid` entry of a failed listing (semaphore names the section of the bootstrap file, semaffore the flag set), and
@@ -2190,10 +2207,7 @@ async fn both_relays_are_ready_degraded_with_a_flags_block_that_cannot_be_read()
     ] {
         let [mut go, mut semaffore] = block_only_answers(read).await;
         // semaphore may leave it out, see `Bound::Cut`
-        let [theirs, ours] = [&mut go, &mut semaffore].map(|answer| {
-            let said = answer.2.as_object_mut().unwrap().remove("startTimedOut");
-            said == Some(Value::Bool(true))
-        });
+        let [theirs, ours] = [&mut go, &mut semaffore].map(|answer| said_timed_out(&mut answer.2));
         assert_eq!(ours, timed_out, "{name}");
         assert!(timed_out || !theirs, "{name}");
         assert_eq!(semaffore, go, "{name}");
@@ -2230,13 +2244,37 @@ impl Blocks {
 
     /// The next block that is no heartbeat.
     async fn next_event(&mut self, what: &str) -> String {
+        first_event(what, async || self.next(what).await).await
+    }
+}
+
+/// The first block of `next` that is no heartbeat. The bound is on the whole wait: heartbeats do not renew it.
+async fn first_event(what: &str, mut next: impl AsyncFnMut() -> String) -> String {
+    let event = async {
         loop {
-            let block = self.next(what).await;
+            let block = next().await;
             if block != HEARTBEAT {
                 return block;
             }
         }
-    }
+    };
+    tokio::time::timeout(Duration::from_secs(90), event)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: heartbeats alone"))
+}
+
+/// On the paused clock: the heartbeats come every 30 s of it and never end.
+#[tokio::test(start_paused = true)]
+#[should_panic(expected = "quiet stream: heartbeats alone")]
+async fn a_stream_of_heartbeats_alone_ends_the_wait_for_an_event() {
+    let mut beats = tokio::time::interval(Duration::from_secs(30));
+    let endless = first_event("quiet stream", async || {
+        beats.tick().await;
+        HEARTBEAT.to_owned()
+    });
+    tokio::time::timeout(Duration::from_secs(3600), endless)
+        .await
+        .expect("the wait has no bound");
 }
 
 /// The block that keeps a quiet stream open.

@@ -520,6 +520,12 @@ describe('eventStreams', () => {
   test('a published change reaches a provider that does not poll', async () => {
     expect(probe.answers.at(-1).body.eventStreams).toEqual([expect.objectContaining({ type: 'sse' })]);
     const before = probe.answers.at(-1).body.flags.map((flag) => JSON.stringify(flag)).sort();
+    // the provider does not wait for its stream to open, and a change published before the relay knows the subscriber
+    // is not told to it
+    await waitUntil(async () => {
+      const info = await (await fetch(`${relay.opsUrl}/info`)).json();
+      expect(info.streams.sse.registered).toBe(1);
+    });
     store.publish([{ name: 'set-a', document: 'v2-greeting-changed', keys: [CONTEXT_KEY] }]);
     await waitUntil(() => expect(probe.events.length).toBeGreaterThan(0));
     const after = probe.answers.at(-1).body.flags.map((flag) => JSON.stringify(flag)).sort();
