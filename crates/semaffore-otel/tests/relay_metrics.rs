@@ -13,12 +13,14 @@ use semaffore_core::calls::Call;
 use semaffore_core::flush::{FlushSettings, Flusher};
 use semaffore_core::report::{LoadReport, SetReport};
 use semaffore_core::rulefail::MAX_FLAG_SERIES;
-use semaffore_core::segments::Stores;
-use semaffore_core::state::{Registry, Status};
+use semaffore_config::{Layout, MissingKey, SegmentOnError};
+use semaffore_core::segments::{LookupSpec, Normalize, Segments, Stores};
+use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
+use semaffore_core::trace::Trace;
 use semaffore_core::usage::{UsageError, UsageLedger};
 use semaffore_eval::{Clock, RuleFailure};
 use semaffore_otel::{RuntimeMetrics, Settings, Variables};
-use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, MemoryUsageSink};
 
 struct Epoch;
 
@@ -238,4 +240,97 @@ async fn the_calls_to_the_stores_are_timed() {
         ("valkey_command_errors", 1),
     ]);
     assert_eq!(got, want);
+}
+
+/// The segment counts are by connection, and a segment that two flag sets hold is counted once.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_segment_counts_are_exported_by_connection() {
+    let settings = Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: None,
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+        variables: Variables::default(),
+    };
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &settings,
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let store = Arc::new(MemoryStore::new());
+    store.put_set("key-of-held", &["alice"]);
+    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 0);
+    segments.add_store("main-valkey", Arc::<MemoryStore>::clone(&store));
+    segments.add_lookup(
+        "held",
+        LookupSpec {
+            connection: "main-valkey".to_owned(),
+            layout: Layout::Set,
+            key: "key-of-held".to_owned(),
+            missing: MissingKey::NotMember,
+            on_error: SegmentOnError::NotMember,
+            normalize: Normalize::None,
+            ttl: Duration::from_secs(30),
+            negative_ttl: Duration::from_secs(5),
+            max_entries: 10,
+            shards: 1,
+            hold: false,
+            meta_key: None,
+            version_key: None,
+            interval: Duration::from_secs(5),
+        },
+    );
+    let segments = Arc::new(segments);
+    let registry = Arc::new(Registry::new());
+    let flag_sets = ["one", "two"].map(|name| {
+        FlagSetState::shared(
+            name.to_owned(),
+            Vec::new(),
+            (Arc::default(), Arc::default()),
+            String::new(),
+            registry.rule_failure_log(),
+        )
+        .with_segments(
+            BTreeMap::new(),
+            Some(SegmentsHandle(Arc::clone(&segments))),
+        )
+    });
+    registry.store(Snapshot::new(flag_sets.into()));
+    metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(Epoch));
+    let of_segments = || {
+        let mut found = exported(&metrics, &exporter);
+        found.retain(|name, _| name.starts_with("semaffore.segment."));
+        found
+    };
+    let rows = |lookups, hits, errors, closed, open| {
+        want(&[
+            ("semaffore.segment.lookups main-valkey", lookups),
+            ("semaffore.segment.cache_hits main-valkey", hits),
+            ("semaffore.segment.store_errors main-valkey", errors),
+            ("semaffore.segment.breakers closed,main-valkey", closed),
+            ("semaffore.segment.breakers half_open,main-valkey", 0),
+            ("semaffore.segment.breakers main-valkey,open", open),
+        ])
+    };
+
+    assert_eq!(of_segments(), rows(0, 0, 0, 1, 0));
+    for _ in 0..3 {
+        segments
+            .prefetch_traced(&[("held", "alice")], &Trace::off())
+            .await;
+    }
+    assert_eq!(of_segments(), rows(3, 2, 0, 1, 0));
+    store.set_down(true);
+    for id in ["b", "c", "d", "e", "f"] {
+        segments
+            .prefetch_traced(&[("held", id)], &Trace::off())
+            .await;
+    }
+    assert_eq!(of_segments(), rows(8, 2, 5, 0, 1));
 }
