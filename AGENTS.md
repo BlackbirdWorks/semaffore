@@ -170,6 +170,10 @@ and the rest of the built-in list) and the names in `refusedHeaders` never go on
 is refused, and a flag that asks for one is left out. The evaluation context and the targeting key never go on a span
 through it. At most 8 values of a header, 256 bytes each.
 
+A log line written while a traced request runs has its `trace_id` and `span_id`: `Traced` sets the span of the
+thread around each poll (`trace::within_span`), the one place a span is not passed explicitly. The access log
+(`semaffore-http/src/access.rs`) holds no byte the caller chose.
+
 Logs: `app::log_filter` lets the crates of this repository log at the configured level and holds every other crate at
 `warn`, and the AWS SDK and the OpenTelemetry libraries at `error` (the SDK quotes an STS refusal, with the role and
 the external id, and the OTLP exporter the text of a collector's partial success, both at `warn`, which only the filter

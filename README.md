@@ -160,6 +160,48 @@ server:
 - semaphore has no such key, and neither has an older version of this relay: both refuse a file that uses it. Remove the
   key before you go back.
 
+## Logs
+
+The relay writes its log on standard error. `observability.logging.level` is `debug`, `info` (default), `warn` or
+`error`. `observability.logging.format` is `json` (default) or `text`.
+
+- `json` writes one flat object a line, as semaphore does: `level`, `ts` (seconds since the epoch), `caller`, `msg`,
+  then the fields of the line.
+- `text` writes logfmt: `ts`, `level`, `caller`, `msg`, then the fields.
+- A line logged while a traced request runs has `trace_id` and `span_id`.
+
+### Access log
+
+One line for each request, on both listeners. The fields are `method`, `route` (the route template, never the path;
+`/` for a request that no route serves), `status`, `latency`, `size` (the response body, 0 when its length is not known
+in advance) and, for a failed request, `error` (the status text, or `panic recovered`). No key, flag key, id, query,
+header value or client address is in it. The messages are `Success`, `Redirection`, `Client error` and `Server error`.
+
+| Answer | Level |
+|---|---|
+| 5xx | `error` |
+| 4xx, also an unknown flag | `warn` |
+| 401, a 404 of a path with no route, a client that went away (499), anything below 400 | `debug` |
+
+`/health`, `/livez`, `/readyz`, `/startupz`, `/info` and `/metrics` are logged only at the `debug` level, whatever
+their status.
+
+## Metrics of the relay's state
+
+With OpenTelemetry metrics on, these go out with the process and runtime metrics. They are read from counters when
+the metrics are exported; requests do nothing for them. Attributes hold names of the configuration only.
+
+| Name | Kind | Unit | Attributes | Meaning |
+|---|---|---|---|---|
+| `semaffore.flagsource.passes` | counter | `{pass}` | `semaphore.flagsource.result` (`ok`, `failed`) | Passes over the flag sources, by whether they read everything |
+| `semaffore.flagsource.last_pass.age` | gauge | `s` | | Time since the last pass that read every source; absent before the first |
+| `semaffore.flagsets.served` | gauge | `{flagset}` | | Flag sets that are served |
+| `semaffore.flagsets.refused` | gauge | `{file}` | | Flag set files that are not usable |
+| `semaffore.reloads.rejected` | counter | `{reload}` | | Rejected reloads of the bootstrap file |
+| `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Failed rule evaluations; 100 flags at most, the others share the series `otel.metric.overflow=true` |
+| `semaffore.usage.queued` | gauge | `{record}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Usage records not written yet |
+| `semaffore.usage.lost` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses refused for good, or sent and never confirmed |
+
 ## Non-goals
 
 - JSON and TOML documents, other connection types, other retriever and exporter kinds, notifiers, streams.
@@ -187,6 +229,12 @@ its exit for a blocking call that still runs, a reload of a flag file for one. A
 once; one that comes while OpenTelemetry is stopping cuts that stop, and the wait at exit still applies.
 
 ## Known differences
+
+- The access log has fewer fields than semaphore's: no `remote_ip`, `host`, `request` (path and query), `user_agent`
+  or `request_id`. It names the route template instead. A method that is not a standard one is written `_OTHER`.
+- The line of a stream is written when its answer starts, not when the stream ends.
+- A log line of background work (a flag source pass, a usage flush) has no `trace_id` or `span_id`.
+- semaphore has no OpenTelemetry metrics of its own state; the metrics above are an addition of this relay.
 
 - The binary takes no command line flags but `--version`: every setting is in the bootstrap file.
 - There is no manifest route, no pprof and no API that reads the usage counts.

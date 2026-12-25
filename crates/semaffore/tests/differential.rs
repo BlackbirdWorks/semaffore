@@ -310,6 +310,27 @@ fn lost_claim(log: &str) -> Option<[Value; 5]> {
         })
 }
 
+/// The kinds of access log line of a relay's log at `warn` and above: level, message and status. Each line must have
+/// the keys that semaphore's line and this relay's share.
+fn access_kinds(log: &str) -> std::collections::BTreeSet<(String, String, u64)> {
+    log.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|line| matches!(line["msg"].as_str(), Some("Client error" | "Server error")))
+        .map(|line| {
+            let missing: Vec<&str> = ["level", "ts", "caller", "msg", "latency", "status", "size"]
+                .into_iter()
+                .filter(|key| line.get(key).is_none())
+                .collect();
+            assert_eq!(missing, Vec::<&str>::new(), "{line}");
+            (
+                line["level"].as_str().unwrap_or_default().to_owned(),
+                line["msg"].as_str().unwrap_or_default().to_owned(),
+                line["status"].as_u64().unwrap_or_default(),
+            )
+        })
+        .collect()
+}
+
 fn who_key(name: &str) -> String {
     format!("{}-{name}", decode(TENANT_B64))
 }
@@ -1780,6 +1801,17 @@ async fn the_go_relay_and_semaffore_answer_alike() {
             );
         }
     }
+    let logs = Command::new("docker")
+        .args(["logs", &go_id])
+        .output()
+        .unwrap();
+    let go_lines = access_kinds(&String::from_utf8_lossy(
+        &[logs.stdout, logs.stderr].concat(),
+    ));
+    let rs_lines = access_kinds(
+        &std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default(),
+    );
+    assert_eq!(rs_lines, go_lines, "access log levels and statuses");
     println!("{table}");
     println!(
         "differential: {} cases, {equal} equal, {known} known differences",
