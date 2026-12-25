@@ -77,6 +77,23 @@ struct FlagSources {
     flag_sets: usize,
     flags: usize,
     invalid_count: usize,
+    /// This relay's own: the passes of each configured place.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<SourceInfo>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SourceInfo {
+    source: String,
+    passes: u64,
+    failures: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_pass: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_error_at: Option<Timestamp>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -142,6 +159,9 @@ struct Round {
 #[serde(rename_all = "camelCase")]
 struct FlagSetInfo {
     name: String,
+    /// This relay's own: connection and key of the flag set file, none for the set of the `flags` block.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
     state: &'static str,
     problems: Vec<Problem>,
     flags: usize,
@@ -553,7 +573,35 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
             .map(|object| object.flags.saturating_add(object.rejected))
             .sum(),
         invalid_count: report.place.invalid_count.saturating_add(cut_count),
+        sources: report
+            .sources
+            .iter()
+            .map(|source| SourceInfo {
+                source: source.source.clone(),
+                passes: source.passes,
+                failures: source.failures,
+                last_pass: source.last_pass,
+                last_error_at: source.last_error_at,
+                last_error: source.last_error.clone(),
+            })
+            .collect(),
     }
+}
+
+/// The flag sets served, each with its flag set file.
+fn flag_sets(
+    report: &LoadReport,
+    collisions: &Collisions,
+    states: &mut BTreeMap<String, SegmentStates>,
+) -> Vec<FlagSetInfo> {
+    report
+        .sets
+        .iter()
+        .map(|set| FlagSetInfo {
+            file: report.set_files.get(&set.name).cloned(),
+            ..flag_set(set, collisions, states.remove(&set.name))
+        })
+        .collect()
 }
 
 /// semaphore `deriveRouting`: a flag set that lost a key to the admin keys is degraded and counts the keys it keeps.
@@ -564,6 +612,7 @@ fn flag_set(
 ) -> FlagSetInfo {
     let lost = collisions.lost_keys.get(&set.name).copied();
     FlagSetInfo {
+        file: None,
         name: set.name.clone(),
         state: if lost.is_some() || set.rejected > 0 {
             "degraded"
@@ -691,11 +740,7 @@ pub fn config_info(status: &Status, served: &Snapshot, now: Timestamp) -> Config
         last_reload: last_round(&report, ignored, last_rejected.as_ref()),
         last_applied: round(&report),
         last_rejected: last_rejected.map(|(round, _)| round),
-        flag_sets: report
-            .sets
-            .iter()
-            .map(|set| flag_set(set, &collisions, segments.sets.remove(&set.name)))
-            .collect(),
+        flag_sets: flag_sets(&report, &collisions, &mut segments.sets),
         segment_stores: segments.stores,
         exporters: exporters(status),
         segment_bindings: segments.bindings,

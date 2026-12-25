@@ -38,6 +38,7 @@ use semaffore_rules::SegmentTerm;
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
 use tokio::sync::watch;
+use tracing::Instrument as _;
 
 use crate::cache::{
     BOOTSTRAP_CONNECTION, ObjectRecord, SetRecord, SnapshotCache, definition_id, set_id,
@@ -1497,6 +1498,8 @@ pub struct Loader {
     /// What it could not: a place, or a request that the limit refused, makes it [`Missed::Place`].
     missed: Missed,
     listing_failures: Vec<ListingFailure>,
+    // when the pass that runs started, none without a clock
+    started: Option<jiff::Timestamp>,
     /// The keys the listings of this pass held, for the span of the pass (`semaphore.flagsource.listed`).
     listed_keys: usize,
     /// What the span of the next pass links to: the checks that asked for it.
@@ -1706,6 +1709,7 @@ impl Loader {
             incomplete: false,
             missed: Missed::Entries,
             listing_failures: Vec::new(),
+            started: None,
             listed_keys: 0,
             causes: Vec::new(),
             changed_sets: 0,
@@ -5315,7 +5319,9 @@ impl Loader {
             span: Some(span),
             abandoned,
         };
-        let report = Box::pin(self.pass_once()).await;
+        // the lines of the pass carry the ids of its own root span
+        let ids = crate::trace::ids_span(open.span.as_ref().and_then(|s| s.trace().link()));
+        let report = Box::pin(self.pass_once().instrument(ids)).await;
         if let Some(mut span) = open.span.take() {
             if span.is_recording() {
                 self.describe_pass(&mut span, report.failures > 0);
@@ -5839,6 +5845,8 @@ impl Loader {
             .incomplete_entries
             .clone_from(&self.unlisted_entries);
         out.report.start_cut = self.starting.any().then(|| self.starting.silent());
+        out.report.listing_error = self.listing_failure();
+        out.report.started = self.started;
         let states = out.entries.iter().filter_map(|entry| entry.state.as_ref());
         // the segments do not come from the source that cannot be listed
         Self::refresh_segments(states.clone()).await;
@@ -5850,6 +5858,12 @@ impl Loader {
         self.end_round();
         self.outbox = Some(out);
         Some(report)
+    }
+
+    /// The first listing that failed, in the words of its log line.
+    fn listing_failure(&self) -> Option<String> {
+        let first = self.listing_failures.first();
+        first.map(|(connection, text)| format!("cannot list {connection}: {text}"))
     }
 
     /// What is wrong with the files of this place.
@@ -5865,6 +5879,8 @@ impl Loader {
         }
         PlaceReport {
             start_cut: self.starting.any().then(|| self.starting.silent()),
+            listing_error: self.listing_failure(),
+            started: self.started,
             objects: Vec::new(),
             invalid_count: invalid.len(),
             invalid: invalid.into_values().collect(),
@@ -5980,6 +5996,7 @@ impl Loader {
     }
 
     async fn pass_body(&mut self) -> PassReport {
+        self.started = self.clock.as_ref().map(|clock| clock.now());
         self.advance_schedules().await;
         let mut failures = 0_usize;
         self.refusal_failures = 0;

@@ -12,7 +12,7 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetri
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
 use semaffore_core::calls::Call;
 use semaffore_core::flush::{FlushSettings, Flusher};
-use semaffore_core::report::{LoadReport, SetReport};
+use semaffore_core::report::{LoadReport, SetReport, SourceReport};
 use semaffore_core::rulefail::MAX_FLAG_SERIES;
 use semaffore_core::segments::{LookupSpec, Normalize, Segments, Stores};
 use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
@@ -76,6 +76,27 @@ fn want(rows: &[(&str, u64)]) -> BTreeMap<String, u64> {
         .collect()
 }
 
+/// One place that passed 90 s before the clock of the export, and one that never did.
+fn two_places() -> LoadReport {
+    LoadReport {
+        sources: vec![
+            SourceReport {
+                source: "control/flagsets/".to_owned(),
+                passes: 3,
+                failures: 2,
+                last_pass: Some(Timestamp::from_second(-90).unwrap()),
+                ..SourceReport::default()
+            },
+            SourceReport {
+                source: "$bootstrap/".to_owned(),
+                failures: 1,
+                ..SourceReport::default()
+            },
+        ],
+        ..LoadReport::default()
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_state_of_the_relay_is_exported() {
     let settings = Settings {
@@ -114,18 +135,13 @@ async fn the_state_of_the_relay_is_exported() {
     let start = [
         ("semaffore.flagsets.refused ", 0),
         ("semaffore.flagsets.served ", 0),
-        ("semaffore.flagsource.passes failed", 0),
-        ("semaffore.flagsource.passes ok", 0),
         ("semaffore.reloads.rejected ", 0),
         ("semaffore.usage.lost usage,valkey", 0),
         ("semaffore.usage.queued usage,valkey", 0),
     ];
     assert_eq!(exported(&metrics, &exporter), want(&start));
 
-    let mut report = LoadReport::default();
-    report.tally.passes = 3;
-    report.tally.failures = 2;
-    report.tally.last_pass = Some(Timestamp::from_second(-90).unwrap());
+    let mut report = two_places();
     report.place.invalid_count = 4;
     report.sets = vec![SetReport {
         name: "main".to_owned(),
@@ -151,9 +167,11 @@ async fn the_state_of_the_relay_is_exported() {
     let after = [
         ("semaffore.flagsets.refused ", 4),
         ("semaffore.flagsets.served ", 1),
-        ("semaffore.flagsource.last_pass.age =90", 0),
-        ("semaffore.flagsource.passes failed", 2),
-        ("semaffore.flagsource.passes ok", 3),
+        ("semaffore.flagsource.last_pass.age control/flagsets/=90", 0),
+        ("semaffore.flagsource.passes $bootstrap/,failed", 1),
+        ("semaffore.flagsource.passes control/flagsets/,failed", 2),
+        ("semaffore.flagsource.passes $bootstrap/,ok", 0),
+        ("semaffore.flagsource.passes control/flagsets/,ok", 3),
         ("semaffore.reloads.rejected ", 1),
         ("semaffore.rules.failures banner,main", 2),
         ("semaffore.usage.lost usage,valkey", 0),

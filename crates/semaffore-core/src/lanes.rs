@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use semaffore_config::ApiKey;
 use semaffore_eval::Clock;
@@ -20,8 +21,10 @@ use crate::loader::{
     tell_unknown,
 };
 use crate::refresh::PlaceMap;
+mod reload;
+
 use crate::report::{
-    Counter, IncompleteSource, InvalidFile, LoadReport, PlaceReport, ServedObject,
+    Counter, IncompleteSource, InvalidFile, LoadReport, PlaceReport, ServedObject, SourceReport,
 };
 use crate::source::SourceError;
 use crate::state::{FlagSetState, Followed, Registry, Snapshot, StartCause, StartPlaces, Status};
@@ -367,7 +370,7 @@ type Merged = (
     (
         // the names of the flag sets that lost a claim, and their files with those names
         (BTreeSet<String>, Vec<(String, InvalidFile)>),
-        Vec<ServedObject>,
+        (Vec<ServedObject>, BTreeMap<String, String>),
         // the file and the name of each flag set served without a key
         Vec<(String, String)>,
     ),
@@ -511,6 +514,8 @@ struct Slots {
     /// goes. While it is set, nothing restored for the block is served.
     cut: Option<String>,
     counter: Counter,
+    /// The passes of each place, by its name.
+    sources: BTreeMap<String, SourceReport>,
     /// The unknown fields are told here, once for all places (semaphore: one report for the merged runtime).
     told_unknown: ToldUnknown,
     /// The flag set files that were told to have lost a claim.
@@ -705,14 +710,43 @@ fn place_name(source: &SetSource) -> String {
     format!("{}/{}", source.connection, at.unwrap_or_default())
 }
 
+/// The name of a place, as `/info` and the metrics say it.
+fn source_name(key: &LaneKey) -> String {
+    match key {
+        LaneKey::Source(source) => place_name(source),
+        // semaphore `BootstrapConnection`
+        LaneKey::Default(_) => "$bootstrap/".to_owned(),
+    }
+}
+
+/// What the log told of a pass that did not read everything: the first of what it found.
+fn error_of(report: &PlaceReport) -> String {
+    let listing = report.listing_error.clone();
+    listing
+        .or_else(|| {
+            let place = report.incomplete.first();
+            place.map(|place| format!("cannot list {}: {}", place.source, place.code))
+        })
+        .or_else(|| report.unread_files.as_ref().map(|u| u.reason.clone()))
+        .or_else(|| {
+            let file = report.invalid.first();
+            file.map(|file| format!("{}: {}", file.file, file.reason))
+        })
+        .or_else(|| {
+            let (connection, _) = report.start_cut.as_ref()?.first()?;
+            Some(format!(
+                "cannot read the connection {connection:?}: no read answered before its deadline"
+            ))
+        })
+        .unwrap_or_else(|| "the pass did not read everything".to_owned())
+}
+
 /// The places of `order` that have not answered, as `/info` names them.
 fn waiting_for<'a>(places: impl Iterator<Item = (&'a LaneKey, bool)>) -> Vec<String> {
     let mut waiting: Vec<String> = places
         .filter(|(_, answered)| !answered)
         .map(|(key, _)| match key {
-            LaneKey::Source(source) => place_name(source),
-            // semaphore `BootstrapConnection`
-            LaneKey::Default(_) => "$bootstrap/".to_owned(),
+            LaneKey::Source(_) | LaneKey::Default(_) => source_name(key),
         })
         .collect();
     let more = waiting.len().saturating_sub(MAX_WAITING);
@@ -861,6 +895,7 @@ impl Gather {
                 cached: BTreeSet::new(),
                 cut: None,
                 counter: Counter::default(),
+                sources: BTreeMap::new(),
                 told_unknown: ToldUnknown::new(),
                 told_lost: BTreeSet::new(),
                 told_public: None,
@@ -1048,19 +1083,7 @@ impl Gather {
             }
         }
         let now = self.now();
-        match &out.report.start_cut {
-            // semaphore counts a pass that the start bound cut as a pass, and as a failed one too when a connection
-            // gave no answer or a place was not listed. An entry of the `flags` block is no such place
-            Some(silent) => {
-                slots.counter.pass(true, now);
-                let unlisted_place =
-                    !out.report.incomplete.is_empty() && !matches!(key, LaneKey::Default(_));
-                if !silent.is_empty() || unlisted_place {
-                    slots.counter.pass(false, now);
-                }
-            }
-            None => slots.counter.pass(complete, now),
-        }
+        Self::count_pass(&mut slots, key, &out.report, complete, now);
         if matches!(key, LaneKey::Default(_)) {
             // the first build from a full read of the block ends the wait; until then what stands in, and what a pass
             // built from a part of the block, keeps its readers
@@ -1077,6 +1100,46 @@ impl Gather {
         self.store(&mut slots);
         drop(slots);
         answer
+    }
+
+    /// Count the pass of the place `key`, over all places and of its own.
+    fn count_pass(
+        slots: &mut Slots,
+        key: &LaneKey,
+        report: &PlaceReport,
+        complete: bool,
+        now: Option<jiff::Timestamp>,
+    ) {
+        // semaphore counts a pass that the start bound cut as a pass, and as a failed one too when a connection gave
+        // no answer or a place was not listed. An entry of the `flags` block is no such place
+        let (first, second) = report
+            .start_cut
+            .as_ref()
+            .map_or((complete, None), |silent| {
+                let unlisted_place =
+                    !report.incomplete.is_empty() && !matches!(key, LaneKey::Default(_));
+                let failed = !silent.is_empty() || unlisted_place;
+                (true, failed.then_some(false))
+            });
+        let name = source_name(key);
+        let source = slots
+            .sources
+            .entry(name.clone())
+            .or_insert_with(|| SourceReport {
+                source: name,
+                ..SourceReport::default()
+            });
+        for ended in [Some(first), second].into_iter().flatten() {
+            slots.counter.pass(ended, now);
+            if ended {
+                source.passes = source.passes.saturating_add(1);
+                source.last_pass = now;
+            } else {
+                source.failures = source.failures.saturating_add(1);
+                source.last_error_at = now;
+                source.last_error = Some(error_of(report));
+            }
+        }
     }
 
     /// The start bound is over and the `flags` block has not answered (semaphore `Consumer.expire`): its read counts
@@ -1375,6 +1438,7 @@ impl Gather {
         notices.retain(|place, _| order.iter().any(|(_, of)| of == place));
         let claimed = std::mem::take(&mut slots.claimed);
         let claim_moves = slots.claim_moves;
+        let sources = std::mem::take(&mut slots.sources);
         *slots = Slots {
             order,
             outs,
@@ -1384,6 +1448,7 @@ impl Gather {
             cached,
             cut,
             counter,
+            sources,
             told_unknown,
             told_lost,
             told_public,
@@ -1417,8 +1482,12 @@ impl Gather {
         announce: impl FnOnce(&mut Slots, u64, Vec<(String, String)>),
     ) -> (bool, bool, Vec<Move>, Vec<(String, InvalidFile)>) {
         let previous = self.registry.load();
-        let ((followed, empty), where_is, ((mut lost, losers), served, public), (stood, claimed)) =
-            Self::merge(slots, &previous, open.unwrap_or(false));
+        let (
+            (followed, empty),
+            where_is,
+            ((mut lost, losers), (served, files), public),
+            (stood, claimed),
+        ) = Self::merge(slots, &previous, open.unwrap_or(false));
         slots.serve(stood);
         let moved = open.map_or_else(Vec::new, |_| Self::track_claims(slots, claimed));
         let mut losers = losers;
@@ -1438,7 +1507,26 @@ impl Gather {
         let snapshot = followed.next.as_ref().unwrap_or(&previous);
         let kept = followed.next.is_none();
         let listed = losers.iter().map(|(_, file)| file.clone()).collect();
-        let generation = self.report(slots, (snapshot, kept), served, listed);
+        let before = slots.counter.generation();
+        let generation = self.report(slots, (snapshot, kept), (served, files), listed);
+        if generation != before {
+            let started = slots
+                .outs
+                .iter()
+                .flatten()
+                .filter_map(|out| out.report.started)
+                .max();
+            let took = self.now().zip(started).map(|(now, from)| {
+                let elapsed = now.duration_since(from);
+                Duration::try_from(elapsed).unwrap_or_default()
+            });
+            reload::tell(
+                &previous,
+                snapshot,
+                &self.status.report(),
+                took.unwrap_or_default(),
+            );
+        }
         announce(slots, generation, public);
         self.registry.advance(followed);
         if let Some(map) = &self.place_map {
@@ -1537,7 +1625,7 @@ impl Gather {
         &self,
         slots: &mut Slots,
         snapshot: (&Snapshot, bool),
-        served: Vec<ServedObject>,
+        (served, files): (Vec<ServedObject>, BTreeMap<String, String>),
         losers: Vec<InvalidFile>,
     ) -> u64 {
         let mut place = PlaceReport {
@@ -1596,6 +1684,20 @@ impl Gather {
         place.invalid.truncate(MAX_PROBLEMS);
         let now = self.now();
         let mut report = slots.counter.serve(snapshot, place, now);
+        report.set_files = files;
+        // a place that a reload removed leaves: the series stay as many as the configured places
+        report.sources = slots
+            .order
+            .iter()
+            .map(|(key, _)| {
+                let name = source_name(key);
+                let held = slots.sources.get(&name).cloned();
+                held.unwrap_or_else(|| SourceReport {
+                    source: name,
+                    ..SourceReport::default()
+                })
+            })
+            .collect();
         report.unknown = sum_unknown(&Self::unknown_objects(slots));
         let generation = report.tally.generation;
         self.status.publish_report(report);
@@ -1694,6 +1796,7 @@ impl Gather {
             BTreeMap::new()
         };
         let mut served = Vec::new();
+        let mut files: BTreeMap<String, String> = BTreeMap::new();
         let mut states: Vec<&FlagSetState> = Vec::new();
         let mut modified = BTreeMap::new();
         let mut where_is: BTreeMap<String, usize> = BTreeMap::new();
@@ -1706,6 +1809,9 @@ impl Gather {
             let Some(state) = &entry.state else {
                 continue;
             };
+            if let Some((connection, key)) = &entry.file {
+                files.insert(entry.name.clone(), format!("{connection}/{key}"));
+            }
             if let Some(date) = date {
                 modified.insert(entry.name.clone(), date);
             }
@@ -1737,7 +1843,7 @@ impl Gather {
         (
             (previous.follow(states.into_iter(), modified), empty),
             where_is,
-            ((lost, losers), served, public),
+            ((lost, losers), (served, files), public),
             (stood, claimed),
         )
     }

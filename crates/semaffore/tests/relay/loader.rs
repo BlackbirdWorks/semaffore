@@ -551,7 +551,7 @@ async fn the_poll_loop_applies_changes_one_tick_at_a_time() {
             spread: Spread::new(7),
             stop: stopped,
         };
-        run_refreshable(polling, None).await;
+        Box::pin(run_refreshable(polling, None)).await;
     });
     passes.wait_for(|n| *n >= 1).await.unwrap();
     assert_eq!(

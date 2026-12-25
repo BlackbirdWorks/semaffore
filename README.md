@@ -192,7 +192,7 @@ read.
 The lines are those of the stock formatters of `tracing-subscriber`.
 
 - `json` writes one object a line: `timestamp` (UTC, RFC 3339), `level`, the fields of the line with `message`,
-  `target`, and, inside a traced request, a usage flush or a flag source check, `span` with `trace_id` and `span_id`.
+  `target`, and, inside a traced request, a usage flush or a flag source pass or check, `span` with `trace_id` and `span_id`.
 - `text` writes the time, the level, the span with its IDs, the target, the message, then `key=value` fields.
 - A list (the flag sets of a segment name defined twice) is a string that holds a JSON array: a log field holds no list.
 
@@ -209,6 +209,12 @@ The lines are those of the stock formatters of `tracing-subscriber`.
 - A lookup id over `segments.resolver.maxIdBytes` is warned of at most once a minute for each segment, and a segment
   that is missing in the store with `missingKey: unknown` once when it is found missing and once when it is back
   (lookup mode). The lines name the segment, never an id.
+
+Each change of what is served writes one `info` line, `runtime reload`, with semaphore's names: `outcome`, `code`,
+`generation`, `snapshot`, `flagsets.created`, `.updated`, `.deleted`, the same three of `flags`, `objects.ok`, `.stale`,
+`.missing`, `.pending`, `.invalid`, `rejected` and `duration` (a text such as `12ms`). `objects.missing` and
+`objects.pending` are always 0 here, and `snapshot` is the generation, as in `/info`. A pass that changes nothing writes
+no such line.
 
 ### Access log
 
@@ -233,8 +239,8 @@ the metrics are exported; requests only add to counters. Attributes hold names o
 
 | Name | Kind | Unit | Attributes | Meaning |
 |---|---|---|---|---|
-| `semaffore.flagsource.passes` | counter | `{pass}` | `semaphore.flagsource.result` (`ok`, `failed`) | Passes over the flag sources, by whether they read everything |
-| `semaffore.flagsource.last_pass.age` | gauge | `s` | | Time since the last pass that read every source; absent before the first |
+| `semaffore.flagsource.passes` | counter | `{pass}` | `semaphore.flagsource.source`, `semaphore.flagsource.result` (`ok`, `failed`) | Passes over each flag source, by whether they read everything of it |
+| `semaffore.flagsource.last_pass.age` | gauge | `s` | `semaphore.flagsource.source` | Time since the last pass of the source that read all of it; absent before the first |
 | `semaffore.flagsets.served` | gauge | `{flagset}` | | Flag sets that are served |
 | `semaffore.flagsets.refused` | gauge | `{file}` | | Flag set files that are not usable |
 | `semaffore.reloads.rejected` | counter | `{reload}` | | Rejected reloads of the bootstrap file |
@@ -291,7 +297,9 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   or `request_id`. It names the route template instead. A method that is not a standard one is written `_OTHER`.
 - The line of a stream is written when its answer starts, not when the stream ends.
 - The log lines are those of `tracing-subscriber`, so their keys, levels and `text` format differ (see Logs).
-- A log line of a flag source pass has no `trace_id` or `span_id`.
+- `flagSources.sources` of `/info` (`source`, `passes`, `failures`, `lastPass`, `lastErrorAt`, `lastError` of each
+  configured place) and `flagSets[].file` (the flag set file, none for the set of the `flags` block) are additions of
+  this relay.
 - semaphore has no OpenTelemetry metrics of its own state; the metrics above are an addition of this relay.
 - A segment name defined twice: the released semaphore takes the later of two files and refuses a file that defines a
   name twice; here the first definition stands and the flag set is served, as on semaphore `main` (see Segments;

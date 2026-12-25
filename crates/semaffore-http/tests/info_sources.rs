@@ -301,3 +301,28 @@ async fn info_shows_the_rules_that_failed_or_were_costly() {
     let want = json!({"failures": 1, "overBudget": 1, "mostSteps": 40_000, "mostNodes": 2_000});
     assert_eq!(get(&state, "/info").await.1.get("rules"), Some(&want));
 }
+
+/// The last good pass and the last error of each source, and the file of each flag set.
+#[tokio::test]
+async fn each_source_is_told_with_its_passes_and_each_flag_set_with_its_file() {
+    let state = state();
+    let gather = gather(&state, &["a/", "b/"]).with_clock(Some(Arc::new(FixedClock::epoch())));
+    gather.publish(&place("a/"), answer(vec![entry("one", "a/1.yaml")]));
+    let mut failed = answer(Vec::new());
+    failed.incomplete = true;
+    failed.unread = true;
+    failed.listing = Listing::Failed;
+    failed.report.listing_error = Some("cannot list s: source failed: unreachable".to_owned());
+    gather.publish(&place("b/"), failed);
+
+    let (_, info) = get(&state, "/info").await;
+    assert_eq!(
+        info["config"]["flagSources"]["sources"],
+        json!([
+            {"source": "s/a/", "passes": 1, "failures": 0, "lastPass": "1970-01-01T00:00:00Z"},
+            {"source": "s/b/", "passes": 0, "failures": 1, "lastErrorAt": "1970-01-01T00:00:00Z",
+                "lastError": "cannot list s: source failed: unreachable"},
+        ])
+    );
+    assert_eq!(info["config"]["flagSets"][0]["file"], json!("s/a/1.yaml"));
+}

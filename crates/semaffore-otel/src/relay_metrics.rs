@@ -16,6 +16,7 @@ use crate::RuntimeMetrics;
 
 const FLAG_SET: &str = "semaphore.flagset.name";
 const CONNECTION: &str = "semaphore.segment.connection";
+const SOURCE: &str = "semaphore.flagsource.source";
 
 impl RuntimeMetrics {
     /// Export the flag source passes, the flag sets served and refused, the rejected reloads, the failed rules, the
@@ -35,22 +36,27 @@ impl RuntimeMetrics {
     }
 }
 
+/// The places are those of the configuration, so the series are two counters and one gauge for each of them, the
+/// `flags` block included.
 fn passes(meter: &Meter, status: &Arc<Status>, clock: Arc<dyn Clock + Send + Sync>) {
     let read = Arc::clone(status);
     meter
         .u64_observable_counter("semaffore.flagsource.passes")
         .with_unit("{pass}")
-        .with_description("Passes over the flag sources, by whether they read everything")
+        .with_description(
+            "Passes over each flag source, by whether they read everything of that source",
+        )
         .with_callback(move |observer| {
-            let report = read.report();
-            for (result, count) in [
-                ("ok", report.tally.passes),
-                ("failed", report.tally.failures),
-            ] {
-                observer.observe(
-                    count,
-                    &[KeyValue::new("semaphore.flagsource.result", result)],
-                );
+            for source in &read.report().sources {
+                for (result, count) in [("ok", source.passes), ("failed", source.failures)] {
+                    observer.observe(
+                        count,
+                        &[
+                            KeyValue::new("semaphore.flagsource.result", result),
+                            KeyValue::new(SOURCE, source.source.clone()),
+                        ],
+                    );
+                }
             }
         })
         .build();
@@ -59,12 +65,17 @@ fn passes(meter: &Meter, status: &Arc<Status>, clock: Arc<dyn Clock + Send + Syn
         .f64_observable_gauge("semaffore.flagsource.last_pass.age")
         .with_unit("s")
         .with_description(
-            "Time since the last pass that read every source; absent before the first",
+            "Time since the last pass of each source that read all of it; absent before the first",
         )
         .with_callback(move |observer| {
-            if let Some(last) = read.report().tally.last_pass {
-                let age = clock.now().duration_since(last).as_secs_f64();
-                observer.observe(age.max(0.0), &[]);
+            for source in &read.report().sources {
+                if let Some(last) = source.last_pass {
+                    let age = clock.now().duration_since(last).as_secs_f64();
+                    observer.observe(
+                        age.max(0.0),
+                        &[KeyValue::new(SOURCE, source.source.clone())],
+                    );
+                }
             }
         })
         .build();
