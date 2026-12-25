@@ -2291,7 +2291,7 @@ async fn both_relays_stream_changes_alike() {
             let mut seen = Vec::new();
             for (key, origin) in refused {
                 let answer = web_socket(port, socket_path, &key, origin).await;
-                seen.push(answer.err().expect("refused"));
+                seen.push(answer.expect_err("refused"));
             }
             let (socket, headers) = web_socket(port, socket_path, &tenant, None)
                 .await

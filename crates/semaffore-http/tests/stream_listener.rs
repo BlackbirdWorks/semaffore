@@ -296,21 +296,19 @@ mod rows {
             };
             let server = start_narrow(&ends, limits);
             // the client reads the head and nothing of the body
-            let mut h1_client = None;
-            let mut h2_client = None;
-            if h2 {
-                h2_client = Some(ask_h2(server.address, "/held").await);
+            let clients = if h2 {
+                (None, Some(ask_h2(server.address, "/held").await))
             } else {
                 let mut client = ask(server.address, "/held").await;
                 read_until(&mut client, "\r\n\r\n").await;
-                h1_client = Some(client);
-            }
+                (Some(client), None)
+            };
             assert!(gone.try_recv().is_err(), "h2 {h2}: open before the signal");
             cut.send(()).expect("listened to");
             // a guard against a hang only: a cut that does not happen fails here
             let ended = tokio::time::timeout(Duration::from_secs(120), gone).await;
             assert!(ended.is_ok(), "h2 {h2}: the stream was not cut");
-            drop((h1_client, h2_client));
+            drop(clients);
             server.end().await;
         }
     }

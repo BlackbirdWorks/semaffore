@@ -1555,7 +1555,7 @@ async fn a_schedule_tick_has_a_root_span_only_when_it_found_a_change() {
     let set = semaffore_testhelpers::flag_set(
         "a".to_owned(),
         Vec::new(),
-        (flags.0, Default::default()),
+        (flags.0, semaffore_eval::Queries::default()),
         "1".to_owned(),
         Arc::default(),
     );

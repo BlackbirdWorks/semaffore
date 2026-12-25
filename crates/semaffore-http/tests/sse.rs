@@ -284,7 +284,7 @@ async fn a_configuration_that_goes_back_is_told_again() {
         let sets = vec![semaffore_testhelpers::flag_set(
             "a".to_owned(),
             vec![ApiKey::from(key(KEY_A_B64))],
-            (flags.expect("flags").0, Default::default()),
+            (flags.expect("flags").0, semaffore_eval::Queries::default()),
             version.to_owned(),
             Arc::default(),
         )];
