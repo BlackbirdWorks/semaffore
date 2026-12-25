@@ -234,6 +234,7 @@ impl Segments {
     pub fn info(&self) -> SegmentStates {
         let lookups = self.lookups.values().map(|seg| {
             !seg.state.lookups_failing()
+                && !seg.unsupported.load(Ordering::Acquire)
                 && seg
                     .breaker
                     .as_ref()

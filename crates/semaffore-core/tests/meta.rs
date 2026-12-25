@@ -321,6 +321,7 @@ async fn an_unsupported_format_stops_lookups_without_a_store_call_and_drops_cach
     let calls = store.calls();
     assert_eq!(ask(&segments, "s", "alice").await, SegmentState::Unknown);
     assert_eq!(store.calls(), calls, "nothing is asked");
+    assert_eq!(segments.info().store_error, 1, "told as not healthy");
     store.remove_meta(META);
     assert_eq!(pass(&segments).await, 0);
     assert_eq!(ask(&segments, "s", "alice").await, Member);

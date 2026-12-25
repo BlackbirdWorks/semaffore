@@ -173,8 +173,9 @@ share on a Valkey server:
 
 - `segments.jsonl`: a segment definition and a key prefix, the member key and the metadata key, and the commands of the Go
   relay for a lookup, a snapshot and the metadata.
-- `metadata.jsonl`: the fields of a metadata hash and what the reader makes of them (`absent`, `bad` or `found`). `format`
-  and the settings of the writer are ignored today.
+- `metadata.jsonl`: the fields of a metadata hash and what the reader makes of them (`absent`, `bad`, `found` or
+  `unsupported`, with the number of the format when it is one). The settings of the writer are recorded in the fields and
+  not read yet.
 - `usage.jsonl`: counts and the commands of the Go usage exporter, the retentions note first. `INSTANCE` stands for the
   random name of an exporter.
 
