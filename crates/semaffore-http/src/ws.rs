@@ -3,6 +3,7 @@
 //! Port of semaphore `handler/semaphore/ws_flag_change.go` and `service/stream/websocket.go`. One task per connection reads, pings and writes; a change is encoded once for all
 //! the connections of a flag set.
 
+use crate::OverTls;
 use std::collections::BTreeMap;
 use std::pin::pin;
 use std::sync::Arc;
@@ -28,16 +29,15 @@ use tokio::sync::{broadcast, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_tungstenite::tungstenite;
 
-use crate::listen::OverTls;
 use crate::server::AppState;
 use crate::streams::OpenStream;
 
 /// The path of the change stream.
-pub const PATH: &str = "/stream/v1/ws/flag/change";
+pub const WS_PATH: &str = "/stream/v1/ws/flag/change";
 
 /// The changes that may wait for one client (semaphore `WebsocketQueueDepth`). A change is a difference, so it can be
 /// neither skipped nor merged once sent on: a client that falls further behind is closed.
-pub const QUEUE: usize = 64;
+pub const WS_QUEUE: usize = 64;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 const CLOSE_TIMEOUT: Duration = Duration::from_millis(500);
@@ -56,7 +56,7 @@ struct Notice {
 /// The clients of the stream by flag set, and why the relay closed some of them.
 #[derive(Debug, Default)]
 pub struct Broadcaster {
-    /// A flag set without a client is not held. Each channel holds the last [`QUEUE`] changes, once for all.
+    /// A flag set without a client is not held. Each channel holds the last [`WS_QUEUE`] changes, once for all.
     groups: DashMap<String, broadcast::Sender<Notice>>,
     queue_full: AtomicU64,
     write_timeouts: AtomicU64,
@@ -69,7 +69,7 @@ pub struct Broadcaster {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Closed {
-    /// [`QUEUE`] changes were waiting for the client.
+    /// [`WS_QUEUE`] changes were waiting for the client.
     pub queue_full: u64,
     /// A write did not end in time.
     pub write_timeouts: u64,
@@ -100,18 +100,10 @@ struct Nothing {}
 
 /// The text of the message of `difference`: the names, and the final newline of Go's encoder.
 ///
-/// ```
-/// use semaffore_core::changes::Difference;
-/// use semaffore_http::ws::message;
-///
-/// let text = message(&Difference::default())?;
-/// assert_eq!(text, "{\"deleted\":{},\"added\":{},\"updated\":{}}\n");
-/// # Ok::<(), serde_json::Error>(())
-/// ```
 ///
 /// # Errors
 /// The serialiser failed, which names cannot make it do.
-pub fn message(difference: &Difference) -> Result<String, serde_json::Error> {
+fn message(difference: &Difference) -> Result<String, serde_json::Error> {
     let names = Names {
         deleted: Keys(&difference.deleted),
         added: Keys(&difference.added),
@@ -129,7 +121,7 @@ impl Broadcaster {
     /// ```
     /// use semaffore_core::changes::{Change, ConfigIdentity, Difference};
     /// use semaffore_core::state::{FlagSetState, Snapshot};
-    /// use semaffore_http::ws::Broadcaster;
+    /// use semaffore_http::Broadcaster;
     ///
     /// let set = FlagSetState::shared(
     ///     "a".to_owned(),
@@ -196,7 +188,7 @@ impl Broadcaster {
     fn subscribe(&self, flag_set: &str) -> broadcast::Receiver<Notice> {
         self.groups
             .entry(flag_set.to_owned())
-            .or_insert_with(|| broadcast::channel(QUEUE).0)
+            .or_insert_with(|| broadcast::channel(WS_QUEUE).0)
             .subscribe()
     }
 
@@ -215,7 +207,7 @@ impl Broadcaster {
     /// The change messages that clients took (semaphore `Writes`).
     ///
     /// ```
-    /// assert_eq!(semaffore_http::ws::Broadcaster::default().writes(), 0);
+    /// assert_eq!(semaffore_http::Broadcaster::default().writes(), 0);
     /// ```
     #[must_use]
     pub fn writes(&self) -> u64 {
@@ -225,7 +217,7 @@ impl Broadcaster {
     /// The changes that a client did not get because the state it joined at already held them.
     ///
     /// ```
-    /// assert_eq!(semaffore_http::ws::Broadcaster::default().stale(), 0);
+    /// assert_eq!(semaffore_http::Broadcaster::default().stale(), 0);
     /// ```
     #[must_use]
     pub fn stale(&self) -> u64 {
@@ -235,7 +227,7 @@ impl Broadcaster {
     /// The flag sets that have clients.
     ///
     /// ```
-    /// assert_eq!(semaffore_http::ws::Broadcaster::default().flag_sets(), 0);
+    /// assert_eq!(semaffore_http::Broadcaster::default().flag_sets(), 0);
     /// ```
     #[must_use]
     pub fn flag_sets(&self) -> usize {
@@ -258,7 +250,7 @@ impl Broadcaster {
 /// ```
 /// use semaffore_core::changes::Difference;
 /// use semaffore_core::inprocess::InProcess;
-/// use semaffore_http::ws::full_message;
+/// use semaffore_http::full_message;
 ///
 /// let text = full_message(&Difference::default(), &InProcess::default())?;
 /// assert_eq!(text, "{\"deleted\":{},\"added\":{},\"updated\":{}}\n");
@@ -348,7 +340,7 @@ pub struct WsSettings {
 /// one, any with `*`, or the relay's own as its `Host` names it. On a TLS connection the own origin must be `https`.
 ///
 /// ```
-/// use semaffore_http::ws::origin_allowed;
+/// use semaffore_http::origin_allowed;
 ///
 /// assert!(origin_allowed(None, Some("relay.test"), false, &[]));
 /// assert!(origin_allowed(Some("HTTPS://Relay.test:443"), Some("relay.test"), true, &[]));
@@ -446,38 +438,6 @@ fn checked(request: &Request, allowed: &[String]) -> Result<(), StatusCode> {
     Ok(())
 }
 
-/// The handler of the stream. The key and the slot were checked ahead of the router.
-pub(crate) async fn events(State(state): State<AppState>, request: Request) -> Response {
-    let (Some(stream), Some(ws)) = (
-        request.extensions().get::<OpenStream>().cloned(),
-        state.settings.ws.clone(),
-    ) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if let Err(status) = checked(&request, &ws.allowed_origins) {
-        return refusal(status);
-    }
-    let (mut parts, _) = request.into_parts();
-    // gorilla takes a token of a list, the extractor the whole value only
-    for (name, token) in [
-        (header::CONNECTION, "upgrade"),
-        (header::UPGRADE, "websocket"),
-        (header::SEC_WEBSOCKET_VERSION, "13"),
-    ] {
-        parts.headers.insert(name, HeaderValue::from_static(token));
-    }
-    let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &()).await else {
-        return refusal(StatusCode::BAD_REQUEST);
-    };
-    let registry = Arc::clone(&state.registry);
-    upgrade
-        .read_buffer_size(READ_BUFFER)
-        .write_buffer_size(0)
-        .max_message_size(MAX_READ)
-        .max_frame_size(MAX_READ)
-        .on_upgrade(move |socket| serve(socket, ws.broadcaster, registry, stream))
-}
-
 /// Why the relay ends a connection.
 #[derive(Debug, Clone, Copy)]
 enum End {
@@ -526,14 +486,14 @@ impl<S> Socket for S where
 ///
 /// use axum::extract::ws::WebSocket;
 /// use semaffore_core::state::Registry;
-/// use semaffore_http::streams::OpenStream;
-/// use semaffore_http::ws::{Broadcaster, serve};
+/// use semaffore_http::OpenStream;
+/// use semaffore_http::{Broadcaster, serve_socket};
 ///
 /// async fn upgraded(socket: WebSocket, registry: Arc<Registry>, stream: OpenStream) {
-///     serve(socket, Arc::new(Broadcaster::default()), registry, stream).await;
+///     serve_socket(socket, Arc::new(Broadcaster::default()), registry, stream).await;
 /// }
 /// ```
-pub async fn serve<S: Socket>(
+pub async fn serve_socket<S: Socket>(
     socket: S,
     broadcaster: Arc<Broadcaster>,
     registry: Arc<Registry>,
@@ -718,5 +678,39 @@ fn failed_read(error: axum::Error) -> End {
     match error.into_inner().downcast_ref::<tungstenite::Error>() {
         Some(tungstenite::Error::Capacity(_)) => End::TooBig,
         _ => End::Gone,
+    }
+}
+
+impl AppState {
+    /// The handler of the stream. The key and the slot were checked ahead of the router.
+    pub(crate) async fn ws_events(State(state): State<Self>, request: Request) -> Response {
+        let (Some(stream), Some(ws)) = (
+            request.extensions().get::<OpenStream>().cloned(),
+            state.settings.ws.clone(),
+        ) else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        if let Err(status) = checked(&request, &ws.allowed_origins) {
+            return refusal(status);
+        }
+        let (mut parts, _) = request.into_parts();
+        // gorilla takes a token of a list, the extractor the whole value only
+        for (name, token) in [
+            (header::CONNECTION, "upgrade"),
+            (header::UPGRADE, "websocket"),
+            (header::SEC_WEBSOCKET_VERSION, "13"),
+        ] {
+            parts.headers.insert(name, HeaderValue::from_static(token));
+        }
+        let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &()).await else {
+            return refusal(StatusCode::BAD_REQUEST);
+        };
+        let registry = Arc::clone(&state.registry);
+        upgrade
+            .read_buffer_size(READ_BUFFER)
+            .write_buffer_size(0)
+            .max_message_size(MAX_READ)
+            .max_frame_size(MAX_READ)
+            .on_upgrade(move |socket| serve_socket(socket, ws.broadcaster, registry, stream))
     }
 }

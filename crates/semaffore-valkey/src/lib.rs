@@ -4,7 +4,7 @@
 //! One lookup call is ONE batch (`MULTI`/`EXEC` unless the connection sets `atomic: false`; unset is on, as in
 //! semaphore). Whether the server is a cluster is asked at the connect. On a cluster each hash slot of the sets that
 //! check their key is one `MULTI`/`EXEC`, and the other commands go as one plain request for each hash slot. Each
-//! lookup goes to the client of the primary that owns its slot ([`shards`]), so a node that hangs or is down costs
+//! lookup goes to the client of the primary that owns its slot ([`Shard`]), so a node that hangs or is down costs
 //! only its own lookups; a `MOVED` or `ASK` answer is sent once more by the cluster client and the slots are read again.
 //! Snapshots are read with `SSCAN` pages of 1000 and the version key with `GET`. A lookup batch is
 //! tried again after a network error only when the connection has a `retry` block that does not say `attempts: 0`
@@ -14,16 +14,17 @@
 //! among the addresses, for example a Global Datastore secondary) is served by [`GlideOptions::read_only_endpoint`].
 //! Errors and logs carry no key, member or credential.
 
-pub mod dial;
-pub mod reply;
-pub mod usage;
+mod dial;
+mod reply;
+mod usage;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
-use arc_swap::ArcSwap;
+use arc_swap::{ArcSwap, ArcSwapOption};
 pub use glide::ValkeyValue;
 pub use glide::{BackoffStrategy, GlideError, ReadFrom};
 use glide::{GlideClient, GlideClusterClient, ServerCredentials, pipe};
@@ -37,18 +38,25 @@ mod connector;
 mod errors;
 mod lookup;
 mod probe;
-pub mod shards;
+mod shards;
 mod slots;
 mod topology;
 mod transaction;
 mod write;
 
 pub use connect::{DialTracer, GlideOptions, RetryWaiter, ValkeyBuildError};
+pub use dial::{Dial, Roots, SystemRoots};
 pub use errors::{
     NO_PRIMARY, WriteError, classify, classify_check, classify_write, is_denied, is_malformed,
     is_no_primary, is_transaction_denied, reply_code,
 };
+pub use reply::{
+    MAX_SCAN_PAGES, META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version,
+    slot_ranges,
+};
+pub use shards::{Node, Sent, Shard};
 pub use slots::{slot_groups, slot_of};
+pub use usage::{InvalidPrefix, Layout, Retention, ValkeyUsageSink};
 
 /// `COUNT` hint of each `SSCAN` page.
 const SCAN_COUNT: usize = 1000;
@@ -153,9 +161,9 @@ pub struct ValkeyStore {
     cluster_link: Link,
     tx: Arc<Transaction>,
     /// The first address, dialled by the relay itself to tell why a connection cannot be made.
-    dial: Option<dial::Dial>,
+    dial: Option<Dial>,
     /// The commands the segments of the connection need, told by the loader; `None` until a segment uses it.
-    plan: arc_swap::ArcSwapOption<semaffore_core::segments::ProbePlan>,
+    plan: ArcSwapOption<semaffore_core::segments::ProbePlan>,
     /// The connection writes `startup`: its start check ends with the dial.
     eager: bool,
     /// The start check was refused the metadata read; the first read of the metadata takes it (see `take_meta_denial`).
@@ -216,6 +224,30 @@ impl Drop for Reviving {
     }
 }
 
+type Address = (String, u16);
+
+/// The node client of GLIDE, and the relay's own dial of its address.
+struct GlideNode {
+    client: Client,
+    dial: Option<Dial>,
+}
+
+/// Which primary owns which slots, and the shard of each.
+struct Table {
+    ranges: Vec<(u16, u16, Address)>,
+    shards: HashMap<Address, Arc<Shard<GlideNode>>>,
+}
+
+/// The shards of a cluster connection. Empty on any other connection, when replicas are read, and until the slots are
+/// known: the lookups then go through the cluster client.
+struct Shards {
+    table: ArcSwapOption<Table>,
+    stale: AtomicBool,
+    loading: AtomicBool,
+    loaded: Mutex<Option<Instant>>,
+    waiter: Arc<dyn Waiter>,
+}
+
 /// The client of a standalone connection and whether it is a read-only endpoint, shared with the late look for a
 /// primary.
 struct Endpoint {
@@ -225,7 +257,7 @@ struct Endpoint {
     read_only_tx: tokio::sync::watch::Sender<bool>,
     rebuild: tokio::sync::Mutex<()>,
     /// The clients of the primaries of a cluster.
-    shards: shards::Shards,
+    shards: Shards,
 }
 
 impl Endpoint {
@@ -264,7 +296,7 @@ impl Endpoint {
 }
 
 /// [`ValkeyStore::failed_class`], also for the task that dials.
-async fn class_of(dial: Option<&dial::Dial>, err: &GlideError) -> Class {
+async fn class_of(dial: Option<&Dial>, err: &GlideError) -> Class {
     match classify_check(err) {
         // the client says timeout: the relay's own dial tells why (it passes: a store that does not answer)
         Class::Timeout => match dial {
@@ -431,9 +463,9 @@ enum Via<'a> {
     /// The client of the connection, which follows redirects.
     Cluster,
     /// The node of the one slot of the batch.
-    Slot(&'a shards::Shard<shards::GlideNode>),
+    Slot(&'a Shard<GlideNode>),
     /// The node that owns every slot of the batch, of which there may be several.
-    Node(&'a shards::Shard<shards::GlideNode>),
+    Node(&'a Shard<GlideNode>),
 }
 
 /// The commands of the check for a plan, as words, each with the name an error gives it (`probeCommands`). In a

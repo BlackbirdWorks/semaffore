@@ -1,10 +1,10 @@
 #![no_main]
 
-//! Fuzz target for `semaffore_http::collect::decode_events`: every event is accounted for, the limit holds, and what
+//! Fuzz target for `semaffore_http::decode_events`: every event is accounted for, the limit holds, and what
 //! is kept is the same whether or not the exporters are there.
 
 use libfuzzer_sys::fuzz_target;
-use semaffore_http::collect::{Admission, decode_events};
+use semaffore_http::{Admission, decode_events};
 
 const LIMIT: u64 = 8;
 

@@ -250,7 +250,7 @@ pub fn classify_write(err: &GlideError) -> WriteError {
 ///
 /// The address the relay supplied is cut out before any test (`without_address`), so a host name holding `tls`,
 /// `dns` or `noauth` decides nothing. The client reports a failure to make the connection (refused, no such name, TLS)
-/// as `timed out` and nothing more, so a `timeout` here is refined by the relay's own dial (`ValkeyStore::probe`, [`dial`](super::dial)).
+/// as `timed out` and nothing more, so a `timeout` here is refined by the relay's own dial (`ValkeyStore::probe`, [`Dial`](crate::Dial)).
 #[must_use]
 pub fn classify_check(err: &GlideError) -> Class {
     if matches!(err, GlideError::Timeout(_)) {

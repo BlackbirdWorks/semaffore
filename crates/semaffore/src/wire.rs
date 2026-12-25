@@ -26,13 +26,13 @@ use semaffore_core::source::Source;
 use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_core::usage::{UsageLedger, UsageSink};
 use semaffore_file::{FileSource, StateDir};
-use semaffore_http::listen::Connections;
-use semaffore_http::server::{ListenerConnections, Settings, StoreWait};
-use semaffore_http::spanattr::SpanEntries;
-use semaffore_http::tls::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
+use semaffore_http::Connections;
+use semaffore_http::SpanEntries;
+use semaffore_http::{CertSource, Identity, Redacted, SelfSignedSpec, TlsError, TlsSettings};
+use semaffore_http::{ListenerConnections, Settings, StoreWait};
 use semaffore_s3::{S3BuildError, S3Source};
-use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{DialTracer, GlideOptions, ValkeyBuildError, ValkeyStore};
+use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
 
 /// The address of the client API when the bootstrap file names none (semaphore `DefaultAPIAddress`).
 pub const DEFAULT_ADDRESS: &str = semaffore_config::DEFAULT_API_ADDRESS;
@@ -648,7 +648,7 @@ pub(crate) fn settings_of(
         span_entries: Arc::new(span_entries(bootstrap)),
         store_wait: Arc::new(store_wait(bootstrap)),
         snapshot_wait: Arc::new(start_wait(bootstrap)),
-        collector: semaffore_http::collect::Limits {
+        collector: semaffore_http::CollectLimits {
             body_bytes: server.collector.max_body_size(),
             events: server.collector.max_events(),
         },

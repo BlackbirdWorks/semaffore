@@ -14,8 +14,6 @@ arbitrary = { version = "1", features = ["derive"] }
 semver = { version = "1", default-features = false, features = ["std"] }
 semaffore-rules = { path = "../semaffore-rules" }
 axum = { workspace = true, features = ["tokio", "http1"] }
-semaffore-http = { path = "../semaffore-http" }
-tower = { version = "0.5", default-features = false }
 semaffore-config = { path = "../semaffore-config" }
 jiff.workspace = true
 reqwest.workspace = true

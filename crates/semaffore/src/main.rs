@@ -37,11 +37,7 @@ fn main() -> ExitCode {
         [] => false,
         [first, ..] if first == "check" => true,
         [only] if only == "--version" => {
-            let _ = writeln!(
-                std::io::stdout(),
-                "semaffore {}",
-                semaffore_http::server::VERSION
-            );
+            let _ = writeln!(std::io::stdout(), "semaffore {}", semaffore_http::VERSION);
             return ExitCode::SUCCESS;
         }
         _ => {

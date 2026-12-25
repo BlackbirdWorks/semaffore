@@ -24,7 +24,7 @@ use thiserror::Error;
 use crate::{ValkeyStore, WriteError};
 
 /// The prefix of every key unless another is set (Go `layout.DefaultPrefix`).
-pub const DEFAULT_PREFIX: &str = "semaphore:usage";
+const DEFAULT_PREFIX: &str = "semaphore:usage";
 const VERSION: &str = "v1";
 
 /// A key prefix that cannot be used.
@@ -39,7 +39,7 @@ pub struct Layout {
 }
 
 impl Layout {
-    /// The layout of a prefix; empty takes [`DEFAULT_PREFIX`].
+    /// The layout of a prefix; empty takes `semaphore:usage`.
     ///
     /// # Errors
     /// [`InvalidPrefix`] for a prefix with a brace (Go `ErrInvalidKeyPrefix`).

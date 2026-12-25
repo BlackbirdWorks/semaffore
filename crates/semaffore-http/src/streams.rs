@@ -3,11 +3,14 @@
 //!
 //! [`StreamGate`] is given the routes that are streams.
 
+use crate::configsync::Target;
+use crate::{Admitted, RefusedInfo, TransportInfo};
+use crate::{StreamInfo, StreamRefusal};
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
-use crate::ws::{Broadcaster, Closed};
+use crate::ws::Broadcaster;
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -17,10 +20,8 @@ use semaffore_stream::hub::Hub;
 use semaffore_stream::limiter::{
     Caller, Limiter, PerReason, PerTransport, Reason, Slot, Transport,
 };
-use serde::Serialize;
 
-use crate::auth::{Refusal, header_key, resolve};
-use crate::configsync::decode;
+use crate::auth::Refusal;
 
 /// The query parameter that holds the key of a client that cannot set headers (the `EventSource` of a browser).
 const KEY_PARAMETER: &str = "apiKey";
@@ -41,7 +42,7 @@ const REFUSED_KEY_DEBUG: &str = "{\"message\":\"Unauthorized\",\"error\":\"Unaut
 /// the parameter.
 ///
 /// ```
-/// use semaffore_http::streams::query_value;
+/// use semaffore_http::query_value;
 ///
 /// assert_eq!(query_value("x=1&apiKey=a%20b", "apiKey").as_deref(), Some(&b"a b"[..]));
 /// assert_eq!(query_value("apiKey=%zz", "apiKey"), None);
@@ -65,7 +66,7 @@ pub fn query_value<'a>(raw: &'a str, name: &str) -> Option<Cow<'a, [u8]>> {
 /// A query part without its escapes; one that has none is not copied.
 fn unescaped(text: &str) -> Option<Cow<'_, [u8]>> {
     if text.contains(['%', '+']) {
-        decode(text).map(Cow::Owned)
+        Target::decode(text).map(Cow::Owned)
     } else {
         Some(Cow::Borrowed(text.as_bytes()))
     }
@@ -74,19 +75,10 @@ fn unescaped(text: &str) -> Option<Cow<'_, [u8]>> {
 /// The key of a request for a stream: `X-API-Key`, else the bearer token, else the query. An `Authorization` header
 /// that is no bearer token (a proxy may add one) is ignored.
 fn stream_key<'a>(headers: &'a HeaderMap, query: Option<&'a str>) -> Option<Cow<'a, [u8]>> {
-    header_key(headers)
+    Admitted::header_key(headers)
         .map(|(key, _)| Cow::Borrowed(key))
         .or_else(|| query_value(query?, KEY_PARAMETER))
         .filter(|key| !key.is_empty())
-}
-
-/// Why a request for a stream is refused.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StreamRefusal {
-    /// The key is not accepted; at debug level the body says so twice, as in semaphore.
-    Key { debug: bool },
-    /// No slot: the client is told to come back after so many seconds.
-    Limit { reason: Reason, retry_after: u64 },
 }
 
 impl StreamRefusal {
@@ -137,7 +129,7 @@ impl StreamRefusal {
 /// ```
 /// use axum::extract::Request;
 /// use axum::http::StatusCode;
-/// use semaffore_http::streams::OpenStream;
+/// use semaffore_http::OpenStream;
 ///
 /// async fn events(request: Request) -> StatusCode {
 ///     let Some(stream) = request.extensions().get::<OpenStream>() else {
@@ -227,7 +219,7 @@ impl StreamGate {
     /// use std::sync::Arc;
     ///
     /// use semaffore_core::ratelimit::Monotonic;
-    /// use semaffore_http::streams::StreamGate;
+    /// use semaffore_http::StreamGate;
     /// use semaffore_stream::limiter::{Caps, Limiter, Transport, random_jitter};
     ///
     /// let clock = Arc::new(Monotonic::start());
@@ -271,7 +263,10 @@ impl StreamGate {
         let snapshot = registry.load();
         let set = key
             .as_deref()
-            .map_or_else(|| snapshot.public(), |key| resolve(&snapshot, key))
+            .map_or_else(
+                || snapshot.public(),
+                |key| Admitted::resolve(&snapshot, key),
+            )
             .ok_or(StreamRefusal::Key { debug: self.debug })?;
         let caller = key.as_deref().map_or(Caller::Anonymous, Caller::Keyed);
         // a key that was accepted is text
@@ -295,76 +290,41 @@ impl StreamGate {
     }
 }
 
-/// The counts of one transport in `/info`.
-#[derive(Serialize)]
-struct TransportInfo {
-    open: u64,
-    /// The clients that a change published now reaches (semaphore `Stats.Registered`).
-    registered: u64,
-    refused: RefusedInfo,
-}
-
-/// The refusals by reason, under the labels of the metrics.
-#[derive(Serialize)]
-struct RefusedInfo {
-    cap: u64,
-    draining: u64,
-    key_cap: u64,
-    anonymous_cap: u64,
-}
-
-/// The change streams in `/info`: the limits (0 for none) and the counts.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct StreamInfo {
-    max: u64,
-    max_per_key: u64,
-    max_anonymous: u64,
-    /// The events that a client skipped because a newer one took their place.
-    stale_events: u64,
-    /// The SSE streams that ended before their first frames were written, when the relay serves that stream.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    start_write_errors: Option<u64>,
-    /// The WebSocket connections that the relay closed for their own fault, when it serves that stream.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    websocket_closed: Option<Closed>,
-    sse: TransportInfo,
-    websocket: TransportInfo,
-}
-
-/// What `/info` says of the change streams.
-pub(crate) fn info(
-    limiter: &Limiter,
-    hub: Option<&Hub>,
-    broadcaster: Option<&Broadcaster>,
-) -> StreamInfo {
-    let (caps, stats) = (limiter.caps(), limiter.stats());
-    let of = |transport, registered| {
-        let refused: &PerReason<u64> = PerTransport::of(&stats.refused, transport);
-        TransportInfo {
-            open: *stats.open.of(transport),
-            registered: u64::try_from(registered).unwrap_or(u64::MAX),
-            refused: RefusedInfo {
-                cap: refused.cap,
-                draining: refused.draining,
-                key_cap: refused.key_cap,
-                anonymous_cap: refused.anonymous_cap,
-            },
+impl StreamInfo {
+    /// What `/info` says of the change streams.
+    pub(crate) fn of(
+        limiter: &Limiter,
+        hub: Option<&Hub>,
+        broadcaster: Option<&Broadcaster>,
+    ) -> Self {
+        let (caps, stats) = (limiter.caps(), limiter.stats());
+        let of = |transport, registered| {
+            let refused: &PerReason<u64> = PerTransport::of(&stats.refused, transport);
+            TransportInfo {
+                open: *stats.open.of(transport),
+                registered: u64::try_from(registered).unwrap_or(u64::MAX),
+                refused: RefusedInfo {
+                    cap: refused.cap,
+                    draining: refused.draining,
+                    key_cap: refused.key_cap,
+                    anonymous_cap: refused.anonymous_cap,
+                },
+            }
+        };
+        Self {
+            max: caps.max.unwrap_or(0),
+            max_per_key: caps.per_key.unwrap_or(0),
+            max_anonymous: caps.anonymous.unwrap_or(0),
+            stale_events: hub
+                .map_or(0, Hub::stale)
+                .saturating_add(broadcaster.map_or(0, Broadcaster::stale)),
+            start_write_errors: hub.map(Hub::start_failures),
+            websocket_closed: broadcaster.map(Broadcaster::closed),
+            sse: of(Transport::Sse, hub.map_or(0, Hub::clients)),
+            websocket: of(
+                Transport::WebSocket,
+                broadcaster.map_or(0, Broadcaster::clients),
+            ),
         }
-    };
-    StreamInfo {
-        max: caps.max.unwrap_or(0),
-        max_per_key: caps.per_key.unwrap_or(0),
-        max_anonymous: caps.anonymous.unwrap_or(0),
-        stale_events: hub
-            .map_or(0, Hub::stale)
-            .saturating_add(broadcaster.map_or(0, Broadcaster::stale)),
-        start_write_errors: hub.map(Hub::start_failures),
-        websocket_closed: broadcaster.map(Broadcaster::closed),
-        sse: of(Transport::Sse, hub.map_or(0, Hub::clients)),
-        websocket: of(
-            Transport::WebSocket,
-            broadcaster.map_or(0, Broadcaster::clients),
-        ),
     }
 }

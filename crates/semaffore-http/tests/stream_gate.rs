@@ -22,9 +22,9 @@ mod rows {
         Attr, Component, ServerStart, Span, SpanEnd, SpanKind, Trace, Tracer,
     };
     use semaffore_eval::Queries;
-    use semaffore_http::server::{AppState, MainService, Settings, ops_router};
-    use semaffore_http::streams::{OpenStream, StreamGate, query_value};
-    use semaffore_http::traced::Traced;
+    use semaffore_http::Traced;
+    use semaffore_http::{AppState, MainService, Settings, ops_router};
+    use semaffore_http::{OpenStream, StreamGate, query_value};
     use semaffore_stream::limiter::{Caps, Limiter, Slot, Transport};
     use semaffore_testhelpers::{FixedClock, ManualTicker, capture_all_logs};
     use tower::ServiceExt;
@@ -125,7 +125,7 @@ mod rows {
             .route(EVENTS, get(open))
             .route(SOCKET, get(open))
             .route("/other", get(|| async { "other" }));
-        MainService::new(routes, state).with_streams(state, gate)
+        MainService::keyed(routes, state).with_streams(state, gate)
     }
 
     fn request(target: &str, lines: &[(&str, String)]) -> Request {
@@ -635,7 +635,7 @@ mod rows {
             let state = AppState {
                 settings: Arc::new(Settings {
                     streams,
-                    sse: Some(semaffore_http::sse::SseSettings {
+                    sse: Some(semaffore_http::SseSettings {
                         hub: Arc::clone(&hub),
                         debug: false,
                     }),

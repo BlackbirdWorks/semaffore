@@ -15,8 +15,8 @@ use axum::routing::get;
 use http_body_util::BodyExt;
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::{Attr, Component, ServerStart, Span, SpanEnd, Trace, Tracer};
-use semaffore_http::server::{AppState, MainService, Settings, ops_service};
-use semaffore_http::traced::Traced;
+use semaffore_http::Traced;
+use semaffore_http::{AppState, MainService, Settings, ops_service};
 use semaffore_testhelpers::FixedClock;
 use tower::{Service, ServiceExt, service_fn};
 
@@ -34,7 +34,7 @@ async fn answer<S>(service: &mut S, marker: &str) -> (Response, String)
 where
     S: Service<Request, Response = Response, Error = Infallible>,
 {
-    let request = Request::post(format!("/ofrep/v1/evaluate/flags/{marker}"))
+    let request = Request::post(format!("/inner/{marker}"))
         .header("x-api-key", marker)
         .body(Body::from(marker.to_owned()))
         .unwrap_or_else(|_| Request::new(Body::empty()));
@@ -87,7 +87,7 @@ async fn a_panic_in_the_future_is_a_500_and_the_service_keeps_serving() {
         }
         Ok::<Response, Infallible>(Response::new(Body::empty()))
     });
-    let mut service = MainService::new(inner, &state());
+    let mut service = MainService::keyed(inner, &state());
     for marker in ["first", "second"] {
         let (response, body) = answer(&mut service, marker).await;
         check(&response, &body, marker);
@@ -99,7 +99,7 @@ async fn a_panic_while_the_inner_service_is_called_is_a_500() {
     let inner = service_fn(|_request: Request| -> Ready<Result<Response, Infallible>> {
         resume_unwind(Box::new("panic text with a marker"))
     });
-    let mut service = MainService::new(inner, &state());
+    let mut service = MainService::keyed(inner, &state());
     for marker in ["first", "second"] {
         let (response, body) = answer(&mut service, marker).await;
         check(&response, &body, marker);
@@ -113,7 +113,7 @@ async fn an_answer_that_does_not_panic_passes_unchanged() {
             (StatusCode::OK, "fine").into_response(),
         ))
     });
-    let mut service = MainService::new(inner, &state());
+    let mut service = MainService::keyed(inner, &state());
     let (response, body) = answer(&mut service, "third").await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(body, "fine");
@@ -246,7 +246,10 @@ async fn the_server_span_of_a_panic_has_one_exception_event_with_a_fixed_text() 
             }
             Ok::<Response, Infallible>(Response::new(Body::empty()))
         });
-        let mut service = Traced::new(MainService::new(inner, &state()), Arc::new(events.clone()));
+        let mut service = Traced::new(
+            MainService::keyed(inner, &state()),
+            Arc::new(events.clone()),
+        );
         answer(&mut service, "marker").await;
         assert_eq!(*events.0.lock().unwrap(), case.want, "{}", case.name);
     }

@@ -32,9 +32,6 @@ use semaffore_core::poll::Waiter;
 use semaffore_eval::Clock;
 use serde::Serialize;
 
-/// The time between two looks at the certificate files (`tlscert.DefaultInterval`).
-pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(30);
-
 /// How long a generated certificate is valid (`tlscert.Validity`).
 const VALIDITY_SECONDS: i64 = 365 * 24 * 60 * 60;
 /// How long before its end a generated certificate is replaced (`tlscert.RenewBefore`).
@@ -114,7 +111,7 @@ impl fmt::Display for PairFault {
 
 /// Where the certificate of a listener comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-pub enum Source {
+pub enum CertOrigin {
     /// A pair of PEM files, looked at again at an interval.
     #[serde(rename = "files")]
     Files,
@@ -162,7 +159,7 @@ impl SelfSignedSpec {
     /// [`TlsError::Generate`] for a host name that a certificate cannot hold.
     ///
     /// ```
-    /// use semaffore_http::tls::SelfSignedSpec;
+    /// use semaffore_http::SelfSignedSpec;
     ///
     /// let spec = SelfSignedSpec {
     ///     bind_host: String::new(),
@@ -222,7 +219,7 @@ pub struct ListenerInfo {
     /// The role of the listener.
     pub name: String,
     /// Where the certificate comes from.
-    pub source: Source,
+    pub source: CertOrigin,
     /// The SHA-256 of the DER certificate, in lower case hexadecimal.
     #[serde(rename = "fingerprintSha256")]
     pub fingerprint: String,
@@ -369,11 +366,11 @@ impl Identity {
         self.http2
     }
 
-    const fn source(&self) -> Source {
+    const fn source(&self) -> CertOrigin {
         match self.watched {
-            Watched::Files { .. } => Source::Files,
-            Watched::Static => Source::Env,
-            Watched::SelfSigned(_) => Source::SelfSigned,
+            Watched::Files { .. } => CertOrigin::Files,
+            Watched::Static => CertOrigin::Env,
+            Watched::SelfSigned(_) => CertOrigin::SelfSigned,
         }
     }
 
@@ -564,12 +561,12 @@ fn pair(cert_pem: &[u8], key_pem: &[u8]) -> Result<CertifiedKey, PairFault> {
     let signing = any_supported_type(&key).map_err(|_| PairFault::UnsupportedKey)?;
     let certified = CertifiedKey::new(chain, signing);
     certified.keys_match().map_err(|_| PairFault::Mismatch)?;
-    describe(&certified, "", Source::Files).ok_or(PairFault::BadCertificate)?;
+    describe(&certified, "", CertOrigin::Files).ok_or(PairFault::BadCertificate)?;
     Ok(certified)
 }
 
 /// What `/info` says of the leaf of `certified`; none when the leaf does not parse.
-fn describe(certified: &CertifiedKey, name: &str, source: Source) -> Option<ListenerInfo> {
+fn describe(certified: &CertifiedKey, name: &str, source: CertOrigin) -> Option<ListenerInfo> {
     let der = certified.cert.first()?;
     let (_, leaf) = x509_parser::parse_x509_certificate(der.as_ref()).ok()?;
     let validity = leaf.validity();
@@ -607,7 +604,7 @@ fn describe(certified: &CertifiedKey, name: &str, source: Source) -> Option<List
         name: name.to_owned(),
         source,
         fingerprint,
-        certificate: if source == Source::SelfSigned {
+        certificate: if source == CertOrigin::SelfSigned {
             pem_of(der.as_ref())
         } else {
             String::new()

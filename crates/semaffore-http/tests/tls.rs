@@ -17,12 +17,13 @@ mod rows {
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, ServerName};
     use semaffore_eval::Clock;
-    use semaffore_http::listen::{
-        Connections, Counted, DEFAULT_DRAIN, Limits, Streamed, TlsListener, serve_any, serve_tls,
-    };
-    use semaffore_http::tls::{
+    use semaffore_http::{
         CertRegistry, CertSource, Identity, PairFault, Redacted, SelfSignedSpec, TlsError,
         TlsSettings,
+    };
+    use semaffore_http::{
+        Connections, Counted, DEFAULT_DRAIN, ListenLimits, Streamed, TlsListener, serve_any,
+        serve_tls,
     };
     use semaffore_testhelpers::{ManualWaiter, wait_until};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -207,7 +208,7 @@ mod rows {
                 Counted::new(listener, connections),
                 routes(gate),
                 tls,
-                Limits::api(false, DEFAULT_DRAIN),
+                ListenLimits::api(false, DEFAULT_DRAIN),
                 async {
                     let _ = stopped.await;
                 },
@@ -329,7 +330,7 @@ mod rows {
             let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
             let address = listener.local_addr().expect("address");
             let (stop, stopped) = oneshot::channel::<()>();
-            let limits = Limits::api(false, DEFAULT_DRAIN).with_streams();
+            let limits = ListenLimits::api(false, DEFAULT_DRAIN).with_streams();
             let routes = Router::new().route("/events", route);
             let task = tokio::spawn(serve_tls(listener, routes, tls, limits, async {
                 let _ = stopped.await;
@@ -501,7 +502,7 @@ mod rows {
                 Counted::new(listener, Arc::clone(&connections)),
                 Router::new().route("/socket", get(socket)),
                 tls,
-                Limits::api(true, DEFAULT_DRAIN),
+                ListenLimits::api(true, DEFAULT_DRAIN),
                 async {
                     let _ = stopped.await;
                 },
@@ -1019,7 +1020,7 @@ mod rows {
         )
         .await;
         let info = running.registry.snapshot().remove(0);
-        assert_eq!(info.source, semaffore_http::tls::Source::SelfSigned);
+        assert_eq!(info.source, semaffore_http::CertOrigin::SelfSigned);
         assert_eq!(
             info.names,
             Some(

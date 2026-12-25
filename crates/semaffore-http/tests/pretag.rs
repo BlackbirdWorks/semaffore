@@ -18,9 +18,9 @@ use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, St
 use semaffore_core::trace::{Attr, Parent, Span, SpanEnd, SpanKind, Trace};
 use semaffore_core::usage::UsageLedger;
 use semaffore_eval::{Clock, Queries};
-use semaffore_http::ofrep::evaluate_bulk;
-use semaffore_http::pretag::{DEFAULT_BULK_TAG_MEMO, TagMemo};
-use semaffore_http::server::{AppState, Settings};
+use semaffore_http::evaluate_bulk;
+use semaffore_http::{AppState, Settings};
+use semaffore_http::{DEFAULT_BULK_TAG_MEMO, TagMemo};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
 /// Base64 of the test keys `key-1` and `key-2` (first flag set) and `key-3` (second flag set).

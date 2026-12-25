@@ -4,6 +4,8 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/serve.rs"]
+pub mod common_serve;
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
 
@@ -11,12 +13,12 @@ use std::process::Command as Process;
 use std::sync::Arc;
 use std::time::Duration;
 
+use common_serve::serve;
 use from_bootstrap::from_bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::segments::default_key;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, router};
-use semaffore_testhelpers::serve;
+use semaffore_http::{AppState, router};
 use semaffore_testhelpers::{FixedClock, wait_until};
 use tokio::net::TcpListener;
 
@@ -259,7 +261,7 @@ async fn the_real_valkey_adapter_has_its_client_span_under_the_lookup_span() {
     use opentelemetry::trace::SpanKind;
     use opentelemetry_sdk::trace::InMemorySpanExporter;
     use semaffore_core::trace::SharedTracer;
-    use semaffore_http::traced::Traced;
+    use semaffore_http::Traced;
     use semaffore_otel::{OtelTracer, Settings};
     use tower::ServiceExt;
 

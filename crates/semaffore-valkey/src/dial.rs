@@ -30,27 +30,9 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use semaffore_core::poll::Class;
 use tokio::net::TcpStream;
-use tokio::sync::OnceCell;
 
 /// The certificates the platform trusts, read once and shared.
 pub type SystemRoots = Arc<[CertificateDer<'static>]>;
-
-static NATIVE: OnceCell<SystemRoots> = OnceCell::const_new();
-
-/// The platform roots. The files are read once, on a thread of the blocking pool, never on a runtime worker.
-pub async fn native_roots() -> SystemRoots {
-    Arc::<[CertificateDer<'_>]>::clone(
-        NATIVE
-            .get_or_init(|| async {
-                tokio::task::spawn_blocking(|| {
-                    SystemRoots::from(rustls_native_certs::load_native_certs().certs)
-                })
-                .await
-                .unwrap_or_else(|_| SystemRoots::from(Vec::new()))
-            })
-            .await,
-    )
-}
 
 /// What a connection trusts: the system roots and, in addition, the CA bundle of the connection.
 #[derive(Clone)]

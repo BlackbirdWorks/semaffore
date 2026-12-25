@@ -13,13 +13,31 @@ use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use thiserror::Error;
+use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
 use super::{
     CONNECT_RETRY, Client, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_LOOKUP_TIMEOUT,
-    Endpoint, Link, Owned, RECONNECT_STRATEGY, TX_RECHECK_FIRST, Transaction, ValkeyStore,
+    Endpoint, Link, Owned, RECONNECT_STRATEGY, Shards, TX_RECHECK_FIRST, Transaction, ValkeyStore,
 };
-use crate::{connector, dial, shards, topology};
+use crate::{connector, dial, topology};
+
+static NATIVE: OnceCell<dial::SystemRoots> = OnceCell::const_new();
+
+/// The platform roots. The files are read once, on a thread of the blocking pool, never on a runtime worker.
+async fn native_roots() -> dial::SystemRoots {
+    Arc::<[rustls::pki_types::CertificateDer<'_>]>::clone(
+        NATIVE
+            .get_or_init(|| async {
+                tokio::task::spawn_blocking(|| {
+                    dial::SystemRoots::from(rustls_native_certs::load_native_certs().certs)
+                })
+                .await
+                .unwrap_or_else(|_| dial::SystemRoots::from(Vec::new()))
+            })
+            .await,
+    )
+}
 
 /// A Valkey connection that cannot be built.
 #[derive(Debug, Error)]
@@ -273,7 +291,7 @@ impl ValkeyStore {
         };
         let system = match &options.system_roots {
             Some(system) => Arc::<[rustls::pki_types::CertificateDer<'_>]>::clone(system),
-            None => dial::native_roots().await,
+            None => native_roots().await,
         };
         Ok(Some(dial::Roots::new(system, ca)))
     }
@@ -405,7 +423,7 @@ impl ValkeyStore {
             #[cfg(feature = "emulator")]
             read_only_tx: tokio::sync::watch::Sender::new(read_only),
             rebuild: tokio::sync::Mutex::new(()),
-            shards: shards::Shards::new(options.waiter()),
+            shards: Shards::new(options.waiter()),
         });
         let phases = Arc::new(connector::Phases::new(lookup_timeout));
         // with several seeds the client tries each of them: a look at the first address alone would call a live

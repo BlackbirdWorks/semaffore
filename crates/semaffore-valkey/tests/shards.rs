@@ -9,8 +9,7 @@ use futures::future::BoxFuture;
 use glide::ValkeyValue;
 use semaffore_core::poll::Class;
 use semaffore_testhelpers::ManualWaiter;
-use semaffore_valkey::GlideError;
-use semaffore_valkey::shards::{Node, Sent, Shard};
+use semaffore_valkey::{GlideError, Node, Sent, Shard};
 
 /// The bound the caller puts on one request.
 const BOUND: Duration = Duration::from_secs(2);

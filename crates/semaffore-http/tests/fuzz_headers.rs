@@ -17,8 +17,8 @@ mod rows {
     use proptest::prelude::*;
     use semaffore_core::state::{Registry, Snapshot, Status};
     use semaffore_eval::Queries;
-    use semaffore_http::configsync::Target;
-    use semaffore_http::server::{AppState, Settings, router};
+    use semaffore_http::Target;
+    use semaffore_http::{AppState, Settings, router};
     use semaffore_testhelpers::FixedClock;
     use semaffore_testhelpers::gofuzz;
     use tower::ServiceExt;

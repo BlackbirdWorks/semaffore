@@ -4,7 +4,7 @@
 //! the date 1000 (unix seconds); each row is the query, whether it names a configuration, and whether it is behind.
 
 use jiff::Timestamp;
-use semaffore_http::configsync::Target;
+use semaffore_http::Target;
 
 const ROWS: &[(&str, bool, bool)] = &[
     ("", false, false),

@@ -63,8 +63,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use axum::extract::Request;
-use axum::response::Response;
 use jiff::Timestamp;
 use semaffore_config::{ApiKey, Bootstrap, ConfigError, Flag, Flags, Overrides, SegmentsDocument};
 use semaffore_core::poll::Waiter;
@@ -82,11 +80,7 @@ use semaffore_core::trace::SharedTracer;
 use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
 use semaffore_eval::Clock;
 use semaffore_eval::{PreparedFlag, Queries};
-use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
 use std::collections::BTreeMap;
-use std::convert::Infallible;
-use tokio::net::TcpListener;
-use tower::Service;
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -931,29 +925,4 @@ pub fn flag_set(
         version,
         failures,
     )
-}
-
-/// The service in cleartext HTTP/1.1 with the limits the relay gives a main listener that sets none.
-///
-/// ```
-/// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
-/// let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-/// let served = semaffore_testhelpers::serve(listener, axum::Router::new(), async {}).await;
-/// assert!(served.is_ok());
-/// # });
-/// ```
-///
-/// # Errors
-/// The I/O error of the listener.
-pub async fn serve<S>(
-    listener: TcpListener,
-    service: S,
-    shutdown: impl Future<Output = ()> + Send + 'static,
-) -> std::io::Result<()>
-where
-    S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
-    S::Future: Send,
-{
-    let limits = Limits::api(false, DEFAULT_DRAIN);
-    serve_any(listener, service, None, limits, shutdown).await
 }

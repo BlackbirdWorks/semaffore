@@ -6167,8 +6167,7 @@ enum AfterCut {
 /// and `flagSets`.
 fn info_of_the_sources(rig: &Rig) -> serde_json::Value {
     let served = rig.registry.load();
-    let info =
-        semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+    let info = semaffore_http::config_info(&rig.status, &served, jiff::Timestamp::now());
     let info = serde_json::to_value(&info).unwrap_or_default();
     let field = |name: &str| info.pointer(&format!("/flagSources/{name}")).cloned();
     let reasons: Vec<serde_json::Value> = field("invalid")
@@ -6439,8 +6438,7 @@ fn histories() -> Vec<History> {
 
 fn seen_272(rig: &Rig) -> Seen272 {
     let served = rig.registry.load();
-    let info =
-        semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+    let info = semaffore_http::config_info(&rig.status, &served, jiff::Timestamp::now());
     let info = serde_json::to_value(&info).unwrap_or_default();
     let field = |name: &str| info.pointer(&format!("/flagSources/{name}"));
     Seen272 {
@@ -6861,8 +6859,7 @@ async fn info_of_a_restored_block_whose_first_listing_fails() {
     });
     let info = || {
         let served = rig.registry.load();
-        let info =
-            semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+        let info = semaffore_http::config_info(&rig.status, &served, jiff::Timestamp::now());
         let info = serde_json::to_value(&info).unwrap();
         let sources = &info["flagSources"];
         serde_json::json!({
@@ -6904,8 +6901,7 @@ async fn info_lists_the_first_files_by_name_with_a_cut_block_among_them() {
     block.parked().await;
     assert!(!start_bound_falls(&rig.status));
     let served = rig.registry.load();
-    let info =
-        semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+    let info = semaffore_http::config_info(&rig.status, &served, jiff::Timestamp::now());
     let info = serde_json::to_value(&info).unwrap();
     let sources = &info["flagSources"];
     assert_eq!(sources["invalidCount"], 21);
@@ -7071,8 +7067,7 @@ async fn info_names_the_flags_block_that_the_start_waits_for() {
 /// The `slowReads` and the reasons of `invalid` of `/info`.
 fn slow_of_info(rig: &Rig) -> serde_json::Value {
     let served = rig.registry.load();
-    let info =
-        semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+    let info = semaffore_http::config_info(&rig.status, &served, jiff::Timestamp::now());
     let info = serde_json::to_value(&info).unwrap_or_default();
     let reasons: Vec<serde_json::Value> = info
         .pointer("/flagSources/invalid")
@@ -7123,8 +7118,7 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
     ))
     .unwrap();
     let served = rig.registry.load();
-    let info =
-        semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+    let info = semaffore_http::config_info(&rig.status, &served, jiff::Timestamp::now());
     let info = serde_json::to_value(&info).unwrap();
     let sources = info["flagSources"].as_object().unwrap();
     assert!(sources.contains_key("slowReads"));
@@ -8001,8 +7995,7 @@ async fn a_listing_of_the_block_cut_at_the_start_bound_is_counted_as_a_pass() {
     rig.passes(1).await;
     let report = rig.status.report();
     let served = rig.registry.load();
-    let info =
-        semaffore_http::config_info::config_info(&rig.status, &served, jiff::Timestamp::now());
+    let info = semaffore_http::config_info(&rig.status, &served, jiff::Timestamp::now());
     let info = serde_json::to_value(&info).unwrap();
     let sources = &info["flagSources"];
     assert_eq!(

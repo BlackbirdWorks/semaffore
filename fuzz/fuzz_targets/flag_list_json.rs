@@ -1,9 +1,9 @@
 #![no_main]
 
-//! Fuzz target for `semaffore_http::request::decode_flag_list`.
+//! Fuzz target for `semaffore_http::decode_flag_list`.
 
 use libfuzzer_sys::fuzz_target;
-use semaffore_http::request::decode_flag_list;
+use semaffore_http::decode_flag_list;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(flags) = decode_flag_list(data) else {

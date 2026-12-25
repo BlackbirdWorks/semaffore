@@ -9,7 +9,7 @@ mod rows {
     use http_body_util::BodyExt;
     use semaffore_core::state::{Registry, Snapshot, Status};
     use semaffore_eval::Queries;
-    use semaffore_http::server::{AppState, Settings, router};
+    use semaffore_http::{AppState, Settings, router};
     use semaffore_testhelpers::FixedClock;
     use serde_json::{Value, json};
     use tower::ServiceExt;

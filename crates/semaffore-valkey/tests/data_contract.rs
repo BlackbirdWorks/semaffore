@@ -15,9 +15,9 @@ use semaffore_core::segments::{
 };
 use semaffore_core::trace::Trace;
 use semaffore_core::usage::{UsageRecord, UsageSink};
-use semaffore_valkey::reply::{META_FIELDS, decode_meta};
-use semaffore_valkey::usage::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue};
+use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
+use semaffore_valkey::{META_FIELDS, decode_meta};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};

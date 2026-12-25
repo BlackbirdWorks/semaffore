@@ -10,7 +10,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use semaffore_config::ApiKey;
 use semaffore_core::state::{Registry, Snapshot, Status};
 use semaffore_eval::Queries;
-use semaffore_http::server::{AppState, Settings, router};
+use semaffore_http::{AppState, Settings, router};
 use semaffore_testhelpers::FixedClock;
 use tokio::runtime::Runtime;
 use tower::ServiceExt;

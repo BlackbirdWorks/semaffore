@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 
+use crate::common_serve::serve;
 use crate::{capture, decode};
 use jiff::Timestamp;
 use semaffore_core::evaluation::evaluate_one_in;
@@ -22,8 +23,7 @@ use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError,
 use semaffore_core::state::{Readiness, Registry, Status};
 use semaffore_core::trace::Child;
 use semaffore_eval::{Clock, Context};
-use semaffore_http::server::{AppState, Settings, router};
-use semaffore_testhelpers::serve;
+use semaffore_http::{AppState, Settings, router};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
 use std::time::Duration;
 use tokio::net::TcpListener;
