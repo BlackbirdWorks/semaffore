@@ -3790,17 +3790,21 @@ async fn both_relays_take_a_prefix_for_a_folder() {
 /// What a relay shows of the segment names defined twice: `conflictCount` and `conflicts`, null when `/info` has none.
 fn conflicts_of(info: &Value) -> Value {
     match info {
-        Value::Object(fields) => match fields.get("conflictCount") {
-            Some(count) => serde_json::json!({
-                "conflictCount": count,
-                "conflicts": fields.get("conflicts").cloned().unwrap_or_default(),
-            }),
-            None => fields
-                .values()
-                .map(conflicts_of)
-                .find(|found| !found.is_null())
-                .unwrap_or_default(),
-        },
+        Value::Object(fields) => fields.get("conflictCount").map_or_else(
+            || {
+                fields
+                    .values()
+                    .map(conflicts_of)
+                    .find(|found| !found.is_null())
+                    .unwrap_or_default()
+            },
+            |count| {
+                serde_json::json!({
+                    "conflictCount": count,
+                    "conflicts": fields.get("conflicts").cloned().unwrap_or_default(),
+                })
+            },
+        ),
         Value::Array(items) => items
             .iter()
             .map(conflicts_of)
@@ -3815,7 +3819,7 @@ fn defined_twice_line(log: &str) -> Value {
     log.lines()
         .filter(|line| line.contains("a segment name is defined twice"))
         .find_map(|line| serde_json::from_str::<Value>(line).ok())
-        .map(|line| {
+        .map_or(Value::Null, |line| {
             let fields = line.get("fields").unwrap_or(&line);
             let message = fields.get("message").or_else(|| fields.get("msg"));
             // a log field of this relay holds no list: the value is the JSON text of one
@@ -3833,7 +3837,6 @@ fn defined_twice_line(log: &str) -> Value {
                 "flagSets": sets,
             })
         })
-        .unwrap_or_default()
 }
 
 /// The two segments files of a flag set, each a list of `(name, member)`.
@@ -3935,6 +3938,9 @@ fn side_log(side: &Side) -> String {
     String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
 }
 
+const FLAG: &str = "f:\n  variations: {in: true, out: false}\n  targeting:\n    - {query: 'targetingKey in segment(\"dup\")', variation: in}\n  defaultRule: {variation: out}\n";
+const SET: &str = "name: s\npublic: true\nflags:\n  - key: f/f.yaml\nsegments:\n  - key: seg/a.yaml\n  - key: seg/b.yaml\n";
+
 /// semaphore #854: the first definition of a segment name of a flag set stands in both relays, a later one is warned of
 /// and listed on `/info`; across two files, inside one file, and after a reload.
 #[tokio::test]
@@ -3942,8 +3948,6 @@ async fn both_relays_take_the_first_definition_of_a_segment_name() {
     if without_go_image() {
         return;
     }
-    const FLAG: &str = "f:\n  variations: {in: true, out: false}\n  targeting:\n    - {query: 'targetingKey in segment(\"dup\")', variation: in}\n  defaultRule: {variation: out}\n";
-    const SET: &str = "name: s\npublic: true\nflags:\n  - key: f/f.yaml\nsegments:\n  - key: seg/a.yaml\n  - key: seg/b.yaml\n";
     let cases: [(&str, Defined, Defined); 3] = [
         (
             "two files",
