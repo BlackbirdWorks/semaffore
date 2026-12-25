@@ -1842,6 +1842,7 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         &std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default(),
         |row| row.1,
     );
+    assert!(!go_lines.is_empty(), "no access log line was compared");
     assert_eq!(rs_lines, go_lines, "access log levels and statuses");
     println!("{table}");
     println!(
