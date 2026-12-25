@@ -2674,6 +2674,36 @@ async fn both_relays_are_ready_at_once_with_a_restored_source_whose_first_pass_f
     assert_eq!(answers[1], answers[0]);
 }
 
+/// semaphore `normalize`: a source with neither `prefix` nor `key` is the whole connection.
+#[tokio::test]
+async fn both_relays_read_the_whole_connection_of_a_source_with_no_prefix() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    put(
+        &behind.admin,
+        "s.yaml",
+        "name: s\npublic: true\nflags:\n  - key: flags.yaml\n",
+    )
+    .await;
+    let mut answers = Vec::new();
+    for go in [true, false] {
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, "flagSets: {sources: [{connection: s}]}\n");
+        behind.run(&side);
+        behind
+            .until(&side, "the first run", |s| s["flagSets"] == 1)
+            .await;
+        // the flag file is read as a set file too, and is none
+        answers.push(behind.seen(&side, &["flagSets", "invalidCount"]).await);
+        behind.halt(&side);
+    }
+    assert_eq!(answers[1], answers[0]);
+    assert_eq!(answers[0]["info"]["invalidCount"], 1, "{:?}", answers[0]);
+}
+
 /// The requests for the objects of `names` among `requests`, sorted: a listing by its prefix, else the method and path.
 fn asked_of(requests: &[String], names: &[&str]) -> Vec<String> {
     let mut asked: Vec<String> = requests

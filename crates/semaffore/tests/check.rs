@@ -1336,3 +1336,33 @@ fn check_tells_that_no_store_is_dialled() {
         );
     }
 }
+
+/// semaphore `normalize`: a source with neither `prefix` nor `key` is the whole connection, so every file of it is read
+/// as a flag set file.
+#[tokio::test]
+async fn a_source_with_only_a_connection_is_the_whole_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in one(FLAG) {
+        write(dir.path(), name, &text);
+    }
+    let whole = BOOTSTRAP.replace(", prefix: flagsets/", "");
+    assert_ne!(whole, BOOTSTRAP);
+    let root = dir.path().to_str().unwrap();
+    let at_root = whole.replace("path: .", &format!("path: {root}"));
+    // outside the connection, or it would be a set file too
+    let beside = tempfile::tempdir().unwrap();
+    write(beside.path(), "bootstrap.yaml", &at_root);
+    let file = beside.path().join("bootstrap.yaml");
+    let ran = run(&[file.to_str().unwrap(), root]);
+    assert!(
+        ran.err.contains("flags/a.yaml: "),
+        "the flag file is a set file of the whole connection: {}",
+        ran.err
+    );
+    let (_, invalid, _) = Box::pin(relay_accepts(&at_root, 2)).await;
+    assert!(
+        invalid.iter().any(|line| line.contains("flags/a.yaml"))
+            && !invalid.iter().any(|line| line.contains("flagsets/a.yaml")),
+        "{invalid:?}"
+    );
+}
