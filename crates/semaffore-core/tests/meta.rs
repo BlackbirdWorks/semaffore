@@ -50,7 +50,7 @@ fn announced(version: i64) -> MetaRead {
         updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
         members: Some(1),
         pending: false,
-        writer: Default::default(),
+        writer: semaffore_core::segments::WriterHints::default(),
     })
 }
 
@@ -90,7 +90,7 @@ async fn a_snapshot_pulls_again_when_the_metadata_version_changes() {
             updated_at: Some("2026-12-20T11:00:00Z".to_owned()),
             members: None,
             pending: false,
-            writer: Default::default(),
+            writer: semaffore_core::segments::WriterHints::default(),
         }),
     );
     assert_eq!(pass(&segments).await, 0);
@@ -115,7 +115,7 @@ async fn no_metadata_is_unmanaged_and_behaves_as_before() {
             updated_at: None,
             members: None,
             pending: true,
-            writer: Default::default(),
+            writer: semaffore_core::segments::WriterHints::default(),
         }),
     );
     assert_eq!(pass(&segments).await, 0);

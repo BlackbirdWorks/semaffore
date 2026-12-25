@@ -85,7 +85,7 @@ fn announced(version: i64) -> MetaRead {
         updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
         members: Some(1),
         pending: false,
-        writer: Default::default(),
+        writer: semaffore_core::segments::WriterHints::default(),
     })
 }
 

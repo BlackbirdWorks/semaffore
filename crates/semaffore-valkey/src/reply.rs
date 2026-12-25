@@ -368,19 +368,21 @@ pub fn decode_meta(value: &ValkeyValue) -> MetaRead {
         updated_at: Some(updated.to_string()),
         members,
         pending,
-        writer: WriterHints {
-            format: format.clone(),
-            layout: written(layout.as_ref()),
-            mode: written(mode.as_ref()),
-            normalize: written(normalize.as_ref()),
-            max_id_bytes: max_id_bytes.as_deref().and_then(|text| text.parse().ok()),
-        },
+        writer: hints([format, layout, mode, normalize, max_id_bytes]),
     })
 }
 
-/// A hint of the writer: an empty one says nothing.
-fn written(field: Option<&String>) -> Option<String> {
-    field.filter(|text| !text.is_empty()).cloned()
+/// The hints of the writer: an empty one says nothing.
+fn hints(fields: [&Option<String>; 5]) -> WriterHints {
+    let [format, layout, mode, normalize, max_id_bytes] =
+        fields.map(|field| field.clone().filter(|text| !text.is_empty()));
+    WriterHints {
+        format,
+        layout,
+        mode,
+        normalize,
+        max_id_bytes: max_id_bytes.and_then(|text| text.parse().ok()),
+    }
 }
 
 /// The slot ranges of a `CLUSTER SLOTS` reply and the address of the primary of each. A range that cannot be read is

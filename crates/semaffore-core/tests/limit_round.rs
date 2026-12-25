@@ -1096,6 +1096,7 @@ async fn a_round_with_more_unlisted_keys_than_the_limit_ends() {
 }
 
 /// A flag set source given by key, and a store that refuses every listing.
+#[cfg(test)]
 fn rig_by_unlisted_key() -> Rig {
     let mut rig = rig_of(100, 0);
     let config = LoaderConfig {
@@ -1133,9 +1134,7 @@ async fn a_source_by_key_is_read_and_judged_without_a_listing() {
     let not_usable = "a flag set file is not usable";
     let names = |rig: &Rig| {
         let sets = rig.registry.load();
-        sets.sets()
-            .map(|set| set.name.to_string())
-            .collect::<Vec<_>>()
+        sets.sets().map(|set| set.name.clone()).collect::<Vec<_>>()
     };
     let invalid = |rig: &Rig| rig.status.report().place.invalid.len();
 

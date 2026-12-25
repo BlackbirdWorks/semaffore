@@ -294,15 +294,14 @@ impl Loader {
             && let Some(text) = self.text_of(id).await
         {
             match of {
-                FileKind::Segments => match SegmentsDocument::from_yaml_noting(&text) {
-                    Err(error) => {
+                FileKind::Segments => {
+                    if let Err(error) = SegmentsDocument::from_yaml_noting(&text) {
                         faults = SegmentsDocument::read_faults(&text);
                         if faults.is_empty() {
                             faults.push(error.to_string());
                         }
                     }
-                    Ok(_) => {}
-                },
+                }
                 FileKind::Flags => faults = Self::flag_faults(&text),
                 FileKind::Set | FileKind::Connection => {}
             }

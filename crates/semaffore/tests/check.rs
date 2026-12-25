@@ -349,7 +349,7 @@ fn refusal_cases() -> Vec<Case> {
             name: "every fault of a flag set file that does not decode",
             files: vec![(
                 "flagsets/a.yaml",
-                format!("colour: red\nshape: {}\nflags: 1\n", marker),
+                format!("colour: red\nshape: {marker}\nflags: 1\n"),
             )],
             code: 1,
             err: &[

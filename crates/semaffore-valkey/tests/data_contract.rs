@@ -346,7 +346,7 @@ async fn a_metadata_hash_is_read_as_semaphore_reads_it() {
                 updated_at: meta.updated_at,
                 members: meta.members,
                 pending: meta.pending,
-                writer: Default::default(),
+                writer: semaffore_core::segments::WriterHints::default(),
             }),
             (read, _) => panic!("{}: {read} is no answer of a reader", row.name),
         };
@@ -468,7 +468,7 @@ fn semaphores_metadata_vectors_are_read_as_they_say() {
                 updated_at: vector.want_updated_at,
                 members: vector.want_members,
                 pending: vector.want_pending,
-                writer: Default::default(),
+                writer: semaffore_core::segments::WriterHints::default(),
             }),
             other => panic!("{}: {other} is no answer of a reader", vector.name),
         };
@@ -492,7 +492,7 @@ fn semaphores_metadata_vectors_are_read_as_they_say() {
 fn without_hints(read: MetaRead) -> MetaRead {
     match read {
         MetaRead::Found(meta) => MetaRead::Found(SdkMeta {
-            writer: Default::default(),
+            writer: semaffore_core::segments::WriterHints::default(),
             ..meta
         }),
         other => other,
@@ -604,9 +604,10 @@ fn semaphores_id_vectors_are_normalised_as_they_say() {
     for row in rows {
         let Some(raw) = row.raw else {
             let hex = row.raw_hex.unwrap();
-            let bytes: Vec<u8> = (0..hex.len())
-                .step_by(2)
-                .map(|at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap())
+            let bytes: Vec<u8> = hex
+                .as_bytes()
+                .chunks(2)
+                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
                 .collect();
             assert!(String::from_utf8(bytes).is_err(), "{}", row.name);
             unaskable += 1;
