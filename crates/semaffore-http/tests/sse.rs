@@ -1,0 +1,279 @@
+//! The change stream over SSE, through the router: frames, resume, rights and the drain. The rows of semaphore
+//! `resume_test.go`, `sse_newest_test.go` and `keys_test.go`.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use axum::body::{Body, BodyDataStream};
+use axum::extract::Request;
+use axum::http::StatusCode;
+use axum::response::Response;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use futures_util::StreamExt as _;
+use semaffore_config::ApiKey;
+use semaffore_core::ratelimit::Monotonic;
+use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
+use semaffore_http::server::{AppState, Settings, router};
+use semaffore_http::sse::{PATH, SseSettings};
+use semaffore_stream::hub::{Hub, config_of};
+use semaffore_stream::limiter::{Caps, Limiter};
+use semaffore_testhelpers::FixedClock;
+use tower::ServiceExt as _;
+
+const KEY_A_B64: &str = "c3RyZWFtLWtleS1h";
+const KEY_B_B64: &str = "c3RyZWFtLWtleS1i";
+
+/// The bound of a wait for a frame that is due.
+const DUE: Duration = Duration::from_secs(60);
+
+fn key(b64: &str) -> String {
+    String::from_utf8(STANDARD.decode(b64).unwrap_or_default()).unwrap_or_default()
+}
+
+fn set(name: &str, key: Option<String>, version: &str) -> FlagSetState {
+    FlagSetState::shared(
+        name.to_owned(),
+        key.into_iter().map(ApiKey::from).collect(),
+        Default::default(),
+        version.to_owned(),
+        Arc::default(),
+    )
+}
+
+struct Rig {
+    state: AppState,
+    hub: Arc<Hub>,
+    limiter: Arc<Limiter>,
+}
+
+impl Rig {
+    fn new() -> Self {
+        let registry = Arc::new(Registry::new());
+        registry.store(Snapshot::new(vec![
+            set("a", Some(key(KEY_A_B64)), "1"),
+            set("b", Some(key(KEY_B_B64)), "1"),
+            set("open", None, "1"),
+        ]));
+        let hub = Arc::new(Hub::default());
+        let caps = Caps {
+            reconnect_min: Duration::from_secs(2),
+            reconnect_max: Duration::from_secs(2),
+            ..Caps::default()
+        };
+        let limiter = Arc::new(Limiter::new(
+            caps,
+            Arc::new(Monotonic::start()),
+            Box::new(|| 0.0),
+        ));
+        let settings = Settings {
+            streams: Some(Arc::clone(&limiter)),
+            sse: Some(SseSettings {
+                hub: Arc::clone(&hub),
+                debug: false,
+            }),
+            ..Settings::default()
+        };
+        let state = AppState {
+            registry,
+            status: Arc::new(Status::new()),
+            clock: Arc::new(FixedClock::epoch()),
+            settings: Arc::new(settings),
+        };
+        Self {
+            state,
+            hub,
+            limiter,
+        }
+    }
+
+    async fn open(&self, key_b64: Option<&str>, last_event_id: Option<&str>) -> Response {
+        let mut request = Request::get(PATH);
+        if let Some(b64) = key_b64 {
+            request = request.header("X-API-Key", key(b64));
+        }
+        if let Some(id) = last_event_id {
+            request = request.header("Last-Event-ID", id);
+        }
+        let request = request.body(Body::empty()).unwrap_or_default();
+        match router(self.state.clone()).oneshot(request).await {
+            Ok(response) => response,
+            Err(never) => match never {},
+        }
+    }
+
+    /// A stream past its preamble.
+    async fn stream(&self, key_b64: Option<&str>) -> BodyDataStream {
+        let mut body = self
+            .open(key_b64, None)
+            .await
+            .into_body()
+            .into_data_stream();
+        assert_eq!(frame(&mut body).await.as_deref(), Some(": connected\n\n"));
+        assert_eq!(frame(&mut body).await.as_deref(), Some("retry: 2000\n\n"));
+        body
+    }
+
+    fn id(&self, name: &str) -> String {
+        config_of(
+            &self.state.registry.load(),
+            name,
+            jiff::Timestamp::UNIX_EPOCH,
+        )
+        .map(|config| config.id())
+        .unwrap_or_default()
+    }
+
+    fn publish(&self, name: &str) {
+        let snapshot = self.state.registry.load();
+        if let Some(config) = config_of(&snapshot, name, jiff::Timestamp::UNIX_EPOCH) {
+            self.hub.publish(name, &config);
+        }
+    }
+
+    fn event(&self, name: &str) -> String {
+        let id = self.id(name);
+        format!(
+            "id: {id}\ndata: {{\"type\":\"refetchEvaluation\",\"etag\":\"{id}\"}}\nevent: message\n\n"
+        )
+    }
+}
+
+/// The next frame; none at the end of the stream.
+async fn frame(body: &mut BodyDataStream) -> Option<String> {
+    let next = tokio::time::timeout(DUE, body.next()).await;
+    assert!(next.is_ok(), "no frame and no end");
+    let bytes = next.ok()??.ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[tokio::test]
+async fn a_stream_has_the_headers_and_frames_of_semaphore() {
+    let rig = Rig::new();
+    let response = rig.open(Some(KEY_A_B64), None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let header = |name: &str| {
+        response
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned)
+    };
+    let headers = ["content-type", "cache-control", "connection"].map(header);
+    assert_eq!(
+        headers.map(Option::unwrap_or_default),
+        [
+            "text/event-stream",
+            "private, no-store, no-cache",
+            "keep-alive"
+        ]
+    );
+
+    let mut body = rig.stream(Some(KEY_A_B64)).await;
+    assert_eq!(rig.limiter.open(), 2);
+    // the event of the other flag set is not for this stream: the next frame is the own one
+    rig.publish("b");
+    rig.publish("a");
+    assert_eq!(frame(&mut body).await, Some(rig.event("a")));
+    rig.hub.beat();
+    assert_eq!(frame(&mut body).await.as_deref(), Some(": heartbeat\n\n"));
+    drop(body);
+    drop(response);
+    assert_eq!((rig.limiter.open(), rig.hub.clients()), (0, 0));
+}
+
+#[tokio::test]
+async fn a_client_that_resumes_behind_is_caught_up_once() {
+    let rig = Rig::new();
+    let current = rig.id("a");
+    let long = "f".repeat(129);
+    for (name, last, behind) in [
+        ("an old id", "1234", true),
+        ("an over-long id", long.as_str(), true),
+        ("the id served", current.as_str(), false),
+    ] {
+        let response = rig.open(Some(KEY_A_B64), Some(last)).await;
+        let mut body = response.into_body().into_data_stream();
+        frame(&mut body).await;
+        frame(&mut body).await;
+        if behind {
+            assert_eq!(frame(&mut body).await, Some(rig.event("a")), "{name}");
+        }
+        // the live event that repeats what the client has is not sent: the heartbeat comes next
+        rig.publish("a");
+        rig.hub.beat();
+        assert_eq!(
+            frame(&mut body).await.as_deref(),
+            Some(": heartbeat\n\n"),
+            "{name}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_slow_client_gets_the_newest_event_and_the_others_are_counted() {
+    let rig = Rig::new();
+    let mut body = rig.stream(Some(KEY_A_B64)).await;
+    for version in ["2", "3", "4"] {
+        let previous = rig.state.registry.load();
+        rig.state.registry.store(Snapshot::after(
+            &previous,
+            vec![set("a", Some(key(KEY_A_B64)), version)],
+        ));
+        rig.publish("a");
+    }
+    assert_eq!(frame(&mut body).await, Some(rig.event("a")));
+    assert_eq!(rig.hub.stale(), 2);
+}
+
+#[tokio::test]
+async fn a_stream_ends_when_its_access_does_and_gets_nothing_published_since() {
+    for (name, caller, gone) in [
+        ("a revoked key", Some(KEY_A_B64), "a"),
+        ("public flags withdrawn", None, "open"),
+    ] {
+        let rig = Rig::new();
+        let mut body = rig.stream(caller).await;
+        let previous = rig.state.registry.load();
+        let kept = [
+            set("a", Some(key(KEY_A_B64)), "1"),
+            set("b", Some(key(KEY_B_B64)), "1"),
+            set("open", None, "1"),
+        ];
+        let kept = kept.into_iter().filter(|set| set.name != gone).collect();
+        rig.state.registry.store(Snapshot::after(&previous, kept));
+        rig.publish("a");
+        rig.publish("@public");
+        assert_eq!(frame(&mut body).await, None, "{name}");
+        assert_eq!(rig.limiter.open(), 0, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn the_drain_ends_a_stream_and_refuses_a_new_one() {
+    let rig = Rig::new();
+    let mut body = rig.stream(None).await;
+    rig.limiter.end_all();
+    assert_eq!(frame(&mut body).await, None);
+    let refused = rig.open(None, None).await;
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn no_key_of_a_flag_set_and_no_setting_give_no_stream() {
+    let rig = Rig::new();
+    let previous = rig.state.registry.load();
+    let keyed = vec![set("a", Some(key(KEY_A_B64)), "1")];
+    rig.state.registry.store(Snapshot::after(&previous, keyed));
+    assert_eq!(
+        rig.open(None, None).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let wrong = rig.open(Some(KEY_B_B64), None).await;
+    assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+    let mut off = Rig::new();
+    off.state.settings = Arc::new(Settings::default());
+    let answer = off.open(Some(KEY_A_B64), None).await;
+    assert_eq!(answer.status(), StatusCode::NOT_FOUND);
+}
