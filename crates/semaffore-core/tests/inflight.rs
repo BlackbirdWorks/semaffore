@@ -214,23 +214,26 @@ async fn an_answer_older_than_a_held_set_does_not_come_back() {
         store.put_set(SET, &["bob"]);
         assert_eq!(refresh_held(&segments, None).await, 0, "{}", case.name);
         let held = ask(&segments, "alice").await;
-        let mut early = Some(early);
-        let mut first = None;
-        if case.ends_first {
+        let (ended, running) = if case.ends_first {
             gated.release.notify_one();
-            first = Some(early.take().unwrap().await.unwrap());
-        }
+            (Some(early.await.unwrap()), None)
+        } else {
+            (None, Some(early))
+        };
         // over the limit: the set is not held any more
         store.put_set(SET, &["bob", "carol", "dave", "erin"]);
         clock.advance(Duration::from_secs(5));
         assert_eq!(refresh_held(&segments, None).await, 0, "{}", case.name);
         let later = spawn();
-        if let Some(early) = early {
-            // the runtime has one thread: the yield lets the later lookup ask or join
-            tokio::task::yield_now().await;
-            gated.release.notify_one();
-            first = Some(early.await.unwrap());
-        }
+        let first = match running {
+            Some(early) => {
+                // the runtime has one thread: the yield lets the later lookup ask or join
+                tokio::task::yield_now().await;
+                gated.release.notify_one();
+                Some(early.await.unwrap())
+            }
+            None => ended,
+        };
         assert_eq!(
             (first, held, later.await.unwrap()),
             (Some(Member), NotMember, NotMember),
