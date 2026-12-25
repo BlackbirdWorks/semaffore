@@ -49,6 +49,8 @@ mod rows {
         StallsClose,
         /// Not ready for the first text at once, and the relay stops right then; ready at the next look.
         StopsMidWrite,
+        /// As [`Mode::StopsMidWrite`], with the client's key taken away before the stop.
+        RevokedAndStopsMidWrite,
     }
 
     /// A socket of a client that sends nothing.
@@ -59,6 +61,8 @@ mod rows {
         dropped: Arc<AtomicBool>,
         /// Told to end every stream by [`Mode::StopsMidWrite`], once.
         stops: Option<Arc<Limiter>>,
+        /// Where [`Mode::RevokedAndStopsMidWrite`] publishes a set without the key, ahead of the stop.
+        revokes: Option<Arc<Registry>>,
         /// The code of the close frame the socket took.
         closed_with: Arc<OnceLock<u16>>,
     }
@@ -85,6 +89,9 @@ mod rows {
             context: &mut Context<'_>,
         ) -> Poll<Result<(), Self::Error>> {
             if let Some(limiter) = self.stops.take() {
+                if let Some(registry) = self.revokes.take() {
+                    registry.store(Snapshot::new(vec![set(Vec::new())]));
+                }
                 limiter.end_all();
                 context.waker().wake_by_ref();
                 return Poll::Pending;
@@ -203,7 +210,10 @@ mod rows {
             let dropped = Arc::new(AtomicBool::new(false));
             let closed_with = Arc::new(OnceLock::new());
             let socket = Socket {
-                stops: (mode == Mode::StopsMidWrite).then(|| Arc::clone(&self.limiter)),
+                stops: matches!(mode, Mode::StopsMidWrite | Mode::RevokedAndStopsMidWrite)
+                    .then(|| Arc::clone(&self.limiter)),
+                revokes: (mode == Mode::RevokedAndStopsMidWrite)
+                    .then(|| Arc::clone(&self.registry)),
                 closed_with: Arc::clone(&closed_with),
                 mode,
                 stuck: false,
@@ -344,5 +354,26 @@ mod rows {
         ends(client, "stopped").await;
         assert_eq!(closed_with.get(), Some(&1001));
         assert_eq!(rig.broadcaster.closed(), Closed::default());
+    }
+
+    /// The same write, with a publication that takes the client's key just ahead of the stop: the socket could take
+    /// the message now, and the client gets nothing of it.
+    #[tokio::test(start_paused = true)]
+    async fn a_stop_after_a_revocation_writes_nothing_more() {
+        let rig = Rig::new();
+        let Client {
+            task,
+            mut texts,
+            closed_with,
+            ..
+        } = rig.client(Mode::RevokedAndStopsMidWrite).await;
+        rig.change();
+        let ended = tokio::time::timeout(Duration::from_secs(3600), task).await;
+        ended.expect("ended").expect("no panic leaves the task");
+        // the socket, and with it the sender, is gone: this is all the client was ever given
+        assert_eq!(texts.recv().await, None);
+        assert_eq!(closed_with.get(), None);
+        assert_eq!(rig.broadcaster.closed(), Closed::default());
+        assert_eq!(rig.broadcaster.writes(), 0);
     }
 }

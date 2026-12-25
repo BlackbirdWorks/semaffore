@@ -653,10 +653,16 @@ impl<S: Socket> Connection<S> {
             biased;
             // a stop cuts a write only when one more look finds the socket not taking it: the client of one that goes
             // through is told with a close frame by the next look at the slot, not by a socket dropped without one
-            () = self.slot.ended() => match write.as_mut().now_or_never() {
-                Some(Ok(Ok(()))) => return None,
-                Some(_) | None => return Some(End::Gone),
-            },
+            () = self.slot.ended() => {
+                // the stop wins over `revoked` below, and the look would hand the message over
+                if !allowed(&registry.load()) {
+                    return Some(End::Gone);
+                }
+                match write.as_mut().now_or_never() {
+                    Some(Ok(Ok(()))) => return None,
+                    Some(_) | None => return Some(End::Gone),
+                }
+            }
             () = revoked => return Some(End::Gone),
             written = &mut write => match written {
                 Ok(Ok(())) => return None,
