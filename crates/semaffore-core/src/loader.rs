@@ -4895,7 +4895,7 @@ impl Loader {
             .find(|(file, _)| file.starts_with(&prefix))
             .map(|(file, problem)| {
                 let name = file.strip_prefix(&prefix).unwrap_or(file);
-                format!("{name}: {}", problem.reason)
+                format!("{}: {}", problem.prefix_of.unwrap_or(name), problem.reason)
             });
         let dropped = self
             .pass_problems
