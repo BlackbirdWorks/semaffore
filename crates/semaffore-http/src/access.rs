@@ -11,7 +11,7 @@ use axum::extract::Request;
 use axum::http::{Method, StatusCode, Uri};
 use tracing::Level;
 
-use crate::server::route_template;
+use crate::server::{FLAG_CONFIGURATION, route_template};
 
 /// The status of a request whose client went away before there was an answer (Go `requestlog.StatusClientClosed`).
 pub const CLIENT_CLOSED: u16 = 499;
@@ -35,18 +35,32 @@ pub fn detailed() -> bool {
     tracing::enabled!(Level::DEBUG)
 }
 
+/// The listener of a request, whose routes its line names.
+#[derive(Debug, Clone, Copy)]
+pub enum Port {
+    /// The main port; `configuration` when it serves the flag configuration of the in-process evaluation.
+    Main {
+        /// Whether that route is installed.
+        configuration: bool,
+    },
+    /// The ops port: the probes and `/info`, all of them monitoring paths.
+    Ops,
+}
+
 /// What is kept of a request until it has an answer. Making one copies no text.
 pub struct Line {
+    port: Port,
     method: &'static str,
     uri: Uri,
     started: Duration,
 }
 
 impl Line {
-    /// The line of `request`, which began at `started` on the clock of the server.
+    /// The line of `request`, cleaned as its listener serves it, which began at `started` on the clock of the server.
     #[must_use]
-    pub fn of(request: &Request, started: Duration) -> Self {
+    pub fn of(request: &Request, started: Duration, port: Port) -> Self {
         Self {
+            port,
             method: method_name(request.method()),
             uri: request.uri().clone(),
             started,
@@ -63,7 +77,12 @@ impl Line {
         let route = || {
             quiet.unwrap_or_else(|| {
                 let method = Method::from_bytes(self.method.as_bytes()).unwrap_or_default();
-                route_template(&method, path).unwrap_or(UNMATCHED)
+                match self.port {
+                    Port::Main { configuration } => route_template(&method, path)
+                        .filter(|route| configuration || *route != FLAG_CONFIGURATION),
+                    Port::Ops => None,
+                }
+                .unwrap_or(UNMATCHED)
             })
         };
         let level = level_of(status, || route() == UNMATCHED);

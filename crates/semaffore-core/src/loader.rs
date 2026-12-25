@@ -771,7 +771,7 @@ pub(crate) fn tell_unknown(objects: &BTreeMap<&str, &UnknownFields>, told: &mut 
             continue;
         }
         if count > 0 {
-            // a list: the log line writes it as an array
+            // a log field holds no list: the value is the JSON text of one
             let listed = serde_json::to_string(&fields).unwrap_or_default();
             tracing::warn!(kind, count, fields = %listed, "unknown fields in flag files and segments files");
         } else {

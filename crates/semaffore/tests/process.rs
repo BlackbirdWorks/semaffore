@@ -2931,8 +2931,10 @@ fn an_s3_call_is_in_the_exported_client_duration_metric() {
         ("OTEL_METRIC_EXPORT_INTERVAL", "100"),
     ];
     let relay = Relay::start(dir.path(), &[], &env);
+    // one bound for the whole wait: other exports keep coming while the metric is missing
+    let deadline = Instant::now() + scaled(BOUND);
     loop {
-        let request = exported.recv_timeout(scaled(BOUND));
+        let request = exported.recv_timeout(deadline.saturating_duration_since(Instant::now()));
         let request = request.unwrap_or_else(|_| panic!("no export: {}", relay.output()));
         if holds(&request, b"http.client.request.duration") {
             break;

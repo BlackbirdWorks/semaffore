@@ -127,4 +127,27 @@ async fn a_segment_tells_of_a_long_id_and_of_its_absence_once_for_all_flag_sets(
         }
         assert_eq!(written.take(), want, "{step}");
     }
+
+    // the holder finds a returned set before any lookup does, and lookups are then answered from what it holds
+    let missing = vec![format!("WARN {MISSING} segment=\"look\"")];
+    let store = Arc::new(MemoryStore::new());
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        stores: BTreeMap::from([("v".to_owned(), shared)]),
+        ..setup
+    };
+    let held = flag_set(&setup).await;
+    written.take();
+    ask(&held, "look", "alice").await;
+    assert_eq!(written.take(), missing, "missing before the holder");
+    store.put_set("semaphore:segment:{look}", &["bob"]);
+    clock.advance(Duration::from_secs(60));
+    held.refresh_held_by_connection(None).await;
+    ask(&held, "look", "alice").await;
+    assert_eq!(
+        written.take(),
+        [format!("INFO {BACK} segment=\"look\"")],
+        "found by the holder"
+    );
 }

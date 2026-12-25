@@ -310,22 +310,53 @@ fn lost_claim(log: &str) -> Option<[Value; 5]> {
         })
 }
 
-/// The kinds of access log line of a relay's log at `warn` and above: level, message and status. Each line must have
-/// the keys that semaphore's line and this relay's share.
-fn access_kinds(log: &str) -> std::collections::BTreeSet<(String, String, u64)> {
+/// Known differences of the log lines: the key in semaphore's line, the key in this relay's, and why. Levels differ in
+/// case only (`warn`, `WARN`), so they are compared in lower case.
+const LOG_KEYS: &[(&str, &str, &str)] = &[
+    ("level", "level", "upper case here"),
+    (
+        "ts",
+        "timestamp",
+        "seconds since the epoch there, RFC 3339 here",
+    ),
+    ("msg", "message", "the name of the stock formatter"),
+    (
+        "caller",
+        "target",
+        "file and line there, the module path here",
+    ),
+    ("latency", "latency", "the same"),
+    ("status", "status", "the same"),
+    ("size", "size", "the same"),
+];
+
+/// The kinds of access log line of a relay's log at `warn` and above: level, message and status. `key` gives the name
+/// that the relay writes for a key of [`LOG_KEYS`]; each line must have all of them.
+fn access_kinds(
+    log: &str,
+    key: fn(&(&'static str, &'static str, &'static str)) -> &'static str,
+) -> std::collections::BTreeSet<(String, String, u64)> {
+    let named = |want: &str| LOG_KEYS.iter().find(|row| row.0 == want).map_or("", key);
+    let (level, message, status) = (named("level"), named("msg"), named("status"));
     log.lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-        .filter(|line| matches!(line["msg"].as_str(), Some("Client error" | "Server error")))
+        .filter(|line| {
+            matches!(
+                line[message].as_str(),
+                Some("Client error" | "Server error")
+            )
+        })
         .map(|line| {
-            let missing: Vec<&str> = ["level", "ts", "caller", "msg", "latency", "status", "size"]
-                .into_iter()
-                .filter(|key| line.get(key).is_none())
+            let missing: Vec<&str> = LOG_KEYS
+                .iter()
+                .map(key)
+                .filter(|name| line.get(name).is_none())
                 .collect();
             assert_eq!(missing, Vec::<&str>::new(), "{line}");
             (
-                line["level"].as_str().unwrap_or_default().to_owned(),
-                line["msg"].as_str().unwrap_or_default().to_owned(),
-                line["status"].as_u64().unwrap_or_default(),
+                line[level].as_str().unwrap_or_default().to_lowercase(),
+                line[message].as_str().unwrap_or_default().to_owned(),
+                line[status].as_u64().unwrap_or_default(),
             )
         })
         .collect()
@@ -1805,11 +1836,11 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         .args(["logs", &go_id])
         .output()
         .unwrap();
-    let go_lines = access_kinds(&String::from_utf8_lossy(
-        &[logs.stdout, logs.stderr].concat(),
-    ));
+    let go_log = [logs.stdout, logs.stderr].concat();
+    let go_lines = access_kinds(&String::from_utf8_lossy(&go_log), |row| row.0);
     let rs_lines = access_kinds(
         &std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default(),
+        |row| row.1,
     );
     assert_eq!(rs_lines, go_lines, "access log levels and statuses");
     println!("{table}");

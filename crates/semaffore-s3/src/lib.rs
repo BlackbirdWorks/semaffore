@@ -149,43 +149,18 @@ impl Intercept for CountAttempts {
 #[derive(Debug)]
 struct TimeCalls {
     pass: Arc<OnceLock<PassTrace>>,
-    scheme: &'static str,
-    host: String,
-    port: Option<u16>,
 }
 
 /// What one attempt sent and when: the request is gone when the attempt ends.
 #[derive(Debug)]
 struct Sent {
     method: String,
+    uri: String,
     at: Instant,
 }
 
 impl Storable for Sent {
     type Storer = StoreReplace<Self>;
-}
-
-impl TimeCalls {
-    /// The labels of the endpoint of `connection`: what its URL says, or the host that AWS has for the region.
-    fn to(connection: &S3Connection, pass: Arc<OnceLock<PassTrace>>) -> Self {
-        let url = connection
-            .endpoint
-            .as_deref()
-            .and_then(|url| url.parse::<Uri>().ok());
-        let region = &connection.region;
-        Self {
-            pass,
-            scheme: match url.as_ref().and_then(Uri::scheme_str) {
-                Some("http") => "http",
-                _ => "https",
-            },
-            host: url
-                .as_ref()
-                .and_then(Uri::host)
-                .map_or_else(|| format!("s3.{region}.amazonaws.com"), str::to_owned),
-            port: url.as_ref().and_then(Uri::port_u16),
-        }
-    }
 }
 
 impl Intercept for TimeCalls {
@@ -201,6 +176,7 @@ impl Intercept for TimeCalls {
     ) -> Result<(), BoxError> {
         cfg.interceptor_state().store_put(Sent {
             method: context.request().method().to_owned(),
+            uri: context.request().uri().to_owned(),
             at: Instant::now(),
         });
         Ok(())
@@ -214,15 +190,23 @@ impl Intercept for TimeCalls {
     ) -> Result<(), BoxError> {
         let timer = self.pass.get().and_then(|pass| pass.calls().timer());
         if let (Some(timer), Some(sent)) = (timer, cfg.load::<Sent>()) {
+            // the labels are those of the request as it was sent, as semaphore's transport reads them
+            let url = sent.uri.parse::<Uri>().ok();
+            let url = url.as_ref();
             let call = Call::Http {
                 method: &sent.method,
                 status: context.response().map(|answer| answer.status().as_u16()),
-                scheme: self.scheme,
-                host: &self.host,
-                port: self.port,
+                scheme: match url.and_then(Uri::scheme_str) {
+                    Some("http") => "http",
+                    _ => "https",
+                },
+                host: url.and_then(Uri::host).unwrap_or_default(),
+                port: url.and_then(Uri::port_u16),
             };
             timer.ran(&call, sent.at.elapsed());
         }
+        // an attempt that fails before it sends must not report this exchange again
+        cfg.interceptor_state().unset::<Sent>();
         Ok(())
     }
 }
@@ -409,7 +393,9 @@ impl S3Source {
         let timed = Arc::new(OnceLock::new());
         let config = builder
             .interceptor(CountAttempts(Arc::clone(&stats)))
-            .interceptor(TimeCalls::to(connection, Arc::clone(&timed)))
+            .interceptor(TimeCalls {
+                pass: Arc::clone(&timed),
+            })
             .build();
         Ok(Self {
             client: aws_sdk_s3::Client::from_conf(config),

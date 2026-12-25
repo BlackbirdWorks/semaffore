@@ -2215,12 +2215,24 @@ impl Segments {
                  the failure policy (onError) of the segment applies"
             );
         } else {
-            tracing::info!(
-                segment = name,
-                "a segment that was missing exists in the store again"
-            );
+            Self::tell_back(name);
         }
         missing
+    }
+
+    fn tell_back(name: &str) {
+        tracing::info!(
+            segment = name,
+            "a segment that was missing exists in the store again"
+        );
+    }
+
+    /// The set of `seg` was read: if it was told as missing, tell that it is back, since lookups that are answered from
+    /// the held set never reach [`Self::note_absent`].
+    fn note_present(name: &str, seg: &LookupSegment) {
+        if seg.absent.load(Ordering::Relaxed) && seg.absent.swap(false, Ordering::Relaxed) {
+            Self::tell_back(name);
+        }
     }
 
     /// Lets an open breaker probe at once when the store has opened its lost connection again since the breaker last

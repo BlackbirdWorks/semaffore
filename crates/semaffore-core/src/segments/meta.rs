@@ -1149,10 +1149,9 @@ impl Segments {
         for connection in connections {
             let span = segment_span(tracer, "hold refresh", &connection);
             let mut conn_failed = 0_usize;
-            for seg in self
+            for (name, seg) in self
                 .used_lookups()
-                .map(|(_, seg)| seg)
-                .filter(|seg| seg.holds() && seg.spec.connection == connection)
+                .filter(|(_, seg)| seg.holds() && seg.spec.connection == connection)
             {
                 let step_now = self.clock.elapsed();
                 if lock(&seg.hold_due).is_some_and(|due| step_now < due) {
@@ -1183,6 +1182,7 @@ impl Segments {
                             read_at: step_now,
                         })));
                         seg.taken.store(true, Ordering::Release);
+                        Self::note_present(name, seg);
                     }
                 }
                 drop(due);

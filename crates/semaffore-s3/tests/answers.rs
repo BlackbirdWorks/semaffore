@@ -362,3 +362,33 @@ async fn each_http_exchange_is_timed() {
     });
     assert_eq!(*told.0.lock().unwrap(), want);
 }
+
+/// The labels are those of the request as sent (Go `otelhttp`), not those the settings suggest: with virtual-host
+/// addressing the host has the bucket in it.
+#[tokio::test]
+async fn the_host_of_a_timed_exchange_is_the_one_of_its_request() {
+    let (endpoint, _requests) = server(vec![answer(200, "", "{}")]).await;
+    let endpoint = endpoint.replace("127.0.0.1", "localhost");
+    let mut settings = connection(&endpoint, STATIC);
+    settings.path_style = false;
+    // a bucket name of under three characters is always sent in the path
+    settings.bucket = Some("flags".to_owned());
+    let var = |_: &str| Some("any".to_owned());
+    let told = Arc::new(Told::default());
+    let pass = PassTrace::default();
+    pass.calls().set(Arc::<Told>::clone(&told));
+    let source = S3Source::connect("store", &settings, &var)
+        .await
+        .unwrap()
+        .with_pass_trace(pass);
+    // whether the name of the bucket resolves is of this machine; the exchange is timed either way
+    drop(source.read("f.json").await);
+    let told = told.0.lock().unwrap().clone();
+    assert!(
+        !told.is_empty()
+            && told
+                .iter()
+                .all(|call| call.contains("host: \"flags.localhost\"")),
+        "{told:?}"
+    );
+}

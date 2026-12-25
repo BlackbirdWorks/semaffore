@@ -12,6 +12,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::extract::{Path, Request, State};
 use axum::http::StatusCode;
+use axum::http::request::Builder;
 use axum::routing::get;
 use base64::Engine;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
@@ -19,7 +20,9 @@ use semaffore::logs;
 use semaffore_config::LogFormat;
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::state::{Registry, Snapshot, Status};
-use semaffore_http::server::{AccessClock, AppState, MainService, Settings, ops_router, router};
+use semaffore_http::server::{
+    AccessClock, AppState, MainService, Settings, ops_router, ops_service, router,
+};
 use semaffore_http::traced::Traced;
 use semaffore_testhelpers::{FixedClock, free_port, wait_until};
 use serde_json::{Value, json};
@@ -59,6 +62,10 @@ impl Drop for Relay {
 
 impl Relay {
     async fn start(logging: &str) -> Self {
+        Self::start_with(logging, &[]).await
+    }
+
+    async fn start_with(logging: &str, env: &[(&str, &str)]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().display().to_string();
         let port = free_port();
@@ -83,6 +90,9 @@ impl Relay {
         let log = std::fs::File::create(dir.path().join("stderr.log")).unwrap();
         let child = Command::new(env!("CARGO_BIN_EXE_semaffore"))
             .env_remove("SEMAPHORE_CACHE_DIR")
+            .env_remove("SEMAPHORE_LOG_LEVEL")
+            .env_remove("SEMAPHORE_LOG_FORMAT")
+            .envs(env.iter().copied())
             .env("SEMAPHORE_CONFIG", dir.path().join("bootstrap.yaml"))
             .stdout(Stdio::null())
             .stderr(Stdio::from(log))
@@ -607,8 +617,173 @@ async fn a_refused_key_builds_no_line_below_debug() {
         assert_eq!(reads.0.load(Ordering::Relaxed), case.reads, "{}", case.name);
         let got: Vec<Value> = parsed(&sink)
             .iter()
-            .map(|line| json!([line["level"], line["message"], line["status"], line["error"]]))
+            .map(|line| {
+                json!([
+                    line["level"],
+                    line["message"],
+                    line["status"],
+                    line["error"]
+                ])
+            })
             .collect();
         assert_eq!(got, case.want, "{}", case.name);
     }
+}
+
+#[tokio::test]
+async fn the_environment_wins_over_the_file_for_level_and_format() {
+    let env = [
+        ("SEMAPHORE_LOG_LEVEL", "debug"),
+        ("SEMAPHORE_LOG_FORMAT", "text"),
+    ];
+    let relay = Relay::start_with("{level: error, format: json}", &env).await;
+    traffic(&relay).await;
+    let log = relay.log();
+    assert!(
+        log.contains(" DEBUG semaffore_http::access: Success "),
+        "{log}"
+    );
+}
+
+#[test]
+fn an_unknown_log_variable_refuses_the_start_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = dir.path().join("bootstrap.yaml");
+    std::fs::write(
+        &config,
+        "version: 2\nconnections:\n  c: {type: file, path: .}\nflagSets:\n  sources: [{connection: c}]\n",
+    )
+    .unwrap();
+    for (variable, value) in [
+        ("SEMAPHORE_LOG_LEVEL", "trace"),
+        ("SEMAPHORE_LOG_FORMAT", "logfmt"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .env_remove("SEMAPHORE_LOG_LEVEL")
+            .env_remove("SEMAPHORE_LOG_FORMAT")
+            .env("SEMAPHORE_CONFIG", &config)
+            .env(variable, value)
+            .output()
+            .unwrap();
+        let told = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success(), "{variable}: {told}");
+        assert!(told.contains(variable), "{variable}: {told}");
+    }
+}
+
+fn asked(method: &str, path: &str) -> Builder {
+    Request::builder().method(method).uri(path)
+}
+
+/// The route and the level of a line are those of the listener that answered, on the path that it served.
+#[tokio::test]
+async fn a_line_is_of_the_routes_of_its_listener() {
+    struct Case {
+        name: &'static str,
+        ops: bool,
+        level: tracing::Level,
+        request: Builder,
+        want: Vec<Value>,
+    }
+    let case = |name, ops, level, request, want| Case {
+        name,
+        ops,
+        level,
+        request,
+        want,
+    };
+    let (debug, info) = (tracing::Level::DEBUG, tracing::Level::INFO);
+    let preflight = asked("OPTIONS", "/ofrep/v1/evaluate/flags")
+        .header("Origin", "https://page.example")
+        .header("Access-Control-Request-Method", "TRACE");
+    let cases = [
+        case(
+            "in-process evaluation off: its path has no route",
+            false,
+            debug,
+            asked("POST", "/v1/flag/configuration"),
+            vec![json!(["DEBUG", "/", 404])],
+        ),
+        case(
+            "a path of the main port has no route on the ops port",
+            true,
+            debug,
+            asked("POST", "/ofrep/v1/evaluate/flags"),
+            vec![json!(["DEBUG", "/", 404])],
+        ),
+        case(
+            "a probe is known by its cleaned path",
+            true,
+            debug,
+            asked("GET", "/x/../info"),
+            vec![json!(["DEBUG", "/info", 200])],
+        ),
+        case(
+            "a probe that is not ready stays quiet by its cleaned path",
+            true,
+            info,
+            asked("GET", "//readyz"),
+            Vec::new(),
+        ),
+        case(
+            "a refused preflight warns",
+            false,
+            info,
+            preflight,
+            vec![json!(["WARN", "/", 403])],
+        ),
+    ];
+    let (mut got, mut want) = (Vec::new(), Vec::new());
+    for case in cases {
+        let sink = Sink::default();
+        let _default = tracing::subscriber::set_default(lines_of(&sink, case.level));
+        let request = case.request.body(Body::empty()).unwrap();
+        if case.ops {
+            ops_router(state()).oneshot(request).await.unwrap();
+        } else {
+            router(state()).oneshot(request).await.unwrap();
+        }
+        let lines: Vec<Value> = parsed(&sink)
+            .iter()
+            .filter(|line| line.get("route").is_some())
+            .map(|line| json!([line["level"], line["route"], line["status"]]))
+            .collect();
+        got.push((case.name, lines));
+        want.push((case.name, case.want));
+    }
+    assert_eq!(got, want);
+}
+
+/// The ops port writes the line of a panic and of an abandoned request as the main port does.
+#[tokio::test]
+async fn the_ops_port_tells_a_panic_and_an_abandoned_request() {
+    let mut got = Vec::new();
+    for path in ["/never", "/broken"] {
+        let sink = Sink::default();
+        let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
+        let routes = Router::new()
+            .route("/broken", get(broken))
+            .route("/never", get(std::future::pending::<()>));
+        let request = Request::get(path).body(Body::empty()).unwrap();
+        let mut answer = Box::pin(ops_service(routes, state()).oneshot(request));
+        tokio::select! {
+            biased;
+            _ = &mut answer => {}
+            () = std::future::ready(()) => {}
+        }
+        drop(answer);
+        got.extend(
+            parsed(&sink)
+                .iter()
+                .filter(|line| line.get("status").is_some())
+                .map(|line| json!([path, line["status"], line["error"]])),
+        );
+    }
+    assert_eq!(
+        got,
+        [
+            json!(["/never", 499, null]),
+            json!(["/broken", 500, "panic recovered"])
+        ]
+    );
 }

@@ -181,13 +181,28 @@ server:
 ## Logs
 
 The relay writes its log on standard error. `observability.logging.level` is `debug`, `info` (default), `warn` or
-`error`. `observability.logging.format` is `json` (default) or `text`.
+`error`. `observability.logging.format` is `json` (default) or `text`. The variables `SEMAPHORE_LOG_LEVEL` and
+`SEMAPHORE_LOG_FORMAT` take the same values and win over the file; another value refuses the start with a line that
+names the variable. The level is that of the relay's own lines: libraries stay at `warn` or `error`. `RUST_LOG` is not
+read.
 
-- `json` writes one flat object a line, as semaphore does: `level`, `ts` (seconds since the epoch), `caller`, `msg`,
-  then the fields of the line.
-- `text` writes logfmt: `ts`, `level`, `caller`, `msg`, then the fields.
-- A line logged while a traced request, a usage flush or a flag source check runs has its `trace_id` and `span_id`.
-- A list (the flag sets of a segment name defined twice) is an array in `json` and comma separated in `text`.
+The lines are those of the stock formatters of `tracing-subscriber`.
+
+- `json` writes one object a line: `timestamp` (UTC, RFC 3339), `level`, the fields of the line with `message`,
+  `target`, and, inside a traced request, a usage flush or a flag source check, `span` with `trace_id` and `span_id`.
+- `text` writes the time, the level, the span with its IDs, the target, the message, then `key=value` fields.
+- A list (the flag sets of a segment name defined twice) is a string that holds a JSON array: a log field holds no list.
+
+| This relay | semaphore |
+|---|---|
+| `timestamp`, RFC 3339 | `ts`, seconds since the epoch |
+| `message` | `msg` |
+| `target`, the module | `caller`, file and line |
+| `level` in upper case | lower case |
+| `span.trace_id`, `span.span_id` (also `span.name`) | `trace_id`, `span_id` |
+| a list is a string of a JSON array | an array |
+| `text`: the text format of the library | logfmt |
+
 - A lookup id over `segments.resolver.maxIdBytes` is warned of at most once a minute for each segment, and a segment
   that is missing in the store with `missingKey: unknown` once when it is found missing and once when it is back
   (lookup mode). The lines name the segment, never an id.
@@ -205,8 +220,8 @@ header value or client address is in it. A refused key (401) has no `error`, as 
 | 4xx, also an unknown flag | `warn` |
 | 401, a 404 of a path with no route, a client that went away (499), anything below 400 | `debug` |
 
-`/health`, `/livez`, `/readyz`, `/startupz`, `/info` and `/metrics` are logged only at the `debug` level, whatever
-their status.
+`/health`, `/livez`, `/readyz`, `/startupz`, `/info` and `/metrics` are logged only with the `debug` level on; with it
+on they have the level of their status, as in semaphore.
 
 ## Metrics of the relay's state
 
@@ -236,7 +251,7 @@ The calls to the stores are timed under the names of semaphore's client librarie
 | Name | Kind | Unit | Attributes | Meaning |
 |---|---|---|---|---|
 | `http.client.request.duration` | histogram | `s` | `http.request.method`, `url.scheme`, `server.address`, `server.port` (when the endpoint writes one), `http.response.status_code` (when there is an answer) | Each HTTP exchange with S3 |
-| `valkey_command_duration_seconds` | histogram | `s` | | Each command or pipeline of the Valkey flag source and segment store |
+| `valkey_command_duration_seconds` | histogram | `s` | | Each command or pipeline of the Valkey segment store |
 | `valkey_command_errors` | counter | | | Those that ended with an error |
 
 Calls of the usage exporters are not timed.
@@ -272,6 +287,7 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 - The access log has fewer fields than semaphore's: no `remote_ip`, `host`, `request` (path and query), `user_agent`
   or `request_id`. It names the route template instead. A method that is not a standard one is written `_OTHER`.
 - The line of a stream is written when its answer starts, not when the stream ends.
+- The log lines are those of `tracing-subscriber`, so their keys, levels and `text` format differ (see Logs).
 - A log line of a flag source pass has no `trace_id` or `span_id`.
 - semaphore has no OpenTelemetry metrics of its own state; the metrics above are an addition of this relay.
 - A segment name defined twice: the released semaphore takes the later of two files and refuses a file that defines a

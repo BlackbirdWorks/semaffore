@@ -3894,4 +3894,14 @@ async fn each_call_of_a_lookup_is_timed() {
     told.0.lock().unwrap().clear();
     state(&segments, "s", "alice").await;
     assert_eq!(*told.0.lock().unwrap(), ["Command { failed: false }"]);
+
+    // an error reply of one command of a pipeline fails the call, as it does the span
+    server.cli(&[
+        "SET",
+        &default_key("", "s", semaffore_config::Layout::Set),
+        "x",
+    ]);
+    told.0.lock().unwrap().clear();
+    state(&segments, "s", "bob").await;
+    assert_eq!(*told.0.lock().unwrap(), ["Command { failed: true }"]);
 }

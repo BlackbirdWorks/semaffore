@@ -1304,7 +1304,12 @@ impl ValkeyStore {
         });
         let result = self.send(pipeline, inline, shard).await;
         if let Some(timed) = &mut timed {
-            timed.failed = result.is_err();
+            // an error reply of one command of a pipeline is a failure too, as it is for the span
+            timed.failed = result.as_ref().map_or(true, |values| {
+                values
+                    .iter()
+                    .any(|value| matches!(value, ValkeyValue::ServerError(_)))
+            });
         }
         result
     }
