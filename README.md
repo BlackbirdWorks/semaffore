@@ -574,6 +574,11 @@ What `check` does not tell until something else is mended:
   without it, and only its name is judged.
 - Credentials whose `type` does not read: which keys that type takes is not judged.
 - A flag without any variation: the names that its rules use are not judged.
+- A fault that needs the parts of the relay (the listeners, their certificates and keys) is not told while another line
+  names `server.listeners`, and of an exporter's settings that only the start reads one is told of each group at a time.
+
+A key that is written twice below a value (a member id of a segment, a variation or metadata value) is told with the
+path up to that value and its line, never by its name.
 
 | exit code | meaning |
 |---|---|
