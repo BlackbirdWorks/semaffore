@@ -17,8 +17,8 @@ mod rows {
     use axum::routing::get;
     use hyper_util::rt::TokioIo;
     use semaffore_http::listen::{
-        Connections, Counted, DEFAULT_DRAIN, IDLE_TIMEOUT, Limits, STREAM_WRITE_TIMEOUT, Streamed,
-        WRITE_TIMEOUT, serve_any,
+        Connections, Counted, CutWrite, DEFAULT_DRAIN, IDLE_TIMEOUT, Limits, STREAM_WRITE_TIMEOUT,
+        Streamed, WRITE_TIMEOUT, serve_any,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -45,6 +45,7 @@ mod rows {
         events: Arc<Mutex<Option<mpsc::Receiver<Bytes>>>>,
         dropped: Arc<Mutex<Option<oneshot::Sender<tokio::time::Instant>>>>,
         upgraded: Arc<Mutex<Option<oneshot::Sender<std::io::ErrorKind>>>>,
+        cut: Arc<Mutex<Option<oneshot::Receiver<()>>>>,
     }
 
     fn streamed(body: Body, mark: bool) -> Response {
@@ -66,6 +67,16 @@ mod rows {
                     Some((Ok::<_, Infallible>(event), (events, guard)))
                 },
             ))
+        }
+
+        /// [`Self::flood_body`] whose waiting write is cut when the row says so.
+        fn held(&self) -> Response {
+            let cut = self.cut.lock().unwrap().take().expect("one request");
+            let mut response = streamed(self.flood_body(), true);
+            response.extensions_mut().insert(CutWrite::new(async move {
+                let _ = cut.await;
+            }));
+            response
         }
 
         /// A body that always has another chunk.
@@ -116,7 +127,9 @@ mod rows {
     fn routes(ends: &Ends) -> Router {
         let (marked, plain, flood, upgraded) =
             (ends.clone(), ends.clone(), ends.clone(), ends.clone());
+        let held = ends.clone();
         Router::new()
+            .route("/held", get(move || async move { held.held() }))
             .route("/ok", get(|| async { "ok" }))
             .route("/stuck", get(std::future::pending::<&'static str>))
             .route(
@@ -264,6 +277,41 @@ mod rows {
         Limits {
             write: Some(SHORT_WRITE),
             ..Limits::api(h2c, DEFAULT_DRAIN).with_streams()
+        }
+    }
+
+    /// semaphore cuts a write that a client holds back when its access ends. The write limit is an hour here, so only
+    /// the signal ends these streams.
+    #[tokio::test]
+    async fn a_held_write_is_cut_by_the_signal_of_its_answer() {
+        for h2 in [false, true] {
+            let (cut, signal) = oneshot::channel();
+            let (dropped, mut gone) = oneshot::channel();
+            let ends = Ends::default();
+            *ends.cut.lock().unwrap() = Some(signal);
+            *ends.dropped.lock().unwrap() = Some(dropped);
+            let limits = Limits {
+                stream_write: Some(Duration::from_secs(3600)),
+                ..Limits::api(h2, DEFAULT_DRAIN)
+            };
+            let server = start_narrow(&ends, limits);
+            // the client reads the head and nothing of the body
+            let mut h1_client = None;
+            let mut h2_client = None;
+            if h2 {
+                h2_client = Some(ask_h2(server.address, "/held").await);
+            } else {
+                let mut client = ask(server.address, "/held").await;
+                read_until(&mut client, "\r\n\r\n").await;
+                h1_client = Some(client);
+            }
+            assert!(gone.try_recv().is_err(), "h2 {h2}: open before the signal");
+            cut.send(()).expect("listened to");
+            // a guard against a hang only: a cut that does not happen fails here
+            let ended = tokio::time::timeout(Duration::from_secs(120), gone).await;
+            assert!(ended.is_ok(), "h2 {h2}: the stream was not cut");
+            drop((h1_client, h2_client));
+            server.end().await;
         }
     }
 

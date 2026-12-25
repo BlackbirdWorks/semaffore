@@ -10,10 +10,12 @@ use axum::http::StatusCode;
 use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use futures_util::FutureExt as _;
 use futures_util::StreamExt as _;
 use semaffore_config::ApiKey;
 use semaffore_core::ratelimit::Monotonic;
 use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
+use semaffore_http::listen::CutWrite;
 use semaffore_http::server::{AppState, Settings, router};
 use semaffore_http::sse::{PATH, SseSettings};
 use semaffore_stream::hub::{Hub, config_of};
@@ -242,6 +244,31 @@ async fn a_stream_ends_when_its_access_does_and_gets_nothing_published_since() {
         assert_eq!(frame(&mut body).await, None, "{name}");
         assert_eq!(rig.limiter.open(), 0, "{name}");
     }
+}
+
+/// What cuts a write that the client holds back resolves with the access of the caller, not with another change.
+#[tokio::test]
+async fn a_stream_hands_the_listener_a_cut_that_resolves_when_its_key_is_revoked() {
+    let rig = Rig::new();
+    let response = rig.open(Some(KEY_A_B64), None).await;
+    let cut = response
+        .extensions()
+        .get::<CutWrite>()
+        .and_then(CutWrite::take);
+    let mut cut = cut.expect("a stream has a cut");
+    let previous = rig.state.registry.load();
+    let same = vec![
+        set("a", Some(key(KEY_A_B64)), "2"),
+        set("b", Some(key(KEY_B_B64)), "1"),
+    ];
+    rig.state.registry.store(Snapshot::after(&previous, same));
+    assert!((&mut cut).now_or_never().is_none());
+    let previous = rig.state.registry.load();
+    let revoked = vec![set("b", Some(key(KEY_B_B64)), "1")];
+    rig.state
+        .registry
+        .store(Snapshot::after(&previous, revoked));
+    assert!(cut.now_or_never().is_some());
 }
 
 #[tokio::test]

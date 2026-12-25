@@ -187,16 +187,26 @@ impl OpenStream {
         self.key.is_none()
     }
 
+    /// [`Self::is_allowed`] on its own: it holds no slot and no flags, so it may outlive the stream.
+    pub(crate) fn access(&self) -> impl Fn(&Snapshot) -> bool + Send + 'static {
+        let (key, name) = (self.key, self.set.name.clone());
+        move |snapshot| may_read(snapshot, key, &name)
+    }
+
     /// Whether a request made now would still read the flag set of this stream: its key leads to it, or there are
     /// public flags for a caller without one.
     #[must_use]
     pub fn is_allowed(&self, snapshot: &Snapshot) -> bool {
-        let name = &self.set.name;
-        self.key.map_or_else(
-            || snapshot.public().is_some_and(|set| set.name == *name),
-            |key| snapshot.routes_to(key, name),
-        )
+        may_read(snapshot, self.key, &self.set.name)
     }
+}
+
+/// Whether the caller behind `key` reads the flag set `name` of `snapshot`.
+fn may_read(snapshot: &Snapshot, key: Option<KeyId>, name: &str) -> bool {
+    key.map_or_else(
+        || snapshot.public().is_some_and(|set| set.name == name),
+        |key| snapshot.routes_to(key, name),
+    )
 }
 
 /// The check of the stream routes, ahead of the router.

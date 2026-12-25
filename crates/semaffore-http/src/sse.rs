@@ -17,7 +17,7 @@ use semaffore_stream::limiter::Slot;
 use serde::Serialize;
 use tokio::sync::watch;
 
-use crate::listen::Streamed;
+use crate::listen::{CutWrite, Streamed};
 use crate::server::AppState;
 use crate::streams::{OpenStream, StreamRefusal};
 
@@ -151,6 +151,20 @@ impl Live {
     }
 }
 
+/// A write that the client holds back is cut as soon as its access ends (semaphore `DisconnectRevoked`).
+fn cut_on_revocation(registry: &Arc<Registry>, stream: &OpenStream) -> CutWrite {
+    let mut publications = registry.watch_publications();
+    let (registry, allowed) = (Arc::clone(registry), stream.access());
+    CutWrite::new(async move {
+        // looked at first: what was published since the request was admitted counts
+        while allowed(&registry.load()) {
+            if publications.changed().await.is_err() {
+                return std::future::pending().await;
+            }
+        }
+    })
+}
+
 fn frame(id: &str, data: &str) -> Event {
     Event::default().id(id).data(data).event("message")
 }
@@ -189,6 +203,7 @@ pub(crate) async fn events(State(state): State<AppState>, request: Request) -> R
         }
     }
     first.extend(catch_up.map(|event| frame(&event.id, &event.data)));
+    let cut = cut_on_revocation(&state.registry, &stream);
     let live = Live {
         client,
         stream,
@@ -203,6 +218,7 @@ pub(crate) async fn events(State(state): State<AppState>, request: Request) -> R
     let frames = stream::iter(first).chain(live).map(Ok::<_, Infallible>);
     let mut response = Sse::new(frames).into_response();
     response.extensions_mut().insert(Streamed);
+    response.extensions_mut().insert(cut);
     if request.version() < Version::HTTP_2 {
         response
             .headers_mut()
