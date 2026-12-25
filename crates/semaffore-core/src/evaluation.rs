@@ -5,8 +5,10 @@
 //! and encode the answer.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::sync::Arc;
 
+use futures_util::future::join_all;
 use semaffore_eval::{Clock, Context, EvalInputs, Outcome, evaluate};
 use semaffore_rules::{
     EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm,
@@ -14,7 +16,7 @@ use semaffore_rules::{
 
 use crate::segments::{Prefetched, Segments, Tally, segment_id};
 use crate::state::{FlagSetState, SegmentsHandle};
-use crate::trace::{Attr, Child};
+use crate::trace::{Attr, Child, Trace};
 use serde_json::Value;
 
 /// A flag set with no segments document has no provider (semaphore `queryContext.lookup`, `q.segments == nil`): nobody
@@ -34,9 +36,74 @@ impl SegmentLookup for Unprovided {
     }
 }
 
+/// One value for each segments object, in the order they were first named.
+pub(crate) struct Groups<T> {
+    list: Vec<(Arc<Segments>, T)>,
+    /// The place in `list` by the address of the object; filled from the second object on, as one needs no search.
+    at: HashMap<usize, usize>,
+}
+
+impl<T> Default for Groups<T> {
+    fn default() -> Self {
+        Self {
+            list: Vec::new(),
+            at: HashMap::new(),
+        }
+    }
+}
+
+fn address(segments: &Arc<Segments>) -> usize {
+    Arc::as_ptr(segments).addr()
+}
+
+impl<T> Groups<T> {
+    fn place(&self, segments: &Arc<Segments>) -> Option<usize> {
+        match self.list.as_slice() {
+            [] => None,
+            [(only, _)] => Arc::ptr_eq(only, segments).then_some(0),
+            _ => self.at.get(&address(segments)).copied(),
+        }
+    }
+
+    pub(crate) fn get(&self, segments: &Arc<Segments>) -> Option<&T> {
+        let (_, value) = self.list.get(self.place(segments)?)?;
+        Some(value)
+    }
+
+    /// Add the value of an object that has none yet.
+    pub(crate) fn push(&mut self, segments: Arc<Segments>, value: T) {
+        if let [(first, _)] = self.list.as_slice() {
+            self.at.insert(address(first), 0);
+        }
+        if !self.list.is_empty() {
+            self.at.insert(address(&segments), self.list.len());
+        }
+        self.list.push((segments, value));
+    }
+
+    pub(crate) fn list(&self) -> &[(Arc<Segments>, T)] {
+        &self.list
+    }
+
+    pub(crate) fn into_list(self) -> Vec<(Arc<Segments>, T)> {
+        self.list
+    }
+}
+
+impl<T: Default> Groups<T> {
+    /// The value of `segments`, made empty when it has none; it is always there after that.
+    pub(crate) fn entry(&mut self, segments: &Arc<Segments>) -> Option<&mut T> {
+        let at = self.place(segments).unwrap_or_else(|| {
+            self.push(Arc::clone(segments), T::default());
+            self.list.len().saturating_sub(1)
+        });
+        self.list.get_mut(at).map(|(_, value)| value)
+    }
+}
+
 /// The memberships of one evaluation (one flag) or of one request (many flags), fetched before the rules run.
 struct Batches {
-    groups: Vec<(Arc<Segments>, Prefetched)>,
+    groups: Groups<Prefetched>,
 }
 
 /// Tell on the span of the evaluation whether the store was asked (Go `describeStore`): the lookups answered from the
@@ -62,8 +129,8 @@ fn describe_store(span: &mut Child, tally: Tally) {
 fn terms_of<'s, 'k>(
     set: &'s FlagSetState,
     keys: impl IntoIterator<Item = &'k str>,
-) -> Vec<(Arc<Segments>, Vec<&'s SegmentTerm>)> {
-    let mut by_segments: Vec<(Arc<Segments>, Vec<&SegmentTerm>)> = Vec::new();
+) -> Groups<Vec<&'s SegmentTerm>> {
+    let mut by_segments: Groups<Vec<&SegmentTerm>> = Groups::default();
     // a set with no term (the usual bulk case) must not cost a search per flag
     let keys = keys.into_iter().take_while(|_| !set.terms.is_empty());
     for key in keys {
@@ -73,15 +140,35 @@ fn terms_of<'s, 'k>(
         let Some(segments) = set.segments_of(key) else {
             continue;
         };
-        match by_segments
-            .iter_mut()
-            .find(|(known, _)| Arc::ptr_eq(known, segments))
-        {
-            Some((_, list)) => list.extend(terms),
-            None => by_segments.push((Arc::clone(segments), terms.iter().collect())),
+        if let Some(list) = by_segments.entry(segments) {
+            list.extend(terms);
         }
     }
     by_segments
+}
+
+/// Fetch the memberships of each group, all at once: with several segments objects (the keyless flag sets of the public
+/// set) a bulk waits for the slowest, not for their sum.
+async fn fetch<'t, T>(
+    groups: Vec<(Arc<Segments>, T)>,
+    eval_ctx: &EvalContext<'_>,
+    trace: Trace,
+) -> Groups<Prefetched>
+where
+    T: IntoIterator<Item = &'t SegmentTerm> + Send,
+{
+    let calls = groups.into_iter().map(|(segments, terms)| {
+        let trace = &trace;
+        async move {
+            let fetched = segments.prefetch_terms_traced(terms, eval_ctx, trace).await;
+            (segments, fetched)
+        }
+    });
+    let mut out = Groups::default();
+    for (segments, fetched) in join_all(calls).await {
+        out.push(segments, fetched);
+    }
+    out
 }
 
 impl Batches {
@@ -92,27 +179,22 @@ impl Batches {
         ctx: &Context,
         span: &mut Child,
     ) -> Self {
-        let trace = span.trace();
         let eval_ctx = EvalContext::new(&ctx.attributes, &ctx.key, ctx.anonymous);
-        let mut groups = Vec::new();
-        if let Some(keys) = keys {
-            for (segments, terms) in terms_of(set, keys) {
-                let fetched = segments
-                    .prefetch_terms_traced(terms, &eval_ctx, &trace)
-                    .await;
-                groups.push((segments, fetched));
-            }
+        let trace = span.trace();
+        let listed = keys.map(|keys| terms_of(set, keys).into_list());
+        let groups = if let Some(listed) = listed {
+            fetch(listed, &eval_ctx, trace).await
         } else {
-            for (SegmentsHandle(segments), terms) in set.whole_terms() {
-                let fetched = segments
-                    .prefetch_terms_traced(terms, &eval_ctx, &trace)
-                    .await;
-                groups.push((Arc::clone(segments), fetched));
-            }
-        }
+            let whole = set
+                .whole_terms()
+                .iter()
+                .map(|(SegmentsHandle(segments), terms)| (Arc::clone(segments), terms))
+                .collect();
+            fetch(whole, &eval_ctx, trace).await
+        };
         if span.is_on() {
             let mut total = Tally::default();
-            for (_, fetched) in &groups {
+            for (_, fetched) in groups.list() {
                 total.add(fetched.tally());
             }
             describe_store(span, total);
@@ -124,15 +206,15 @@ impl Batches {
         let none: &dyn SegmentLookup = &Unprovided;
         // one segments object for every flag: no search. A flag with no `segment()` term never asks its lookup
         if set.flag_segments.is_empty() {
-            return self.groups.first().map_or(none, |(_, fetched)| fetched);
+            return self
+                .groups
+                .list()
+                .first()
+                .map_or(none, |(_, fetched)| fetched);
         }
         set.segments_of(key)
-            .and_then(|segments| {
-                self.groups
-                    .iter()
-                    .find(|(known, _)| Arc::ptr_eq(known, segments))
-            })
-            .map_or(none, |(_, fetched)| fetched)
+            .and_then(|segments| self.groups.get(segments))
+            .map_or(none, |fetched| fetched)
     }
 }
 

@@ -19,6 +19,7 @@ use semaffore_rules::SegmentTerm;
 
 use crate::cache::SetRecord;
 use crate::changes::{ChangeSink, ConfigIdentity, ContentSum, ContentTag, tell};
+use crate::evaluation::Groups;
 use crate::flush::Flusher;
 use crate::inprocess::{Awaited, InProcessForms};
 use crate::loader::Refusal;
@@ -197,27 +198,21 @@ impl FlagSetState {
     pub(crate) fn whole_terms(&self) -> &[(SegmentsHandle, Box<[SegmentTerm]>)] {
         self.whole_terms.0.get_or_init(|| {
             type Distinct<'a> = (Vec<&'a SegmentTerm>, HashSet<&'a SegmentTerm>);
-            let mut groups: Vec<(&Arc<Segments>, Distinct<'_>)> = Vec::new();
+            let mut groups: Groups<Distinct<'_>> = Groups::default();
             for (flag, terms) in self.terms.iter() {
                 let Some(segments) = self.segments_of(flag) else {
                     continue;
                 };
-                let at = groups
-                    .iter()
-                    .position(|(known, _)| Arc::ptr_eq(known, segments))
-                    .unwrap_or_else(|| {
-                        groups.push((segments, Distinct::default()));
-                        groups.len().saturating_sub(1)
-                    });
-                if let Some((_, (list, seen))) = groups.get_mut(at) {
+                if let Some((list, seen)) = groups.entry(segments) {
                     list.extend(terms.iter().filter(|term| seen.insert(*term)));
                 }
             }
             groups
+                .into_list()
                 .into_iter()
                 .map(|(segments, (list, _))| {
                     (
-                        SegmentsHandle(Arc::clone(segments)),
+                        SegmentsHandle(segments),
                         list.into_iter().cloned().collect(),
                     )
                 })
