@@ -188,7 +188,7 @@ fn file_cases() -> Vec<Case> {
             name: "a flag file that does not fit the model",
             files: one("f:\n  variations: 7\n"),
             code: 1,
-            err: &["error: flags/a.yaml: decode error at line 2"],
+            err: &["error: flags/a.yaml: f.variations: decode error at line 2"],
         },
         Case {
             name: "a flag set file with an unknown key",
@@ -330,6 +330,43 @@ fn refusal_cases() -> Vec<Case> {
             code: 1,
             err: &[
                 "error: flags/a.yaml: the object is not valid: 1 problems, first problem: invalid-value, in flags \"f\"",
+            ],
+        },
+        Case {
+            name: "every fault of a flag file that does not decode",
+            files: one(&format!(
+                "f:\n  variations: {{a: 1}}\n  targeting: {marker}\ng:\n  variations: {{a: 1}}\n  targeting:\n    - disable: [{marker}]\n    - trackEvents: true\n      percentage: {marker}\n  defaultRule: {{variation: a}}\nh:\n  disable: {{x: {marker}}}\n"
+            )),
+            code: 1,
+            err: &[
+                "f.targeting: decode error at line 3",
+                "g.targeting[0].disable: decode error at line 7",
+                "g.targeting[1].percentage: decode error at line 9",
+                "h.disable: decode error at line 12",
+            ],
+        },
+        Case {
+            name: "every fault of a flag set file that does not decode",
+            files: vec![(
+                "flagsets/a.yaml",
+                format!("colour: red\nshape: {}\nflags: 1\n", marker),
+            )],
+            code: 1,
+            err: &[
+                "unknown field `colour`, expected one of",
+                "unknown field `shape`, expected one of",
+                "flags: invalid value",
+            ],
+        },
+        Case {
+            name: "a finding carries the line of its rule",
+            files: one(
+                "f:\n  variations: {a: 1}\n  targeting:\n    - query: a eq 1\n      variation: a\n    -\n    - query: a eq 2\n      variation: b\n  defaultRule:\n    variation: c\n",
+            ),
+            code: 1,
+            err: &[
+                "line 7: f.targeting[1]: invalid variation: it does not exist",
+                "line 9: f.defaultRule: invalid variation: it does not exist",
             ],
         },
         Case {

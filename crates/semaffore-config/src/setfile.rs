@@ -244,6 +244,24 @@ impl SetFile {
             .map(Option::unwrap_or_default)
             .ok_or_else(|| ConfigError::invalid("flag set file", "the file is empty"))
     }
+
+    /// Every fault of a text that does not decode as a flag set file, never a value; empty for one that does.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::SetFile;
+    ///
+    /// let faults = SetFile::read_faults("flags: 1\nsegments: 2\n");
+    /// assert_eq!(faults.len(), 2);
+    /// ```
+    #[must_use]
+    pub fn read_faults(text: &str) -> Vec<String> {
+        ConfigError::set_file_faults::<Option<Self>>(text)
+            .into_iter()
+            .map(|fault| fault.replace(KEYS_MARK, ""))
+            .collect()
+    }
 }
 
 /// One flag set of a `kind: FlagSet` document.

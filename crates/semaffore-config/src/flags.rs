@@ -419,6 +419,52 @@ impl Flags {
     pub fn lines(text: &str) -> BTreeMap<String, usize> {
         yamltree::Tree::parse(text).map_or_else(|_| BTreeMap::new(), |tree| tree.root_lines())
     }
+
+    /// The line of each `(flag, path)`, as [`Self::lines`] counts them: the line of the rule or step the path names,
+    /// of the flag when the file writes no such part.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    ///
+    /// let text = "a:\n  targeting:\n    - query: x\n";
+    /// assert_eq!(Flags::lines_of(text, [("a", "targeting[0]")].into_iter()), [Some(3)]);
+    /// ```
+    #[must_use]
+    pub fn lines_of<'a>(
+        text: &str,
+        places: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> Vec<Option<usize>> {
+        let tree = yamltree::Tree::parse(text).ok();
+        places
+            .map(|(flag, path)| tree.as_ref()?.line_of(flag, path))
+            .collect()
+    }
+
+    /// Every fault of a flag file that does not decode, each as `path: what at line N`, never a value. A text that is
+    /// not YAML has the one fault of its reader. Empty for a file that decodes.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::Flags;
+    ///
+    /// let faults = Flags::read_faults("a: {targeting: 1}\nb: {disable: [1]}\n");
+    /// assert_eq!(faults, ["a.targeting: decode error at line 1", "b.disable: decode error at line 2"]);
+    /// ```
+    #[must_use]
+    pub fn read_faults(text: &str) -> Vec<String> {
+        if yamltree::is_json(text)
+            && let Err(error) = yamltree::Tree::parse_json(text)
+        {
+            return vec![error.to_string()];
+        }
+        match yamltree::Tree::parse(text) {
+            Ok(mut tree) => yamltree::faults::<Self>(&mut tree),
+            Err(error) => vec![error.to_string()],
+        }
+    }
 }
 
 /// Read `T` from the first document of `text`, and the keys no field of `T` knows. `None` for a text without a
@@ -444,6 +490,31 @@ impl SegmentsDocument {
     pub(crate) fn read_document(
         text: &str,
     ) -> Result<(Option<Self>, UnknownKeys, Header), ConfigError> {
+        let tree = Self::tree(text)?;
+        let doc = yamltree::read(&tree)?;
+        let header = tree.written_at_root(["apiVersion", "kind"]);
+        Ok((doc, tree.unknown_keys(), header))
+    }
+
+    /// Every fault of a segments file that does not decode, as [`Flags::read_faults`] tells those of a flag file.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::SegmentsDocument;
+    ///
+    /// let text = "kind: Segments\nsegments:\n  - {name: [1]}\n  - {name: b, members: 2}\n";
+    /// assert_eq!(SegmentsDocument::read_faults(text).len(), 2);
+    /// ```
+    #[must_use]
+    pub fn read_faults(text: &str) -> Vec<String> {
+        match Self::tree(text) {
+            Ok(mut tree) => yamltree::faults::<Self>(&mut tree),
+            Err(error) => vec![error.to_string()],
+        }
+    }
+
+    fn tree(text: &str) -> Result<yamltree::Tree, ConfigError> {
         let parsed = if yamltree::is_json(text) {
             yamltree::Tree::parse_json(text)
         } else {
@@ -463,9 +534,7 @@ impl SegmentsDocument {
         })?;
         // semaphore walks a mapping or list tagged `!!null` as any other one
         tree.keep_tagged_null_collections();
-        let doc = yamltree::read(&tree)?;
-        let header = tree.written_at_root(["apiVersion", "kind"]);
-        Ok((doc, tree.unknown_keys(), header))
+        Ok(tree)
     }
 }
 

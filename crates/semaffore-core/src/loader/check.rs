@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
 
 use semaffore_config::{
-    ConfigError, Flags, ReadFault, SegmentsDocument, SetFile, UnknownKeys, check_span_header,
+    ConfigError, Flags, SegmentsDocument, SetFile, UnknownKeys, check_span_header,
     require_yaml,
 };
 use semaffore_eval::{FindingKind, validate_flag_file};
@@ -250,8 +250,16 @@ impl Loader {
         // a flag set file is told exactly as `/info` tells it: its name there and the reason of the pass. What the
         // reader has to say of a text that does not decode is told as well
         if *of == FileKind::Set {
-            let detail = match self.text_of(id).await.map(|text| SetFile::from_yaml(&text)) {
-                Some(Err(error @ ConfigError::Yaml(_))) => Some(error.to_string()),
+            let text = self.text_of(id).await.unwrap_or_default();
+            let detail = match Some(SetFile::from_yaml(&text)) {
+                Some(Err(error @ ConfigError::Yaml(_))) => {
+                    let all = SetFile::read_faults(&text);
+                    if all.is_empty() {
+                        vec![error.to_string()]
+                    } else {
+                        all
+                    }
+                }
                 Some(
                     Ok(_)
                     | Err(
@@ -262,7 +270,7 @@ impl Loader {
                         | ConfigError::Many(_),
                     ),
                 )
-                | None => None,
+                | None => Vec::new(),
             };
             return std::iter::once(problem.reason.clone())
                 .chain(detail)
@@ -288,11 +296,11 @@ impl Loader {
         {
             match of {
                 FileKind::Segments => {
-                    faults.extend(
-                        SegmentsDocument::from_yaml_noting(&text)
-                            .err()
-                            .map(|e| e.to_string()),
-                    );
+                    match SegmentsDocument::from_yaml_noting(&text) {
+                        Err(ConfigError::Read(_)) => faults = SegmentsDocument::read_faults(&text),
+                        Err(error) => faults.push(error.to_string()),
+                        Ok(_) => {}
+                    }
                 }
                 FileKind::Flags => faults = Self::flag_faults(&text),
                 FileKind::Set | FileKind::Connection => {}
@@ -308,20 +316,20 @@ impl Loader {
     }
 
     fn flag_faults(text: &str) -> Vec<String> {
-        let flags = match Flags::from_yaml_noting(text) {
-            Ok((flags, _)) => flags,
-            // the reason of the pass names the flag, this one does not
-            Err(ConfigError::Read(ReadFault::Value { .. })) => return Vec::new(),
-            Err(error) => return vec![error.to_string()],
+        let Ok((flags, _)) = Flags::from_yaml_noting(text) else {
+            return Flags::read_faults(text);
         };
-        let lines = Flags::lines(text);
-        validate_flag_file(&flags)
-            .into_iter()
-            .map(|finding| {
+        let findings = validate_flag_file(&flags);
+        let places = findings
+            .iter()
+            .map(|finding| (finding.flag.as_str(), finding.path.as_str()));
+        let lines = Flags::lines_of(text, places);
+        findings
+            .iter()
+            .zip(lines)
+            .map(|(finding, line)| {
                 let what = without_values(&finding.kind);
-                let line = lines
-                    .get(&finding.flag)
-                    .map_or_else(String::new, |line| format!("line {line}: "));
+                let line = line.map_or_else(String::new, |line| format!("line {line}: "));
                 format!("{line}{}.{}: {what}", finding.flag, finding.path)
             })
             .collect()

@@ -95,6 +95,8 @@ pub(super) struct Marked {
     /// The steps of the path, innermost first.
     path: Vec<String>,
     flag: Option<String>,
+    /// The innermost value the error came through.
+    node: Option<Id>,
 }
 
 impl ReadError {
@@ -106,6 +108,7 @@ impl ReadError {
                 at: None,
                 path: Vec::new(),
                 flag: None,
+                node: None,
             },
         }
     }
@@ -114,6 +117,13 @@ impl ReadError {
     fn at(self, place: (usize, usize)) -> Self {
         let mut marked = self.marked();
         marked.at = marked.at.or(Some(place));
+        Self::Marked(Box::new(marked))
+    }
+
+    /// The error in the value `id`; the first (innermost) value wins.
+    fn in_node(self, id: Id) -> Self {
+        let mut marked = self.marked();
+        marked.node = marked.node.or(Some(id));
         Self::Marked(Box::new(marked))
     }
 
@@ -179,6 +189,7 @@ impl From<ReadError> for ConfigError {
             at,
             path,
             flag,
+            node: _,
         } = error.marked();
         // a node of a JSON text has no line (`jsonTree` gives it none)
         let line = at.map(|(line, _)| line).filter(|line| *line > 0);
@@ -274,6 +285,8 @@ pub(super) struct Tree {
     /// The bootstrap file is stricter than `yaml.v3`: semaphore's loader takes no merge key, no empty list entry and no
     /// fraction for an integer, and a null is not the zero of a number or a flag.
     bootstrap: bool,
+    /// Values already told as faulty, read as if they were not written (see [`faults`]).
+    skipped: BTreeSet<Id>,
 }
 
 /// One step of the path from the root to the node being read.
@@ -504,6 +517,7 @@ impl Tree {
             notes: RefCell::default(),
             tagged_null_collections_kept: false,
             bootstrap: false,
+            skipped: BTreeSet::new(),
         }
     }
 
@@ -738,6 +752,9 @@ impl Tree {
                 return Err(ReadError::Reason(NOT_STRING).at(key_at));
             }
             explicit.insert(key.text.as_str());
+            if self.skipped.contains(value) {
+                continue;
+            }
             list.push((key.text.as_str(), *value, aliased, *key_id));
         }
         for entry in merged {
@@ -1220,11 +1237,16 @@ impl<'de> de::SeqAccess<'de> for Items<'de> {
         &mut self,
         seed: T,
     ) -> Result<Option<T::Value>, ReadError> {
-        let Some(id) = self.ids.next() else {
-            return Ok(None);
+        let (id, index) = loop {
+            let Some(id) = self.ids.next() else {
+                return Ok(None);
+            };
+            let index = self.next;
+            self.next = index.saturating_add(1);
+            if !self.parent.tree.skipped.contains(id) {
+                break (id, index);
+            }
         };
-        let index = self.next;
-        self.next = index.saturating_add(1);
         if self.parent.tree.bootstrap && self.parent.tree.is_null(self.parent.tree.target(*id)) {
             return Err(ReadError::Decode("empty list entry".to_owned())
                 .at(self.parent.tree.place(*id))
@@ -1235,6 +1257,7 @@ impl<'de> de::SeqAccess<'de> for Items<'de> {
         self.parent.tree.leave();
         read.map(Some).map_err(|error| {
             error
+                .in_node(*id)
                 .at(self.parent.tree.place(*id))
                 .through(format!("[{index}]"))
         })
@@ -1274,9 +1297,9 @@ impl<'de> de::MapAccess<'de> for Entries<'de> {
         };
         self.value = Some((value, key, aliased, key_id));
         let key: StrDeserializer<'_, ReadError> = key.into_deserializer();
-        seed.deserialize(key)
-            .map(Some)
-            .map_err(|error: ReadError| error.at(self.parent.tree.place(key_id)))
+        seed.deserialize(key).map(Some).map_err(|error: ReadError| {
+            error.in_node(value).at(self.parent.tree.place(key_id))
+        })
     }
 
     fn next_value_seed<T: de::DeserializeSeed<'de>>(
@@ -1290,7 +1313,10 @@ impl<'de> de::MapAccess<'de> for Entries<'de> {
         let read = seed.deserialize(child);
         self.parent.tree.leave();
         read.map_err(|error| {
-            let error = error.at(self.parent.tree.place(id)).through(key.to_owned());
+            let error = error
+                .in_node(id)
+                .at(self.parent.tree.place(id))
+                .through(key.to_owned());
             if self.parent.depth == 0 {
                 error.in_flag(key)
             } else {
@@ -1315,6 +1341,116 @@ pub(super) fn read<'a, T: Deserialize<'a>>(tree: &'a Tree) -> Result<Option<T>, 
             T::deserialize(reader).map_err(|error| ConfigError::from(error.at(at)))
         })
         .transpose()
+}
+
+/// How many faults of one file are told.
+const MAX_FAULTS: usize = 20;
+
+/// What `tell` makes of every value of the document that `T` refuses. The decoder of `serde` stops at its first
+/// fault, so the document is read again without each entry it refused.
+fn each_fault<T: de::DeserializeOwned>(tree: &mut Tree, mut tell: impl FnMut(Marked)) {
+    for _ in 0..MAX_FAULTS {
+        tree.decodes.set(0);
+        tree.aliased.set(0);
+        *tree.notes.borrow_mut() = Notes::default();
+        let Some(reader) = tree.deserializer() else {
+            return;
+        };
+        let at = tree.place(reader.id);
+        let Err(error) = T::deserialize(reader) else {
+            return;
+        };
+        let marked = error.at(at).marked();
+        let node = marked.node;
+        // a field that is missing only because its refused value was left out is no fault of the file
+        if tree.skipped.is_empty() || !marked.error.to_string().starts_with("missing field") {
+            tell(marked);
+        }
+        if !node.is_some_and(|node| tree.skipped.insert(node)) {
+            return;
+        }
+    }
+}
+
+/// Every fault of a flag or segments file, one line each: the path of keys and the line, never a value. Empty when
+/// all the decoder refuses is what the flag check refuses (the pass names the flag of that itself).
+pub(super) fn faults<T: de::DeserializeOwned>(tree: &mut Tree) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut decoder = false;
+    each_fault::<T>(tree, |marked| {
+        let mut path = String::new();
+        push_capped(&mut path, &path_text(&marked.path));
+        let error = ConfigError::from(ReadError::Marked(Box::new(marked)));
+        decoder |= !matches!(error, ConfigError::Read(ReadFault::Value { .. }));
+        found.push(match error {
+            ConfigError::Read(ReadFault::Decode { .. } | ReadFault::Value { .. })
+                if !path.is_empty() =>
+            {
+                format!("{path}: {error}")
+            }
+            other => other.to_string(),
+        });
+    });
+    if !decoder {
+        found.clear();
+    }
+    found
+}
+
+/// A fault of a file that is read with its reason told: the path, the reason without the value, and the place.
+fn told_fault(mut marked: Marked, bootstrap: bool) -> ConfigError {
+    // names of the bootstrap file can hold a secret (`password:value`); flag keys keep their `:`
+    if bootstrap {
+        for step in &mut marked.path {
+            *step = shown_key(step);
+        }
+    }
+    let mut message = path_text(&marked.path);
+    let told = YamlError::told(&message, &marked.error.to_string());
+    if !message.is_empty() {
+        message.push_str(": ");
+    }
+    message.push_str(&told);
+    ConfigError::Yaml(YamlError::new(&message, marked.at))
+}
+
+impl Tree {
+    /// The line of what `path` (`targeting[2]`, `defaultRule`, `scheduledRollout[0]`) of the flag `flag` names: the
+    /// deepest part of it that the file writes. A list item that is null is no rule, so it is not counted.
+    pub(super) fn line_of(&self, flag: &str, path: &str) -> Option<usize> {
+        let entry = |map: Id, name: &str| {
+            let entries = self.entries(map, Keys::Scalars, 0, false).ok()?;
+            entries.into_iter().find(|entry| entry.0 == name)
+        };
+        let (_, mut at, _, key) = entry(self.root?, flag)?;
+        let mut line = self.place(key).0;
+        for part in path.split('.') {
+            let (name, index) = part
+                .split_once('[')
+                .map_or((part, None), |(name, rest)| {
+                    (name, rest.trim_end_matches(']').parse::<usize>().ok())
+                });
+            let Some((_, value, _, key)) = entry(at, name) else {
+                break;
+            };
+            (at, line) = (value, self.place(key).0);
+            let Some(index) = index else {
+                continue;
+            };
+            let Some(Node::Seq(items, _)) = self.nodes.get(self.target(at)) else {
+                break;
+            };
+            let Some(item) = items
+                .iter()
+                .filter(|item| !self.is_null(self.target(**item)))
+                .nth(index)
+            else {
+                break;
+            };
+            (at, line) = (*item, self.place(*item).0);
+        }
+        Some(line).filter(|line| *line > 0)
+    }
 }
 
 impl ConfigError {
@@ -1353,24 +1489,22 @@ impl ConfigError {
         tree.deserializer()
             .map(|reader| {
                 let at = tree.place(reader.id);
-                T::deserialize(reader).map_err(|error| {
-                    let mut marked = error.at(at).marked();
-                    // names of the bootstrap file can hold a secret (`password:value`); flag keys keep their `:`
-                    if bootstrap {
-                        for step in &mut marked.path {
-                            *step = shown_key(step);
-                        }
-                    }
-                    let mut message = path_text(&marked.path);
-                    let told = YamlError::told(&message, &marked.error.to_string());
-                    if !message.is_empty() {
-                        message.push_str(": ");
-                    }
-                    message.push_str(&told);
-                    Self::Yaml(YamlError::new(&message, marked.at))
-                })
+                T::deserialize(reader)
+                    .map_err(|error| told_fault(error.at(at).marked(), bootstrap))
             })
             .transpose()
+    }
+
+    /// Every fault of a flag set file that does not decode, as [`ConfigError::read_set_file`] words them.
+    pub(crate) fn set_file_faults<T: de::DeserializeOwned>(text: &str) -> Vec<String> {
+        let Ok(mut tree) = Tree::parse_as(text, true) else {
+            return Vec::new();
+        };
+        let mut found = Vec::new();
+        each_fault::<T>(&mut tree, |marked| {
+            found.push(told_fault(marked, false).to_string());
+        });
+        found
     }
 }
 
