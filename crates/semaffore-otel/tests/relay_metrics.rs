@@ -1,5 +1,7 @@
 //! The state of the relay as metrics, read through the in-memory exporter.
 
+#![cfg(test)]
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -16,11 +18,11 @@ use semaffore_eval::{Clock, RuleFailure};
 use semaffore_otel::{RuntimeMetrics, Settings, Variables};
 use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink};
 
-struct Noon;
+struct Epoch;
 
-impl Clock for Noon {
+impl Clock for Epoch {
     fn now(&self) -> Timestamp {
-        Timestamp::from_second(1_000_090).unwrap()
+        Timestamp::UNIX_EPOCH
     }
 }
 
@@ -32,9 +34,9 @@ fn labels<'a>(attributes: impl Iterator<Item = &'a opentelemetry::KeyValue>) -> 
 
 fn exported(metrics: &RuntimeMetrics, exporter: &InMemoryMetricExporter) -> BTreeMap<String, u64> {
     exporter.reset();
-    metrics.meter_provider().force_flush().unwrap();
+    assert!(metrics.meter_provider().force_flush().is_ok());
     let mut found = BTreeMap::new();
-    for batch in exporter.get_finished_metrics().unwrap() {
+    for batch in exporter.get_finished_metrics().unwrap_or_default() {
         for metric in batch.scope_metrics().flat_map(ScopeMetrics::metrics) {
             let points: Vec<(String, u64)> = match metric.data() {
                 AggregatedMetrics::U64(MetricData::Gauge(gauge)) => gauge
@@ -102,7 +104,7 @@ async fn the_state_of_the_relay_is_exported() {
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
     status.set_adapters(Stores(BTreeMap::new()), Some(Arc::clone(&flusher)));
-    metrics.observe_relay(&registry, &status, Arc::new(Noon));
+    metrics.observe_relay(&registry, &status, Arc::new(Epoch));
 
     // before the first pass there is no age
     let start = [
@@ -119,7 +121,7 @@ async fn the_state_of_the_relay_is_exported() {
     let mut report = LoadReport::default();
     report.tally.passes = 3;
     report.tally.failures = 2;
-    report.tally.last_pass = Some(Timestamp::from_second(1_000_000).unwrap());
+    report.tally.last_pass = Some(Timestamp::from_second(-90).unwrap());
     report.place.invalid_count = 4;
     report.sets = vec![SetReport {
         name: "main".to_owned(),
@@ -129,7 +131,7 @@ async fn the_state_of_the_relay_is_exported() {
         segments: None,
     }];
     status.publish_report(report);
-    status.count_rejected_reload(Timestamp::from_second(1_000_001).unwrap());
+    status.count_rejected_reload(Timestamp::UNIX_EPOCH);
     ledger
         .retain("main", std::iter::once("banner"))
         .count("banner", 1);

@@ -14,7 +14,7 @@ use tracing::Level;
 use crate::server::route_template;
 
 /// The status of a request whose client went away before there was an answer (Go `requestlog.StatusClientClosed`).
-pub(crate) const CLIENT_CLOSED: u16 = 499;
+pub const CLIENT_CLOSED: u16 = 499;
 
 /// The paths of monitoring, which are logged only with the debug level on (Go `IsQuietPath`).
 const QUIET_PATHS: [&str; 6] = [
@@ -31,12 +31,12 @@ const UNMATCHED: &str = "/";
 
 /// Whether the debug level is on, so that the quiet lines (success, a refused key, a probe) are written.
 #[must_use]
-pub(crate) fn detailed() -> bool {
+pub fn detailed() -> bool {
     tracing::enabled!(Level::DEBUG)
 }
 
 /// What is kept of a request until it has an answer. Making one copies no text.
-pub(crate) struct Line {
+pub struct Line {
     method: &'static str,
     uri: Uri,
     started: Duration,
@@ -45,7 +45,7 @@ pub(crate) struct Line {
 impl Line {
     /// The line of `request`, which began at `started` on the clock of the server.
     #[must_use]
-    pub(crate) fn of(request: &Request, started: Duration) -> Self {
+    pub fn of(request: &Request, started: Duration) -> Self {
         Self {
             method: method_name(request.method()),
             uri: request.uri().clone(),
@@ -54,7 +54,7 @@ impl Line {
     }
 
     /// Write the line of the answer, when its level is on; nothing is built otherwise.
-    pub(crate) fn write(&self, now: Duration, status: u16, size: u64, error: Option<&'static str>) {
+    pub fn write(&self, now: Duration, status: u16, size: u64, error: Option<&'static str>) {
         let path = self.uri.path();
         let quiet = QUIET_PATHS.iter().find(|quiet| **quiet == path).copied();
         if quiet.is_some() && !detailed() {
@@ -128,7 +128,7 @@ const fn method_name(method: &Method) -> &'static str {
 
 /// The class of the error of an answer with that status: a fixed text, never the text of the failure.
 #[must_use]
-pub(crate) fn class_of(status: StatusCode) -> Option<&'static str> {
+pub fn class_of(status: StatusCode) -> Option<&'static str> {
     (status.is_client_error() || status.is_server_error())
         .then(|| status.canonical_reason().unwrap_or("request failed"))
 }

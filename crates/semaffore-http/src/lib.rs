@@ -5,7 +5,7 @@
 //! protected responses, probes) -> [`server`], [`auth`]; its `stream_authorizer.go` and `stream_limiter.go` ->
 //! [`streams`].
 
-mod access;
+pub mod access;
 pub mod auth;
 pub mod cleanpath;
 pub mod collect;

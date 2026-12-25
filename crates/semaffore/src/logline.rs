@@ -1,6 +1,8 @@
-//! The log line of semaphore (Go `pkgs/slogkit`): flat, with `level`, `ts` (seconds since the epoch), `caller`, `msg`,
-//! then the fields of the event, then `trace_id` and `span_id` inside a traced request. `json` writes one object a
-//! line, `text` writes logfmt. Every value is encoded by `serde_json`.
+//! The log line of semaphore (Go `pkgs/slogkit`).
+//!
+//! It is flat, with `level`, `ts` (seconds since the epoch), `caller`, `msg`, then the fields of the event, then
+//! `trace_id` and `span_id` inside a traced request. `json` writes one object a line, `text` writes logfmt. Every value
+//! is encoded by `serde_json`.
 
 use std::fmt;
 use std::sync::Arc;
@@ -152,8 +154,14 @@ where
         });
         let span = current_span().map(|link| {
             [
-                ("trace_id", hex(&link.trace_id())),
-                ("span_id", hex(&link.span_id())),
+                (
+                    "trace_id",
+                    Value::from(format!("{:032x}", u128::from_be_bytes(link.trace_id()))),
+                ),
+                (
+                    "span_id",
+                    Value::from(format!("{:016x}", u64::from_be_bytes(link.span_id()))),
+                ),
             ]
         });
         let text = matches!(self.format, LogFormat::Text);
@@ -181,12 +189,4 @@ where
         }
         writer.write_char('\n')
     }
-}
-
-fn hex(id: &[u8]) -> Value {
-    Value::from(
-        id.iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>(),
-    )
 }

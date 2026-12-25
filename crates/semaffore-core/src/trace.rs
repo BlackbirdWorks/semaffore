@@ -682,9 +682,10 @@ thread_local! {
     static CURRENT: std::cell::Cell<Option<SpanLink>> = const { std::cell::Cell::new(None) };
 }
 
-/// The span of the request that the calling thread is running, for the `trace_id` and `span_id` of a log line (Go takes
-/// them from the context of the line). Spans are passed explicitly everywhere else; a log line has no parameter to
-/// carry them in.
+/// The span of the request that the calling thread is running.
+///
+/// It is for the `trace_id` and `span_id` of a log line (Go takes them from the context of the line). Spans are passed
+/// explicitly everywhere else; a log line has no parameter to carry them in.
 #[must_use]
 pub fn current_span() -> Option<SpanLink> {
     CURRENT.with(std::cell::Cell::get)

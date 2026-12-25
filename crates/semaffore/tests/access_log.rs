@@ -1,7 +1,9 @@
 //! The access log and the log line format, read from the standard error of the relay.
 
+#![cfg(test)]
+
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::Router;
@@ -168,17 +170,17 @@ fn access_lines(log: &str) -> Vec<Value> {
 
 #[tokio::test]
 async fn access_log_lines() {
+    struct Case {
+        name: &'static str,
+        logging: &'static str,
+        want: Vec<Value>,
+    }
     let one = "/ofrep/v1/evaluate/flags/{flagKey}";
     let ok = json!(["debug", "Success", "POST", one, 200, null]);
     let bad = json!(["warn", "Client error", "POST", one, 400, "Bad Request"]);
     let unknown = json!(["warn", "Client error", "POST", one, 404, "Not Found"]);
     let refused = json!(["debug", "Client error", "POST", one, 401, "Unauthorized"]);
     let lost = json!(["debug", "Client error", "GET", "/", 404, "Not Found"]);
-    struct Case {
-        name: &'static str,
-        logging: &'static str,
-        want: Vec<Value>,
-    }
     let cases = [
         Case {
             name: "debug writes every request",
@@ -254,7 +256,10 @@ struct Sink(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for Sink {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(bytes);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend_from_slice(bytes);
         Ok(bytes.len())
     }
 

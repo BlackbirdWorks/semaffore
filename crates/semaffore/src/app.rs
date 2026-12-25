@@ -218,7 +218,7 @@ fn timed_places(count: usize, interval: Duration) -> (Places, Arc<dyn Elapsed>) 
 }
 
 /// The registry and the probe facts that the tasks share.
-fn shared_state(parts: &Parts) -> (Arc<Registry>, Arc<Status>) {
+fn shared_state(parts: &Parts, telemetry: &Telemetry) -> (Arc<Registry>, Arc<Status>) {
     let status = Arc::new(Status::new());
     status.set_request_limits(parts.request_limits.clone());
     status.set_adapters(
@@ -229,7 +229,9 @@ fn shared_state(parts: &Parts) -> (Arc<Registry>, Arc<Status>) {
     // `startup: wait`: the probes answer 503 `waiting-for-connections` until every such store answered
     status.waiting_for_connections(!parts.waits.is_empty());
     status.bootstrapped();
-    (Arc::new(registry), status)
+    let registry = Arc::new(registry);
+    report_state(telemetry, &registry, &status);
+    (registry, status)
 }
 
 /// The loader of the flag sources, with the gate of the checks that clients ask for.
@@ -388,10 +390,7 @@ async fn run_logged(
     let (telemetry, parts) = wired(&bootstrap, variables, var.as_ref()).await?;
     report_to(&telemetry, &parts);
     tell_bounds(bounds_of(&parts));
-    let ((registry, status), held) = (shared_state(&parts), held_stores(&parts));
-    if let Some(metrics) = &telemetry.metrics {
-        metrics.observe_relay(&registry, &status, Arc::new(WallClock));
-    }
+    let ((registry, status), held) = (shared_state(&parts, &telemetry), held_stores(&parts));
     let connections: Vec<String> = parts.segment_setup.stores.keys().cloned().collect();
     let (loader, places, clock, sources) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
@@ -558,6 +557,13 @@ fn report_to(telemetry: &Telemetry, parts: &Parts) {
         && !parts.segment_setup.stores.is_empty()
     {
         metrics.observe_segment_stores(parts.segment_setup.stores.values().cloned().collect());
+    }
+}
+
+/// The state of the relay goes out with its metrics, when these are on.
+fn report_state(telemetry: &Telemetry, registry: &Arc<Registry>, status: &Arc<Status>) {
+    if let Some(metrics) = &telemetry.metrics {
+        metrics.observe_relay(registry, status, Arc::new(WallClock));
     }
 }
 
