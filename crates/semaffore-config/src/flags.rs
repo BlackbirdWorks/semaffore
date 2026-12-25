@@ -823,9 +823,7 @@ impl SegmentsDocument {
             let mut definition = judged.value;
             if !judged.faults.is_empty() && !judged.stop {
                 let fields = yamltree::fields_of::<SegmentDefinition>(&mut tree, part);
-                // one without its name would read as a second definition of no name
-                let named = !fields.lost.iter().any(|path| path == "name");
-                definition = fields.value.filter(|_| named);
+                definition = fields.value;
             }
             read.extend(definition.map(|definition| (index, line, definition)));
             if judged.stop {

@@ -697,9 +697,11 @@ impl Loader {
                         .connection
                         .as_ref()
                         .is_some_and(|connection| !setup.serves_dynamic(connection))
-                    && standing
-                        .get(definition.name.as_str())
-                        .is_some_and(|first| std::ptr::eq(*first, *definition))
+                    // one without a name that reads is no second definition of another
+                    && (definition.name.is_empty()
+                        || standing
+                            .get(definition.name.as_str())
+                            .is_some_and(|first| std::ptr::eq(*first, *definition)))
             })
             .map(|(_, (file, index, line))| {
                 let line = line.map_or_else(String::new, |line| format!("line {line}: "));
@@ -864,7 +866,22 @@ fn told_once(found: &mut BTreeSet<Finding>) {
         .filter(|finding| finding.text.starts_with("yaml: "))
         .map(|finding| finding.file.clone())
         .collect();
+    // and a rule that the audit tells with its line and key path is not told again without them
+    let located: Vec<(String, String)> = found
+        .iter()
+        .filter(|finding| finding.text.starts_with("line "))
+        .map(|finding| (finding.file.clone(), finding.text.clone()))
+        .collect();
     found.retain(|finding| {
+        let again = located.iter().any(|(file, text)| {
+            *file == finding.file
+                && text
+                    .strip_suffix(finding.text.as_str())
+                    .is_some_and(|above| above.ends_with(": "))
+        });
+        if again {
+            return false;
+        }
         let whole = ["the object is not a valid document", "not a flag set file"]
             .iter()
             .any(|words| finding.text.starts_with(words));
@@ -878,6 +895,9 @@ fn defined_twice(set: &str, definitions: &[SegmentDefinition], files: &[String])
     let mut found = Vec::new();
     for (definition, file) in definitions.iter().zip(files) {
         let name = definition.name.as_str();
+        if name.is_empty() {
+            continue;
+        }
         if let Some(kept) = first.get(name) {
             found.push(Finding::warning(
                 set,

@@ -575,6 +575,18 @@ fn name_cases() -> Vec<Case> {
     ]
 }
 
+/// Whether a line of the output tells `want`, `error: file: reason`: a rule of a set file has its line and key path
+/// between the two.
+fn tells(err: &str, want: &str) -> bool {
+    let (file, reason) = want
+        .rsplit_once(".yaml: ")
+        .map_or((want, ""), |(file, reason)| (file, reason));
+    err.lines().any(|line| {
+        line.contains(want)
+            || (!reason.is_empty() && line.starts_with(file) && line.contains(reason))
+    })
+}
+
 #[tokio::test]
 async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
     for case in file_cases()
@@ -595,7 +607,7 @@ async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
         let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
         assert_eq!(ran.code, Some(case.code), "{}: {}", case.name, ran.err);
         for want in case.err {
-            assert!(ran.err.contains(want), "{}: {}", case.name, ran.err);
+            assert!(tells(&ran.err, want), "{}: {}", case.name, ran.err);
         }
         assert!(!ran.err.contains(&marker()), "{}: the marker", case.name);
         assert!(!ran.out.contains(&marker()), "{}: the marker", case.name);
@@ -645,7 +657,7 @@ async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
                 object_of(line).map_or_else(|| line.clone(), |key| format!("error: {key}: "))
             });
             assert!(
-                ran.err.contains(&told),
+                tells(&ran.err, &told),
                 "{}: {line}: {}",
                 case.name,
                 ran.err
@@ -1748,7 +1760,6 @@ fn set_file_matrix(marker: &str) -> Vec<Matrix> {
                 "error: control/flagsets/b.yaml: line 7: flags[2]: each entry sets exactly one of key and prefix",
                 "error: control/flagsets/b.yaml: line 8: flags[3].connection: connection \"nowhere\" is not one that holds files",
                 "error: control/flagsets/b.yaml: line 9: flags[4]: a key or prefix must not start with a slash",
-                "error: control/flagsets/b.yaml: the flag set name \"Bad Name\" does not match ^[a-z][a-z0-9-]{0,62}$",
                 "error: none.yaml: cannot be read: the object does not exist (named by flagsets/b.yaml)",
             ],
         },
@@ -1801,7 +1812,6 @@ fn set_file_matrix(marker: &str) -> Vec<Matrix> {
                 "error: control/flagsets/a.yaml: flag set: flagspec: invalid document: documents[0].flagSets[0].sources: needs at least one source",
                 "error: control/flagsets/a.yaml: flags: needs at least one source",
                 "error: control/flagsets/b.yaml: line 1: name: the flag set name \"same\" is claimed by control/flagsets/a.yaml, which comes first by its object key",
-                "error: control/flagsets/b.yaml: the flag set name \"same\" is claimed by control/flagsets/a.yaml, which comes first by its object key",
                 "error: none.yaml: cannot be read: the object does not exist (named by flagsets/b.yaml)",
             ],
         },
@@ -2269,6 +2279,29 @@ fn check_tells_the_fault_the_start_stops_at() {
 
 const WHOLE_CASES: &[Whole] = &[
     Whole {
+        name: "a definition whose name does not read is still judged against its connection",
+        files: &[
+            (
+                "flagsets/a.yaml",
+                "public: true\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: flags/s.yaml\n",
+            ),
+            (
+                "flags/a.yaml",
+                "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+            ),
+            (
+                "flags/s.yaml",
+                "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: [1], connection: control}\n  - {name: [2], connection: control}\n",
+            ),
+        ],
+        want: &[
+            "error: flags/s.yaml: line 4: segments[0].connection: the connection cannot serve this definition",
+            "error: flags/s.yaml: line 5: segments[1].connection: the connection cannot serve this definition",
+            "error: flags/s.yaml: segments[0].name: decode error at line 4 (named by flagsets/a.yaml)",
+            "error: flags/s.yaml: segments[1].name: decode error at line 5 (named by flagsets/a.yaml)",
+        ],
+    },
+    Whole {
         name: "each refused value of an exporter has its own line with its field",
         files: &[(
             "bootstrap.yaml",
@@ -2705,7 +2738,6 @@ const WHOLE_CASES: &[Whole] = &[
         ],
         want: &[
             "error: control/flagsets/a.yaml: line 1: public: public: true cannot be combined with apiKeys",
-            "error: control/flagsets/a.yaml: public: true cannot be combined with apiKeys",
             "warning: a: segment a, kept control/flags/s.yaml, skipped control/flags/s.yaml: a segment name is defined twice: the first definition stands, the later one is not loaded",
         ],
     },
