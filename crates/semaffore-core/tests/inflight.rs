@@ -7,6 +7,7 @@ use semaffore_testhelpers::watch_pass;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use semaffore_core::segments::{
     Command, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
@@ -92,6 +93,11 @@ fn announced(version: i64) -> MetaRead {
 
 #[cfg(test)]
 fn rig(yaml: &str) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
+    rig_on(yaml, &Arc::new(ManualTicker::default()))
+}
+
+#[cfg(test)]
+fn rig_on(yaml: &str, clock: &Arc<ManualTicker>) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
     let inner = Arc::new(MemoryStore::new());
     inner.put_set(SET, &["alice"]);
     inner.put_meta(META, announced(1));
@@ -108,7 +114,7 @@ fn rig(yaml: &str) -> (Arc<Segments>, Arc<MemoryStore>, Arc<Gated>) {
         call: semaffore_core::segments::CallBound::default(),
         stores: BTreeMap::from([("v".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
-        clock: Arc::new(ManualTicker::default()),
+        clock: Arc::<ManualTicker>::clone(clock),
         lru: None,
         max_id: 0,
         normalize: semaffore_core::segments::Normalize::None,
@@ -172,6 +178,66 @@ async fn a_held_set_read_across_a_version_change_is_not_kept() {
         reads.saturating_add(1),
         "read again at once"
     );
+}
+
+/// A held set that is installed starts a new generation, as semaphore `RefreshHeld` does: an answer that was asked
+/// before it is neither cached nor joined, so it cannot come back when the set stops being held.
+#[tokio::test]
+async fn an_answer_older_than_a_held_set_does_not_come_back() {
+    struct Case {
+        name: &'static str,
+        /// The old call ends before the set stops being held; else a later lookup finds it still on its way.
+        ends_first: bool,
+    }
+    for case in [
+        Case {
+            name: "the late answer is not cached",
+            ends_first: true,
+        },
+        Case {
+            name: "the old call is not joined",
+            ends_first: false,
+        },
+    ] {
+        let clock = Arc::new(ManualTicker::default());
+        let (segments, store, gated) = rig_on(
+            "segments:\n  - {name: s, connection: v, mode: lookup, lru: {maxEntries: 3}}\n",
+            &clock,
+        );
+        let spawn = || {
+            let segments = Arc::clone(&segments);
+            tokio::spawn(async move { ask(&segments, "alice").await })
+        };
+        gated.armed.store(true, Ordering::SeqCst);
+        let early = spawn();
+        gated.entered.notified().await;
+        store.put_set(SET, &["bob"]);
+        assert_eq!(refresh_held(&segments, None).await, 0, "{}", case.name);
+        let held = ask(&segments, "alice").await;
+        let mut early = Some(early);
+        let mut first = None;
+        if case.ends_first {
+            gated.release.notify_one();
+            first = Some(early.take().unwrap().await.unwrap());
+        }
+        // over the limit: the set is not held any more
+        store.put_set(SET, &["bob", "carol", "dave", "erin"]);
+        clock.advance(Duration::from_secs(5));
+        assert_eq!(refresh_held(&segments, None).await, 0, "{}", case.name);
+        let later = spawn();
+        if let Some(early) = early {
+            // the runtime has one thread: the yield lets the later lookup ask or join
+            tokio::task::yield_now().await;
+            gated.release.notify_one();
+            first = Some(early.await.unwrap());
+        }
+        assert_eq!(
+            (first, held, later.await.unwrap()),
+            (Some(Member), NotMember, NotMember),
+            "{}",
+            case.name
+        );
+    }
 }
 
 /// One watcher tick and one flag pass, as the relay runs them (the metadata is read off the flag pass).
