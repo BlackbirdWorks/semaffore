@@ -5969,7 +5969,7 @@ impl Loader {
         self.started = self.clock.as_ref().map(|clock| clock.now());
         let now = self
             .started
-            .map_or(i128::MIN, |started| started.as_nanosecond());
+            .map_or(i128::MIN, jiff::Timestamp::as_nanosecond);
         let served = self
             .good
             .values_mut()

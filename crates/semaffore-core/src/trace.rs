@@ -411,6 +411,22 @@ pub(crate) fn of_this_pass<F: Future>(work: F) -> impl Future<Output = F::Output
 type OpenPasses = HashMap<Option<tokio::task::Id>, Vec<(u64, Component, Trace)>>;
 
 impl PassTrace {
+    /// A handle of its own whose calls are told to `calls`: its stores are timed, and no pass is followed.
+    ///
+    /// ```
+    /// use semaffore_core::calls::Calls;
+    /// use semaffore_core::trace::PassTrace;
+    ///
+    /// assert!(PassTrace::timed_by(Calls::default()).calls().timer().is_none());
+    /// ```
+    #[must_use]
+    pub fn timed_by(calls: crate::calls::Calls) -> Self {
+        Self {
+            calls,
+            ..Self::default()
+        }
+    }
+
     /// The timer of the calls of the stores that hold this handle: they are the ones that trace under it.
     #[must_use]
     pub const fn calls(&self) -> &crate::calls::Calls {

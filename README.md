@@ -260,7 +260,7 @@ The calls to the stores are timed under the names of semaphore's client librarie
 | Name | Kind | Unit | Attributes | Meaning |
 |---|---|---|---|---|
 | `http.client.request.duration` | histogram | `s` | `http.request.method`, `url.scheme`, `server.address`, `server.port` (when the endpoint writes one), `http.response.status_code` (when there is an answer) | Each HTTP exchange with S3 |
-| `valkey_command_duration_seconds` | histogram | `s` | | Each command or pipeline of the Valkey segment store |
+| `valkey_command_duration_seconds` | histogram | `s` | | Each command or pipeline of the Valkey segment store and the usage exporter |
 | `valkey_command_errors` | counter | | | Those that ended with an error |
 
 Calls of the usage exporters are not timed.

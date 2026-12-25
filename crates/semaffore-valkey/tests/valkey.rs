@@ -3878,7 +3878,8 @@ struct Told(std::sync::Mutex<Vec<String>>, std::sync::atomic::AtomicU32);
 
 impl semaffore_core::calls::CallTimer for Told {
     fn now(&self) -> Duration {
-        Duration::from_millis(5) * self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        Duration::from_millis(5)
+            .saturating_mul(self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
     }
 
     fn ran(&self, call: &semaffore_core::calls::Call<'_>, took: Duration) {

@@ -417,7 +417,8 @@ struct Told(
 
 impl CallTimer for Told {
     fn now(&self) -> Duration {
-        Duration::from_millis(5) * self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        Duration::from_millis(5)
+            .saturating_mul(self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
     }
 
     fn ran(&self, call: &Call<'_>, took: Duration) {
