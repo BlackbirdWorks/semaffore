@@ -20,8 +20,8 @@ use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::state::{FlagSetState, PUBLIC_NAME, Registry, Snapshot, Status};
 use semaffore_core::usage::UsageLedger;
 use semaffore_eval::{Clock, PreparedFlag, Queries};
-use semaffore_http::cleanpath::clean;
-use semaffore_http::server::{AppState, EVALUATE_BULK, MainService, Settings, router};
+use semaffore_http::clean_path;
+use semaffore_http::{AppState, EVALUATE_BULK, MainService, Settings, router};
 use serde_json::Value;
 use tower::ServiceExt;
 
@@ -276,7 +276,7 @@ fn check(relay: &Relay, input: &Input) {
     let used = relay.ledger.drain();
     let path = input.uri.path();
     // the server routes the cleaned path
-    let cleaned = clean(path);
+    let cleaned = clean_path(path);
 
     // the answer repeats the flag key, which may hold the same word
     let asked = percent_decode_str(path).decode_utf8_lossy();

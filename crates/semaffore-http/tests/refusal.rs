@@ -20,11 +20,11 @@ mod rows {
     use semaffore_core::state::{Registry, SegmentsHandle, Snapshot, Status};
     use semaffore_core::usage::UsageLedger;
     use semaffore_eval::Queries;
-    use semaffore_http::auth::Refusal;
-    use semaffore_http::collect::COLLECT;
-    use semaffore_http::listen::{Limits, serve_any};
-    use semaffore_http::ofrep::{evaluate_bulk, evaluate_one};
-    use semaffore_http::server::{AppState, MainRoute, MainService, Settings, router};
+    use semaffore_http::COLLECT;
+    use semaffore_http::Refusal;
+    use semaffore_http::{AppState, MainRoute, MainService, Settings, router};
+    use semaffore_http::{ListenLimits, serve_any};
+    use semaffore_http::{evaluate_bulk, evaluate_one};
     use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, capture_all_logs};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -253,7 +253,7 @@ mod rows {
     ) -> (std::net::SocketAddr, JoinHandle<std::io::Result<()>>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
-        let limits = Limits::api(true, std::time::Duration::ZERO);
+        let limits = ListenLimits::api(true, std::time::Duration::ZERO);
         let server = tokio::spawn(serve_any(
             listener,
             app,

@@ -18,7 +18,7 @@ const REQUEST_METHOD: &str = "access-control-request-method";
 const REQUEST_HEADERS: &str = "access-control-request-headers";
 
 /// What the CORS policy makes of a request.
-pub enum Request {
+pub(super) enum Request {
     /// No usable `Origin`: nothing is granted.
     None,
     /// A request with one `Origin`: the answer carries the grant.
@@ -28,13 +28,13 @@ pub enum Request {
 }
 
 /// A preflight request and whether the policy allows it.
-pub struct Preflight {
+pub(super) struct Preflight {
     allowed: bool,
     reflected: Option<HeaderValue>,
 }
 
 /// Classify a request; costs one header lookup when it has no `Origin`.
-pub fn of(headers: &HeaderMap, method: &Method) -> Request {
+pub(super) fn of(headers: &HeaderMap, method: &Method) -> Request {
     let mut lines = headers.get_all(header::ORIGIN).iter();
     // an empty first `Origin` counts as no `Origin`
     if lines.next().is_none_or(HeaderValue::is_empty) {
@@ -108,7 +108,7 @@ const fn is_tchar(b: u8) -> bool {
 
 impl Preflight {
     /// The answer: 204 with the grant, or 403 for a refused preflight.
-    pub fn respond(&self) -> Response {
+    pub(super) fn respond(&self) -> Response {
         if !self.allowed {
             return StatusCode::FORBIDDEN.into_response();
         }
@@ -130,7 +130,7 @@ impl Preflight {
 }
 
 /// The grant of an answer to a request with an `Origin`; `Vary` is the layer's, on every answer of the policy.
-pub fn grant(headers: &mut HeaderMap) {
+pub(super) fn grant(headers: &mut HeaderMap) {
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_ORIGIN,
         HeaderValue::from_static("*"),
@@ -142,7 +142,7 @@ pub fn grant(headers: &mut HeaderMap) {
 }
 
 /// The two `Vary` lines a preflight answer adds to the `Origin` one, granted or not.
-pub fn vary_preflight(headers: &mut HeaderMap) {
+pub(super) fn vary_preflight(headers: &mut HeaderMap) {
     headers.append(
         header::VARY,
         HeaderValue::from_static("Access-Control-Request-Method"),

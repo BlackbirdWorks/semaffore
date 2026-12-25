@@ -21,11 +21,11 @@ use semaffore::streaming::prepare;
 use semaffore_config::LogFormat;
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::state::{Registry, Snapshot, Status};
-use semaffore_http::access::{Line, Port};
-use semaffore_http::server::{
+use semaffore_http::Traced;
+use semaffore_http::{
     AccessClock, AppState, MainService, Settings, ops_router, ops_service, router,
 };
-use semaffore_http::traced::Traced;
+use semaffore_http::{Line, Port};
 use semaffore_testhelpers::{FixedClock, free_port, wait_until};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
@@ -356,7 +356,7 @@ async fn a_server_error_in_a_traced_request() {
         InMemorySpanExporter::default(),
     );
     let routes = Router::new().route("/broken", get(broken));
-    let service = Traced::new(MainService::new(routes, &state), Arc::new(tracer));
+    let service = Traced::new(MainService::keyed(routes, &state), Arc::new(tracer));
     let request = Request::get("/broken").body(Body::empty()).unwrap();
     assert_eq!(service.oneshot(request).await.unwrap().status(), 500);
     let log = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
@@ -413,7 +413,7 @@ fn state() -> AppState {
 }
 
 fn traced(routes: Router) -> Traced<MainService<Router>> {
-    traced_service(MainService::new(routes, &state()))
+    traced_service(MainService::keyed(routes, &state()))
 }
 
 fn traced_service(service: MainService<Router>) -> Traced<MainService<Router>> {

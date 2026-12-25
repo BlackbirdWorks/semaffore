@@ -5,6 +5,8 @@
 #![cfg(feature = "emulator")]
 #![cfg(test)]
 
+#[path = "common/serve.rs"]
+pub mod common_serve;
 #[path = "common/from_bootstrap.rs"]
 pub mod from_bootstrap;
 
@@ -13,14 +15,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine;
+use common_serve::serve;
 use from_bootstrap::from_bootstrap;
 use semaffore_core::flush::Flusher;
 use semaffore_core::loader::Loader;
 use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, router};
-use semaffore_testhelpers::serve;
+use semaffore_http::{AppState, router};
 use semaffore_testhelpers::{FixedClock, free_port, wait_until};
 use semaffore_valkey::slot_of;
 use tokio::net::TcpListener;

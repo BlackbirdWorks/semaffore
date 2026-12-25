@@ -4,7 +4,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use semaffore_http::ws::origin_allowed;
+use semaffore_http::origin_allowed;
 
 fuzz_target!(|input: (&str, &str, bool)| {
     let (origin, host, tls) = input;

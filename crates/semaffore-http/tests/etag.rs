@@ -1,6 +1,6 @@
 //! The rows of `TestMatches` and `TestMatchesAny` of `huma-middleware` (`middleware/etag/etag_test.go`).
 
-use semaffore_http::etag::{matches, matches_any};
+use semaffore_http::{etag_matches, etag_matches_any};
 
 const TAG: &str = "\"12-abc\"";
 const TAG_A: &str = "\"a\"";
@@ -120,7 +120,7 @@ fn matches_reads_a_value_as_go_does() {
         ),
     ];
     for case in cases {
-        let got = matches(case.if_none_match.as_bytes(), case.tag.as_bytes());
+        let got = etag_matches(case.if_none_match.as_bytes(), case.tag.as_bytes());
         assert_eq!(got, case.want, "{}", case.name);
     }
 }
@@ -164,7 +164,7 @@ fn matches_any_reads_the_lines_as_one_list() {
         ),
     ];
     for (name, lines, want) in cases {
-        let got = matches_any(lines.iter().map(String::as_bytes), TAG.as_bytes());
+        let got = etag_matches_any(lines.iter().map(String::as_bytes), TAG.as_bytes());
         assert_eq!(got, want, "{name}");
     }
 }

@@ -353,9 +353,9 @@ async fn probes_follow_the_load() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-        let task = tokio::spawn(semaffore_testhelpers::serve(
+        let task = tokio::spawn(crate::common_serve::serve(
             listener,
-            semaffore_http::server::router(before),
+            semaffore_http::router(before),
             async move {
                 let _ = stopped.await;
             },

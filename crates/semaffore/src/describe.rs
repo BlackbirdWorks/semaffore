@@ -5,7 +5,7 @@
 
 use http::header::HeaderName;
 use semaffore_config::{Bootstrap, Sampler, Tracing};
-use semaffore_http::otel_info::{OpenTelemetryInfo, SignalInfo};
+use semaffore_http::{OpenTelemetryInfo, SignalInfo};
 use semaffore_otel::{SamplerChoice, Variables};
 use std::collections::BTreeSet;
 use tracing::field;

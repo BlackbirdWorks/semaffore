@@ -1,7 +1,7 @@
 //! The body of an evaluation request is read as semaphore's `jsonkit.Unmarshal` reads it (rows of issue 77, made by
 //! `tools/golden/body`): member names that differ in case, repeated members, invalid UTF-8, lone surrogates.
 
-use semaffore_http::request::decode_context;
+use semaffore_http::decode_context;
 use serde_json::Value;
 
 #[test]

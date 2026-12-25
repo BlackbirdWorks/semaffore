@@ -15,10 +15,9 @@ use futures_util::StreamExt as _;
 use semaffore_config::ApiKey;
 use semaffore_core::ratelimit::Monotonic;
 use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
-use semaffore_http::listen::{CutWrite, DEFAULT_DRAIN, Limits, serve_any};
-use semaffore_http::server::{AppState, Settings, route_template, router};
-use semaffore_http::sse::{PATH, SseSettings};
-use semaffore_http::ws;
+use semaffore_http::{AppState, Settings, route_template, router};
+use semaffore_http::{CutWrite, DEFAULT_DRAIN, ListenLimits, WS_PATH, serve_any};
+use semaffore_http::{SSE_PATH, SseSettings};
 use semaffore_stream::hub::{Hub, config_of};
 use semaffore_stream::limiter::{Caps, Limiter};
 use semaffore_testhelpers::FixedClock;
@@ -91,7 +90,7 @@ impl Rig {
     }
 
     async fn open(&self, key_b64: Option<&str>, last_event_id: Option<&str>) -> Response {
-        let mut request = Request::get(PATH);
+        let mut request = Request::get(SSE_PATH);
         if let Some(b64) = key_b64 {
             request = request.header("X-API-Key", key(b64));
         }
@@ -330,7 +329,7 @@ async fn a_client_that_reads_nothing_is_closed_at_the_write_limit() {
         .await
         .expect("bind");
     let address = listener.local_addr().expect("address");
-    let limits = Limits::api(true, DEFAULT_DRAIN).with_streams();
+    let limits = ListenLimits::api(true, DEFAULT_DRAIN).with_streams();
     let served = tokio::spawn(serve_any(
         listener,
         router(rig.state.clone()),
@@ -347,7 +346,7 @@ async fn a_client_that_reads_nothing_is_closed_at_the_write_limit() {
         .await
         .expect("handshake");
     tokio::spawn(connection);
-    let request = Request::get(format!("http://x{PATH}"))
+    let request = Request::get(format!("http://x{SSE_PATH}"))
         .header("X-API-Key", key(KEY_A_B64))
         .body(())
         .expect("request");
@@ -384,7 +383,7 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
         .await
         .expect("bind");
     let address = listener.local_addr().expect("address");
-    let mut limits = Limits::api(true, DEFAULT_DRAIN).with_streams();
+    let mut limits = ListenLimits::api(true, DEFAULT_DRAIN).with_streams();
     // the write is not to be ended by its limit
     limits.stream_write = Some(DUE * 60);
     let served = tokio::spawn(serve_any(
@@ -405,7 +404,7 @@ async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
         .await
         .expect("handshake");
     tokio::spawn(connection);
-    let request = Request::get(format!("http://x{PATH}"))
+    let request = Request::get(format!("http://x{SSE_PATH}"))
         .header("X-API-Key", key(KEY_A_B64))
         .body(())
         .expect("request");
@@ -573,7 +572,7 @@ async fn nothing_of_one_flag_set_reaches_the_stream_of_another() {
 
 #[test]
 fn the_stream_paths_have_their_route_templates() {
-    for path in [PATH, ws::PATH] {
+    for path in [SSE_PATH, WS_PATH] {
         for method in [Method::GET, Method::HEAD] {
             assert_eq!(route_template(&method, path), Some(path), "{method} {path}");
         }
@@ -633,7 +632,7 @@ async fn a_stream_that_ends_before_its_first_frames_is_counted() {
         let rig = Rig::new();
         let request = Request::builder()
             .method(case.method)
-            .uri(PATH)
+            .uri(SSE_PATH)
             .header("X-API-Key", key(KEY_A_B64))
             .body(Body::empty())
             .unwrap_or_default();

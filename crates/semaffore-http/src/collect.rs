@@ -13,6 +13,9 @@
 //! bounds, and the copies of a request no further than a multiple of its body. [`Budget`] bounds the buffers of the
 //! bodies of all requests together.
 
+use crate::request::BodyError;
+use crate::{Admitted, json_body};
+use crate::{BodyRead, ReadError};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -40,10 +43,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Number, Value};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::auth::{Admitted, Refusal, authenticate};
-use crate::listen::is_late;
-use crate::ofrep::{is_json, json_body, refused};
-use crate::request::{mend_surrogates, utf8_lossy_per_byte};
+use crate::auth::Refusal;
 use crate::server::AppState;
 
 /// The path of the data collector.
@@ -77,14 +77,14 @@ const BUFFER_STEP: usize = 16 << 10;
 
 /// The limits of a request (`server.collector`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Limits {
+pub struct CollectLimits {
     /// The largest body, in bytes (`maxBodySize`).
     pub body_bytes: u64,
     /// The most events (`maxEvents`).
     pub events: u64,
 }
 
-impl Default for Limits {
+impl Default for CollectLimits {
     fn default() -> Self {
         Self {
             body_bytes: 16 * 1024 * 1024,
@@ -103,7 +103,7 @@ impl Default for Limits {
 /// what they wait for is work of this process, never a client.
 ///
 /// ```
-/// use semaffore_http::collect::Budget;
+/// use semaffore_http::Budget;
 ///
 /// let budget = Budget::default();
 /// assert_eq!((budget.free(1024), budget.refused(), budget.waited()), (4096, 0, 0));
@@ -270,7 +270,7 @@ impl IntoResponse for CollectError {
     fn into_response(self) -> Response {
         let say = |status, message: &str| json_body(status, &Message { message });
         match self {
-            Self::Refused(refusal) => refused(refusal),
+            Self::Refused(refusal) => Refusal::response(refusal),
             Self::TooLarge => say(StatusCode::PAYLOAD_TOO_LARGE, "Request Entity Too Large"),
             Self::Busy => say(StatusCode::SERVICE_UNAVAILABLE, "Service Unavailable"),
             Self::Late => say(StatusCode::REQUEST_TIMEOUT, "Request Timeout"),
@@ -294,84 +294,6 @@ struct Answer {
     ingested: u64,
 }
 
-/// The handler of [`COLLECT`].
-///
-/// # Errors
-/// [`CollectError`] when the key opens no flag set, the body is over a limit, late or missing, or is no list of events.
-pub async fn collect(
-    State(state): State<AppState>,
-    trace: Option<Extension<Trace>>,
-    request: Request,
-) -> Result<Response, CollectError> {
-    let (
-        Parts {
-            headers,
-            mut extensions,
-            ..
-        },
-        body,
-    ) = request.into_parts();
-    let admitted =
-        Admitted::of(&mut extensions, &headers, &state.registry).map_err(CollectError::Refused)?;
-    let name = admitted.set.as_ref().map_or("", |set| set.name.as_str());
-    let limits = state.settings.collector;
-    let budget = &state.settings.collector_budget;
-    let share = (name, limits.body_bytes);
-    let (body, held) = read_body(&headers, body, share, budget).await?;
-    let mut span = trace
-        .map_or_else(Trace::off, |Extension(trace)| trace)
-        .child("collectEventData", SpanKind::Internal);
-    if !is_json(&headers) {
-        return Err(CollectError::Invalid);
-    }
-    let decoding = budget.decode(body.len(), limits.body_bytes).await?;
-    // looked up again after the body, which can take long to arrive: a reload may have taken the key away
-    let set = authenticate(&state.registry.peek(), &headers);
-    let intake = Arc::clone(&state.settings.events);
-    let left = Left::default();
-    let taken = if body.len() <= INLINE_BYTES {
-        let (mut handover, events) = Handover::open(&body, set, &intake, limits.events)?;
-        if handover.received > 0 && events.is_empty() {
-            tokio::task::yield_now().await;
-        }
-        for event in events {
-            // Go asks `ctx.Done()` before each event: here `hyper` can only give the request up while it gives way
-            tokio::task::yield_now().await;
-            handover.hand(event);
-        }
-        handover.end()
-    } else {
-        // the bytes are held by the task, which outlives a request that is given up and is told so by `left`
-        let gone = Arc::clone(&left.0);
-        let decode = move || {
-            let taken = take(&body, set, &intake, limits.events, &gone);
-            drop((body, held, decoding));
-            taken
-        };
-        match tokio::task::spawn_blocking(decode).await {
-            Ok(taken) => taken?,
-            Err(ended) => match ended.try_into_panic() {
-                // the panic catch of the main port answers it
-                Ok(panic) => std::panic::resume_unwind(panic),
-                Err(_) => return Err(CollectError::Unread),
-            },
-        }
-    };
-    for (name, count) in [
-        ("collectEventData.eventCollectionSize", taken.received),
-        ("collectEventData.trackingCollectionSize", taken.tracking),
-        ("collectEventData.evaluationCollectionSize", taken.features),
-    ] {
-        span.set(name, Attr::Int(i64::try_from(count).unwrap_or(i64::MAX)));
-    }
-    Ok(json_body(
-        StatusCode::OK,
-        &Answer {
-            ingested: taken.features.saturating_add(taken.tracking),
-        },
-    ))
-}
-
 /// The body, with the bytes it holds of the budget.
 async fn read_body(
     headers: &HeaderMap,
@@ -393,7 +315,7 @@ async fn read_body(
     let mut chunks = body.into_data_stream();
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk.map_err(|error| {
-            if is_late(&error) {
+            if BodyRead::is_late(&error) {
                 CollectError::Late
             } else {
                 CollectError::Unread
@@ -680,7 +602,7 @@ impl Tally {
 /// of events.
 ///
 /// ```
-/// use semaffore_http::collect::{Admission, CollectError, decode_events};
+/// use semaffore_http::{Admission, CollectError, decode_events};
 ///
 /// let admission = Admission { limit: 1, has_flag: &|key| key == "f", takes: &|_| true };
 /// let batch = decode_events(br#"{"events":[{"kind":"feature","key":"f"}]}"#, &admission);
@@ -689,8 +611,8 @@ impl Tally {
 /// assert_eq!(over, Err(CollectError::TooMany(1)));
 /// ```
 pub fn decode_events(body: &[u8], admission: &Admission<'_>) -> Result<Batch, CollectError> {
-    let text = utf8_lossy_per_byte(body);
-    let text = mend_surrogates(&text);
+    let text = BodyError::utf8_lossy_per_byte(body);
+    let text = BodyError::mend_surrogates(&text);
     let over = Cell::new(false);
     let mut tally = Tally::new(body.len());
     let mut deserializer = serde_json::Deserializer::from_str(&text);
@@ -1609,5 +1531,85 @@ impl<'de> Visitor<'de> for Check<'_, '_, 'de> {
             self.members.kinds.insert(member, (kind, taken));
         }
         Ok(())
+    }
+}
+
+impl AppState {
+    /// The handler of [`COLLECT`].
+    ///
+    /// # Errors
+    /// [`CollectError`] when the key opens no flag set, the body is over a limit, late or missing, or is no list of events.
+    pub(crate) async fn collect(
+        State(state): State<Self>,
+        trace: Option<Extension<Trace>>,
+        request: Request,
+    ) -> Result<Response, CollectError> {
+        let (
+            Parts {
+                headers,
+                mut extensions,
+                ..
+            },
+            body,
+        ) = request.into_parts();
+        let admitted = Admitted::of(&mut extensions, &headers, &state.registry)
+            .map_err(CollectError::Refused)?;
+        let name = admitted.set.as_ref().map_or("", |set| set.name.as_str());
+        let limits = state.settings.collector;
+        let budget = &state.settings.collector_budget;
+        let share = (name, limits.body_bytes);
+        let (body, held) = read_body(&headers, body, share, budget).await?;
+        let mut span = trace
+            .map_or_else(Trace::off, |Extension(trace)| trace)
+            .child("collectEventData", SpanKind::Internal);
+        if !ReadError::is_json(&headers) {
+            return Err(CollectError::Invalid);
+        }
+        let decoding = budget.decode(body.len(), limits.body_bytes).await?;
+        // looked up again after the body, which can take long to arrive: a reload may have taken the key away
+        let set = Admitted::authenticate(&state.registry.peek(), &headers);
+        let intake = Arc::clone(&state.settings.events);
+        let left = Left::default();
+        let taken = if body.len() <= INLINE_BYTES {
+            let (mut handover, events) = Handover::open(&body, set, &intake, limits.events)?;
+            if handover.received > 0 && events.is_empty() {
+                tokio::task::yield_now().await;
+            }
+            for event in events {
+                // Go asks `ctx.Done()` before each event: here `hyper` can only give the request up while it gives way
+                tokio::task::yield_now().await;
+                handover.hand(event);
+            }
+            handover.end()
+        } else {
+            // the bytes are held by the task, which outlives a request that is given up and is told so by `left`
+            let gone = Arc::clone(&left.0);
+            let decode = move || {
+                let taken = take(&body, set, &intake, limits.events, &gone);
+                drop((body, held, decoding));
+                taken
+            };
+            match tokio::task::spawn_blocking(decode).await {
+                Ok(taken) => taken?,
+                Err(ended) => match ended.try_into_panic() {
+                    // the panic catch of the main port answers it
+                    Ok(panic) => std::panic::resume_unwind(panic),
+                    Err(_) => return Err(CollectError::Unread),
+                },
+            }
+        };
+        for (name, count) in [
+            ("collectEventData.eventCollectionSize", taken.received),
+            ("collectEventData.trackingCollectionSize", taken.tracking),
+            ("collectEventData.evaluationCollectionSize", taken.features),
+        ] {
+            span.set(name, Attr::Int(i64::try_from(count).unwrap_or(i64::MAX)));
+        }
+        Ok(json_body(
+            StatusCode::OK,
+            &Answer {
+                ingested: taken.features.saturating_add(taken.tracking),
+            },
+        ))
     }
 }

@@ -19,11 +19,11 @@ use tokio::time::error::Elapsed;
 use super::errors::{classify, is_no_primary, is_transaction_denied};
 use super::slots::slot_of;
 use super::{
-    Client, FAILED, Failure, MAX_CLUSTER_CONCURRENCY, REVIVE_AFTER_FAILURES, REVIVE_GAP, Reviving,
-    SCAN_COUNT, TIMED_OUT, ValkeyStore, Via, backoff, unanswered,
+    Client, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY, REVIVE_AFTER_FAILURES, REVIVE_GAP,
+    Reviving, SCAN_COUNT, Sent, Shard, Shards, TIMED_OUT, ValkeyStore, Via, backoff, unanswered,
 };
+use crate::connector;
 use crate::reply::{META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version};
-use crate::{connector, shards};
 
 /// One call to the store, told when it ends. A call that its bound drops ends as failed.
 struct Timed<'a> {
@@ -128,7 +128,7 @@ impl ValkeyStore {
             timed.failed = result.as_ref().map_or(true, |values| {
                 values.iter().any(|value| {
                     matches!(value, ValkeyValue::ServerError(_))
-                        && !(resent && shards::is_redirect(value))
+                        && !(resent && Shards::is_redirect(value))
                 })
             });
         }
@@ -148,10 +148,10 @@ impl ValkeyStore {
         };
         if let Some(shard) = shard {
             match shard.send(pipeline).await {
-                shards::Sent::Answer(answer) => return answer,
+                Sent::Answer(answer) => return answer,
                 // the slots are read again; the cluster client, which follows redirects, sends a batch of one slot
                 // once more, and the caller of a batch of a node sends the commands that were told so
-                shards::Sent::Redirected(answer) => {
+                Sent::Redirected(answer) => {
                     self.endpoint.shards.doubt();
                     if matches!(via, Via::Node(_)) {
                         return answer;
@@ -391,7 +391,7 @@ impl ValkeyStore {
     }
 
     /// The node that owns the slot of the first command, when the slots are known.
-    fn owner_of(&self, commands: &[&Command]) -> Option<Arc<shards::Shard<shards::GlideNode>>> {
+    fn owner_of(&self, commands: &[&Command]) -> Option<Arc<Shard<GlideNode>>> {
         let slot = commands.first().map(|c| slot_of(key_of(c)))?;
         self.endpoint.shards.owner(slot)
     }
@@ -418,7 +418,7 @@ impl ValkeyStore {
         let via = owner.as_deref().map_or(Via::Cluster, Via::Node);
         let values = match self.batch_retry(&chosen, true, call, via).await {
             Ok(values)
-                if values.len() == indexes.len() && values.iter().any(shards::is_redirect) =>
+                if values.len() == indexes.len() && values.iter().any(Shards::is_redirect) =>
             {
                 values
             }
@@ -428,7 +428,7 @@ impl ValkeyStore {
         let mut moved: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
         for (index, value) in indexes.into_iter().zip(values) {
             match commands.get(index) {
-                Some(command) if shards::is_redirect(&value) => {
+                Some(command) if Shards::is_redirect(&value) => {
                     moved
                         .entry(slot_of(key_of(command)))
                         .or_default()
@@ -914,7 +914,7 @@ struct Call<'a> {
 }
 
 /// The places of the plain commands that one node is asked, and the node when it is known.
-type NodeBatch = (Option<Arc<shards::Shard<shards::GlideNode>>>, Vec<usize>);
+type NodeBatch = (Option<Arc<Shard<GlideNode>>>, Vec<usize>);
 
 /// The places of the commands of one batch of a cluster call, and its replies.
 type Group = (Vec<usize>, Result<Vec<ValkeyValue>, Failure>);

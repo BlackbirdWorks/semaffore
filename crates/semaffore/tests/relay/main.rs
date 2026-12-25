@@ -6,6 +6,8 @@
 mod changes;
 #[cfg(test)]
 mod client_date;
+#[path = "../common/serve.rs"]
+pub mod common_serve;
 #[cfg(test)]
 mod configsync;
 #[cfg(test)]
@@ -51,12 +53,12 @@ use std::sync::{Arc, Mutex, Once};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use common_serve::serve;
 use from_bootstrap::from_bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, router};
+use semaffore_http::{AppState, router};
 use semaffore_testhelpers::FixedClock;
-use semaffore_testhelpers::serve;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;

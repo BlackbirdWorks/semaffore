@@ -1,10 +1,10 @@
 #![no_main]
 
-//! Fuzz target for `semaffore_http::request::decode_context`, held to `serde_json` where Go reads a body as it does:
+//! Fuzz target for `semaffore_http::decode_context`, held to `serde_json` where Go reads a body as it does:
 //! UTF-8, no lone surrogate escape, no repeated name.
 
 use libfuzzer_sys::fuzz_target;
-use semaffore_http::request::decode_context;
+use semaffore_http::decode_context;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
 

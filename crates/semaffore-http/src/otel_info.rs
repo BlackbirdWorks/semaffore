@@ -58,7 +58,7 @@ impl SignalInfo {
     /// A signal with its exporter, protocol and the place they come from (`environment`, `bootstrap` or `default`).
     ///
     /// ```
-    /// use semaffore_http::otel_info::SignalInfo;
+    /// use semaffore_http::SignalInfo;
     ///
     /// let signal = SignalInfo::new("otlp", "http/protobuf", "default").with_endpoint("localhost:4318");
     /// assert_eq!(signal.endpoint(), "localhost:4318");
@@ -135,7 +135,7 @@ impl OpenTelemetryInfo {
     /// OpenTelemetry is off, for `reason`.
     ///
     /// ```
-    /// use semaffore_http::otel_info::OpenTelemetryInfo;
+    /// use semaffore_http::OpenTelemetryInfo;
     ///
     /// let info = OpenTelemetryInfo::off("no endpoint or exporter configured");
     /// assert!(!info.enabled());
@@ -178,7 +178,7 @@ impl OpenTelemetryInfo {
     /// The service name of the resource; empty when OpenTelemetry is off.
     ///
     /// ```
-    /// use semaffore_http::otel_info::OpenTelemetryInfo;
+    /// use semaffore_http::OpenTelemetryInfo;
     ///
     /// let info = OpenTelemetryInfo::on(("relay".to_owned(), "environment"), Vec::new());
     /// assert_eq!((info.service_name(), info.service_name_source()), ("relay", "environment"));

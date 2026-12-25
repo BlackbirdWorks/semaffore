@@ -13,7 +13,7 @@ use libfuzzer_sys::fuzz_target;
 use semaffore_core::rulefail::RuleFailureLog;
 use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
 use semaffore_eval::Clock;
-use semaffore_http::server::{AppState, MainService, Settings, router};
+use semaffore_http::{AppState, MainService, Settings, router};
 use tower::ServiceExt;
 
 const MAX_HEADERS: usize = 8;

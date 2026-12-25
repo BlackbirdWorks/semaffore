@@ -13,7 +13,7 @@ use semaffore_core::refresh::Places;
 use semaffore_core::secret::Lookup;
 use semaffore_core::state::Registry;
 use semaffore_core::trace::{PassTrace, SharedTracer};
-use semaffore_http::server::AppState;
+use semaffore_http::AppState;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;

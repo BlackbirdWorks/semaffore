@@ -17,7 +17,7 @@ use semaffore_config::ApiKey;
 use semaffore_core::state::{Registry, Snapshot, Status};
 use semaffore_core::usage::UsageLedger;
 use semaffore_eval::{Clock, Queries};
-use semaffore_http::server::{AppState, MainService, Settings, router};
+use semaffore_http::{AppState, MainService, Settings, router};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 

@@ -17,11 +17,11 @@ mod rows {
     use semaffore_core::inprocess::InProcess;
     use semaffore_core::ratelimit::Monotonic;
     use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
-    use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
-    use semaffore_http::server::{AppState, Settings, router};
-    use semaffore_http::ws::{
-        Broadcaster, Closed, PATH, QUEUE, WsSettings, origin_allowed, publish_changes,
+    use semaffore_http::{AppState, Settings, router};
+    use semaffore_http::{
+        Broadcaster, Closed, WS_PATH, WS_QUEUE, WsSettings, origin_allowed, publish_changes,
     };
+    use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
     use semaffore_stream::limiter::{Caps, Limiter};
     use semaffore_testhelpers::FixedClock;
     use tokio::net::{TcpSocket, TcpStream};
@@ -132,7 +132,7 @@ mod rows {
                 .expect("bind");
             let listener = socket.listen(64).expect("listen");
             let address = listener.local_addr().expect("address");
-            let limits = Limits::api(false, DEFAULT_DRAIN).with_streams();
+            let limits = ListenLimits::api(false, DEFAULT_DRAIN).with_streams();
             let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
             let served = tokio::spawn(serve_any(listener, router(state), None, limits, async {
                 let _ = stopped.await;
@@ -179,7 +179,10 @@ mod rows {
         }
 
         async fn client(&self, key_b64: &str) -> Client {
-            let client = self.connect(PATH, Some(key_b64), None).await.expect("open");
+            let client = self
+                .connect(WS_PATH, Some(key_b64), None)
+                .await
+                .expect("open");
             // the registration is made by the task of the connection
             let want = usize::try_from(self.limiter.open()).expect("count");
             until("registered", || self.broadcaster.clients() >= want).await;
@@ -308,12 +311,12 @@ mod rows {
                 None,
             ),
         ] {
-            let got = rig.connect(PATH, key_b64, origin).await;
+            let got = rig.connect(WS_PATH, key_b64, origin).await;
             assert_eq!(got.err().map(|refused| refused.0), want, "{name}");
         }
         let mut plain = TcpStream::connect(rig.address).await.expect("connect");
         let request = format!(
-            "GET {PATH} HTTP/1.1\r\nHost: x\r\nX-API-Key: {}\r\nConnection: close\r\n\r\n",
+            "GET {WS_PATH} HTTP/1.1\r\nHost: x\r\nX-API-Key: {}\r\nConnection: close\r\n\r\n",
             key(KEY_A_B64)
         );
         tokio::io::AsyncWriteExt::write_all(&mut plain, request.as_bytes())
@@ -478,7 +481,7 @@ mod rows {
     async fn a_client_with_a_full_queue_is_closed_and_counted() {
         let rig = Rig::new();
         let mut client = rig.client(KEY_A_B64).await;
-        for _ in 0..=QUEUE {
+        for _ in 0..=WS_QUEUE {
             rig.notice(None, &["g"]);
         }
         assert_eq!(next(&mut client).await, Err(None));
@@ -683,7 +686,7 @@ mod rows {
             clock: Arc::new(FixedClock::epoch()),
             settings: Arc::new(Settings::default()),
         };
-        let request = axum::extract::Request::get(PATH)
+        let request = axum::extract::Request::get(WS_PATH)
             .body(axum::body::Body::empty())
             .expect("request");
         let answer = tower::ServiceExt::oneshot(router(state), request).await;
@@ -767,7 +770,7 @@ mod rows {
             ),
         ] {
             let request = format!(
-                "GET {PATH} HTTP/1.1\r\nHost: x\r\nX-API-Key: {}\r\nConnection: {connection}\r\n\
+                "GET {WS_PATH} HTTP/1.1\r\nHost: x\r\nX-API-Key: {}\r\nConnection: {connection}\r\n\
                  Upgrade: {upgrade}\r\nSec-WebSocket-Version: {version}\r\n\
                  Sec-WebSocket-Key: {nonce}\r\n\r\n",
                 key(KEY_A_B64)
@@ -802,7 +805,7 @@ mod rows {
             ]
         };
         rig.registry.store(Snapshot::new(sets(1, 1)));
-        let mut anonymous = rig.connect(PATH, None, None).await.expect("open");
+        let mut anonymous = rig.connect(WS_PATH, None, None).await.expect("open");
         until("registered", || rig.broadcaster.clients() == 1).await;
         for (keyed, open) in [(2, 1), (2, 2)] {
             let previous = rig.registry.load();
