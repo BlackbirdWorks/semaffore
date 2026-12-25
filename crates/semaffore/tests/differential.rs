@@ -27,6 +27,8 @@ const VALKEY_IMAGE: &str = "docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf25
 /// Base64 of the API keys and of the emulator word, so that no key-shaped literal is in the file.
 const TENANT_B64: &str = "dGVuYW50LWtleS1kaWZm";
 const WRONG_B64: &str = "d3Jvbmcta2V5LWRpZmY=";
+const SECOND_B64: &str = "c2Vjb25kLWtleS1kaWZm";
+const THIRD_B64: &str = "dGhpcmQta2V5LWRpZmY=";
 const WORD_B64: &str = "dGVzdA==";
 
 /// Headers that are not compared, one reason each. Everything else a client sees is compared.
@@ -2319,6 +2321,183 @@ impl Audience {
     }
 }
 
+/// The Go relay in its container and semaffore, both ready, over the `go.yaml` and `semaffore.yaml` of `dir`, at
+/// `ports`: the processes, the container of the Go relay, a client and the two base URLs.
+async fn stream_pair(
+    dir: &std::path::Path,
+    ports: [u16; 2],
+) -> (Rig, String, reqwest::Client, [String; 2]) {
+    let mut rig = Rig::default();
+    let id = docker(&[
+        "run",
+        "--label",
+        &semaffore_testhelpers::containers::owned(),
+        "-d",
+        "--network",
+        "host",
+        "-v",
+        &format!("{}:/cfg:ro", dir.display()),
+        GO_RELAY_IMAGE,
+        "--config",
+        "/cfg/go.yaml",
+    ]);
+    assert!(!id.is_empty(), "the Go relay container did not start");
+    rig.containers.push(id.clone());
+    let log = std::fs::File::create(dir.join("semaffore.log")).unwrap();
+    rig.child = Some(
+        Command::new(env!("CARGO_BIN_EXE_semaffore"))
+            .env("SEMAPHORE_CONFIG", dir.join("semaffore.yaml"))
+            .stdout(Stdio::from(log.try_clone().unwrap()))
+            .stderr(Stdio::from(log))
+            .spawn()
+            .unwrap(),
+    );
+    let http = reqwest::Client::new();
+    let bases = ports.map(|port| format!("http://127.0.0.1:{port}"));
+    for base in &bases {
+        let diag = || {
+            let out = Command::new("docker").args(["logs", &id]).output().unwrap();
+            format!(
+                "go: {}{}\nsemaffore: {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr),
+                std::fs::read_to_string(dir.join("semaffore.log")).unwrap_or_default()
+            )
+        };
+        wait_for(&format!("{base}/readyz"), diag, async || {
+            let ready = http.get(format!("{base}/readyz")).send().await;
+            ready.is_ok_and(|r| r.status().is_success())
+        })
+        .await;
+    }
+    (rig, id, http, bases)
+}
+
+/// What a stream still gets until it ends, its heartbeats left out.
+async fn rest_of(mut blocks: Blocks, what: &str) -> String {
+    let read = async {
+        while let Ok(Some(chunk)) = blocks.response.chunk().await {
+            blocks.held.push_str(&String::from_utf8_lossy(&chunk));
+        }
+        blocks.held.replace(": heartbeat\n\n", "")
+    };
+    tokio::time::timeout(Duration::from_secs(90), read)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: the stream stays open"))
+}
+
+/// The messages a socket still gets until the relay closes it, and the code it closes it with.
+async fn rest_of_socket(mut socket: WebSocket, what: &str) -> (Vec<String>, Option<u16>) {
+    use futures_util::StreamExt as _;
+    use tokio_tungstenite::tungstenite::Message;
+    let read = async {
+        let mut texts = Vec::new();
+        loop {
+            match socket.next().await {
+                Some(Ok(Message::Text(text))) => texts.push(text.to_string()),
+                Some(Ok(Message::Close(frame))) => {
+                    return (texts, frame.map(|frame| u16::from(frame.code)));
+                }
+                Some(Ok(_)) => {}
+                _ => return (texts, None),
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(90), read)
+        .await
+        .unwrap_or_else(|_| panic!("{what}: the socket stays open"))
+}
+
+/// Both relays over one folder: a removed key, a removed flag set and a withdrawn public set end the streams they held,
+/// with the same bytes and close code on both.
+#[tokio::test]
+async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
+    if !image_present(GO_RELAY_IMAGE) {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+        );
+        eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
+        return;
+    }
+    let [tenant, second, third] = [TENANT_B64, SECOND_B64, THIRD_B64].map(decode);
+    let dir = tempfile::tempdir().unwrap();
+    let readable: std::fs::Permissions = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    for folder in ["", "flagsets", "flags"] {
+        let folder = dir.path().join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, readable.clone()).unwrap();
+    }
+    replace_file(
+        &dir.path().join("flags/main.yaml"),
+        "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n",
+    );
+    let set = |name: &str, keys: &str| {
+        replace_file(
+            &dir.path().join(format!("flagsets/{name}.yaml")),
+            &format!("name: {name}\n{keys}flags:\n  - key: flags/main.yaml\n"),
+        );
+    };
+    set("diff", &format!("apiKeys: [{tenant}, {second}]\n"));
+    set("gone", &format!("apiKeys: [{third}]\n"));
+    set("open", "public: true\n");
+    let ports = [free_port(), free_port()];
+    let host = dir.path().display().to_string();
+    for (name, root, port) in [
+        ("go.yaml", "/cfg", ports[0]),
+        ("semaffore.yaml", host.as_str(), ports[1]),
+    ] {
+        replace_file(
+            &dir.path().join(name),
+            &format!(
+                "version: 2\nconnections:\n  c: {{type: file, path: {root}}}\nflagSets:\n  pollInterval: 1s\n  jitter: 0\n  sources:\n    - {{connection: c, prefix: flagsets/}}\nserver:\n  versionHeader: false\n  streams: {{reconnectMin: 2s, reconnectMax: 2s}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{port}\"}}\n"
+            ),
+        );
+    }
+    let (_rig, _id, http, bases) = stream_pair(dir.path(), ports).await;
+    for (what, key) in [
+        ("removed key", second.as_str()),
+        ("removed flag set", third.as_str()),
+        ("withdrawn public set", ""),
+    ] {
+        let mut streams = Vec::new();
+        let mut sockets = Vec::new();
+        for (base, port) in bases.iter().zip(ports) {
+            let request = http.get(format!("{base}/stream/v1/sse/flag/change"));
+            let request = if key.is_empty() {
+                request
+            } else {
+                request.header("X-API-Key", key)
+            };
+            let answer = request.send().await.unwrap();
+            assert!(answer.status().is_success(), "{what}: {}", answer.status());
+            let mut blocks = Blocks {
+                response: answer,
+                held: String::new(),
+            };
+            blocks.next(what).await;
+            blocks.next(what).await;
+            streams.push(blocks);
+            sockets.push(web_socket(port, key, None).await.expect("connected"));
+        }
+        match what {
+            "removed key" => set("diff", &format!("apiKeys: [{tenant}]\n")),
+            "removed flag set" => {
+                std::fs::remove_file(dir.path().join("flagsets/gone.yaml")).unwrap();
+            }
+            _ => set("open", &format!("apiKeys: [{third}]\n")),
+        }
+        let mut told = Vec::new();
+        for (blocks, socket) in streams.into_iter().zip(sockets) {
+            told.push((
+                rest_of(blocks, what).await,
+                rest_of_socket(socket, what).await,
+            ));
+        }
+        assert_eq!(told[1], told[0], "{what}");
+    }
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one run of the two relays, its steps in the order they happen"
@@ -2399,49 +2578,8 @@ async fn stream_changes_alike(in_process: bool) {
             ),
         );
     }
-    let mut rig = Rig::default();
-    let id = docker(&[
-        "run",
-        "--label",
-        &semaffore_testhelpers::containers::owned(),
-        "-d",
-        "--network",
-        "host",
-        "-v",
-        &format!("{host}:/cfg:ro"),
-        GO_RELAY_IMAGE,
-        "--config",
-        "/cfg/go.yaml",
-    ]);
-    assert!(!id.is_empty(), "the Go relay container did not start");
-    rig.containers.push(id.clone());
-    let log = std::fs::File::create(dir.path().join("semaffore.log")).unwrap();
-    rig.child = Some(
-        Command::new(env!("CARGO_BIN_EXE_semaffore"))
-            .env("SEMAPHORE_CONFIG", dir.path().join("semaffore.yaml"))
-            .stdout(Stdio::from(log.try_clone().unwrap()))
-            .stderr(Stdio::from(log))
-            .spawn()
-            .unwrap(),
-    );
-    let http = reqwest::Client::new();
-    let bases = ports.map(|port| format!("http://127.0.0.1:{port}"));
-    for base in &bases {
-        let diag = || {
-            let out = Command::new("docker").args(["logs", &id]).output().unwrap();
-            format!(
-                "go: {}{}\nsemaffore: {}",
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr),
-                std::fs::read_to_string(dir.path().join("semaffore.log")).unwrap_or_default()
-            )
-        };
-        wait_for(&format!("{base}/readyz"), diag, async || {
-            let ready = http.get(format!("{base}/readyz")).send().await;
-            ready.is_ok_and(|r| r.status().is_success())
-        })
-        .await;
-    }
+    let (rig, id, http, bases) = stream_pair(dir.path(), ports).await;
+    let mut rig = rig;
     let path = "/stream/v1/sse/flag/change";
     let open = async |base: &str, key: &str, last: Option<&str>| {
         let request = http.get(format!("{base}{path}")).header("X-API-Key", key);
