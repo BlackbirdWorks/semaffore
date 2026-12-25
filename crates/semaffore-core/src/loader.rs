@@ -2088,7 +2088,11 @@ impl Loader {
             let Some(record) = self.restored_records.get(&def.name) else {
                 continue;
             };
-            if record.id != set_id(def.file.as_ref().map(|(c, k)| (c.as_str(), k.as_str()))) {
+            // only while the copy is what is served: what a pass built from the store is never narrowed back to it
+            let served = self.served.get(&def.name).and_then(|s| s.record.as_ref());
+            if !served.is_some_and(|served| Arc::ptr_eq(served, record))
+                || record.id != set_id(def.file.as_ref().map(|(c, k)| (c.as_str(), k.as_str())))
+            {
                 continue;
             }
             let mut narrowed = SetRecord::clone(record);
@@ -2536,10 +2540,6 @@ impl Loader {
         given
     }
 
-    /// semaphore `resolvePrefix`, `failPrefix`: an entry that cannot be listed is a problem of its flag set file,
-    /// whatever last content stands in (a key: see [`Loader::key_reads`]). It goes to the problems directly: how the
-    /// flag set is built does not depend on it. `prefix` is why the listing of a `prefix:` entry failed; semaphore
-    /// names such an entry by its kind alone.
     /// semaphore `ratelimit.ErrRateLimited` as `failPrefix` writes it.
     fn limit_reached(&self, connection: &str) -> String {
         let limit = self.sources.get(connection).and_then(|s| s.request_limit());
@@ -2550,6 +2550,10 @@ impl Loader {
         )
     }
 
+    /// semaphore `resolvePrefix`, `failPrefix`: an entry that cannot be listed is a problem of its flag set file,
+    /// whatever last content stands in (a key: see [`Loader::key_reads`]). It goes to the problems directly: how the
+    /// flag set is built does not depend on it. `prefix` is why the listing of a `prefix:` entry failed; semaphore
+    /// names such an entry by its kind alone.
     fn note_unlisted_entry(
         &mut self,
         owner: &Owner<'_>,
@@ -6096,10 +6100,6 @@ fn undefined_in(
         .collect()
 }
 
-/// A saved record as the lane of `key` restores it, none when it is not to be served. The bootstrap file is read
-/// before the copy: the keys of its `flags` block replace the saved ones before anything is served, and what was saved
-/// for key holders is not served without a key, only a pass may make the set public. A copy read under other `sources`
-/// or `segments` is not restored: a key added with that change must not read the old files.
 /// Whether `object` is no file of the folder that an entry of `def` names, and was taken only because a prefix was
 /// once matched as a string (`team` took `team-secret/`).
 fn beside_folder(def: &SetDef, object: &ObjectRecord) -> bool {
@@ -6126,6 +6126,10 @@ fn beside_folder(def: &SetDef, object: &ObjectRecord) -> bool {
         })
 }
 
+/// A saved record as the lane of `key` restores it, none when it is not to be served. The bootstrap file is read
+/// before the copy: the keys of its `flags` block replace the saved ones before anything is served, and what was saved
+/// for key holders is not served without a key, only a pass may make the set public. A copy read under other `sources`
+/// or `segments` is not restored: a key added with that change must not read the old files.
 fn under_keys(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> {
     let mut record = Arc::clone(record);
     if let LaneKey::Default(default) = key

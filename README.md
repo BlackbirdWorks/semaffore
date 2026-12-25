@@ -266,8 +266,10 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 - A `prefix:` without a slash is now a folder, so an upgrade drops some of what `cacheDir` holds: a copy of the flag set
   of the `flags` block that was saved under such a prefix is not restored, and a restored flag set of a flag set file
   loses what was taken from a sibling folder once that flag set file is read. The copy does not say what it was read by,
-  so until then (while the store does not give the flag set file) it is served whole. Remove `cacheDir` when you upgrade
-  if that matters.
+  so until then (while the store does not give the flag set file) it is served whole. For the same reason a `prefix:`
+  renamed to a shorter start of its name (`team-v2/` to `team/`) while the relay was down takes the old files out of
+  the restored copy before the new folder is listed: the flag set can have no flags until then. Remove `cacheDir` when
+  you upgrade if that matters.
 - A public flag set whose flag set file has a problem that is known before its files are read (a prefix that cannot be
   listed, for one) reads for itself what a flag set with API keys read from the same object; semaphore reads nothing for
   it.
