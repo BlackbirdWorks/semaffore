@@ -540,8 +540,11 @@ checked with what reads of the file. What could not be checked for a fault elsew
 or a file of the relay's host, is named in a `not checked:` warning. A start can also still fail on a listen address
 that cannot be bound or a store that does not answer.
 
-Flags, segment definitions and the key settings of a flag set file are judged in the same way: a value that does not
-decode hides no rule of the values beside it, and no rule is told of a value that is not read.
+Flags, segment definitions, the entries of a flag set file and the key settings of one are judged in the same way: a
+value that does not decode hides no rule of the values beside it. A rule of what is written together (a secret names
+one place, `certFile` and `keyFile` go together, a setting is for a dynamic segment) still counts such a value as
+written; no rule is told of what the value holds. An entry with a value that does not decode has its files unread, and
+a `not checked:` line says so.
 
 Some findings have no line: one about a whole file or place (it cannot be read or listed, is not text, is over a
 bound), about something the file does not write, about an admin key that a flag set also has, and a warning. The
@@ -549,8 +552,11 @@ warning about a segment that is used and not defined is told for flag sets that 
 
 What `check` does not tell until something else is mended:
 
-- At most 20 faults and 20 broken rules of one flag, definition or file are told (of a flag set file, its flag set
-  rules together), 20 repeated keys and 20 unknown keys of a file; a line says when there are more.
+- At most 20 faults and 20 broken rules of one flag or definition are told, each kind on its own, so that refused
+  values never crowd out broken rules; a line says how many more of each there are. A bootstrap file tells 20 refused
+  values and counts the rest, and all its broken rules. Of a flag set file 20 faults and 20 broken rules are told, and
+  20 repeated keys and 20 unknown keys of a file; a line says when there are more. A file whose aliases multiply to
+  more values than are read says that parts of it are not checked.
 - A file that the YAML parser cannot read (a syntax error, a second document, a file too deep or too large) has that
   one fault, with a line only when the parser gives one.
 - A connection or exporter whose `type` or `kind` is missing or does not read: its other settings have no meaning

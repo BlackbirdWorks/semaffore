@@ -1928,7 +1928,7 @@ fn check_cuts_the_broken_rules_of_a_flag_set_file_at_twenty() {
     let told = ran.err.replace(&format!("{root}/"), "");
     let mut told: Vec<&str> = told
         .lines()
-        .filter(|line| line.contains("flags[") || line.contains("more faults"))
+        .filter(|line| line.contains("flags[") || line.contains("are not told"))
         .collect();
     told.sort_unstable();
     let mut want: Vec<String> = (0..20)
@@ -1937,7 +1937,7 @@ fn check_cuts_the_broken_rules_of_a_flag_set_file_at_twenty() {
             format!("error: control/flagsets/a.yaml: line {line}: flags[{at}]: each entry sets exactly one of key and prefix")
         })
         .collect();
-    want.push("error: control/flagsets/a.yaml: more faults are not told".to_owned());
+    want.push("error: control/flagsets/a.yaml: 5 more broken rules are not told".to_owned());
     want.sort_unstable();
     assert_eq!(told, want);
 }

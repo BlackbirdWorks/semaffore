@@ -1980,8 +1980,10 @@ impl ConfigError {
             return faults;
         };
         let judged = judge::<T>(&mut tree, &whole);
-        // of a flag set file only the first faults are counted
-        let more = judged.more.then(|| "more faults are not told".to_owned());
+        let more = judged.more.then(|| {
+            let untold = fields_of::<T>(&mut tree, &whole).lost.len();
+            more_faults(&whole, untold.saturating_sub(judged.faults.len()).max(1))
+        });
         let told = judged.faults.into_iter();
         faults.extend(told.map(|marked| told_fault(marked, bootstrap).to_string()));
         faults.extend(more);

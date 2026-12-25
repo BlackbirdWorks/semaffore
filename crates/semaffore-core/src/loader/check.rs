@@ -566,9 +566,11 @@ impl Loader {
         }
         sound.retain(|(at, _)| !unread_entries.contains_key(at));
         // cut before the lines are looked up: each look-up walks the file
-        if ruled.len() > MAX_FAULTS {
+        let untold = ruled.len().saturating_sub(MAX_FAULTS);
+        if untold > 0 {
             ruled.truncate(MAX_FAULTS);
-            found.push(Finding::problem(&file, "more faults are not told"));
+            let more = format!("{untold} more broken rules are not told");
+            found.push(Finding::problem(&file, more));
         }
         let lines = SetFile::lines_of(&text, ruled.iter().map(|(path, _)| path.as_str()));
         found.extend(ruled.into_iter().zip(lines).map(|((path, what), line)| {
