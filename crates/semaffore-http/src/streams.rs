@@ -12,6 +12,7 @@ use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use semaffore_core::state::{FlagSetState, Registry, Snapshot};
+use semaffore_stream::hub::Hub;
 use semaffore_stream::limiter::{
     Caller, Limiter, PerReason, PerTransport, Reason, Slot, Transport,
 };
@@ -300,12 +301,14 @@ pub(crate) struct StreamInfo {
     max: u64,
     max_per_key: u64,
     max_anonymous: u64,
+    /// The events that a client skipped because a newer one took their place.
+    stale_events: u64,
     sse: TransportInfo,
     websocket: TransportInfo,
 }
 
 /// What `/info` says of the change streams.
-pub(crate) fn info(limiter: &Limiter) -> StreamInfo {
+pub(crate) fn info(limiter: &Limiter, hub: Option<&Hub>) -> StreamInfo {
     let (caps, stats) = (limiter.caps(), limiter.stats());
     let of = |transport| {
         let refused: &PerReason<u64> = PerTransport::of(&stats.refused, transport);
@@ -323,6 +326,7 @@ pub(crate) fn info(limiter: &Limiter) -> StreamInfo {
         max: caps.max.unwrap_or(0),
         max_per_key: caps.per_key.unwrap_or(0),
         max_anonymous: caps.anonymous.unwrap_or(0),
+        stale_events: hub.map_or(0, Hub::stale),
         sse: of(Transport::Sse),
         websocket: of(Transport::WebSocket),
     }

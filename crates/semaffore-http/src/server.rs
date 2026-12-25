@@ -1016,7 +1016,10 @@ async fn info(State(state): State<AppState>) -> Response {
         config: config_info(&state.status, &snapshot, state.clock.now()),
         open_telemetry: state.settings.open_telemetry.as_deref(),
         listeners: state.settings.certificates.snapshot(),
-        streams: state.settings.streams.as_deref().map(streams::info),
+        streams: state.settings.streams.as_deref().map(|limiter| {
+            let sse = state.settings.sse.as_ref();
+            streams::info(limiter, sse.map(|sse| &*sse.hub))
+        }),
         connections: state.settings.connections.limited(),
         rules: rules_info(state.registry.rule_failure_log().stats()),
     };

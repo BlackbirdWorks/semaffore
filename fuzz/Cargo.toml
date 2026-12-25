@@ -25,6 +25,7 @@ semaffore-rules = { path = "../crates/semaffore-rules" }
 # the in-memory store that dynamic segments are built over
 semaffore-testhelpers = { path = "../crates/semaffore-testhelpers" }
 semaffore-yaml = { path = "../crates/semaffore-yaml" }
+semaffore-stream = { path = "../crates/semaffore-stream" }
 semaffore-valkey = { path = "../crates/semaffore-valkey" }
 # build HTTP requests for the bulk route header fuzz target
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
@@ -113,6 +114,13 @@ bench = false
 [[bin]]
 name = "config_sync_query"
 path = "fuzz_targets/config_sync_query.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "last_event_id"
+path = "fuzz_targets/last_event_id.rs"
 test = false
 doc = false
 bench = false

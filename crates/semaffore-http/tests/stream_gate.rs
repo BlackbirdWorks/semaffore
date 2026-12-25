@@ -612,6 +612,7 @@ mod rows {
             "max": 1,
             "maxPerKey": 2,
             "maxAnonymous": 1,
+            "staleEvents": 0,
             "sse": {
                 "open": 1,
                 "refused": {"cap": 0, "draining": 0, "key_cap": 0, "anonymous_cap": 0},

@@ -164,3 +164,73 @@ fn the_stamp_has_the_text_of_go() {
         );
     }
 }
+
+fn stepping(name: &str, key: Option<&str>) -> Result<FlagSetState, Box<dyn std::error::Error>> {
+    let mut state = set()?;
+    name.clone_into(&mut state.name);
+    state.api_keys = key
+        .map(|key| ApiKey::from(key.to_owned()))
+        .into_iter()
+        .collect();
+    Ok(state)
+}
+
+/// semaphore `schedule_herd_test.go` and `schedule_public_test.go`.
+#[tokio::test]
+async fn every_flag_set_with_a_due_date_gets_one_change() -> Result<(), Box<dyn std::error::Error>>
+{
+    let cases: [(&str, [Option<&str>; 2], &[&str]); 2] = [
+        ("two keyed flag sets", [Some("x"), Some("y")], &["x", "y"]),
+        (
+            "a keyless one and the public set",
+            [Some("x"), None],
+            &["x", "y", "@public"],
+        ),
+    ];
+    for (name, keys, want) in cases {
+        let (registry, _feed, mut lane) = rig()?;
+        registry.store(Snapshot::new(vec![
+            stepping("x", keys[0])?,
+            stepping("y", keys[1])?,
+        ]));
+        // what the publication itself told
+        while lane.waiting() > 0 {
+            lane.next().await;
+        }
+        let mut schedule = Schedule::default();
+        schedule.tick(&registry, at("11:59:00")?);
+        assert_eq!(
+            schedule.tick(&registry, at("12:00:00")?),
+            want.len(),
+            "{name}"
+        );
+        let mut told = Vec::new();
+        while lane.waiting() > 0 {
+            told.push(lane.next().await.ok_or("closed")?.flag_set);
+        }
+        assert_eq!(told, want, "{name}");
+        assert_eq!(schedule.tick(&registry, at("12:00:01")?), 0, "{name}");
+    }
+    Ok(())
+}
+
+/// semaphore `TestEngine_ScheduleTick_SwapAndStepInTheSameWindow`: a swap and a step that fall before the reader takes
+/// them are one change.
+#[tokio::test]
+async fn a_swap_and_a_step_in_one_window_are_one_change() -> Result<(), Box<dyn std::error::Error>>
+{
+    let (registry, _feed, mut lane) = rig()?;
+    let mut schedule = Schedule::default();
+    schedule.tick(&registry, at("11:59:00")?);
+    let mut next = set()?;
+    let mut flags = FlagMap::clone(&next.flags);
+    flags.remove("p");
+    next.flags = Arc::new(flags);
+    registry.store(Snapshot::after(&registry.load(), vec![next]));
+    assert_eq!(schedule.tick(&registry, at("12:30:00")?), 1);
+    assert_eq!(lane.waiting(), 1);
+    let change = lane.next().await.ok_or("closed")?;
+    assert_eq!(change.difference.deleted.keys().collect::<Vec<_>>(), ["p"]);
+    assert_eq!(change.difference.updated.keys().collect::<Vec<_>>(), ["s"]);
+    Ok(())
+}

@@ -2869,6 +2869,7 @@ dependencies = [
  "semaffore-http",
  "semaffore-otel",
  "semaffore-rules",
+ "semaffore-stream",
  "semaffore-testhelpers",
  "semaffore-valkey",
  "semaffore-yaml",

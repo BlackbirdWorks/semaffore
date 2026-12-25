@@ -273,3 +273,12 @@ async fn no_key_of_a_flag_set_and_no_setting_give_no_stream() {
     let answer = off.open(Some(KEY_A_B64), None).await;
     assert_eq!(answer.status(), StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn a_caller_without_a_key_is_told_of_the_public_flags_alone() {
+    let rig = Rig::new();
+    let mut body = rig.stream(None).await;
+    rig.publish("a");
+    rig.publish("@public");
+    assert_eq!(frame(&mut body).await, Some(rig.event("@public")));
+}

@@ -178,9 +178,22 @@ server:
 - semaphore has no such key, and neither has an older version of this relay: both refuse a file that uses it. Remove the
   key before you go back.
 
+## Change stream
+
+`GET /stream/v1/sse/flag/change` tells an OFREP client to fetch its evaluations again when its flag set changes or a
+scheduled date passes, as semaphore does. It is on by default; `server.streams.sse: false` removes the route (404).
+The key is read from `X-API-Key`, the bearer token or the query `apiKey`. With `server.ofrepEventStream.baseUrl` set,
+bulk answers hold `eventStreams` with a URL that carries the key of the caller. `server.streams` also sets the caps of
+open streams and the reconnect window; `/info` of the ops listener shows the counts under `streams`.
+
+- Each client has at most one waiting event, the newest. A client that takes no write for 10 s is closed.
+- A stream whose key was removed gets no further event and ends. One that is blocked in a write ends with that write,
+  within 10 s, where semaphore ends it at once.
+
 ## Non-goals
 
-- JSON and TOML documents, other connection types, other retriever and exporter kinds, notifiers, streams.
+- JSON and TOML documents, other connection types, other retriever and exporter kinds, notifiers, and the change
+  stream over WebSocket (`server.streams.websocket` and `allowedOrigins` are named as ignored when set).
 - A bootstrap key that semaphore knows and semaffore does not implement is ignored, and one warning at the start names
   it. The start is refused when the relay cannot run without the setting: flags or usage counts through a connection of
   a type with no adapter, Sentinel, a unix socket, `tls.serverName`, an S3 `caBundleFile`.
