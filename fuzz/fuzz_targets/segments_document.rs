@@ -167,6 +167,8 @@ fn builds_and_answers(definitions: &[SegmentDefinition]) {
         .build()
         .expect("a runtime");
     runtime.block_on(async {
+        // as a load does: a snapshot that follows the writer's metadata is pulled once that was read
+        assert_eq!(segments.follow_meta().await, 0, "no metadata read fails");
         assert_eq!(segments.refresh().await, 0, "a snapshot does not load");
         let answers = segments.prefetch_traced(&asked, &Trace::off()).await;
         for (def, (name, id)) in standing.iter().zip(&asked) {
@@ -187,6 +189,12 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
+    // what `check` reads of the same text
+    let _ = (
+        SegmentsDocument::read_faults(text),
+        SegmentsDocument::sound_definitions(text),
+        SegmentsDocument::unknown_of(text),
+    );
     let first = SegmentsDocument::from_yaml_noting(text);
     let second = SegmentsDocument::from_yaml_noting(text);
     assert_eq!(first.is_ok(), second.is_ok());

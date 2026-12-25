@@ -369,20 +369,79 @@ async fn the_drain_ends_a_stream_and_refuses_a_new_one() {
     assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
 }
 
-/// semaphore `TestSSEServiceCloseDuringAHeldWriteDoesNotWait`: a stop of the relay does not wait for a client that
-/// takes nothing. The idle stream ends at once; the held one keeps its place until its write ends.
+/// semaphore `TestSSEServiceCloseDuringAHeldWriteDoesNotWait`: a stop does not wait for a client that takes nothing.
+/// The idle stream ends at once; the held one keeps its place until its write ends, and ends then. The window of the
+/// held client takes the preamble and one byte of the event, and it gives nothing back: once that byte is in, the write
+/// of the event is pending.
 #[tokio::test]
 async fn a_stop_does_not_wait_for_a_stream_that_is_not_read() {
     let rig = Rig::new();
-    let mut idle = rig.stream(None).await;
-    let mut held = rig.stream(None).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("address");
+    let mut limits = Limits::api(true, DEFAULT_DRAIN).with_streams();
+    // the write is not to be ended by its limit
+    limits.stream_write = Some(DUE * 60);
+    let served = tokio::spawn(serve_any(
+        listener,
+        router(rig.state.clone()),
+        None,
+        limits,
+        std::future::pending(),
+    ));
+    let preamble = ": connected\n\nretry: 2000\n\n";
+    let window = preamble.len() + 1;
+    let socket = tokio::net::TcpStream::connect(address)
+        .await
+        .expect("connect");
+    let (send, connection) = h2::client::Builder::new()
+        .initial_window_size(u32::try_from(window).expect("window"))
+        .handshake::<_, axum::body::Bytes>(socket)
+        .await
+        .expect("handshake");
+    tokio::spawn(connection);
+    let request = Request::get(format!("http://x{PATH}"))
+        .header("X-API-Key", key(KEY_A_B64))
+        .body(())
+        .expect("request");
+    let mut send = send.ready().await.expect("ready");
+    let (response, _) = send.send_request(request, true).expect("send");
+    let mut held = response.await.expect("head").into_body();
+    let mut idle = rig.stream(Some(KEY_A_B64)).await;
+    rig.publish("a");
+    let event = rig.event("a");
+    let mut read = Vec::new();
+    while read.len() < window {
+        let next = tokio::time::timeout(DUE, held.data()).await.expect("due");
+        read.extend_from_slice(&next.expect("a frame").expect("no reset"));
+    }
+    let whole = format!("{preamble}{event}").into_bytes();
+    assert_eq!(read.len(), window);
+    assert!(whole.starts_with(&read), "the event has begun");
+    assert_eq!(frame(&mut idle).await, Some(event.clone()));
+
     rig.limiter.end_all();
     assert_eq!(frame(&mut idle).await, None);
     drop(idle);
     assert_eq!(rig.limiter.open(), 1, "the held one");
-    assert_eq!(frame(&mut held).await, None);
-    drop(held);
+
+    held.flow_control()
+        .release_capacity(window)
+        .expect("release");
+    while let Some(next) = tokio::time::timeout(DUE, held.data())
+        .await
+        .expect("an end")
+    {
+        let bytes = next.expect("no reset");
+        held.flow_control()
+            .release_capacity(bytes.len())
+            .expect("release");
+        read.extend_from_slice(&bytes);
+    }
+    assert_eq!(read, whole);
     assert_eq!(rig.limiter.open(), 0);
+    served.abort();
 }
 
 #[tokio::test]

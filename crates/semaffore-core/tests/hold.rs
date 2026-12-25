@@ -5,12 +5,17 @@
 use semaffore_testhelpers::refresh_held;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use semaffore_core::segments::{SegmentSetup, Segments, Store};
+use semaffore_core::poll::run_holder_traced;
+use semaffore_core::segments::{MetaRead, SdkMeta, SegmentSetup, Segments, Store, meta_key};
+use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
 use semaffore_core::trace::Trace;
+use semaffore_eval::Queries;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
-use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, capture_logs, wait_until};
+use tokio::sync::watch;
 
 #[cfg(test)]
 fn rig(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
@@ -173,4 +178,194 @@ async fn a_missing_set_that_means_not_member_is_held_empty() {
     assert_eq!(refresh_held(&segments, None).await, 0);
     assert_eq!(ask(&segments, "a").await, NotMember);
     assert_eq!(store.calls(), 0);
+}
+
+/// Two lookup segments of connection `a` and one of `b`, served as one flag set to the holder.
+#[cfg(test)]
+fn two_connections(
+    stores: [(&str, &Arc<MemoryStore>); 2],
+    clock: &Arc<ManualTicker>,
+) -> Arc<Registry> {
+    let setup = SegmentSetup {
+        states: semaffore_core::segments::ConnStates::default(),
+        call: semaffore_core::segments::CallBound::default(),
+        stores: stores
+            .into_iter()
+            .map(|(name, store)| {
+                let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
+                (name.to_owned(), shared)
+            })
+            .collect(),
+        prefixes: BTreeMap::new(),
+        clock: Arc::<ManualTicker>::clone(clock),
+        lru: None,
+        max_id: 0,
+        normalize: semaffore_core::segments::Normalize::None,
+    };
+    let yaml = "segments:\n  - {name: a1, connection: a, mode: lookup}\n  - {name: a2, connection: a, mode: lookup}\n  - {name: b1, connection: b, mode: lookup}\n";
+    let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
+        .unwrap();
+    let registry = Arc::new(Registry::new());
+    registry.store(Snapshot::new(vec![
+        semaffore_testhelpers::flag_set(
+            "set".to_owned(),
+            Vec::new(),
+            (BTreeMap::new(), Queries::default()),
+            "v".to_owned(),
+            Arc::new(AtomicU64::new(0)),
+        )
+        .with_segments(
+            BTreeMap::new(),
+            Some(SegmentsHandle(Arc::new(setup.build(&doc.segments)))),
+        ),
+    ]));
+    registry
+}
+
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let met = wait_until(
+        Duration::from_millis(1),
+        Duration::from_secs(10),
+        async || done(),
+    )
+    .await;
+    assert!(met, "{what}");
+}
+
+#[tokio::test]
+async fn a_store_that_never_answers_delays_no_other_connection_and_stop_ends_the_holder() {
+    let silent = Arc::new(MemoryStore::new());
+    silent.put_set("semaphore:segment:{a1}", &["alice"]);
+    silent.put_set("semaphore:segment:{a2}", &["alice"]);
+    silent.hang();
+    let healthy = Arc::new(MemoryStore::new());
+    healthy.put_set("semaphore:segment:{b1}", &["alice"]);
+    let clock = Arc::new(ManualTicker::default());
+    let registry = two_connections([("a", &silent), ("b", &healthy)], &clock);
+    let waiter = Arc::new(ManualWaiter::new());
+    let (stop, stopped) = watch::channel(false);
+    let task = tokio::spawn({
+        let waiter = Arc::clone(&waiter);
+        async move { run_holder_traced(registry, waiter.as_ref(), stopped, None).await }
+    });
+    until("both connections are asked", || {
+        silent.set_reads() == 1 && healthy.set_reads() == 1
+    })
+    .await;
+    clock.advance(Duration::from_secs(5));
+    waiter.tick();
+    until("the healthy set is read again", || healthy.set_reads() == 2).await;
+    assert_eq!(silent.set_reads(), 1, "one round of a connection at a time");
+    stop.send_replace(true);
+    until("stop ends the holder", || task.is_finished()).await;
+    task.await.expect("the holder exits without a panic");
+}
+
+#[tokio::test]
+async fn a_round_ends_at_the_first_unanswered_call_and_the_next_takes_the_other_set() {
+    let store = Arc::new(MemoryStore::new());
+    let healthy = Arc::new(MemoryStore::new());
+    let clock = Arc::new(ManualTicker::default());
+    let registry = two_connections([("a", &store), ("b", &healthy)], &clock);
+    store.set_down(true);
+    let segments = Arc::clone(
+        &registry
+            .load()
+            .sets()
+            .find_map(|set| set.segments.clone())
+            .expect("the set has segments")
+            .0,
+    );
+    for (round, failed) in [(1, 1), (2, 1), (3, 0)] {
+        assert_eq!(refresh_held(&segments, None).await, failed, "round {round}");
+    }
+}
+
+const ONE: &str = "segments:\n  - {name: s, connection: v, mode: lookup}\n";
+const TWO: &str = "segments:\n  - {name: s, connection: v, mode: lookup}\n  - {name: t, connection: v, mode: lookup}\n";
+
+#[cfg(test)]
+/// Start a holder step whose first read the store holds back, give every segment the metadata `then`, and let go.
+async fn overtaken(yaml: &str, then: MetaRead, down: bool) -> (usize, u64) {
+    let store = store_of(&["alice"]);
+    store.put_set("semaphore:segment:{t}", &["bob"]);
+    for name in ["s", "t"] {
+        store.put_meta(&meta_key("", name), announced(1));
+    }
+    let segments = Arc::new(rig(yaml, &store).0);
+    segments.follow_meta().await;
+    store.hold_back();
+    let step = tokio::spawn({
+        let segments = Arc::clone(&segments);
+        async move { refresh_held(&segments, None).await }
+    });
+    until("the first set is read", || store.set_reads() == 1).await;
+    for name in ["s", "t"] {
+        store.put_meta(&meta_key("", name), then.clone());
+    }
+    segments.follow_meta().await;
+    store.set_down(down);
+    store.let_go();
+    (step.await.unwrap(), store.set_reads())
+}
+
+#[cfg(test)]
+fn announced(version: i64) -> MetaRead {
+    MetaRead::Found(SdkMeta {
+        version: Some(version),
+        updated_at: None,
+        members: Some(1),
+        pending: false,
+        writer: semaffore_core::segments::WriterHints::default(),
+    })
+}
+
+#[tokio::test]
+async fn a_set_that_turns_unsupported_while_another_is_read_is_not_read() {
+    let got = overtaken(TWO, MetaRead::Unsupported(Some(2)), false).await;
+    assert_eq!(got, (0, 1), "failed sets, sets read");
+}
+
+#[tokio::test]
+async fn a_failed_read_of_an_older_version_is_counted() {
+    let got = overtaken(ONE, announced(2), true).await;
+    assert_eq!(got, (1, 1), "failed sets, sets read");
+}
+
+#[tokio::test]
+async fn the_holder_tells_a_failure_once_until_it_reads_again() {
+    let log = capture_logs();
+    let store = store_of(&["alice"]);
+    for name in ["a1", "a2"] {
+        store.put_set(&format!("semaphore:segment:{{{name}}}"), &["alice"]);
+    }
+    let clock = Arc::new(ManualTicker::default());
+    let registry = two_connections([("a", &store), ("b", &store_of(&[]))], &clock);
+    store.set_wrong_type(true);
+    let waiter = Arc::new(ManualWaiter::new());
+    let (stop, stopped) = watch::channel(false);
+    let task = tokio::spawn({
+        let waiter = Arc::clone(&waiter);
+        async move { run_holder_traced(registry, waiter.as_ref(), stopped, None).await }
+    });
+    // two sets of connection `a` are read in each round
+    for (wrong, reads) in [(true, 2), (true, 4), (false, 6), (true, 8)] {
+        store.set_wrong_type(wrong);
+        if reads > 2 {
+            clock.advance(Duration::from_secs(5));
+        }
+        // ticked until it is read: a tick that finds the last round still running starts none
+        until("the round reads both sets", || {
+            waiter.tick();
+            store.set_reads() == reads
+        })
+        .await;
+    }
+    until("both failures are told", || {
+        log.lines_with("held segment sets could not be read") >= 2
+    })
+    .await;
+    stop.send_replace(true);
+    task.await.expect("the holder ends");
+    assert_eq!(log.lines_with("held segment sets could not be read"), 2);
 }

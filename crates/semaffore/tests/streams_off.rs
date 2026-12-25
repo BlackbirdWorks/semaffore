@@ -334,6 +334,8 @@ async fn with_both_off_new_snapshot_members_still_move_the_tag() {
         publications.borrow_and_update();
         store.put_set(members, ids);
         if tags.len() == 1 {
+            // as a build: the metadata is read first
+            segments.follow_meta().await;
             assert_eq!(segments.refresh().await, 0);
         } else {
             assert_eq!(watch_pass(&segments, "m", Due::ALL, None).await, 0);

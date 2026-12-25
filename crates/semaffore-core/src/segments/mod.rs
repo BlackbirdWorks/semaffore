@@ -46,6 +46,7 @@ pub use meta::{ConnState, ConnStates, Due, Plan};
 pub use probe::{MAX_INIT_PROBES, PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
 pub use store::{
     Command, DialState, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead,
+    WriterHints,
 };
 
 use crate::poll;
@@ -391,6 +392,8 @@ fn bump(counter: &AtomicU64, by: usize) {
 
 struct LookupSegment {
     spec: LookupSpec,
+    /// The metadata is in a format that is not read: nothing is asked of the store and the answer is unknown.
+    unsupported: AtomicBool,
     cache: ShardedLru,
     held: ArcSwap<Option<HeldSet>>,
     /// Also keeps a version change and the holder's apply apart; the request path never takes it.
@@ -448,6 +451,15 @@ struct HeldSet {
 
 impl LookupSegment {
     /// May the segment hold its set whole? The set layout, a cache, and the setting.
+    /// The generation to read the held set in; `None` when it is not due, or its format is not read.
+    fn due_epoch(&self, now: Duration) -> Option<u64> {
+        let due = lock(&self.hold_due);
+        let skip = self.unsupported.load(Ordering::Acquire) || due.is_some_and(|due| now < due);
+        let epoch = (!skip).then(|| self.epoch.load(Ordering::Acquire));
+        drop(due);
+        epoch
+    }
+
     fn holds(&self) -> bool {
         self.spec.hold && self.spec.layout == Layout::Set && self.spec.max_entries > 0
     }
@@ -496,10 +508,14 @@ pub(crate) type HeldMembers = Option<HashSet<String>>;
 
 struct SnapshotSegment {
     spec: SnapshotSpec,
+    /// As [`LookupSegment::unsupported`]: the set is not pulled.
+    unsupported: AtomicBool,
     members: ArcSwap<HeldMembers>,
     /// The sets that were published and may still be alive, for [`Segments::member_generations`].
     generations: Mutex<Vec<Weak<HeldMembers>>>,
     seen_version: Mutex<Option<String>>,
+    /// Counts the changes of `unsupported`, under the lock of `seen_version`: a pull that one overtook publishes nothing.
+    format_changes: AtomicU64,
     loaded: AtomicBool,
     /// The last refresh failed (`snap.failing`): the set answers STALE.
     failing: AtomicBool,
@@ -517,7 +533,17 @@ struct SnapshotSegment {
     first: Mutex<Arc<tokio::sync::OnceCell<Result<(), StoreError>>>>,
     /// As [`LookupSegment::state`].
     state: Arc<ConnState>,
+    /// Its claim on what was said of its metadata key ([`SnapshotSegment::said`]), given up when no flag set holds
+    /// it.
+    said: Mutex<Option<Arc<meta::SaidCell>>>,
     oversize: OversizeLog,
+}
+
+impl SnapshotSegment {
+    /// What was said of `key`, which this segment follows from now on.
+    fn said(&self, key: &str) -> Arc<meta::SaidCell> {
+        Arc::clone(lock(&self.said).get_or_insert_with(|| self.state.said_of(key)))
+    }
 }
 
 /// Every segment of the relay.
@@ -543,6 +569,8 @@ pub struct Segments {
     conflicts: Vec<SegmentConflict>,
     /// The first read of the metadata of this binding was made.
     followed_first: AtomicBool,
+    /// The connections whose held sets could not be read and were told so.
+    hold_failing: Mutex<HashSet<String>>,
     stores: HashMap<String, Arc<dyn Store>>,
     clock: Arc<dyn Ticker>,
     stats: Stats,
@@ -785,6 +813,24 @@ struct MetaTable {
     /// Segments whose read of the last pass failed: `seen` is the last good read.
     failed: HashSet<String>,
     bad: HashSet<String>,
+    /// The formats told as not read, to tell each change once.
+    unsupported: HashMap<String, Option<u64>>,
+    /// The writer settings that differ, as told, to tell each change once.
+    mismatched: HashMap<String, String>,
+    /// Segments whose metadata read was answered at least once: until then the format of a set is not known.
+    answered: HashSet<String>,
+}
+
+/// A setting of the segment writer that differs from the relay's (semaphore `SettingMismatch`): a hint for the
+/// operator, which changes no answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingMismatch {
+    /// `layout`, `maxIdBytes`, `mode` or `normalize`.
+    pub field: &'static str,
+    /// What the writer recorded, `invalid` when it is no such setting.
+    pub writer: String,
+    /// What the relay is configured with.
+    pub relay: String,
 }
 
 /// The metadata of a segment as the relay last read it, with `stale` set while the last read failed.
@@ -1053,6 +1099,8 @@ enum Settled {
     /// The id is over the limit, or has nothing left once normalised: it can never be stored, so it is not a member
     /// and nothing is asked or cached.
     Unsent,
+    /// The segment is in a format that is not read: unknown, with no call to the store.
+    Unsupported,
 }
 
 /// A miss that goes to the store.
@@ -1090,6 +1138,7 @@ impl Segments {
             shared: false,
             conflicts: Vec::new(),
             followed_first: AtomicBool::new(false),
+            hold_failing: Mutex::default(),
             stores: HashMap::new(),
             clock,
             stats: Stats::default(),
@@ -1206,6 +1255,7 @@ impl Segments {
             let mut seen = lock(&snap.seen_version);
             snap.members.store(Arc::new(None));
             *seen = None;
+            *lock(&snap.said) = None;
             for flag in [
                 &snap.loaded,
                 &snap.failing,
@@ -1220,11 +1270,15 @@ impl Segments {
         let Some(connection) = connection else {
             return;
         };
+        self.set_unsupported(name, false);
         {
             let mut table = lock(&self.meta);
             table.seen.remove(name);
             table.failed.remove(name);
             table.bad.remove(name);
+            table.unsupported.remove(name);
+            table.mismatched.remove(name);
+            table.answered.remove(name);
         }
         if let Some(watch) = lock(&self.watch).get_mut(connection) {
             watch.last_ok.remove(name);
@@ -1530,6 +1584,7 @@ impl Segments {
                 spec,
                 cache,
                 held: ArcSwap::from_pointee(None),
+                unsupported: AtomicBool::new(false),
                 hold_due: Mutex::new(None),
                 followed: Mutex::new(None),
                 epoch: AtomicU64::new(0),
@@ -1547,6 +1602,7 @@ impl Segments {
             name.to_owned(),
             Arc::new(SnapshotSegment {
                 state,
+                said: Mutex::default(),
                 file: None,
                 taken: AtomicBool::new(false),
                 first: Mutex::default(),
@@ -1554,8 +1610,10 @@ impl Segments {
                 members: ArcSwap::from_pointee(None),
                 generations: Mutex::default(),
                 seen_version: Mutex::new(None),
+                format_changes: AtomicU64::new(0),
                 missing: AtomicBool::new(false),
                 loaded: AtomicBool::new(false),
+                unsupported: AtomicBool::new(false),
                 failing: AtomicBool::new(false),
                 broken: AtomicBool::new(false),
                 overdue: AtomicBool::new(false),
@@ -1699,15 +1757,81 @@ impl Segments {
     /// for a segment with no metadata (written by hand, a declared version, or the read is denied).
     #[must_use]
     pub fn meta_of(&self, name: &str) -> Option<MetaStatus> {
-        // of the binding whose definition these segments took, not of one that was skipped
+        self.of_binding(name, |unit| unit.own_meta_of(name))
+    }
+
+    /// What `read` finds here or in the binding whose definition these segments took, not in one that was skipped.
+    fn of_binding<T>(&self, name: &str, read: impl Fn(&Self) -> Option<T>) -> Option<T> {
         let takes = |unit: &&Arc<Self>| {
             let lookup = self.lookups.get(name).zip(unit.lookups.get(name));
             let snapshot = self.snapshots.get(name).zip(unit.snapshots.get(name));
             lookup.is_some_and(|(own, of)| Arc::ptr_eq(own, of))
                 || snapshot.is_some_and(|(own, of)| Arc::ptr_eq(own, of))
         };
-        self.own_meta_of(name)
-            .or_else(|| self.units.iter().find(takes)?.own_meta_of(name))
+        read(self).or_else(|| read(self.units.iter().find(takes)?))
+    }
+
+    /// The writer settings of `meta` that differ from those of the segment (semaphore `segmentMismatches`), in the
+    /// order of the names of the fields.
+    fn mismatches(&self, name: &str, meta: &SdkMeta) -> Vec<SettingMismatch> {
+        let (layout, mode, normalize) = if let Some(seg) = self.lookups.get(name) {
+            (seg.spec.layout, "lookup", seg.spec.normalize)
+        } else if let Some(snap) = self.snapshots.get(name) {
+            (Layout::Set, "snapshot", snap.spec.normalize)
+        } else {
+            return Vec::new();
+        };
+        // nothing is told of a hash that records no version
+        if meta.version.is_none() {
+            return Vec::new();
+        }
+        let layout = match layout {
+            Layout::Set => "set",
+            Layout::Keys => "keys",
+        };
+        let normalize = match normalize {
+            Normalize::None => "none",
+            Normalize::TrimLower => "trimLower",
+        };
+        let hints = &meta.writer;
+        let max_id = self.max_id.to_string();
+        let max_written = hints.max_id_bytes.map(|bytes| bytes.to_string());
+        [
+            ("layout", hints.layout.as_deref(), layout, ["set", "keys"]),
+            (
+                "maxIdBytes",
+                max_written.as_deref(),
+                max_id.as_str(),
+                [""; 2],
+            ),
+            ("mode", hints.mode.as_deref(), mode, ["snapshot", "lookup"]),
+            (
+                "normalize",
+                hints.normalize.as_deref(),
+                normalize,
+                ["none", "trimLower"],
+            ),
+        ]
+        .into_iter()
+        .filter_map(|(field, writer, relay, known)| {
+            let writer = writer.filter(|writer| *writer != relay)?;
+            let shown = field == "maxIdBytes" || known.contains(&writer);
+            Some(SettingMismatch {
+                field,
+                writer: if shown { writer } else { "invalid" }.to_owned(),
+                relay: relay.to_owned(),
+            })
+        })
+        .collect()
+    }
+
+    /// The label of the format of a segment that is not read for it, and whether the last read failed.
+    fn own_unsupported_of(&self, name: &str) -> Option<(String, bool)> {
+        let table = lock(&self.meta);
+        table.unsupported.get(name).map(|format| {
+            let label = format.map_or_else(|| "invalid".to_owned(), |n| n.to_string());
+            (label, table.failed.contains(name))
+        })
     }
 
     fn own_meta_of(&self, name: &str) -> Option<MetaStatus> {
@@ -1721,13 +1845,6 @@ impl Segments {
     /// The version token of a segment that follows the metadata: `None` when it has no announced metadata, the error
     /// when the read of the last pass failed (what was read before is never a fresh token).
     fn meta_version(&self, name: &str) -> Result<Option<String>, StoreError> {
-        // a connection that denies the read keeps no token (semaphore `disableMeta` clears the state of every segment
-        // of the provider): the set is read in full, also for a flag set that did not see the denial itself
-        if let Some(snap) = self.snapshots.get(name)
-            && snap.state.is_off()
-        {
-            return Ok(None);
-        }
         let table = lock(&self.meta);
         if table.failed.contains(name) {
             return Err(StoreError::Unavailable);
@@ -1758,6 +1875,9 @@ impl Segments {
         if snap.loaded.load(Ordering::Acquire) {
             return Ok(());
         }
+        if snap.unsupported.load(Ordering::Acquire) {
+            return Err(StoreError::Protocol);
+        }
         let version = match &snap.spec.version {
             SnapshotVersion::Key(key) => {
                 let Some(store) = self.stores.get(&snap.spec.connection) else {
@@ -1765,7 +1885,7 @@ impl Segments {
                 };
                 store.version(key).await?
             }
-            SnapshotVersion::Always if snap.spec.meta_key.is_some() => self.meta_version(name)?,
+            SnapshotVersion::Always if snap.spec.meta_key.is_some() => self.snapshot_token(name)?,
             SnapshotVersion::Always | SnapshotVersion::Fixed => None,
         };
         self.load_snapshot(snap, version).await
@@ -1810,6 +1930,7 @@ impl Segments {
         let Some(store) = self.stores.get(&snap.spec.connection) else {
             return Err(StoreError::Unavailable);
         };
+        let format = snap.format_changes.load(Ordering::Acquire);
         let read = store.members(&snap.spec.key).await;
         // a pull tells a failure and no recovery: semaphore writes `recovered` after a lookup
         let state = &snap.state;
@@ -1829,12 +1950,20 @@ impl Segments {
             (None, MissingKey::NotMember) => Some(HashSet::new()),
             (None, MissingKey::Unknown) => None,
         };
-        let was_missing = snap.missing.swap(missing, Ordering::AcqRel);
         // compared before the lock: the sets may be large
+        let was_missing = snap.missing.load(Ordering::Acquire);
         let old = snap.members.load_full();
         let same = *old == held && (was_missing || !missing);
         // published under the lock that `forget` clears under: never loaded with the members forgotten
         let mut seen = lock(&snap.seen_version);
+        // the format turned while the set was read: nothing says what was read is in the format read here
+        if snap.unsupported.load(Ordering::Acquire)
+            || snap.format_changes.load(Ordering::Acquire) != format
+        {
+            snap.failing.store(true, Ordering::Release);
+            return Err(StoreError::Protocol);
+        }
+        snap.missing.store(missing, Ordering::Release);
         // the same members read again keep the held set, so nothing is told of a pull that brings nothing new
         // (semaphore `Holder.Refresh` and `markMissing`)
         let kept =
@@ -1935,6 +2064,10 @@ impl Segments {
                     Ok(Settled::Unsent) => {
                         out.answers
                             .insert(name, raw, healthy(SegmentState::NotMember));
+                    }
+                    Ok(Settled::Unsupported) => {
+                        let state = resolve(seg.spec.on_error, SegmentState::Unknown);
+                        out.answers.insert(name, raw, after_call(state, true));
                     }
                     Err(miss) => misses.push(miss),
                 }
@@ -2086,6 +2219,9 @@ impl Segments {
         // Go `segState.normalize`: an id that trims to nothing names no member, so the store is not asked for ""
         if id.is_empty() && !raw.is_empty() {
             return Ok(Settled::Unsent);
+        }
+        if seg.unsupported.load(Ordering::Acquire) {
+            return Ok(Settled::Unsupported);
         }
         if let Some(state) = Self::held_answer(seg, &id, now) {
             bump(&self.stats.hits, 1);

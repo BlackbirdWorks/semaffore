@@ -15,6 +15,11 @@ fuzz_target!(|data: &[u8]| {
     let Ok(text) = std::str::from_utf8(data) else {
         return;
     };
+    // what `check` reads of a file the start refuses
+    let _ = (
+        semaffore_config::Bootstrap::read_faults(text),
+        semaffore_config::Bootstrap::unknown_connections(text),
+    );
     let first = Bootstrap::from_yaml_with(text, &Overrides::default());
     let second = Bootstrap::from_yaml_with(text, &Overrides::default());
     assert_eq!(first.is_ok(), second.is_ok());

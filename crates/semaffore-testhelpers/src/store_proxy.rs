@@ -19,6 +19,8 @@ pub enum Fault {
     Hang(&'static str),
     /// Answered 403 `AccessDenied`.
     Refuse(&'static str),
+    /// Answered 500: a failure of the store that a retry may fix.
+    Fail(&'static str),
     /// A `HEAD` request is answered 500, every other request is passed on: an object that is read and not described.
     FailHead(&'static str),
 }
@@ -129,6 +131,9 @@ async fn pass(State(inner): State<Inner>, request: Request) -> Response {
     if head.method == Method::HEAD
         && matches!(&*fault.borrow(), Fault::FailHead(marker) if path.contains(marker))
     {
+        return answer(StatusCode::INTERNAL_SERVER_ERROR, Body::empty());
+    }
+    if matches!(&*fault.borrow(), Fault::Fail(marker) if path.contains(marker)) {
         return answer(StatusCode::INTERNAL_SERVER_ERROR, Body::empty());
     }
     if matches!(&*fault.borrow(), Fault::Refuse(marker) if path.contains(marker)) {

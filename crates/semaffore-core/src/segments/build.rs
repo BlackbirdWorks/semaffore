@@ -285,6 +285,11 @@ impl SegmentSetup {
         segments
     }
 
+    /// Whether the definitions of `connection` can be served.
+    pub(crate) fn serves_dynamic(&self, connection: &str) -> bool {
+        self.stores.contains_key(connection)
+    }
+
     /// The binding of one segments file: its segments and the check of its store on each connection.
     fn unit(&self, id: &FileId, file: &SegmentsDocument) -> Segments {
         // only the reads are wanted: `build` of the whole has hashed the definitions
@@ -329,7 +334,7 @@ impl SegmentSetup {
         };
         // `segmentruntime.CheckDynamic`: a definition whose connection is not there is not served at all, so its
         // `onError` says nothing; the loader warns of it
-        if !self.stores.contains_key(connection) {
+        if !self.serves_dynamic(connection) {
             segments.add_rejected(&def.name, connection);
             return;
         }
@@ -392,13 +397,13 @@ impl SegmentSetup {
                 let shards = shard_count(own, base);
                 let enabled = own.and_then(|l| l.enabled).unwrap_or(true);
                 let hold = own.and_then(|l| l.hold).unwrap_or(true);
-                // a segment that declares a version keeps it; one with no cache has nothing for a version to drop
+                // a segment that declares a version keeps it; one with no cache has nothing for a version to drop, but
+                // the format of its set is read all the same (semaphore reads every segment's metadata)
                 let declares = def
                     .version
                     .as_ref()
                     .is_some_and(|v| v.key.is_some() || v.value.is_some());
-                let meta_key =
-                    (!declares && enabled && entries > 0).then(|| meta_key(prefix, &def.name));
+                let meta_key = (!declares).then(|| meta_key(prefix, &def.name));
                 segments.add_lookup(
                     &def.name,
                     LookupSpec {

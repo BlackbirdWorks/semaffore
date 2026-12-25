@@ -148,6 +148,10 @@ pub struct StateDir {
     /// The content checksum of what the generation stands for.
     content: String,
     created: Option<jiff::Timestamp>,
+    /// Why the last save failed; none when it worked. A failure is logged when this changes.
+    failed: Option<&'static str>,
+    /// The last save was refused for a bound of the content here, not by the file system.
+    over_bound: bool,
 }
 
 impl std::fmt::Debug for StateDir {
@@ -169,6 +173,8 @@ impl StateDir {
             refused: false,
             generation: 0,
             content: String::new(),
+            failed: None,
+            over_bound: false,
             created: None,
         }
     }
@@ -248,6 +254,7 @@ impl StateDir {
     }
 
     async fn store(&mut self, dir: &Path, sets: &[Arc<SetRecord>]) -> io::Result<()> {
+        self.over_bound = false;
         let sets = sets.to_vec();
         let before = Generation {
             number: self.generation,
@@ -268,6 +275,7 @@ impl StateDir {
             || sealed.envelope.objects.len() > MAX_OBJECTS
             || sealed.envelope.objects.iter().any(|o| o.size > MAX_OBJECT)
         {
+            self.over_bound = true;
             return Err(ErrorKind::FileTooLarge.into());
         }
         write(dir, &sealed.envelope, &sealed.bodies).await
@@ -400,6 +408,10 @@ impl SnapshotCache for StateDir {
         self.refused
     }
 
+    fn over_limit(&self) -> bool {
+        self.over_bound
+    }
+
     fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             let Some(dir) = self.open().await else {
@@ -413,8 +425,13 @@ impl SnapshotCache for StateDir {
                     ErrorKind::StorageFull | ErrorKind::QuotaExceeded => "no-space",
                     _ => "io",
                 };
-                tracing::warn!(reason, "cache directory: save failed, polling goes on");
+                if self.failed.replace(reason) != Some(reason) {
+                    tracing::warn!(reason, "cache directory: save failed, polling goes on");
+                }
                 return false;
+            }
+            if self.failed.take().is_some() {
+                tracing::info!("cache directory: saved again");
             }
             true
         })
@@ -770,6 +787,8 @@ async fn write_atomic(dir: &Path, name: &str, content: &[u8]) -> io::Result<()> 
             .open(&tmp)
             .await?;
         file.write_all(content).await?;
+        // the write itself runs behind `write_all`: only the flush gives its error, which `sync_all` drops
+        file.flush().await?;
         file.sync_all().await?;
         tokio::fs::rename(&tmp, dir.join(name)).await
     }

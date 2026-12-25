@@ -2,17 +2,26 @@
 //! refused. Nothing here decides whether a file is good; the pass does.
 
 use std::collections::BTreeSet;
+use std::future::Future;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use semaffore_config::{
-    ConfigError, Flags, ReadFault, SegmentsDocument, SetFile, UnknownKeys, check_span_header,
-    require_yaml,
+    ConfigError, Entry, Flags, MAX_FAULTS, SegmentDefinition, SegmentsDocument, SetFile,
+    UnknownKeys, as_folder, check_span_header, require_yaml,
 };
 use semaffore_eval::{FindingKind, validate_flag_file};
 
 use super::{
-    FileKind, Loader, ObjectId, Problem, ProblemKind, REJECTED_DEFINITIONS, UNDEFINED_SEGMENT,
-    told_as,
+    EntryAt, FileKind, Loader, MAX_PREFIX_ENTRIES, MAX_PREFIX_KEYS, MAX_SET_ENTRIES, NO_SOURCE,
+    ObjectId, Problem, ProblemKind, REJECTED_DEFINITIONS, Refusal, SetFault, UNDEFINED_SEGMENT,
+    entry_rules, fetch, is_listed, label, read_flags, set_file_rules, told_as, unusable_reason,
+    without_files_reason,
+};
+use crate::poll::Waiter;
+use crate::segments::effective;
+use crate::source::{
+    MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, SourceError, Version,
 };
 use crate::state::DEFINED_TWICE;
 
@@ -101,6 +110,45 @@ fn without_values(kind: &FindingKind) -> String {
     }
 }
 
+/// `ask`, and once more a second later when the request limit of the connection refused it. The limit gives a second's
+/// worth of requests each second and a check asks for one thing at a time.
+async fn waited<T, F>(waiter: &dyn Waiter, ask: impl Fn() -> F) -> Result<T, SourceError>
+where
+    F: Future<Output = Result<T, SourceError>>,
+{
+    match ask().await {
+        Err(SourceError::Throttled) => {
+            waiter.wait(Duration::from_secs(1)).await;
+            ask().await
+        }
+        answer => answer,
+    }
+}
+
+/// The connection of an entry of a flag set file that is in `own`.
+fn named_connection<'a>(entry: &'a Entry, own: &'a str) -> &'a str {
+    let named = entry.connection.as_deref().filter(|name| !name.is_empty());
+    named.unwrap_or(own)
+}
+
+/// Why a file that a flag set file names was not read, in the words of the store.
+fn unread(error: &SourceError) -> String {
+    match error {
+        SourceError::Empty => error.to_string(),
+        SourceError::NotFound => "cannot be read: the object does not exist".to_owned(),
+        SourceError::Failed { .. }
+        | SourceError::Throttled
+        | SourceError::TooLarge
+        | SourceError::NotStarted
+        | SourceError::Unseen { .. }
+        | SourceError::StartCut
+        | SourceError::StillRunning(_)
+        | SourceError::Denied
+        | SourceError::RootUnavailable
+        | SourceError::BadKey => format!("cannot be read: {error}"),
+    }
+}
+
 fn unknown(file: &str, keys: &UnknownKeys) -> impl Iterator<Item = Finding> {
     keys.paths()
         .iter()
@@ -150,11 +198,21 @@ impl Loader {
         }
         let mut found = BTreeSet::new();
         // as `/info` lists them under `invalid`
+        let mut lost_names = Vec::new();
         for lost in gather.lost_files() {
+            lost_names.push((lost.file.clone(), lost.reason.clone()));
             found.insert(Finding::problem(&lost.file, lost.reason));
         }
         for lane in &lanes {
             found.extend(lane.findings().await);
+        }
+        let told: BTreeSet<(FileKind, ObjectId)> =
+            lanes.iter().flat_map(Self::told_files).collect();
+        for lane in &lanes {
+            found.extend(lane.audit(&told).await);
+            for (file, reason) in &lost_names {
+                found.extend(lane.claim_line(file, reason).await);
+            }
         }
         let listed = lanes.iter().any(|lane| !lane.set_files.is_empty());
         let unlisted = lanes.iter().any(|lane| !lane.unlisted.is_empty());
@@ -169,6 +227,45 @@ impl Loader {
         found.into_iter().collect()
     }
 
+    /// The flags and segments files whose faults the pass of this lane told.
+    fn told_files(&self) -> impl Iterator<Item = (FileKind, ObjectId)> {
+        let explained = |(name, problem): (&String, &Problem)| {
+            let files = self.collapsed.get(name).filter(|files| !files.is_empty());
+            files.map_or_else(
+                || vec![problem.object.clone()],
+                |files| {
+                    files
+                        .iter()
+                        .map(|(_, problem)| problem.object.clone())
+                        .collect()
+                },
+            )
+        };
+        self.pass_problems
+            .iter()
+            .flat_map(explained)
+            .flatten()
+            .filter(|(of, _)| matches!(of, FileKind::Flags | FileKind::Segments))
+    }
+
+    /// Where a flag set file of this lane writes the claim it lost.
+    async fn claim_line(&self, file: &str, reason: &str) -> Option<Finding> {
+        let id = self.set_files.keys().find(|id| label(id) == file)?;
+        let text = self.text_of(FileKind::Set, id).await?;
+        // the words of `lanes::lost_file`
+        let path = if reason.starts_with("the flag set name") {
+            "name"
+        } else if reason.starts_with("an API key") {
+            "apiKeys"
+        } else {
+            "flags"
+        };
+        let line = SetFile::lines_of(&text, std::iter::once(path));
+        let line = line.into_iter().next().flatten().unwrap_or(1);
+        let text = format!("line {line}: {path}: {reason}");
+        Some(Finding::problem(file, text))
+    }
+
     /// What the last pass of this lane found wrong.
     async fn findings(&self) -> BTreeSet<Finding> {
         let mut found = BTreeSet::new();
@@ -179,11 +276,13 @@ impl Loader {
             ));
         }
         // what the pass warned of the segments, in the same words
-        for (set, flag, segment) in &self.warned_undefined {
-            found.insert(Finding::warning(
-                set,
-                format!("flag {flag}, segment {segment}: {UNDEFINED_SEGMENT}"),
-            ));
+        for (set, undefined) in &self.warned_undefined {
+            found.extend(undefined.iter().map(|(flag, segment)| {
+                Finding::warning(
+                    set,
+                    format!("flag {flag}, segment {segment}: {UNDEFINED_SEGMENT}"),
+                )
+            }));
         }
         for (set, state) in &self.served {
             let conflicts = state.segments.iter().flat_map(|held| held.0.conflicts());
@@ -198,7 +297,8 @@ impl Loader {
             }));
         }
         for (set, rejected) in &self.told_rejected {
-            found.insert(Finding::warning(
+            // the start serves the rest, but a segment is silently missing: a problem to a check
+            found.insert(Finding::problem(
                 set,
                 format!("{REJECTED_DEFINITIONS} (rejected: {rejected})"),
             ));
@@ -231,8 +331,30 @@ impl Loader {
         }
     }
 
-    async fn text_of(&self, id: &ObjectId) -> Option<String> {
-        let object = self.sources.get(&id.0)?.read(&id.1).await.ok()?;
+    /// The object as a load reads it, under its size bound and the request limit of the connection.
+    async fn object_of(&self, of: FileKind, id: &ObjectId) -> Result<Object, SourceError> {
+        let Some(source) = self.sources.get(&id.0) else {
+            return Err(SourceError::NotFound);
+        };
+        let limit = if of == FileKind::Set {
+            MAX_SET_FILE_BYTES
+        } else {
+            MAX_OBJECT_BYTES
+        };
+        let info = ObjectInfo {
+            key: id.1.clone(),
+            version: Version::new(String::new()),
+            size: None,
+            modified: None,
+        };
+        waited(self.check_waiter.as_ref(), || {
+            fetch(source.as_ref(), &info, limit)
+        })
+        .await
+    }
+
+    async fn text_of(&self, of: FileKind, id: &ObjectId) -> Option<String> {
+        let object = self.object_of(of, id).await.ok()?;
         crate::text::document(&object.body).map(std::borrow::Cow::into_owned)
     }
 
@@ -247,27 +369,10 @@ impl Loader {
             let (file, reason) = told_as(name, problem);
             return vec![Finding::problem(file, reason)];
         };
-        // a flag set file is told exactly as `/info` tells it: its name there and the reason of the pass. What the
-        // reader has to say of a text that does not decode is told as well
+        // a flag set file is told as `/info` tells it: its name there and the reason of the pass. What else is wrong
+        // with it and with the files it names is for [`Loader::audit`]
         if *of == FileKind::Set {
-            let detail = match self.text_of(id).await.map(|text| SetFile::from_yaml(&text)) {
-                Some(Err(error @ ConfigError::Yaml(_))) => Some(error.to_string()),
-                Some(
-                    Ok(_)
-                    | Err(
-                        ConfigError::Read(_)
-                        | ConfigError::SetFileKeys { .. }
-                        | ConfigError::NotSupported { .. }
-                        | ConfigError::Invalid { .. }
-                        | ConfigError::Many(_),
-                    ),
-                )
-                | None => None,
-            };
-            return std::iter::once(problem.reason.clone())
-                .chain(detail)
-                .map(|text| Finding::problem(name, text))
-                .collect();
+            return vec![Finding::problem(name, problem.reason.clone())];
         }
         let owner = problem
             .owner
@@ -284,17 +389,11 @@ impl Loader {
         {
             faults.push(error.to_string());
         } else if problem.kind == ProblemKind::Invalid
-            && let Some(text) = self.text_of(id).await
+            && let Some(text) = self.text_of(*of, id).await
         {
             match of {
-                FileKind::Segments => {
-                    faults.extend(
-                        SegmentsDocument::from_yaml_noting(&text)
-                            .err()
-                            .map(|e| e.to_string()),
-                    );
-                }
-                FileKind::Flags => faults = Self::flag_faults(&text),
+                FileKind::Segments => faults = Self::segments_faults(&text),
+                FileKind::Flags => faults = Self::flag_faults(&text, &problem.reason),
                 FileKind::Set | FileKind::Connection => {}
             }
         }
@@ -307,38 +406,376 @@ impl Loader {
             .collect()
     }
 
-    fn flag_faults(text: &str) -> Vec<String> {
-        let flags = match Flags::from_yaml_noting(text) {
-            Ok((flags, _)) => flags,
-            // the reason of the pass names the flag, this one does not
-            Err(ConfigError::Read(ReadFault::Value { .. })) => return Vec::new(),
-            Err(error) => return vec![error.to_string()],
+    /// Everything wrong with each flag set of this lane, read on its own: a pass stops at the first fault of a flag set
+    /// file and reads nothing that a refused one names. `told` are the named files whose faults the pass has told.
+    async fn audit(&self, told: &BTreeSet<(FileKind, ObjectId)>) -> BTreeSet<Finding> {
+        let mut found = BTreeSet::new();
+        if let Some(block) = &self.cfg.default_set {
+            let entries = |list: &'static str, entries: &[Entry]| {
+                let entries = entries.iter().cloned().enumerate();
+                entries
+                    .map(|(at, entry)| ((list, at), entry))
+                    .collect::<Vec<_>>()
+            };
+            let mut all = entries("flags", &block.sources);
+            all.extend(entries("segments", &block.segments));
+            found.extend(self.named(None, &block.connection, all, told).await);
+        }
+        let refused = self
+            .pass_problems
+            .values()
+            .chain(
+                self.collapsed
+                    .values()
+                    .flatten()
+                    .map(|(_, problem)| problem),
+            )
+            .filter_map(|problem| problem.object.as_ref())
+            .filter(|(of, _)| *of == FileKind::Set)
+            .map(|(_, id)| id);
+        let sets: BTreeSet<&ObjectId> = self.set_files.keys().chain(refused).collect();
+        for set in sets {
+            found.extend(self.audit_set(set, told).await);
+        }
+        found
+    }
+
+    async fn audit_set(
+        &self,
+        set: &ObjectId,
+        told: &BTreeSet<(FileKind, ObjectId)>,
+    ) -> Vec<Finding> {
+        let Some(text) = self.text_of(FileKind::Set, set).await else {
+            return Vec::new();
         };
-        let lines = Flags::lines(text);
-        validate_flag_file(&flags)
+        let file = label(set);
+        let [flags, segments] = SetFile::sound_entries(&text);
+        let entries: Vec<(EntryAt, Entry)> = flags
             .into_iter()
-            .map(|finding| {
-                let what = without_values(&finding.kind);
-                let line = lines
-                    .get(&finding.flag)
-                    .map_or_else(String::new, |line| format!("line {line}: "));
-                format!("{line}{}.{}: {what}", finding.flag, finding.path)
+            .map(|(at, entry)| (("flags", at), entry))
+            .chain(
+                segments
+                    .into_iter()
+                    .map(|(at, entry)| (("segments", at), entry)),
+            )
+            .collect();
+        // each rule that is broken: its key path and what it says; the lines are found once, at the end
+        let mut ruled: Vec<(String, String)> = Vec::new();
+        let mut found = Vec::new();
+        let (fields, unread_keys, unread_flags) = match SetFile::from_yaml(&text) {
+            Ok(fields) => (Some(fields), false, false),
+            Err(error) => {
+                let mut faults = SetFile::read_faults(&text);
+                if faults.is_empty()
+                    && matches!(
+                        error,
+                        ConfigError::Yaml(_) | ConfigError::SetFileKeys { .. }
+                    )
+                {
+                    faults.push(error.to_string());
+                }
+                // by the path a fault starts with: an unknown field lists every name there is
+                let of = |field: &str| {
+                    let path = format!("yaml: {field}");
+                    faults.iter().any(|fault| fault.starts_with(&path))
+                };
+                let (unread, flags) = (of("apiKeys") || of("public"), of("flags"));
+                found.extend(faults.into_iter().map(|f| Finding::problem(&file, f)));
+                (SetFile::partial(&text), unread, flags)
+            }
+        };
+        if let Some(fields) = fields {
+            // semaphore `Consumer.finish`: a flag set needs a flag file, a segments file does not count
+            if fields.flags.is_empty() && !unread_flags {
+                ruled.push(("flags".to_owned(), NO_SOURCE.to_owned()));
+            }
+            for (path, fault) in set_file_rules(&fields, &set.1) {
+                // a rule that only a value that does not decode breaks is not one of the file
+                if unread_keys && matches!(fault, SetFault::Settings(_)) {
+                    continue;
+                }
+                ruled.push((path, fault.into_text()));
+            }
+        }
+        let broken_entries = entry_rules(entries.iter().map(|(at, entry)| (*at, entry)));
+        let mut broken = BTreeSet::new();
+        for (at, reason) in broken_entries {
+            match at {
+                Some(at) => {
+                    broken.insert(at);
+                    let path = format!("{}[{}]", at.0, at.1);
+                    // the key path says the list already
+                    let what = reason
+                        .split_once(": ")
+                        .map_or(reason.as_str(), |(_, what)| what);
+                    ruled.push((path, what.to_owned()));
+                }
+                None => found.push(Finding::problem(&file, reason)),
+            }
+        }
+        // an entry that names nothing sound is itself the fault: nothing is read for it
+        let mut sound = entries;
+        sound.retain(|(at, _)| !broken.contains(at));
+        for (at, entry) in &sound {
+            let connection = named_connection(entry, &set.0);
+            let reason = match self.cfg.unusable.get(connection) {
+                Some(kind) => unusable_reason(connection, kind),
+                None if !self.sources.contains_key(connection) => without_files_reason(connection),
+                None => continue,
+            };
+            ruled.push((format!("{}[{}].connection", at.0, at.1), reason));
+        }
+        // cut before the lines are looked up: each look-up walks the file
+        if ruled.len() > MAX_FAULTS {
+            ruled.truncate(MAX_FAULTS);
+            found.push(Finding::problem(&file, "more faults are not told"));
+        }
+        let lines = SetFile::lines_of(&text, ruled.iter().map(|(path, _)| path.as_str()));
+        found.extend(ruled.into_iter().zip(lines).map(|((path, what), line)| {
+            let line = line.map_or_else(String::new, |line| format!("line {line}: "));
+            Finding::problem(&file, format!("{line}{path}: {what}"))
+        }));
+        found.extend(self.named(Some(set), &set.0, sound, told).await);
+        found
+    }
+
+    /// Every fault and warning of the files that sound entries name, read under the bounds of a load, each once; then
+    /// the definitions of their segments files that no connection can serve.
+    async fn named(
+        &self,
+        set: Option<&ObjectId>,
+        own: &str,
+        entries: Vec<(EntryAt, Entry)>,
+        told: &BTreeSet<(FileKind, ObjectId)>,
+    ) -> Vec<Finding> {
+        let mut found = Vec::new();
+        let mut files: Vec<(FileKind, ObjectId)> = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut prefixes = 0_usize;
+        for ((list, at), entry) in entries.into_iter().take(MAX_SET_ENTRIES) {
+            let of = if list == "flags" {
+                FileKind::Flags
+            } else {
+                FileKind::Segments
+            };
+            let connection = named_connection(&entry, own);
+            let Some(source) = self.sources.get(connection) else {
+                continue;
+            };
+            let keys = if let Some(key) = &entry.key {
+                vec![key.clone()]
+            } else {
+                prefixes = prefixes.saturating_add(1);
+                let Some(mut prefix) = entry.prefix.clone() else {
+                    continue;
+                };
+                if prefixes > MAX_PREFIX_ENTRIES {
+                    continue;
+                }
+                as_folder(&mut prefix);
+                // under the bound of a load: a prefix over it refuses the set, and none of its files is read
+                let listing = || async { source.list_bounded(&prefix, MAX_PREFIX_KEYS).await.0 };
+                let problem = match waited(self.check_waiter.as_ref(), listing).await {
+                    Ok(objects) if objects.len() > MAX_PREFIX_KEYS => {
+                        format!("{list}[{at}]: a prefix holds more than {MAX_PREFIX_KEYS} keys")
+                    }
+                    Ok(objects) => {
+                        // as the relay lists a prefix: no hidden file, nothing that is not named as YAML
+                        let listed = objects.into_iter().map(|object| object.key);
+                        for key in listed.filter(|key| is_listed(key)) {
+                            let id = (connection.to_owned(), key);
+                            if seen.insert((list, id.clone())) {
+                                files.push((of, id));
+                            }
+                        }
+                        continue;
+                    }
+                    Err(error) => format!("{list}[{at}]: a prefix cannot be listed: {error}"),
+                };
+                if let Some(set) = set {
+                    let text = self.text_of(FileKind::Set, set).await.unwrap_or_default();
+                    let path = format!("{list}[{at}]");
+                    let line = SetFile::lines_of(&text, std::iter::once(path.as_str()));
+                    let line = line.into_iter().next().flatten().unwrap_or(1);
+                    let problem = format!("line {line}: {problem}");
+                    found.push(Finding::problem(&label(set), problem));
+                }
+                continue;
+            };
+            for key in keys {
+                let id = (connection.to_owned(), key);
+                if seen.insert((list, id.clone())) {
+                    files.push((of, id));
+                }
+            }
+        }
+        let mut definitions = Vec::new();
+        let mut places = Vec::new();
+        for (of, id) in &files {
+            found.extend(self.named_file(id, *of, set, told).await);
+            if *of == FileKind::Segments
+                && let Some(text) = self.text_of(*of, id).await
+            {
+                for (index, line, definition) in SegmentsDocument::sound_definitions(&text) {
+                    places.push((self.file_of(id), index, line));
+                    definitions.push(definition);
+                }
+            }
+        }
+        found.extend(self.unserved(&definitions, &places));
+        found
+    }
+
+    /// The definitions of one flag set that the relay rejects (semaphore `CheckDynamic`): the first of a name stands.
+    fn unserved(
+        &self,
+        definitions: &[SegmentDefinition],
+        places: &[(String, usize, Option<usize>)],
+    ) -> Vec<Finding> {
+        let Some(setup) = &self.segment_setup else {
+            return Vec::new();
+        };
+        let standing = effective(definitions);
+        definitions
+            .iter()
+            .zip(places)
+            .filter(|(definition, _)| {
+                definition.members.is_none()
+                    && definition
+                        .connection
+                        .as_ref()
+                        .is_some_and(|connection| !setup.serves_dynamic(connection))
+                    && standing
+                        .get(definition.name.as_str())
+                        .is_some_and(|first| std::ptr::eq(*first, *definition))
+            })
+            .map(|(_, (file, index, line))| {
+                let line = line.map_or_else(String::new, |line| format!("line {line}: "));
+                let text = format!(
+                    "{line}segments[{index}].connection: the connection cannot serve this definition"
+                );
+                Finding::problem(file, text)
             })
             .collect()
     }
 
-    /// The warnings of a file that was read.
+    /// Every fault and warning of one file that `set` names, outside the pass.
+    async fn named_file(
+        &self,
+        id: &ObjectId,
+        of: FileKind,
+        set: Option<&ObjectId>,
+        told: &BTreeSet<(FileKind, ObjectId)>,
+    ) -> Vec<Finding> {
+        let faults = if told.contains(&(of, id.clone())) {
+            Vec::new()
+        } else if let Err(error) = require_yaml(&id.1) {
+            vec![error.to_string()]
+        } else {
+            match self.object_of(of, id).await {
+                Ok(object) => Self::faults_of(of, &object.body),
+                Err(error) => vec![unread(&error)],
+            }
+        };
+        let file = self.file_of(id);
+        let owner = set.map_or_else(String::new, |set| {
+            format!(" (named by {})", self.file_of(set))
+        });
+        let mut found: Vec<Finding> = faults
+            .into_iter()
+            .map(|fault| Finding::problem(&file, format!("{fault}{owner}")))
+            .collect();
+        found.extend(self.notes(id, of).await);
+        found
+    }
+
+    /// Every fault of the body of one flag or segments file.
+    fn faults_of(of: FileKind, body: &[u8]) -> Vec<String> {
+        let Some(text) = crate::text::document(body) else {
+            return vec![Refusal::NotUtf8.to_string()];
+        };
+        if of == FileKind::Segments {
+            return Self::segments_faults(&text);
+        }
+        // the reason a load would give for the file
+        let reason = read_flags(body, &[]).err();
+        Self::flag_faults(
+            &text,
+            &reason.map_or_else(String::new, |why| why.to_string()),
+        )
+    }
+
+    /// Every fault of a segments file that does not load.
+    fn segments_faults(text: &str) -> Vec<String> {
+        let Err(error) = SegmentsDocument::from_yaml_noting(text) else {
+            return Vec::new();
+        };
+        let faults = SegmentsDocument::read_faults(text);
+        if faults.is_empty() {
+            vec![error.to_string()]
+        } else {
+            faults
+        }
+    }
+
+    /// The faults of a flag file and the rules its sound flags break. `reason` stands for a file that does not decode
+    /// although no flag of it has a fault of its own.
+    fn flag_faults(text: &str, reason: &str) -> Vec<String> {
+        if let Ok((flags, _)) = Flags::from_yaml_noting(text) {
+            return Self::broken_flags(&flags, text);
+        }
+        let (flags, mut faults) = Flags::read_each(text);
+        if faults.is_empty() {
+            faults.push(reason.to_owned());
+        }
+        faults.extend(Self::broken_flags(&flags, text));
+        faults
+    }
+
+    /// The rules the flags break, [`MAX_FAULTS`] of one flag at most and then a line that says there are more.
+    fn broken_flags(flags: &Flags, text: &str) -> Vec<String> {
+        let mut findings = validate_flag_file(flags);
+        let mut more = Vec::new();
+        let mut of_flag = (String::new(), 0_usize);
+        findings.retain(|finding| {
+            if of_flag.0 != finding.flag {
+                of_flag = (finding.flag.clone(), 0);
+            }
+            of_flag.1 = of_flag.1.saturating_add(1);
+            if of_flag.1 == MAX_FAULTS.saturating_add(1) {
+                more.push(format!("{}: more faults are not told", finding.flag));
+            }
+            of_flag.1 <= MAX_FAULTS
+        });
+        let places = findings
+            .iter()
+            .map(|finding| (finding.flag.as_str(), finding.path.as_str()));
+        let lines = Flags::lines_of(text, places);
+        findings
+            .iter()
+            .zip(lines)
+            .map(|(finding, line)| {
+                let what = without_values(&finding.kind);
+                let line = line.map_or_else(String::new, |line| format!("line {line}: "));
+                format!("{line}{}.{}: {what}", finding.flag, finding.path)
+            })
+            .chain(more)
+            .collect()
+    }
+
+    /// The warnings of a file: its unknown keys, whether it loads or not, and the flags left out.
     async fn notes(&self, id: &ObjectId, of: FileKind) -> Vec<Finding> {
-        let Some(text) = self.text_of(id).await else {
+        let Some(text) = self.text_of(of, id).await else {
             return Vec::new();
         };
         let file = self.file_of(id);
         if of == FileKind::Segments {
-            return SegmentsDocument::from_yaml_noting(&text)
-                .map_or_else(|_| Vec::new(), |(_, keys)| unknown(&file, &keys).collect());
+            let keys = SegmentsDocument::from_yaml_noting(&text)
+                .map_or_else(|_| SegmentsDocument::unknown_of(&text), |(_, keys)| keys);
+            return unknown(&file, &keys).collect();
         }
         let Ok((flags, keys)) = Flags::from_yaml_noting(&text) else {
-            return Vec::new();
+            return unknown(&file, &Flags::unknown_of(&text)).collect();
         };
         let left_out = flags.0.iter().filter(|(_, flag)| {
             flag.span_attributes.as_ref().is_some_and(|lists| {

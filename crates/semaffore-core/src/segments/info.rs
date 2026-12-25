@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use super::{
-    BreakerState, ConnState, FileId, SdkMeta, SegmentConflict, Segments, SnapshotSegment,
-    SnapshotVersion, Store,
+    BreakerState, ConnState, FileId, SdkMeta, SegmentConflict, Segments, SettingMismatch,
+    SnapshotSegment, SnapshotVersion, Store,
 };
 
 /// The segment stores of the connections, by name.
@@ -41,13 +41,17 @@ pub enum VersionSource {
     },
 }
 
-/// One snapshot segment.
+/// One snapshot segment, or one lookup segment with metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnapshotState {
     /// The segment.
     pub name: String,
     /// Where its version comes from.
     pub source: VersionSource,
+    /// The writer settings that differ from the relay's.
+    pub mismatches: Vec<SettingMismatch>,
+    /// The format of its metadata when it is not read, and whether the last read failed.
+    pub unsupported: Option<(String, bool)>,
 }
 
 /// The served dynamic segments of one flag set by state (semaphore `View.Health` and `SnapshotStatus`).
@@ -59,6 +63,8 @@ pub struct SegmentStates {
     pub store_error: usize,
     /// The snapshot segments, by name.
     pub snapshots: Vec<SnapshotState>,
+    /// The lookup segments whose metadata the segment writer recorded something in, by name.
+    pub lookups: Vec<SnapshotState>,
     /// The later definitions of a name that are not loaded.
     pub conflicts: Vec<SegmentConflict>,
 }
@@ -261,6 +267,33 @@ impl Segments {
         lookups.chain(snapshots).map(String::as_str)
     }
 
+    /// semaphore `lookupVersions`: a lookup segment is listed when its metadata says something (`hasSDKMeta`).
+    fn lookup_state(&self, name: &str) -> Option<SnapshotState> {
+        let status = self.meta_of(name);
+        let unsupported = self.of_binding(name, |unit| unit.own_unsupported_of(name));
+        let mismatches = status
+            .as_ref()
+            .map_or_else(Vec::new, |status| self.mismatches(name, &status.meta));
+        let told = unsupported.is_some()
+            || !mismatches.is_empty()
+            || status.as_ref().is_some_and(|status| {
+                status.stale
+                    || status.meta.pending
+                    || status.meta.version.is_some_and(|version| version != 0)
+                    || status.meta.updated_at.is_some()
+                    || status.meta.writer.format.is_some()
+            });
+        told.then(|| SnapshotState {
+            name: name.to_owned(),
+            source: status.map_or(VersionSource::Unversioned, |status| VersionSource::Sdk {
+                meta: status.meta,
+                stale: status.stale,
+            }),
+            mismatches,
+            unsupported,
+        })
+    }
+
     /// The state of the dynamic segments here.
     ///
     /// ```
@@ -274,6 +307,7 @@ impl Segments {
     pub fn info(&self) -> SegmentStates {
         let lookups = self.lookups.values().map(|seg| {
             !seg.state.lookups_failing()
+                && !seg.unsupported.load(Ordering::Acquire)
                 && seg
                     .breaker
                     .as_ref()
@@ -288,6 +322,13 @@ impl Segments {
             .iter()
             .map(|(name, snap)| SnapshotState {
                 name: name.clone(),
+                mismatches: snap
+                    .spec
+                    .meta_key
+                    .as_ref()
+                    .and_then(|_| self.meta_of(name))
+                    .map_or_else(Vec::new, |status| self.mismatches(name, &status.meta)),
+                unsupported: self.of_binding(name, |unit| unit.own_unsupported_of(name)),
                 source: match snap.spec.version {
                     SnapshotVersion::Key(_) => VersionSource::Key,
                     SnapshotVersion::Fixed | SnapshotVersion::Always => snap
@@ -303,7 +344,14 @@ impl Segments {
             })
             .collect();
         snapshots.sort_by(|a, b| a.name.cmp(&b.name));
+        let mut lookups: Vec<SnapshotState> = self
+            .lookups
+            .keys()
+            .filter_map(|name| self.lookup_state(name))
+            .collect();
+        lookups.sort_by(|a, b| a.name.cmp(&b.name));
         SegmentStates {
+            lookups,
             healthy,
             store_error: answers.len().saturating_sub(healthy),
             snapshots,
@@ -327,6 +375,8 @@ pub struct ConnectionCounts {
     pub open: u64,
     /// As [`ConnectionCounts::closed`].
     pub half_open: u64,
+    /// Segments whose metadata format is not read, each name once (semaphore `UnsupportedFormat`).
+    pub unsupported_format: u64,
 }
 
 /// The counts of the dynamic segments of `sets`, by connection name. A segment that several flag sets hold is counted
@@ -343,9 +393,13 @@ pub fn connection_counts<'a>(
 ) -> BTreeMap<String, ConnectionCounts> {
     let mut found: BTreeMap<String, ConnectionCounts> = BTreeMap::new();
     let mut seen = HashSet::new();
+    let mut unsupported: HashSet<(&str, &str)> = HashSet::new();
     for segments in sets {
-        for seg in segments.lookups.values() {
+        for (name, seg) in &segments.lookups {
             let counts = entry(&mut found, &seg.spec.connection, &seg.state);
+            if seg.unsupported.load(Ordering::Acquire) {
+                unsupported.insert((&seg.spec.connection, name));
+            }
             if let Some(breaker) = &seg.breaker
                 && seen.insert(Arc::as_ptr(seg))
             {
@@ -357,8 +411,16 @@ pub fn connection_counts<'a>(
                 *slot = slot.saturating_add(1);
             }
         }
-        for snap in segments.snapshots.values() {
+        for (name, snap) in &segments.snapshots {
             entry(&mut found, &snap.spec.connection, &snap.state);
+            if snap.unsupported.load(Ordering::Acquire) {
+                unsupported.insert((&snap.spec.connection, name));
+            }
+        }
+    }
+    for (connection, _) in unsupported {
+        if let Some(counts) = found.get_mut(connection) {
+            counts.unsupported_format = counts.unsupported_format.saturating_add(1);
         }
     }
     found

@@ -80,10 +80,16 @@ module_tool() {
 }
 
 # files_tool <tool>: a module tool that writes its files itself. They are taken only when it ran, so that a failure half
-# way leaves none for --record to copy.
+# way, of the tool or of the copy, leaves none for --record to copy.
 files_tool() {
-  local out="$work/out-$1"
-  mkdir "$out" && module_tool "$1" "$out" && cp "$out"/* "$new"/
+  local out="$work/out-$1" file
+  mkdir "$out" && module_tool "$1" "$out" || return 1
+  cp "$out"/* "$new"/ && return
+  for file in "$out"/*; do
+    rm -f "$new/${file##*/}"
+  done
+  fail "the files of tools/golden/$1 could not be copied"
+  return 1
 }
 
 # tree_tool <dir> <args>: a tool without a go.mod, run inside the tree
@@ -112,6 +118,13 @@ files_tool data_contract
 for file in segments.jsonl metadata.jsonl usage.jsonl; do
   compare "$root/crates/semaffore-valkey/tests/golden/data_contract/$file" "$new/$file"
 done
+
+# semaphore's own contract vectors, copied beside the rows
+vectors="$tree/sdk/v1/segments/testdata/contract/v1"
+for file in ids.jsonl keys.jsonl meta.jsonl usage.jsonl; do
+  compare "$root/crates/semaffore-valkey/tests/golden/contract/v1/$file" "$vectors/$file"
+done
+
 into "$new/numbers" module_tool numbers
 compare "$rules/go_number_rows.json" "$new/numbers"
 for file in jsonlogic_generated_rows.jsonl jsonlogic_corpus.jsonl jsonlogic_fuzz_rows.jsonl jsonlogic_known_rows.jsonl; do

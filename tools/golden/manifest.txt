@@ -7,6 +7,10 @@ recorded crates/semaffore-config/tests/golden/urls.jsonl urls/main.go
 recorded crates/semaffore-valkey/tests/golden/data_contract/segments.jsonl data_contract/main.go
 recorded crates/semaffore-valkey/tests/golden/data_contract/metadata.jsonl data_contract/main.go
 recorded crates/semaffore-valkey/tests/golden/data_contract/usage.jsonl data_contract/main.go
+recorded crates/semaffore-valkey/tests/golden/contract/v1/ids.jsonl drift.sh
+recorded crates/semaffore-valkey/tests/golden/contract/v1/keys.jsonl drift.sh
+recorded crates/semaffore-valkey/tests/golden/contract/v1/meta.jsonl drift.sh
+recorded crates/semaffore-valkey/tests/golden/contract/v1/usage.jsonl drift.sh
 recorded crates/semaffore-rules/tests/go_number_rows.json numbers/main.go
 recorded crates/semaffore-rules/tests/jsonlogic_generated_rows.jsonl jsonlogic/main.go
 recorded crates/semaffore-rules/tests/jsonlogic_corpus.jsonl jsonlogic/main.go
