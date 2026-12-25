@@ -882,23 +882,7 @@ fn segment_fields(info: &serde_json::Value) -> serde_json::Value {
         "dynamicStates".to_owned(),
         config["flagSets"][0]["segments"]["dynamicStates"].clone(),
     );
-    let mut got = got.into();
-    without_format(&mut got);
-    got
-}
-
-/// Without the metadata format of a snapshot that names none: semaphore says `"format": "1"` and
-/// `"formatUnsupported": false` of it, this relay says neither (#226).
-fn without_format(info: &mut serde_json::Value) {
-    let snapshots = info["dynamicStates"]["snapshots"].as_array_mut();
-    for sdk in snapshots
-        .into_iter()
-        .flatten()
-        .filter_map(|snapshot| snapshot.get_mut("sdk")?.as_object_mut())
-    {
-        sdk.remove("format");
-        sdk.remove("formatUnsupported");
-    }
+    got.into()
 }
 
 /// An OTLP collector double: keeps every byte it is sent and answers each request with 200.
@@ -1074,8 +1058,7 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does()
         let config = dir.path().join("bootstrap.yaml");
         std::fs::write(&config, yaml).unwrap();
         let mut running = Running(relay_process(&config));
-        let mut want: serde_json::Value = serde_json::from_str(case.want).unwrap();
-        without_format(&mut want);
+        let want: serde_json::Value = serde_json::from_str(case.want).unwrap();
         // `heldMembers` and `lookups` are this relay's own: semaphore's `segmentBindings` has no such keys, so the
         // recording is compared without them and they are asserted beside: the members of both snapshots, the shared
         // sets counted once, and the cache of the lookup segment, which nothing has asked
