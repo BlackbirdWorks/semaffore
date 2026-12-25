@@ -1,0 +1,289 @@
+//! The state of the relay as metrics. Every value is read from a counter the relay already keeps, when the metrics are
+//! exported: the request path does nothing for them. Attributes hold names of the configuration only.
+//!
+//! semaphore has these facts in its Prometheus metrics and `/info`; here they go out over OTLP.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use opentelemetry::KeyValue;
+use opentelemetry::metrics::{Meter, MeterProvider as _};
+use semaffore_core::segments::{ConnectionCounts, connection_counts};
+use semaffore_core::state::{Registry, Status};
+use semaffore_eval::Clock;
+
+use crate::RuntimeMetrics;
+
+const FLAG_SET: &str = "semaphore.flagset.name";
+const CONNECTION: &str = "semaphore.segment.connection";
+const SOURCE: &str = "semaphore.flagsource.source";
+
+impl RuntimeMetrics {
+    /// Export the flag source passes, the flag sets served and refused, the rejected reloads, the failed rules, the
+    /// queue of the usage exporter, the segment counts of each connection and the dropped log lines.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+    ///
+    /// # struct Now;
+    /// # impl semaffore_eval::Clock for Now {
+    /// #     fn now(&self) -> jiff::Timestamp { jiff::Timestamp::UNIX_EPOCH }
+    /// # }
+    /// # let settings = Settings {
+    /// #     endpoint: None, service_name: None, sampler: None, skip_paths: Vec::new(),
+    /// #     trusted_caller: false, version: "test".to_owned(), ca_pem: None, variables: Variables::default(),
+    /// # };
+    /// # let runtime = tokio::runtime::Runtime::new().unwrap();
+    /// let metrics = RuntimeMetrics::with_exporter(
+    ///     &settings,
+    ///     InMemoryMetricExporter::default(),
+    ///     None,
+    ///     runtime.handle(),
+    /// )
+    /// .unwrap();
+    /// metrics.observe_relay(
+    ///     &Arc::new(Registry::new()),
+    ///     &Arc::new(Status::new()),
+    ///     Arc::new(Now),
+    /// );
+    /// ```
+    pub fn observe_relay(
+        &self,
+        registry: &Arc<Registry>,
+        status: &Arc<Status>,
+        clock: Arc<dyn Clock + Send + Sync>,
+    ) {
+        let meter = self.meter_provider().meter("semaffore.relay");
+        passes(&meter, status, clock);
+        flag_sets(&meter, status);
+        rules(&meter, registry);
+        usage(&meter, status);
+        segments(&meter, registry);
+        log_lines(&meter, status);
+    }
+}
+
+/// The places are those of the configuration, so the series are two counters and one gauge for each of them, the
+/// `flags` block included.
+fn passes(meter: &Meter, status: &Arc<Status>, clock: Arc<dyn Clock + Send + Sync>) {
+    let read = Arc::clone(status);
+    meter
+        .u64_observable_counter("semaffore.flagsource.passes")
+        .with_unit("{pass}")
+        .with_description(
+            "Passes over each flag source, by whether they read everything of that source",
+        )
+        .with_callback(move |observer| {
+            for source in &read.report().sources {
+                for (result, count) in [("ok", source.passes), ("failed", source.failures)] {
+                    observer.observe(
+                        count,
+                        &[
+                            KeyValue::new("semaphore.flagsource.result", result),
+                            KeyValue::new(SOURCE, source.source.clone()),
+                        ],
+                    );
+                }
+            }
+        })
+        .build();
+    let read = Arc::clone(status);
+    meter
+        .f64_observable_gauge("semaffore.flagsource.last_pass.age")
+        .with_unit("s")
+        .with_description(
+            "Time since the last pass of each source that read all of it; absent before the first",
+        )
+        .with_callback(move |observer| {
+            for source in &read.report().sources {
+                if let Some(last) = source.last_pass {
+                    let age = clock.now().duration_since(last).as_secs_f64();
+                    observer.observe(
+                        age.max(0.0),
+                        &[KeyValue::new(SOURCE, source.source.clone())],
+                    );
+                }
+            }
+        })
+        .build();
+}
+
+fn log_lines(meter: &Meter, status: &Arc<Status>) {
+    let read = Arc::clone(status);
+    meter
+        .u64_observable_counter("semaffore.log.lines.dropped")
+        .with_unit("{line}")
+        .with_description("Log lines dropped because the queue of the log writer was full")
+        .with_callback(move |observer| {
+            if let Some(dropped) = read.dropped_log_lines() {
+                observer.observe(dropped, &[]);
+            }
+        })
+        .build();
+}
+
+fn flag_sets(meter: &Meter, status: &Arc<Status>) {
+    let read = Arc::clone(status);
+    meter
+        .u64_observable_gauge("semaffore.flagsets.served")
+        .with_unit("{flagset}")
+        .with_description("Flag sets that are served")
+        .with_callback(move |observer| observer.observe(wide(read.report().sets.len()), &[]))
+        .build();
+    let read = Arc::clone(status);
+    meter
+        .u64_observable_gauge("semaffore.flagsets.refused")
+        .with_unit("{file}")
+        .with_description("Flag set files that are not usable")
+        .with_callback(move |observer| {
+            observer.observe(wide(read.report().place.invalid_count), &[]);
+        })
+        .build();
+    let read = Arc::clone(status);
+    meter
+        .u64_observable_counter("semaffore.reloads.rejected")
+        .with_unit("{reload}")
+        .with_description("Reloads of the bootstrap file that were rejected")
+        .with_callback(move |observer| observer.observe(read.rejected_reloads().count, &[]))
+        .build();
+}
+
+fn rules(meter: &Meter, registry: &Arc<Registry>) {
+    let log = registry.rule_failure_log();
+    meter
+        .u64_observable_counter("semaffore.rules.failures")
+        .with_unit("{failure}")
+        .with_description("Rule evaluations that failed, by flag set and flag")
+        .with_callback(move |observer| {
+            let failures = log.by_flag();
+            for (set, flag, count) in failures.flags {
+                observer.observe(
+                    count,
+                    &[
+                        KeyValue::new(FLAG_SET, set),
+                        KeyValue::new("semaphore.flag.name", flag),
+                    ],
+                );
+            }
+            if failures.other > 0 {
+                // the overflow series of the OpenTelemetry specification
+                observer.observe(
+                    failures.other,
+                    &[KeyValue::new("otel.metric.overflow", true)],
+                );
+            }
+        })
+        .build();
+}
+
+fn usage(meter: &Meter, status: &Arc<Status>) {
+    let attributes = |name: String, kind: &'static str| {
+        [
+            KeyValue::new("semaphore.exporter.name", name),
+            KeyValue::new("semaphore.exporter.kind", kind),
+        ]
+    };
+    let read = Arc::clone(status);
+    meter
+        .u64_observable_gauge("semaffore.usage.queued")
+        .with_unit("{record}")
+        .with_description("Usage records taken for the exporter and not written yet")
+        .with_callback(move |observer| {
+            if let Some(state) = read.exporter().map(semaffore_core::flush::Flusher::state) {
+                observer.observe(state.queued, &attributes(state.name, state.kind));
+            }
+        })
+        .build();
+    let read = Arc::clone(status);
+    meter
+        .u64_observable_counter("semaffore.usage.lost")
+        .with_unit("{use}")
+        .with_description("Uses the store refused for good, or that were sent and never confirmed")
+        .with_callback(move |observer| {
+            if let Some(state) = read.exporter().map(semaffore_core::flush::Flusher::state) {
+                let lost = u64::try_from(state.usage_lost).unwrap_or(0);
+                observer.observe(lost, &attributes(state.name, state.kind));
+            }
+        })
+        .build();
+}
+
+/// The segment counts by connection, read from the flag sets that are served. No request waits for it.
+fn segment_counts(registry: &Registry) -> BTreeMap<String, ConnectionCounts> {
+    let snapshot = registry.load();
+    connection_counts(snapshot.sets().flat_map(|set| {
+        set.segments
+            .iter()
+            .chain(set.flag_segments.values())
+            .map(|handle| &handle.0)
+    }))
+}
+
+type Count = fn(&ConnectionCounts) -> u64;
+
+fn segments(meter: &Meter, registry: &Arc<Registry>) {
+    let counters: [(&str, &str, &str, Count); 3] = [
+        (
+            "semaffore.segment.lookups",
+            "{lookup}",
+            "Ids looked up in lookup segments",
+            |counts| counts.lookups,
+        ),
+        (
+            "semaffore.segment.cache_hits",
+            "{lookup}",
+            "Lookups answered from the memory of the relay",
+            |counts| counts.cache_hits,
+        ),
+        (
+            "semaffore.segment.store_errors",
+            "{error}",
+            "Failed lookup calls and snapshot pulls",
+            |counts| counts.store_errors,
+        ),
+    ];
+    for (name, unit, description, count) in counters {
+        let read = Arc::clone(registry);
+        meter
+            .u64_observable_counter(name)
+            .with_unit(unit)
+            .with_description(description)
+            .with_callback(move |observer| {
+                for (connection, counts) in segment_counts(&read) {
+                    observer.observe(count(&counts), &[KeyValue::new(CONNECTION, connection)]);
+                }
+            })
+            .build();
+    }
+    let read = Arc::clone(registry);
+    meter
+        .u64_observable_gauge("semaffore.segment.breakers")
+        .with_unit("{segment}")
+        .with_description("Lookup segments by the state of their circuit breaker")
+        .with_callback(move |observer| {
+            for (connection, counts) in segment_counts(&read) {
+                for (state, count) in [
+                    ("closed", counts.closed),
+                    ("open", counts.open),
+                    ("half_open", counts.half_open),
+                ] {
+                    observer.observe(
+                        count,
+                        &[
+                            KeyValue::new(CONNECTION, connection.clone()),
+                            KeyValue::new("semaphore.segment.breaker.state", state),
+                        ],
+                    );
+                }
+            }
+        })
+        .build();
+}
+
+fn wide(count: usize) -> u64 {
+    u64::try_from(count).unwrap_or(u64::MAX)
+}

@@ -236,10 +236,12 @@ impl SegmentsDocument {
 /// How many broken rules of one definition are told.
 const MAX_BROKEN: usize = 20;
 
-/// The broken rules of one definition, in the order of `flagspec.checkSegments`, and whether there are more.
-pub(crate) fn definition_faults(index: usize, seg: &SegmentDefinition) -> (Vec<ConfigError>, bool) {
-    let broken = broken_rules(index, seg, MAX_BROKEN);
-    (broken.list, broken.more)
+impl SegmentDefinition {
+    /// The broken rules of one definition, in the order of `flagspec.checkSegments`, and whether there are more.
+    pub(crate) fn faults(&self, index: usize) -> (Vec<ConfigError>, bool) {
+        let broken = broken_rules(index, self, MAX_BROKEN);
+        (broken.list, broken.more)
+    }
 }
 
 fn broken_rules(index: usize, seg: &SegmentDefinition, cap: usize) -> Broken {
@@ -287,18 +289,24 @@ impl Broken {
     }
 }
 
-/// A file names its kind and version (`flagspec.UnmarshalSegments`). The text as written counts, so a `!!binary`
-/// header is refused.
-pub(crate) fn header_faults([api_version, kind]: &Header) -> impl Iterator<Item = ConfigError> {
-    let kind = (kind.as_deref() != Some("Segments"))
-        .then(|| ConfigError::invalid("kind", "kind must be Segments"));
-    let version = (api_version.as_deref() != Some(API_VERSION))
-        .then(|| ConfigError::invalid("apiVersion", "unsupported apiVersion"));
-    kind.into_iter().chain(version)
+impl SegmentsDocument {
+    /// A file names its kind and version (`flagspec.UnmarshalSegments`). The text as written counts, so a `!!binary`
+    /// header is refused.
+    pub(crate) fn header_faults(
+        [api_version, kind]: &Header,
+    ) -> impl Iterator<Item = ConfigError> + use<> {
+        let kind = (kind.as_deref() != Some("Segments"))
+            .then(|| ConfigError::invalid("kind", "kind must be Segments"));
+        let version = (api_version.as_deref() != Some(API_VERSION))
+            .then(|| ConfigError::invalid("apiVersion", "unsupported apiVersion"));
+        kind.into_iter().chain(version)
+    }
 }
 
 fn require_header(header: &Header) -> Result<(), ConfigError> {
-    header_faults(header).next().map_or(Ok(()), Err)
+    SegmentsDocument::header_faults(header)
+        .next()
+        .map_or(Ok(()), Err)
 }
 
 /// Empty strings are absent keys (semaphore keeps the fields as strings and tests them against `""`).

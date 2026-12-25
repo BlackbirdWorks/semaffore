@@ -734,7 +734,9 @@ fn tell_conflicts(told: &mut BTreeSet<SegmentConflict>, snapshot: &Snapshot) {
     let mut new = affected.iter().filter(|(c, _)| !told.contains(*c));
     for (conflict, sets) in new.by_ref().take(MAX_CONFLICT_LINES) {
         let named = sets.get(..MAX_CONFLICT_SETS).unwrap_or(sets);
-        tracing::warn!(segment = %conflict.name, kept = %conflict.kept, skipped = %conflict.skipped, flagSetCount = sets.len(), flagSets = ?named, "{DEFINED_TWICE}");
+        // a log field holds no list: the value is the JSON text of one
+        let named = serde_json::to_string(named).unwrap_or_default();
+        tracing::warn!(segment = %conflict.name, kept = %conflict.kept, skipped = %conflict.skipped, flagSetCount = sets.len(), flagSets = %named, "{DEFINED_TWICE}");
     }
     let not_listed = new.count();
     if not_listed > 0 {
@@ -1147,6 +1149,34 @@ impl StartCause {
     }
 }
 
+/// Reads the count of the log lines that the writer of the log dropped, for `/info` and the metrics.
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use semaffore_core::state::{LineDrops, Status};
+///
+/// let status = Status::new();
+/// status.set_line_drops(LineDrops::new(Arc::new(|| 3)));
+/// assert_eq!(status.dropped_log_lines(), Some(3));
+/// ```
+#[derive(Clone)]
+pub struct LineDrops(Arc<dyn Fn() -> u64 + Send + Sync>);
+
+impl LineDrops {
+    /// The count that `read` gives.
+    #[must_use]
+    pub fn new(read: Arc<dyn Fn() -> u64 + Send + Sync>) -> Self {
+        Self(read)
+    }
+}
+
+impl std::fmt::Debug for LineDrops {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LineDrops")
+    }
+}
+
 /// Readiness facts, written by the loader and the shutdown, read by the probes.
 #[derive(Debug)]
 pub struct Status {
@@ -1173,6 +1203,7 @@ pub struct Status {
     limits: OnceLock<Vec<RequestLimit>>,
     segment_stores: OnceLock<Stores>,
     exporter: OnceLock<Arc<Flusher>>,
+    line_drops: OnceLock<LineDrops>,
     cache_dir: AtomicBool,
     saves: AtomicU64,
     save_errors: AtomicU64,
@@ -1252,6 +1283,7 @@ impl Default for Status {
             limits: OnceLock::new(),
             segment_stores: OnceLock::new(),
             exporter: OnceLock::new(),
+            line_drops: OnceLock::new(),
             cache_dir: AtomicBool::new(false),
             saves: AtomicU64::new(0),
             save_errors: AtomicU64::new(0),
@@ -1319,6 +1351,17 @@ impl Status {
     #[must_use]
     pub fn segment_stores(&self) -> Option<&Stores> {
         self.segment_stores.get()
+    }
+
+    /// Take the count of the log lines that were dropped; the first one stays.
+    pub fn set_line_drops(&self, drops: LineDrops) {
+        let _ = self.line_drops.set(drops);
+    }
+
+    /// The log lines that were dropped; none for a relay whose log has no such count.
+    #[must_use]
+    pub fn dropped_log_lines(&self) -> Option<u64> {
+        self.line_drops.get().map(|drops| (drops.0)())
     }
 
     /// The usage flusher of the exporter, when there is one.

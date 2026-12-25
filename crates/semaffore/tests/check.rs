@@ -644,15 +644,14 @@ async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
     }
 }
 
-/// Each row: the files, and every line the check writes for them, sorted.
-#[test]
-fn check_tells_every_fault_of_every_file_by_line_and_key() {
-    struct Row {
-        name: &'static str,
-        files: Vec<(&'static str, String)>,
-        code: i32,
-        want: Vec<&'static str>,
-    }
+struct EveryFault {
+    name: &'static str,
+    files: Vec<(&'static str, String)>,
+    code: i32,
+    want: Vec<&'static str>,
+}
+
+fn every_fault_rows() -> Vec<EveryFault> {
     let marker = marker();
     let segments =
         |body: &str| format!("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n{body}");
@@ -669,8 +668,8 @@ fn check_tells_every_fault_of_every_file_by_line_and_key() {
             ("segs.yaml", segments(body)),
         ]
     };
-    let rows = [
-        Row {
+    vec![
+        EveryFault {
             name: "a wrong type in one flag hides no fault of another",
             files: one(
                 "dec:\n  variations: {a: 1}\n  disable: [1]\nunknownvar:\n  variations: {a: 1}\n  defaultRule: {variation: zz}\nbadquery:\n  variations: {a: 1}\n  targeting:\n    - query: a eq\n      variation: a\n  defaultRule: {variation: a}\n",
@@ -682,7 +681,7 @@ fn check_tells_every_fault_of_every_file_by_line_and_key() {
                 "error: flags/a.yaml: line 6: unknownvar.defaultRule: invalid variation: it does not exist (named by flagsets/a.yaml)",
             ],
         },
-        Row {
+        EveryFault {
             name: "a refused variation value hides no fault of another flag",
             files: one(
                 "stamp:\n  variations: {a: 2030-01-01, b: x}\n  defaultRule: {variation: a}\nnodefault:\n  variations: {a: 1}\n",
@@ -693,7 +692,7 @@ fn check_tells_every_fault_of_every_file_by_line_and_key() {
                 r#"error: flags/a.yaml: the object is not valid: 1 problems, first problem: invalid-value, in flags "stamp" (named by flagsets/a.yaml)"#,
             ],
         },
-        Row {
+        EveryFault {
             name: "a decode fault hides no broken rule of a segments file",
             files: with_segments(
                 "  - {name: a, members: text}\n  - {name: BadName, members: [u]}\n  - {name: c, connection: main, mode: sometimes}\n  - name: D\n    members:\n      - u\n      - u\n    lru: 7\n",
@@ -708,7 +707,7 @@ fn check_tells_every_fault_of_every_file_by_line_and_key() {
                 "error: segs.yaml: segments[3].lru: decode error at line 11 (named by flagsets/a.yaml)",
             ],
         },
-        Row {
+        EveryFault {
             name: "a flag set file with several wrong fields, and the files it names",
             files: vec![
                 (
@@ -731,7 +730,7 @@ fn check_tells_every_fault_of_every_file_by_line_and_key() {
                 "error: segs.yaml: line 4: segments[0].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
             ],
         },
-        Row {
+        EveryFault {
             name: "a definition of a connection that is not there",
             files: with_segments("  - {name: beta, connection: typo, mode: lookup}\n"),
             code: 0,
@@ -740,8 +739,14 @@ fn check_tells_every_fault_of_every_file_by_line_and_key() {
                 "warning: segs.yaml: line 4: segments[0].connection: the connection cannot serve this definition",
             ],
         },
-    ];
-    for row in rows {
+    ]
+}
+
+/// Each row: the files, and every line the check writes for them, sorted.
+#[test]
+fn check_tells_every_fault_of_every_file_by_line_and_key() {
+    let marker = marker();
+    for row in every_fault_rows() {
         let dir = tempfile::tempdir().unwrap();
         for (name, text) in &row.files {
             write(dir.path(), name, text);
@@ -1091,7 +1096,14 @@ async fn the_start_names_an_allocator_only_when_it_is_told_one() {
             None => Box::pin(app::run_with(&file, &overrides, &variables, var)).await,
             Some(allocator) => {
                 Box::pin(app::run_announcing(
-                    allocator, &file, &overrides, &variables, var,
+                    &mut app::Program {
+                        allocator: Some(allocator),
+                        log: None,
+                    },
+                    &file,
+                    &overrides,
+                    &variables,
+                    var,
                 ))
                 .await
             }

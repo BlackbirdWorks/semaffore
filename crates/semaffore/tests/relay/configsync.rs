@@ -126,7 +126,7 @@ impl Sync {
                     spread: Spread::new(1),
                     stop: stopped,
                 };
-                run_refreshable(polling, Some(places)).await;
+                Box::pin(run_refreshable(polling, Some(places))).await;
             }));
         } else {
             semaffore_testhelpers::Steps::new(loader).pass().await;

@@ -7,8 +7,10 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use common::{answer, connection, server};
+use semaffore_core::calls::{Call, CallTimer};
 use semaffore_core::ratelimit::{Limit, Monotonic};
 use semaffore_core::source::{MAX_OBJECT_BYTES, ObjectInfo, Source, SourceError, Version};
+use semaffore_core::trace::PassTrace;
 use semaffore_s3::S3Source;
 
 /// The variable that the static credentials of these rows name; any value: the server checks no signature.
@@ -403,4 +405,100 @@ async fn an_endpoint_reaches_the_client_as_the_url_library_read_it() {
             "{name}: {request}"
         );
     }
+}
+
+/// The calls told to the relay's timer, without their durations; its clock moves 5 ms each time it is read.
+#[derive(Debug, Default)]
+struct Told(
+    std::sync::Mutex<Vec<String>>,
+    std::sync::Mutex<Vec<Duration>>,
+    std::sync::atomic::AtomicU32,
+);
+
+impl CallTimer for Told {
+    fn now(&self) -> Duration {
+        Duration::from_millis(5)
+            .saturating_mul(self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+    }
+
+    fn ran(&self, call: &Call<'_>, took: Duration) {
+        self.0.lock().unwrap().push(format!("{call:?}"));
+        self.1.lock().unwrap().push(took);
+    }
+}
+
+/// A server that takes the connection and never answers: the exchange that the request timeout ends is timed, with no
+/// status.
+#[tokio::test]
+async fn an_exchange_that_is_never_answered_is_timed() {
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let told = Arc::new(Told::default());
+    let pass = PassTrace::default();
+    pass.calls().set(Arc::<Told>::clone(&told));
+    let settings = "    timeouts: {request: 200ms}\n    retry: {maxAttempts: 1}\n";
+    let source = source(&format!("http://127.0.0.1:{port}"), settings)
+        .await
+        .with_pass_trace(pass);
+    assert_eq!(
+        source.read("f.json").await.err(),
+        Some(SourceError::failed("timeout"))
+    );
+    assert_eq!(
+        *told.0.lock().unwrap(),
+        [format!(
+            "Http {{ method: \"GET\", status: None, scheme: \"http\", host: \"127.0.0.1\", port: Some({port}) }}"
+        )]
+    );
+}
+
+/// Go `otelhttp` on the transport of the S3 client: each HTTP exchange is timed, a retried one too.
+#[tokio::test]
+async fn each_http_exchange_is_timed() {
+    let steps = vec![answer(500, "", ""), answer(200, "", "{}")];
+    let (endpoint, _requests) = server(steps).await;
+    let told = Arc::new(Told::default());
+    let pass = PassTrace::default();
+    pass.calls().set(Arc::<Told>::clone(&told));
+    let source = source(&endpoint, "").await.with_pass_trace(pass);
+    source.read("f.json").await.unwrap();
+    let port = endpoint.rsplit(':').next().unwrap().trim_end_matches('/');
+    let want = [500, 200].map(|status| {
+        format!(
+            "Http {{ method: \"GET\", status: Some({status}), scheme: \"http\", host: \"127.0.0.1\", port: Some({port}) }}"
+        )
+    });
+    assert_eq!(*told.0.lock().unwrap(), want);
+    // the timer's clock measures, not the clock of the machine
+    assert_eq!(*told.1.lock().unwrap(), [Duration::from_millis(5); 2]);
+}
+
+/// The labels are those of the request as sent (Go `otelhttp`), not those the settings suggest: with virtual-host
+/// addressing the host has the bucket in it.
+#[tokio::test]
+async fn the_host_of_a_timed_exchange_is_the_one_of_its_request() {
+    let (endpoint, _requests) = server(vec![answer(200, "", "{}")]).await;
+    let endpoint = endpoint.replace("127.0.0.1", "localhost");
+    let mut settings = connection(&endpoint, STATIC);
+    settings.path_style = false;
+    // a bucket name of under three characters is always sent in the path
+    settings.bucket = Some("flags".to_owned());
+    let var = |_: &str| Some("any".to_owned());
+    let told = Arc::new(Told::default());
+    let pass = PassTrace::default();
+    pass.calls().set(Arc::<Told>::clone(&told));
+    let source = S3Source::connect("store", &settings, &var)
+        .await
+        .unwrap()
+        .with_pass_trace(pass);
+    // whether the name of the bucket resolves is of this machine; the exchange is timed either way
+    drop(source.read("f.json").await);
+    let told = told.0.lock().unwrap().clone();
+    assert!(
+        !told.is_empty()
+            && told
+                .iter()
+                .all(|call| call.contains("host: \"flags.localhost\"")),
+        "{told:?}"
+    );
 }

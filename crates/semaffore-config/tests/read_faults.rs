@@ -2,6 +2,12 @@
 
 use semaffore_config::{Flags, SegmentsDocument};
 
+struct Case {
+    name: &'static str,
+    told: Vec<String>,
+    last: &'static str,
+}
+
 #[test]
 fn read_faults_of_one_entry_are_bounded_and_say_so() {
     let duplicates = format!(
@@ -12,11 +18,6 @@ fn read_faults_of_one_entry_are_bounded_and_say_so() {
         "f:\n  targeting: [{}]\n",
         vec!["{disable: 7}"; 30].join(", ")
     );
-    struct Case {
-        name: &'static str,
-        told: Vec<String>,
-        last: &'static str,
-    }
     let cases = [
         Case {
             name: "broken rules of a definition",

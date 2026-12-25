@@ -22,7 +22,7 @@ use semaffore_core::segments::{
     CallBound, ConnStates, Due, MetaRead, Normalize, SdkMeta, SegmentSetup, Store, WriterHints,
     meta_key,
 };
-use semaffore_core::state::{Registry, SegmentsHandle, Status};
+use semaffore_core::state::{LineDrops, Registry, SegmentsHandle, Status};
 use semaffore_eval::{Queries, RuleCost, RuleFailure, RuleKind};
 use semaffore_http::server::{AppState, Settings, ops_router};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
@@ -378,4 +378,61 @@ async fn info_shows_the_writer_metadata_of_snapshot_and_lookup_segments() {
         ]),
         "{info}"
     );
+}
+
+/// The last good pass and the last error of each source, and the file of each flag set.
+#[tokio::test]
+async fn each_source_is_told_with_its_passes_and_each_flag_set_with_its_file() {
+    let state = state();
+    let gather = gather(&state, &["a/", "b/"]).with_clock(Some(Arc::new(FixedClock::epoch())));
+    gather.publish(&place("a/"), answer(vec![entry("one", "a/1.yaml")]));
+    let mut failed = answer(Vec::new());
+    failed.incomplete = true;
+    failed.unread = true;
+    failed.listing = Listing::Failed;
+    failed.report.listing_error = Some("cannot list s: source failed: unreachable".to_owned());
+    gather.publish(&place("b/"), failed);
+
+    let (_, info) = get(&state, "/info").await;
+    assert_eq!(
+        info["config"]["flagSources"]["sources"],
+        json!([
+            {"source": "s/a/", "passes": 1, "failures": 0, "lastPass": "1970-01-01T00:00:00Z"},
+            {"source": "s/b/", "passes": 0, "failures": 1, "lastErrorAt": "1970-01-01T00:00:00Z",
+                "lastError": "cannot list s: source failed: unreachable"},
+        ])
+    );
+    assert_eq!(info["config"]["flagSets"][0]["file"], json!("s/a/1.yaml"));
+}
+
+/// A pass that the start bound cut did not read all of its source: no good pass of it.
+#[tokio::test]
+async fn a_pass_cut_at_the_start_bound_is_no_good_pass_of_its_source() {
+    let state = state();
+    let gather = gather(&state, &["a/"]).with_clock(Some(Arc::new(FixedClock::epoch())));
+    let mut cut = answer(Vec::new());
+    cut.report.start_cut = Some(vec![("s".to_owned(), 1)]);
+    gather.publish(&place("a/"), cut);
+    let (_, info) = get(&state, "/info").await;
+    let source = &info["config"]["flagSources"]["sources"][0];
+    assert_eq!(
+        (
+            &source["passes"],
+            &source["failures"],
+            source.get("lastPass")
+        ),
+        (&json!(0), &json!(1), None)
+    );
+}
+
+#[tokio::test]
+async fn the_dropped_log_lines_are_told_by_a_relay_that_counts_them() {
+    let state = state();
+    let (_, info) = get(&state, "/info").await;
+    assert_eq!(info["config"].get("droppedLogLines"), None);
+
+    state.status.set_line_drops(LineDrops::new(Arc::new(|| 12)));
+
+    let (_, info) = get(&state, "/info").await;
+    assert_eq!(info["config"]["droppedLogLines"], 12);
 }

@@ -7124,7 +7124,8 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
     assert!(
         sources
             .keys()
-            .all(|key| model["FlagSourceInfo"].contains(key))
+            // `sources` is an addition of this relay
+            .all(|key| key == "sources" || model["FlagSourceInfo"].contains(key))
     );
 
     a.put("g.yaml", &ONE.replace("one:", "other:"));

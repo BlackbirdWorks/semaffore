@@ -7,6 +7,7 @@
 //! every flag set and every load, so nothing is held for each flag. The request path reads nothing here when no rule
 //! failed.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -18,19 +19,57 @@ use crate::ratelimit::{Elapsed, Monotonic};
 /// How many failures are told in one second.
 const BUDGET: u32 = 5;
 
+/// The most flags whose failures are counted on their own, so that the series of the metric stay bounded.
+pub const MAX_FLAG_SERIES: usize = 100;
+
 /// The second that is running: when it started, the lines told in it and the failures left out of it.
 #[derive(Debug, Default)]
 struct Window {
     start: Option<Duration>,
     used: u32,
     dropped: u64,
+    /// The failures of each flag, by flag set; at most [`MAX_FLAG_SERIES`] flags.
+    flags: BTreeMap<String, BTreeMap<String, u64>>,
+    series: usize,
+    /// The failures of the flags over the cap.
+    other: u64,
+}
+
+impl Window {
+    fn count(&mut self, flag_set: &str, flag: &str) {
+        if let Some(count) = self
+            .flags
+            .get_mut(flag_set)
+            .and_then(|set| set.get_mut(flag))
+        {
+            *count = count.saturating_add(1);
+        } else if self.series < MAX_FLAG_SERIES {
+            self.series = self.series.saturating_add(1);
+            self.flags
+                .entry(flag_set.to_owned())
+                .or_default()
+                .insert(flag.to_owned(), 1);
+        } else {
+            self.other = self.other.saturating_add(1);
+        }
+    }
+}
+
+/// The failures of each flag, as of now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FlagFailures {
+    /// Flag set, flag and its failures, in name order.
+    pub flags: Vec<(String, String, u64)>,
+    /// The failures of the flags over the cap of [`MAX_FLAG_SERIES`].
+    pub other: u64,
 }
 
 /// The budget of the lines about failed rules, and the counter of all failures.
 pub struct RuleFailureLog {
     counter: Arc<AtomicU64>,
     clock: Arc<dyn Elapsed>,
-    // touched only by a failing evaluation; the lock keeps the count of a second exact at its turn
+    // touched only by a failing evaluation (and the metric export); the lock keeps the count of a second exact at its
+    // turn
     window: Mutex<Window>,
     // one past the second of the last line about a costly rule: no lock, as a caller can make a rule costly at will
     costly_told: AtomicU64,
@@ -112,8 +151,9 @@ impl RuleFailureLog {
     }
 
     /// Whether a failure now may be told, and how many the second before left out (semaphore `failureBudget.admit`).
-    fn admit(&self) -> Option<u64> {
+    fn admit(&self, flag_set: &str, flag: &str) -> Option<u64> {
         let mut window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+        window.count(flag_set, flag);
         let now = self.clock.elapsed();
         let new_second = window
             .start
@@ -135,6 +175,30 @@ impl RuleFailureLog {
         admitted.then_some(left)
     }
 
+    /// The failures of each flag since the start.
+    ///
+    /// ```
+    /// use semaffore_core::rulefail::RuleFailureLog;
+    ///
+    /// assert!(RuleFailureLog::default().by_flag().flags.is_empty());
+    /// ```
+    #[must_use]
+    pub fn by_flag(&self) -> FlagFailures {
+        let window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+        FlagFailures {
+            flags: window
+                .flags
+                .iter()
+                .flat_map(|(set, flags)| {
+                    flags
+                        .iter()
+                        .map(|(flag, count)| (set.clone(), flag.clone(), *count))
+                })
+                .collect(),
+            other: window.other,
+        }
+    }
+
     /// Count the failures of one evaluation and tell those the budget admits. Nothing happens for no failure. The line
     /// names the place only: never the targeting key, an attribute or the rule document.
     pub fn note(&self, flag_set: &str, flag: &str, failures: &[RuleFailure]) {
@@ -143,7 +207,7 @@ impl RuleFailureLog {
             if failure.limit {
                 self.over_budget.fetch_add(1, Ordering::Relaxed);
             }
-            let Some(left) = self.admit() else {
+            let Some(left) = self.admit(flag_set, flag) else {
                 continue;
             };
             let suppressed = (left > 0).then_some(left);

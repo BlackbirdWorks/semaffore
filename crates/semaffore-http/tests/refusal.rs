@@ -365,9 +365,10 @@ mod rows {
         stop(server).await;
     }
 
-    /// A flood of refusals writes no log line, at any level down to trace.
+    /// A flood of refusals writes nothing above debug: one access log line each at that level, without the key (Go
+    /// `requestLevel`).
     #[tokio::test]
-    async fn refusals_write_no_log_line() {
+    async fn refusals_write_debug_access_lines_only() {
         let logs = capture_all_logs();
         let relay = relay();
         let wrong = decoded(WRONG);
@@ -378,10 +379,15 @@ mod rows {
                 assert_eq!(status, StatusCode::UNAUTHORIZED);
             }
         }
-        assert_eq!(logs.text(), "");
-        // a capture that receives nothing would pass the assertion above
-        tracing::trace!("capture alive");
-        assert_eq!(logs.lines_with("capture alive"), 1);
+        let text = logs.text();
+        assert_eq!(
+            (
+                text.lines().count(),
+                logs.lines_with("DEBUG semaffore_http::access: ")
+            ),
+            (150, 150)
+        );
+        assert!(!text.contains(&wrong));
     }
 
     /// One flag set with a key of its own and a key that the admin keys may hold too.

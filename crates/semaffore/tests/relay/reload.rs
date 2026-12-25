@@ -2524,14 +2524,17 @@ async fn unknown_keys_of_a_segments_file_are_told_once() {
         "kind=\"segments\"".to_owned(),
         "count=4".to_owned(),
         format!(
-            "fields={:?}",
-            [
-                "extra",
-                "segments[0].onEror",
-                "segments[1].aa",
-                "segments[1].zed"
-            ]
-            .map(|path| format!("f-81015e1935ba-a2de205e/{path}"))
+            "fields={}",
+            serde_json::to_string(
+                &[
+                    "extra",
+                    "segments[0].onEror",
+                    "segments[1].aa",
+                    "segments[1].zed"
+                ]
+                .map(|path| format!("f-81015e1935ba-a2de205e/{path}"))
+            )
+            .unwrap()
         ),
     ] {
         assert!(lines[0].contains(&piece), "{piece}: {}", lines[0]);

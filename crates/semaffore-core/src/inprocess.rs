@@ -305,6 +305,28 @@ impl std::fmt::Debug for Configuration {
     }
 }
 
+/// How many flags of `set` the flag configuration gives disabled (semaphore `inProcessRefusedCount`): their segments
+/// cannot be written into the rules, or they hold an integer outside the 32-bit range.
+pub(crate) fn refused_count(set: &FlagSetState, shown: &InProcess) -> usize {
+    let held = Held::now(set, Some(&shown.limits));
+    let segments = set.segments.as_ref().map(|handle| &handle.0);
+    let mut inliner = segments.map(|segments| Inliner::new(segments, &held, &shown.limits));
+    let refused = set.flags.iter().filter(|(key, prepared)| {
+        let flag = prepared.flag();
+        if wide_refusal(flag).is_some() {
+            return true;
+        }
+        set.segment_names(key).is_some_and(|names| {
+            let used = SegmentUse::new(names, set.segments_of(key), set.api_keys.is_empty());
+            used.fixed.is_some()
+                || inliner
+                    .as_mut()
+                    .is_none_or(|inliner| inliner.write(flag).is_err())
+        })
+    });
+    refused.count()
+}
+
 /// The two last members a flag with segments has.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

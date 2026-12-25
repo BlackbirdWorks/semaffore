@@ -221,6 +221,99 @@ server:
 - semaphore has no such key, and neither has an older version of this relay: both refuse a file that uses it. Remove the
   key before you go back.
 
+## Logs
+
+The relay writes its log on standard error. `observability.logging.level` is `debug`, `info` (default), `warn` or
+`error`. `observability.logging.format` is `json` (default) or `text`. The variables `SEMAPHORE_LOG_LEVEL` and
+`SEMAPHORE_LOG_FORMAT` take the same values and win over the file; another value refuses the start with a line that
+names the variable. The level is that of the relay's own lines: libraries stay at `warn` or `error`. `RUST_LOG` is not
+read.
+
+The lines are those of the stock formatters of `tracing-subscriber`, written by the stock non-blocking writer of
+`tracing-appender`: a thread that logs puts its line in a queue of 16,384 lines and a thread of its own writes it, so no
+request waits for the reader of standard error. **Lines can be dropped.** When the reader stalls or is too slow and the
+queue is full, a new line is dropped; `config.droppedLogLines` of `/info` and the counter `semaffore.log.lines.dropped`
+count them. A stop writes what is queued and waits about a second at most for the reader. Lines that are still queued
+are lost when the reader stalls at the stop, and when the process is killed or aborts. semaphore does not drop: its
+writes wait for the reader.
+
+- `json` writes one object a line: `timestamp` (UTC, RFC 3339), `level`, the fields of the line with `message`,
+  `target`, and, inside a traced request, a usage flush or a flag source pass or check, `span` with `trace_id` and `span_id`.
+- `text` writes the time, the level, the span with its IDs, the target, the message, then `key=value` fields.
+- A list (the flag sets of a segment name defined twice) is a string that holds a JSON array: a log field holds no list.
+
+| This relay | semaphore |
+|---|---|
+| `timestamp`, RFC 3339 | `ts`, seconds since the epoch |
+| `message` | `msg` |
+| `target`, the module | `caller`, file and line |
+| `level` in upper case | lower case |
+| `span.trace_id`, `span.span_id` (also `span.name`) | `trace_id`, `span_id` |
+| a list is a string of a JSON array | an array |
+| `text`: the text format of the library | logfmt |
+
+- A lookup id over `segments.resolver.maxIdBytes` is warned of at most once a minute for each segment, and a segment
+  that is missing in the store with `missingKey: unknown` once when it is found missing and once when it is back
+  (lookup mode). The lines name the segment, never an id.
+
+Each change of what is served writes one `info` line, `runtime reload`, with semaphore's names: `outcome`, `code`,
+`generation`, `snapshot`, `flagsets.created`, `.updated`, `.deleted`, the same three of `flags`, `objects.ok`, `.stale`,
+`.missing`, `.pending`, `.invalid`, `rejected` and `duration` (a text such as `12ms`). `objects.missing` and
+`snapshot` is the generation, as in `/info`. The `objects` counts are of files: `.stale` cannot be read again and
+`.invalid` was refused (in both cases the last good content, if any, is served), `.missing` was never read, `.ok` are
+the others that are served; `.pending` is always 0 here. A pass that changes nothing writes no such line.
+
+With in-process evaluation on, a change is followed by semaphore's `warn` line when flags of the flag sets that changed
+are served disabled to in-process providers: `flags_in_reloaded_flag_sets` (their number) and `metadata`.
+
+### Access log
+
+One line for each request, on both listeners. The fields are `method`, `route` (the route template, never the path;
+`/` for a request that no route serves), `status`, `latency`, `size` (the response body, 0 when its length is not known
+in advance) and, for a failed request, `error` (the status text, or `panic recovered`). No key, flag key, id, query,
+header value or client address is in it. A refused key (401) has no `error`, as in semaphore. The messages are `Success`, `Redirection`, `Client error` and `Server error`.
+
+| Answer | Level |
+|---|---|
+| 5xx | `error` |
+| 4xx, also an unknown flag | `warn` |
+| 401, a 404 of a path with no route, a client that went away (499), anything below 400 | `debug` |
+
+`/health`, `/livez`, `/readyz`, `/startupz`, `/info` and `/metrics` are logged only with the `debug` level on; with it
+on they have the level of their status, as in semaphore.
+
+## Metrics of the relay's state
+
+With OpenTelemetry metrics on, these go out with the process and runtime metrics. They are read from counters when
+the metrics are exported; requests only add to counters. Attributes hold names of the configuration only.
+
+| Name | Kind | Unit | Attributes | Meaning |
+|---|---|---|---|---|
+| `semaffore.flagsource.passes` | counter | `{pass}` | `semaphore.flagsource.source`, `semaphore.flagsource.result` (`ok`, `failed`) | Passes over each flag source, by whether they read everything of it |
+| `semaffore.flagsource.last_pass.age` | gauge | `s` | `semaphore.flagsource.source` | Time since the last pass of the source that read all of it; absent before the first |
+| `semaffore.flagsets.served` | gauge | `{flagset}` | | Flag sets that are served |
+| `semaffore.flagsets.refused` | gauge | `{file}` | | Flag set files that are not usable |
+| `semaffore.reloads.rejected` | counter | `{reload}` | | Rejected reloads of the bootstrap file |
+| `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Failed rule evaluations; the first 100 flags that failed since the start have a series each (a flag that a reload removes keeps its own until a restart), the others share `otel.metric.overflow=true` |
+| `semaffore.usage.queued` | gauge | `{record}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Usage records not written yet |
+| `semaffore.usage.lost` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses refused for good, or sent and never confirmed |
+| `semaffore.segment.lookups` | counter | `{lookup}` | `semaphore.segment.connection` | Ids looked up in lookup segments |
+| `semaffore.segment.cache_hits` | counter | `{lookup}` | `semaphore.segment.connection` | Those answered from the memory of the relay |
+| `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookup calls and snapshot pulls; not the failed background reads of held sets |
+| `semaffore.log.lines.dropped` | counter | `{line}` | | Log lines dropped because the queue of the log writer was full |
+| `semaffore.segment.breakers` | gauge | `{segment}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state` (`closed`, `open`, `half_open`) | Lookup segments by the state of their circuit breaker |
+
+A segment that several flag sets hold is counted once. The three counters are kept by the connection, so a reload does
+not reset them; a lookup adds one to them as it is answered, and nothing else is done for the metrics on a request.
+
+The calls to the stores are timed under the names of semaphore's client libraries, also with traces off:
+
+| Name | Kind | Unit | Attributes | Meaning |
+|---|---|---|---|---|
+| `http.client.request.duration` | histogram | `s` | `http.request.method`, `url.scheme`, `server.address`, `server.port` (when the endpoint writes one), `http.response.status_code` (when there is an answer) | Each HTTP exchange with S3 |
+| `valkey_command_duration_seconds` | histogram | `s` | | Each command or pipeline of the Valkey segment store and the usage exporter |
+| `valkey_command_errors` | counter | | | Those that ended with an error |
+
 ## Non-goals
 
 - JSON and TOML documents, other connection types, other retriever and exporter kinds, notifiers, streams.
@@ -249,6 +342,16 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 
 ## Known differences
 
+- The access log has fewer fields than semaphore's: no `remote_ip`, `host`, `request` (path and query), `user_agent`
+  or `request_id`. It names the route template instead. A method that is not a standard one is written `_OTHER`.
+- A log line can be dropped when standard error is not read fast enough (see Logs); semaphore waits instead.
+- semaphore also writes the line of the flags refused to in-process providers when a snapshot segment gets other
+  members. This relay makes those forms when a provider asks, and writes the line after a change of the files only.
+- The log lines are those of `tracing-subscriber`, so their keys, levels and `text` format differ (see Logs).
+- `droppedLogLines`, `flagSources.sources` of `/info` (`source`, `passes`, `failures`, `lastPass`, `lastErrorAt`, `lastError` of each
+  configured place) and `flagSets[].file` (the flag set file, none for the set of the `flags` block) are additions of
+  this relay.
+- semaphore has no OpenTelemetry metrics of its own state; the metrics above are an addition of this relay.
 - A segment name defined twice: the released semaphore takes the later of two files and refuses a file that defines a
   name twice; here the first definition stands and the flag set is served, as on semaphore `main` (see Segments;
   semaphore pull request 856, not yet in a release).

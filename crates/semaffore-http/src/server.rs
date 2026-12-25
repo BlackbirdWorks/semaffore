@@ -13,6 +13,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::Router;
+use axum::body::HttpBody as _;
 use axum::extract::{Request, State};
 use axum::http::{HeaderName, HeaderValue, Method, StatusCode, Version, header};
 use axum::middleware::{self, Next};
@@ -23,7 +24,9 @@ use futures_util::future::Either;
 use semaffore_eval::Clock;
 use serde::Serialize;
 use tower_service::Service;
+use tracing::Instrument as _;
 
+use crate::access::{self, Line, Port};
 use crate::auth::{Admitted, Refusal};
 use crate::cleanpath;
 use crate::collect::{self, COLLECT};
@@ -39,10 +42,11 @@ use crate::streams::{self, StreamGate, StreamRefusal};
 use crate::tls::{CertRegistry, ListenerInfo};
 use semaffore_core::events::EventIntake;
 use semaffore_core::inprocess::{Builds, InProcess};
-use semaffore_core::ratelimit::Elapsed;
+use semaffore_core::ratelimit::{Elapsed, Monotonic};
 use semaffore_core::refresh::ConfigCheck;
 use semaffore_core::state::Snapshot;
 use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_core::trace::{Trace, ids_span};
 use semaffore_core::usage::UsageLedger;
 use semaffore_stream::limiter::Limiter;
 
@@ -143,6 +147,22 @@ fn awaits_snapshots(state: &AppState, snapshot: &Snapshot) -> bool {
         }
 }
 
+/// The clock of the `latency` of the access log.
+#[derive(Clone)]
+pub struct AccessClock(pub Arc<dyn Elapsed>);
+
+impl std::fmt::Debug for AccessClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AccessClock")
+    }
+}
+
+impl Default for AccessClock {
+    fn default() -> Self {
+        Self(Arc::new(Monotonic::start()))
+    }
+}
+
 /// The settings of the server.
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -195,6 +215,8 @@ pub struct Settings {
     /// The owner of the builds of the flag change and flag configuration answers, which run beside the requests: the
     /// stop of the relay waits for them.
     pub builds: Builds,
+    /// The clock of the `latency` of the access log.
+    pub access_clock: AccessClock,
 }
 
 /// The connections of the listeners, by role.
@@ -261,6 +283,7 @@ impl Default for Settings {
             connections: ListenerConnections::default(),
             in_process: None,
             builds: Builds::default(),
+            access_clock: AccessClock::default(),
         }
     }
 }
@@ -298,6 +321,8 @@ struct Shared {
     streams: Option<StreamGate>,
     /// The flag configuration route is there.
     configuration: bool,
+    /// The clock of the `latency` of the access log.
+    clock: Arc<dyn Elapsed>,
 }
 
 /// Why the main port refuses a request ahead of the router.
@@ -414,6 +439,7 @@ impl Shared {
             registry: None,
             streams: None,
             configuration: settings.in_process.is_some(),
+            clock: Arc::clone(&settings.access_clock.0),
             version: settings
                 .version_header
                 .then(|| HeaderValue::from_str(&settings.version).ok())
@@ -506,6 +532,33 @@ impl<S> MainService<S> {
     }
 }
 
+/// The line of a routed request: written with the answer, or, when the request is dropped with no answer (the client
+/// went away), at the debug level.
+struct Pending {
+    line: Option<Line>,
+    clock: Arc<dyn Elapsed>,
+}
+
+impl Drop for Pending {
+    fn drop(&mut self) {
+        if let Some(line) = self.line.take() {
+            line.write(self.clock.elapsed(), access::CLIENT_CLOSED, 0, None);
+        }
+    }
+}
+
+/// Write the access log line of an answer.
+fn told(line: &Line, clock: &dyn Elapsed, response: &Response) {
+    let status = response.status();
+    let error = if response.extensions().get::<Panicked>().is_some() {
+        Some("panic recovered")
+    } else {
+        access::class_of(status)
+    };
+    let size = response.body().size_hint().exact().unwrap_or(0);
+    line.write(clock.elapsed(), status.as_u16(), size, error);
+}
+
 /// Whether an HTTP/1 request announces a body. HTTP/2 has no `Connection` header: its stream is reset.
 fn has_body(request: &Request) -> bool {
     let headers = request.headers();
@@ -541,27 +594,66 @@ where
         let cors = cors::of(request.headers(), request.method());
         // read before the request moves into the router
         let unread_body = has_body(&request);
+        // with debug off a refused key writes no line, so nothing is read or built for one ahead of the check
+        let detailed = access::detailed();
+        let begun = detailed.then(|| self.shared.clock.elapsed());
+        let shared = &self.shared;
+        let started = || begun.unwrap_or_else(|| shared.clock.elapsed());
+        let mut line = None;
+        // the IDs of the lines of this request, when it is traced: made only once it is known to write one, so that a
+        // refused key builds no span
+        let trace_link = request.extensions().get::<Trace>().and_then(Trace::link);
+        let mut traced = None;
+        let port = Port::Main {
+            configuration: shared.configuration,
+        };
         // the panic catch of the main port (semaphore's recovery middleware): a handler that panics, while it is called or
         // while its future runs, becomes a 500 under the headers below and the process keeps serving
         let routed = match &cors {
-            cors::Request::Preflight(answer) => Routed::Answered(answer.respond()),
+            cors::Request::Preflight(answer) => {
+                let response = answer.respond();
+                // a refused preflight is a warning
+                if detailed || response.status().is_client_error() {
+                    line = Some(Line::of(&request, started(), port));
+                }
+                Routed::Answered(response)
+            }
             cors::Request::None | cors::Request::Simple => {
                 std::panic::catch_unwind(AssertUnwindSafe(|| {
                     match self.shared.admit(&mut request) {
-                        Ok(()) => Routed::Future(self.inner.call(request)),
-                        Err(Refused::Evaluation(refusal)) => {
-                            Routed::Answered(ofrep::refused(refusal))
+                        Ok(()) => {
+                            line = Some(Line::of(&request, started(), port));
+                            let id_span = traced.insert(ids_span(trace_link));
+                            Routed::Future(id_span.in_scope(|| self.inner.call(request)))
                         }
-                        Err(Refused::Stream(refusal)) => Routed::Stream(refusal),
+                        Err(Refused::Evaluation(refusal)) => {
+                            let response = ofrep::refused(refusal);
+                            if detailed || response.status() != StatusCode::UNAUTHORIZED {
+                                line = Some(Line::of(&request, started(), port));
+                            }
+                            Routed::Answered(response)
+                        }
+                        Err(Refused::Stream(refusal)) => {
+                            line = Some(Line::of(&request, started(), port));
+                            Routed::Stream(refusal)
+                        }
                     }
                 }))
                 .unwrap_or(Routed::Panicked)
             }
         };
+        // every line logged while the request runs, is answered or is dropped carries the IDs
+        let written = line.is_some() || matches!(routed, Routed::Panicked | Routed::Future(_));
+        let ids = traced
+            .or_else(|| written.then(|| ids_span(trace_link)))
+            .unwrap_or_else(tracing::Span::none);
         let future = match routed {
             Routed::Answered(mut response) => {
                 self.shared
                     .finish(&mut response, &cors, health, unread_body);
+                if let Some(line) = &line {
+                    ids.in_scope(|| told(line, shared.clock.as_ref(), &response));
+                }
                 return Either::Left(ready(Ok(response)));
             }
             Routed::Stream(refusal) => {
@@ -569,13 +661,20 @@ where
                 self.shared
                     .finish(&mut response, &cors, health, unread_body);
                 refusal.after(&mut response);
+                if let Some(line) = &line {
+                    ids.in_scope(|| told(line, shared.clock.as_ref(), &response));
+                }
                 return Either::Left(ready(Ok(response)));
             }
             Routed::Panicked => None,
             Routed::Future(future) => Some(future),
         };
-        let shared = Arc::clone(&self.shared);
-        Either::Right(Box::pin(async move {
+        let mut pending = Pending {
+            line,
+            clock: Arc::clone(&shared.clock),
+        };
+        let shared = Arc::clone(shared);
+        let answered = async move {
             let mut response = match future {
                 Some(future) => match AssertUnwindSafe(future).catch_unwind().await {
                     Ok(Ok(response)) => response,
@@ -585,8 +684,12 @@ where
                 None => panic_response(),
             };
             shared.finish(&mut response, &cors, health, unread_body);
+            if let Some(line) = pending.line.take() {
+                told(&line, shared.clock.as_ref(), &response);
+            }
             Ok(response)
-        }))
+        };
+        Either::Right(Box::pin(answered.instrument(ids)))
     }
 }
 
@@ -901,11 +1004,9 @@ async fn ops_panic_catch(request: Request, next: Next) -> Response {
 /// Version and `nosniff` headers of the ops port (no CORS, no `Vary`: the ops routes need no key).
 async fn ops_headers_layer(
     State(state): State<AppState>,
-    mut request: Request,
+    request: Request,
     next: Next,
 ) -> Response {
-    // outside the router of the routes, which therefore matches the cleaned path
-    cleanpath::rewrite(&mut request);
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     // axum adds `Allow` to a wrong-method answer; semaphore answers 404 there and sends none
@@ -1017,11 +1118,36 @@ pub fn ops_router(state: AppState) -> Router {
     ops_service(inner, state)
 }
 
+/// The access log of the ops listener, the same as the one of the main port.
+async fn ops_access_layer(
+    State(state): State<AppState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    // before the line and before the router of the routes, which both see the cleaned path
+    cleanpath::rewrite(&mut request);
+    let clock = Arc::clone(&state.settings.access_clock.0);
+    let line = Line::of(&request, clock.elapsed(), Port::Ops);
+    let mut pending = Pending {
+        line: Some(line),
+        clock,
+    };
+    let response = next.run(request).await;
+    if let Some(line) = pending.line.take() {
+        told(&line, pending.clock.as_ref(), &response);
+    }
+    response
+}
+
 /// `routes` under the headers and the panic catch of the ops port. [`ops_router`] uses it; a test may wrap routes of
 /// its own.
 pub fn ops_service(routes: Router, state: AppState) -> Router {
     Router::new()
         .fallback_service(routes)
         .layer(middleware::from_fn(ops_panic_catch))
-        .layer(middleware::from_fn_with_state(state, ops_headers_layer))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            ops_headers_layer,
+        ))
+        .layer(middleware::from_fn_with_state(state, ops_access_layer))
 }

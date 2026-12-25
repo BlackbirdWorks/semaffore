@@ -9,7 +9,7 @@ use yaml_serde::Value;
 use crate::Header;
 use crate::date::UtcTime;
 use crate::error::ConfigError;
-use crate::segments::{self, SegmentDefinition, SegmentsDocument};
+use crate::segments::{SegmentDefinition, SegmentsDocument};
 mod events;
 mod json;
 mod yamltree;
@@ -554,7 +554,7 @@ fn definition_rules(
         .map(|(_, field)| field.split(['.', '[']).next().unwrap_or(field))
         .collect();
     let lost = |field: &str| refused.contains(&field);
-    let (rules, more) = segments::definition_faults(index, definition);
+    let (rules, more) = definition.faults(index);
     let mut lines: Vec<String> = rules
         .into_iter()
         .filter_map(|error| {
@@ -644,7 +644,7 @@ impl SegmentsDocument {
                 *value = None;
             }
         }
-        for error in segments::header_faults(&header) {
+        for error in Self::header_faults(&header) {
             let ConfigError::Invalid { path, .. } = &error else {
                 continue;
             };
