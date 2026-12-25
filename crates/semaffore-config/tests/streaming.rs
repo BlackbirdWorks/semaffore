@@ -312,6 +312,27 @@ fn a_value_that_does_not_read_is_told_in_the_words_of_semaphore() {
     }
 }
 
+/// A size that is not applied here is refused where semaphore refuses it.
+#[test]
+fn the_size_in_flight_that_is_not_applied_is_still_checked() {
+    const UNTEXT: &str = "invalid size: write it as a string such as \"64KiB\"";
+    const SIZE: &str =
+        "invalid size: expected a size such as \"64KiB\", with a fraction only above the byte";
+    for (value, reason) in [
+        ("banana", SIZE),
+        ("100", UNTEXT),
+        ("-1", UNTEXT),
+        ("-1MiB", SIZE),
+        ("\"0.5B\"", SIZE),
+        ("1PiB", SIZE),
+        ("9000000TiB", SIZE),
+    ] {
+        let server = format!("  collector: {{maxInFlightSize: {value}}}");
+        let want = vec![format!("yaml: server.collector.maxInFlightSize: {reason}")];
+        assert_eq!(refusals(&server), want, "{value}");
+    }
+}
+
 /// The walker of semaphore tells every fault of the file at once, in the order of the file.
 #[test]
 fn every_value_that_does_not_read_is_told_at_once() {
@@ -491,7 +512,7 @@ fn the_defaults_and_the_given_values() {
         ),
         (
             "zero is the default of the collector",
-            "  collector: {maxBodySize: 0B, maxEvents: 0}",
+            "  collector: {maxBodySize: 0B, maxEvents: 0, maxInFlightSize: 0B}",
             defaults(),
         ),
         (
@@ -527,7 +548,7 @@ fn the_defaults_and_the_given_values() {
         ),
         (
             "all given",
-            "  streams: {sse: false, reconnectMin: 2s, reconnectMax: 30s}\n  collector: {maxBodySize: 32MiB, maxEvents: 5}",
+            "  streams: {sse: false, reconnectMin: 2s, reconnectMax: 30s}\n  collector: {maxBodySize: 32MiB, maxEvents: 5, maxInFlightSize: 1.5GiB}",
             Limits {
                 on: (false, true),
                 window: (Duration::from_secs(2), Duration::from_secs(30)),

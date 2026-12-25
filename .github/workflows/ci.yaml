@@ -294,9 +294,9 @@ jobs:
           require-checksum: "true"
       - name: Pull the images
         run: |
-          # semaphore v1.15.0, gopherstack 1.10.4 and valkey 9.1, by digest
+          # semaphore v1.16.0, gopherstack 1.10.4 and valkey 9.1, by digest
           toolkit docker pull --fail-on-error \
-            ghcr.io/blackbirdworks/semaphore@sha256:d610110b56daf391af9ac65ae1cd695f08247ae6eee61db6aaa0b9ecc3a40523 \
+            ghcr.io/blackbirdworks/semaphore@sha256:d6d54c50de9d7b78ef93099bddc36914c869b881950ec601c3926f8da4f6d27b \
             ghcr.io/blackbirdworks/gopherstack@sha256:2c7909f91f62c66a4440c3299067a81621ee6d42c85bb1c1b28591273664b302 \
             docker.io/valkey/valkey@sha256:92ba8a0e8a8830667bf251bf1784f154bbe9ac3087d80d2c65463ac079f4397e
       - name: Compare the two relays

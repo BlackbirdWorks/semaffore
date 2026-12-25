@@ -97,6 +97,7 @@ const UNREAD_PATHS: &[&str] = &[
     "notifiers",
     "flagSets.eventAccelerator",
     "server.validateFlags",
+    "server.collector.maxInFlightSize",
     "server.ops.pprof.enabled",
 ];
 

@@ -3,7 +3,7 @@ module semaffore.invalid/sdkwriter
 go 1.27.5
 
 require (
-	github.com/blackbirdworks/semaphore v1.15.0
+	github.com/blackbirdworks/semaphore v1.16.0
 	github.com/valkey-io/valkey-go v1.0.81
 )
 

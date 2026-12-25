@@ -125,6 +125,10 @@ fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ByteSize>, 
         from_bool: |_| None,
         from_text: |text| {
             let size: ByteSize = text.parse().map_err(|_| BAD)?;
+            // semaphore's `byteSizePattern` has no unit above `t`, and its `ByteSize` is an `int64`
+            if size.bytes() > i64::MAX.unsigned_abs() || text.contains(['p', 'P', 'e', 'E']) {
+                return Err(BAD);
+            }
             // a written size that rounds to nothing is not the zero that stands for the default
             if size.bytes() == 0 && text.contains(|c: char| matches!(c, '1'..='9')) {
                 return Err("invalid size: the size is below one byte");
@@ -687,6 +691,10 @@ pub struct Collector {
     #[serde(default, deserialize_with = "size")]
     max_body_size: Option<ByteSize>,
     max_events: Option<i64>,
+    /// semaphore refuses a request past this many decoded bytes; here the decoders wait their turn instead, so the
+    /// size is checked as semaphore checks it, not applied, and named in the start log.
+    #[serde(default, deserialize_with = "size")]
+    pub max_in_flight_size: Option<ByteSize>,
 }
 
 impl Collector {

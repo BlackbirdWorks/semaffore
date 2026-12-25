@@ -880,6 +880,12 @@ fn check_of_the_bootstrap_file_and_the_arguments() {
             err: "not checked: connections.one: the bucket is not read and no credentials are looked up",
         },
         Row {
+            name: "a size that is not one, of a key that is not applied",
+            bootstrap: "version: 2\nconnections:\n  one: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: flagsets/}\nserver:\n  collector: {maxInFlightSize: banana}\n".to_owned(),
+            code: 1,
+            err: "server.collector.maxInFlightSize: invalid size",
+        },
+        Row {
             name: "a file connection with no path",
             bootstrap: "version: 2\nconnections:\n  one: {type: file}\nflagSets:\n  sources:\n    - {connection: one, prefix: flagsets/}\n".to_owned(),
             code: 1,
