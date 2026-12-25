@@ -281,3 +281,44 @@ async fn a_caller_without_a_key_is_told_of_the_public_flags_alone() {
     rig.publish("@public");
     assert_eq!(frame(&mut body).await, Some(rig.event("@public")));
 }
+
+/// semaphore `sse_window_test.go`: a change that lands after the answer began and before anything was read.
+#[tokio::test]
+async fn a_change_between_the_connect_and_the_first_write_is_sent_once() {
+    let rig = Rig::new();
+    let response = rig.open(Some(KEY_A_B64), None).await;
+    rig.publish("a");
+    let mut body = response.into_body().into_data_stream();
+    frame(&mut body).await;
+    frame(&mut body).await;
+    assert_eq!(frame(&mut body).await, Some(rig.event("a")));
+    rig.hub.beat();
+    assert_eq!(frame(&mut body).await.as_deref(), Some(": heartbeat\n\n"));
+}
+
+/// semaphore `keys_test.go`: a rotation with an overlap disconnects only the holders of the key that left.
+#[tokio::test]
+async fn a_rotation_ends_the_streams_of_the_removed_key_alone() {
+    let rig = Rig::new();
+    let both = FlagSetState::shared(
+        "a".to_owned(),
+        vec![ApiKey::from(key(KEY_A_B64)), ApiKey::from(key(KEY_B_B64))],
+        Default::default(),
+        "1".to_owned(),
+        Arc::default(),
+    );
+    let previous = rig.state.registry.load();
+    rig.state
+        .registry
+        .store(Snapshot::after(&previous, vec![both]));
+    let mut old = rig.stream(Some(KEY_A_B64)).await;
+    let mut new = rig.stream(Some(KEY_B_B64)).await;
+    let previous = rig.state.registry.load();
+    let rotated = vec![set("a", Some(key(KEY_B_B64)), "1")];
+    rig.state
+        .registry
+        .store(Snapshot::after(&previous, rotated));
+    assert_eq!(frame(&mut old).await, None);
+    rig.publish("a");
+    assert_eq!(frame(&mut new).await, Some(rig.event("a")));
+}
