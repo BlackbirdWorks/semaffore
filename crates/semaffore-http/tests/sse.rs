@@ -518,7 +518,7 @@ fn the_stream_paths_have_their_route_templates() {
     }
 }
 
-/// semaphore `StartWriteErrors`: a stream that ends before its first frames are taken is counted, one that got them
+/// semaphore `StartWriteErrors`: a stream that ends before its first frames are written is counted, one that got them
 /// and a `HEAD` request are not.
 #[tokio::test]
 async fn a_stream_that_ends_before_its_first_frames_is_counted() {
@@ -526,6 +526,8 @@ async fn a_stream_that_ends_before_its_first_frames_is_counted() {
         name: &'static str,
         method: Method,
         read: usize,
+        /// The connection asks for what follows, as it does once what it took has left.
+        asked: bool,
         want: u64,
     }
     for case in [
@@ -533,24 +535,35 @@ async fn a_stream_that_ends_before_its_first_frames_is_counted() {
             name: "nothing taken",
             method: Method::GET,
             read: 0,
+            asked: false,
             want: 1,
         },
         Case {
             name: "the comment alone",
             method: Method::GET,
             read: 1,
+            asked: false,
             want: 1,
         },
         Case {
-            name: "comment and retry",
+            name: "the last first frame not yet written",
             method: Method::GET,
             read: 2,
+            asked: false,
+            want: 1,
+        },
+        Case {
+            name: "comment and retry written",
+            method: Method::GET,
+            read: 2,
+            asked: true,
             want: 0,
         },
         Case {
             name: "no body",
             method: Method::HEAD,
             read: 0,
+            asked: false,
             want: 0,
         },
     ] {
@@ -565,6 +578,10 @@ async fn a_stream_that_ends_before_its_first_frames_is_counted() {
         let mut body = response.into_body().into_data_stream();
         for _ in 0..case.read {
             assert!(frame(&mut body).await.is_some(), "{}", case.name);
+        }
+        if case.asked {
+            // nothing is published, so the frame that follows is not there yet
+            assert!(body.next().now_or_never().is_none(), "{}", case.name);
         }
         drop(body);
         assert_eq!(rig.hub.start_failures(), case.want, "{}", case.name);

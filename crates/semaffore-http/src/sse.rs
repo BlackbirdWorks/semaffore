@@ -122,14 +122,14 @@ struct Live {
     registry: Arc<Registry>,
     /// The preamble and the event that catches the client up.
     first: std::vec::IntoIter<Event>,
-    /// The frames of `first` that the connection has not taken.
-    unsent: usize,
+    /// The connection has not yet asked for what follows `first`, so not all of it was written.
+    starting: bool,
     hub: Arc<Hub>,
 }
 
 impl Drop for Live {
     fn drop(&mut self) {
-        if self.unsent > 0 {
+        if self.starting {
             self.hub.count_start_failure();
         }
     }
@@ -147,11 +147,10 @@ impl Live {
             // the body is read after the handler returned: the access or the relay may have ended since
             let ended = self.slot.ended().now_or_never().is_some();
             let sent = (!ended && self.is_allowed()).then_some(frame);
-            if sent.is_some() {
-                self.unsent = self.unsent.saturating_sub(1);
-            }
             return sent;
         }
+        // over HTTP/1.1 a frame is asked for only once the one before has left the socket
+        self.starting = false;
         loop {
             tokio::select! {
                 biased;
@@ -231,13 +230,9 @@ pub(crate) async fn events(State(state): State<AppState>, request: Request) -> R
     first.extend(catch_up.map(|event| frame(&event.id, &event.data)));
     let cut = cut_on_revocation(&state.registry, &stream);
     // a HEAD request has no body to take, and its writes do not fail in Go
-    let unsent = if request.method() == Method::HEAD {
-        0
-    } else {
-        first.len()
-    };
+    let starting = request.method() != Method::HEAD;
     let live = Live {
-        unsent,
+        starting,
         hub: Arc::clone(&sse.hub),
         client,
         stream,

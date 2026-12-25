@@ -30,6 +30,7 @@ git init -q "$tree" && git -C "$tree" fetch -q --depth 1 "$repo" "$version" && g
   { echo "::error::semaphore $version cannot be fetched from $repo"; exit 1; }
 resolved="$(git -C "$tree" rev-parse HEAD)"
 echo "semaphore $version is $resolved"
+local_version="v0.0.0-$(TZ=UTC git -C "$tree" log -1 --date=format-local:%Y%m%d%H%M%S --format=%cd)-${resolved:0:12}"
 
 failed=0
 fail() {
@@ -53,21 +54,35 @@ compare() {
     <(grep -v '^{"semaphore":' "$1") <(grep -v '^{"semaphore":' "$2") >"$work/diff"; then
     echo "same: ${1#"$root"/}"
   elif ((record)); then
-    cp "$2" "$1"
-    echo "recorded: ${1#"$root"/}"
+    if cp "$2" "$1"; then
+      echo "recorded: ${1#"$root"/}"
+    else
+      fail "${1#"$root"/} could not be written"
+    fi
   else
     fail "semaphore $version no longer gives the rows of ${1#"$root"/}"
     head -n 20 "$work/diff" | cut -c 1-300
   fi
 }
 
-# module_tool <tool> <args>: a tool with a go.mod of its own, built in a copy that pins the version
+# module_tool <tool> <args>: a tool with a go.mod of its own, built in a copy that pins the version. A commit that Go
+# cannot get from GitHub (SEMAPHORE_REPO) is taken from the fetched tree, under a version that names the commit.
 module_tool() {
   local tool=$1
   shift
   cp -r "$tools/$tool" "$work/$tool"
-  (cd "$work/$tool" && go get "$module@$resolved" >/dev/null 2>&1 && go mod tidy >/dev/null 2>&1 && go run . "$@") ||
+  (cd "$work/$tool" &&
+    { go get "$module@$resolved" >/dev/null 2>&1 ||
+      go mod edit -require="$module@$local_version" -replace="$module=$tree"; } &&
+    go mod tidy >/dev/null 2>&1 && go run . "$@") ||
     { fail "tools/golden/$tool did not run"; return 1; }
+}
+
+# files_tool <tool>: a module tool that writes its files itself. They are taken only when it ran, so that a failure half
+# way leaves none for --record to copy.
+files_tool() {
+  local out="$work/out-$1"
+  mkdir "$out" && module_tool "$1" "$out" && cp "$out"/* "$new"/
 }
 
 # tree_tool <dir> <args>: a tool without a go.mod, run inside the tree
@@ -86,14 +101,13 @@ http="$root/crates/semaffore-http/tests"
 eval_rows="$root/crates/semaffore-eval/tests/golden"
 segment_rows="$root/crates/semaffore-core/tests/golden_segments"
 
-module_tool segment_ids "$new"
+files_tool segment_ids
 for file in ids.jsonl code_points.jsonl; do
   compare "$relay/segment_ids/$file" "$new/$file"
 done
-module_tool urls "$new"
+files_tool urls
 compare "$config/urls.jsonl" "$new/urls.jsonl"
-# the tool can stop part way: what it wrote until then is compared, and never recorded
-module_tool data_contract "$new" || { ((record)) && rm -f "$new"/{segments,metadata,usage}.jsonl; }
+files_tool data_contract
 for file in segments.jsonl metadata.jsonl usage.jsonl; do
   compare "$root/crates/semaffore-valkey/tests/golden/data_contract/$file" "$new/$file"
 done
@@ -124,7 +138,8 @@ while read -r tag; do
 done <"$new/tags.txt"
 cp "$tools/change_feed/record_test.go" "$runtime/zz_record_test.go"
 (cd "$tree" && STEPS="$relay/change_feed/steps.json" ROWS="$new/rows.json" \
-  go test -count=1 -run TestRecordChangeFeed ./internal/relay/flagruntime) || fail "tools/golden/change_feed did not run"
+  go test -count=1 -run TestRecordChangeFeed ./internal/relay/flagruntime) ||
+  { fail "tools/golden/change_feed did not run"; rm -f "$new/rows.json"; }
 rm "$runtime/zz_record_test.go"
 compare "$relay/change_feed/rows.json" "$new/rows.json"
 
