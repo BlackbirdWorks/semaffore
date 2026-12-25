@@ -1676,6 +1676,21 @@ impl Tree {
         self.drop_repeated_hiding(self.bootstrap)
     }
 
+    /// Take out of `faults` what is told below a key of `part`, just judged, that no typed reader has (one of the
+    /// first ten): a value that is not read refuses nothing.
+    pub(super) fn forget_ignored(&self, part: &Part, faults: &mut Vec<String>) {
+        let above = path_text(&part.path);
+        for path in self.unknown_keys().paths() {
+            let dot = if above.is_empty() { "" } else { "." };
+            let ignored = format!("{above}{dot}{path}");
+            faults.retain(|fault| {
+                fault
+                    .strip_prefix(ignored.as_str())
+                    .is_none_or(|rest| !rest.starts_with(['.', '[']))
+            });
+        }
+    }
+
     /// As [`Tree::drop_repeated`]; with `hidden` a name of the path is shown only as [`shown_key`] allows, for a file
     /// that can hold a secret where a key name stands.
     fn drop_repeated_hiding(&mut self, hidden: bool) -> Vec<String> {

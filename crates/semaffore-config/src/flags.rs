@@ -519,6 +519,7 @@ impl Flags {
         if let Some(parts) = tree.root_parts(false) {
             for (name, part) in parts {
                 let judged = yamltree::judge::<Flag>(&mut tree, &part);
+                tree.forget_ignored(&part, &mut faults);
                 let sound = judged.faults.is_empty();
                 let more = judged.more.then(|| yamltree::more_faults(&part));
                 faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
@@ -695,6 +696,7 @@ impl SegmentsDocument {
         };
         for (index, part) in items.iter().enumerate() {
             let judged = yamltree::judge::<SegmentDefinition>(&mut tree, part);
+            tree.forget_ignored(part, &mut faults);
             let lines: Vec<String> = judged
                 .faults
                 .into_iter()

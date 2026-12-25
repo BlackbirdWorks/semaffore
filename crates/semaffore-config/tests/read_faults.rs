@@ -96,3 +96,28 @@ fn a_refused_value_hides_only_the_rules_that_depend_on_it() {
         );
     }
 }
+
+/// A key written twice inside a value that no reader decodes refuses nothing, so it is no fault of the file.
+#[test]
+fn a_repeated_key_inside_an_ignored_value_is_not_told() {
+    let ignored = "extra: {x: 1, x: 2}";
+    let cases = [
+        (
+            "segments",
+            SegmentsDocument::read_faults(&format!(
+                "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: BAD, members: [a], {ignored}}}\n"
+            )),
+        ),
+        (
+            "flags",
+            Flags::read_faults(&format!("f:\n  disable: 7\n  {ignored}\n")),
+        ),
+    ];
+    for (name, faults) in cases {
+        assert!(!faults.is_empty(), "{name}");
+        assert!(
+            faults.iter().all(|fault| !fault.contains("written twice")),
+            "{name}: {faults:?}"
+        );
+    }
+}
