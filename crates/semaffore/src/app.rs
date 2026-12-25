@@ -41,7 +41,6 @@ use semaffore_http::server::{AppState, ops_router, router};
 use semaffore_http::tls::Identity;
 use semaffore_http::traced::Traced;
 use semaffore_otel::{OtelTracer, RuntimeMetrics, Variables};
-use semaffore_stream::hub::Hub;
 use semaffore_stream::limiter::Limiter;
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -284,7 +283,7 @@ async fn wired(
     bootstrap: &Bootstrap,
     variables: &Variables,
     var: &Lookup,
-) -> Result<(Telemetry, Parts, Option<Arc<Hub>>), RunError> {
+) -> Result<(Telemetry, Parts, Option<crate::streaming::Clients>), RunError> {
     let version = format!("v{VERSION}");
     let telemetry = Telemetry::start(bootstrap, &version, variables).await;
     match Box::pin(from_bootstrap(bootstrap, var, telemetry.tracer.as_ref())).await {

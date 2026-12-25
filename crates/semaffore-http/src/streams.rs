@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::ws::{Broadcaster, Closed};
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -318,12 +319,18 @@ pub(crate) struct StreamInfo {
     max_anonymous: u64,
     /// The events that a client skipped because a newer one took their place.
     stale_events: u64,
+    /// The WebSocket connections that the relay closed for their own fault.
+    websocket_closed: Closed,
     sse: TransportInfo,
     websocket: TransportInfo,
 }
 
 /// What `/info` says of the change streams.
-pub(crate) fn info(limiter: &Limiter, hub: Option<&Hub>) -> StreamInfo {
+pub(crate) fn info(
+    limiter: &Limiter,
+    hub: Option<&Hub>,
+    broadcaster: Option<&Broadcaster>,
+) -> StreamInfo {
     let (caps, stats) = (limiter.caps(), limiter.stats());
     let of = |transport| {
         let refused: &PerReason<u64> = PerTransport::of(&stats.refused, transport);
@@ -342,6 +349,7 @@ pub(crate) fn info(limiter: &Limiter, hub: Option<&Hub>) -> StreamInfo {
         max_per_key: caps.per_key.unwrap_or(0),
         max_anonymous: caps.anonymous.unwrap_or(0),
         stale_events: hub.map_or(0, Hub::stale),
+        websocket_closed: broadcaster.map_or_default(Broadcaster::closed),
         sse: of(Transport::Sse),
         websocket: of(Transport::WebSocket),
     }

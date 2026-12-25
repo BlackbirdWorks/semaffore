@@ -96,8 +96,6 @@ impl fmt::Display for IgnoredKey {
 const UNREAD_PATHS: &[&str] = &[
     "notifiers",
     "flagSets.eventAccelerator",
-    "server.streams.websocket",
-    "server.streams.allowedOrigins",
     "server.validateFlags",
     "server.ops.pprof.enabled",
 ];

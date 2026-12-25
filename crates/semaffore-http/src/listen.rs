@@ -716,6 +716,8 @@ fn send_without_delay(stream: &TcpStream) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Streamed;
 
+/// Cuts a write of a [`Streamed`] answer.
+///
 /// Next to [`Streamed`] in the extensions of an answer: once it resolves, a write of the answer that waits for the client
 /// is cut, without waiting for [`Limits::stream_write`]. Over HTTP/1.1 the connection is closed, over HTTP/2 the stream
 /// is reset. An answer that writes freely ends through its body. semaphore does the same with a write deadline in the
@@ -1640,7 +1642,8 @@ impl<S> Guarded<S> {
             return false;
         }
         let held = &self.requests.cut_write;
-        if let Some(signal) = held.lock().unwrap_or_else(PoisonError::into_inner).take() {
+        let taken = held.lock().unwrap_or_else(PoisonError::into_inner).take();
+        if let Some(signal) = taken {
             self.cut_write = Some(signal);
         }
         if let Some(signal) = &mut self.cut_write

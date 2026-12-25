@@ -24,3 +24,4 @@ pub mod sse;
 pub mod streams;
 pub mod tls;
 pub mod traced;
+pub mod ws;

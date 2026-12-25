@@ -38,6 +38,7 @@ use crate::spanattr::SpanEntries;
 use crate::sse;
 use crate::streams::{self, StreamGate, StreamRefusal};
 use crate::tls::{CertRegistry, ListenerInfo};
+use crate::ws;
 use semaffore_core::events::EventIntake;
 use semaffore_core::inprocess::{Builds, InProcess};
 use semaffore_core::ratelimit::Elapsed;
@@ -188,6 +189,8 @@ pub struct Settings {
     pub streams: Option<Arc<Limiter>>,
     /// The route of the change stream over SSE, with [`Self::streams`]; none: the route is not there.
     pub sse: Option<sse::SseSettings>,
+    /// The routes of the change stream over WebSocket, with [`Self::streams`]; none: they are not served.
+    pub ws: Option<ws::WsSettings>,
     /// What bulk answers say of the change stream (`server.ofrepEventStream`); none: nothing is advertised.
     pub event_stream: Option<Arc<sse::Advertised>>,
     /// The connections of each listener; `/info` says those of a listener with a limit
@@ -264,6 +267,7 @@ impl Default for Settings {
             events: Arc::new(EventIntake::default()),
             streams: None,
             sse: None,
+            ws: None,
             event_stream: None,
             connections: ListenerConnections::default(),
             in_process: None,
@@ -871,7 +875,9 @@ pub fn router(state: AppState) -> MainService<Router> {
     }
     let keys = state.clone();
     let settings = &state.settings;
-    let streamed = settings.sse.clone().zip(settings.streams.clone());
+    let limiter = settings.streams.clone();
+    let sse = settings.sse.clone().filter(|_| limiter.is_some());
+    let ws = settings.ws.clone().filter(|_| limiter.is_some());
     let in_process = state.settings.in_process.is_some();
     let routes = MainRoute::ALL
         .into_iter()
@@ -879,16 +885,30 @@ pub fn router(state: AppState) -> MainService<Router> {
         .fold(Router::new(), |routes, route| {
             routes.route(route.path(), route.handler().fallback(fallback))
         });
-    let routes = if streamed.is_some() {
-        routes.route(sse::PATH, get(sse::events).fallback(fallback))
-    } else {
-        routes
-    };
+    // a stream that is off has no route, and the gate does not know its path
+    let mut streams = Vec::new();
+    let mut routes = routes;
+    let debug = ws
+        .as_ref()
+        .map(|ws| ws.debug)
+        .or_else(|| sse.as_ref().map(|sse| sse.debug))
+        .unwrap_or_default();
+    if sse.is_some() {
+        routes = routes.route(sse::PATH, get(sse::events).fallback(fallback));
+        streams.push((sse::PATH, Transport::Sse));
+    }
+    if ws.is_some() {
+        routes = routes
+            .route(ws::PATH, get(ws::events).fallback(fallback))
+            .route(ws::LEGACY_PATH, get(ws::legacy).fallback(fallback));
+        streams.push((ws::PATH, Transport::WebSocket));
+        streams.push((ws::LEGACY_PATH, Transport::WebSocket));
+    }
     let service = MainService::keyed(routes.fallback(fallback).with_state(state), &keys);
-    match streamed {
-        Some((sse, limiter)) => {
-            let gate = StreamGate::new(vec![(sse::PATH, Transport::Sse)], limiter);
-            service.with_streams(&keys, gate.with_debug(sse.debug))
+    match limiter.filter(|_| !streams.is_empty()) {
+        Some(limiter) => {
+            let gate = StreamGate::new(streams, limiter);
+            service.with_streams(&keys, gate.with_debug(debug))
         }
         None => service,
     }
@@ -1018,7 +1038,12 @@ async fn info(State(state): State<AppState>) -> Response {
         listeners: state.settings.certificates.snapshot(),
         streams: state.settings.streams.as_deref().map(|limiter| {
             let sse = state.settings.sse.as_ref();
-            streams::info(limiter, sse.map(|sse| &*sse.hub))
+            let ws = state.settings.ws.as_ref();
+            streams::info(
+                limiter,
+                sse.map(|sse| &*sse.hub),
+                ws.map(|ws| &*ws.broadcaster),
+            )
         }),
         connections: state.settings.connections.limited(),
         rules: rules_info(state.registry.rule_failure_log().stats()),
