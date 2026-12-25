@@ -4,10 +4,8 @@
 use glide::PipelineExt;
 use semaffore_config::ValkeyConnection;
 
-use crate::{
-    Client, GlideError, GlideOptions, Link, ValkeyValue, is_no_primary, pipe, reply_code,
-    without_address,
-};
+use crate::Failure;
+use crate::{Client, GlideError, GlideOptions, Link, ValkeyValue, is_no_primary, pipe};
 
 /// The client a connection is made with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,18 +37,6 @@ impl Topology {
             Self::Detect
         }
     }
-}
-
-/// Is the reply of `CLUSTER SLOTS` the one of a server that is no cluster for this connection (semaphore falls back to
-/// one client on a text that holds `CLUSTER` or says the command is not allowed)? A transport error is not.
-fn says_no_cluster(err: &GlideError) -> bool {
-    let GlideError::Request(message) = err else {
-        return false;
-    };
-    let text = without_address(message);
-    reply_code(err).is_some()
-        && (text.to_ascii_uppercase().contains("CLUSTER")
-            || text.contains("command is not allowed"))
 }
 
 /// Asks the node at one address for the cluster slots, on a client of its own.
@@ -90,7 +76,9 @@ async fn is_cluster(link: &Link) -> Result<bool, GlideError> {
     for address in &link.addresses {
         match slots(link, address).await {
             Ok(cluster) => return Ok(cluster),
-            Err(err) if says_no_cluster(&err) && link.addresses.len() == 1 => return Ok(false),
+            Err(err) if Failure::says_no_cluster(&err) && link.addresses.len() == 1 => {
+                return Ok(false);
+            }
             Err(err) => last = err,
         }
     }

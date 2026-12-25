@@ -7,6 +7,7 @@ use std::collections::HashSet;
 
 use semaffore_core::{Command, MetaRead, Reply, SdkMeta, StoreError, WriterHints};
 
+use crate::ServerReply;
 use crate::{ValkeyValue, reply_error};
 
 /// Most pages of one scan: a store that keeps answering pages fails the scan (semaphore `MaxScanPages`).
@@ -280,16 +281,10 @@ fn is_rfc3339(text: &str) -> bool {
 pub fn decode_meta(value: &ValkeyValue) -> MetaRead {
     let items = match value {
         ValkeyValue::ServerError(err) => {
-            let detail = err.details().unwrap_or_default();
-            return match err.err_code() {
-                "WRONGTYPE" => MetaRead::Bad,
-                "NOPERM" => MetaRead::Denied,
-                _ if detail.contains("unknown command")
-                    || detail.contains("unknown subcommand") =>
-                {
-                    MetaRead::Denied
-                }
-                _ => MetaRead::Failed,
+            return match ServerReply::of(err.err_code(), err.details()) {
+                ServerReply::WrongType => MetaRead::Bad,
+                ServerReply::Denied => MetaRead::Denied,
+                ServerReply::Other => MetaRead::Failed,
             };
         }
         ValkeyValue::Array(items) if items.len() == META_FIELDS.len() => items,

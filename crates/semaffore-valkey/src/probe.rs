@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::{
-    Client, TRANSACTION_REFUSED, ValkeyStore, Via, class_of,
+    Client, ServerReply, TRANSACTION_REFUSED, ValkeyStore, Via, class_of,
     errors::{is_denied, is_transaction_denied},
     pipeline_of, probe_commands,
     slots::slot_groups,
@@ -167,18 +167,13 @@ impl ValkeyStore {
         );
         match self.reported(&words, false, send).await {
             Ok(Ok(values)) => match values.first() {
-                Some(ValkeyValue::ServerError(err)) => match err.err_code() {
-                    "WRONGTYPE" => Check::Passed,
-                    "NOPERM" => self.deny_meta(),
-                    _ if err
-                        .details()
-                        .unwrap_or_default()
-                        .contains("unknown command") =>
-                    {
-                        self.deny_meta()
+                Some(ValkeyValue::ServerError(err)) => {
+                    match ServerReply::of(err.err_code(), err.details()) {
+                        ServerReply::WrongType => Check::Passed,
+                        ServerReply::Denied => self.deny_meta(),
+                        ServerReply::Other => Check::Failed(Class::Other, ""),
                     }
-                    _ => Check::Failed(Class::Other, ""),
-                },
+                }
                 Some(_) => Check::Passed,
                 None => Check::Failed(Class::Other, ""),
             },
