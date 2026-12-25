@@ -713,10 +713,11 @@ fn every_fault_rows() -> Vec<EveryFault> {
                 (
                     "flagsets/a.yaml",
                     format!(
-                        "apiKeys: {marker}\npublic: [{marker}]\ncolour: red\nflags:\n  - key: flags/a.yaml\n  - key: [1]\nsegments:\n  - key: segs.yaml\n"
+                        "apiKeys: {marker}\npublic: [{marker}]\ncolour: red\nflags:\n  - key: flags/a.yaml\n  - key: [1]\n  - prefix: more\nsegments:\n  - key: segs.yaml\n"
                     ),
                 ),
                 ("flags/a.yaml", "f:\n  variations: {a: 1}\n".to_owned()),
+                ("more/notes.txt", "not a flag file".to_owned()),
                 ("segs.yaml", segments("  - {name: Beta, members: [u]}\n")),
             ],
             code: 1,

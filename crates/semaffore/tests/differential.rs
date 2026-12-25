@@ -2395,8 +2395,8 @@ fn lines_of(side: &Side, wanted: impl Fn(&str) -> bool) -> Vec<(String, String)>
     text.lines()
         .filter_map(|line| serde_json::from_str::<Value>(line).ok())
         .filter_map(|line| {
-            // semaphore writes its fields beside the message, this relay under `fields`
-            let message = line.get("msg").or_else(|| line["fields"].get("message"))?;
+            // semaphore names the message `msg`, this relay `message`
+            let message = line.get("msg").or_else(|| line.get("message"))?;
             let message = message.as_str()?;
             wanted(message).then(|| {
                 // semaphore writes the level in lower case

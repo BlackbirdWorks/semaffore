@@ -12,7 +12,7 @@ use semaffore_eval::{FindingKind, validate_flag_file};
 
 use super::{
     FileKind, Loader, ObjectId, Problem, ProblemKind, REJECTED_DEFINITIONS, UNDEFINED_SEGMENT,
-    told_as,
+    is_listed, told_as,
 };
 use crate::state::DEFINED_TWICE;
 
@@ -361,7 +361,12 @@ impl Loader {
                     found.push(Finding::problem(&self.file_of(set), text));
                     continue;
                 };
-                objects.into_iter().map(|object| object.key).collect()
+                // as the relay lists a prefix: no hidden file, nothing that is not named as YAML
+                objects
+                    .into_iter()
+                    .map(|object| object.key)
+                    .filter(|key| is_listed(key))
+                    .collect()
             };
             for key in keys {
                 let id = (connection.clone(), key);
