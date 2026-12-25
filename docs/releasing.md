@@ -7,8 +7,10 @@
 2. Run the `Release` workflow (Actions, "Run workflow") with "Use workflow from" set to `main`:
    - `bump`: `patch`, `minor` or `major`, applied to the highest stable `vX.Y.Z` tag. No stable tag yet: `v0.1.0`.
    - `dry_run`: on by default. A dry run prints the planned tag, builds the archives and the image for both
-     architectures, runs `goreleaser check`, checks that the amd64 image prints the planned version and publishes
-     nothing; it may run on any branch. Turn it off for a real release.
+     architectures, runs `goreleaser check`, checks that the amd64 image prints the planned version, packs the
+     profile-optimised binaries a second time as `release` does and checks the SBOMs of those archives, and publishes
+     nothing; it may run on any branch. A dry run fails, in its job `outcome of the run`, when a PGO step of any job did
+     not do its work (a release ships the plain binary then). Turn it off for a real release.
 3. A real run: `plan` computes the tag, `build` compiles, `create tag` tags the built commit, `release` pushes the image
    under a staging tag and creates a draft GitHub Release, `images` signs and attests the digest, `verify` checks
    everything (signatures, attestations, and that the image of each platform and the binary of each archive print the
@@ -57,7 +59,7 @@ the step log has the rest.
 
 The summaries of `build` (amd64) and `arm64 optimised binary check` (arm64) hold the requests per second, p50 and p99
 of the training workload against the plain and the optimised binary. A step of its own measures them, after everything
-that ships. Measuring cannot change a binary, and its 15 minutes are inside the job's time limit. The publish waits
+that ships. The release notes end with the same lines; a platform that was not measured has no line there, or a "not measured" one. A measured arm64 line does not say that the optimised arm64 binary shipped: when its download or check fails, the plain one ships. Measuring cannot change a binary, and its 15 minutes are inside the job's time limit. The publish waits
 for both jobs, so measuring can delay it by up to 15 minutes in each. It reports and gates nothing: when it fails, the
 summary says "not measured", the job `outcome of the run` does not repeat it, and the same binaries ship. A dry run
 builds and checks the same way and publishes nothing; it lists the size and SHA-256 of the optimised binaries. The
