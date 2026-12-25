@@ -2421,7 +2421,9 @@ async fn stream_changes_alike(in_process: bool) {
     // made again with a fresh date until both loaded it in time
     let mut in_time = false;
     for _ in 0..3 {
-        let due = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + 12).unwrap();
+        let due =
+            jiff::Timestamp::from_second(jiff::Timestamp::now().as_second().saturating_add(12))
+                .unwrap();
         replace_file(
             &flags,
             &format!(

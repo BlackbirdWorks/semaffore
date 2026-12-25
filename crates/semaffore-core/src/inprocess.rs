@@ -489,10 +489,9 @@ impl ToldFlag {
         if let Some(reason) = wide_refusal(flag) {
             return encode(&served(flag, Some(&reason)));
         }
-        match self.at.and_then(|at| with_due_steps(flag, at)) {
-            Some(due) => encode(&due),
-            None => encode(flag),
-        }
+        self.at
+            .and_then(|at| with_due_steps(flag, at))
+            .map_or_else(|| encode(flag), |due| encode(&due))
     }
 }
 

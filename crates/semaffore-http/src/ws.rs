@@ -18,6 +18,7 @@ use dashmap::DashMap;
 use futures_util::FutureExt as _;
 use semaffore_config::normal_origin;
 use semaffore_core::changes::{Change, ChangeLane, Difference, ToldFlag};
+use semaffore_core::guard::guarded;
 use semaffore_core::inprocess::{EncodeError, InProcess};
 use semaffore_core::state::Registry;
 use semaffore_stream::limiter::Slot;
@@ -300,7 +301,9 @@ fn object(
     Ok(())
 }
 
-/// Hand each change of `lane` to the clients of `broadcaster`, until the feed is closed. With `in_process` the message
+/// Hand each change of `lane` to the clients of `broadcaster`, until the feed is closed.
+///
+/// With `in_process` the message
 /// holds the definitions of the flags, which may write segment members into rules, so it is made on a blocking thread.
 pub async fn publish_changes(
     broadcaster: Arc<Broadcaster>,
@@ -508,8 +511,12 @@ async fn serve(
             stream,
             slot,
         };
-        let end = connection.run(&mut notices, floor).await;
-        connection.close(end).await;
+        // a panic is logged, and the client leaves the broadcaster all the same
+        guarded("websocket connection", async {
+            let end = connection.run(&mut notices, floor).await;
+            connection.close(end).await;
+        })
+        .await;
     }
     broadcaster.leave(&name, notices);
 }

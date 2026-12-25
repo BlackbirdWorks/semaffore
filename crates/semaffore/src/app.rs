@@ -468,10 +468,7 @@ async fn run_logged(
     // semaphore builds every file store at the start and refuses a root that is not a directory
     check_roots(&bootstrap).await?;
     let (telemetry, parts, hub) = wired(&bootstrap, variables, var.as_ref()).await?;
-    report_to(&telemetry, &parts);
-    if let (Some(metrics), Some(clients)) = (&telemetry.metrics, &hub) {
-        crate::streaming::report(metrics, clients);
-    }
+    report_to(&telemetry, &parts, hub.as_ref());
     tell_bounds(bounds_of(&parts));
     let ((registry, status), held) = (shared_state(&parts, &telemetry), held_stores(&parts));
     count_drops(&status, program);
@@ -628,7 +625,10 @@ fn bounds_of(parts: &Parts) -> Bounds {
 
 /// The usage flusher starts its spans in the tracer of the relay, and the counts of the change streams go out with its
 /// metrics, when these are on.
-fn report_to(telemetry: &Telemetry, parts: &Parts) {
+fn report_to(telemetry: &Telemetry, parts: &Parts, streams: Option<&crate::streaming::Clients>) {
+    if let (Some(metrics), Some(clients)) = (&telemetry.metrics, streams) {
+        crate::streaming::report(metrics, clients);
+    }
     if let Some(metrics) = &telemetry.metrics {
         parts.pass_trace.calls().set(metrics.call_timer());
     }

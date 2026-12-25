@@ -238,14 +238,14 @@ async fn a_panic_in_the_publisher_does_not_stop_the_later_changes() {
     let mut client = hub.subscribe("set", false);
     let lane = feed.subscribe(Transport::Sse);
     let (called, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    let failed = std::sync::atomic::AtomicBool::new(false);
     let now = move || {
-        if called.send(()).is_ok() && called.strong_count() > 0 {
-            static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-            assert!(
-                !FIRST.swap(false, std::sync::atomic::Ordering::Relaxed),
-                "the clock of the test fails once"
-            );
-        }
+        // the receiver of the test lives as long as the publisher
+        let _ = called.send(());
+        assert!(
+            failed.swap(true, std::sync::atomic::Ordering::Relaxed),
+            "the clock of the test fails once"
+        );
         Timestamp::UNIX_EPOCH
     };
     let publisher = tokio::spawn(publish_changes(Arc::clone(&hub), lane, now));
