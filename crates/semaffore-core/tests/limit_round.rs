@@ -1151,7 +1151,7 @@ async fn a_source_by_key_is_read_and_judged_without_a_listing() {
 
     // a place that is only read has no listing to fail
     assert_eq!(lines("could not be listed"), 0, "{}", log.text());
-    assert!(rig.status.report().place.incomplete.is_empty());
+    assert_eq!(rig.status.report().place.incomplete, []);
 
     // readable: served, and unchanged it stays so
     rig.files.denied.lock().unwrap().clear();
