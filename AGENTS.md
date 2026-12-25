@@ -274,7 +274,6 @@ cargo test --locked -p semaffore-valkey --features emulator --test valkey
 cargo test --locked -p semaffore --features emulator --test valkey_cluster --test valkey_read_only --test valkey_usage --test valkey_start_refused --test valkey_fallback_spans
 cargo test --locked -p semaffore --features emulator --test differential --test sdk_data  # Docker: pinned Go relay image; Go toolchain
 cargo deny --locked check
-bash .github/ci-scripts/test-release-scripts.sh
 ```
 
 - No compiler warning, no commented-out code, no debug output, no secret in the diff.
