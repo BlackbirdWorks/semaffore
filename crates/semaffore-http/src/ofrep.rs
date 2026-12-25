@@ -362,7 +362,7 @@ fn strip_date(allow: bool, context: &mut Map<String, Value>) {
     }
 }
 
-fn eval_context(mut context: Map<String, Value>, enrichment: &Map<String, Value>) -> Context {
+fn eval_context(mut context: Map<String, Value>, enrichment: &Arc<Map<String, Value>>) -> Context {
     let key = match context.remove("targetingKey") {
         Some(Value::String(key)) => key,
         _ => String::new(),
@@ -370,13 +370,14 @@ fn eval_context(mut context: Map<String, Value>, enrichment: &Map<String, Value>
     for value in context.values_mut() {
         whole_numbers(value, 0);
     }
-    context.extend(enrichment.iter().map(|(k, v)| (k.clone(), v.clone())));
-    let anonymous = context.get("anonymous") == Some(&Value::Bool(true));
-    Context {
+    let mut ctx = Context {
         key,
-        anonymous,
+        anonymous: false,
         attributes: context,
-    }
+        enrichment: Arc::clone(enrichment),
+    };
+    ctx.anonymous = ctx.attribute("anonymous") == Some(&Value::Bool(true));
+    ctx
 }
 
 fn flag_list(context: &Map<String, Value>) -> BTreeSet<String> {

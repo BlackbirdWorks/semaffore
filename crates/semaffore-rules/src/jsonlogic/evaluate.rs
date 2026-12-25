@@ -202,7 +202,7 @@ fn lookup<'a>(path: &[String], env: &Env<'_, 'a>) -> Result<Option<Val<'a>>, Eva
     let current = match first.as_str() {
         "anonymous" => Val::Bool(ctx.anonymous),
         "key" | "targetingKey" => Val::Str(Text::Borrowed(ctx.key)),
-        name => match ctx.attributes.get(name) {
+        name => match ctx.attribute(name) {
             Some(found) => Val::from_json(found),
             None => return Ok(None),
         },

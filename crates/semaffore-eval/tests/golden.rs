@@ -134,6 +134,7 @@ fn golden_agrees_with_semaphore() {
             key: key.clone(),
             anonymous: attrs.get("anonymous") == Some(&Value::Bool(true)),
             attributes,
+            ..Context::default()
         };
         let flag = PreparedFlag::new(flags[&name].clone(), &queries);
         let got = evaluate(&flag, &name, &ctx, inputs);

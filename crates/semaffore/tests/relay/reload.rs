@@ -442,6 +442,7 @@ async fn served(registry: &Registry, key: &str, flag: &str) -> Option<i64> {
         key: "user".to_owned(),
         anonymous: false,
         attributes: serde_json::Map::new(),
+        ..Context::default()
     };
     let clock = FixedClock("2025-06-15T12:00:00Z".parse().unwrap());
     evaluate_one_in(&set, flag, &ctx, &clock, &mut Child::default())

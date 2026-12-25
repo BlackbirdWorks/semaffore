@@ -210,7 +210,7 @@ impl Batches {
         ctx: &Context,
         span: &mut Child,
     ) -> Self {
-        let eval_ctx = EvalContext::new(&ctx.attributes, &ctx.key, ctx.anonymous);
+        let eval_ctx = ctx.eval_context();
         let trace = span.trace();
         let listed = entries.map(|entries| terms_of(set, entries).into_list());
         let groups = if let Some(listed) = listed {

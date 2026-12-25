@@ -98,6 +98,7 @@ fn context() -> Context {
         key: "user-7".to_owned(),
         anonymous: false,
         attributes,
+        ..Context::default()
     }
 }
 

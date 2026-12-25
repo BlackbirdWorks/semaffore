@@ -87,6 +87,7 @@ fn answer(flags: &Flags, name: &str, context: &str) -> Option<Value> {
         key,
         anonymous: false,
         attributes,
+        ..Context::default()
     };
     let flag = PreparedFlag::new(flags.0.get("f")?.clone(), &queries);
     let got = evaluate(&flag, name, &ctx, EvalInputs::new(&Now, &NoSegments));
