@@ -89,8 +89,9 @@ async fn a_line_logged_while_the_relay_runs_waits_for_no_reader() {
         format!(
             "version: 2\nconnections:\n  files:\n    type: file\n    path: {}\nflags:\n  apiKeys: []\n  \
              sources:\n    - {{connection: files, key: flags.yaml}}\nserver:\n  listeners:\n    \
-             - {{name: api, address: \"127.0.0.1:0\"}}\n",
-            dir.path().display()
+             - {{name: api, address: \"127.0.0.1:{}\"}}\n",
+            dir.path().display(),
+            semaffore_testhelpers::free_port()
         ),
     )
     .unwrap();
