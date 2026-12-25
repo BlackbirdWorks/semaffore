@@ -114,7 +114,7 @@ func urls() []string {
 
 	// endpoints of real deployments, and the forms this relay came to refuse
 	add(
-		"http://localhost:9000", "http://minio.default.svc.cluster.local:9000/", "http://my_minio:9000",
+		"http://minio.1", "http://minio.1:9000", "http://localhost:9000", "http://minio.default.svc.cluster.local:9000/", "http://my_minio:9000",
 		"http://[::1]:4566", "http://[::1]:9000/", "http://[fd00::1]:9000/path", "http://[fe80::1%25eth0]:9000",
 		"HTTPS://Flags.Example.com", "https://flags.example.com/", "https://flags.example.com/base/path",
 		"https://s3.eu-west-1.amazonaws.com", "https://s3.eu-west-1.amazonaws.com:443", "http://minio:80",

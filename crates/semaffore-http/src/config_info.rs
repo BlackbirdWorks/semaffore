@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use semaffore_core::loader::MAX_PROBLEMS;
-use semaffore_core::report::{LoadReport, SegmentCounts, SetReport};
+use semaffore_core::report::{IncompleteSource, LoadReport, SegmentCounts, SetReport};
 use semaffore_core::segments::{Bindings, DialState, SegmentStates, SnapshotState, VersionSource};
 use semaffore_core::state::{
     Collisions, IgnoredReloads, START_CUT, SegmentsHandle, Snapshot, Status,
@@ -68,6 +68,8 @@ struct FlagSources {
     restored_unconfirmed: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     start_claim_moves: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    slow_reads: Option<usize>,
     generation: u64,
     passes: u64,
     failures: u64,
@@ -462,10 +464,22 @@ fn restored_unconfirmed(report: &LoadReport, status: &Status) -> usize {
     report.place.restored_unconfirmed.saturating_add(block)
 }
 
+/// The places that could not be listed: not the entries of flag sets, which semaphore lists as no source.
+fn unlisted_places(report: &LoadReport) -> Vec<&IncompleteSource> {
+    let mut entries: Vec<&IncompleteSource> = report.place.incomplete_entries.iter().collect();
+    let mut places: Vec<&IncompleteSource> = report.place.incomplete.iter().collect();
+    places.retain(|place| {
+        let at = entries.iter().position(|entry| entry == place);
+        at.map(|at| entries.swap_remove(at)).is_none()
+    });
+    places
+}
+
 fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
     let tally = &report.tally;
-    let first = report.place.incomplete.first();
-    let cut = cut_block(status);
+    let places = unlisted_places(report);
+    let first = places.first();
+    let cut = cut_block(status).filter(|_| !report.place.cut_told);
     let cut_count = usize::from(cut.is_some());
     let mut invalid: Vec<Invalid> = report
         .place
@@ -483,16 +497,20 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
         invalid.insert(at, cut);
         invalid.truncate(MAX_PROBLEMS);
     }
+    let trouble = first
+        .map(|place| format!("cannot list {}: {}", place.source, place.code))
+        .or_else(|| {
+            let (connection, count) = report.place.start_cut.as_ref()?.first()?;
+            Some(format!(
+                "cannot read the connection {connection:?}: no read answered before its deadline ({count} objects took too long)"
+            ))
+        });
+    let applied = tally.passes > 0 || tally.failures > 0;
     FlagSources {
         last_pass: tally.last_pass,
-        last_error_at: first.and(tally.last_failure),
+        last_error_at: trouble.as_ref().and(tally.last_failure),
         content_checksum: report.content_checksum.clone(),
-        last_error: first.map(|place| {
-            format!(
-                "polling: pass failed: cannot list {}: {}",
-                place.source, place.code
-            )
-        }),
+        last_error: trouble.map(|trouble| format!("polling: pass failed: {trouble}")),
         objects: report
             .place
             .objects
@@ -507,9 +525,7 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
             })
             .collect(),
         invalid,
-        incomplete_sources: report
-            .place
-            .incomplete
+        incomplete_sources: places
             .iter()
             .map(|place| Incomplete {
                 source: place.source.clone(),
@@ -521,17 +537,19 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
         start_timed_out: status.start_timed_out(),
         restored_unconfirmed: Some(restored_unconfirmed(report, status)).filter(|count| *count > 0),
         start_claim_moves: Some(report.place.start_claim_moves).filter(|count| *count > 0),
+        slow_reads: Some(status.slow_reads()).filter(|count| *count > 0),
         generation: tally.generation,
         passes: tally.passes,
         failures: tally.failures,
         passes_seen: tally.passes,
-        flag_sets: report.sets.len(),
+        // semaphore counts what a pass applied: a copy restored from the cache directory counts from the first one
+        flag_sets: if applied { report.sets.len() } else { 0 },
         // semaphore counts the flags of the flag files: one that two flag sets name counts once
         flags: report
             .place
             .objects
             .iter()
-            .filter(|object| object.kind.word() == "flags")
+            .filter(|object| applied && object.kind.word() == "flags")
             .map(|object| object.flags.saturating_add(object.rejected))
             .sum(),
         invalid_count: report.place.invalid_count.saturating_add(cut_count),
