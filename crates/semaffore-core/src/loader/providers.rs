@@ -1,12 +1,10 @@
 //! The segments files of a flag set and the segment provider built from them.
 
-use super::CachedFlags;
 use super::Child;
 use super::Good;
 use super::Lacks;
 use super::Loader;
 use super::Made;
-use super::ObjectId;
 use super::Owner;
 use super::Provider;
 use super::SegmentCopy;
@@ -22,11 +20,14 @@ use super::problems::ProblemKind;
 use super::problems::invalid;
 use super::publish::Pending;
 use super::segments_key;
+use crate::CachedFlags;
+use crate::ContentDigest;
+use crate::ObjectId;
+use crate::Segments;
 use crate::cache::ObjectRecord;
-use crate::report::ContentDigest;
 use crate::segments::FileId;
 use crate::segments::SegmentSetup;
-use crate::segments::effective;
+
 use crate::source::MAX_OBJECT_BYTES;
 use crate::source::ObjectInfo;
 use crate::source::SourceError;
@@ -452,7 +453,7 @@ impl Loader {
             build.lacks.segments = true;
         }
         build.made.segment_ids = Some(used);
-        let effective = effective(&definitions);
+        let effective = Segments::effective(&definitions);
         if self.refuse_dynamic(def, owner, &effective, &mut build.lacks) {
             return None;
         }

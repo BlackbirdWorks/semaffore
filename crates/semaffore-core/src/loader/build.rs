@@ -1,7 +1,6 @@
 //! The build of one flag set from the content of its files.
 
 use super::Built;
-use super::CachedFlags;
 use super::Child;
 use super::Copied;
 use super::EntryIdentity;
@@ -11,7 +10,6 @@ use super::Good;
 use super::Lacks;
 use super::Loader;
 use super::Made;
-use super::ObjectId;
 use super::Owner;
 use super::Provider;
 use super::SegmentCopy;
@@ -23,13 +21,15 @@ use super::modified_of;
 use super::parsing::terms_of;
 use super::problems::ProblemKind;
 use super::problems::REJECTED_DEFINITIONS;
-use super::rekeyed;
+use crate::CachedFlags;
+use crate::ObjectId;
+use crate::SnapshotCache;
+
 use super::served::Served;
 use super::version_of;
-use crate::cache::BOOTSTRAP_CONNECTION;
+use crate::BOOTSTRAP_CONNECTION;
 use crate::cache::ObjectRecord;
 use crate::cache::SetRecord;
-use crate::cache::definition_id;
 use crate::cache::set_id;
 use crate::lanes::LaneEntry;
 use crate::report::ServedObject;
@@ -547,9 +547,13 @@ impl Loader {
             api_keys: def.api_keys.clone(),
             objects: std::mem::take(&mut build.records),
             modified: def.modified,
-            definition: file
-                .is_none()
-                .then(|| definition_id(&def.entries, &def.segment_entries, &def.connection)),
+            definition: file.is_none().then(|| {
+                <dyn SnapshotCache>::definition_id(
+                    &def.entries,
+                    &def.segment_entries,
+                    &def.connection,
+                )
+            }),
         }));
     }
 
@@ -671,7 +675,7 @@ impl Loader {
     pub(super) fn keep_held(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) {
         if let Some(held) = self
             .held_of(def)
-            .and_then(|held| rekeyed(held, &def.api_keys))
+            .and_then(|held| Self::rekeyed(held, &def.api_keys))
         {
             self.sets.stand(&def.name, &def.file);
             if let Some(entry) = self.sets.of_mut(&def.name, &def.file) {
@@ -706,7 +710,7 @@ impl Loader {
         if pending.place != def.place {
             return None;
         }
-        entry.state = Some(rekeyed(&pending.state, &def.api_keys)?);
+        entry.state = Some(Self::rekeyed(&pending.state, &def.api_keys)?);
         // what a new place would take over is served under the current keys too
         let kept = entry
             .unkept

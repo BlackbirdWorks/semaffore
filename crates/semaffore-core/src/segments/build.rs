@@ -1,5 +1,6 @@
 //! Segments made from the definitions of the segments files (port of semaphore's segment bindings).
 
+use crate::InProcess;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
@@ -10,15 +11,24 @@ use semaffore_config::{
     SegmentsDocument,
 };
 
-use crate::inprocess::definition_hash;
 use crate::poll::{TimerWaiter, Waiter};
 
+use super::BreakerTuning;
+use super::DEFAULT_VERSION_INTERVAL;
+use super::FileId;
+use super::LookupSpec;
+use super::Normalize;
+use super::SegmentConflict;
+use super::Segments;
+use super::SnapshotSpec;
+use super::SnapshotVersion;
+use super::Store;
+use super::StoreCheck;
+use super::Ticker;
+use super::default_key;
 use super::lru::DEFAULT_SHARDS;
-use super::{
-    BreakerTuning, DEFAULT_VERSION_INTERVAL, Definition, FileId, LookupSpec, Normalize,
-    SegmentConflict, Segments, SnapshotSpec, SnapshotVersion, Store, StoreCheck, Ticker,
-    default_key, effective, meta_key,
-};
+use super::meta_key;
+use crate::Definition;
 
 /// Default time a member answer is cached.
 const DEFAULT_TTL: Duration = Duration::from_secs(30);
@@ -268,13 +278,13 @@ impl SegmentSetup {
     /// The segments of a set of definitions; the first definition of a name stands.
     #[must_use]
     pub fn build(&self, definitions: &[SegmentDefinition]) -> Segments {
-        let effective = effective(definitions);
+        let effective = Segments::effective(definitions);
         let mut segments = self.bind(&effective);
         for def in effective.into_values() {
             segments.definitions.insert(
                 def.name.clone(),
                 Definition {
-                    hash: definition_hash(def),
+                    hash: InProcess::definition_hash(def),
                     mode: def
                         .connection
                         .is_some()
@@ -293,7 +303,7 @@ impl SegmentSetup {
     /// The binding of one segments file: its segments and the check of its store on each connection.
     fn unit(&self, id: &FileId, file: &SegmentsDocument) -> Segments {
         // only the reads are wanted: `build` of the whole has hashed the definitions
-        let mut stored = effective(&file.segments);
+        let mut stored = Segments::effective(&file.segments);
         stored.retain(|_, def| def.connection.is_some() && def.members.is_none());
         let mut unit = self.bind(&stored);
         for snap in unit.snapshots.values_mut().filter_map(Arc::get_mut) {

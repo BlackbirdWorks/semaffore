@@ -15,8 +15,15 @@
 //! - what is wrong is told by `Loader::tell_problems`: once while it lasts, after a second complete pass for content
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
+use crate::CachedFlags;
+use crate::DatedBody;
+use crate::ObjectId;
+use crate::RebuiltSets;
+use crate::Refusal;
+use crate::ToldUnknown;
 mod build;
-pub(super) mod check;
+mod check;
+pub use check::{Finding, Severity};
 mod cut;
 mod files;
 mod listing;
@@ -32,13 +39,14 @@ mod restore;
 mod served;
 mod slow;
 
+use crate::ContentDigest;
+use crate::LaneLink;
+use crate::Parsed;
 use crate::cache::SetRecord;
 use crate::cache::SnapshotCache;
-use crate::cache::definition_id;
 use crate::inprocess::InProcess;
 use crate::lanes::Gather;
 use crate::lanes::LaneKey;
-use crate::lanes::LaneLink;
 use crate::lanes::LaneOut;
 use crate::lanes::Listed;
 use crate::lanes::Listing;
@@ -46,7 +54,6 @@ use crate::lanes::Missed;
 use crate::poll::TimerWaiter;
 use crate::poll::Waiter;
 use crate::refresh::PlaceMap;
-use crate::report::ContentDigest;
 use crate::report::UnknownSummary;
 use crate::report::UnreadFiles;
 use crate::round::Round;
@@ -58,8 +65,6 @@ use crate::source::SourceError;
 use crate::source::Version;
 use crate::state::FlagMap;
 use crate::state::FlagSetState;
-use crate::state::Parse;
-use crate::state::Parsed;
 use crate::state::Registry;
 use crate::state::SegmentsHandle;
 use crate::state::Status;
@@ -77,7 +82,6 @@ use listing::entry_rules;
 use listing::refused_entries;
 use objects::ObjectCache;
 use offload::Offload;
-use parsing::NOT_UTF8;
 use parsing::read_flags;
 use parsing::set_file_rules;
 use passes::PassState;
@@ -89,7 +93,6 @@ use problems::Telling;
 use problems::told_as;
 use publish::Builds;
 use publish::Published;
-use restore::Rebuilt;
 use restore::Unlisted;
 use semaffore_config::ApiKey;
 use semaffore_config::Entry;
@@ -151,7 +154,7 @@ pub struct DefaultSet {
 impl DefaultSet {
     /// What tells which files the block reads: every entry with the connection it resolves to.
     pub(crate) fn definition_id(&self) -> String {
-        definition_id(&self.sources, &self.segments, &self.connection)
+        <dyn SnapshotCache>::definition_id(&self.sources, &self.segments, &self.connection)
     }
 }
 
@@ -196,7 +199,6 @@ pub struct PassReport {
 
 /// A place that could not be listed: the name of its connection and the reason.
 type ListingFailure = (String, String);
-type ObjectId = (String, String);
 /// What a parse reads: the object, its listed version and its bytes. The version alone does not say the bytes (a write
 /// can leave it), and a parse that outlived an abandoned pass must never answer for a later read of other bytes, which
 /// may be that of a public definition after a keyed one.
@@ -298,30 +300,6 @@ struct Built<'a> {
 
 type SetParsed = (Result<SetFile, Refusal>, Option<Arc<SetFile>>);
 
-/// Why a document that was read is refused. The text is what the log and the status say: it names no value.
-#[derive(Debug, thiserror::Error)]
-pub(super) enum Refusal {
-    #[error("{}", NOT_UTF8)]
-    NotUtf8,
-    /// The redacted text of the reader.
-    #[error("{0}")]
-    Document(String),
-    #[error("the object is not valid: {count} problems, first problem: {first}, in flags {flags}")]
-    Structure {
-        count: usize,
-        first: &'static str,
-        flags: String,
-    },
-    #[error("the object is not valid: {count} flags do not pass the flag check: {flags}")]
-    FlagCheck { count: usize, flags: String },
-    /// The name or the API keys of a flag set file.
-    #[error("{0}")]
-    SetFile(String),
-    /// `apiKeys` or `public` of a flag set file (semaphore: `ProblemInvalidKeys`).
-    #[error("{0}")]
-    KeySettings(String),
-}
-
 type SegmentsParsed = (SegmentsDocument, UnknownKeys);
 
 /// One segments file that a build used.
@@ -379,64 +357,66 @@ impl UnknownFields {
     }
 }
 
-/// What `/info` says of the unknown fields (semaphore `collectObjectUnknownFields`): for each kind the count and the
-/// ten smallest `object/path` strings.
-pub(super) fn sum_unknown(objects: &BTreeMap<&str, &UnknownFields>) -> Vec<UnknownSummary> {
-    ["flags", "segments"]
-        .into_iter()
-        .filter_map(|kind| {
+impl Loader {
+    /// What `/info` says of the unknown fields (semaphore `collectObjectUnknownFields`): for each kind the count and the
+    /// ten smallest `object/path` strings.
+    pub(crate) fn sum_unknown(objects: &BTreeMap<&str, &UnknownFields>) -> Vec<UnknownSummary> {
+        ["flags", "segments"]
+            .into_iter()
+            .filter_map(|kind| {
+                let mut count = 0usize;
+                let mut fields: Vec<String> = Vec::new();
+                for object in objects.values().filter(|object| object.kind == kind) {
+                    count = count.saturating_add(object.keys.count());
+                    let paths = object.keys.paths().iter();
+                    fields.extend(paths.map(|path| format!("{}/{path}", object.name)));
+                }
+                fields.sort_unstable();
+                fields.truncate(MAX_UNKNOWN_PATHS);
+                (count > 0).then_some(UnknownSummary {
+                    kind,
+                    fields,
+                    count,
+                })
+            })
+            .collect()
+    }
+}
+
+impl Loader {
+    /// One WARN for a kind when its unknown keys change, one INFO when they are gone; nothing when they are the same as the
+    /// last time told (semaphore: `reportUnknownFields`). The objects are taken in the order of their names, and the paths
+    /// of a kind are capped at ten in all.
+    pub(crate) fn tell_unknown(objects: &BTreeMap<&str, &UnknownFields>, told: &mut ToldUnknown) {
+        for kind in ["flags", "segments"] {
             let mut count = 0usize;
             let mut fields: Vec<String> = Vec::new();
             for object in objects.values().filter(|object| object.kind == kind) {
                 count = count.saturating_add(object.keys.count());
-                let paths = object.keys.paths().iter();
-                fields.extend(paths.map(|path| format!("{}/{path}", object.name)));
-            }
-            fields.sort_unstable();
-            fields.truncate(MAX_UNKNOWN_PATHS);
-            (count > 0).then_some(UnknownSummary {
-                kind,
-                fields,
-                count,
-            })
-        })
-        .collect()
-}
-
-/// What the log has told of the unknown fields, for each kind: the count and the capped paths.
-pub(super) type ToldUnknown = BTreeMap<&'static str, (usize, Vec<String>)>;
-
-/// One WARN for a kind when its unknown keys change, one INFO when they are gone; nothing when they are the same as the
-/// last time told (semaphore: `reportUnknownFields`). The objects are taken in the order of their names, and the paths
-/// of a kind are capped at ten in all.
-pub(super) fn tell_unknown(objects: &BTreeMap<&str, &UnknownFields>, told: &mut ToldUnknown) {
-    for kind in ["flags", "segments"] {
-        let mut count = 0usize;
-        let mut fields: Vec<String> = Vec::new();
-        for object in objects.values().filter(|object| object.kind == kind) {
-            count = count.saturating_add(object.keys.count());
-            for path in object.keys.paths() {
-                if fields.len() >= MAX_UNKNOWN_PATHS {
-                    break;
+                for path in object.keys.paths() {
+                    if fields.len() >= MAX_UNKNOWN_PATHS {
+                        break;
+                    }
+                    fields.push(format!("{}/{path}", object.name));
                 }
-                fields.push(format!("{}/{path}", object.name));
             }
+            let last = told.get(kind);
+            if last.map_or((0, &[][..]), |(n, f)| (*n, f.as_slice())) == (count, fields.as_slice())
+            {
+                continue;
+            }
+            if count > 0 {
+                // a log field holds no list: the value is the JSON text of one
+                let listed = serde_json::to_string(&fields).unwrap_or_default();
+                tracing::warn!(kind, count, fields = %listed, "unknown fields in flag files and segments files");
+            } else {
+                tracing::info!(
+                    kind,
+                    "unknown fields cleared in flag files and segments files"
+                );
+            }
+            told.insert(kind, (count, fields));
         }
-        let last = told.get(kind);
-        if last.map_or((0, &[][..]), |(n, f)| (*n, f.as_slice())) == (count, fields.as_slice()) {
-            continue;
-        }
-        if count > 0 {
-            // a log field holds no list: the value is the JSON text of one
-            let listed = serde_json::to_string(&fields).unwrap_or_default();
-            tracing::warn!(kind, count, fields = %listed, "unknown fields in flag files and segments files");
-        } else {
-            tracing::info!(
-                kind,
-                "unknown fields cleared in flag files and segments files"
-            );
-        }
-        told.insert(kind, (count, fields));
     }
 }
 
@@ -547,18 +527,6 @@ type ReadSegments = (
     Option<jiff::Timestamp>,
 );
 
-/// The bytes of a file and when it changed.
-type DatedBody = (Arc<[u8]>, Option<jiff::Timestamp>);
-
-/// The saved flag sets built so far, by record id; none for one that does not load.
-pub(super) struct RebuiltSets {
-    built: HashMap<String, Option<Rebuilt>>,
-    /// The restored segments documents: flag sets that saved the same file share one, and so one check of its store.
-    documents: HashMap<(ObjectId, ContentDigest), Arc<SegmentsDocument>>,
-    /// True once the restore is not to wait for a segment store any more.
-    give_up: watch::Receiver<bool>,
-}
-
 impl RebuiltSets {
     pub(crate) fn until(give_up: watch::Receiver<bool>) -> Self {
         Self {
@@ -603,42 +571,6 @@ impl Copied {
             Self::Segments(copy) => copy.keyed,
         }
     }
-}
-
-#[derive(Debug, Clone)]
-struct CachedFlags {
-    /// The content was read, or served, under a definition with API keys: a definition without keys never takes it.
-    keyed: bool,
-    /// The stamp of the object the entry stands for.
-    version: Version,
-    /// The stamp of the object the good content was read at: what a flag set that serves this content is versioned by,
-    /// also while the listed object is refused or unreadable and the content stands in for it.
-    content: Version,
-    /// The content was read and valid once (an entry that is not good only remembers a refusal, and holds no flags).
-    good: bool,
-    flags: Arc<FlagMap>,
-    /// Flags of the content that the relay does not serve: they ask for a header the operator refuses.
-    rejected: usize,
-    queries: Arc<Queries>,
-    refused: Option<Version>,
-    /// The bytes and date of the good content, for the cache directory (empty without one).
-    body: Arc<[u8]>,
-    modified: Option<jiff::Timestamp>,
-    /// The checksum of the good content.
-    digest: Option<ContentDigest>,
-    /// The parses this object refers to: of its good content, and of the content it was refused for.
-    #[expect(
-        dead_code,
-        reason = "held so that the parse lives while this object refers to it"
-    )]
-    parse: Option<Arc<Parse>>,
-    #[expect(
-        dead_code,
-        reason = "held so that a refused content is not parsed again for another object"
-    )]
-    refusal: Option<Arc<Parse>>,
-    /// The unknown fields of the good content.
-    unknown: Option<UnknownFields>,
 }
 
 #[derive(Debug, Clone)]
@@ -1370,21 +1302,23 @@ fn under_keys(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> 
     Some(record)
 }
 
-/// The held state under the API keys of the definition now, also in what the cache directory is to keep: a rotated key
-/// must not come back with a restart. None when the content was held under keys and there is none now: it is never
-/// served without a key, nor saved as public.
-pub(super) fn rekeyed(held: &FlagSetState, keys: &[ApiKey]) -> Option<FlagSetState> {
-    if keys.is_empty() && !held.api_keys.is_empty() {
-        return None;
+impl Loader {
+    /// The held state under the API keys of the definition now, also in what the cache directory is to keep: a rotated key
+    /// must not come back with a restart. None when the content was held under keys and there is none now: it is never
+    /// served without a key, nor saved as public.
+    pub(crate) fn rekeyed(held: &FlagSetState, keys: &[ApiKey]) -> Option<FlagSetState> {
+        if keys.is_empty() && !held.api_keys.is_empty() {
+            return None;
+        }
+        let mut state = held.clone();
+        state.api_keys = keys.to_vec();
+        if let Some(record) = &mut state.record
+            && record.api_keys != keys
+        {
+            Arc::make_mut(record).api_keys = keys.to_vec();
+        }
+        Some(state)
     }
-    let mut state = held.clone();
-    state.api_keys = keys.to_vec();
-    if let Some(record) = &mut state.record
-        && record.api_keys != keys
-    {
-        Arc::make_mut(record).api_keys = keys.to_vec();
-    }
-    Some(state)
 }
 
 /// The entry of a named key that the store did not describe.

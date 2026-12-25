@@ -100,7 +100,7 @@ pub enum SourceError {
     #[error("the store refuses the object (denied)")]
     Denied,
     /// The request limit of the connection is used up: nothing was asked, and the pass is partial.
-    #[error("source failed: {reason}", reason = crate::ratelimit::REFUSED)]
+    #[error("source failed: {reason}", reason = crate::REFUSED)]
     Throttled,
     /// The read took longer than the bound of a pass and still runs: the last good version stays.
     #[error("the read took longer than {0:?} and still runs")]

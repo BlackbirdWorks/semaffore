@@ -1,6 +1,8 @@
 //! The bound of the wait of a pass for one object (semaphore `polling/bound.go`): a read that takes longer is left
 //! running, the pass goes on without the file and the next pass takes the answer, with no new request.
 
+use crate::PassTrace;
+use crate::PollSettings;
 use std::collections::{BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -13,11 +15,12 @@ use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 use tracing::instrument::WithSubscriber as _;
 
-use super::{ObjectId, fetch, label};
-use crate::poll::{Waiter, pass_timeout_of};
+use super::fetch;
+use super::label;
+use crate::ObjectId;
+use crate::poll::Waiter;
 use crate::source::{Object, ObjectInfo, Source, SourceError};
 use crate::state::Status;
-use crate::trace::of_this_pass;
 
 /// The bounds of the wait (semaphore `minReadBound`, `maxReadBound`): the interval, kept between them.
 const MIN_BOUND: Duration = Duration::from_secs(5);
@@ -110,7 +113,7 @@ pub(super) struct Ask<'a> {
 impl Reads {
     pub(super) fn set_bound(&mut self, waiter: Arc<dyn Waiter>, interval: Duration) {
         self.bound = Some((waiter, interval.clamp(MIN_BOUND, MAX_BOUND)));
-        self.limit = pass_timeout_of(interval);
+        self.limit = PollSettings::pass_timeout_of(interval);
     }
 
     /// What a request that is not a read, and that the pass can do without, is given up at.
@@ -228,7 +231,7 @@ impl Reads {
         let (info, limit, time_limit) = (ask.info.clone(), ask.limit, self.limit);
         let name = label(&ask.id);
         let task = tokio::spawn(
-            of_this_pass(async move {
+            PassTrace::of_this_pass(async move {
                 // caught here: a read that no pass waits for would else end with nothing told
                 let request = AssertUnwindSafe(fetch(source.as_ref(), &info, limit));
                 // the request is dropped at the limit, so that the object is read again

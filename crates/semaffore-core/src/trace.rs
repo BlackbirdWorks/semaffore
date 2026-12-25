@@ -404,9 +404,11 @@ fn pass_task() -> Option<tokio::task::Id> {
         .unwrap_or_else(|_| tokio::task::try_id())
 }
 
-/// `work`, for a task of its own, still under the pass of the task that calls this.
-pub(super) fn of_this_pass<F: Future>(work: F) -> impl Future<Output = F::Output> {
-    PASS_TASK.scope(pass_task(), work)
+impl PassTrace {
+    /// `work`, for a task of its own, still under the pass of the task that calls this.
+    pub(crate) fn of_this_pass<F: Future>(work: F) -> impl Future<Output = F::Output> {
+        PASS_TASK.scope(pass_task(), work)
+    }
 }
 
 /// The open root spans of each task, the oldest first: a connection pass of the segments has two at once, and its one

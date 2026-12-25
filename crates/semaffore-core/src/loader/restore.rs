@@ -1,15 +1,11 @@
 //! What a lane brings back from the cache directory and takes over from a place that was removed.
 
-use super::CachedFlags;
 use super::Copied;
-use super::DatedBody;
 use super::EntryIdentity;
 use super::FlagFile;
 use super::Good;
 use super::Loader;
-use super::ObjectId;
 use super::Provider;
-use super::RebuiltSets;
 use super::SegmentCopy;
 use super::SetDef;
 use super::Standing;
@@ -21,7 +17,13 @@ use super::parsing::terms_of;
 use super::segments_key;
 use super::served::Served;
 use super::under_keys;
-use crate::cache::BOOTSTRAP_CONNECTION;
+use crate::BOOTSTRAP_CONNECTION;
+use crate::CachedFlags;
+use crate::ContentDigest;
+use crate::ObjectId;
+use crate::Rebuilt;
+use crate::RebuiltSets;
+use crate::Segments;
 use crate::cache::SetRecord;
 use crate::cache::set_id;
 use crate::lanes::Coverage;
@@ -33,33 +35,21 @@ use crate::lanes::Listed;
 use crate::lanes::Listing;
 use crate::lanes::Missed;
 use crate::lanes::RestoredLane;
-use crate::report::ContentDigest;
 use crate::report::PlaceReport;
 use crate::report::ServedObject;
-use crate::segments::effective;
+
 use crate::source::ObjectInfo;
 use crate::source::Version;
 use crate::state::FlagMap;
 use crate::state::FlagSetState;
 use crate::state::SegmentsHandle;
 use semaffore_config::SegmentDefinition;
-use semaffore_config::SegmentsDocument;
 use semaffore_config::semaphore_serves;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
-
-/// A saved flag set as built, with the files it was built from.
-#[derive(Clone)]
-pub(super) struct Rebuilt {
-    pub(super) state: FlagSetState,
-    pub(super) flag_files: Vec<(ObjectId, CachedFlags)>,
-    pub(super) segment_files: Vec<(ObjectId, DatedBody, Arc<SegmentsDocument>)>,
-    pub(super) segment_keys: String,
-    pub(super) segment_ids: BTreeSet<ObjectId>,
-}
 
 /// Saved flag sets that the lane of a flag set source has not listed yet, by record id.
 pub(super) type Unlisted = HashMap<String, (Arc<SetRecord>, Rebuilt)>;
@@ -399,7 +389,7 @@ impl Loader {
         record: &SetRecord,
         definitions: &[SegmentDefinition],
     ) -> bool {
-        let effective = effective(definitions);
+        let effective = Segments::effective(definitions);
         let files = record.objects.iter().map(|o| &o.connection);
         let dynamic = effective
             .values()

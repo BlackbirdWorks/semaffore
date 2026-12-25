@@ -9,6 +9,16 @@
 //! ([`FlagSetState::flag_change_once`], [`FlagSetState::flag_configuration_once`]): requests that find it under way wait
 //! without a thread, and one that comes after many changes makes only the newest.
 
+use crate::AwaitedSegments;
+use crate::BuiltForm;
+use crate::Captured;
+use crate::Flight;
+use crate::Forms;
+use crate::Heard;
+use crate::InProcessForms;
+use crate::Kept;
+use crate::Looked;
+use crate::MadeForms;
 mod held;
 mod inline;
 
@@ -17,7 +27,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use arc_swap::ArcSwapOption;
 use semaffore_config::{Flag, Mode, Rule, ScheduledStep, Variations, gojson};
 use semaffore_eval::schedule::with_due_steps;
 use semaffore_rules::{go_quoted, number_literals};
@@ -28,7 +37,7 @@ use thiserror::Error;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-use held::{Held, Seen};
+use crate::Held;
 use inline::Inliner;
 
 pub use inline::InlineLimits;
@@ -87,11 +96,13 @@ fn mix32(sum: u32, bytes: &[u8]) -> u32 {
     })
 }
 
-/// The hash of a segment definition, its members included.
-pub(super) fn definition_hash(definition: &semaffore_config::SegmentDefinition) -> u64 {
-    // a definition always has a JSON form; the name still tells the segment
-    let text = encode(definition).unwrap_or_else(|_| definition.name.clone().into_bytes());
-    mix(FNV_OFFSET, &text)
+impl InProcess {
+    /// The hash of a segment definition, its members included.
+    pub(crate) fn definition_hash(definition: &semaffore_config::SegmentDefinition) -> u64 {
+        // a definition always has a JSON form; the name still tells the segment
+        let text = encode(definition).unwrap_or_else(|_| definition.name.clone().into_bytes());
+        mix(FNV_OFFSET, &text)
+    }
 }
 
 /// The answer of the flag change route: the body, and the tag of the body.
@@ -309,15 +320,6 @@ impl std::fmt::Debug for Configuration {
     }
 }
 
-/// The members that one publication gives a flag set (semaphore `captureSnapshots`): what its changes and its tag are
-/// made of, so that the earlier side of a change still shows the members it had.
-#[derive(Debug)]
-pub(super) struct Captured {
-    held: Held,
-    configuration: OnceLock<Result<Arc<Configuration>, EncodeError>>,
-    content: OnceLock<u64>,
-}
-
 impl Captured {
     /// The members that the snapshot segments of `set` hold now; none for a flag set that uses no such segment.
     pub(crate) fn of(set: &FlagSetState, limits: &InlineLimits) -> Option<Arc<Self>> {
@@ -357,10 +359,6 @@ impl Captured {
     }
 }
 
-/// The members that were last looked at, to see whether a segment holds others since.
-#[derive(Debug)]
-pub(super) struct Looked(Seen);
-
 impl Looked {
     /// Whether a segment of `set` holds another set than it did: with other members, or the same ones read again,
     /// whose older copy the publication would keep alive.
@@ -369,26 +367,28 @@ impl Looked {
     }
 }
 
-/// How many flags of `set` the flag configuration gives disabled (semaphore `inProcessRefusedCount`): their segments
-/// cannot be written into the rules, or they hold an integer outside the 32-bit range.
-pub(super) fn refused_count(set: &FlagSetState, shown: &InProcess) -> usize {
-    let held = Held::now(set, Some(&shown.limits));
-    let segments = set.segments.as_ref().map(|handle| &handle.0);
-    let mut inliner = segments.map(|segments| Inliner::new(segments, &held, &shown.limits));
-    let refused = set.flags.iter().filter(|(key, prepared)| {
-        let flag = prepared.flag();
-        if wide_refusal(flag).is_some() {
-            return true;
-        }
-        set.segment_names(key).is_some_and(|names| {
-            let used = SegmentUse::new(names, set.segments_of(key), set.api_keys.is_empty());
-            used.fixed.is_some()
-                || inliner
-                    .as_mut()
-                    .is_none_or(|inliner| inliner.write(flag).is_err())
-        })
-    });
-    refused.count()
+impl InProcess {
+    /// How many flags of `set` the flag configuration gives disabled (semaphore `inProcessRefusedCount`): their segments
+    /// cannot be written into the rules, or they hold an integer outside the 32-bit range.
+    pub(crate) fn refused_count(set: &FlagSetState, shown: &Self) -> usize {
+        let held = Held::now(set, Some(&shown.limits));
+        let segments = set.segments.as_ref().map(|handle| &handle.0);
+        let mut inliner = segments.map(|segments| Inliner::new(segments, &held, &shown.limits));
+        let refused = set.flags.iter().filter(|(key, prepared)| {
+            let flag = prepared.flag();
+            if wide_refusal(flag).is_some() {
+                return true;
+            }
+            set.segment_names(key).is_some_and(|names| {
+                let used = SegmentUse::new(names, set.segments_of(key), set.api_keys.is_empty());
+                used.fixed.is_some()
+                    || inliner
+                        .as_mut()
+                        .is_none_or(|inliner| inliner.write(flag).is_err())
+            })
+        });
+        refused.count()
+    }
 }
 
 /// The two last members a flag with segments has.
@@ -684,43 +684,17 @@ fn change_of(set: &FlagSetState, held: &Held) -> Result<FlagChange, EncodeError>
     })
 }
 
-/// What the first request made, of the members that the snapshot segments held then.
-#[derive(Debug)]
-struct Forms {
-    seen: Seen,
-    made: Arc<Made>,
-}
-
-#[derive(Debug, Default)]
-struct Made {
-    change: OnceLock<Result<Arc<FlagChange>, EncodeError>>,
-    configuration: OnceLock<Result<Arc<Configuration>, EncodeError>>,
-}
-
-/// The [`FlagSetState::awaitable`] of a published flag set. A copy, which may be changed, has none.
-#[derive(Debug, Default)]
-pub(super) struct Awaited(OnceLock<Box<[(SegmentsHandle, String)]>>);
-
-impl Clone for Awaited {
+impl Clone for AwaitedSegments {
     fn clone(&self) -> Self {
         Self::default()
     }
 }
 
-impl PartialEq for Awaited {
+impl PartialEq for AwaitedSegments {
     fn eq(&self, _other: &Self) -> bool {
         true
     }
 }
-
-/// What a build has published: nothing until it is done.
-type Built<T> = Option<Result<Arc<T>, EncodeError>>;
-
-/// What the requests that wait for a build hear of it.
-type Heard<T> = watch::Receiver<Built<T>>;
-
-/// The build under way of one of the two answers, none between two builds. It is swapped without a lock.
-type Flight<T> = ArcSwapOption<Heard<T>>;
 
 /// Frees the slot of a build when it ends, by a panic too: the next request starts another.
 struct Landing<T>(Arc<Kept>, fn(&Kept) -> &Flight<T>);
@@ -780,7 +754,7 @@ impl Builds {
 fn claim<T>(
     kept: &Kept,
     flight: fn(&Kept) -> &Flight<T>,
-) -> (Heard<T>, Option<watch::Sender<Built<T>>>) {
+) -> (Heard<T>, Option<watch::Sender<BuiltForm<T>>>) {
     let (publish, heard) = watch::channel(None);
     let before =
         flight(kept).compare_and_swap(&None::<Arc<Heard<T>>>, Some(Arc::new(heard.clone())));
@@ -839,18 +813,6 @@ where
     answer_of(heard).await
 }
 
-#[derive(Debug, Default)]
-struct Kept {
-    forms: ArcSwapOption<Forms>,
-    change: Flight<FlagChange>,
-    configuration: Flight<Configuration>,
-}
-
-/// What the first request made of a flag set. A clone starts empty (it may be changed before it is published), and it is
-/// no part of what makes two flag sets equal. The loader shares it with the next snapshot when the content is the same.
-#[derive(Debug, Default)]
-pub(super) struct InProcessForms(Arc<Kept>);
-
 impl InProcessForms {
     /// The same forms, for a flag set of the same content.
     pub(crate) fn share(&self) -> Self {
@@ -861,7 +823,7 @@ impl InProcessForms {
     fn ready<T: Clone>(
         &self,
         limits: Option<&InlineLimits>,
-        slot: impl Fn(&Made) -> &OnceLock<T>,
+        slot: impl Fn(&MadeForms) -> &OnceLock<T>,
     ) -> Option<T> {
         let forms = self.0.forms.load();
         let forms = forms
@@ -907,7 +869,7 @@ impl InProcessForms {
         &self,
         set: &FlagSetState,
         limits: Option<&InlineLimits>,
-        slot: impl Fn(&Made) -> &OnceLock<T>,
+        slot: impl Fn(&MadeForms) -> &OnceLock<T>,
         make: impl Fn(&Held) -> T,
     ) -> T {
         loop {

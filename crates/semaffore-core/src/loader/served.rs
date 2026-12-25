@@ -7,8 +7,8 @@ use std::collections::HashMap;
 use super::EntryLists;
 use super::FileCopy;
 use super::Good;
-use super::ObjectId;
 use super::Provider;
+use crate::ObjectId;
 use crate::report::ServedObject;
 use crate::state::FlagSetState;
 

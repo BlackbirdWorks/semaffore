@@ -6,19 +6,19 @@ use super::FileCopy;
 use super::Good;
 use super::Loader;
 use super::Made;
-use super::ObjectId;
 use super::PassReport;
 use super::SetDef;
 use super::Standing;
 use super::build::BuildState;
 use super::build::segment_objects_of;
 use super::build::serve_state;
-use super::rekeyed;
+use crate::ObjectId;
+
 use super::served::FileKey;
+use crate::LaneLink;
 use crate::lanes::Coverage;
 use crate::lanes::Gather;
 use crate::lanes::LaneEntry;
-use crate::lanes::LaneLink;
 use crate::lanes::LaneOut;
 use crate::lanes::Listing;
 use crate::lanes::Missed;
@@ -396,7 +396,7 @@ impl Loader {
         let mut before = Vec::new();
         if let Some(held) = self
             .held_of(def)
-            .and_then(|held| rekeyed(held, &def.api_keys))
+            .and_then(|held| Self::rekeyed(held, &def.api_keys))
         {
             self.sets.stand(&def.name, &def.file);
             serve_state(def, held, &mut before);
@@ -502,7 +502,7 @@ impl Loader {
         // now (or a segments file never loaded): it serves its last good version, else nothing
         if let Some(held) = self
             .held_of(def)
-            .and_then(|held| rekeyed(held, &def.api_keys))
+            .and_then(|held| Self::rekeyed(held, &def.api_keys))
         {
             self.sets.stand(&def.name, &def.file);
             if let Some(entry) = self.sets.of_mut(&def.name, &def.file) {

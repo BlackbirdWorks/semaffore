@@ -7,7 +7,6 @@ use super::Lacks;
 use super::Loader;
 use super::MAX_PROBLEMS;
 use super::NO_SOURCE;
-use super::ObjectId;
 use super::Owner;
 use super::SetDef;
 use super::SetRead;
@@ -19,7 +18,7 @@ use super::listing::PrefixMiss;
 use super::listing::refused_entries;
 use super::unusable_reason;
 use super::without_files_reason;
-use crate::lanes;
+use crate::ObjectId;
 use crate::lanes::Listing;
 use crate::lanes::Missed;
 use crate::report::FileStates;
@@ -131,8 +130,8 @@ pub(super) fn note_twice(
     twice: &mut Vec<(String, InvalidFile)>,
 ) {
     if let Some(loser) = &def.file {
-        let claimed = lanes::Claimed::Name(&def.name);
-        let file = lanes::lost_file(claimed, loser, first, false);
+        let claimed = crate::Claimed::Name(&def.name);
+        let file = crate::LaneKey::lost_file(claimed, loser, first, false);
         twice.push((def.name.clone(), file));
     }
 }
@@ -416,7 +415,7 @@ impl Loader {
         let limit = self.sources.get(connection).and_then(|s| s.request_limit());
         format!(
             "{}: connection {connection:?} allows {} requests per second",
-            crate::ratelimit::REFUSED,
+            crate::REFUSED,
             limit.unwrap_or_default()
         )
     }

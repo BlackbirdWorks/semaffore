@@ -548,12 +548,14 @@ impl PollSettings {
     /// nobody and itself only until the bound.
     #[must_use]
     pub fn pass_timeout(&self) -> Duration {
-        pass_timeout_of(self.interval)
+        Self::pass_timeout_of(self.interval)
     }
 }
 
-pub(super) fn pass_timeout_of(interval: Duration) -> Duration {
-    MIN_PASS_TIMEOUT.max(interval.saturating_mul(PASS_TIMEOUT_POLLS))
+impl PollSettings {
+    pub(crate) fn pass_timeout_of(interval: Duration) -> Duration {
+        MIN_PASS_TIMEOUT.max(interval.saturating_mul(PASS_TIMEOUT_POLLS))
+    }
 }
 
 /// Run passes until `stop` turns true: a pass, then a wait. Returns when stopped. `places` are the checks that

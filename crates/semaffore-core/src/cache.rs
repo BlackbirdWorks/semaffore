@@ -16,9 +16,6 @@ use tokio::sync::watch;
 use crate::source::BoxFuture;
 use crate::state::{Registry, Status};
 
-/// The connection of the flag set `default` in a record (semaphore `flagsource.BootstrapConnection`).
-pub(super) const BOOTSTRAP_CONNECTION: &str = "$bootstrap";
-
 /// One flag file or segments file of a served flag set, with the exact stored bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObjectRecord {
@@ -56,7 +53,7 @@ pub struct SetRecord {
 
 /// The identity of the `sources` and `segments` of a `flags` block: a copy saved under other ones is not restored.
 #[must_use]
-pub(super) fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
+fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
     let mut hash = Sha256::new();
     for list in [sources, segments] {
         hash.update(list.len().to_le_bytes());
@@ -179,7 +176,7 @@ impl Backoff {
 /// Save what is served after each change until the stop; the last state is written before this returns. The channels
 /// hold the newest value only, so a slow disk skips what was replaced meanwhile. `saved` is what was restored, so that
 /// the removal of the last flag set is written too (semaphore writes every changed generation, also an empty one).
-pub(super) async fn run_writer(
+async fn run_writer(
     mut cache: Box<dyn SnapshotCache>,
     registry: Arc<Registry>,
     status: Arc<Status>,
@@ -236,5 +233,23 @@ pub(super) async fn run_writer(
             changed = passes.changed() => if changed.is_err() { return } else { backoff.passed() },
             stopped = stop.wait_for(|stopped| *stopped) => abandoned = stopped.is_err(),
         }
+    }
+}
+
+impl dyn SnapshotCache {
+    /// The identity of a `flags` block (see [`definition_id`]).
+    pub(crate) fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
+        definition_id(sources, segments, fallback)
+    }
+
+    /// Save what is served until the stop (see [`run_writer`]).
+    pub(crate) async fn keep_saved(
+        self: Box<Self>,
+        registry: Arc<Registry>,
+        status: Arc<Status>,
+        saved: Vec<Arc<SetRecord>>,
+        stop: watch::Receiver<bool>,
+    ) {
+        run_writer(self, registry, status, saved, stop).await;
     }
 }

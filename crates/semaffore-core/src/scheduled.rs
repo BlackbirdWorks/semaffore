@@ -4,7 +4,8 @@
 //! A [`ScheduleTicks`] is ticked by one task. Each tick looks only at the flags that have dates, and costs one search for a
 //! flag set with no date since the tick before.
 
-use std::sync::OnceLock;
+use crate::Dated;
+use crate::Dates;
 use std::time::Duration;
 
 use jiff::Timestamp;
@@ -17,18 +18,6 @@ use crate::state::{FlagSetState, Registry};
 pub const SCHEDULE_TICK: Duration = Duration::from_secs(1);
 
 const NANOS: i128 = 1_000_000_000;
-
-/// The dated flags of a flag set, found once. A copy of a flag set, which may be changed, has none.
-#[derive(Debug, Default)]
-pub(super) struct Dates(OnceLock<Dated>);
-
-#[derive(Debug, Default)]
-pub(super) struct Dated {
-    /// The keys of the flags that have dates.
-    pub(crate) keys: Box<[String]>,
-    /// Their dates in nanoseconds since the epoch, in order, each once.
-    bounds: Box<[i128]>,
-}
 
 impl Clone for Dates {
     fn clone(&self) -> Self {

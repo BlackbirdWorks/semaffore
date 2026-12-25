@@ -8,7 +8,13 @@ use std::sync::atomic::Ordering;
 use semaffore_config::SegmentOnError;
 use semaffore_rules::MemberList;
 
-use super::{DialState, HeldMembers, NoList, Normalize, Segments, bump, lock};
+use super::DialState;
+use super::Normalize;
+use super::Segments;
+use super::bump;
+use super::lock;
+use crate::HeldMembers;
+use crate::NoList;
 use crate::inprocess::InlineLimits;
 
 impl Segments {

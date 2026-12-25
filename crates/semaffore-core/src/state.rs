@@ -4,6 +4,11 @@
 //! with one atomic load (no lock, no contention with the loader), and the loader publishes a complete new snapshot
 //! with one atomic store, so a request never sees half of a load.
 
+use crate::Change;
+use crate::DEFINED_TWICE;
+use crate::Followed;
+use crate::Parse;
+use crate::Parses;
 use std::borrow::Cow;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -13,22 +18,27 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
 use jiff::Timestamp;
-use semaffore_config::{ApiKey, UnknownKeys, constant_time_eq};
+use semaffore_config::{ApiKey, constant_time_eq};
 use semaffore_eval::{PreparedFlag, Queries};
 use semaffore_rules::SegmentTerm;
 
+use crate::AwaitedSegments;
+use crate::Captured;
+use crate::ContentDigest;
+use crate::ContentSum;
+use crate::Dates;
+use crate::Groups;
+use crate::InProcessForms;
+use crate::Looked;
+use crate::PreTags;
 use crate::cache::SetRecord;
-use crate::changes::{ChangeSink, ConfigIdentity, ContentSum, ContentTag, tell, tell_dated};
-use crate::evaluation::Groups;
+use crate::changes::ChangeSink;
+use crate::changes::ConfigIdentity;
+use crate::changes::ContentTag;
 use crate::flush::Flusher;
-use crate::inprocess::{Awaited, InProcessForms};
-use crate::inprocess::{Captured, InlineLimits, Looked};
-use crate::loader::Refusal;
-use crate::pretag::PreTags;
-use crate::report::ContentDigest;
+use crate::inprocess::InlineLimits;
 use crate::report::{LoadReport, RequestLimit};
 use crate::rulefail::RuleFailureLog;
-use crate::scheduled::Dates;
 use crate::segments::{SegmentConflict, Segments, Stores};
 use crate::usage::{SetCounters, UsageLedger};
 use tokio::sync::watch;
@@ -119,7 +129,7 @@ pub struct FlagSetState {
     /// What a bulk over the whole set asks the segments, made when the flag set goes into a snapshot.
     whole_terms: WholeTerms,
     /// What the readiness looks at with in-process evaluation on, made when the flag set goes into a snapshot.
-    pub(crate) awaited: Awaited,
+    pub(crate) awaited: AwaitedSegments,
     /// What the configuration tag is made of, made by the first one that asks.
     pub(crate) content: ContentSum,
     /// The flags that have dates, made by the first tick of the schedule.
@@ -204,7 +214,7 @@ impl FlagSetState {
             forms: InProcessForms::default(),
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
-            awaited: Awaited::default(),
+            awaited: AwaitedSegments::default(),
             content: ContentSum::default(),
             dates: Dates::default(),
         }
@@ -387,17 +397,6 @@ pub struct Snapshot {
     captured: BTreeMap<String, Arc<Captured>>,
 }
 
-/// What a merge makes of the snapshot that is served ([`Snapshot::follow`]).
-#[derive(Debug)]
-pub(super) struct Followed {
-    /// The snapshot to publish; none when the served one says all of it already.
-    pub(crate) next: Option<Snapshot>,
-    /// The flag sets that keep their state object.
-    pub(crate) reused: usize,
-    /// The flag sets that got a new state object.
-    pub(crate) rebuilt: usize,
-}
-
 impl Snapshot {
     /// A snapshot of flag sets. A key listed by two sets belongs to the first; the keyless sets are merged into the
     /// public flag set, the first definition of a flag key wins.
@@ -565,7 +564,7 @@ impl Snapshot {
             forms: InProcessForms::default(),
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
-            awaited: Awaited::default(),
+            awaited: AwaitedSegments::default(),
             content: ContentSum::default(),
             dates: Dates::default(),
         }
@@ -611,7 +610,7 @@ impl Snapshot {
             forms: InProcessForms::default(),
             counters: Counted::default(),
             whole_terms: WholeTerms::default(),
-            awaited: Awaited::default(),
+            awaited: AwaitedSegments::default(),
             content: ContentSum::default(),
             dates: Dates::default(),
         }
@@ -864,10 +863,6 @@ impl Snapshot {
     }
 }
 
-/// What is warned of a skipped definition of a segment name; `check` says the same words.
-pub(super) const DEFINED_TWICE: &str =
-    "a segment name is defined twice: the first definition stands, the later one is not loaded";
-
 /// The lines that one publication writes for new conflicts, over all flag sets (semaphore `MaxSegmentConflicts`).
 const MAX_CONFLICT_LINES: usize = 20;
 
@@ -920,25 +915,6 @@ struct Writer {
     /// The members of the running snapshot, to see when a segment holds others.
     looked: BTreeMap<String, Looked>,
 }
-
-/// The result of parsing one flag file: what it holds, or why it is refused.
-pub(super) type Parse = Result<Parsed, Refusal>;
-
-/// What a flag file holds.
-#[derive(Debug)]
-pub(super) struct Parsed {
-    pub(crate) flags: Arc<FlagMap>,
-    pub(crate) queries: Arc<Queries>,
-    pub(crate) unknown: UnknownKeys,
-    // the flags that the operator refuses, left out of `flags`
-    pub(crate) rejected: usize,
-}
-
-/// The parses of flag files by the checksum of their bytes, those that some object still refers to (semaphore
-/// `flagruntime/refcache.go`): the same content in two objects, or an object written again unchanged, is parsed once.
-/// Every lane shares the one of the relay; it is read when an object is loaded, never by a request.
-#[derive(Debug, Default)]
-pub(super) struct Parses(Mutex<HashMap<ContentDigest, Weak<Parse>>>);
 
 impl Parses {
     /// The parse of this content, when an object refers to one.
@@ -1156,7 +1132,9 @@ impl Registry {
     pub(crate) fn tell_dated(&self, from: i128, now: i128) -> usize {
         let writer = self.writer();
         let sink = writer.sink.as_ref().filter(|sink| sink.is_listening());
-        let told = sink.map_or(0, |sink| tell_dated(sink.as_ref(), &self.load(), from, now));
+        let told = sink.map_or(0, |sink| {
+            Change::tell_dated(sink.as_ref(), &self.load(), from, now)
+        });
         // held until here, so no publication comes between the look and the offers
         drop(writer);
         told
@@ -1274,7 +1252,7 @@ impl Registry {
             .send_modify(|count| *count = count.saturating_add(1));
         // still under the lock of the writers, so the changes are told in the order they were published
         if let Some(sink) = &writer.sink {
-            let compared = tell(sink.as_ref(), &previous, &current);
+            let compared = Change::tell(sink.as_ref(), &previous, &current);
             self.differences.fetch_add(compared, Ordering::Relaxed);
         }
     }

@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
-use super::ObjectId;
+use crate::ObjectId;
 use crate::source::SourceError;
 use crate::state::Status;
 

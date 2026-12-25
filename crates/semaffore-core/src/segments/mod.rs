@@ -5,6 +5,10 @@
 //! flag need, answers what it can from memory (static sets, snapshots, cache hits), sends all the misses of all
 //! segments of one connection in ONE call, and returns a [`Prefetched`] that the rules engine reads synchronously.
 
+use crate::Definition;
+use crate::HeldMembers;
+use crate::PassLine;
+use crate::ReadClass;
 mod breaker;
 mod build;
 mod flight;
@@ -19,8 +23,8 @@ mod spans;
 pub use spans::{SpanNames, client_span, sent_span};
 mod store;
 
+use crate::ContentDigest;
 use crate::poll;
-use crate::report::ContentDigest;
 use crate::trace::SharedTracer;
 use arc_swap::ArcSwap;
 use flight::Flights;
@@ -391,9 +395,6 @@ pub struct SnapshotSpec {
     pub interval: Duration,
 }
 
-/// The set of a snapshot segment; none before the first load, and for a missing set that means unknown.
-pub(super) type HeldMembers = Option<HashSet<String>>;
-
 struct SnapshotSegment {
     spec: SnapshotSpec,
     /// As [`LookupSegment::unsupported`]: the set is not pulled.
@@ -479,48 +480,7 @@ pub struct Segments {
     probes: Mutex<HashMap<String, Arc<Mutex<Probe>>>>,
 }
 
-/// What the in-process providers are told of a segment definition.
-#[derive(Debug, Clone, Copy)]
-pub(super) struct Definition {
-    /// The hash of the definition as it is written, with its members.
-    pub(crate) hash: u64,
-    /// The mode of a segment that is in a store; none for one whose members are written in the file.
-    pub(crate) mode: Option<semaffore_config::Mode>,
-}
-
-/// Why the members of a segment are not written into a rule. It names no member.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(super) enum NoList {
-    #[error("the segment has no members in the relay")]
-    NoMembers,
-    #[error("the failure policy of the segment is not notMember")]
-    FailurePolicy,
-    #[error("the relay normalizes the ids of the segment")]
-    Normalized,
-    #[error("the segment is not loaded yet")]
-    NotLoaded,
-    #[error("a segment has {count} ids, the bound is {bound}")]
-    Ids { count: usize, bound: usize },
-    #[error("a member is longer than the {0} bytes that the relay looks up")]
-    LongMember(usize),
-    #[error("a segment has {size} bytes of ids, the bound is {bound}")]
-    Bytes { size: usize, bound: usize },
-    #[error(transparent)]
-    Member(semaffore_rules::NotWritable),
-}
-
-/// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Class {
-    /// The store answered about this one set: its key holds a value of another type (semaphore `ClassSet`).
-    Set,
-    /// The version could not be read.
-    Version,
-    /// The members could not be read.
-    Read,
-}
-
-impl Class {
+impl ReadClass {
     pub(crate) const fn word(self) -> &'static str {
         match self {
             Self::Set => "set",
@@ -528,20 +488,6 @@ impl Class {
             Self::Read => "read",
         }
     }
-}
-
-/// One failure a pass has to tell, written when the whole pass is over (semaphore `reportErrors`): its level follows
-/// the state of the whole connection then.
-#[derive(Debug)]
-pub(super) enum PassLine {
-    /// The check of the store of this [`Store::kind`] failed.
-    Check(&'static str, InitError),
-    /// The version keys of lookup segments could not be read.
-    Versions { failed: usize, error: String },
-    /// The metadata of the segment writer could not be read.
-    Metadata(String),
-    /// One snapshot segment could not be refreshed.
-    Snapshot { segment: String, class: Class },
 }
 
 impl PassLine {
@@ -579,21 +525,25 @@ impl PassLine {
                 line!(down, connection = %connection, error = %error, "the metadata of the segment writer could not be read, the segments keep their version: the cached answers live until their ttl");
             }
             Self::Snapshot { segment, class } => {
-                line!(down && *class != Class::Set, connection = %connection, segment = %segment, class = class.word(), "a segment could not be refreshed, it keeps the last good set");
+                line!(down && *class != ReadClass::Set, connection = %connection, segment = %segment, class = class.word(), "a segment could not be refreshed, it keeps the last good set");
             }
         }
     }
 }
 
-/// The definition that stands for each name: the first one, whatever the two are. `definitions` are in the order of
-/// the `segments` list, key order within a prefix and document order within a file.
-pub(super) fn effective(definitions: &[SegmentDefinition]) -> BTreeMap<&str, &SegmentDefinition> {
-    // a later entry of a map replaces an earlier one, so the first is put last
-    definitions
-        .iter()
-        .rev()
-        .map(|d| (d.name.as_str(), d))
-        .collect()
+impl Segments {
+    /// The definition that stands for each name: the first one, whatever the two are. `definitions` are in the order of
+    /// the `segments` list, key order within a prefix and document order within a file.
+    pub(crate) fn effective(
+        definitions: &[SegmentDefinition],
+    ) -> BTreeMap<&str, &SegmentDefinition> {
+        // a later entry of a map replaces an earlier one, so the first is put last
+        definitions
+            .iter()
+            .rev()
+            .map(|d| (d.name.as_str(), d))
+            .collect()
+    }
 }
 
 /// A later definition of a segment name of a flag set, which is not loaded. It names files and the segment, nothing of

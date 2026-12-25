@@ -1,7 +1,6 @@
 //! Decoding and checking the content of an object; pure functions, run on the blocking threads.
 
 use super::FlagsParsed;
-use super::Refusal;
 use super::SegmentsParsed;
 use super::SetFault;
 use super::SetParsed;
@@ -9,9 +8,10 @@ use super::problems::flagspec_code;
 use super::problems::named_flags;
 use super::problems::redact;
 use super::stem;
+use crate::Parsed;
+use crate::Refusal;
 use crate::source::Object;
 use crate::state::FlagMap;
-use crate::state::Parsed;
 use semaffore_config::ConfigError;
 use semaffore_config::Flags;
 use semaffore_config::SegmentsDocument;
@@ -228,9 +228,6 @@ pub(super) fn check_set_file(file: &SetFile, key: &str) -> Result<(), SetFault> 
         Some(fault) => Err(fault),
     }
 }
-
-/// The reason of bytes that are not text (semaphore: `redactDecode`, a decoder error without a line).
-pub(super) const NOT_UTF8: &str = "the object is not a valid document: decode error";
 
 /// The flag set file in `body`, or why it is refused. The second value is the file itself when only its API keys are
 /// refused: it claims them still.

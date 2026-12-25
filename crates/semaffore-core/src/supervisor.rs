@@ -23,9 +23,13 @@ use futures_util::FutureExt;
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
-use crate::cache::{SetRecord, SnapshotCache, run_writer};
+use crate::RebuiltSets;
+use crate::cache::{SetRecord, SnapshotCache};
 use crate::lanes::{Coverage, Gather, LaneKey, LaneOut, Listing};
-use crate::loader::{DefaultSet, Loader, PassReport, RebuiltSets, ReloadedPlaces};
+use crate::loader::DefaultSet;
+use crate::loader::Loader;
+use crate::loader::PassReport;
+use crate::loader::ReloadedPlaces;
 use crate::poll::{PollSettings, Spread, Waiter};
 use crate::refresh::{Places, Refresher};
 use crate::report::PlaceReport;
@@ -739,7 +743,9 @@ pub async fn run_lanes(
     let (ended, writer_stop) = watch::channel(false);
     let writer = async {
         if let Some(cache) = cache {
-            run_writer(cache, registry, status, restored, writer_stop).await;
+            cache
+                .keep_saved(registry, status, restored, writer_stop)
+                .await;
         }
     };
     let lanes = async {

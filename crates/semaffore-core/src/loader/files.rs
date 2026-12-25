@@ -1,15 +1,11 @@
 //! Reading the objects of a pass: the flag set files and the flag files, and what stays of the ones refused.
 
-use super::CachedFlags;
 use super::CachedSetFile;
 use super::Child;
-use super::DatedBody;
 use super::HeldSet;
 use super::KeptSegments;
 use super::Loader;
-use super::ObjectId;
 use super::Owner;
-use super::Refusal;
 use super::RefusedSet;
 use super::SetDef;
 use super::SetRead;
@@ -25,8 +21,13 @@ use super::parsing::parse_set;
 use super::problems::ProblemKind;
 use super::problems::invalid;
 use super::slow;
+use crate::CachedFlags;
+use crate::ContentDigest;
+use crate::DatedBody;
+use crate::ObjectId;
+use crate::Parse;
+use crate::Refusal;
 use crate::cache::set_id;
-use crate::report::ContentDigest;
 use crate::report::UnreadFiles;
 use crate::round::Long;
 use crate::segments::FileId;
@@ -37,7 +38,6 @@ use crate::source::ObjectInfo;
 use crate::source::Source;
 use crate::source::SourceError;
 use crate::source::Version;
-use crate::state::Parse;
 use semaffore_config::SegmentsDocument;
 use semaffore_config::SetFile;
 use semaffore_config::require_yaml;

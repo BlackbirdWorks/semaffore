@@ -2,7 +2,6 @@
 
 use super::ListingFailure;
 use super::Loader;
-use super::ObjectId;
 use super::PassReport;
 use super::SetDef;
 use super::Standing;
@@ -13,6 +12,7 @@ use super::parsing::advanced_flags;
 use super::problems::Problem;
 use super::problems::note_twice;
 use super::span_place;
+use crate::ObjectId;
 use crate::lanes::LaneEntry;
 use crate::lanes::Listed;
 use crate::lanes::Listing;

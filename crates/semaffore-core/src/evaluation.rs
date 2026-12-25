@@ -4,6 +4,7 @@
 //! request, as semaphore's `segprefetch.go`) and runs the engine. Driving adapters only decode a request, call this
 //! and encode the answer.
 
+use crate::Groups;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -35,13 +36,6 @@ impl SegmentLookup for Unprovided {
             },
         }
     }
-}
-
-/// One value for each segments object, in the order they were first named.
-pub(super) struct Groups<T> {
-    list: Vec<(Arc<Segments>, T)>,
-    /// The place in `list` by the address of the object; filled from the second object on, as one needs no search.
-    at: HashMap<usize, usize>,
 }
 
 impl<T> Default for Groups<T> {

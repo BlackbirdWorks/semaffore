@@ -66,6 +66,8 @@
 //! }]);
 //! ```
 
+use crate::ContentDigest;
+use crate::Counter;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -79,7 +81,7 @@ use crate::state::{FlagSetState, Snapshot};
 
 /// The SHA-256 of `bytes` in lower case hexadecimal.
 #[must_use]
-pub(super) fn sha256_hex(bytes: &[u8]) -> String {
+fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .fold(String::with_capacity(64), |mut text, byte| {
@@ -197,13 +199,6 @@ impl ServedObject {
 
 fn short(text: &str, length: usize) -> &str {
     text.get(..length).unwrap_or(text)
-}
-
-/// The checksum and size of a content.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct ContentDigest {
-    checksum: String,
-    size: u64,
 }
 
 impl ContentDigest {
@@ -468,14 +463,6 @@ fn cap_withdrawn(withdrawn: &mut BTreeMap<String, u64>) {
     for (_, name) in oldest.iter().take(over) {
         withdrawn.remove(name);
     }
-}
-
-/// What the merge of the places counted, between passes.
-#[derive(Debug, Default)]
-pub(super) struct Counter {
-    report: LoadReport,
-    /// The API keys of the flag sets of the report, in its order: compared, never shown.
-    keys: Vec<Vec<ApiKey>>,
 }
 
 impl Counter {
