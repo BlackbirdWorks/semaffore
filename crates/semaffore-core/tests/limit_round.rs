@@ -125,6 +125,7 @@ impl Source for Shared {
                 key: key.to_owned(),
                 version: Version::new(version.to_string()),
                 body: body.into_bytes(),
+                modified: None,
             })
         })
     }

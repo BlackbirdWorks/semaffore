@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::hash_map::RandomState;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::BuildHasher;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 
 use arc_swap::{ArcSwap, ArcSwapOption};
@@ -1156,7 +1156,10 @@ pub struct Status {
     /// The unread places only wait for their first look: none has failed.
     only_waiting: AtomicBool,
     start_timed_out: AtomicBool,
+    restoring: AtomicBool,
     ended_at_bound: AtomicBool,
+    deadline_over: AtomicBool,
+    slow_reads: AtomicUsize,
     start_places: ArcSwapOption<StartPlaces>,
     bound_hook: OnceLock<BoundHook>,
     first_pass: AtomicBool,
@@ -1232,7 +1235,10 @@ impl Default for Status {
             bootstrapped: AtomicBool::new(false),
             only_waiting: AtomicBool::new(false),
             start_timed_out: AtomicBool::new(false),
+            restoring: AtomicBool::new(false),
             ended_at_bound: AtomicBool::new(false),
+            deadline_over: AtomicBool::new(false),
+            slow_reads: AtomicUsize::new(0),
             start_places: ArcSwapOption::default(),
             bound_hook: OnceLock::new(),
             first_pass: AtomicBool::new(false),
@@ -1421,6 +1427,24 @@ impl Status {
         self.only_waiting.store(only_waits, Ordering::Release);
     }
 
+    /// Say that the copy of the cache directory is being restored, or that it is.
+    pub(crate) fn set_restoring(&self, restoring: bool) {
+        self.restoring.store(restoring, Ordering::Release);
+    }
+
+    /// Whether the copy of the cache directory is still being restored: the start bound judges the places once it is
+    /// (semaphore restores before it looks at the bound).
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// assert!(!Status::new().is_restoring());
+    /// ```
+    #[must_use]
+    pub fn is_restoring(&self) -> bool {
+        self.restoring.load(Ordering::Acquire)
+    }
+
     /// `startTimeout` passed before every flag source was read once.
     ///
     /// ```
@@ -1503,6 +1527,56 @@ impl Status {
     #[must_use]
     pub fn ended_at_bound(&self) -> bool {
         self.ended_at_bound.load(Ordering::Acquire)
+    }
+
+    /// The start deadline passed, whether or not the start was over by then (semaphore `StartDeadline`): from now on no
+    /// pass is a first one of the start, and each read has its own bound.
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// let status = Status::new();
+    /// assert!(!status.start_deadline_passed());
+    /// status.pass_start_deadline();
+    /// assert!(status.start_deadline_passed() && !status.ended_at_bound());
+    /// ```
+    pub fn pass_start_deadline(&self) {
+        self.deadline_over.store(true, Ordering::Release);
+        self.passes_tx.send_modify(|_| {});
+    }
+
+    /// Whether the start deadline passed: [`Status::pass_start_deadline`] or [`Status::end_first_pull_at_bound`].
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// let status = Status::new();
+    /// status.end_first_pull_at_bound();
+    /// assert!(status.start_deadline_passed());
+    /// ```
+    #[must_use]
+    pub fn start_deadline_passed(&self) -> bool {
+        self.deadline_over.load(Ordering::Acquire) || self.ended_at_bound()
+    }
+
+    /// The reads of flag set files and flag files that reached their time bound and still run.
+    ///
+    /// ```
+    /// use semaffore_core::state::Status;
+    ///
+    /// assert_eq!(Status::new().slow_reads(), 0);
+    /// ```
+    #[must_use]
+    pub fn slow_reads(&self) -> usize {
+        self.slow_reads.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn slow_read_started(&self) {
+        self.slow_reads.fetch_add(1, Ordering::AcqRel);
+    }
+
+    pub(crate) fn slow_read_ended(&self) {
+        self.slow_reads.fetch_sub(1, Ordering::AcqRel);
     }
 
     /// Record one pass: what stayed unread, whether it is degraded and whether nothing is served.

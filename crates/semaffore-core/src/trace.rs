@@ -389,6 +389,23 @@ pub struct PassTrace {
     calls: crate::calls::Calls,
 }
 
+tokio::task_local! {
+    // the task of the pass that the work of this task is done for
+    static PASS_TASK: Option<tokio::task::Id>;
+}
+
+/// The task whose pass the running work belongs to.
+fn pass_task() -> Option<tokio::task::Id> {
+    PASS_TASK
+        .try_with(|task| *task)
+        .unwrap_or_else(|_| tokio::task::try_id())
+}
+
+/// `work`, for a task of its own, still under the pass of the task that calls this.
+pub(crate) fn of_this_pass<F: Future>(work: F) -> impl Future<Output = F::Output> {
+    PASS_TASK.scope(pass_task(), work)
+}
+
 /// The open root spans of each task, the oldest first: a connection pass of the segments has two at once, and its one
 /// pipelined call is told under the first.
 type OpenPasses = HashMap<Option<tokio::task::Id>, Vec<(u64, Component, Trace)>>;
@@ -424,7 +441,7 @@ impl PassTrace {
         self.open
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .get(&tokio::task::try_id())
+            .get(&pass_task())
             .and_then(|open| open.iter().find(|(_, of, _)| *of == component))
             .map_or_else(Trace::off, |(_, _, trace)| trace.clone())
     }

@@ -1194,6 +1194,8 @@ fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else() {
         name: &'static str,
         text: fn(&Site, u16) -> String,
         settings: &'static str,
+        /// What the `server` block of the first file holds.
+        server: &'static str,
     }
     let cases = [
         Case {
@@ -1203,6 +1205,7 @@ fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else() {
                 site.bootstrap(port, "").replace(&port.to_string(), &moved)
             },
             settings: "\"settings\":\"server.listeners\"",
+            server: "",
         },
         Case {
             name: "a poll interval and a listener",
@@ -1213,12 +1216,31 @@ fn a_reload_names_the_settings_that_need_a_restart_and_nothing_else() {
                     .replace("jitter: 0", "jitter: 0\n  pollInterval: 30s")
             },
             settings: "\"settings\":\"flagSets.pollInterval,server.listeners\"",
+            server: "",
+        },
+        // semaphore compares the text of a URL setting, not what it names
+        Case {
+            name: "a base URL with a slash more",
+            text: |site, port| {
+                site.bootstrap(port, "  ofrepEventStream: {baseUrl: \"https://a.com/\"}\n")
+            },
+            settings: "\"settings\":\"server.ofrepEventStream\"",
+            server: "  ofrepEventStream: {baseUrl: \"https://a.com\"}\n",
+        },
+        Case {
+            name: "an origin in other letters",
+            text: |site, port| {
+                site.bootstrap(port, "  streams: {allowedOrigins: [\"https://a.com\"]}\n")
+            },
+            settings: "\"settings\":\"server.streams\"",
+            server: "  streams: {allowedOrigins: [\"https://A.com\"]}\n",
         },
     ];
     for case in cases {
         let port = free_port();
         let site = Site::new(port, "");
         let config = site.config();
+        site.write(&site.bootstrap(port, case.server));
         let mut relay = Relay::start(
             site.dir.path(),
             &[],

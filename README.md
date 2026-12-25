@@ -67,6 +67,9 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
 
 ## Flag set files
 
+A `prefix`, of a source in `flagSets.sources`, of an entry in a flag set file or of the `flags` block, is a folder, as
+in semaphore: a slash ends it when it has none, so `prefix: team` holds nothing of `team-secret/`.
+
 **Upgrading (breaking change).** A flag set file with no API keys and no `public: true` used to be served without a
 key. Now it is refused: the flag set is not served (not from the version served before, and not from a `cacheDir` copy
 once the file is read), `/readyz` says `degraded`, `/info` counts the file in `invalidCount`, and one `error` line names
@@ -302,7 +305,25 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   and a class around the path and the reason. In `server.streams`, `server.ofrepEventStream`,
   `server.inProcessEvaluation` and `server.collector` every fault of reading is told at once, as semaphore tells them;
   elsewhere in the file only the first. A key holding `:` is named up to it, since a value can be written there.
-- `config.flagSources` of `/info` never has `slowReads`: a read of a file does not outlive its pass here.
+- A read of a flag file, segments file or flag set file that passes its time bound is left running, as in semaphore:
+  the last good version stays, the pass goes on and `slowReads` of `config.flagSources` in `/info` counts it. Only the
+  first pass of a place that begins before the start deadline (`startTimeout`) is different, again as in semaphore: its
+  requests are given up at the deadline and counted in no `slowReads`. A place that a reload adds after the deadline has
+  the bound from its first pass. The bound
+  is the polling interval, at least 5 s and at most 30 s (30 s with the default interval of 60 s), and is not a setting of
+  its own. semaphore reads several files at once; this relay reads them one after another, so several files that hang
+  delay a pass by
+  the bound each, again at every pass that asks for them anew. While 8 reads that reached their bound still run, no new read is started; the first of them that ends wakes a pass. The `HeadObject` that asks for a named key has the same bound, and the key is then read instead; semaphore
+  gives that request its store timeout of 60 s.
+- `contentChecksum` of `config.flagSources` is computed by another rule: it moves when the served content moves, and its
+  value is not the one semaphore shows.
+- Whether a setting holds a URL is the verdict of the `url` library (the WHATWG rules), so a start that semaphore makes
+  can be refused here, and the other way round. Refused here: a host whose last label is a number and that is no IPv4
+  address (`http://999.1.1.1`, `http://minio.1:9000`), an IPv6 zone (`http://[fe80::1%25eth0]:9000`), a port above
+  65535 and a backslash. Taken here: any number of slashes after the scheme, and spaces or line ends around the URL,
+  which are removed.
+- `generation` of `config.flagSources` of a flag set source restored from `cacheDir` moves at its first pass over
+  unchanged files; semaphore keeps it.
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
 - On SIGHUP, API keys changed in the `flags` block apply at once; semaphore applies them when the next pass has ended. A
@@ -326,6 +347,16 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   stood in (a file of the new block not yet listed or read) records none, so it is not restored: after a restart the set
   starts as without a copy until a pass reads it. The settings of the connections are not compared. semaphore restores
   the copy without this check.
+- A `prefix:` without a slash is now a folder, so an upgrade drops some of what `cacheDir` holds: a copy of the flag set
+  of the `flags` block that was saved under such a prefix is not restored, and a restored flag set of a flag set file
+  loses what was taken from a sibling folder once that flag set file is read. The copy does not say what it was read by,
+  so until then (while the store does not give the flag set file) it is served whole. For the same reason a `prefix:`
+  renamed to a shorter start of its name (`team-v2/` to `team/`) while the relay was down takes the old files out of
+  the restored copy before the new folder is listed: the flag set can have no flags until then. Remove `cacheDir` when
+  you upgrade if that matters.
+- A public flag set whose flag set file has a problem that is known before its files are read (a prefix that cannot be
+  listed, for one) reads for itself what a flag set with API keys read from the same object; semaphore reads nothing for
+  it.
 - A SIGHUP that arrives while flag sets are still being restored from `cacheDir` at the start is applied when the restore
   ends. Once the restore has run for the pass timeout (the larger of five minutes and five polling intervals), it stops
   waiting for segment stores; reading the copy and parsing its files are not bounded by that time. Until the restore ends

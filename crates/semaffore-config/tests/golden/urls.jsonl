@@ -129,6 +129,8 @@
 {"url":"http://h#f","baseUrl":"a query or a fragment is not allowed","origin":"entry 1 \"http://h#f\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
 {"url":"http://h#%zz","baseUrl":"expected an http or https URL","origin":"entry 1 \"http://h#%zz\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
 {"url":"http://h/p?q#f","baseUrl":"a query or a fragment is not allowed","origin":"entry 1 \"http://h/p?q#f\": no path, query or fragment: expected scheme://host[:port] with the scheme http or https, or a single *"}
+{"url":"http://minio.1","baseUrl":"","origin":""}
+{"url":"http://minio.1:9000","baseUrl":"","origin":""}
 {"url":"http://localhost:9000","baseUrl":"","origin":""}
 {"url":"http://minio.default.svc.cluster.local:9000/","baseUrl":"","origin":"entry 1 \"http://minio.default.svc.cluster.local:9000/\": no trailing slash: expected scheme://host[:port] with the scheme http or https, or a single *"}
 {"url":"http://my_minio:9000","baseUrl":"","origin":""}

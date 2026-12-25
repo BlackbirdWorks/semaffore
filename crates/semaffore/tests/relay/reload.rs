@@ -133,6 +133,7 @@ impl Source for Mem {
                 key: key.to_owned(),
                 version: Version::new(stamp.to_string()),
                 body,
+                modified: None,
             })
         })
     }
