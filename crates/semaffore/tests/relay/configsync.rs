@@ -17,8 +17,8 @@ use semaffore_core::poll::{PollSettings, Polling, Spread, Waiter, run_refreshabl
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
 use semaffore_core::state::Registry;
-use semaffore_http::configsync::{Target, behind};
-use semaffore_http::server::{ops_router, router};
+use semaffore_http::{Target, behind};
+use semaffore_http::{ops_router, router};
 use semaffore_testhelpers::ManualWaiter;
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};

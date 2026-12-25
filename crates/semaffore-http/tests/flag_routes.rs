@@ -25,10 +25,8 @@ use semaffore_core::segments::{
 };
 use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_eval::Queries;
-use semaffore_http::request::decode_flag_list;
-use semaffore_http::server::{
-    AppState, FLAG_CHANGE, FLAG_CONFIGURATION, MainService, Settings, router,
-};
+use semaffore_http::decode_flag_list;
+use semaffore_http::{AppState, FLAG_CHANGE, FLAG_CONFIGURATION, MainService, Settings, router};
 use semaffore_testhelpers::{FixedClock, MemoryStore, segments_file};
 use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;

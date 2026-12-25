@@ -21,9 +21,8 @@ use semaffore_core::segments::{
 };
 use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_eval::{Clock, Queries};
-use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
-use semaffore_http::server::{AppState, Settings, ops_router, router};
-use semaffore_http::{sse, ws};
+use semaffore_http::{AppState, Settings, ops_router, router};
+use semaffore_http::{DEFAULT_DRAIN, ListenLimits, SSE_PATH, WS_PATH, serve_any};
 use semaffore_testhelpers::{MemoryStore, segments_document, segments_file, watch_pass};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
@@ -196,8 +195,8 @@ async fn seen(server: &str) -> Seen {
         let request = http.get(url).bearer_auth(&key);
         async move { request.send().await.expect("answered").status().as_u16() }
     };
-    let sse = get(format!("{api}{}", sse::PATH)).await;
-    let ws = get(format!("{api}{}", ws::PATH)).await;
+    let sse = get(format!("{api}{SSE_PATH}")).await;
+    let ws = get(format!("{api}{WS_PATH}")).await;
     let (configuration, rules) = post("/v1/flag/configuration", "{}").await;
     let info = reqwest::get(format!("{ops}/info")).await.expect("answered");
     let info = json(&info.text().await.expect("a body"));
@@ -274,7 +273,7 @@ where
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a port");
     let url = format!("http://{}", listener.local_addr().expect("an address"));
     let (done, ended) = oneshot::channel::<()>();
-    let limits = Limits::ops(false, DEFAULT_DRAIN);
+    let limits = ListenLimits::ops(false, DEFAULT_DRAIN);
     let task = tokio::spawn(serve_any(listener, service, None, limits, async move {
         let _ = ended.await;
     }));

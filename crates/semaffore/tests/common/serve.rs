@@ -4,7 +4,7 @@ use std::convert::Infallible;
 
 use axum::extract::Request;
 use axum::response::Response;
-use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
+use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
 use tokio::net::TcpListener;
 use tower::Service;
 
@@ -21,6 +21,6 @@ where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
-    let limits = Limits::api(false, DEFAULT_DRAIN);
+    let limits = ListenLimits::api(false, DEFAULT_DRAIN);
     serve_any(listener, service, None, limits, shutdown).await
 }

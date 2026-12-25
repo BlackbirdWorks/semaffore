@@ -12,7 +12,7 @@ use http_body_util::BodyExt;
 use semaffore_config::ApiKey;
 use semaffore_core::state::{Registry, Snapshot, Status};
 use semaffore_eval::Queries;
-use semaffore_http::server::{AppState, Settings, router};
+use semaffore_http::{AppState, Settings, router};
 use semaffore_testhelpers::FixedClock;
 use serde_json::Value;
 use tower::ServiceExt;
@@ -114,7 +114,7 @@ fn a_context_has_a_nesting_limit() {
             "}".repeat(depth)
         );
         assert_eq!(
-            semaffore_http::request::decode_context(body.as_bytes()).is_ok(),
+            semaffore_http::decode_context(body.as_bytes()).is_ok(),
             read,
             "{depth}"
         );

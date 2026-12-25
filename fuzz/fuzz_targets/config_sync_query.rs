@@ -1,9 +1,9 @@
 #![no_main]
 
-//! Fuzz target for `semaffore_http::configsync::Target::from_query`.
+//! Fuzz target for `semaffore_http::Target::from_query`.
 
 use libfuzzer_sys::fuzz_target;
-use semaffore_http::configsync::Target;
+use semaffore_http::Target;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(raw) = std::str::from_utf8(data) else {

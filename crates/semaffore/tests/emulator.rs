@@ -25,7 +25,7 @@ use semaffore_core::loader::Loader;
 use semaffore_core::ratelimit::{Elapsed, Limit};
 use semaffore_core::source::{Source, SourceError};
 use semaffore_core::state::{Readiness, Registry, Status};
-use semaffore_http::server::{AppState, router};
+use semaffore_http::{AppState, router};
 use semaffore_s3::{S3Source, S3Stats};
 use semaffore_testhelpers::{FixedClock, wait_until};
 use tokio::io::AsyncReadExt;

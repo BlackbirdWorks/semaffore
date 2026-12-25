@@ -57,7 +57,7 @@ use common_serve::serve;
 use from_bootstrap::from_bootstrap;
 use semaffore_core::loader::Loader;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, router};
+use semaffore_http::{AppState, router};
 use semaffore_testhelpers::FixedClock;
 use tempfile::TempDir;
 use tokio::net::TcpListener;

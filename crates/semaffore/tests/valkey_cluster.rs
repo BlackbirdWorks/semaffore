@@ -22,7 +22,7 @@ use semaffore_core::loader::Loader;
 use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
-use semaffore_http::server::{AppState, router};
+use semaffore_http::{AppState, router};
 use semaffore_testhelpers::{FixedClock, free_port, wait_until};
 use semaffore_valkey::slot_of;
 use tokio::net::TcpListener;

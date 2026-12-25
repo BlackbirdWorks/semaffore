@@ -23,10 +23,10 @@ use semaffore_core::state::{
     FlagSetState, PUBLIC_NAME, Registry, SegmentsHandle, Snapshot, Status,
 };
 use semaffore_eval::Queries;
-use semaffore_http::server::{
+use semaffore_http::full_message;
+use semaffore_http::{
     AppState, FLAG_CHANGE, FLAG_CONFIGURATION, Settings, StoreWait, ops_router, router,
 };
-use semaffore_http::ws::full_message;
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file, watch_pass};
 use serde::Deserialize;
 use serde_json::{Value, json};

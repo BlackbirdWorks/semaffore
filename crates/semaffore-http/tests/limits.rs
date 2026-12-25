@@ -15,9 +15,9 @@ mod rows {
     use axum::Router;
     use axum::routing::{get, post};
     use futures_util::StreamExt;
-    use semaffore_http::listen::{
-        DEFAULT_DRAIN, IDLE_TIMEOUT, Limits, READ_HEADER_TIMEOUT, READ_TIMEOUT, WRITE_TIMEOUT,
-        serve_any, speaks_http,
+    use semaffore_http::{
+        DEFAULT_DRAIN, IDLE_TIMEOUT, ListenLimits, READ_HEADER_TIMEOUT, READ_TIMEOUT,
+        WRITE_TIMEOUT, serve_any, speaks_http,
     };
     use semaffore_testhelpers::capture_logs;
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, ReadBuf};
@@ -69,11 +69,11 @@ mod rows {
         task: tokio::task::JoinHandle<()>,
     }
 
-    async fn start(limits: Limits) -> Running {
+    async fn start(limits: ListenLimits) -> Running {
         start_with(routes(), limits).await
     }
 
-    async fn start_with(router: Router, limits: Limits) -> Running {
+    async fn start_with(router: Router, limits: ListenLimits) -> Running {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let address = listener.local_addr().expect("address");
         let (stop, stopped) = oneshot::channel::<()>();
@@ -111,7 +111,7 @@ mod rows {
 
     #[tokio::test(start_paused = true)]
     async fn a_client_that_stops_inside_the_headers_is_cut_with_no_status() {
-        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
         client
             .write_all(b"GET /ok HTTP/1.1\r\nHost: x\r\n")
@@ -130,7 +130,7 @@ mod rows {
 
     #[tokio::test(start_paused = true)]
     async fn a_body_that_is_not_finished_in_the_read_time_is_answered_400_and_closed() {
-        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
         client
             .write_all(b"POST /sink HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\nabc")
@@ -154,7 +154,7 @@ mod rows {
     #[tokio::test(start_paused = true)]
     async fn a_response_that_is_not_written_in_the_write_time_cuts_the_connection_on_the_api_only()
     {
-        let api = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let api = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(api.address).await;
         client
             .write_all(b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n")
@@ -174,7 +174,7 @@ mod rows {
         drop(api.stop);
         api.task.await.expect("ends");
 
-        let ops = start(Limits::ops(false, DEFAULT_DRAIN)).await;
+        let ops = start(ListenLimits::ops(false, DEFAULT_DRAIN)).await;
         let mut client = connect(ops.address).await;
         client
             .write_all(b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n")
@@ -230,7 +230,7 @@ mod rows {
 
     #[tokio::test(start_paused = true)]
     async fn a_body_that_starts_late_gets_only_what_is_left_of_the_whole_request_time() {
-        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
         let slow = Duration::from_secs(9);
         client
@@ -257,7 +257,7 @@ mod rows {
     /// Over HTTP/2 the stream gets the 400 and the connection serves on, as the Go `http2` server.
     #[tokio::test(start_paused = true)]
     async fn an_h2_body_that_is_late_is_answered_400_and_the_connection_stays() {
-        let server = start(Limits::api(true, DEFAULT_DRAIN)).await;
+        let server = start(ListenLimits::api(true, DEFAULT_DRAIN)).await;
         let began = tokio::time::Instant::now();
         let (send, connection) = h2::client::Builder::new()
             .handshake::<_, axum::body::Bytes>(prompt(server.address).await)
@@ -297,7 +297,7 @@ mod rows {
 
     #[tokio::test(start_paused = true)]
     async fn a_response_body_that_the_client_does_not_read_is_cut_at_the_write_time() {
-        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
         client
             .write_all(b"GET /big HTTP/1.1\r\nHost: x\r\n\r\n")
@@ -315,7 +315,7 @@ mod rows {
 
     #[tokio::test(start_paused = true)]
     async fn a_reader_that_is_slow_but_finishes_inside_the_write_time_gets_the_whole_body() {
-        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
         client
             .write_all(b"GET /big HTTP/1.1\r\nHost: x\r\n\r\n")
@@ -335,9 +335,9 @@ mod rows {
     #[tokio::test]
     async fn an_h2_response_body_that_stalls_is_reset_at_the_write_time() {
         let write = Duration::from_secs(3);
-        let server = start(Limits {
+        let server = start(ListenLimits {
             write: Some(write),
-            ..Limits::api(true, DEFAULT_DRAIN)
+            ..ListenLimits::api(true, DEFAULT_DRAIN)
         })
         .await;
         // the client timeout is far past the server limit, so only the server can end the stream
@@ -385,7 +385,7 @@ mod rows {
 
     #[tokio::test(start_paused = true)]
     async fn an_idle_h2c_connection_whose_preface_came_in_pieces_is_not_cut_at_the_header_time() {
-        let server = start(Limits::api(true, DEFAULT_DRAIN)).await;
+        let server = start(ListenLimits::api(true, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
         client.write_all(b"PR").await.expect("write");
         assert!(open_after(&mut client, Duration::from_secs(1)).await);
@@ -414,7 +414,7 @@ mod rows {
 
     #[tokio::test(start_paused = true)]
     async fn a_kept_alive_connection_that_stays_silent_is_closed_after_the_idle_time() {
-        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
         client.write_all(HEADERS.as_bytes()).await.expect("write");
         let mut answer = [0_u8; 256];
@@ -453,7 +453,7 @@ mod rows {
 
     #[tokio::test(start_paused = true)]
     async fn a_second_request_after_a_long_idle_time_is_served() {
-        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
         one_request(&mut client).await;
         assert!(still_open(&mut client, Duration::from_secs(100)).await);
@@ -464,7 +464,7 @@ mod rows {
 
     #[tokio::test(start_paused = true)]
     async fn a_slow_header_after_an_idle_time_is_cut_ten_seconds_after_its_first_byte() {
-        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let mut client = connect(server.address).await;
         one_request(&mut client).await;
         assert!(still_open(&mut client, Duration::from_secs(100)).await);
@@ -490,7 +490,7 @@ mod rows {
     #[tokio::test(start_paused = true)]
     async fn a_stuck_request_does_not_hold_the_stop_past_the_drain_bound() {
         let bound = Duration::from_secs(7);
-        let server = start(Limits::api(false, bound)).await;
+        let server = start(ListenLimits::api(false, bound)).await;
         let mut client = connect(server.address).await;
         client
             .write_all(b"GET /stuck HTTP/1.1\r\nHost: x\r\n\r\n")
@@ -529,7 +529,7 @@ mod rows {
         // only how long to wait before an event is called missing; below the server's write timeout, which would drop
         // the handler by itself
         let ceiling = Duration::from_secs(30);
-        let server = start_with(router, Limits::api(true, bound)).await;
+        let server = start_with(router, ListenLimits::api(true, bound)).await;
         let url = format!("http://{}/held", server.address);
         // no client timeout: one would reset the stream and drop the handler with no help from the stop
         let client = reqwest::Client::builder()
@@ -555,7 +555,7 @@ mod rows {
     #[tokio::test(start_paused = true)]
     async fn an_h2_peer_that_ignores_the_goaway_does_not_hold_the_stop_past_the_drain_bound() {
         let bound = Duration::from_secs(7);
-        let server = start(Limits::api(true, bound)).await;
+        let server = start(ListenLimits::api(true, bound)).await;
         let mut client = connect(server.address).await;
         // the preface and an empty SETTINGS frame; the peer never answers a ping and never closes
         client
@@ -617,7 +617,7 @@ mod rows {
                 async { "ok" }
             }),
         );
-        let server = start_with(router, Limits::api(true, DEFAULT_DRAIN)).await;
+        let server = start_with(router, ListenLimits::api(true, DEFAULT_DRAIN)).await;
         let client = http_client(true);
         for case in cases {
             let mut headers = reqwest::header::HeaderMap::new();
@@ -699,7 +699,7 @@ mod rows {
             },
         ];
         for case in cases {
-            let server = start_with(words(), Limits::api(true, DEFAULT_DRAIN)).await;
+            let server = start_with(words(), ListenLimits::api(true, DEFAULT_DRAIN)).await;
             let began = tokio::time::Instant::now();
             let (mut body, connection) = h2_get(server.address, case.window).await;
             let mut got = 0;
@@ -748,7 +748,7 @@ mod rows {
                 pending::<&'static str>().await
             }),
         );
-        let server = start_with(router, Limits::api(true, DEFAULT_DRAIN)).await;
+        let server = start_with(router, ListenLimits::api(true, DEFAULT_DRAIN)).await;
         let began = tokio::time::Instant::now();
         let (send, connection) = h2::client::Builder::new()
             .handshake::<_, axum::body::Bytes>(prompt(server.address).await)
@@ -777,7 +777,7 @@ mod rows {
 
     #[tokio::test(start_paused = true)]
     async fn a_slow_h2_client_that_keeps_giving_window_gets_the_whole_answer() {
-        let server = start_with(words(), Limits::api(true, DEFAULT_DRAIN)).await;
+        let server = start_with(words(), ListenLimits::api(true, DEFAULT_DRAIN)).await;
         let began = tokio::time::Instant::now();
         let (mut body, connection) = h2_get(server.address, 5).await;
         let mut got = Vec::new();
@@ -800,9 +800,9 @@ mod rows {
     #[tokio::test(start_paused = true)]
     async fn an_h2_peer_that_stays_after_the_idle_goaway_is_closed_a_second_later() {
         let idle = Duration::from_secs(7);
-        let server = start(Limits {
+        let server = start(ListenLimits {
             idle,
-            ..Limits::api(true, DEFAULT_DRAIN)
+            ..ListenLimits::api(true, DEFAULT_DRAIN)
         })
         .await;
         let began = tokio::time::Instant::now();
@@ -919,9 +919,9 @@ mod rows {
         ];
         let idle = Duration::from_secs(3);
         for case in cases {
-            let server = start(Limits {
+            let server = start(ListenLimits {
                 idle,
-                ..Limits::api(true, DEFAULT_DRAIN)
+                ..ListenLimits::api(true, DEFAULT_DRAIN)
             })
             .await;
             let (asked, goaway) = tokio::time::timeout(
@@ -950,7 +950,7 @@ mod rows {
 
     #[tokio::test]
     async fn h2c_prior_knowledge_and_http1_are_both_answered_when_the_listener_lists_h2c() {
-        let server = start(Limits::api(true, DEFAULT_DRAIN)).await;
+        let server = start(ListenLimits::api(true, DEFAULT_DRAIN)).await;
         let url = format!("http://{}/ok", server.address);
         let h2 = http_client(true).get(&url).send().await.expect("h2c");
         assert_eq!(h2.version(), reqwest::Version::HTTP_2);
@@ -964,7 +964,7 @@ mod rows {
 
     #[tokio::test]
     async fn h2c_prior_knowledge_is_not_served_when_the_listener_does_not_list_h2c() {
-        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         let url = format!("http://{}/ok", server.address);
         let h2 = http_client(true).get(&url).send().await;
         assert!(
@@ -1072,7 +1072,7 @@ mod rows {
                 refused,
             ),
         ];
-        let server = start(Limits::api(false, DEFAULT_DRAIN)).await;
+        let server = start(ListenLimits::api(false, DEFAULT_DRAIN)).await;
         for case in cases {
             let mut client = connect(server.address).await;
             client
@@ -1098,7 +1098,7 @@ mod rows {
                 pending::<&'static str>()
             }),
         );
-        let server = start_with(router, Limits::ops(false, Duration::from_secs(1))).await;
+        let server = start_with(router, ListenLimits::ops(false, Duration::from_secs(1))).await;
         let mut done = connect(server.address).await;
         done.write_all(HEADERS.as_bytes()).await.expect("write");
         let mut held = Vec::new();

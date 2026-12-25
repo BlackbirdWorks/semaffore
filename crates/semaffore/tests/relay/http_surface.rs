@@ -5,7 +5,7 @@
 use crate::common_serve::serve;
 use crate::from_bootstrap::from_bootstrap;
 use reqwest::Method;
-use semaffore_http::server::ops_router;
+use semaffore_http::ops_router;
 use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION};
 use tokio::net::TcpListener;
 

@@ -21,11 +21,11 @@ use semaffore::streaming::prepare;
 use semaffore_config::LogFormat;
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::state::{Registry, Snapshot, Status};
-use semaffore_http::access::{Line, Port};
-use semaffore_http::server::{
+use semaffore_http::Traced;
+use semaffore_http::{
     AccessClock, AppState, MainService, Settings, ops_router, ops_service, router,
 };
-use semaffore_http::traced::Traced;
+use semaffore_http::{Line, Port};
 use semaffore_testhelpers::{FixedClock, free_port, wait_until};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};

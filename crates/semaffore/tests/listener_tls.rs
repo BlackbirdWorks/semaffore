@@ -14,8 +14,8 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
 use semaffore::wire::WireError;
 use semaffore_config::Bootstrap;
-use semaffore_http::listen::{DEFAULT_DRAIN, Limits, TlsListener, serve_tls};
-use semaffore_http::tls::TlsError;
+use semaffore_http::TlsError;
+use semaffore_http::{DEFAULT_DRAIN, ListenLimits, TlsListener, serve_tls};
 use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION, ManualWaiter};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
@@ -88,7 +88,7 @@ async fn only_a_listener_with_tls_or_h2_gets_a_certificate() {
             parts
                 .main_tls
                 .as_ref()
-                .is_some_and(semaffore_http::tls::Identity::http2),
+                .is_some_and(semaffore_http::Identity::http2),
             case.http2,
             "{}",
             case.name
@@ -188,7 +188,7 @@ async fn presented(tls: &str, env: HashMap<&'static str, String>, ca: &str) -> V
         listener,
         axum::Router::new(),
         TlsListener::new(identity, Arc::new(ManualWaiter::new())),
-        Limits::api(false, DEFAULT_DRAIN),
+        ListenLimits::api(false, DEFAULT_DRAIN),
         async {
             let _ = stopped.await;
         },

@@ -28,8 +28,8 @@ use semaffore_core::source::{BoxFuture, Object, ObjectInfo, SourceError};
 use semaffore_core::state::Registry;
 use semaffore_core::state::Snapshot;
 use semaffore_core::trace::{Component, SharedTracer, SpanEnd};
-use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
-use semaffore_http::traced::Traced;
+use semaffore_http::Traced;
+use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
@@ -277,7 +277,7 @@ const PANIC_ROUTE_KEY: &str = "cGFuaWMtcm91dGUta2V5";
 #[tokio::test]
 async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
     use semaffore_core::state::Status as Readiness;
-    use semaffore_http::server::{AppState, MainService, Settings as HttpSettings};
+    use semaffore_http::{AppState, MainService, Settings as HttpSettings};
 
     let exporter = InMemorySpanExporter::default();
     let tracer = Arc::new(OtelTracer::with_simple_exporter(
@@ -1518,7 +1518,7 @@ async fn a_cut_request_has_a_status_in_the_duration_metric() {
             listener,
             Traced::new(routes, shared),
             None,
-            Limits::api(false, DEFAULT_DRAIN),
+            ListenLimits::api(false, DEFAULT_DRAIN),
             async {
                 let _ = stopped.await;
             },

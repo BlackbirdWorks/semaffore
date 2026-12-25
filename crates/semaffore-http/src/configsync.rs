@@ -39,7 +39,7 @@ impl Target {
             }
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             // as `url.ParseQuery`: a pair that does not decode is dropped, the first value of a name is the one read
-            let (Some(name), Some(value)) = (decode(name), decode(value)) else {
+            let (Some(name), Some(value)) = (Self::decode(name), Self::decode(value)) else {
                 continue;
             };
             if name == QUERY_ETAG.as_bytes() {
@@ -87,24 +87,6 @@ fn parse_last_modified(value: &[u8]) -> Option<i64> {
     i64::try_from(nanos.div_euclid(1_000_000_000)).ok()
 }
 
-/// Percent decoding of a query part, `+` as a space; none for a bad escape. The bytes are kept as they decode.
-pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len());
-    let mut bytes = text.bytes();
-    while let Some(byte) = bytes.next() {
-        match byte {
-            b'%' => {
-                let high = hex(bytes.next()?)?;
-                let low = hex(bytes.next()?)?;
-                out.push((high << 4) | low);
-            }
-            b'+' => out.push(b' '),
-            other => out.push(other),
-        }
-    }
-    Some(out)
-}
-
 fn hex(byte: u8) -> Option<u8> {
     char::from(byte)
         .to_digit(16)
@@ -124,25 +106,22 @@ pub fn behind(snapshot: &Snapshot, set: Option<&Arc<FlagSetState>>, target: &Tar
     })
 }
 
-/// The slot of a check and the flag sets it looks at.
-///
-/// The flag set itself (slot: its name), and for the merged public flag set every keyless flag set it merges (slot
-/// `""`, which does not change with the members; semaphore `RefreshFlagSet("")`).
-#[must_use]
-pub fn names_of(snapshot: &Snapshot, set: Option<&Arc<FlagSetState>>) -> (String, Vec<String>) {
-    let Some(set) = set else {
-        return (String::new(), Vec::new());
-    };
-    if snapshot
-        .public()
-        .is_some_and(|public| Arc::ptr_eq(&public, set))
-    {
-        let keyless = snapshot
-            .sets()
-            .filter(|keyless| keyless.api_keys.is_empty())
-            .map(|keyless| keyless.name.clone())
-            .collect();
-        return (String::new(), keyless);
+impl Target {
+    /// Percent decoding of a query part, `+` as a space; none for a bad escape. The bytes are kept as they decode.
+    pub(crate) fn decode(text: &str) -> Option<Vec<u8>> {
+        let mut out = Vec::with_capacity(text.len());
+        let mut bytes = text.bytes();
+        while let Some(byte) = bytes.next() {
+            match byte {
+                b'%' => {
+                    let high = hex(bytes.next()?)?;
+                    let low = hex(bytes.next()?)?;
+                    out.push((high << 4) | low);
+                }
+                b'+' => out.push(b' '),
+                other => out.push(other),
+            }
+        }
+        Some(out)
     }
-    (set.name.clone(), vec![set.name.clone()])
 }

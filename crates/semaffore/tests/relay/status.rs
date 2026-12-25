@@ -355,7 +355,7 @@ async fn probes_follow_the_load() {
         let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(crate::common_serve::serve(
             listener,
-            semaffore_http::server::router(before),
+            semaffore_http::router(before),
             async move {
                 let _ = stopped.await;
             },

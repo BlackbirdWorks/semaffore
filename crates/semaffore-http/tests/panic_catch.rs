@@ -15,8 +15,8 @@ use axum::routing::get;
 use http_body_util::BodyExt;
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::{Attr, Component, ServerStart, Span, SpanEnd, Trace, Tracer};
-use semaffore_http::server::{AppState, MainService, Settings, ops_service};
-use semaffore_http::traced::Traced;
+use semaffore_http::Traced;
+use semaffore_http::{AppState, MainService, Settings, ops_service};
 use semaffore_testhelpers::FixedClock;
 use tower::{Service, ServiceExt, service_fn};
 

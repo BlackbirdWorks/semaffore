@@ -24,7 +24,7 @@ use semaffore_core::poll::Waiter;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::PassTrace;
-use semaffore_http::server::{AppState, router};
+use semaffore_http::{AppState, router};
 use semaffore_testhelpers::{
     FixedClock, ManualWaiter, capture_logs, install_logs, signal_target, wait_until,
 };

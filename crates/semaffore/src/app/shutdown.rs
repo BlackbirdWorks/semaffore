@@ -4,7 +4,7 @@ use semaffore_core::flush::Flusher;
 use semaffore_core::inprocess::Builds;
 use semaffore_core::poll::{Awaited, Waiter};
 use semaffore_core::state::{START_CUT, Status};
-use semaffore_http::server::VERSION;
+use semaffore_http::VERSION;
 use semaffore_stream::limiter::Limiter;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;

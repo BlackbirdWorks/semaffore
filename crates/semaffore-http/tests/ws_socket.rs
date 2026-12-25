@@ -22,9 +22,9 @@ mod rows {
     use semaffore_core::changes::{Change, ConfigIdentity, Difference};
     use semaffore_core::ratelimit::Monotonic;
     use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
-    use semaffore_http::server::{AppState, MainService, Settings};
-    use semaffore_http::streams::{OpenStream, StreamGate};
-    use semaffore_http::ws::{Broadcaster, Closed, PATH, serve};
+    use semaffore_http::{AppState, MainService, Settings};
+    use semaffore_http::{Broadcaster, Closed, WS_PATH, serve_socket};
+    use semaffore_http::{OpenStream, StreamGate};
     use semaffore_stream::limiter::{Caps, Limiter, Transport};
     use semaffore_testhelpers::FixedClock;
     use tokio::sync::mpsc;
@@ -188,18 +188,18 @@ mod rows {
             };
             let (admitted, mut streams) = mpsc::unbounded_channel();
             let routes = Router::new().route(
-                PATH,
+                WS_PATH,
                 get(move |request: Request| async move {
                     let stream = request.extensions().get::<OpenStream>().cloned();
                     let _ = admitted.send(stream.expect("admitted"));
                 }),
             );
             let gate = StreamGate::new(
-                vec![(PATH, Transport::WebSocket)],
+                vec![(WS_PATH, Transport::WebSocket)],
                 Arc::clone(&self.limiter),
             );
             let service = MainService::keyed(routes, &state).with_streams(&state, gate);
-            let request = Request::get(PATH)
+            let request = Request::get(WS_PATH)
                 .header("x-api-key", key())
                 .body(Body::empty())
                 .expect("request");
@@ -221,7 +221,7 @@ mod rows {
                 dropped: Arc::clone(&dropped),
             };
             let before = self.broadcaster.clients();
-            let task = tokio::spawn(serve(
+            let task = tokio::spawn(serve_socket(
                 socket,
                 Arc::clone(&self.broadcaster),
                 Arc::clone(&self.registry),
