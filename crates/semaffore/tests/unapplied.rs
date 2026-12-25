@@ -121,9 +121,10 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
         ),
         case(
             "server endpoints",
-            "server: {streams: {sse: true, websocket: true}, ofrepEventStream: {baseUrl: \"https://h\"}, validateFlags: {}, collector: {maxEvents: 1}, inProcessEvaluation: {enabled: true}, ops: {pprof: {enabled: true}}}\n",
+            "server: {streams: {sse: true, websocket: true}, ofrepEventStream: {baseUrl: \"https://h\"}, validateFlags: {}, collector: {maxEvents: 1, maxInFlightSize: 1MiB}, inProcessEvaluation: {enabled: true}, ops: {pprof: {enabled: true}}}\n",
             &[
                 "server.validateFlags",
+                "server.collector.maxInFlightSize",
                 "server.ops.pprof.enabled",
             ],
         ),
