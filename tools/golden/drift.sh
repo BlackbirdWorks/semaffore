@@ -92,7 +92,8 @@ for file in ids.jsonl code_points.jsonl; do
 done
 module_tool urls "$new"
 compare "$config/urls.jsonl" "$new/urls.jsonl"
-module_tool data_contract "$new" || rm -f "$new"/{segments,metadata,usage}.jsonl
+# the tool can stop part way: what it wrote until then is compared, and never recorded
+module_tool data_contract "$new" || { ((record)) && rm -f "$new"/{segments,metadata,usage}.jsonl; }
 for file in segments.jsonl metadata.jsonl usage.jsonl; do
   compare "$root/crates/semaffore-valkey/tests/golden/data_contract/$file" "$new/$file"
 done
