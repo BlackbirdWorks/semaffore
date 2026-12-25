@@ -1183,34 +1183,12 @@ impl UsageSink for Logging {
     }
 }
 
-#[derive(Clone, Default)]
-struct Written(Arc<Mutex<Vec<u8>>>);
-
-impl std::io::Write for Written {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
 /// Go logs the lines of a pass with the context of its root span: the lines of a flush are inside the IDs of the flush.
 #[tokio::test]
 async fn a_flush_runs_inside_its_own_span() {
-    let written = Written::default();
-    let writer = written.clone();
-    let _default = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(move || writer.clone())
-            .finish(),
-    );
+    // the one subscriber of the binary: one scoped to this thread can find a callsite cached as disabled, when another
+    // row reaches it first
+    let written = capture_logs();
     let ledger = Arc::new(UsageLedger::new());
     let flusher = Flusher::new(
         "usage",
@@ -1222,8 +1200,11 @@ async fn a_flush_runs_inside_its_own_span() {
     count(&ledger, "tenant", "a", 10);
     flusher.flush(&ManualWaiter::new()).await;
     tracing::warn!("after the flush");
-    let text = String::from_utf8(written.0.lock().unwrap().clone()).unwrap();
-    let lines: Vec<&str> = text.lines().collect();
+    let text = written.text();
+    let lines: Vec<&str> = text
+        .lines()
+        .filter(|line| !line.contains(" DEBUG "))
+        .collect();
     let link = SpanLink::new(PASS.0, PASS.1, 1).unwrap();
     let ids = format!(
         "trace_id={:032x} span_id={:016x}",
