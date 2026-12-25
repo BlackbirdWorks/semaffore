@@ -85,6 +85,23 @@ impl Source for Shared {
         self.list_paged(prefix)
     }
 
+    /// As the store of a relay: a key it does not describe is read, and the read says why.
+    fn head<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            if self.0.unlisted.lock().unwrap().contains(key) {
+                return (Err(SourceError::Unseen { down: false }), false);
+            }
+            let found = self.list(key).await.map(|mut found| {
+                found.retain(|o| o.key == key);
+                found
+            });
+            (found, false)
+        })
+    }
+
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             self.0.request()?;
@@ -1076,6 +1093,78 @@ async fn a_round_with_more_unlisted_keys_than_the_limit_ends() {
         served = rig.pass().await.0;
     }
     assert_eq!(served, 2);
+}
+
+/// A flag set source given by key, and a store that refuses every listing.
+fn rig_by_unlisted_key() -> Rig {
+    let mut rig = rig_of(100, 0);
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![SetSource {
+            connection: "flags".to_owned(),
+            prefix: None,
+            key: Some("k.yaml".to_owned()),
+        }],
+        default_set: None,
+    };
+    let shared: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&rig.files)));
+    rig.loader = semaffore_testhelpers::Steps::new(Loader::new(
+        config,
+        BTreeMap::from([("flags".to_owned(), shared)]),
+        Arc::clone(&rig.registry),
+        Arc::clone(&rig.status),
+    ));
+    rig.files.unlisted.lock().unwrap().insert("k.yaml".to_owned());
+    rig
+}
+
+/// Issue #261, the states of a `key:` source whose listing is refused, as semaphore: it is read without a listing, new
+/// content is applied, and a file that stops reading keeps its last good content and is told once.
+#[tokio::test]
+async fn a_source_by_key_is_read_and_judged_without_a_listing() {
+    let set = |name: &str| format!("name: {name}\napiKeys: [key-of-{name}]\nflags:\n  - key: f.yaml\n");
+    let log = capture_logs();
+    let lines = |what: &str| log.text().lines().filter(|l| l.contains(what)).count();
+    let not_usable = "a flag set file is not usable";
+    let names = |rig: &Rig| {
+        let sets = rig.registry.load();
+        sets.sets().map(|set| set.name.to_string()).collect::<Vec<_>>()
+    };
+    let invalid = |rig: &Rig| rig.status.report().place.invalid.len();
+
+    // never read and unreadable
+    let mut rig = rig_by_unlisted_key();
+    rig.files.put("k.yaml", &set("a"));
+    rig.files.denied.lock().unwrap().insert("k.yaml".to_owned());
+    for _ in 0..3 {
+        rig.pass().await;
+    }
+    assert_eq!((names(&rig).len(), invalid(&rig)), (0, 1));
+    assert_eq!(lines(not_usable), 1, "{}", log.text());
+
+    // readable: served, and unchanged it stays so
+    rig.files.denied.lock().unwrap().clear();
+    for _ in 0..3 {
+        rig.pass().await;
+        assert_eq!((names(&rig), invalid(&rig)), (vec!["a".to_owned()], 0));
+    }
+    // new content is served
+    rig.files.put("k.yaml", &set("b"));
+    rig.pass().await;
+    assert_eq!(names(&rig), ["b"]);
+    // broken content, then unreadable: the last good content is served and the problem told once each
+    for (state, told) in [("broken", 2), ("unreadable", 3)] {
+        if state == "broken" {
+            rig.files.put("k.yaml", "colour: red\n");
+        } else {
+            rig.files.denied.lock().unwrap().insert("k.yaml".to_owned());
+        }
+        for _ in 0..4 {
+            rig.pass().await;
+        }
+        assert_eq!((names(&rig), invalid(&rig)), (vec!["b".to_owned()], 1), "{state}");
+        assert_eq!(lines(not_usable), told, "{state}: {}", log.text());
+    }
 }
 
 /// "Once while it lasts" is per entry: a prefix that recovers and fails again is told again, also while another prefix

@@ -3534,6 +3534,11 @@ impl Loader {
                     return Some(claimed);
                 }
                 self.note_set(&id, kind, reason, kept);
+                // semaphore: a file named by its key is no listing that failed, so its problem is told while the
+                // place is not read
+                if spec.key.is_some() {
+                    self.unlisted_problems.insert(label(&id));
+                }
                 self.set_read = SetRead::store_failed(kept, &err);
                 self.note_unread_file(&err);
                 return previous;
