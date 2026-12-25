@@ -291,7 +291,11 @@ const SERVER: Node = open(&[
     ("validateFlags", &VALUE),
     (
         "collector",
-        &open(&[("maxBodySize", &VALUE), ("maxEvents", &VALUE)]),
+        &open(&[
+            ("maxBodySize", &VALUE),
+            ("maxEvents", &VALUE),
+            ("maxInFlightSize", &VALUE),
+        ]),
     ),
     ("unixSocketPath", &VALUE),
     ("unixSocketMode", &VALUE),
