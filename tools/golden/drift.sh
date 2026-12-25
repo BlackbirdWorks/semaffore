@@ -59,6 +59,12 @@ for file in segments.jsonl metadata.jsonl usage.jsonl; do
   compare "$root/crates/semaffore-valkey/tests/golden/data_contract/$file" "$work/new/$file"
 done
 
+# semaphore's own contract vectors, copied beside the rows (still in the data_contract copy, which has the version)
+vectors="$(go list -m -f '{{.Dir}}' "$module")/sdk/v1/segments/testdata/contract/v1"
+for file in keys.jsonl meta.jsonl usage.jsonl; do
+  compare "$root/crates/semaffore-valkey/tests/golden/contract/v1/$file" "$vectors/$file"
+done
+
 prepare numbers
 go run . >"$work/new/numbers"
 compare "$rules/go_number_rows.json" "$work/new/numbers"

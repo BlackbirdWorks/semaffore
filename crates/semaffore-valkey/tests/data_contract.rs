@@ -473,3 +473,86 @@ fn semaphores_metadata_vectors_are_read_as_they_say() {
     }
     assert_eq!(replayed, 12);
 }
+
+fn vectors<T: serde::de::DeserializeOwned>(text: &str) -> Vec<T> {
+    text.lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// `keys.jsonl` of the same vectors: the member key of a definition with no key of its own, and its metadata key.
+#[test]
+fn semaphores_key_vectors_are_built_as_they_say() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Vector {
+        name: String,
+        prefix: String,
+        segment: String,
+        key: Option<String>,
+        layout: String,
+        want_member_key: String,
+        want_meta_key: String,
+    }
+    let rows: Vec<Vector> = vectors(include_str!("golden/contract/v1/keys.jsonl"));
+    assert_eq!(rows.len(), 5);
+    for row in rows {
+        let layout = match row.layout.as_str() {
+            "set" => SegmentLayout::Set,
+            "keys" => SegmentLayout::Keys,
+            other => panic!("{}: {other} is no layout", row.name),
+        };
+        let member = row
+            .key
+            .unwrap_or_else(|| default_key(&row.prefix, &row.segment, layout));
+        assert_eq!(member, row.want_member_key, "{}", row.name);
+        assert_eq!(
+            meta_key(&row.prefix, &row.segment),
+            row.want_meta_key,
+            "{}",
+            row.name
+        );
+    }
+}
+
+/// `usage.jsonl` of the same vectors: the keys of the usage store.
+#[test]
+fn semaphores_usage_key_vectors_are_built_as_they_say() {
+    #[derive(serde::Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Vector {
+        name: String,
+        prefix: String,
+        #[serde(default)]
+        flag_set: String,
+        at: Option<jiff::Timestamp>,
+        #[serde(default)]
+        instance: String,
+        #[serde(default)]
+        want_invalid_prefix: bool,
+        #[serde(flatten)]
+        want: BTreeMap<String, Value>,
+    }
+    let rows: Vec<Vector> = vectors(include_str!("golden/contract/v1/usage.jsonl"));
+    assert_eq!(rows.len(), 4);
+    for row in rows {
+        let layout = Layout::new(&row.prefix);
+        assert_eq!(layout.is_err(), row.want_invalid_prefix, "{}", row.name);
+        let (Ok(layout), Some(at)) = (layout, row.at) else {
+            continue;
+        };
+        let keys = [
+            ("wantHourKey", layout.hour_key(&row.flag_set, at)),
+            ("wantDayKey", layout.day_key(&row.flag_set, at)),
+            ("wantLastKey", layout.last_key(&row.flag_set)),
+            (
+                "wantMarkerKey",
+                layout.marker_key(&row.flag_set, &row.instance),
+            ),
+            ("wantRetentionKey", layout.retention_key()),
+        ];
+        for (field, key) in keys {
+            assert_eq!(row.want[field], Value::from(key), "{}: {field}", row.name);
+        }
+    }
+}
