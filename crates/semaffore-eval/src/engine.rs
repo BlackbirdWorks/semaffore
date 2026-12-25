@@ -10,6 +10,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use serde::{Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::bucket::{MULTIPLIER, PercentagePlan, hash, trunc_u32};
@@ -34,6 +35,70 @@ pub struct Context {
     pub anonymous: bool,
     /// Custom attributes; `semaphore.currentDateTime` (or the legacy `gofeatureflag`) sets the date of the evaluation.
     pub attributes: Map<String, Value>,
+    /// The operator's `contextEnrichment`, shared by every request: a name it holds wins over the attributes.
+    pub enrichment: Arc<Map<String, Value>>,
+}
+
+impl Context {
+    /// The value of the attribute `name`: that of the enrichment when it holds the name, else that of the request.
+    #[must_use]
+    pub fn attribute(&self, name: &str) -> Option<&Value> {
+        self.enrichment
+            .get(name)
+            .or_else(|| self.attributes.get(name))
+    }
+
+    /// The context as a query reads it.
+    #[must_use]
+    pub fn eval_context(&self) -> EvalContext<'_> {
+        EvalContext::new(&self.attributes, &self.key, self.anonymous)
+            .with_enrichment(&self.enrichment)
+    }
+
+    /// Every attribute an evaluation can read, as one map in the order of the names: what stands for the context where
+    /// two requests are compared.
+    #[must_use]
+    pub const fn merged_attributes(&self) -> Merged<'_> {
+        Merged(self)
+    }
+}
+
+/// The attributes of a [`Context`] with its enrichment laid over them ([`Context::merged_attributes`]). It serialises as
+/// the one map that holds both.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use semaffore_eval::Context;
+/// use serde_json::{Map, Value};
+///
+/// let ctx = Context {
+///     attributes: Map::from_iter([("plan".to_owned(), Value::from("free"))]),
+///     enrichment: Arc::new(Map::from_iter([("plan".to_owned(), Value::from("paid"))])),
+///     ..Context::default()
+/// };
+/// assert_eq!(serde_json::to_string(&ctx.merged_attributes())?, r#"{"plan":"paid"}"#);
+/// # Ok::<(), serde_json::Error>(())
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct Merged<'a>(&'a Context);
+
+impl Serialize for Merged<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let Context {
+            attributes,
+            enrichment,
+            ..
+        } = self.0;
+        if enrichment.is_empty() {
+            return attributes.serialize(serializer);
+        }
+        let mut merged: BTreeMap<&String, &Value> = attributes.iter().collect();
+        merged.extend(enrichment.iter());
+        merged.serialize(serializer)
+    }
 }
 
 /// Why the answer is what it is (OFREP vocabulary of semaphore's engine).
@@ -368,7 +433,7 @@ pub(crate) fn rule_requires_bucketing(rule: &Rule) -> bool {
 /// semaphore reads it) or the clock.
 fn current_date(ctx: &Context, clock: &dyn Clock) -> i128 {
     let read = |name: &str| -> Option<i128> {
-        let text = ctx.attributes.get(name)?.get("currentDateTime")?.as_str()?;
+        let text = ctx.attribute(name)?.get("currentDateTime")?.as_str()?;
         semaffore_config::parse_current_date_time(text)
     };
     read("semaphore")
@@ -384,7 +449,7 @@ fn bucketing_key<'a>(flag: &PreparedFlag, ctx: &'a Context) -> Option<&'a str> {
             let mut current: Option<&'a Value> = None;
             for (i, part) in path.split('.').enumerate() {
                 current = if i == 0 {
-                    ctx.attributes.get(part)
+                    ctx.attribute(part)
                 } else {
                     current?.as_object()?.get(part)
                 };
@@ -514,7 +579,7 @@ fn rule_matches<'c>(
         Condition::Query(query) => query,
         Condition::Never => return false,
     };
-    let eval_ctx = EvalContext::new(&ctx.attributes, &ctx.key, ctx.anonymous);
+    let eval_ctx = ctx.eval_context();
     // every term of a rule that reached one is looked up, once: one failure makes the status. A rule decided before
     // its first segment term makes no lookup and reports no status (semaphore's first pass)
     let Evaluated {

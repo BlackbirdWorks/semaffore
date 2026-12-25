@@ -39,7 +39,37 @@ pub const PUBLIC_NAME: &str = "@public";
 
 /// Flags by key. A flag is held once: the flag file, every flag set over that file and the public flag set hold
 /// pointers to it (semaphore `map[string]*InternalFlag`).
-pub type FlagMap = BTreeMap<String, Arc<PreparedFlag>>;
+pub type FlagMap = BTreeMap<String, FlagEntry>;
+
+/// Everything a request needs of one flag, found by one search of the flag set.
+///
+/// The prepared flag holds the definition, rules, percentages, scheduled stages, metadata and `segment()` terms; the
+/// merged public flag set adds the segments the flag is answered from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlagEntry {
+    /// The flag made ready at load.
+    pub prepared: Arc<PreparedFlag>,
+    /// In the merged public flag set of several sets: the segments of the set the flag comes from. None elsewhere,
+    /// where the segments of the flag set serve.
+    pub segments: Option<SegmentsHandle>,
+}
+
+impl From<Arc<PreparedFlag>> for FlagEntry {
+    fn from(prepared: Arc<PreparedFlag>) -> Self {
+        Self {
+            prepared,
+            segments: None,
+        }
+    }
+}
+
+impl std::ops::Deref for FlagEntry {
+    type Target = PreparedFlag;
+
+    fn deref(&self) -> &PreparedFlag {
+        &self.prepared
+    }
+}
 
 /// One flag set as the requests see it.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,8 +90,8 @@ pub struct FlagSetState {
     pub terms: Arc<BTreeMap<String, Vec<SegmentTerm>>>,
     /// The segments of the flag set; none when the relay has no segment setup.
     pub segments: Option<SegmentsHandle>,
-    /// In the merged public flag set: the segments of the flag set each flag comes from.
-    pub flag_segments: BTreeMap<String, SegmentsHandle>,
+    /// In the public flag set of one keyless set, which shares its flags: the segments of that set.
+    shared_segments: Option<SegmentsHandle>,
     /// Where a rule that fails to evaluate is counted and told; the relay has one for all its flag sets.
     pub failures: Arc<RuleFailureLog>,
     /// What it was built from, kept only when the relay has a cache directory.
@@ -153,7 +183,7 @@ impl FlagSetState {
             version,
             terms: Arc::default(),
             segments: None,
-            flag_segments: BTreeMap::new(),
+            shared_segments: None,
             failures,
             record: None,
             pre_tags: PreTags::default(),
@@ -185,7 +215,7 @@ impl FlagSetState {
             && Arc::ptr_eq(&self.queries, &other.queries)
             && Arc::ptr_eq(&self.terms, &other.terms)
             && self.segments == other.segments
-            && self.flag_segments == other.flag_segments
+            && self.shared_segments == other.shared_segments
             && self.version == other.version
     }
 
@@ -272,13 +302,22 @@ impl FlagSetState {
     /// The segments that serve a flag, none for a flag without segment terms.
     #[must_use]
     pub fn segments_of(&self, flag: &str) -> Option<&Arc<Segments>> {
-        if !self.terms.contains_key(flag) {
+        self.flags
+            .get(flag)
+            .and_then(|entry| self.segments_for(entry))
+    }
+
+    /// [`Self::segments_of`] for an entry of this flag set, with no search.
+    pub(crate) fn segments_for<'a>(&'a self, entry: &'a FlagEntry) -> Option<&'a Arc<Segments>> {
+        if entry.segment_terms().is_empty() {
             return None;
         }
-        self.flag_segments
-            .get(flag)
+        entry
+            .segments
+            .as_ref()
             .or(self.segments.as_ref())
-            .map(|h| &h.0)
+            .or(self.shared_segments.as_ref())
+            .map(|handle| &handle.0)
     }
 }
 
@@ -496,12 +535,6 @@ impl Snapshot {
 
     /// The public flag set of one keyless set: it has the same flags, so they are shared and not copied.
     fn public_of_one(set: &FlagSetState, failures: Arc<RuleFailureLog>) -> FlagSetState {
-        let flag_segments = set.segments.as_ref().map_or_else(BTreeMap::new, |handle| {
-            set.terms
-                .keys()
-                .map(|key| (key.clone(), handle.clone()))
-                .collect()
-        });
         FlagSetState {
             name: PUBLIC_NAME.to_owned(),
             api_keys: Vec::new(),
@@ -511,7 +544,7 @@ impl Snapshot {
             version: set.version.clone(),
             terms: Arc::clone(&set.terms),
             segments: None,
-            flag_segments,
+            shared_segments: set.segments.clone(),
             failures,
             record: None,
             pre_tags: PreTags::default(),
@@ -530,18 +563,18 @@ impl Snapshot {
         let mut queries = Queries::default();
         let mut version = String::new();
         let mut terms: BTreeMap<String, Vec<SegmentTerm>> = BTreeMap::new();
-        let mut flag_segments: BTreeMap<String, SegmentsHandle> = BTreeMap::new();
         for set in sets {
             for (key, flag) in set.flags.iter() {
                 if flags.contains_key(key) {
                     continue;
                 }
-                flags.insert(key.clone(), Arc::clone(flag));
+                let entry = FlagEntry {
+                    prepared: Arc::clone(&flag.prepared),
+                    segments: set.segments.clone(),
+                };
+                flags.insert(key.clone(), entry);
                 if let Some(found) = set.terms.get(key) {
                     terms.insert(key.clone(), found.clone());
-                    if let Some(handle) = &set.segments {
-                        flag_segments.insert(key.clone(), handle.clone());
-                    }
                 }
             }
             queries.merge(set.queries.as_ref());
@@ -557,7 +590,7 @@ impl Snapshot {
             version,
             terms: Arc::new(terms),
             segments: None,
-            flag_segments,
+            shared_segments: None,
             failures,
             record: None,
             pre_tags: PreTags::default(),

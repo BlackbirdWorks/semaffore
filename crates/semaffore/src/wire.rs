@@ -644,7 +644,7 @@ pub(crate) fn settings_of(
         allow_context_date_time: server.allow_context_date_time.unwrap_or(true),
         version_header: server.version_header.unwrap_or(true),
         disable_semaphore_metadata: bootstrap.evaluation.disable_semaphore_metadata,
-        context_enrichment: enrichment_of(&bootstrap.evaluation)?,
+        context_enrichment: Arc::new(enrichment_of(&bootstrap.evaluation)?),
         in_process: in_process(bootstrap)?,
         usage,
         span_entries: Arc::new(span_entries(bootstrap)),

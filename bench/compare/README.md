@@ -31,7 +31,8 @@ streams, a replica or cluster Valkey.
 
 `proving.py` takes two semaffore binaries and runs them interleaved (A, B, A, B) on the data set, containers and
 `loadgen` of `compare.py`, natively and with no CPU or memory limit, and records the relay's CPU time per request
-(`/proc/<pid>/stat`), latency and the calls the store saw. `request` covers the request path, `public` a bulk over
+(`/proc/<pid>/stat`), latency and the calls the store saw. `request` covers the request path (`PROVING_CASES=a,b` picks cases; `single_enrichment` runs with eight
+`contextEnrichment` entries), `public` a bulk over
 several public flag sets with a segment store 5 ms away, `cluster` a bulk of cache misses on three Valkey nodes.
 
     python3 proving.py request|public|cluster RUN BEFORE_BINARY AFTER_BINARY     # results in RUN/<mode>.jsonl

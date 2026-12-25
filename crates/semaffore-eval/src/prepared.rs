@@ -7,6 +7,7 @@ use std::sync::{Arc, OnceLock};
 
 use fnv::FnvHasher;
 use semaffore_config::{Flag, ScheduledStep, gojson};
+use semaffore_rules::SegmentTerm;
 use serde_json::{Map, Value};
 
 use crate::engine::{Stage, Values, json_values, rule_requires_bucketing};
@@ -49,6 +50,8 @@ pub struct PreparedFlag {
     stages: Box<[Arc<Stage>]>,
     steps_applied: usize,
     requires_bucketing: bool,
+    /// Every `segment()` term of the flag, scheduled steps included: a request does not collect them.
+    segment_terms: Arc<[SegmentTerm]>,
     /// Whether an evaluation compares a date: scheduled steps, experimentation or a progressive rollout.
     reads_date: bool,
     /// Shared with the forms of the flag that hold later stages.
@@ -92,6 +95,7 @@ impl PreparedFlag {
         };
         let requires_bucketing = requires_bucketing(&flag);
         let values = json_values(&flag);
+        let segment_terms = queries.segment_terms(&flag).into();
         let reads_date = !dates.is_empty()
             || flag.experimentation.is_some()
             || flag
@@ -113,6 +117,7 @@ impl PreparedFlag {
             stages: Box::default(),
             steps_applied: 0,
             requires_bucketing,
+            segment_terms,
             reads_date,
             content_hash: ContentHash::default(),
         };
@@ -150,6 +155,12 @@ impl PreparedFlag {
             hasher.write(&text);
             Some(hasher.finish())
         })
+    }
+
+    /// The `segment()` terms of the flag, without repeats.
+    #[must_use]
+    pub fn segment_terms(&self) -> &[SegmentTerm] {
+        &self.segment_terms
     }
 
     /// Whether any rule splits users.

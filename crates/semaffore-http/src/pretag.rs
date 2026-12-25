@@ -123,7 +123,7 @@ impl TagMemo {
             generation,
             &ctx.key,
             ctx.anonymous,
-            &ctx.attributes,
+            ctx.merged_attributes(),
             wanted,
             caller,
         );
