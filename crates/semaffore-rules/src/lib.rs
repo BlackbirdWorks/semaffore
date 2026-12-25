@@ -21,8 +21,8 @@ pub mod version;
 pub use ast::{CompareOp, Link, Literal, Node, Path, Query, SegmentTerm};
 pub use context::EvalContext;
 pub use eval::{
-    EvalError, Match, NoSegments, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus,
-    subject_of,
+    EvalError, Evaluated, Folds, Match, NoSegments, SegmentAnswer, SegmentLookup, SegmentState,
+    SegmentStatus, Subject, subject_of, subject_ref,
 };
 pub use graphic::{go_quoted, is_printed};
 pub use inline::{InlineError, MemberList, NotWritable, inline_segments, is_writable};

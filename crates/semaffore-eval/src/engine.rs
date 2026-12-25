@@ -4,7 +4,7 @@ use jiff::Timestamp;
 use semaffore_config::{Flag, Rule};
 use semaffore_rules::ast::Node;
 use semaffore_rules::jsonlogic::{MAX_JSONLOGIC_NODES, MAX_STEPS};
-use semaffore_rules::{EvalContext, Query, SegmentAnswer, SegmentLookup, SegmentStatus};
+use semaffore_rules::{EvalContext, Evaluated, Folds, Query, SegmentLookup, SegmentStatus};
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -461,20 +461,6 @@ const fn f64_of(value: i64) -> f64 {
     value as f64
 }
 
-/// Notes whether a rule reached a `segment()` term (the single pass of the rules engine stands for semaphore's first
-/// pass: a rule decided before its first segment term makes no lookup and reports no status).
-struct Reached<'a> {
-    inner: &'a dyn SegmentLookup,
-    reached: Cell<bool>,
-}
-
-impl SegmentLookup for Reached<'_> {
-    fn answer(&self, segment: &str, subject: Option<&Value>) -> SegmentAnswer {
-        self.reached.set(true);
-        self.inner.answer(segment, subject)
-    }
-}
-
 /// What the rules of a flag told while they were evaluated.
 #[derive(Default)]
 struct Tally {
@@ -513,10 +499,11 @@ impl Tally {
     }
 }
 
-fn rule_matches(
+fn rule_matches<'c>(
     stage: &Stage,
     (rule_index, rule): (usize, &Rule),
-    ctx: &Context,
+    ctx: &'c Context,
+    folds: &mut Folds<'c>,
     inputs: EvalInputs<'_>,
     tally: &mut Tally,
 ) -> bool {
@@ -529,28 +516,18 @@ fn rule_matches(
         Condition::Never => return false,
     };
     let eval_ctx = EvalContext::new(&ctx.attributes, &ctx.key, ctx.anonymous);
-    let recorder = Reached {
-        inner: segments,
-        reached: Cell::new(false),
-    };
-    let (result, taken) = query.evaluate_counted(&eval_ctx, &recorder);
+    // every term of a rule that reached one is looked up, once: one failure makes the status. A rule decided before
+    // its first segment term makes no lookup and reports no status (semaphore's first pass)
+    let Evaluated {
+        result,
+        steps: taken,
+        segment_status,
+    } = query.evaluate_in(&eval_ctx, segments, folds);
     if let Some(steps) = steps {
         steps.set(steps.get().saturating_add(taken));
     }
     tally.note_cost(rule_index, &query.root, taken);
-    if recorder.reached.get() {
-        // the subjects are read once, however many questions follow
-        let subjects = query.subjects(&eval_ctx);
-        // every term of a rule that reached one is looked up: one failure makes the status
-        let status = query
-            .terms
-            .iter()
-            .zip(&subjects)
-            .map(|(term, subject)| segments.answer(&term.name, subject.as_ref()).status)
-            .max()
-            .unwrap_or_default();
-        tally.status = tally.status.max(status);
-    }
+    tally.status = tally.status.max(segment_status.unwrap_or_default());
     match result {
         Ok(semaffore_rules::Match::Yes) => true,
         Ok(semaffore_rules::Match::Unknown) => {
@@ -719,28 +696,57 @@ pub fn evaluate<'a>(
     ctx: &Context,
     inputs: EvalInputs<'_>,
 ) -> Outcome<'a> {
+    evaluate_folding(original, flag_key, ctx, inputs, &mut Folds::default())
+}
+
+/// [`evaluate`] for one of several flags of a request: `folds` holds the attributes folded for the flags before, so
+/// each is folded once for the request.
+#[must_use]
+pub fn evaluate_folding<'a, 'c>(
+    original: &'a PreparedFlag,
+    flag_key: &str,
+    ctx: &'c Context,
+    inputs: EvalInputs<'_>,
+    folds: &mut Folds<'c>,
+) -> Outcome<'a> {
     // semaphore reads the date for each flag that depends on it, so a flag that does not reads none
     let Some(now) = original
         .reads_date()
         .then(|| current_date(ctx, inputs.clock))
     else {
         // no date of this flag is ever compared, so it has no scheduled step either
-        return on_stage(original, original.loaded(), flag_key, (ctx, None), inputs);
+        return on_stage(
+            original,
+            original.loaded(),
+            flag_key,
+            (ctx, None),
+            inputs,
+            folds,
+        );
     };
     if let Some(stage) = original.at(now) {
-        return on_stage(original, stage, flag_key, (ctx, Some(now)), inputs);
+        return on_stage(original, stage, flag_key, (ctx, Some(now)), inputs, folds);
     }
     let stepped = original.stepped(now);
-    on_stage(original, &stepped, flag_key, (ctx, Some(now)), inputs).into_owned(original.metadata())
+    on_stage(
+        original,
+        &stepped,
+        flag_key,
+        (ctx, Some(now)),
+        inputs,
+        folds,
+    )
+    .into_owned(original.metadata())
 }
 
 /// The answer of the flag as `stage` has it, at the date `now`; no date for a flag that compares none.
-fn on_stage<'a>(
+fn on_stage<'a, 'c>(
     original: &PreparedFlag,
     stage: &'a Stage,
     flag_key: &str,
-    (ctx, now): (&Context, Option<i128>),
+    (ctx, now): (&'c Context, Option<i128>),
     inputs: EvalInputs<'_>,
+    folds: &mut Folds<'c>,
 ) -> Outcome<'a> {
     let flag = &stage.flag;
     let Some(key) = bucketing_key(original, ctx) else {
@@ -769,7 +775,7 @@ fn on_stage<'a>(
             return failed(stage, ErrorCode::FlagConfig, tally);
         }
         if rule.disable.unwrap_or(false)
-            || !rule_matches(stage, (rule_index, rule), ctx, inputs, &mut tally)
+            || !rule_matches(stage, (rule_index, rule), ctx, folds, inputs, &mut tally)
         {
             continue;
         }

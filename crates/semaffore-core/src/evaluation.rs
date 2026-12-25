@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures_util::future::join_all;
-use semaffore_eval::{Clock, Context, EvalInputs, Outcome, evaluate};
+use semaffore_eval::{Clock, Context, EvalInputs, Folds, Outcome, evaluate, evaluate_folding};
 use semaffore_rules::{
     EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm,
 };
@@ -274,6 +274,8 @@ pub async fn evaluate_many_in<'a>(
         wanted.len().min(set.flags.len())
     });
     let mut spent = 0_usize;
+    // one for the request: the flags that compare one attribute fold it once
+    let mut folds = Folds::default();
     for (key, flag) in chosen() {
         if spent >= YIELD_STEPS {
             spent = 0;
@@ -281,7 +283,7 @@ pub async fn evaluate_many_in<'a>(
         }
         let steps = Cell::new(FLAG_STEPS);
         let inputs = EvalInputs::new(clock, batches.lookup(set, key)).counting(&steps);
-        let outcome = evaluate(flag, key, ctx, inputs);
+        let outcome = evaluate_folding(flag, key, ctx, inputs, &mut folds);
         spent = spent.saturating_add(steps.get());
         set.failures.note(&set.name, key, &outcome.rule_failures);
         set.failures.note_cost(&set.name, key, outcome.costly_rule);

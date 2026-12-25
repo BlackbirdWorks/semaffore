@@ -27,7 +27,8 @@ use futures_util::future::join_all;
 use semaffore_config::{Layout, MissingKey, SegmentDefinition, SegmentOnError};
 use semaffore_rules::fold;
 use semaffore_rules::{
-    EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm, subject_of,
+    EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm, Subject,
+    subject_ref,
 };
 use serde_json::Value;
 
@@ -989,6 +990,15 @@ pub fn segment_id(value: &Value) -> Option<String> {
     id_of(value).map(Cow::into_owned)
 }
 
+/// The id that the attribute at `path` gives, borrowed from the context: a subject is not copied to be asked about.
+fn borrowed_id<'a>(ctx: &EvalContext<'a>, path: &[String]) -> Option<Cow<'a, str>> {
+    match subject_ref(ctx, path)? {
+        Subject::Text(text) => (!text.is_empty()).then_some(Cow::Borrowed(text)),
+        Subject::Json(value) => id_of(value),
+        Subject::Flag(_) => None,
+    }
+}
+
 fn id_of(value: &Value) -> Option<Cow<'_, str>> {
     match value {
         Value::String(text) if !text.is_empty() => Some(Cow::Borrowed(text)),
@@ -1597,22 +1607,21 @@ impl Segments {
         trace: &Trace,
     ) -> Prefetched {
         let terms: Vec<&SegmentTerm> = terms.into_iter().collect();
-        let id_of = |path| subject_of(ctx, path).as_ref().and_then(segment_id);
         // a few terms are compared with each other: no hashed collection for the usual single flag
         if terms.len() <= SMALL_BATCH {
-            let mut ids: Vec<(&str, String)> = Vec::with_capacity(terms.len());
+            let mut ids: Vec<(&str, Cow<'_, str>)> = Vec::with_capacity(terms.len());
             for term in terms {
                 if !self.defines(&term.name) {
                     continue;
                 }
-                if let Some(id) = id_of(&term.path)
+                if let Some(id) = borrowed_id(ctx, &term.path)
                     && !ids.iter().any(|(name, of)| *name == term.name && *of == id)
                 {
                     ids.push((&term.name, id));
                 }
             }
             let wanted: Vec<(&str, &str)> =
-                ids.iter().map(|(name, id)| (*name, id.as_str())).collect();
+                ids.iter().map(|(name, id)| (*name, id.as_ref())).collect();
             return self.prefetch_traced(&wanted, trace).await;
         }
         // many flags name the same term, and many segments the same attribute: each attribute is read once
@@ -1623,7 +1632,7 @@ impl Segments {
             if seen.insert(term) && self.defines(&term.name) {
                 subjects
                     .entry(&term.path)
-                    .or_insert_with(|| id_of(&term.path));
+                    .or_insert_with(|| borrowed_id(ctx, &term.path));
                 named.push(term);
             }
         }
@@ -1632,7 +1641,7 @@ impl Segments {
         let mut wanted: Vec<(&str, &str)> = Vec::new();
         for term in named {
             if let Some(Some(id)) = subjects.get(&term.path) {
-                let pair = (term.name.as_str(), id.as_str());
+                let pair = (term.name.as_str(), id.as_ref());
                 if asked.insert(pair) {
                     wanted.push(pair);
                 }
