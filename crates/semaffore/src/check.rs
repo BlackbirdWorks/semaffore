@@ -472,13 +472,21 @@ fn repeats(fault: &wire::WireError, told: &[String], lost: &[String]) -> bool {
             of(name, "credentials")
         }
         wire::WireError::Valkey(ValkeyBuildError::NoAddress(name)) => {
-            of(name, "addresses") || named(format!("connections.{name}: a valkey"))
+            // of a `sentinel` block the block is told: it asks for the addresses itself
+            of(name, "addresses")
+                || of(name, "sentinel")
+                || named(format!("connections.{name}: a valkey"))
         }
         wire::WireError::Valkey(ValkeyBuildError::Address(name)) => of(name, "addresses"),
         wire::WireError::Valkey(ValkeyBuildError::NotSupported(name, "sentinel")) => {
             of(name, "sentinel")
         }
-        wire::WireError::Exporter(name, _) => named(format!("exporters.{name}")),
+        // each text of the wiring starts with the field it is about
+        wire::WireError::Exporter(name, what) => {
+            let field = what.split_whitespace().next().unwrap_or_default();
+            let path = format!("exporters.{name}.{field}");
+            lost.iter().any(|at| at.starts_with(&path)) || named(path)
+        }
         wire::WireError::Listeners(_) | wire::WireError::Tls(_) | wire::WireError::Key(_) => {
             named("server.listeners".to_owned())
         }

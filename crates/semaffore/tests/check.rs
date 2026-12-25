@@ -2116,7 +2116,7 @@ fn together_file_cases(marker: &str) -> Vec<Together> {
             files: one(&format!("{FLAG}{ignored}g:\n  disable: [1]\n")),
             told: &[
                 "unknown key f.zz29 is ignored",
-                "more unknown keys are not told",
+                "2 more unknown keys are not told",
             ],
             untold: &["written twice", "unknown key f.zz30"],
         },
@@ -2260,12 +2260,17 @@ fn check_tells_the_fault_the_start_stops_at() {
             let read = *file == "bootstrap.yaml" || ran.err.contains(file);
             // of a repeated key the check names the path, and reads on
             let told = |line: &str| {
-                let repeated = line.contains("a key is repeated");
-                ran.err.contains(if repeated {
-                    "the key is written twice"
-                } else {
-                    line
-                })
+                if line.contains("a key is repeated") {
+                    return ran.err.contains("the key is written twice");
+                }
+                // of a repeated key in a flag or segments file the load says only where
+                let twice = line
+                    .strip_prefix("decode error at line ")
+                    .is_some_and(|at| {
+                        ran.err
+                            .contains(&format!("it is written twice at line {at} "))
+                    });
+                twice || ran.err.contains(line)
             };
             if read && !first.lines().all(told) {
                 wrong.push(format!(
@@ -2279,6 +2284,183 @@ fn check_tells_the_fault_the_start_stops_at() {
 }
 
 const WHOLE_CASES: &[Whole] = &[
+    Whole {
+        name: "a member id written twice in a segments file is not named",
+        files: &[
+            (
+                "flagsets/a.yaml",
+                "public: true\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: segs.yaml\n",
+            ),
+            (
+                "flags/a.yaml",
+                "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+            ),
+            (
+                "segs.yaml",
+                "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: q, members: {MARKER: 1, MARKER: 2}}\n  - {name: r, members: [{MARKER: 1, MARKER: 2}]}\n",
+            ),
+        ],
+        want: &[
+            "error: segs.yaml: segments[0].members: a key there is not allowed: it is written twice at line 4 (named by flagsets/a.yaml)",
+            "error: segs.yaml: segments[0].members: decode error at line 4 (named by flagsets/a.yaml)",
+            "error: segs.yaml: segments[1].members[0]: a key there is not allowed: it is written twice at line 5 (named by flagsets/a.yaml)",
+            "error: segs.yaml: segments[1].members[0]: decode error at line 5 (named by flagsets/a.yaml)",
+        ],
+    },
+    Whole {
+        name: "a key written twice below a value of a flag is not named, a setting and a name are",
+        files: &[
+            (
+                "flagsets/a.yaml",
+                "public: true\nflags:\n  - key: flags/a.yaml\n",
+            ),
+            (
+                "flags/a.yaml",
+                "f:\n  variations: {a: {MARKER: 1, MARKER: 2}, b: 1, b: 2}\n  defaultRule: {variation: a}\n  metadata: {owner: {MARKER: 1, MARKER: 2}}\n  targeting:\n    - {name: n, query: q, query: r, variation: a}\n  scheduledRollout:\n    - {date: 2030-01-01T00:00:00Z, variations: {c: [{MARKER: 1, MARKER: 2}]}}\n",
+            ),
+        ],
+        want: &[
+            "error: flags/a.yaml: f.metadata.owner: a key there is not allowed: it is written twice at line 4 (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: f.scheduledRollout[0].variations.c[0]: a key there is not allowed: it is written twice at line 8 (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: f.targeting[0].query: the key is written twice at line 6 (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: f.variations.a: a key there is not allowed: it is written twice at line 2 (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: f.variations.b: the key is written twice at line 2 (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: line 2: f.variations: all variations should have the same type (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: line 6: f.targeting[0]: invalid query (named by flagsets/a.yaml)",
+        ],
+    },
+    Whole {
+        name: "a sentinel block without masterName is told as lacking it",
+        files: &[(
+            "bootstrap.yaml",
+            "version: 2\nconnections:\n  control: {type: file, path: .}\n  v: {type: valkey, sentinel: {addresses: [a:1]}}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+        )],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: connections.v.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses): not supported by semaffore (line 4)",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.v: missing field `masterName` at line 4 column 6",
+            "warning: bootstrap.yaml: not checked: connections.v: the store is not dialled",
+            "warning: bootstrap: no flag set file was found under flagSets.sources",
+        ],
+    },
+    Whole {
+        name: "a sentinel block without addresses is told as lacking them",
+        files: &[(
+            "bootstrap.yaml",
+            "version: 2\nconnections:\n  control: {type: file, path: .}\n  v: {type: valkey, sentinel: {masterName: m}}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+        )],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: connections.v.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses): not supported by semaffore (line 4)",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.v: missing field `addresses` at line 4 column 6",
+            "warning: bootstrap.yaml: not checked: connections.v: the store is not dialled",
+            "warning: bootstrap: no flag set file was found under flagSets.sources",
+        ],
+    },
+    Whole {
+        name: "an empty sentinel block is told as lacking both",
+        files: &[(
+            "bootstrap.yaml",
+            "version: 2\nconnections:\n  control: {type: file, path: .}\n  v: {type: valkey, sentinel: {}}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+        )],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: connections.v.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses): not supported by semaffore (line 4)",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.v: missing field `addresses` at line 4 column 6",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.v: missing field `masterName` at line 4 column 6",
+            "warning: bootstrap.yaml: not checked: connections.v: the store is not dialled",
+            "warning: bootstrap: no flag set file was found under flagSets.sources",
+        ],
+    },
+    Whole {
+        name: "a flag file entry without key is told as lacking it",
+        files: &[(
+            "bootstrap.yaml",
+            "version: 2\nconnections:\n  control: {type: file, path: .}\n  v: {type: valkey, addresses: [a:1], flagFiles: [{prefix: p}]}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+        )],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.v: missing field `key` at line 4 column 6 (connections.v.flagFiles[0], line 4)",
+            "warning: bootstrap.yaml: not checked: connections.v: the store is not dialled",
+            "warning: bootstrap: no flag set file was found under flagSets.sources",
+        ],
+    },
+    Whole {
+        name: "a later flag file entry without key is told as lacking it",
+        files: &[(
+            "bootstrap.yaml",
+            "version: 2\nconnections:\n  control: {type: file, path: .}\n  v: {type: valkey, addresses: [a:1], flagFiles: [{key: k.json}, {prefix: p}]}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+        )],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.v: missing field `key` at line 4 column 6 (connections.v.flagFiles[1], line 4)",
+            "warning: bootstrap.yaml: ignored: connections.v.flagFiles",
+            "warning: bootstrap.yaml: not checked: connections.v: the store is not dialled",
+            "warning: bootstrap: no flag set file was found under flagSets.sources",
+        ],
+    },
+    Whole {
+        name: "a refused masterName is not told as missing",
+        files: &[(
+            "bootstrap.yaml",
+            "version: 2\nconnections:\n  control: {type: file, path: .}\n  v: {type: valkey, sentinel: {addresses: [a:1], masterName: [x]}}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+        )],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: connections.v.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses): not supported by semaffore (line 4)",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.v: invalid value, expected a string at line 4 column 6 (connections.v.sentinel.masterName, line 4)",
+            "warning: bootstrap.yaml: not checked: connections.v: the store is not dialled",
+            "warning: bootstrap: no flag set file was found under flagSets.sources",
+        ],
+    },
+    Whole {
+        name: "refused sentinel addresses are not told as missing",
+        files: &[(
+            "bootstrap.yaml",
+            "version: 2\nconnections:\n  control: {type: file, path: .}\n  v: {type: valkey, sentinel: {addresses: 7, masterName: m}}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+        )],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: connections.v.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses): not supported by semaffore (line 4)",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.v: invalid value, expected a sequence at line 4 column 6 (connections.v.sentinel.addresses, line 4)",
+            "warning: bootstrap.yaml: not checked: connections.v: the store is not dialled",
+            "warning: bootstrap: no flag set file was found under flagSets.sources",
+        ],
+    },
+    Whole {
+        name: "a refused flag file key is not told as missing",
+        files: &[(
+            "bootstrap.yaml",
+            "version: 2\nconnections:\n  control: {type: file, path: .}\n  v: {type: valkey, addresses: [a:1], flagFiles: [{key: [x]}]}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+        )],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.v: invalid value, expected a string at line 4 column 6 (connections.v.flagFiles[0], line 4)",
+            "warning: bootstrap.yaml: not checked: connections.v: the store is not dialled",
+            "warning: bootstrap: no flag set file was found under flagSets.sources",
+        ],
+    },
+    Whole {
+        name: "a refused flushInterval does not hide the brace of the key prefix",
+        files: &[(
+            "bootstrap.yaml",
+            "version: 2\nconnections:\n  control: {type: file, path: .}\n  v: {type: valkey, addresses: [a:1]}\nexporters: {u: {kind: valkey, connection: v, keyPrefix: \"a{b}\", flushInterval: soon, eventType: usage}}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+        )],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: exporter \"u\": keyPrefix must not hold a brace",
+            "error: bootstrap.yaml: bootstrap file: yaml: exporters: exporters.u: expected a positive duration such as \"30s\" at line 5 column 12 (exporters.u.flushInterval, line 5)",
+            "warning: bootstrap.yaml: not checked: connections.v: the store is not dialled",
+            "warning: bootstrap: no flag set file was found under flagSets.sources",
+        ],
+    },
+    Whole {
+        name: "a refused step date makes no incomplete rollout",
+        files: &[
+            (
+                "flagsets/a.yaml",
+                "public: true\nflags:\n  - key: flags/a.yaml\n",
+            ),
+            (
+                "flags/a.yaml",
+                "f:\n  variations: {on: true, off: false}\n  defaultRule: {variation: on}\n  scheduledRollout:\n    - {date: soon, targeting: [{name: r, query: 'a eq \"1\"', progressiveRollout: {initial: {variation: on, percentage: 0, date: 2020-01-01T00:00:00Z}}}]}\n    - {date: 2020-02-01T00:00:00Z, targeting: [{name: r, progressiveRollout: {end: {variation: off, percentage: 100, date: 2020-03-01T00:00:00Z}}}]}\n",
+            ),
+        ],
+        want: &[
+            "error: flags/a.yaml: f.scheduledRollout[0].date: expected a timestamp: RFC 3339 such as 2030-01-01T12:00:00Z or 2030-01-01T12:00:00+02:00, or without a zone (UTC) such as 2030-01-01T12:00:00, 2030-01-01 12:00:00 or 2030-01-01 at line 5 (named by flagsets/a.yaml)",
+        ],
+    },
     Whole {
         name: "a connection named like the stand-in is still told as undeclared",
         files: &[(

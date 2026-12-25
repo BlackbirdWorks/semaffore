@@ -106,6 +106,10 @@ pub(super) fn stands<T>(
         // told at the step, whose rules hold the rollout
         FindingKind::IncompleteMergedRollout => {
             !refused(&["percentage", "progressiveRollout"])
+                // a step without a date is left out of the merge
+                && !lost
+                    .iter()
+                    .any(|path| path.starts_with("scheduledRollout[") && path.ends_with("].date"))
                 && !lost.iter().any(|path| {
                     within(path, rule)
                         && path

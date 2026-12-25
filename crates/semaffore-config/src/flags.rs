@@ -10,6 +10,7 @@ use crate::Header;
 use crate::date::UtcTime;
 use crate::error::{ConfigError, ReadFault};
 use crate::rules::written_places;
+use crate::schema;
 use crate::segments::{
     Layout, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError, SegmentVersion,
     SegmentsDocument,
@@ -582,7 +583,7 @@ impl Flags {
             Ok(tree) => tree,
             Err(error) => return none(yamltree::whole_fault(text, &error)),
         };
-        let mut faults = tree.drop_repeated();
+        let mut faults = tree.drop_repeated_under(schema::FLAG_FILE);
         if let Some(parts) = tree.root_parts(false) {
             for (name, part) in parts {
                 let judged = yamltree::judge::<Flag>(&mut tree, &part);
@@ -745,7 +746,7 @@ impl SegmentsDocument {
             Ok(tree) => tree,
             Err(error) => return vec![yamltree::whole_fault(text, &error)],
         };
-        let mut faults = tree.drop_repeated();
+        let mut faults = tree.drop_repeated_under(schema::SEGMENTS_FILE);
         let root = tree.root_parts(true);
         if root.is_none()
             && let Some(whole) = tree.whole()

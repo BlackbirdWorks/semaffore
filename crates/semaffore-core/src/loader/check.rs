@@ -151,8 +151,9 @@ fn unread(error: &SourceError) -> String {
 
 fn unknown(file: &str, keys: &UnknownKeys) -> impl Iterator<Item = Finding> {
     let paths = keys.checked_paths();
-    let more = (keys.count() > paths.len())
-        .then(|| Finding::warning(file, "more unknown keys are not told".to_owned()));
+    let left = keys.count().saturating_sub(paths.len());
+    let more = (left > 0)
+        .then(|| Finding::warning(file, format!("{left} more unknown keys are not told")));
     paths
         .iter()
         .map(move |path| Finding::warning(file, format!("unknown key {path} is ignored")))

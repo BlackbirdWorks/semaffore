@@ -414,3 +414,86 @@ pub const FLAG_SET_DOCUMENT: &Node = &open(&[
         ])),
     ),
 ]);
+
+const RULE: Node = open(&[
+    ("name", &VALUE),
+    ("query", &VALUE),
+    ("variation", &VALUE),
+    ("percentage", &Node::Map(&VALUE)),
+    (
+        "progressiveRollout",
+        &open(&[("initial", &ROLLOUT_STEP), ("end", &ROLLOUT_STEP)]),
+    ),
+    ("disable", &VALUE),
+    ("onError", &VALUE),
+]);
+
+const ROLLOUT_STEP: Node = open(&[
+    ("variation", &VALUE),
+    ("percentage", &VALUE),
+    ("date", &VALUE),
+]);
+
+/// The settings of a flag; a scheduled step writes them too, with a `date`.
+macro_rules! flag {
+    ($($more:expr),*) => {
+        open(&[
+            ("variations", &Node::Map(&VALUE)),
+            ("targeting", &Node::List(&RULE)),
+            ("bucketingKey", &VALUE),
+            ("defaultRule", &RULE),
+            ("experimentation", &open(&[("start", &VALUE), ("end", &VALUE)])),
+            ("trackEvents", &VALUE),
+            ("disable", &VALUE),
+            ("version", &VALUE),
+            ("metadata", &Node::Map(&VALUE)),
+            ("converter", &VALUE),
+            (
+                "spanAttributes",
+                &open(&[("requestHeaders", &VALUE), ("flagMetadata", &VALUE)]),
+            ),
+            $($more),*
+        ])
+    };
+}
+
+/// A flag file: flags under their names. A member id, a variation value or a metadata value can be a key below one of
+/// its settings, and is not told.
+pub const FLAG_FILE: &Node = &Node::Map(&flag!((
+    "scheduledRollout",
+    &Node::List(&flag!(("date", &VALUE)))
+)));
+
+/// A segments file.
+pub const SEGMENTS_FILE: &Node = &open(&[
+    ("apiVersion", &VALUE),
+    ("kind", &VALUE),
+    (
+        "segments",
+        &Node::List(&open(&[
+            ("name", &VALUE),
+            ("connection", &VALUE),
+            ("members", &VALUE),
+            ("mode", &VALUE),
+            ("key", &VALUE),
+            ("layout", &VALUE),
+            ("missingKey", &VALUE),
+            ("onError", &VALUE),
+            (
+                "version",
+                &open(&[("value", &VALUE), ("key", &VALUE), ("interval", &VALUE)]),
+            ),
+            (
+                "lru",
+                &open(&[
+                    ("maxEntries", &VALUE),
+                    ("shards", &VALUE),
+                    ("ttl", &VALUE),
+                    ("negativeTtl", &VALUE),
+                    ("enabled", &VALUE),
+                    ("hold", &VALUE),
+                ]),
+            ),
+        ])),
+    ),
+]);

@@ -1585,16 +1585,16 @@ impl Tree {
         let Some(&(name, value)) = REQUIRED.iter().find(|(name, _)| *name == field) else {
             return false;
         };
-        // the reader of a connection names no path below it: a `sentinel` block is the one that requires fields there
-        let id = if self.value_of(id, name).is_none() {
-            id
-        } else if let Some(sentinel) = self.value_of(id, "sentinel")
-            && self.value_of(sentinel, name).is_none()
-        {
-            sentinel
-        } else {
+        // the reader of a connection names no path below it, so what a `sentinel` block requires is looked for there
+        // first: the connection takes `addresses` of its own, and no `masterName`
+        let sentinel = self
+            .value_of(id, "sentinel")
+            .filter(|_| matches!(name, "masterName" | "addresses"))
+            .filter(|block| matches!(self.nodes.get(*block), Some(Node::Map(..))));
+        let id = sentinel.unwrap_or(id);
+        if self.value_of(id, name).is_some() {
             return false;
-        };
+        }
         if !matches!(self.nodes.get(id), Some(Node::Map(..))) {
             return false;
         }
@@ -1967,9 +1967,11 @@ impl Tree {
             let dot = if above.is_empty() { "" } else { "." };
             let ignored = format!("{above}{dot}{path}");
             faults.retain(|fault| {
-                fault
-                    .strip_prefix(ignored.as_str())
-                    .is_none_or(|rest| !rest.starts_with(['.', '[']))
+                // a path that was cut at the ignored key is of a key below it
+                fault.strip_prefix(ignored.as_str()).is_none_or(|rest| {
+                    !rest.starts_with(['.', '['])
+                        && !rest.starts_with(": a key there is not allowed")
+                })
             });
         }
     }
@@ -2029,6 +2031,15 @@ impl Tree {
         }
         told.extend(more.then(|| "more faults are not told".to_owned()));
         self.repeats = !told.is_empty();
+        told
+    }
+
+    /// As [`Tree::drop_repeated`] for a file that is read without a schema: `schema` only says which keys may be
+    /// named, since a key below data can be a member id.
+    pub(super) fn drop_repeated_under(&mut self, schema: &'static schema::Node) -> Vec<String> {
+        let before = self.schema.replace(schema);
+        let told = self.drop_repeated();
+        self.schema = before;
         told
     }
 

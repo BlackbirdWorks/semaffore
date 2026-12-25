@@ -313,7 +313,16 @@ impl<'t> Reading<'t> {
             } else {
                 format!("{above}.{field}")
             };
-            if !self.lost.contains(&written) {
+            // the line of a `sentinel` block names its connection
+            let below = format!("{above}.sentinel");
+            let refused = |lost: &String| {
+                *lost == written
+                    || *lost == below
+                    || lost
+                        .strip_prefix(&below)
+                        .is_some_and(|rest| rest.strip_prefix('.') == written.rsplit('.').next())
+            };
+            if !self.lost.iter().any(refused) {
                 self.push(fault);
             }
         }
