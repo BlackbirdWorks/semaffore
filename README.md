@@ -368,6 +368,14 @@ the system allocator are measured: see the pull request that added it). The star
 Its `secure` mode (guard pages, randomised and encoded free lists against heap exploits, at some cost in speed that was
 not measured here) is off. A build under Miri or a sanitizer keeps the system allocator. The libraries choose none.
 
+## Which build, and what it needs from the CPU
+
+There is one build for each Linux platform of a release (`x86_64` and `aarch64`, archive and image), so there is nothing
+to choose. It is compiled for the baseline of the platform: any x86-64 CPU (SSE2) and any 64-bit Arm CPU (NEON) is
+enough. Some libraries use wider instructions when they find them at run time (the SHA-1 of a bulk `ETag` uses AVX2 on
+x86-64, for one). There is no x86-64-v3 build: in a measurement on the request routes it showed no clear gain. An
+aarch64 build for newer cores was not measured.
+
 ## Shutdown time
 
 From the first stop signal the relay ends, at the latest, after
