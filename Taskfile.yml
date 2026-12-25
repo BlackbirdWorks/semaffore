@@ -39,7 +39,7 @@ tasks:
     cmds:
       - cargo test --locked --workspace -j 3
   coverage:
-    desc: Line coverage of all tests into lcov.info (the CI test jobs and coverage; needs cargo-llvm-cov, lcov 2 and Docker)
+    desc: Line coverage of all tests into lcov.info (the CI test jobs and coverage; needs cargo-llvm-cov, toolkit v0.2.2 on PATH and Docker)
     cmds:
       - mkdir -p target/coverage
       # the differential and SDK data tests skip themselves without the image of the Go relay (semaphore v1.15.0, as CI pulls it)
@@ -48,9 +48,11 @@ tasks:
       - .github/ci-scripts/coverage.sh emulator target/coverage/emulator.info
       - .github/ci-scripts/coverage.sh differential target/coverage/differential.info
       - .github/ci-scripts/coverage.sh provider-tests target/coverage/provider-tests.info
-      - .github/ci-scripts/coverage.sh merge lcov.info target/coverage/*.info
-      - python3 .github/ci-scripts/coverage-report.py lcov.info target/coverage/test.info
-      - .github/ci-scripts/coverage.sh gate lcov.info
+      - toolkit coverage merge --output lcov.info target/coverage/*.info
+      - >-
+        toolkit coverage report lcov.info --include 'crates/**' --exclude 'crates/semaffore-testhelpers/**'
+        --show-excluded --group-depth 2 --compare 'Job `test` alone=target/coverage/test.info' --files-under 90
+        --min-line 90 --title '### Line coverage'
   test-emulator:
     desc: Tests against the gopherstack and valkey containers (CI job emulator; needs Docker)
     cmds:
@@ -62,9 +64,9 @@ tasks:
     cmds:
       - provider_tests/run.sh
   fuzz-smoke:
-    desc: Short cargo-fuzz smoke run across every target (CI job fuzz; needs nightly and cargo-fuzz)
+    desc: Short cargo-fuzz smoke run across every target (CI job fuzz; needs nightly, cargo-fuzz and toolkit v0.2.2)
     cmds:
-      - fuzz/run.sh all 10
+      - toolkit fuzz run --lang rust --config fuzz/targets.yaml --keep-dir fuzz/kept --seconds 10
   bootstrap-coverage:
     desc: Every key the bootstrap reader accepts is written in the differential base document
     cmds:

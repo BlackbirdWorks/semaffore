@@ -13,6 +13,10 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  # The toolkit release every toolkit action downloads, and the SHA-256 of its checksums.txt.
+  # To update both: docs/releasing.md, "The toolkit pin".
+  TOOLKIT_VERSION: v0.2.2
+  TOOLKIT_CHECKSUMS_SHA256: d38d29f3102ccc0224c344e53ee249a33a898c94954d3330439145902239f08e
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: "0"
 
@@ -98,8 +102,18 @@ jobs:
         with:
           shared-key: instrumented
           save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Add the llvm tools of the pinned toolchain
+        run: rustup component add llvm-tools-preview
+      # into the cargo bin folder: cargo looks there first, also before a copy the cache restored
       - name: Install cargo-llvm-cov
-        run: .github/ci-scripts/install-llvm-cov.sh
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: cargo-llvm-cov
+          dest: /home/runner/.cargo/bin
       - name: Test (golden, corpus, replay)
         run: .github/ci-scripts/coverage.sh test "$RUNNER_TEMP/lcov.info"
       # the instrumented run has no doc tests (they need nightly there), so they run here
@@ -132,8 +146,18 @@ jobs:
         with:
           shared-key: instrumented
           save-if: false
+      - name: Add the llvm tools of the pinned toolchain
+        run: rustup component add llvm-tools-preview
+      # into the cargo bin folder: cargo looks there first, also before a copy the cache restored
       - name: Install cargo-llvm-cov
-        run: .github/ci-scripts/install-llvm-cov.sh
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: cargo-llvm-cov
+          dest: /home/runner/.cargo/bin
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -187,8 +211,18 @@ jobs:
         with:
           shared-key: instrumented
           save-if: false
+      - name: Add the llvm tools of the pinned toolchain
+        run: rustup component add llvm-tools-preview
+      # into the cargo bin folder: cargo looks there first, also before a copy the cache restored
       - name: Install cargo-llvm-cov
-        run: .github/ci-scripts/install-llvm-cov.sh
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: cargo-llvm-cov
+          dest: /home/runner/.cargo/bin
       - name: Pull the images
         run: |
           # gopherstack 1.10.4 and valkey 9.1, by digest
@@ -223,8 +257,18 @@ jobs:
         with:
           shared-key: instrumented
           save-if: false
+      - name: Add the llvm tools of the pinned toolchain
+        run: rustup component add llvm-tools-preview
+      # into the cargo bin folder: cargo looks there first, also before a copy the cache restored
       - name: Install cargo-llvm-cov
-        run: .github/ci-scripts/install-llvm-cov.sh
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: cargo-llvm-cov
+          dest: /home/runner/.cargo/bin
       # the tests build tools/sdkwriter, the Go SDK that writes their segments
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -254,9 +298,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    env:
-      CARGO_DENY_VERSION: "0.22.3"
-      CARGO_DENY_SHA256: "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -265,17 +306,19 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
       - name: Install cargo-deny
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/deny.tgz" \
-            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz"
-          echo "${CARGO_DENY_SHA256}  $RUNNER_TEMP/deny.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/deny.tgz" -C "$RUNNER_TEMP" --strip-components=1 --wildcards '*/cargo-deny'
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: cargo-deny
       - name: Check advisories, bans, licenses and sources
-        run: '"$RUNNER_TEMP/cargo-deny" --locked check'
+        run: cargo-deny --locked check
       # fuzz/ is a workspace of its own with its own lock file. No licence check there: libfuzzer-sys is partly NCSA,
       # which the policy does not allow, and the fuzz binaries are not distributed.
       - name: Check advisories, bans and sources of the fuzz workspace
-        run: '"$RUNNER_TEMP/cargo-deny" --manifest-path fuzz/Cargo.toml --locked check advisories bans sources'
+        run: cargo-deny --manifest-path fuzz/Cargo.toml --locked check advisories bans sources
 
   # Secret scan of every commit of the pull request (the whole history on a push to main). Pinned release binary with checksum. Local equivalent: task secrets-check.
   secrets:
@@ -285,8 +328,6 @@ jobs:
     permissions:
       contents: read
     env:
-      GITLEAKS_VERSION: "8.30.1"
-      GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
       EVENT: ${{ github.event_name }}
       BASE: ${{ github.base_ref }}
     steps:
@@ -296,17 +337,19 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Install gitleaks
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/gitleaks.tgz" \
-            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
-          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/gitleaks.tgz" -C "$RUNNER_TEMP" gitleaks
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: gitleaks
       - name: Scan the commits
         run: |
           if [ "$EVENT" = "pull_request" ]; then
-            "$RUNNER_TEMP/gitleaks" git . --no-banner --redact --log-opts="origin/${BASE}..HEAD"
+            gitleaks git . --no-banner --redact --log-opts="origin/${BASE}..HEAD"
           else
-            "$RUNNER_TEMP/gitleaks" git . --no-banner --redact
+            gitleaks git . --no-banner --redact
           fi
 
   build:
@@ -336,23 +379,22 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-    env:
-      ACTIONLINT_VERSION: "1.7.12"
-      ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install actionlint
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/actionlint.tgz" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          echo "${ACTIONLINT_SHA256}  $RUNNER_TEMP/actionlint.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/actionlint.tgz" -C "$RUNNER_TEMP" actionlint
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: actionlint
       - name: Lint the workflows
-        run: '"$RUNNER_TEMP/actionlint" -color'
-      - name: Test the repo-specific scripts (import-binary, pgo-train, coverage-report)
+        run: actionlint -color
+      - name: Test the repo-specific scripts (pgo-train, pgo-step, pgo-report)
         run: bash .github/ci-scripts/test-release-scripts.sh
 
   # Workflow security audit; offline, so it needs no token.
@@ -362,36 +404,29 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-    env:
-      ZIZMOR_VERSION: "1.33.1"
-      ZIZMOR_SHA256: "3e6a301c7a820a2501915f5a9de8c0486da82bdec7965f068477538a98743d43"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Install zizmor
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/zizmor.tgz" \
-            "https://github.com/zizmorcore/zizmor/releases/download/v${ZIZMOR_VERSION}/zizmor-x86_64-unknown-linux-gnu.tar.gz"
-          echo "${ZIZMOR_SHA256}  $RUNNER_TEMP/zizmor.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/zizmor.tgz" -C "$RUNNER_TEMP" zizmor
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: zizmor
       - name: Audit the workflows
-        run: '"$RUNNER_TEMP/zizmor" --offline --no-progress .github'
+        run: zizmor --offline --no-progress .github
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Require 64-hex SHA-256 pins on BlackbirdWorks/toolkit actions
-        shell: bash
-        run: |
-          set -euo pipefail
-          repo='BlackbirdWorks/toolkit'
-          refs=$(grep -rniE "${repo}(/[^@[:space:]\"'},]*)?@" .github --include='*.yml' --include='*.yaml' \
-            | grep -vE '^[^:]+:[0-9]+:[[:space:]]*#' || true)
-          bad=$(printf '%s\n' "$refs" \
-            | grep -viE "^$|${repo}(/[^@[:space:]\"'},]*)?@[0-9a-f]{64}([\"'[:space:]},#]|$)" || true)
-          if [[ -n "$bad" ]]; then
-            echo "::error::${repo} actions must be pinned to a 64-hex SHA-256 commit:"
-            printf '%s\n' "$bad"
-            exit 1
-          fi
+        run: toolkit check action-pins --repo BlackbirdWorks/toolkit --length 64 .github
 
   fuzz:
     name: fuzz
@@ -401,8 +436,6 @@ jobs:
       contents: read
     env:
       RUSTUP_TOOLCHAIN: nightly
-      CARGO_FUZZ_VERSION: "0.13.2"
-      CARGO_FUZZ_SHA256: "b5b704018b63e0f151c17a057ac53b5111e1db545d1b9f72fee79f08a545931c"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -419,11 +452,13 @@ jobs:
       - name: Check fuzz formatting
         run: cargo +nightly fmt --manifest-path fuzz/Cargo.toml --all --check
       - name: Install cargo-fuzz
-        run: |
-          curl -sSfL -o "$RUNNER_TEMP/cargo-fuzz.tgz" \
-            "https://github.com/rust-fuzz/cargo-fuzz/releases/download/${CARGO_FUZZ_VERSION}/cargo-fuzz-${CARGO_FUZZ_VERSION}-x86_64-unknown-linux-musl.tar.gz"
-          echo "${CARGO_FUZZ_SHA256}  $RUNNER_TEMP/cargo-fuzz.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/cargo-fuzz.tgz" -C "$RUNNER_TEMP" cargo-fuzz
+        uses: BlackbirdWorks/toolkit/actions/tool-install@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
+          manifest: .github/tools.yaml
+          tools: cargo-fuzz
       # what the weekly run kept (fuzz-weekly.yaml); read only here
       - name: Restore the kept corpus
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -433,8 +468,16 @@ jobs:
           restore-keys: fuzz-corpus-
       # fuzz/ is an excluded workspace whose path dependencies track crates/*; omitting --locked avoids breaking
       # unrelated PRs that add dependencies to workspace crates, while fuzz/Cargo.lock stays checked in for Dependabot.
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Run fuzz smoke
-        run: CARGO_FUZZ="$RUNNER_TEMP/cargo-fuzz" fuzz/run.sh all 10
+        run: >-
+          toolkit fuzz run --lang rust --config fuzz/targets.yaml
+          --keep-dir fuzz/kept --seconds 10
       - name: Upload crashing inputs
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -444,8 +487,8 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Runs no test. Merges the lcov file of each job that runs tests and fails under the floor of line coverage
-  # (.github/ci-scripts/coverage.sh); the job summary has a row for each crate, beside it the figure of the job `test`
+  # Runs no test. `toolkit coverage` merges the lcov file of each job that runs tests and fails under the floor of line
+  # coverage (90%); the job summary has a row for each crate, beside it the figure of the job `test`
   # alone, and the uncovered lines of every file under 90%. `lcov.info` is kept and sent to Codecov when the
   # CODECOV_TOKEN secret exists; the upload cannot fail the job (forks and Dependabot have no token).
   coverage:
@@ -462,10 +505,12 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install lcov
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends lcov
+      - name: Install toolkit
+        uses: BlackbirdWorks/toolkit/actions/setup@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
+        with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
       - name: Fetch the line coverage of the test jobs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -473,14 +518,17 @@ jobs:
           path: ${{ runner.temp }}/parts
       # every part by name, so that a missing one fails the step
       - name: Merge
+        run: toolkit coverage merge --output lcov.info "$RUNNER_TEMP"/parts/coverage-{test,emulator,differential,provider-tests}/lcov.info
+      # One row for each crate and the total, the test helpers not in it, then the files under 90% with their uncovered
+      # lines. Fails under 90% of the lines, after it wrote the report: the numbers are readable in the summary and in
+      # the log whether or not Codecov processes the upload.
+      - name: Report the line coverage and require 90% of the lines
+        env:
+          COMPARE: Job `test` alone=${{ runner.temp }}/parts/coverage-test/lcov.info
         run: |
-          .github/ci-scripts/coverage.sh merge lcov.info "$RUNNER_TEMP"/parts/coverage-{test,emulator,differential,provider-tests}/lcov.info
-      # the numbers are readable here and in the log whether or not Codecov processes the upload
-      - name: Write the line coverage to the job summary
-        shell: bash  # bash -e -o pipefail: a failed report fails the step even though tee follows
-        run: python3 .github/ci-scripts/coverage-report.py lcov.info "$RUNNER_TEMP/parts/coverage-test/lcov.info" | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Require 90% of the lines
-        run: .github/ci-scripts/coverage.sh gate lcov.info
+          toolkit coverage report lcov.info --include 'crates/**' --exclude 'crates/semaffore-testhelpers/**' \
+            --show-excluded --group-depth 2 --compare "$COMPARE" --files-under 90 --min-line 90 \
+            --title '### Line coverage' --write-step-summary
       - name: Keep lcov.info
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -509,7 +557,10 @@ jobs:
     permissions: {}
     steps:
       - name: Require every job to have succeeded
-        uses: BlackbirdWorks/toolkit/actions/ci-ok@cf76c1b67e68360a76f74935613018475d948d869e20c955d0c1479b152da94d # v0.1.1
+        uses: BlackbirdWorks/toolkit/actions/ci-ok@a9f742ae6b40c7c3e180f28d2ae0230286b940dc39b887844c32e06ebe109b9b # v0.2.2
         with:
+          version: ${{ env.TOOLKIT_VERSION }}
+          checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
+          require-checksum: "true"
           needs: ${{ toJSON(needs) }}
           summary: "true"
