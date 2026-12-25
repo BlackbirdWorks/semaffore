@@ -3,7 +3,9 @@
 use super::CachedFlags;
 use super::Child;
 use super::Good;
+use super::Lacks;
 use super::Loader;
+use super::Made;
 use super::ObjectId;
 use super::Owner;
 use super::Provider;
@@ -11,6 +13,7 @@ use super::SegmentCopy;
 use super::SetDef;
 use super::UnknownFields;
 use super::UsedSegments;
+use super::build::BuildState;
 use super::date_of;
 use super::modified_of;
 use super::parse_of;
@@ -40,7 +43,7 @@ impl Loader {
         owner: &Owner<'_>,
         connection: &str,
         info: &ObjectInfo,
-        failures: &mut usize,
+        (failures, build): (&mut usize, &mut BuildState),
     ) -> Option<SegmentCopy> {
         let id = (connection.to_owned(), info.key.clone());
         self.touched.insert(id.clone());
@@ -50,7 +53,7 @@ impl Loader {
             && read.version == info.version
             && owner.may_take(read.keyed)
         {
-            self.build_fresh = self.build_fresh.saturating_add(1);
+            build.fresh = build.fresh.saturating_add(1);
             return Some(read);
         }
         // what was served last: its version stamps what is built from it
@@ -63,7 +66,7 @@ impl Loader {
             && let Some(reason) = self.refusals.get(&id).cloned()
         {
             self.note_child(owner, Child::segments(&id), invalid(reason), kept);
-            self.lacks.segments |= !kept;
+            build.lacks.segments |= !kept;
             return previous;
         }
         let (outcome, read_under_keys) = self
@@ -74,13 +77,13 @@ impl Loader {
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
                 self.note_child(owner, Child::segments(&id), problem, kept);
-                self.lacks.segments |= !kept;
+                build.lacks.segments |= !kept;
                 return previous;
             }
             Err(SourceError::Empty) => {
                 let problem = (ProblemKind::Empty, "the object is empty".to_owned());
                 self.note_child(owner, Child::segments(&id), problem, kept);
-                self.lacks.segments |= !kept;
+                build.lacks.segments |= !kept;
                 return previous;
             }
             Err(err) => {
@@ -90,7 +93,7 @@ impl Loader {
                 }
                 let problem = self.judge_read_error(&err, MAX_OBJECT_BYTES);
                 self.note_child(owner, Child::segments(&id), problem, kept);
-                self.lacks.segments |= !kept;
+                build.lacks.segments |= !kept;
                 return previous;
             }
         };
@@ -118,7 +121,7 @@ impl Loader {
                     .insert(id.clone(), ContentDigest::of(&object.body));
                 self.segment_files
                     .insert(id.clone(), (object.version, doc, read_under_keys, modified));
-                self.build_fresh = self.build_fresh.saturating_add(1);
+                build.fresh = build.fresh.saturating_add(1);
                 self.read_segments(&id)
             }
             Err(reason) => {
@@ -127,7 +130,7 @@ impl Loader {
                 self.refusals.insert(id.clone(), reason.clone());
                 self.segment_refused.insert(id.clone(), object.version);
                 self.note_child(owner, Child::segments(&id), invalid(reason), kept);
-                self.lacks.segments |= !kept;
+                build.lacks.segments |= !kept;
                 previous
             }
         }
@@ -185,13 +188,14 @@ impl Loader {
         owner: &Owner<'_>,
         connection: &str,
         key: &str,
+        lacks: &mut Lacks,
     ) -> Option<SegmentCopy> {
         let id = (connection.to_owned(), key.to_owned());
         self.touched.insert(id.clone());
         let previous = self.good_segments(owner, &id);
         let problem = (ProblemKind::Missing, "the object does not exist".to_owned());
         self.note_child(owner, Child::segments(&id), problem, previous.is_some());
-        self.lacks.segments |= previous.is_none();
+        lacks.segments |= previous.is_none();
         previous
     }
 
@@ -202,6 +206,7 @@ impl Loader {
         def: &SetDef,
         owner: &Owner<'_>,
         effective: &BTreeMap<&str, &SegmentDefinition>,
+        lacks: &mut Lacks,
     ) -> bool {
         let dynamic = |d: &&SegmentDefinition| d.members.is_none();
         let mut refused = false;
@@ -216,7 +221,7 @@ impl Loader {
                 .get(connection)
                 .is_some_and(|kind| semaphore_serves(kind, definition));
             if served {
-                refused |= self.refuse_unusable(owner, &def.name, connection);
+                refused |= self.refuse_unusable(owner, &def.name, connection, lacks);
             }
         }
         refused
@@ -241,7 +246,11 @@ impl Loader {
 
     /// The provider of what the flag set holds, for a pass that cannot list its segments files; its files, records and
     /// content stay. None when it holds nothing or holds no provider.
-    pub(super) fn keep_provider(&mut self, def: &SetDef) -> Option<SegmentsHandle> {
+    pub(super) fn keep_provider(
+        &mut self,
+        def: &SetDef,
+        build: &mut BuildState,
+    ) -> Option<SegmentsHandle> {
         // a set that holds nothing has only the providers of builds that were not served; one whose file was revoked
         // and is fixed now has the segments of that file still
         let own = if self.held_of(def).is_some() {
@@ -267,18 +276,19 @@ impl Loader {
         let served = served.filter(|s| def.may_take(!s.api_keys.is_empty()));
         if let Some(record) = served.and_then(|s| s.record.clone()) {
             // the served record has the segments files of every entry, also of the ones listed above
-            self.build_records.retain(|o| !o.segments);
-            self.build_records
+            build.records.retain(|o| !o.segments);
+            build
+                .records
                 .extend(record.objects.iter().filter(|o| o.segments).cloned());
         } else {
             // nothing is served yet (the file is fixed after a revocation): the records come from the last good
             // content, in the order of the entries, so that the saved copy has these segments too
-            self.build_records.retain(|o| !o.segments);
+            build.records.retain(|o| !o.segments);
             let good = match &own {
                 Some(own) => Some(&own.files),
                 None => self.good.get(&def.name).map(|good| &good.segments),
             };
-            let first = self.build_records.len();
+            let first = build.records.len();
             for entry in &def.segment_entries {
                 let connection = entry.connection.as_ref().unwrap_or(&def.connection);
                 let named = |key: &str| {
@@ -293,7 +303,7 @@ impl Loader {
                         && named(key)
                         && let Some((body, modified)) = &copy.body
                     {
-                        self.build_records.push(ObjectRecord {
+                        build.records.push(ObjectRecord {
                             segments: true,
                             connection: of.clone(),
                             key: key.clone(),
@@ -305,7 +315,7 @@ impl Loader {
             }
             // in the order of the build of the provider, which the entries may have left: the first definition of a
             // name stands, also in a relay restored from the copy
-            if let Some(records) = self.build_records.get_mut(first..) {
+            if let Some(records) = build.records.get_mut(first..) {
                 records.sort_by_key(|o| {
                     provider
                         .files
@@ -317,15 +327,15 @@ impl Loader {
         let handle = provider.handle.clone();
         let mut files = if let Some(own) = own {
             // the set holds them again, when this build is served
-            self.made.segments = Some(provider);
-            self.made.segment_ids = Some(own.ids);
+            build.made.segments = Some(provider);
+            build.made.segment_ids = Some(own.ids);
             own.files
         } else {
             let good = self.good.get(&def.name);
             good.map_or_else(BTreeMap::new, |good| good.segments.clone())
         };
         files.retain(|_, copy| def.may_take(copy.keyed));
-        self.made.content.segments = files;
+        build.made.content.segments = files;
         Some(handle)
     }
 
@@ -350,6 +360,7 @@ impl Loader {
         def: &SetDef,
         owner: &Owner<'_>,
         failures: &mut usize,
+        build: &mut BuildState,
     ) -> Option<SegmentsHandle> {
         let setup = self.segment_setup.clone()?;
         let mut definitions: Vec<SegmentDefinition> = Vec::new();
@@ -387,14 +398,15 @@ impl Loader {
                         let prefix_of = entry.prefix.as_ref().map(|_| &err);
                         self.note_unlisted_entry(owner, "segments", &id, (prefix_of, kept));
                     }
-                    self.build_partial = true;
+                    build.partial = true;
                     // every entry is listed and judged before the held provider is kept
                     unlisted = true;
                     continue;
                 }
             };
             if let Some(key) = entry.key.as_deref().filter(|_| objects.is_empty())
-                && let Some(copy) = self.missing_segments_file(owner, &connection, key)
+                && let Some(copy) =
+                    self.missing_segments_file(owner, &connection, key, &mut build.lacks)
             {
                 let id = (connection.clone(), key.to_owned());
                 used.insert(id.clone());
@@ -402,36 +414,36 @@ impl Loader {
                 versions.push(segments_key(&id, &copy.version));
                 definitions.extend(copy.doc.segments.iter().cloned());
                 read.push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
-                self.record_segments(id, copy);
+                Self::record_segments(id, copy, build);
             }
             for info in &objects {
-                self.build_modified = self.build_modified.max(modified_of(info));
+                build.modified = build.modified.max(modified_of(info));
                 let id = (connection.clone(), info.key.clone());
                 used.insert(id.clone());
                 if let Some(copy) =
-                    Box::pin(self.segments_file(owner, &connection, info, failures)).await
+                    Box::pin(self.segments_file(owner, &connection, info, (failures, build))).await
                 {
                     keyed |= copy.keyed;
                     if info.modified.is_none() {
-                        self.build_modified = self.build_modified.max(copy.modified);
+                        build.modified = build.modified.max(copy.modified);
                     }
                     versions.push(segments_key(&id, &copy.version));
                     definitions.extend(copy.doc.segments.iter().cloned());
                     read.push((id.clone(), copy.digest.clone(), Arc::clone(&copy.doc)));
-                    self.record_segments(id, copy);
+                    Self::record_segments(id, copy, build);
                 }
             }
         }
         if unlisted {
-            if let Some(handle) = self.keep_provider(def) {
+            if let Some(handle) = self.keep_provider(def, build) {
                 return Some(handle);
             }
             // semaphore: the set serves its last good version, else nothing; never without these segments
-            self.lacks.segments = true;
+            build.lacks.segments = true;
         }
-        self.made.segment_ids = Some(used);
+        build.made.segment_ids = Some(used);
         let effective = effective(&definitions);
-        if self.refuse_dynamic(def, owner, &effective) {
+        if self.refuse_dynamic(def, owner, &effective, &mut build.lacks) {
             return None;
         }
         // no segments document: no provider, and a rule that asks for a segment reads `NOT_CONFIGURED`
@@ -440,7 +452,7 @@ impl Loader {
         }
         let parts = (&setup, definitions.as_slice(), read);
         Some(
-            self.provide(owner, parts, (versions.join("\n"), keyed))
+            self.provide(owner, parts, (versions.join("\n"), keyed), &mut build.made)
                 .await,
         )
     }
@@ -448,17 +460,18 @@ impl Loader {
     /// The provider of the files of a build: the last one when it was made from the same files and may be taken, else
     /// a new one.
     pub(super) async fn provide(
-        &mut self,
+        &self,
         owner: &Owner<'_>,
         (setup, definitions, read): (&SegmentSetup, &[SegmentDefinition], Vec<UsedSegments>),
         (key, keyed): (String, bool),
+        made: &mut Made,
     ) -> SegmentsHandle {
         if let Some(mut provider) = self.same_provider(owner, &key) {
             provider.keyed |= keyed;
             let handle = provider.handle.clone();
             let rejected = handle.0.rejected().count();
-            self.made.provider = Some((provider.clone(), rejected));
-            self.made.segments = Some(provider);
+            made.provider = Some((provider.clone(), rejected));
+            made.segments = Some(provider);
             return handle;
         }
         let files: Vec<_> = read
@@ -476,8 +489,8 @@ impl Loader {
             handle: handle.clone(),
             keyed,
         };
-        self.made.provider = Some((provider.clone(), rejected));
-        self.made.segments = Some(provider);
+        made.provider = Some((provider.clone(), rejected));
+        made.segments = Some(provider);
         handle
     }
 }

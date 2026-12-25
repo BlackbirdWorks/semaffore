@@ -3,6 +3,7 @@
 use super::CachedSetFile;
 use super::Child;
 use super::FileKind;
+use super::Lacks;
 use super::Loader;
 use super::MAX_PROBLEMS;
 use super::NO_SOURCE;
@@ -10,6 +11,7 @@ use super::ObjectId;
 use super::Owner;
 use super::SetDef;
 use super::SetRead;
+use super::build::BuildState;
 use super::child_label;
 use super::label;
 use super::listing::MAX_PREFIX_KEYS;
@@ -637,11 +639,12 @@ impl Loader {
         owner: &Owner<'_>,
         set: &str,
         connection: &str,
+        lacks: &mut Lacks,
     ) -> bool {
         let Some(kind) = self.cfg.unusable.get(connection).cloned() else {
             return false;
         };
-        self.lacks.segments = true;
+        lacks.segments = true;
         let id = (connection.to_owned(), "type".to_owned());
         let reason = unusable_reason(connection, &kind);
         if self
@@ -665,8 +668,14 @@ impl Loader {
 
     /// An entry names a connection that gives no files (not defined, or one that only serves segments): the flag set
     /// file is not usable (semaphore `Consumer.variantOf`).
-    pub(super) fn refuse_without_files(&mut self, owner: &Owner<'_>, set: &str, connection: &str) {
-        self.lacks.segments = true;
+    pub(super) fn refuse_without_files(
+        &mut self,
+        owner: &Owner<'_>,
+        set: &str,
+        connection: &str,
+        lacks: &mut Lacks,
+    ) {
+        lacks.segments = true;
         let id = (connection.to_owned(), "files".to_owned());
         let reason = without_files_reason(connection);
         let kept = self.served.contains_key(set);
@@ -682,13 +691,13 @@ impl Loader {
     }
 
     /// Refuse the flag set for each entry whose connection cannot give it files.
-    pub(super) fn refuse_entries(&mut self, def: &SetDef, owner: &Owner<'_>) {
+    pub(super) fn refuse_entries(&mut self, def: &SetDef, owner: &Owner<'_>, lacks: &mut Lacks) {
         for entry in def.entries.iter().chain(&def.segment_entries) {
             let connection = entry.connection.as_deref().unwrap_or(&def.connection);
-            if !self.refuse_unusable(owner, &def.name, connection)
+            if !self.refuse_unusable(owner, &def.name, connection, lacks)
                 && !self.sources.contains_key(connection)
             {
-                self.refuse_without_files(owner, &def.name, connection);
+                self.refuse_without_files(owner, &def.name, connection, lacks);
             }
         }
     }
@@ -992,24 +1001,29 @@ impl Loader {
     /// Whether the flag set that was just built is not to be served, and the line that says so. Nothing to serve is one
     /// reason: no flag file is readable now and none is held (`Consumer.finish`: a flag set needs at least one source,
     /// a segments file does not count).
-    pub(super) fn judge_whole(&mut self, def: &SetDef, had_problem: bool) -> bool {
-        let none_fresh = had_problem && self.build_fresh == 0;
+    pub(super) fn judge_whole(
+        &mut self,
+        def: &SetDef,
+        had_problem: bool,
+        build: &BuildState,
+    ) -> bool {
+        let none_fresh = had_problem && build.fresh == 0;
         // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
         // set that keeps its last good version is not compared with semaphore yet
         let never_served = !self.served.contains_key(&def.name);
-        let unlisted = self.lacks.unlisted && self.held_of(def).is_none();
-        if self.lacks.segments
+        let unlisted = build.lacks.unlisted && self.held_of(def).is_none();
+        if build.lacks.segments
             || unlisted
             || (none_fresh && never_served)
-            || (self.lacks.flag_file && (never_served || !had_problem))
+            || (build.lacks.flag_file && (never_served || !had_problem))
         {
-            self.fail_set_whole(def);
+            self.fail_set_whole(def, build.lacks.flag_file, build.lacks.unlisted);
         }
-        let bare = self.lacks.prefixes == PrefixMiss::Bare;
-        self.lacks.segments || self.lacks.flag_file || bare || none_fresh || unlisted
+        let bare = build.lacks.prefixes == PrefixMiss::Bare;
+        build.lacks.segments || build.lacks.flag_file || bare || none_fresh || unlisted
     }
 
-    pub(super) fn fail_set_whole(&mut self, def: &SetDef) {
+    pub(super) fn fail_set_whole(&mut self, def: &SetDef, no_flag_file: bool, unlisted: bool) {
         let prefix = format!("{} / ", def.label);
         let first = self
             .pass_problems
@@ -1037,15 +1051,12 @@ impl Loader {
             self.unlisted_problems.insert(def.label.clone());
         }
         let reason = first.or_else(|| {
-            self.lacks.flag_file.then(|| {
+            no_flag_file.then(|| {
                 format!("flag set: flagspec: invalid document: documents[0].flagSets[0].sources: {NO_SOURCE}")
             })
         });
         // semaphore: a flag set with an entry that could not be listed is an unusable one too
-        let unlisted = self
-            .lacks
-            .unlisted
-            .then(|| "the objects could not be listed".to_owned());
+        let unlisted = unlisted.then(|| "the objects could not be listed".to_owned());
         let found = reason
             .map(|reason| (ProblemKind::Invalid, reason))
             .or_else(|| unlisted.map(|reason| (ProblemKind::Unreadable, reason)));

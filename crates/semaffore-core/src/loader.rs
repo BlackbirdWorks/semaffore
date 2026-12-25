@@ -30,7 +30,6 @@ mod publish;
 mod restore;
 mod slow;
 
-use crate::cache::ObjectRecord;
 use crate::cache::SetRecord;
 use crate::cache::SnapshotCache;
 use crate::cache::definition_id;
@@ -66,6 +65,7 @@ use crate::state::SegmentsHandle;
 use crate::state::Status;
 use crate::trace::SharedTracer;
 use crate::trace::SpanLink;
+use build::BuildState;
 use files::fetch;
 use listing::EntryAt;
 use listing::MAX_PREFIX_ENTRIES;
@@ -290,6 +290,7 @@ struct Built<'a> {
     cut: bool,
     had_problem: bool,
     touched: &'a BTreeSet<ObjectId>,
+    build: BuildState,
 }
 
 type SetParsed = (Result<SetFile, Refusal>, Option<Arc<SetFile>>);
@@ -851,11 +852,6 @@ pub struct Loader {
     cache: Option<Box<dyn SnapshotCache>>,
     // whether what is served is recorded for the cache directory
     recording: bool,
-    build_records: Vec<ObjectRecord>,
-    // what the flag set being built made for the maps that stand for what is served (see [`Loader::commit_made`])
-    made: Made,
-    // the flags the files of the flag set being built left out
-    build_rejected: usize,
     segment_bodies: HashMap<ObjectId, (Arc<[u8]>, Option<jiff::Timestamp>)>,
     // the flag sets of each revoked flag set file that has served nothing again yet, with the segments they had
     revoked_names: BTreeMap<ObjectId, BTreeMap<String, Option<KeptSegments>>>,
@@ -880,11 +876,6 @@ pub struct Loader {
     pass_problems: BTreeMap<String, Problem>,
     problem_events: usize,
     telling: Box<Telling>,
-    // what the flag set that is being built read fresh, and whether a segments file never loaded
-    build_fresh: usize,
-    lacks: Lacks,
-    // an entry of the flag set that is being built could not be listed: the files it names are not all known
-    build_partial: bool,
     // the problems of this pass that are about an entry that cannot be listed: told also by a partial pass
     unlisted_problems: BTreeSet<String>,
     // the objects that the pass named (the others are forgotten at its end: a file that leaves the flag sets leaves)
@@ -969,8 +960,6 @@ pub struct Loader {
     /// Failures of this pass that are not a source in trouble by themselves: a refused file (its problem says
     /// `degraded`), or a key that could not be listed and was read.
     refusal_failures: usize,
-    // the newest modification time that the store reported among the files of the flag set being built
-    build_modified: Option<jiff::Timestamp>,
     // where each flag set lives, told to the gate of the checks that clients ask for
     place_map: Option<Arc<PlaceMap>>,
     // what the in-process providers are refused, for the line of an applied change
@@ -1075,9 +1064,6 @@ impl Loader {
             published: None,
             cache: None,
             recording: false,
-            build_records: Vec::new(),
-            made: Made::default(),
-            build_rejected: 0,
             segment_bodies: HashMap::new(),
             revoked_names: BTreeMap::new(),
             restored: HashMap::new(),
@@ -1096,9 +1082,6 @@ impl Loader {
             pass_problems: BTreeMap::new(),
             problem_events: 0,
             telling: Box::default(),
-            build_fresh: 0,
-            lacks: Lacks::default(),
-            build_partial: false,
             unlisted_problems: BTreeSet::new(),
             touched: BTreeSet::new(),
             refusals: HashMap::new(),
@@ -1137,7 +1120,6 @@ impl Loader {
             last_token: 0,
             declared: HashMap::new(),
             refusal_failures: 0,
-            build_modified: None,
             place_map: None,
             in_process: None,
             lane: None,

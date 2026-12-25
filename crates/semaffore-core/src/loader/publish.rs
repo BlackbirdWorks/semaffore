@@ -10,6 +10,7 @@ use super::ObjectId;
 use super::PassReport;
 use super::SetDef;
 use super::Standing;
+use super::build::BuildState;
 use super::build::segment_objects_of;
 use super::build::serve_state;
 use super::rekeyed;
@@ -212,21 +213,21 @@ impl Loader {
     }
 
     /// Keep what the served build of the flag set `set` listed and made.
-    pub(super) fn commit_made(&mut self, set: &str) {
-        let entry_lists = std::mem::take(&mut self.made.entry_lists);
+    pub(super) fn commit_made(&mut self, set: &str, made: &mut Made) {
+        let entry_lists = std::mem::take(&mut made.entry_lists);
         if !entry_lists.is_empty() {
             let lists = self.entry_objects.entry(set.to_owned()).or_default();
             lists.extend(entry_lists);
         }
-        self.commit_segments(set);
+        self.commit_segments(set, made);
     }
 
     /// Keep the segment provider of a served build and the names of its files.
-    pub(super) fn commit_segments(&mut self, set: &str) {
-        if let Some(segments) = self.made.segments.take() {
+    pub(super) fn commit_segments(&mut self, set: &str, made: &mut Made) {
+        if let Some(segments) = made.segments.take() {
             self.built_segments.insert(set.to_owned(), segments);
         }
-        if let Some(ids) = self.made.segment_ids.take() {
+        if let Some(ids) = made.segment_ids.take() {
             self.segment_ids.insert(set.to_owned(), ids);
         }
     }
@@ -234,11 +235,11 @@ impl Loader {
     /// Cache the segment provider of a flag set that was never served, and the names of its files, so that the
     /// provider is not made again on every pass. The build keeps its own: should it be served after a later build
     /// was cached here, it is kept with the provider it was made with.
-    pub(super) fn cache_segments(&mut self, set: &str) {
-        if let Some(segments) = &self.made.segments {
+    pub(super) fn cache_segments(&mut self, set: &str, made: &Made) {
+        if let Some(segments) = &made.segments {
             self.built_segments.insert(set.to_owned(), segments.clone());
         }
-        if let Some(ids) = &self.made.segment_ids {
+        if let Some(ids) = &made.segment_ids {
             self.segment_ids.insert(set.to_owned(), ids.clone());
         }
     }
@@ -331,14 +332,13 @@ impl Loader {
             file,
             entries,
             state,
-            made,
+            mut made,
             date,
             touched,
             objects,
             clean,
             partial,
         } = pending;
-        self.made = made;
         let without_segments = state.segments.is_none();
         let public = state.api_keys.is_empty();
         let was_served = self.served.insert(name.clone(), state).is_some();
@@ -352,10 +352,10 @@ impl Loader {
             self.restored_records.remove(&name);
             self.taken.remove(&name);
         }
-        self.commit_made(&name);
-        let content = std::mem::take(&mut self.made.content);
+        self.commit_made(&name, &mut made);
+        let content = std::mem::take(&mut made.content);
         self.good.insert(name.clone(), content);
-        self.tell_served(&name);
+        self.tell_served(&name, &mut made);
         let stays = partial && was_served;
         // a provider made from content read under keys is of no use to a public flag set, whatever was listed, and
         // while it is held the next pass would forget what the public one has read
@@ -370,7 +370,7 @@ impl Loader {
         &mut self,
         def: &SetDef,
         state: FlagSetState,
-        (clean, touched): (bool, &BTreeSet<ObjectId>),
+        (clean, touched, build): (bool, &BTreeSet<ObjectId>, BuildState),
         entries: &mut Vec<LaneEntry>,
     ) {
         let mut before = Vec::new();
@@ -387,7 +387,12 @@ impl Loader {
         let kept = before
             .pop()
             .map(|entry| Box::new((entry, self.modified.get(&def.name).copied())));
-        let mut made = std::mem::take(&mut self.made);
+        let BuildState {
+            partial,
+            modified,
+            mut made,
+            ..
+        } = build;
         if def.reads_under_keys() {
             made.content.mark_keyed();
             if let Some(provider) = &mut made.segments {
@@ -395,7 +400,7 @@ impl Loader {
             }
         }
         // semaphore `forgetUnnamed`: a file that the definition no longer names leaves, served or not
-        if let Some(good) = self.good.get_mut(&def.name).filter(|_| !self.build_partial) {
+        if let Some(good) = self.good.get_mut(&def.name).filter(|_| !partial) {
             good.flags
                 .retain(|id, _| made.content.flags.contains_key(id));
             good.segments
@@ -418,11 +423,11 @@ impl Loader {
             entries: def.entries.len(),
             state,
             made,
-            date: self.build_modified.take(),
+            date: modified,
             touched: touched.clone(),
             objects,
             clean,
-            partial: self.build_partial,
+            partial,
         };
         self.pending.insert(token, pending);
     }
@@ -435,9 +440,10 @@ impl Loader {
             had_problem,
             clean,
             touched,
+            build,
         } = built;
         if !self.served.contains_key(&def.name) {
-            self.cache_segments(&def.name);
+            self.cache_segments(&def.name, &build.made);
         }
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
         // one the request limit cut keeps what it served
@@ -449,7 +455,7 @@ impl Loader {
             }
             return;
         }
-        let unusable = self.judge_whole(def, had_problem);
+        let unusable = self.judge_whole(def, had_problem, &build);
         match def.standing {
             Standing::BadKeys => {
                 self.touch_held(&def.name);
@@ -458,7 +464,7 @@ impl Loader {
                 return;
             }
             Standing::Current if !unusable => {
-                self.hold_build(def, state, (clean, touched), entries);
+                self.hold_build(def, state, (clean, touched, build), entries);
                 return;
             }
             Standing::Current | Standing::Unread { .. } | Standing::Unreadable => {}

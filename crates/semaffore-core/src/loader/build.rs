@@ -119,6 +119,25 @@ pub(super) fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<L
     });
 }
 
+/// What lives for the build of one flag set: made by `Loader::begin_build`, passed down, and dropped with the build.
+#[derive(Default)]
+pub(super) struct BuildState {
+    /// The files that were read now and can be used.
+    pub(super) fresh: usize,
+    /// An entry could not be listed: the files it names are not all known.
+    pub(super) partial: bool,
+    /// The flags the files left out.
+    pub(super) rejected: usize,
+    /// The newest modification time that the store reported among the files.
+    pub(super) modified: Option<jiff::Timestamp>,
+    /// What is recorded for the cache directory.
+    pub(super) records: Vec<ObjectRecord>,
+    /// Why the set may not be served.
+    pub(super) lacks: Lacks,
+    /// What becomes served with the set (see [`Loader::commit_made`]).
+    pub(super) made: Made,
+}
+
 impl Loader {
     /// What one flag file adds to the version of its flag set. The `flags` block of the bootstrap file can be pointed at
     /// another connection by a reload, where the same name and stamp stand for other content: its files are named with it.
@@ -213,9 +232,14 @@ impl Loader {
 
     /// A build that the request limit did not cut and whose listings all worked says which files the flag set file
     /// names: what was taken over of any other file is dropped, also while the flag set has another problem.
-    pub(super) fn drop_left_copies(&mut self, def: &SetDef, files: &BTreeSet<ObjectId>) {
+    pub(super) fn drop_left_copies(
+        &mut self,
+        def: &SetDef,
+        files: &BTreeSet<ObjectId>,
+        partial: bool,
+    ) {
         // only the listings of this build count: what another flag set of the place cannot list says nothing here
-        if self.build_partial || def.standing != Standing::Current {
+        if partial || def.standing != Standing::Current {
             return;
         }
         if let Some((file, copies)) = self.taken.get_mut(&def.name)
@@ -329,14 +353,13 @@ impl Loader {
 
     /// Start the build of `def`. The definition of the flag set file that a taken-over flag set came from starts with
     /// the last good content that the removed place had of its flag files; no other definition gets it.
-    pub(super) fn begin_build(&mut self, def: &SetDef) {
-        self.build_modified = def.modified;
-        self.build_records.clear();
-        self.made = Made::default();
-        // a pass abandoned at its bound leaves what it had counted
-        self.build_rejected = 0;
+    pub(super) fn begin_build(&mut self, def: &SetDef) -> BuildState {
+        let build = BuildState {
+            modified: def.modified,
+            ..BuildState::default()
+        };
         let Some(copies) = self.taken_of(def) else {
-            return;
+            return build;
         };
         let copies = copies.to_vec();
         for FileCopy { id, content } in copies {
@@ -374,16 +397,21 @@ impl Loader {
                 }
             }
         }
+        build
     }
 
-    pub(super) async fn build(&mut self, def: &SetDef, failures: &mut usize) -> FlagSetState {
+    pub(super) async fn build(
+        &mut self,
+        def: &SetDef,
+        failures: &mut usize,
+    ) -> (FlagSetState, BuildState) {
         let owner = Owner {
             set_label: &def.label,
             set_name: &def.name,
             file: def.file.as_ref(),
             keyed: def.reads_under_keys(),
         };
-        self.begin_build(def);
+        let mut build = self.begin_build(def);
         let mut parts: Vec<FlagFile> = Vec::new();
         let mut versions = vec![def.object_version.as_str().to_owned()];
         // the date of a flag set: the newest modification time among its flag set file and the files it names, none
@@ -409,7 +437,7 @@ impl Loader {
             let (objects, missed) = match found {
                 Ok(objects) => {
                     let listing = (identity, objects.clone());
-                    self.made.entry_lists.insert(index, listing);
+                    build.made.entry_lists.insert(index, listing);
                     (objects, None)
                 }
                 Err(SourceError::NotFound) => (Vec::new(), None),
@@ -420,7 +448,7 @@ impl Loader {
                     let held = self.last_objects(&def.name, index, &identity);
                     self.judge_unlisted_flags(&owner, &connection, entry, (&held, &err))
                         .await;
-                    self.build_partial = true;
+                    build.partial = true;
                     prefixes = prefixes.max(PrefixMiss::of(entry.prefix.as_ref(), &held));
                     (held, Some(ProblemKind::Unreadable))
                 }
@@ -432,36 +460,36 @@ impl Loader {
                 if let Some(cached) = self.missing_flag_file(&owner, &connection, key, missed) {
                     versions.push(Self::version_line(def, &connection, key, &cached));
                     parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
-                    self.record_flags((connection.clone(), key.to_owned()), cached);
+                    self.record_flags((connection.clone(), key.to_owned()), cached, &mut build);
                 }
             }
             for info in &objects {
-                self.build_modified = self.build_modified.max(modified_of(info));
+                build.modified = build.modified.max(modified_of(info));
                 if let Some((cached, fresh)) =
                     self.flag_file(&owner, &connection, info, failures).await
                 {
                     if fresh {
-                        self.build_fresh = self.build_fresh.saturating_add(1);
+                        build.fresh = build.fresh.saturating_add(1);
                     }
                     if info.modified.is_none() {
-                        self.build_modified = self.build_modified.max(cached.modified);
+                        build.modified = build.modified.max(cached.modified);
                     }
                     versions.push(Self::version_line(def, &connection, &info.key, &cached));
                     parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
-                    self.record_flags((connection.clone(), info.key.clone()), cached);
+                    self.record_flags((connection.clone(), info.key.clone()), cached, &mut build);
                 }
             }
         }
         let version = version_of(&versions);
-        self.lacks.flag_file = parts.is_empty() && all_listed;
+        build.lacks.flag_file = parts.is_empty() && all_listed;
         // semaphore `resolvePrefix`: a prefix that cannot be listed is a problem of the whole flag set file, so a set
         // that holds nothing serves nothing. A file named by its key that is not given is left out, as before
-        self.lacks.unlisted = !all_listed && (parts.is_empty() || prefixes != PrefixMiss::None);
-        self.lacks.prefixes = prefixes;
+        build.lacks.unlisted = !all_listed && (parts.is_empty() || prefixes != PrefixMiss::None);
+        build.lacks.prefixes = prefixes;
         let (shared, terms) = self.merged_parts(def, &version, parts);
-        self.refuse_entries(def, &owner);
-        let segments = Box::pin(self.build_segments(def, &owner, failures)).await;
-        self.made.undefined = undefined_in(segments.as_ref(), &terms);
+        self.refuse_entries(def, &owner, &mut build.lacks);
+        let segments = Box::pin(self.build_segments(def, &owner, failures, &mut build)).await;
+        build.made.undefined = undefined_in(segments.as_ref(), &terms);
         let mut state = FlagSetState::shared(
             def.name.clone(),
             def.api_keys.clone(),
@@ -470,13 +498,18 @@ impl Loader {
             self.registry.rule_failure_log(),
         )
         .with_segments(terms, segments);
-        self.record_set(def, &mut state);
-        state
+        self.record_set(def, &mut state, &mut build);
+        (state, build)
     }
 
     /// Give the state that was just built what it was built from, when there is a cache directory.
-    pub(super) fn record_set(&mut self, def: &SetDef, state: &mut FlagSetState) {
-        state.rejected = std::mem::take(&mut self.build_rejected);
+    pub(super) fn record_set(
+        &self,
+        def: &SetDef,
+        state: &mut FlagSetState,
+        build: &mut BuildState,
+    ) {
+        state.rejected = std::mem::take(&mut build.rejected);
         if !self.recording {
             return;
         }
@@ -486,7 +519,7 @@ impl Loader {
             connection: file.map_or(BOOTSTRAP_CONNECTION, |(c, _)| c).to_owned(),
             id: set_id(file),
             api_keys: def.api_keys.clone(),
-            objects: std::mem::take(&mut self.build_records),
+            objects: std::mem::take(&mut build.records),
             modified: def.modified,
             definition: file
                 .is_none()
@@ -494,10 +527,10 @@ impl Loader {
         }));
     }
 
-    pub(super) fn record_flags(&mut self, id: ObjectId, cached: CachedFlags) {
-        self.build_rejected = self.build_rejected.saturating_add(cached.rejected);
+    pub(super) fn record_flags(&self, id: ObjectId, cached: CachedFlags, build: &mut BuildState) {
+        build.rejected = build.rejected.saturating_add(cached.rejected);
         if self.recording {
-            self.build_records.push(ObjectRecord {
+            build.records.push(ObjectRecord {
                 segments: false,
                 connection: id.0.clone(),
                 key: id.1.clone(),
@@ -505,7 +538,7 @@ impl Loader {
                 modified: cached.modified,
             });
         }
-        self.made.content.flags.insert(id, cached);
+        build.made.content.flags.insert(id, cached);
     }
 
     /// The bytes to keep for the cache directory, empty without one.
@@ -517,9 +550,9 @@ impl Loader {
         }
     }
 
-    pub(super) fn record_segments(&mut self, id: ObjectId, copy: SegmentCopy) {
+    pub(super) fn record_segments(id: ObjectId, copy: SegmentCopy, build: &mut BuildState) {
         if let Some((body, modified)) = &copy.body {
-            self.build_records.push(ObjectRecord {
+            build.records.push(ObjectRecord {
                 segments: true,
                 connection: id.0.clone(),
                 key: id.1.clone(),
@@ -527,7 +560,7 @@ impl Loader {
                 modified: *modified,
             });
         }
-        self.made.content.segments.insert(id, copy);
+        build.made.content.segments.insert(id, copy);
     }
 
     /// The flags and queries of the files of a flag set in the order of the files, a later file wins on a flag key. One
@@ -552,10 +585,9 @@ impl Loader {
 
     /// The build is served: its stores are told its commands and what it found is logged. The Go relay builds only
     /// what it serves, so a build that is not served does neither.
-    pub(super) fn tell_served(&mut self, set: &str) {
-        let found: BTreeSet<(String, String)> = std::mem::take(&mut self.made.undefined)
-            .into_iter()
-            .collect();
+    pub(super) fn tell_served(&mut self, set: &str, made: &mut Made) {
+        let found: BTreeSet<(String, String)> =
+            std::mem::take(&mut made.undefined).into_iter().collect();
         // only what this build found is kept, so a problem that was fixed is told again when it comes back
         let before = self.warned_undefined.remove(set).unwrap_or_default();
         for (flag, segment) in found.difference(&before) {
@@ -565,7 +597,7 @@ impl Loader {
             self.warned_undefined.insert(set.to_owned(), found);
         }
         self.told_unusable.retain(|(of, _)| of != set);
-        let Some((Provider { files, handle, .. }, rejected)) = self.made.provider.take() else {
+        let Some((Provider { files, handle, .. }, rejected)) = made.provider.take() else {
             return;
         };
         if self.declared.get(set) == Some(&files) {
@@ -672,32 +704,30 @@ impl Loader {
         entries: &mut Vec<LaneEntry>,
     ) {
         let events = self.problem_events;
-        self.build_fresh = 0;
-        self.lacks = Lacks::default();
-        self.build_partial = false;
         let failed_before = *failures;
         let cut_before = self.round.refused();
         let seen_before = std::mem::take(&mut self.touched);
-        let mut state = Box::pin(self.build(def, failures)).await;
+        let (mut state, build) = Box::pin(self.build(def, failures)).await;
         let files = self.touched.clone();
         let unknown = self.note_touched(seen_before);
         let cut = self.round.refused() != cut_before;
         let had_problem = self.problem_events != events;
         if !cut {
-            self.drop_left_copies(def, &files);
+            self.drop_left_copies(def, &files, build.partial);
         }
         let clean = !had_problem && *failures == failed_before;
-        if !clean || cut || self.build_partial {
+        if !clean || cut || build.partial {
             self.unstamp_record(def, &mut state);
         }
-        let built = Built {
+        let ended = Built {
             state,
             cut,
             had_problem,
             clean,
             touched: &files,
+            build,
         };
-        self.settle(def, built, entries);
+        self.settle(def, ended, entries);
         // every way of settling a flag set pushes exactly one entry
         if let Some(entry) = entries.last_mut().filter(|entry| entry.unkept.is_none()) {
             // what stands in names its own unknown fields, not those of content that is not served
