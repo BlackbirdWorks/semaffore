@@ -126,6 +126,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ws_origin"
+path = "fuzz_targets/ws_origin.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "stream_key_query"
 path = "fuzz_targets/stream_key_query.rs"
 test = false

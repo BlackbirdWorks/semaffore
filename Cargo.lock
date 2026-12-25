@@ -3467,6 +3467,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
+ "tokio-tungstenite",
  "tower",
  "tracing",
  "tracing-subscriber",

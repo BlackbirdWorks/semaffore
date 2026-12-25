@@ -314,9 +314,13 @@ fn checked(request: &Request, allowed: &[String]) -> Result<(), StatusCode> {
     Ok(())
 }
 
-/// The handler of the older path.
+/// The handler of the older path. Its refusals name the newer one; the 101 does not, as in semaphore, whose upgrader
+/// writes the answer of the handshake itself and leaves out the headers set before.
 pub(crate) async fn legacy(state: State<AppState>, request: Request) -> Response {
     let mut response = events(state, request).await;
+    if response.status() == StatusCode::SWITCHING_PROTOCOLS {
+        return response;
+    }
     let headers = response.headers_mut();
     headers.insert(
         HeaderName::from_static("deprecation"),

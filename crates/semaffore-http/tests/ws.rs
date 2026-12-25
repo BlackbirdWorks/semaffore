@@ -16,7 +16,7 @@ use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
 use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
 use semaffore_http::server::{AppState, Settings, router};
 use semaffore_http::ws::{
-    Broadcaster, Closed, LEGACY_PATH, PATH, QUEUE, WsSettings, publish_changes,
+    Broadcaster, Closed, LEGACY_PATH, PATH, QUEUE, WsSettings, origin_allowed, publish_changes,
 };
 use semaffore_stream::limiter::{Caps, Limiter};
 use semaffore_testhelpers::FixedClock;
@@ -243,10 +243,7 @@ async fn both_paths_send_the_names_of_the_changed_flags_of_their_own_flag_set() 
         .await
         .expect("open");
     let mut b = rig.client(KEY_B_B64).await;
-    assert_eq!(
-        deprecated,
-        "true|</stream/v1/ws/flag/change>; rel=\"successor-version\""
-    );
+    assert_eq!(deprecated, "|", "the 101 of semaphore has neither header");
     rig.store(&["f", "g<&"], 2, 1);
     let want: Result<String, Option<CloseCode>> = Ok(
         "{\"deleted\":{},\"added\":{\"g\\u003c\\u0026\":{}},\"updated\":{\"f\":{}}}\n".to_owned(),
@@ -296,6 +293,22 @@ async fn a_request_that_may_not_open_the_stream_is_answered_as_by_semaphore() {
         .expect("read");
     assert!(answer.starts_with("HTTP/1.1 400 "), "{answer}");
     assert!(answer.ends_with("\r\n\r\nBad Request\n"), "{answer}");
+    assert!(!answer.contains("deprecation"), "{answer}");
+    let old = request.replace(PATH, LEGACY_PATH);
+    let mut plain = TcpStream::connect(rig.address).await.expect("connect");
+    tokio::io::AsyncWriteExt::write_all(&mut plain, old.as_bytes())
+        .await
+        .expect("write");
+    let mut answer = String::new();
+    tokio::io::AsyncReadExt::read_to_string(&mut plain, &mut answer)
+        .await
+        .expect("read");
+    for header in [
+        "deprecation: true\r\n",
+        "link: </stream/v1/ws/flag/change>; rel=\"successor-version\"\r\n",
+    ] {
+        assert!(answer.contains(header), "{answer}");
+    }
 }
 
 #[tokio::test]
@@ -420,4 +433,39 @@ async fn a_client_that_answers_no_ping_is_closed() {
     tokio::time::resume();
     rig.gone(0).await;
     drop(silent);
+}
+
+/// The rows of semaphore `ws_guard_test.go` `TestWSFlagChange_Handler_origin`; the entries are as the configuration
+/// reads them, without the default port and in lower case.
+#[test]
+fn the_origin_rows_of_semaphore() {
+    let app: &[String] = &["https://app.example".to_owned()];
+    let port: &[String] = &["https://app.example:8443".to_owned()];
+    let plain: &[String] = &["http://app.example".to_owned()];
+    let star: &[String] = &["*".to_owned()];
+    let user = format!("https://user{}app.example", '@');
+    for (origin, allowed, want) in [
+        ("", &[][..], true),
+        ("http://relay.test:1031", &[], true),
+        ("https://evil.example", &[], false),
+        ("https://app.example", app, true),
+        ("https://APP.example", app, true),
+        ("https://evil.example", app, false),
+        ("http://app.example", plain, true),
+        ("https://app.example:8443", port, true),
+        ("https://app.example", port, false),
+        ("https://app.example:8443", app, false),
+        ("https://app.example:443", app, true),
+        ("https://anything.example", star, true),
+        ("://", &[], false),
+        ("null", &[], false),
+        ("ws://app.example", &[], false),
+        (user.as_str(), app, false),
+        ("https://app.example/path", app, false),
+        ("https://app.example?q=1", app, false),
+        ("https://app.example#frag", app, false),
+    ] {
+        let got = origin_allowed(Some(origin), Some("relay.test:1031"), false, allowed);
+        assert_eq!(got, want, "{origin:?} {allowed:?}");
+    }
 }
