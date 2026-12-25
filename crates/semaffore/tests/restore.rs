@@ -14,12 +14,13 @@ use semaffore_core::cache::{Clock, SetRecord, SnapshotCache};
 use semaffore_core::evaluation::evaluate_one_in;
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
-use semaffore_core::segments::{ConnStates, SegmentSetup, Store};
+use semaffore_core::segments::{ConnStates, SegmentConflict, SegmentSetup, Store};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
 use semaffore_core::state::{Readiness, Registry, SegmentsHandle, Status};
-use semaffore_core::trace::Child;
+use semaffore_core::trace::{Child, Trace};
 use semaffore_eval::Context;
 use semaffore_file::StateDir;
+use semaffore_rules::{SegmentLookup as _, SegmentState};
 use semaffore_testhelpers::{
     FixedClock, ManualTicker, ManualWaiter, MemoryStore, capture_logs, scaled,
 };
@@ -899,6 +900,60 @@ async fn a_restored_segment_provider_is_kept_while_its_file_cannot_be_used() {
             .is_some_and(|(restored, serving)| Arc::ptr_eq(&restored.0, &serving.0));
         assert!(same, "{}: a new provider was made", case.name);
     }
+}
+
+// a name defined twice: what a restore serves is what the read served, the first definition of the list
+#[tokio::test]
+async fn a_restore_keeps_the_first_definition_of_a_name() {
+    let (files, cache) = source(false);
+    for (key, member) in [("seg/t.yaml", "u1"), ("seg/s.yaml", "u2")] {
+        lock(&files.files).insert(
+            key.to_owned(),
+            format!(
+                "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {{name: s, members: [{member}]}}\n"
+            ),
+        );
+    }
+    // the list order is not the key order
+    lock(&files.files).insert(
+        "one/a.yaml".to_owned(),
+        "apiKeys: [set-a]\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/t.yaml\n  - key: seg/s.yaml\n"
+            .to_owned(),
+    );
+    run(&files, &cache, "").await;
+    // once when the sources answer after the restore
+    let logs = capture_logs();
+    restart_providers(&files, &cache).await;
+    assert_eq!(
+        logs.lines_with("a segment name is defined twice"),
+        1,
+        "{}",
+        logs.text()
+    );
+    // with nothing listed, the restore alone tells of the conflict
+    lock(&files.down).extend(["one/", "seg/"]);
+    let logs = capture_logs();
+    let (restored, _) = restart_providers(&files, &cache).await;
+    assert_eq!(
+        logs.lines_with("a segment name is defined twice"),
+        1,
+        "{}",
+        logs.text()
+    );
+    let restored = restored.expect("a restored provider").0;
+    let mut members = Vec::new();
+    for id in ["u1", "u2"] {
+        let got = restored.prefetch_traced(&[("s", id)], &Trace::off()).await;
+        let state = got.state("s", Some(&serde_json::Value::String(id.to_owned())));
+        members.push((id, state == SegmentState::Member));
+    }
+    assert_eq!(members, [("u1", true), ("u2", false)]);
+    let want = SegmentConflict {
+        name: "s".to_owned(),
+        kept: "c/seg/t.yaml".to_owned(),
+        skipped: "c/seg/s.yaml".to_owned(),
+    };
+    assert_eq!(restored.conflicts(), [want]);
 }
 
 #[tokio::test]

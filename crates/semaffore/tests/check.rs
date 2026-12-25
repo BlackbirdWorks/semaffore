@@ -34,6 +34,7 @@ const KEY_A_B64: &str = "a2V5LW9mLWE=";
 /// `key-of-b`
 const KEY_B_B64: &str = "a2V5LW9mLWI=";
 /// The words the start logs, which a check must say too.
+const DEFINED_TWICE: &str = "a segment name is defined twice";
 const UNDEFINED_SEGMENT: &str = "the rule uses a segment that is not defined: it matches nobody";
 const REJECTED_DEFINITIONS: &str = "dynamic segment definitions rejected: the connections cannot serve them, the others are applied";
 /// A flag whose rule names the segment `beta`.
@@ -400,6 +401,14 @@ fn segment_cases() -> Vec<Case> {
                 "warning: a: dynamic segment definitions rejected: the connections cannot serve them, the others are applied (rejected: 1)",
             ],
         },
+        Case {
+            name: "a segment name defined twice",
+            files: segmented("  - {name: beta, members: [u]}\n  - {name: beta, members: [v]}\n"),
+            code: 0,
+            err: &[
+                "warning: a: segment beta, kept control/segments/a.yaml, skipped control/segments/a.yaml: a segment name is defined twice: the first definition stands, the later one is not loaded",
+            ],
+        },
     ]
 }
 
@@ -511,7 +520,7 @@ async fn check_tells_each_class_of_problem_as_the_relay_reads_it() {
                 ran.err
             );
         }
-        for words in [UNDEFINED_SEGMENT, REJECTED_DEFINITIONS] {
+        for words in [UNDEFINED_SEGMENT, REJECTED_DEFINITIONS, DEFINED_TWICE] {
             assert_eq!(
                 ran.err.contains(words),
                 logged.contains(words),

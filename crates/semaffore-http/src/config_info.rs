@@ -162,6 +162,18 @@ struct SegmentCountsInfo {
     dynamic: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     unresolved: Option<usize>,
+    /// Definitions that are not loaded, the first [`MAX_CONFLICTS`] of them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    conflicts: Vec<Conflict>,
+    #[serde(rename = "conflictCount", skip_serializing_if = "Option::is_none")]
+    conflict_count: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct Conflict {
+    name: String,
+    kept: String,
+    skipped: String,
 }
 
 #[derive(Serialize)]
@@ -228,6 +240,9 @@ struct SegmentBindings {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     snapshots: Vec<ConnectionSnapshots>,
     live: usize,
+    /// Members held in memory, a set that flag sets share counted once.
+    #[serde(rename = "heldMembers", skip_serializing_if = "is_zero")]
+    held_members: usize,
 }
 
 #[derive(Serialize)]
@@ -311,6 +326,7 @@ fn segment_info(status: &Status, served: &Snapshot) -> SegmentInfo {
         .collect();
     let bindings = (bindings.live() > 0).then(|| SegmentBindings {
         live: bindings.live(),
+        held_members: bindings.held_members(),
         snapshots: bindings
             .snapshots()
             .iter()
@@ -331,12 +347,33 @@ fn segment_info(status: &Status, served: &Snapshot) -> SegmentInfo {
     }
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's skip_serializing_if passes a reference"
+)]
+const fn is_zero(count: &usize) -> bool {
+    *count == 0
+}
+
+const MAX_CONFLICTS: usize = 20;
+
 /// semaphore `maxUnresolvedNames`.
 const MAX_UNRESOLVED_NAMES: usize = 5;
 
 fn segment_counts(counts: &SegmentCounts, states: Option<SegmentStates>) -> SegmentCountsInfo {
     let states = states.unwrap_or_default();
     SegmentCountsInfo {
+        conflict_count: Some(states.conflicts.len()).filter(|count| *count > 0),
+        conflicts: states
+            .conflicts
+            .into_iter()
+            .take(MAX_CONFLICTS)
+            .map(|c| Conflict {
+                name: c.name,
+                kept: c.kept,
+                skipped: c.skipped,
+            })
+            .collect(),
         dynamic_states: (counts.dynamic > 0).then(|| DynamicStates {
             snapshots: states.snapshots.into_iter().map(snapshot_version).collect(),
             valid: counts.dynamic.saturating_sub(counts.rejected),

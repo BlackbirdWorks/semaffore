@@ -223,19 +223,13 @@ impl SegmentsDocument {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
-        let mut seen = BTreeSet::new();
+        // a name defined twice is not refused: the first definition stands and the relay warns of the later one
         for (index, seg) in self.segments.iter().enumerate() {
             let path = format!("segments[{index}]");
             if !valid_name(&seg.name) {
                 return Err(ConfigError::invalid(
                     format!("{path}.name"),
                     "not 1 to 64 characters of a-z, 0-9, _ and -",
-                ));
-            }
-            if !seen.insert(seg.name.as_str()) {
-                return Err(ConfigError::invalid(
-                    format!("{path}.name"),
-                    "duplicate name",
                 ));
             }
             match (&seg.connection, &seg.members) {

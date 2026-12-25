@@ -53,7 +53,7 @@ use crate::report::{
     UnreadFiles,
 };
 use crate::round::{Long, Round};
-use crate::segments::{FileId, SegmentSetup};
+use crate::segments::{FileId, SegmentSetup, effective};
 use crate::source::{
     MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source, SourceError, Version,
 };
@@ -1814,7 +1814,8 @@ impl Loader {
             };
             let record = &record;
             // the lanes of a connection share one build: its segments are built, and read from the store, once
-            if !built.built.contains_key(&record.id) {
+            let first = !built.built.contains_key(&record.id);
+            if first {
                 let rebuilt = self.rebuild(record, built).await;
                 built.built.insert(record.id.clone(), rebuilt);
             }
@@ -1882,7 +1883,7 @@ impl Loader {
         }
         if !entries.is_empty() {
             restored.out = Some(LaneOut {
-                entries,
+                entries: entries.into_iter().map(Arc::new).collect(),
                 modified: self.modified.clone(),
                 unread: true,
                 degraded: false,
@@ -1901,8 +1902,9 @@ impl Loader {
 
     /// Make what a removed place served what this lane served last: a file that cannot be read yet, or that the
     /// request limit left out, keeps the flag set as it keeps one of this lane.
-    pub(crate) fn take_held(&mut self, held: Vec<(LaneEntry, Option<jiff::Timestamp>)>) {
+    pub(crate) fn take_held(&mut self, held: Vec<(Arc<LaneEntry>, Option<jiff::Timestamp>)>) {
         for (entry, date) in held {
+            let entry = Arc::unwrap_or_clone(entry);
             let Some(state) = entry.state else {
                 continue;
             };
@@ -2042,9 +2044,7 @@ impl Loader {
     /// Whether a restored flag set needs a connection that has no adapter, as [`Loader::refuse_entries`] and
     /// [`Loader::refuse_dynamic`] refuse it in a pass; the line that says so is written here.
     fn refused_at_restore(&self, record: &SetRecord, definitions: &[SegmentDefinition]) -> bool {
-        // the later definition of a name stands
-        let effective: BTreeMap<&str, &SegmentDefinition> =
-            definitions.iter().map(|d| (d.name.as_str(), d)).collect();
+        let effective = effective(definitions);
         let files = record.objects.iter().map(|o| &o.connection);
         let dynamic = effective
             .values()
@@ -4383,7 +4383,7 @@ impl Loader {
                     }
                 }
             }
-            // in the order of the build of the provider, which the entries may have left: the later definition of a
+            // in the order of the build of the provider, which the entries may have left: the first definition of a
             // name stands, also in a relay restored from the copy
             if let Some(records) = self.build_records.get_mut(first..) {
                 records.sort_by_key(|o| {
@@ -4506,9 +4506,7 @@ impl Loader {
             self.lacks.segments = true;
         }
         self.made.segment_ids = Some(used);
-        // the later definition of a name stands
-        let effective: BTreeMap<&str, &SegmentDefinition> =
-            definitions.iter().map(|d| (d.name.as_str(), d)).collect();
+        let effective = effective(&definitions);
         if self.refuse_dynamic(def, owner, &effective) {
             return None;
         }
@@ -5183,9 +5181,10 @@ impl Loader {
     /// Unmark the entries of `out` whose builds are not waiting to be kept any more.
     pub(crate) fn forget_committed(&self, out: &mut LaneOut) {
         for entry in &mut out.entries {
-            entry
-                .unkept
-                .take_if(|unkept| !self.pending.contains_key(&unkept.token));
+            let kept = |unkept: &Unkept| !self.pending.contains_key(&unkept.token);
+            if entry.unkept.as_ref().is_some_and(kept) {
+                Arc::make_mut(entry).unkept = None;
+            }
         }
     }
 
@@ -5394,8 +5393,8 @@ impl Loader {
         let published = self.published.as_ref()?.entries.iter();
         let mut entry = published
             .filter(|entry| entry.name == def.name && entry.file == def.file)
-            .find(|entry| entry.unkept.is_some())?
-            .clone();
+            .find(|entry| entry.unkept.is_some())
+            .map(|entry| LaneEntry::clone(entry))?;
         let pending = self.pending.get(&entry.unkept.as_ref()?.token)?;
         if pending.place != def.place {
             return None;
@@ -5495,7 +5494,7 @@ impl Loader {
             set_files: self.found_set_files.take(),
             skipped,
             twice,
-            entries,
+            entries: entries.into_iter().map(Arc::new).collect(),
             modified,
             unread,
             degraded,
@@ -5764,10 +5763,12 @@ fn tokens_of(entries: &[LaneEntry]) -> BTreeSet<u64> {
 
 fn segment_objects_of(good: &Good) -> impl Iterator<Item = ServedObject> {
     good.segments.iter().filter_map(|(id, copy)| {
+        // semaphore's object holds the first definition of each name
+        let names: BTreeSet<&str> = copy.doc.segments.iter().map(|d| d.name.as_str()).collect();
         Some(ServedObject::segments(
             (&id.0, &id.1),
             copy.digest.as_ref()?,
-            copy.doc.segments.len(),
+            names.len(),
         ))
     })
 }
