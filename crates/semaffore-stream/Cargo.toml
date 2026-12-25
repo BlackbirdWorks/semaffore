@@ -20,6 +20,7 @@ tracing.workspace = true
 [dev-dependencies]
 base64.workspace = true
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+semaffore-eval = { path = "../semaffore-eval" }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync"] }
 yaml_serde.workspace = true

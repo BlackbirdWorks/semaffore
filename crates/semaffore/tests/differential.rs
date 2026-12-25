@@ -2159,6 +2159,30 @@ fn replace_file(path: &std::path::Path, text: &str) {
     std::fs::rename(next, path).unwrap();
 }
 
+/// The next event of the stream of each relay, the same on both: its id.
+async fn sse_alike(streams: &mut [Blocks], what: &str) -> String {
+    let go = streams[0].next(what).await;
+    let ours = streams[1].next(what).await;
+    assert_eq!(ours, go, "{what}");
+    assert!(go.contains("refetchEvaluation"), "{what}: {go}");
+    go.lines()
+        .find_map(|line| line.strip_prefix("id: "))
+        .unwrap()
+        .to_owned()
+}
+
+/// The next message of each socket, the same from both relays on each of the two paths.
+async fn sockets_alike(sockets: &mut [WebSocket], what: &str) {
+    let mut told = Vec::new();
+    for socket in sockets {
+        told.push(web_socket_text(socket, what).await);
+    }
+    // go and semaffore, for each of the two paths
+    assert_eq!(told[1], told[0], "{what}");
+    assert_eq!(told[3], told[2], "{what}");
+    assert!(told[0].contains("\"f\""), "{what}: {}", told[0]);
+}
+
 /// Both relays over one folder of files: the frames of the SSE stream for a change and for a scheduled date, the
 /// catch-up, the refusals, the heartbeat and `eventStreams` of a bulk answer, byte for byte.
 #[tokio::test]
@@ -2305,39 +2329,27 @@ async fn both_relays_stream_changes_alike() {
         assert_eq!(told[1], told[0], "{socket_path}");
     }
 
-    let due = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + 12).unwrap();
-    replace_file(
-        &flags,
-        &format!(
-            "f:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: {due}\n      defaultRule: {{variation: b}}\n"
-        ),
-    );
-    let mut last_id = String::new();
-    for what in ["change", "scheduled date"] {
-        let go = streams[0].next(what).await;
-        let ours = streams[1].next(what).await;
-        assert_eq!(ours, go, "{what}");
-        assert!(go.contains("refetchEvaluation"), "{what}: {go}");
-        go.lines()
-            .find_map(|line| line.strip_prefix("id: "))
-            .unwrap()
-            .clone_into(&mut last_id);
-    }
-    assert!(last_id.contains('~'), "the date has a stamp: {last_id}");
-    for what in ["change", "scheduled date"] {
-        let mut told = Vec::new();
-        for socket in &mut sockets {
-            told.push(web_socket_text(socket, what).await);
-        }
-        // go and semaffore, for each of the two paths
-        assert_eq!(told[1], told[0], "{what}");
-        assert_eq!(told[3], told[2], "{what}");
-        assert!(
-            told[0].contains("\"updated\":{\"f\":{}}") || told[0].contains("\"f\""),
-            "{}",
-            told[0]
+    // a relay that loads the file after its date has passed stamps the change and has no step left to tell: the run is
+    // made again with a fresh date until both loaded it in time
+    let mut in_time = false;
+    for _ in 0..3 {
+        let due = jiff::Timestamp::from_second(jiff::Timestamp::now().as_second() + 12).unwrap();
+        replace_file(
+            &flags,
+            &format!(
+                "f:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: {due}\n      defaultRule: {{variation: b}}\n"
+            ),
         );
+        in_time = !sse_alike(&mut streams, "change").await.contains('~');
+        sockets_alike(&mut sockets, "change").await;
+        if in_time {
+            break;
+        }
     }
+    assert!(in_time, "the file was never loaded ahead of its date");
+    let last_id = sse_alike(&mut streams, "scheduled date").await;
+    assert!(last_id.contains('~'), "the date has a stamp: {last_id}");
+    sockets_alike(&mut sockets, "scheduled date").await;
 
     for (what, last, count) in [
         ("catch-up with stamp", "0", 3),

@@ -12,7 +12,7 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
-use semaffore_core::state::{FlagSetState, KeyId, Registry, Snapshot};
+use semaffore_core::state::{KeyId, Registry, Snapshot};
 use semaffore_stream::hub::Hub;
 use semaffore_stream::limiter::{
     Caller, Limiter, PerReason, PerTransport, Reason, Slot, Transport,
@@ -143,7 +143,7 @@ impl StreamRefusal {
 ///     let Some(stream) = request.extensions().get::<OpenStream>() else {
 ///         return StatusCode::NOT_FOUND;
 ///     };
-///     let (_slot, _set) = (stream.slot(), stream.flag_set());
+///     let (_slot, _set) = (stream.slot(), stream.flag_set_name());
 ///     StatusCode::OK
 /// }
 ///
@@ -155,7 +155,8 @@ impl StreamRefusal {
 #[derive(Clone)]
 pub struct OpenStream {
     slot: Arc<Slot>,
-    set: Arc<FlagSetState>,
+    /// The name of the flag set of the key: the state of the set holds its keys, so it is not kept.
+    set: Arc<str>,
     /// The keyed identifier of the key of the request, to check its access again at each publication; none for a
     /// caller without one. The key itself is not kept.
     key: Option<KeyId>,
@@ -176,9 +177,9 @@ impl OpenStream {
         Arc::clone(&self.slot)
     }
 
-    /// The flag set of the key.
+    /// The name of the flag set of the key.
     #[must_use]
-    pub const fn flag_set(&self) -> &Arc<FlagSetState> {
+    pub fn flag_set_name(&self) -> &str {
         &self.set
     }
 
@@ -190,7 +191,7 @@ impl OpenStream {
 
     /// [`Self::is_allowed`] on its own: it holds no slot and no flags, so it may outlive the stream.
     pub(crate) fn access(&self) -> impl Fn(&Snapshot) -> bool + Send + 'static {
-        let (key, name) = (self.key, self.set.name.clone());
+        let (key, name) = (self.key, Arc::clone(&self.set));
         move |snapshot| may_read(snapshot, key, &name)
     }
 
@@ -198,7 +199,7 @@ impl OpenStream {
     /// public flags for a caller without one.
     #[must_use]
     pub fn is_allowed(&self, snapshot: &Snapshot) -> bool {
-        may_read(snapshot, self.key, &self.set.name)
+        may_read(snapshot, self.key, &self.set)
     }
 }
 
@@ -287,7 +288,7 @@ impl StreamGate {
                 })?;
         request.extensions_mut().insert(OpenStream {
             slot: Arc::new(slot),
-            set,
+            set: Arc::from(set.name.as_str()),
             key: held,
         });
         Ok(())

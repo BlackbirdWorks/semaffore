@@ -288,6 +288,8 @@ pub struct Change {
     pub difference: Difference,
     /// The configuration that the change leads to.
     pub identity: ConfigIdentity,
+    /// The flag set as that configuration has it, for its scheduled dates; none for one that is no longer served.
+    pub served: Option<Arc<FlagSetState>>,
     /// The flag set is no longer served: every flag of the difference is deleted.
     pub removed: bool,
 }
@@ -348,6 +350,7 @@ pub(crate) fn tell(sink: &dyn ChangeSink, previous: &Snapshot, current: &Snapsho
             flag_set: name.to_owned(),
             difference,
             identity,
+            served: now.map(Arc::clone),
             removed: now.is_none(),
         });
     }
@@ -396,6 +399,7 @@ pub(crate) fn tell_dated(
             flag_set: name.to_owned(),
             difference,
             identity: current.identity(set),
+            served: Some(Arc::clone(set)),
             removed: false,
         });
     }
@@ -464,6 +468,7 @@ impl Lane {
         if let Some(waiting) = queue.waiting.get_mut(&change.flag_set) {
             waiting.seen |= seen;
             waiting.change.identity = change.identity;
+            waiting.change.served = change.served;
             waiting.change.removed = change.removed;
             waiting.change.difference.merge(change.difference);
             queue.merged = queue.merged.saturating_add(1);

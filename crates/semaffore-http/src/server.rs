@@ -861,9 +861,12 @@ pub fn route_template(method: &Method, path: &str) -> Option<&'static str> {
     [EVALUATE_ONE, EVALUATE_BULK, COLLECT]
         .into_iter()
         .find(|template| method == Method::POST && matches(template))
-        .or(match (method, path) {
+        .or_else(|| match (method, path) {
             (&Method::GET | &Method::HEAD, FLAG_CHANGE) => Some(FLAG_CHANGE),
             (&Method::POST, FLAG_CONFIGURATION) => Some(FLAG_CONFIGURATION),
+            (&Method::GET | &Method::HEAD, _) => [sse::PATH, ws::PATH, ws::LEGACY_PATH]
+                .into_iter()
+                .find(|stream| *stream == path),
             _ => None,
         })
 }

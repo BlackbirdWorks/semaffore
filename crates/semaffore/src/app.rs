@@ -1454,7 +1454,8 @@ async fn serve_listeners(
                 serve_any(
                     main_listener,
                     Traced::new(router(state.clone()), tracer)
-                        .in_process(state.settings.in_process.is_some()),
+                        .in_process(state.settings.in_process.is_some())
+                        .streams(state.settings.sse.is_some(), state.settings.ws.is_some()),
                     main_tls.map(tls_listener),
                     main_limits,
                     stop_on(drain.clone(), halted.clone()),

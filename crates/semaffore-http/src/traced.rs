@@ -16,6 +16,7 @@ use std::task::{Context, Poll};
 use crate::cleanpath;
 use crate::listen::{BodyRead, OverTls};
 use crate::server::{FLAG_CONFIGURATION, Panicked, route_template};
+use crate::{sse, ws};
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{Version, header};
@@ -139,6 +140,8 @@ pub struct Traced<S> {
     inner: S,
     tracer: SharedTracer,
     in_process: bool,
+    sse: bool,
+    websocket: bool,
 }
 
 impl<S> Traced<S> {
@@ -149,6 +152,8 @@ impl<S> Traced<S> {
             inner,
             tracer,
             in_process: false,
+            sse: false,
+            websocket: false,
         }
     }
 
@@ -157,6 +162,14 @@ impl<S> Traced<S> {
     #[must_use]
     pub const fn in_process(mut self, on: bool) -> Self {
         self.in_process = on;
+        self
+    }
+
+    /// Which change streams the main service serves: the span of a request for one that is off names no route.
+    #[must_use]
+    pub const fn streams(mut self, sse: bool, websocket: bool) -> Self {
+        self.sse = sse;
+        self.websocket = websocket;
         self
     }
 }
@@ -208,8 +221,14 @@ where
         let shown_agent = text("user-agent").map(bound);
         let start = ServerStart {
             method: &shown_method,
-            route: route_template(request.method(), &cleanpath::clean(path))
-                .filter(|route| self.in_process || *route != FLAG_CONFIGURATION),
+            route: route_template(request.method(), &cleanpath::clean(path)).filter(|route| {
+                match *route {
+                    FLAG_CONFIGURATION => self.in_process,
+                    sse::PATH => self.sse,
+                    ws::PATH | ws::LEGACY_PATH => self.websocket,
+                    _ => true,
+                }
+            }),
             path: &shown_path,
             host: &shown_host,
             peer,

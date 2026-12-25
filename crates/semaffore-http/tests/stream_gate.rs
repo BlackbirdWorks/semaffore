@@ -100,7 +100,7 @@ mod rows {
     async fn open(request: Request) -> Response {
         let stream = request.extensions().get::<OpenStream>().expect("admitted");
         let held = Held(stream.slot());
-        let name = stream.flag_set().name.clone();
+        let name = stream.flag_set_name().to_owned();
         assert!(
             !request.headers().contains_key("x-panic"),
             "a handler that panics"

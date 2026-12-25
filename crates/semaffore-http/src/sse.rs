@@ -9,6 +9,7 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderValue, StatusCode, Version, header};
 use axum::response::sse::{Event, Sse};
 use axum::response::{IntoResponse, Response};
+use futures_util::FutureExt as _;
 use futures_util::stream::{self, StreamExt};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use semaffore_core::state::Registry;
@@ -119,6 +120,8 @@ struct Live {
     slot: Arc<Slot>,
     publications: watch::Receiver<u64>,
     registry: Arc<Registry>,
+    /// The preamble and the event that catches the client up.
+    first: std::vec::IntoIter<Event>,
 }
 
 impl Live {
@@ -129,6 +132,11 @@ impl Live {
     /// The next frame; none ends the stream. The rights are looked at before each frame, so that a client whose
     /// access ended gets nothing of what was published since.
     async fn next(&mut self) -> Option<Event> {
+        if let Some(frame) = self.first.next() {
+            // the body is read after the handler returned: the access or the relay may have ended since
+            let ended = self.slot.ended().now_or_never().is_some();
+            return (!ended && self.is_allowed()).then_some(frame);
+        }
         loop {
             tokio::select! {
                 biased;
@@ -179,7 +187,7 @@ pub(crate) async fn events(State(state): State<AppState>, request: Request) -> R
     };
     // in this order: what changes after the subscription reaches it, what changed before is in the state
     let publications = state.registry.watch_publications();
-    let name = &stream.flag_set().name;
+    let name = stream.flag_set_name();
     let mut client = sse.hub.subscribe(name, stream.is_anonymous());
     let snapshot = state.registry.load();
     let Some(current) =
@@ -210,12 +218,13 @@ pub(crate) async fn events(State(state): State<AppState>, request: Request) -> R
         slot,
         publications,
         registry: Arc::clone(&state.registry),
+        first: first.into_iter(),
     };
     let live = stream::unfold(live, |mut live| async move {
         let event = live.next().await?;
         Some((event, live))
     });
-    let frames = stream::iter(first).chain(live).map(Ok::<_, Infallible>);
+    let frames = live.map(Ok::<_, Infallible>);
     let mut response = Sse::new(frames).into_response();
     response.extensions_mut().insert(Streamed);
     response.extensions_mut().insert(cut);

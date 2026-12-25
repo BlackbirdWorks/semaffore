@@ -98,8 +98,8 @@ pub fn start(
     let mut tasks = Vec::new();
     if let Some(hub) = clients.sse {
         let lane = feed.subscribe(Transport::Sse);
-        let (clock, told) = (Arc::clone(&served.clock), Arc::clone(&served.registry));
-        let publishing = publish_changes(Arc::clone(&hub), lane, told, move || clock.now());
+        let clock = Arc::clone(&served.clock);
+        let publishing = publish_changes(Arc::clone(&hub), lane, move || clock.now());
         tasks.push(tokio::spawn(publish(
             Arc::clone(&feed),
             publishing,

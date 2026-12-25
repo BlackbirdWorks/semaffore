@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::body::{Body, BodyDataStream};
 use axum::extract::Request;
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::response::Response;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -16,8 +16,9 @@ use semaffore_config::ApiKey;
 use semaffore_core::ratelimit::Monotonic;
 use semaffore_core::state::{FlagSetState, Registry, Snapshot, Status};
 use semaffore_http::listen::{CutWrite, DEFAULT_DRAIN, Limits, serve_any};
-use semaffore_http::server::{AppState, Settings, router};
+use semaffore_http::server::{AppState, Settings, route_template, router};
 use semaffore_http::sse::{PATH, SseSettings};
+use semaffore_http::ws;
 use semaffore_stream::hub::{Hub, config_of};
 use semaffore_stream::limiter::{Caps, Limiter};
 use semaffore_testhelpers::FixedClock;
@@ -435,4 +436,68 @@ async fn a_rotation_ends_the_streams_of_the_removed_key_alone() {
     assert_eq!(frame(&mut old).await, None);
     rig.publish("a");
     assert_eq!(frame(&mut new).await, Some(rig.event("a")));
+}
+
+#[tokio::test]
+async fn a_stream_gets_no_first_frame_once_its_access_or_the_relay_ended() {
+    for (name, drain) in [("the key is revoked", false), ("the relay drains", true)] {
+        let rig = Rig::new();
+        let response = rig.open(Some(KEY_A_B64), Some("1234")).await;
+        assert_eq!(response.status(), StatusCode::OK, "{name}");
+        if drain {
+            rig.limiter.end_all();
+        } else {
+            rig.state
+                .registry
+                .store(Snapshot::new(vec![set("b", Some(key(KEY_B_B64)), "2")]));
+        }
+        let mut body = response.into_body().into_data_stream();
+        assert_eq!(frame(&mut body).await, None, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_open_stream_keeps_no_flag_set_state_and_so_no_key() {
+    let rig = Rig::new();
+    let held = rig.state.registry.load().resolve(&key(KEY_A_B64));
+    let old = Arc::downgrade(&held.expect("served"));
+    let mut body = rig.stream(Some(KEY_A_B64)).await;
+    assert!(old.upgrade().is_some(), "served");
+    rig.state
+        .registry
+        .store(Snapshot::new(vec![set("a", Some(key(KEY_A_B64)), "2")]));
+    assert!(
+        old.upgrade().is_none(),
+        "the stream holds the replaced flag set"
+    );
+    rig.publish("a");
+    assert_eq!(frame(&mut body).await, Some(rig.event("a")));
+}
+
+#[tokio::test]
+async fn nothing_of_one_flag_set_reaches_the_stream_of_another() {
+    let rig = Rig::new();
+    let mut a = rig.stream(Some(KEY_A_B64)).await;
+    let mut b = rig.stream(Some(KEY_B_B64)).await;
+    let mut anonymous = rig.stream(None).await;
+    rig.publish("a");
+    rig.hub.beat();
+    assert_eq!(frame(&mut a).await, Some(rig.event("a")));
+    for (name, body) in [("another key", &mut b), ("no key", &mut anonymous)] {
+        assert_eq!(
+            frame(body).await.as_deref(),
+            Some(": heartbeat\n\n"),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_stream_paths_have_their_route_templates() {
+    for path in [PATH, ws::PATH, ws::LEGACY_PATH] {
+        for method in [Method::GET, Method::HEAD] {
+            assert_eq!(route_template(&method, path), Some(path), "{method} {path}");
+        }
+        assert_eq!(route_template(&Method::POST, path), None, "{path}");
+    }
 }

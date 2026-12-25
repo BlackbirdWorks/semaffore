@@ -43,6 +43,17 @@ mod rows {
             .unwrap_or_default()
     }
 
+    /// Wait for `ready`, up to a far bound.
+    async fn until(what: &str, ready: impl Fn() -> bool + Send + Sync) {
+        let wait = async {
+            while !ready() {
+                tokio::task::yield_now().await;
+            }
+        };
+        let waited = tokio::time::timeout(Duration::from_secs(60), wait).await;
+        assert!(waited.is_ok(), "{what}");
+    }
+
     /// A flag set with one flag for each name, all serving `value`.
     fn set(name: &str, key_b64: Option<&str>, flags: &[&str], value: u8) -> FlagSetState {
         let text = flags.iter().fold(String::new(), |mut text, flag| {
@@ -70,6 +81,9 @@ mod rows {
         broadcaster: Arc<Broadcaster>,
         limiter: Arc<Limiter>,
         address: SocketAddr,
+        /// Stops the listener.
+        stop: tokio::sync::oneshot::Sender<()>,
+        served: tokio::task::JoinHandle<std::io::Result<()>>,
         _feed: Arc<ChangeFeed>,
     }
 
@@ -114,18 +128,17 @@ mod rows {
             let listener = socket.listen(64).expect("listen");
             let address = listener.local_addr().expect("address");
             let limits = Limits::api(false, DEFAULT_DRAIN).with_streams();
-            tokio::spawn(serve_any(
-                listener,
-                router(state),
-                None,
-                limits,
-                std::future::pending(),
-            ));
+            let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+            let served = tokio::spawn(serve_any(listener, router(state), None, limits, async {
+                let _ = stopped.await;
+            }));
             Self {
                 registry,
                 broadcaster,
                 limiter,
                 address,
+                stop,
+                served,
                 _feed: feed,
             }
         }
@@ -171,9 +184,7 @@ mod rows {
             let (client, _) = self.connect(PATH, Some(key_b64), None).await.expect("open");
             // the registration is made by the task of the connection
             let want = usize::try_from(self.limiter.open()).expect("count");
-            while self.broadcaster.clients() < want {
-                tokio::task::yield_now().await;
-            }
+            until("registered", || self.broadcaster.clients() >= want).await;
             client
         }
 
@@ -209,14 +220,13 @@ mod rows {
                     number: number.unwrap_or(identity.number),
                     ..identity
                 },
+                served: None,
                 removed: false,
             });
         }
 
         async fn gone(&self, left: usize) {
-            while self.broadcaster.clients() > left {
-                tokio::task::yield_now().await;
-            }
+            until("gone", || self.broadcaster.clients() <= left).await;
         }
     }
 
@@ -339,6 +349,31 @@ mod rows {
         let mut client = rig.client(KEY_B_B64).await;
         rig.limiter.end_all();
         assert_eq!(next(&mut client).await, Err(Some(CloseCode::Away)), "drain");
+    }
+
+    /// The stop of the listener holds for an upgraded connection; `end_all`, as the signal task calls it, closes it.
+    #[tokio::test]
+    async fn the_stop_waits_for_the_connections_and_closes_them_with_1001() {
+        let rig = Rig::new();
+        let mut client = rig.client(KEY_A_B64).await;
+        assert!(rig.stop.send(()).is_ok());
+        let wait = async {
+            while TcpStream::connect(rig.address).await.is_ok() {
+                tokio::task::yield_now().await;
+            }
+        };
+        let closed = tokio::time::timeout(Duration::from_secs(60), wait).await;
+        assert!(closed.is_ok(), "the listener still accepts");
+        // a round trip through the connection: the listener has had its turn to return
+        client.send(Message::Ping("p".into())).await.expect("ping");
+        while !matches!(client.next().await, Some(Ok(Message::Pong(_)))) {}
+        assert!(!rig.served.is_finished(), "a connection is open");
+        rig.limiter.end_all();
+        assert_eq!(next(&mut client).await, Err(Some(CloseCode::Away)));
+        drop(client);
+        let served = tokio::time::timeout(Duration::from_secs(60), rig.served).await;
+        assert!(matches!(served, Ok(Ok(Ok(())))), "{served:?}");
+        until("released", || rig.limiter.open() == 0).await;
     }
 
     #[tokio::test]
@@ -491,5 +526,95 @@ mod rows {
             let answer = tower::ServiceExt::oneshot(router(state.clone()), request).await;
             assert_eq!(answer.expect("infallible").status(), 404, "{path}");
         }
+    }
+
+    /// The rows of gorilla `Upgrade`, which semaphore answers a handshake with.
+    #[tokio::test]
+    async fn a_handshake_is_read_as_by_the_upgrader_of_semaphore() {
+        let rig = Rig::new();
+        let good = STANDARD.encode([7_u8; 16]);
+        let short = STANDARD.encode([7_u8; 15]);
+        let switched = "HTTP/1.1 101 ";
+        let bad = "HTTP/1.1 400 ";
+        for (name, upgrade, version, nonce, want) in [
+            ("a plain one", "websocket", "13", good.as_str(), switched),
+            (
+                "a list of versions",
+                "websocket",
+                "12, 13",
+                good.as_str(),
+                switched,
+            ),
+            (
+                "a list of protocols",
+                "h2c, WebSocket",
+                "13",
+                good.as_str(),
+                switched,
+            ),
+            ("no base64", "websocket", "13", "x", bad),
+            (
+                "an origin that is no ASCII",
+                "websocket\r\nOrigin: http://\u{e9}vil.test",
+                "13",
+                good.as_str(),
+                "HTTP/1.1 403 ",
+            ),
+            ("15 bytes", "websocket", "13", short.as_str(), bad),
+            (
+                "another protocol",
+                "h2c",
+                "13",
+                good.as_str(),
+                "HTTP/1.1 426 ",
+            ),
+        ] {
+            let request = format!(
+                "GET {PATH} HTTP/1.1\r\nHost: x\r\nX-API-Key: {}\r\nConnection: Upgrade\r\n\
+                 Upgrade: {upgrade}\r\nSec-WebSocket-Version: {version}\r\n\
+                 Sec-WebSocket-Key: {nonce}\r\n\r\n",
+                key(KEY_A_B64)
+            );
+            let mut plain = TcpStream::connect(rig.address).await.expect("connect");
+            tokio::io::AsyncWriteExt::write_all(&mut plain, request.as_bytes())
+                .await
+                .expect("write");
+            let mut answer = Vec::new();
+            while !answer.windows(4).any(|end| end == b"\r\n\r\n") {
+                let read = tokio::io::AsyncReadExt::read_buf(&mut plain, &mut answer);
+                assert_ne!(read.await.expect("read"), 0, "{name}");
+            }
+            let answer = String::from_utf8_lossy(&answer).to_lowercase();
+            assert!(answer.starts_with(&want.to_lowercase()), "{name}: {answer}");
+            if want.ends_with("426 ") {
+                assert!(
+                    answer.contains("\r\nupgrade: websocket\r\n"),
+                    "{name}: {answer}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_caller_without_a_key_is_sent_the_public_changes_alone() {
+        let rig = Rig::new();
+        let sets = |keyed: u8, open: u8| {
+            vec![
+                set("a", Some(KEY_A_B64), &["f"], keyed),
+                set("open", None, &["p"], open),
+            ]
+        };
+        rig.registry.store(Snapshot::new(sets(1, 1)));
+        let (mut anonymous, _) = rig.connect(PATH, None, None).await.expect("open");
+        until("registered", || rig.broadcaster.clients() == 1).await;
+        for (keyed, open) in [(2, 1), (2, 2)] {
+            let previous = rig.registry.load();
+            rig.registry
+                .store(Snapshot::after(&previous, sets(keyed, open)));
+        }
+        assert_eq!(
+            next(&mut anonymous).await,
+            Ok("{\"deleted\":{},\"added\":{},\"updated\":{\"p\":{}}}\n".to_owned())
+        );
     }
 }

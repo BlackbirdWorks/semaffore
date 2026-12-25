@@ -3691,6 +3691,7 @@ dependencies = [
  "jiff",
  "semaffore-config",
  "semaffore-core",
+ "semaffore-eval",
  "semaffore-testhelpers",
  "serde",
  "serde_json",

@@ -12,6 +12,8 @@ use axum::extract::ws::{CloseFrame, Message, Utf8Bytes, WebSocket, WebSocketUpgr
 use axum::extract::{FromRequestParts, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use dashmap::DashMap;
 use semaffore_core::changes::{Change, ChangeLane, Difference};
 use semaffore_core::state::Registry;
@@ -140,6 +142,7 @@ impl Broadcaster {
     ///     flag_set: "a".to_owned(),
     ///     difference: Difference::default(),
     ///     identity,
+    ///     served: None,
     ///     removed: false,
     /// });
     /// assert_eq!(broadcaster.clients(), 0);
@@ -282,14 +285,18 @@ fn has_token(headers: &HeaderMap, name: &HeaderName, token: &str) -> bool {
         .any(|part| part.trim().eq_ignore_ascii_case(token))
 }
 
-/// The answer of `http.Error` of Go with the text of the status.
+/// The answer of `http.Error` of Go with the text of the status; a 426 names the protocol, as gorilla does.
 fn refusal(status: StatusCode) -> Response {
     let text = format!("{}\n", status.canonical_reason().unwrap_or_default());
     let mut response = (status, text).into_response();
-    response.headers_mut().insert(
+    let headers = response.headers_mut();
+    headers.insert(
         header::SEC_WEBSOCKET_VERSION,
         HeaderValue::from_static("13"),
     );
+    if status == StatusCode::UPGRADE_REQUIRED {
+        headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+    }
     response
 }
 
@@ -308,10 +315,19 @@ fn checked(request: &Request, allowed: &[String]) -> Result<(), StatusCode> {
     if !has_token(headers, &header::SEC_WEBSOCKET_VERSION, "13") {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
+    // a value that is no ASCII is compared all the same, as in Go: left out, the origin would pass
+    let text = |name| {
+        let value = headers.get(name);
+        value.map(|value| String::from_utf8_lossy(value.as_bytes()))
+    };
     let tls = request.extensions().get::<OverTls>().is_some();
-    if !origin_allowed(text(header::ORIGIN), text(header::HOST), tls, allowed) {
+    let (origin, host) = (text(header::ORIGIN), text(header::HOST));
+    if !origin_allowed(origin.as_deref(), host.as_deref(), tls, allowed) {
         return Err(StatusCode::FORBIDDEN);
+    }
+    let nonce = headers.get(header::SEC_WEBSOCKET_KEY);
+    if !nonce.is_some_and(|nonce| STANDARD.decode(nonce).is_ok_and(|bytes| bytes.len() == 16)) {
+        return Err(StatusCode::BAD_REQUEST);
     }
     Ok(())
 }
@@ -347,6 +363,13 @@ pub(crate) async fn events(State(state): State<AppState>, request: Request) -> R
         return refusal(status);
     }
     let (mut parts, _) = request.into_parts();
+    // gorilla takes a token of a list, the extractor the whole value only
+    for (name, token) in [
+        (header::UPGRADE, "websocket"),
+        (header::SEC_WEBSOCKET_VERSION, "13"),
+    ] {
+        parts.headers.insert(name, HeaderValue::from_static(token));
+    }
     let Ok(upgrade) = WebSocketUpgrade::from_request_parts(&mut parts, &()).await else {
         return refusal(StatusCode::BAD_REQUEST);
     };
@@ -386,7 +409,7 @@ async fn serve(
     registry: Arc<Registry>,
     stream: OpenStream,
 ) {
-    let name = stream.flag_set().name.clone();
+    let name = stream.flag_set_name().to_owned();
     // in this order: what changes after the subscription reaches it, what changed before is in the state
     let publications = registry.watch_publications();
     let mut notices = broadcaster.subscribe(&name);

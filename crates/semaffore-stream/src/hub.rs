@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dashmap::DashMap;
 use jiff::Timestamp;
-use semaffore_core::changes::ChangeLane;
-use semaffore_core::state::{Registry, Snapshot};
+use semaffore_core::changes::{Change, ChangeLane};
+use semaffore_core::state::Snapshot;
 use tokio::sync::watch;
 
 /// The longest `Last-Event-ID` that is read; a longer one is not one of ours.
@@ -290,7 +290,12 @@ impl Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        drop(self.events.take());
+        // what a newer event replaced since the last read is counted here: nothing reads it later
+        if let Some(events) = self.events.take() {
+            let count = events.borrow().as_ref().map_or(0, |event| event.count);
+            let replaced = count.saturating_sub(self.seen).saturating_sub(1);
+            self.hub.stale.fetch_add(replaced, Ordering::Relaxed);
+        }
         self.hub
             .groups
             .remove_if(&self.group, |_, group| group.receiver_count() == 0);
@@ -317,11 +322,38 @@ pub fn config_of(snapshot: &Snapshot, name: &str, now: Timestamp) -> Option<Conf
     })
 }
 
+/// What `change` leads to, all of it read from the one publication the change is of: the registry may serve a newer one.
+///
+/// ```
+/// use std::sync::Arc;
+///
+/// use semaffore_core::changes::{Change, ConfigIdentity, Difference};
+/// use semaffore_stream::hub::config_of_change;
+///
+/// let change = Change {
+///     flag_set: "a".to_owned(),
+///     difference: Difference::default(),
+///     identity: ConfigIdentity { number: 3, ..ConfigIdentity::default() },
+///     served: None,
+///     removed: false,
+/// };
+/// assert_eq!(config_of_change(&change, jiff::Timestamp::UNIX_EPOCH).snapshot, 3);
+/// ```
+#[must_use]
+pub fn config_of_change(change: &Change, now: Timestamp) -> Config {
+    let identity = change.identity;
+    Config {
+        etag: identity.tag.to_string(),
+        stamp: change.served.as_ref().and_then(|set| set.stamp(now)),
+        modified: identity.modified.map(Timestamp::as_second),
+        snapshot: identity.number,
+    }
+}
+
 /// Hand each change of `lane` to the clients of `hub`, until the feed is closed.
 pub async fn publish_changes(
     hub: Arc<Hub>,
     mut lane: ChangeLane,
-    registry: Arc<Registry>,
     now: impl Fn() -> Timestamp + Send,
 ) {
     while let Some(change) = lane.next().await {
@@ -329,17 +361,6 @@ pub async fn publish_changes(
         if change.removed {
             continue;
         }
-        let snapshot = registry.load();
-        let stamp = snapshot
-            .told_set(&change.flag_set)
-            .and_then(|set| set.stamp(now()));
-        let identity = change.identity;
-        let config = Config {
-            etag: identity.tag.to_string(),
-            stamp,
-            modified: identity.modified.map(Timestamp::as_second),
-            snapshot: identity.number,
-        };
-        hub.publish(&change.flag_set, &config);
+        hub.publish(&change.flag_set, &config_of_change(&change, now()));
     }
 }
