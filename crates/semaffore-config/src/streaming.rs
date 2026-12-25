@@ -13,6 +13,7 @@ use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
 use crate::bootstrap::Server;
 use crate::error::ConfigError;
+use crate::ignored::Unread;
 use crate::rules::{http_url, invalid, web_url};
 use crate::scalar::{ByteSize, DelayOrZero};
 use http::uri::Authority;
@@ -687,6 +688,10 @@ pub struct Collector {
     #[serde(default, deserialize_with = "size")]
     max_body_size: Option<ByteSize>,
     max_events: Option<i64>,
+    /// semaphore refuses a request past this many decoded bytes; here the decoders wait their turn instead, so the
+    /// key is taken and named in the start log.
+    #[serde(default)]
+    pub max_in_flight_size: Unread,
 }
 
 impl Collector {

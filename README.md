@@ -10,7 +10,7 @@ YAML or Valkey, and answer OpenFeature clients over OFREP.
 Status: phase 1. The YAML document model of the bootstrap file, flag set files, flag files and segments files is
 ported and tested against semaphore's own documents, and the relay serves OFREP from them.
 
-Parity baseline: semaphore v1.15.0. CI runs that release and this relay over the same stores and compares their
+Parity baseline: semaphore v1.16.0. CI runs that release and this relay over the same stores and compares their
 answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted differences).
 
 ## Scope
