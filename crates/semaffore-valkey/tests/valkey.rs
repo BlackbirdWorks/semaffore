@@ -11,15 +11,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use semaffore_config::Connection;
-use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted, RetrySettings};
-use semaffore_core::poll::{Check, Class, Waiter};
-use semaffore_core::segments::{BreakerTuning, ProbePlan, ProbeSegment, SnapshotProbe, StoreError};
-use semaffore_core::segments::{SegmentSetup, Segments, Store, SystemTicker, default_key};
-use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::Trace;
-use semaffore_core::usage::{
-    AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
-};
+use semaffore_core::BoxFuture;
+use semaffore_core::Trace;
+use semaffore_core::{AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
+use semaffore_core::{BreakerTuning, ProbePlan, ProbeSegment, SnapshotProbe, StoreError};
+use semaffore_core::{Check, Class, Waiter};
+use semaffore_core::{FlushSettings, Flusher, OnExhausted, RetrySettings};
+use semaffore_core::{SegmentSetup, Segments, Store, SystemTicker, default_key};
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{capture_logs, conformance, install_logs};
@@ -277,26 +275,26 @@ impl Drop for Server {
 }
 
 fn segments(store: Arc<ValkeyStore>, yaml: &str) -> Segments {
-    segments_bounded(store, yaml, semaffore_core::segments::CallBound::default())
+    segments_bounded(store, yaml, semaffore_core::CallBound::default())
 }
 
 /// [`segments`] with its own bound of one lookup call.
 fn segments_bounded(
     store: Arc<ValkeyStore>,
     yaml: &str,
-    call: semaffore_core::segments::CallBound,
+    call: semaffore_core::CallBound,
 ) -> Segments {
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     stores.insert("v".to_owned(), store);
     let setup = SegmentSetup {
-        states: semaffore_core::segments::ConnStates::default(),
+        states: semaffore_core::ConnStates::default(),
         call,
         stores,
         prefixes: BTreeMap::new(),
         clock: Arc::new(SystemTicker::start()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     setup.build(
         &semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
@@ -1541,7 +1539,7 @@ const META_DEFS: &str = "segments:
 ";
 
 fn meta_key_of(name: &str) -> String {
-    semaffore_core::segments::meta_key("", name)
+    semaffore_core::meta_key("", name)
 }
 
 fn announce(server: &Server, name: &str, version: &str) {
@@ -2015,10 +2013,7 @@ async fn the_updated_at_of_the_metadata_is_read_as_go_reads_it() {
         fields(at);
         let read = store.metadata(std::slice::from_ref(&key)).await.unwrap();
         assert_eq!(
-            matches!(
-                read.first(),
-                Some(semaffore_core::segments::MetaRead::Found(_))
-            ),
+            matches!(read.first(), Some(semaffore_core::MetaRead::Found(_))),
             found,
             "{at}"
         );
@@ -2799,7 +2794,7 @@ async fn a_hung_node_leaves_the_lookups_of_healthy_nodes_answered() {
         let call = if lookup == FAR {
             far_call()
         } else {
-            semaffore_core::segments::CallBound::default()
+            semaffore_core::CallBound::default()
         };
         let segments = Arc::new(segments_bounded(Arc::clone(&store), &defs, call));
         // the connection is made before the pause: GLIDE connects every node of a cluster before the first request, so a
@@ -2942,10 +2937,10 @@ async fn connect_timed(
 const FAR: &str = "1m";
 
 /// [`FAR`] as the bound of the segments, which is 2 s unless it is set.
-fn far_call() -> semaffore_core::segments::CallBound {
-    semaffore_core::segments::CallBound::new(
+fn far_call() -> semaffore_core::CallBound {
+    semaffore_core::CallBound::new(
         Some(Duration::from_secs(60)),
-        Arc::new(semaffore_core::poll::TimerWaiter),
+        Arc::new(semaffore_core::TimerWaiter),
     )
 }
 
@@ -3013,7 +3008,7 @@ async fn a_silent_store_costs_one_dial_not_one_for_each_request() {
     let segments = Arc::new(segments_bounded(
         Arc::clone(&store),
         ONE_SET,
-        semaffore_core::segments::CallBound::default().with_breaker(None),
+        semaffore_core::CallBound::default().with_breaker(None),
     ));
     let started = Instant::now();
     assert_eq!(
@@ -3143,7 +3138,7 @@ async fn a_store_that_hangs_at_the_start_answers_at_once_after_the_dial_bound() 
     let segments = segments_bounded(
         Arc::clone(&store),
         ONE_SET,
-        semaffore_core::segments::CallBound::default().with_breaker(None),
+        semaffore_core::CallBound::default().with_breaker(None),
     );
     assert_eq!(
         state(&segments, "s", "alice").await,
@@ -3280,7 +3275,7 @@ async fn the_wait_for_the_first_dial_is_spent_across_lookups() {
     let segments = segments_bounded(
         Arc::clone(&store),
         ONE_SET,
-        semaffore_core::segments::CallBound::default().with_breaker(None),
+        semaffore_core::CallBound::default().with_breaker(None),
     );
     // on the paused clock, which moves only when every task waits: the deadlines that spend the wait are exact
     tokio::time::pause();
@@ -3402,7 +3397,7 @@ async fn closing_the_store_ends_the_dial_task() {
     assert_eq!(waiter.dropped.load(std::sync::atomic::Ordering::SeqCst), 0);
     let closed = tokio::time::timeout(
         Duration::from_secs(10),
-        semaffore_core::poll::Awaited::close(store.as_ref()),
+        semaffore_core::Awaited::close(store.as_ref()),
     )
     .await;
     assert!(closed.is_ok(), "the close did not end");
@@ -3804,18 +3799,15 @@ async fn a_reconnect_lets_the_open_breaker_ask_the_store_again() {
     let dynamic: Arc<dyn Store> = Arc::<ValkeyStore>::clone(&store);
     let cooldown = Duration::from_secs(3600);
     let setup = SegmentSetup {
-        states: semaffore_core::segments::ConnStates::default(),
-        call: semaffore_core::segments::CallBound::new(
-            None,
-            Arc::new(semaffore_core::poll::TimerWaiter),
-        )
-        .with_breaker(Some(BreakerTuning::new(Some(5), Some(cooldown)))),
+        states: semaffore_core::ConnStates::default(),
+        call: semaffore_core::CallBound::new(None, Arc::new(semaffore_core::TimerWaiter))
+            .with_breaker(Some(BreakerTuning::new(Some(5), Some(cooldown)))),
         stores: BTreeMap::from([("v".to_owned(), dynamic)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(SystemTicker::start()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let defs = "segments:\n  - {name: s, connection: v, mode: lookup, lru: {enabled: false}}\n";
     let segments = setup.build(
@@ -3876,13 +3868,13 @@ async fn metadata_and_version_reads_of_a_store_that_goes_away_are_unavailable() 
 #[derive(Debug, Default)]
 struct Told(std::sync::Mutex<Vec<String>>, std::sync::atomic::AtomicU32);
 
-impl semaffore_core::calls::CallTimer for Told {
+impl semaffore_core::CallTimer for Told {
     fn now(&self) -> Duration {
         Duration::from_millis(5)
             .saturating_mul(self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
     }
 
-    fn ran(&self, call: &semaffore_core::calls::Call<'_>, took: Duration) {
+    fn ran(&self, call: &semaffore_core::TimedCall<'_>, took: Duration) {
         assert_eq!(took, Duration::from_millis(5), "{call:?}");
         self.0.lock().unwrap().push(format!("{call:?}"));
     }

@@ -7,10 +7,10 @@ use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 
 use common::{answer, connection, server};
-use semaffore_core::calls::{Call, CallTimer};
-use semaffore_core::ratelimit::{Limit, Monotonic};
-use semaffore_core::source::{MAX_OBJECT_BYTES, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::trace::PassTrace;
+use semaffore_core::PassTrace;
+use semaffore_core::{CallTimer, TimedCall};
+use semaffore_core::{Limit, Monotonic};
+use semaffore_core::{MAX_OBJECT_BYTES, ObjectInfo, Source, SourceError, Version};
 use semaffore_s3::S3Source;
 
 /// The variable that the static credentials of these rows name; any value: the server checks no signature.
@@ -421,7 +421,7 @@ impl CallTimer for Told {
             .saturating_mul(self.2.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
     }
 
-    fn ran(&self, call: &Call<'_>, took: Duration) {
+    fn ran(&self, call: &TimedCall<'_>, took: Duration) {
         self.0.lock().unwrap().push(format!("{call:?}"));
         self.1.lock().unwrap().push(took);
     }

@@ -38,13 +38,13 @@ use http::Uri;
 use semaffore_config::{ChecksumMode, CredentialsKind, S3Connection};
 use thiserror::Error;
 
-use semaffore_core::calls::Call;
-use semaffore_core::ratelimit::Limit;
-use semaffore_core::secret::{Lookup, resolve_secret_with};
-use semaffore_core::source::{
+use semaffore_core::Limit;
+use semaffore_core::TimedCall;
+use semaffore_core::{Attr, Child, PassTrace, SpanKind};
+use semaffore_core::{
     BoxFuture, FolderPage, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
 };
-use semaffore_core::trace::{Attr, Child, PassTrace, SpanKind};
+use semaffore_core::{Lookup, resolve_secret_with};
 
 /// Default connect timeout (semaphore `DefaultConnectTimeout`).
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -190,7 +190,7 @@ impl Drop for Sent {
         let url = self.uri.parse::<Uri>().ok();
         let url = url.as_ref();
         let status = self.status.load(Ordering::Acquire);
-        let call = Call::Http {
+        let call = TimedCall::Http {
             method: &self.method,
             status: (status != 0).then_some(status),
             scheme: match url.and_then(Uri::scheme_str) {

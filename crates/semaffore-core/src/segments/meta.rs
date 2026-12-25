@@ -263,7 +263,7 @@ impl ConnStates {
     /// one reader.
     ///
     /// ```
-    /// use semaffore_core::segments::ConnStates;
+    /// use semaffore_core::ConnStates;
     ///
     /// let states = ConnStates::default();
     /// let _next_load = states.members_installed();
@@ -723,7 +723,7 @@ impl Segments {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use semaffore_core::segments::{Due, PassLines, Segments, SystemTicker};
+    /// use semaffore_core::{Due, PassLines, Segments, SystemTicker};
     ///
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// let mut lines = PassLines::default();
@@ -1462,7 +1462,7 @@ impl Segments {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use semaffore_core::segments::{Segments, SystemTicker};
+    /// use semaffore_core::{Segments, SystemTicker};
     ///
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {

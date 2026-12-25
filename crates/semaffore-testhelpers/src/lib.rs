@@ -36,9 +36,9 @@ pub use wait::wait_until;
 /// ```
 /// use std::sync::Arc;
 /// use std::time::Duration;
-/// use semaffore_core::poll::{TimerWaiter, Waiter};
-/// use semaffore_core::ratelimit::{Elapsed, Monotonic};
-/// use semaffore_core::refresh::Places;
+/// use semaffore_core::{TimerWaiter, Waiter};
+/// use semaffore_core::{Elapsed, Monotonic};
+/// use semaffore_core::Places;
 ///
 /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
 /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
@@ -65,19 +65,19 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use semaffore_config::{ApiKey, Bootstrap, ConfigError, Flag, Flags, Overrides, SegmentsDocument};
-use semaffore_core::poll::Waiter;
-use semaffore_core::ratelimit::Elapsed;
-use semaffore_core::ratelimit::{Limit, Limited};
-use semaffore_core::refresh::Places;
-use semaffore_core::rulefail::RuleFailureLog;
-use semaffore_core::segments::{
+use semaffore_core::Elapsed;
+use semaffore_core::Places;
+use semaffore_core::RuleFailureLog;
+use semaffore_core::SharedTracer;
+use semaffore_core::Waiter;
+use semaffore_core::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
+use semaffore_core::{BoxFuture, Object, ObjectInfo, Source, SourceError};
+use semaffore_core::{
     Command, InitError, MetaRead, ProbePlan, Reply, SpanNames, Store, StoreError, Ticker, WatchRead,
 };
-use semaffore_core::segments::{Due, FileId, PassLines, SegmentSetup, Segments};
-use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
-use semaffore_core::state::{FlagMap, FlagSetState};
-use semaffore_core::trace::SharedTracer;
-use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
+use semaffore_core::{Due, FileId, PassLines, SegmentSetup, Segments};
+use semaffore_core::{FlagMap, FlagSetState};
+use semaffore_core::{Limit, Limited};
 use semaffore_eval::Clock;
 use semaffore_eval::{PreparedFlag, Queries};
 use std::collections::BTreeMap;
@@ -697,7 +697,7 @@ pub const GO_RELAY_IMAGE: &str = "ghcr.io/blackbirdworks/semaphore@sha256:d6d54c
 ///
 /// ```
 /// use std::sync::Arc;
-/// use semaffore_core::segments::{Due, Segments, SystemTicker};
+/// use semaffore_core::{Due, Segments, SystemTicker};
 ///
 /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
 /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
@@ -722,7 +722,7 @@ pub async fn watch_pass(
 ///
 /// ```
 /// use std::sync::Arc;
-/// use semaffore_core::segments::{Segments, SystemTicker};
+/// use semaffore_core::{Segments, SystemTicker};
 ///
 /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
 /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
@@ -742,7 +742,7 @@ pub async fn refresh_held(segments: &Segments, tracer: Option<&SharedTracer>) ->
 ///
 /// ```
 /// use std::sync::Arc;
-/// use semaffore_core::segments::{Segments, SystemTicker};
+/// use semaffore_core::{Segments, SystemTicker};
 ///
 /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
 /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
@@ -765,7 +765,7 @@ pub async fn probe_store(
 ///
 /// ```
 /// use std::sync::Arc;
-/// use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, SystemTicker};
+/// use semaffore_core::{CallBound, ConnStates, SegmentSetup, SystemTicker};
 ///
 /// let setup = SegmentSetup {
 ///     states: ConnStates::default(),
@@ -775,7 +775,7 @@ pub async fn probe_store(
 ///     clock: Arc::new(SystemTicker::start()),
 ///     lru: None,
 ///     max_id: 0,
-///     normalize: semaffore_core::segments::Normalize::None,
+///     normalize: semaffore_core::Normalize::None,
 /// };
 /// let segments = semaffore_testhelpers::checked_by_file(setup.build(&[]), &setup, []);
 /// assert!(!segments.needs_probe("a"));
@@ -800,7 +800,7 @@ pub fn checked_by_file<'a>(
 /// `inner` behind `per_second` requests per second.
 ///
 /// ```
-/// use semaffore_core::ratelimit::Monotonic;
+/// use semaffore_core::Monotonic;
 ///
 /// let limited = semaffore_testhelpers::limited(
 ///     semaffore_testhelpers::FailingSource::default(),
@@ -820,9 +820,9 @@ pub fn limited<S: Source>(inner: S, per_second: u32, clock: impl Elapsed + 'stat
 /// ```
 /// use std::sync::Arc;
 /// use std::time::Duration;
-/// use semaffore_core::poll::{TimerWaiter, Waiter};
-/// use semaffore_core::ratelimit::{Elapsed, Monotonic};
-/// use semaffore_core::refresh::Places;
+/// use semaffore_core::{TimerWaiter, Waiter};
+/// use semaffore_core::{Elapsed, Monotonic};
+/// use semaffore_core::Places;
 ///
 /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
 /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);

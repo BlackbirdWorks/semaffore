@@ -28,7 +28,7 @@ fn strip_padding(text: &str) -> Option<&str> {
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::secret::decode_base64;
+/// use semaffore_core::decode_base64;
 ///
 /// assert_eq!(decode_base64("aGVsbG8=").as_deref(), Some("hello"));
 /// assert_eq!(decode_base64("!!!"), None);
@@ -90,7 +90,7 @@ pub type Lookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::secret::resolve_secret_with;
+/// use semaffore_core::resolve_secret_with;
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {

@@ -8,15 +8,15 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use semaffore_config::Layout;
-use semaffore_core::evaluation::evaluate_one_in;
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::segments::{
+use semaffore_core::Child;
+use semaffore_core::evaluate_one_in;
+use semaffore_core::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
+use semaffore_core::{
     CallBound, Command, ConnStates, Reply, SegmentSetup, Store, StoreError, SystemTicker,
     default_key,
 };
-use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::state::{Registry, Status};
-use semaffore_core::trace::Child;
+use semaffore_core::{Loader, LoaderConfig, SetSource};
+use semaffore_core::{Registry, Status};
 use semaffore_eval::{Clock, Context};
 use semaffore_testhelpers::{FixedClock, conformance};
 use serde_json::json;
@@ -167,7 +167,7 @@ async fn a_new_source_and_store_load_and_evaluate() {
             clock: Arc::new(SystemTicker::start()),
             lru: None,
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
             states: ConnStates::default(),
             call: CallBound::default(),
         }),

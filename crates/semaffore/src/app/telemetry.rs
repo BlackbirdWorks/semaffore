@@ -1,10 +1,10 @@
 //! Telemetry: the log subscriber, the span and metric exporters and the panic log.
 
 use semaffore_config::{Bootstrap, LogFormat, LogLevel, Tracing};
-use semaffore_core::poll::TimerWaiter;
-use semaffore_core::ratelimit::Monotonic;
-use semaffore_core::state::{Registry, Status};
-use semaffore_core::trace::SharedTracer;
+use semaffore_core::Monotonic;
+use semaffore_core::SharedTracer;
+use semaffore_core::TimerWaiter;
+use semaffore_core::{Registry, Status};
 use semaffore_http::OpenTelemetryInfo;
 use semaffore_http::Settings;
 use semaffore_otel::{OtelTracer, RuntimeMetrics, Variables};

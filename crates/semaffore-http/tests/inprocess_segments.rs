@@ -14,14 +14,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use semaffore_config::ApiKey;
-use semaffore_core::changes::{ChangeFeed, ChangeLane, Transport};
-use semaffore_core::inprocess::{Builds, InProcess, InlineLimits};
-use semaffore_core::segments::{
+use semaffore_core::{Builds, InProcess, InlineLimits};
+use semaffore_core::{
     CallBound, ConnStates, Due, MetaRead, Normalize, SegmentSetup, Segments, Store, SystemTicker,
 };
-use semaffore_core::state::{
-    FlagSetState, PUBLIC_NAME, Registry, SegmentsHandle, Snapshot, Status,
-};
+use semaffore_core::{ChangeFeed, ChangeLane, Transport};
+use semaffore_core::{FlagSetState, PUBLIC_NAME, Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_eval::Queries;
 use semaffore_http::full_message;
 use semaffore_http::{

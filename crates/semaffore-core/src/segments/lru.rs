@@ -112,7 +112,7 @@ struct Entry {
 ///
 /// ```
 /// use std::time::Duration;
-/// use semaffore_core::segments::Lru;
+/// use semaffore_core::Lru;
 /// use semaffore_rules::SegmentState;
 ///
 /// let mut cache = Lru::new(2);

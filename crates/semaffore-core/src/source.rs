@@ -132,7 +132,7 @@ impl SourceError {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::source::SourceError;
+    /// use semaffore_core::SourceError;
     ///
     /// let error = SourceError::failed("timeout");
     /// assert_eq!(error.to_string(), "source failed: timeout");
@@ -173,7 +173,7 @@ pub trait Source: Send + Sync {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::source::{BoxFuture, ObjectInfo, Source, SourceError};
+    /// use semaffore_core::{BoxFuture, ObjectInfo, Source, SourceError};
     ///
     /// struct Empty;
     ///
@@ -185,7 +185,7 @@ pub trait Source: Send + Sync {
     ///     fn read<'a>(
     ///         &'a self,
     ///         _: &'a str,
-    ///     ) -> BoxFuture<'a, Result<semaffore_core::source::Object, SourceError>> {
+    ///     ) -> BoxFuture<'a, Result<semaffore_core::Object, SourceError>> {
     ///         Box::pin(async { Err(SourceError::NotFound) })
     ///     }
     /// }

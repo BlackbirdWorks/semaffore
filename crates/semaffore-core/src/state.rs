@@ -50,7 +50,7 @@ pub type FlagMap = BTreeMap<String, FlagEntry>;
 ///
 /// ```
 /// use std::sync::Arc;
-/// use semaffore_core::state::FlagEntry;
+/// use semaffore_core::FlagEntry;
 /// use semaffore_eval::{PreparedFlag, Queries};
 ///
 /// let flags = semaffore_testhelpers::flags("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
@@ -276,9 +276,9 @@ impl FlagSetState {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::rulefail::RuleFailureLog;
-    /// use semaffore_core::state::{FlagSetState, Registry, Snapshot};
-    /// use semaffore_core::usage::UsageLedger;
+    /// use semaffore_core::RuleFailureLog;
+    /// use semaffore_core::{FlagSetState, Registry, Snapshot};
+    /// use semaffore_core::UsageLedger;
     ///
     /// let registry = Registry::new();
     /// registry.count_into(Arc::new(UsageLedger::new()));
@@ -389,7 +389,7 @@ pub struct Snapshot {
 
 /// What a merge makes of the snapshot that is served ([`Snapshot::follow`]).
 #[derive(Debug)]
-pub(crate) struct Followed {
+pub(super) struct Followed {
     /// The snapshot to publish; none when the served one says all of it already.
     pub(crate) next: Option<Snapshot>,
     /// The flag sets that keep their state object.
@@ -412,7 +412,7 @@ impl Snapshot {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::state::Snapshot;
+    /// use semaffore_core::Snapshot;
     ///
     /// let first = Snapshot::new(Vec::new());
     /// assert!(Snapshot::after(&first, Vec::new()).public().is_none());
@@ -636,7 +636,7 @@ impl Snapshot {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::state::{Registry, Snapshot};
+    /// use semaffore_core::{Registry, Snapshot};
     ///
     /// let registry = Registry::new();
     /// registry.store(Snapshot::default());
@@ -656,8 +656,8 @@ impl Snapshot {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::rulefail::RuleFailureLog;
-    /// use semaffore_core::state::{FlagSetState, Snapshot};
+    /// use semaffore_core::RuleFailureLog;
+    /// use semaffore_core::{FlagSetState, Snapshot};
     ///
     /// let set = FlagSetState::shared(
     ///     "a".to_owned(),
@@ -765,7 +765,7 @@ impl Snapshot {
     /// The identifier of `key`, to ask later snapshots of the same [`Registry`] with [`Self::routes_to`].
     ///
     /// ```
-    /// use semaffore_core::state::Registry;
+    /// use semaffore_core::Registry;
     ///
     /// let snapshot = Registry::new().load();
     /// assert!(!snapshot.routes_to(snapshot.key_id("example"), "a"));
@@ -781,8 +781,8 @@ impl Snapshot {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::rulefail::RuleFailureLog;
-    /// use semaffore_core::state::{FlagSetState, Snapshot};
+    /// use semaffore_core::RuleFailureLog;
+    /// use semaffore_core::{FlagSetState, Snapshot};
     ///
     /// let set = FlagSetState::shared(
     ///     "a".to_owned(),
@@ -865,7 +865,7 @@ impl Snapshot {
 }
 
 /// What is warned of a skipped definition of a segment name; `check` says the same words.
-pub(crate) const DEFINED_TWICE: &str =
+pub(super) const DEFINED_TWICE: &str =
     "a segment name is defined twice: the first definition stands, the later one is not loaded";
 
 /// The lines that one publication writes for new conflicts, over all flag sets (semaphore `MaxSegmentConflicts`).
@@ -922,11 +922,11 @@ struct Writer {
 }
 
 /// The result of parsing one flag file: what it holds, or why it is refused.
-pub(crate) type Parse = Result<Parsed, Refusal>;
+pub(super) type Parse = Result<Parsed, Refusal>;
 
 /// What a flag file holds.
 #[derive(Debug)]
-pub(crate) struct Parsed {
+pub(super) struct Parsed {
     pub(crate) flags: Arc<FlagMap>,
     pub(crate) queries: Arc<Queries>,
     pub(crate) unknown: UnknownKeys,
@@ -938,7 +938,7 @@ pub(crate) struct Parsed {
 /// `flagruntime/refcache.go`): the same content in two objects, or an object written again unchanged, is parsed once.
 /// Every lane shares the one of the relay; it is read when an object is loaded, never by a request.
 #[derive(Debug, Default)]
-pub(crate) struct Parses(Mutex<HashMap<ContentDigest, Weak<Parse>>>);
+pub(super) struct Parses(Mutex<HashMap<ContentDigest, Weak<Parse>>>);
 
 impl Parses {
     /// The parse of this content, when an object refers to one.
@@ -1043,8 +1043,8 @@ impl Registry {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::inprocess::InlineLimits;
-    /// use semaffore_core::state::Registry;
+    /// use semaffore_core::InlineLimits;
+    /// use semaffore_core::Registry;
     ///
     /// let registry = Registry::new();
     /// registry.follow_members(InlineLimits::default());
@@ -1102,9 +1102,9 @@ impl Registry {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::rulefail::RuleFailureLog;
-    /// use semaffore_core::state::{FlagSetState, Registry, Snapshot};
-    /// use semaffore_core::usage::UsageLedger;
+    /// use semaffore_core::RuleFailureLog;
+    /// use semaffore_core::{FlagSetState, Registry, Snapshot};
+    /// use semaffore_core::UsageLedger;
     ///
     /// let (first, second) = (Arc::new(UsageLedger::new()), Arc::new(UsageLedger::new()));
     /// let registry = Registry::new();
@@ -1137,8 +1137,8 @@ impl Registry {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::changes::ChangeFeed;
-    /// use semaffore_core::state::{Registry, Snapshot};
+    /// use semaffore_core::ChangeFeed;
+    /// use semaffore_core::{Registry, Snapshot};
     ///
     /// let registry = Registry::new();
     /// registry.tell_changes(Arc::new(ChangeFeed::new()));
@@ -1197,7 +1197,7 @@ impl Registry {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::state::Registry;
+    /// use semaffore_core::Registry;
     ///
     /// let registry = Registry::new();
     /// let owners = Arc::strong_count(&registry.load());
@@ -1235,7 +1235,7 @@ impl Registry {
     /// What was published, and what the merges kept and made.
     ///
     /// ```
-    /// use semaffore_core::state::{Registry, Snapshot};
+    /// use semaffore_core::{Registry, Snapshot};
     ///
     /// let registry = Registry::new();
     /// registry.store(Snapshot::default());
@@ -1326,7 +1326,7 @@ pub struct Collisions {
 /// semaphore `startCutDetail`: what is said of a read that the start bound cut.
 ///
 /// ```
-/// use semaffore_core::state::{START_CUT, StartCause};
+/// use semaffore_core::{START_CUT, StartCause};
 ///
 /// assert_eq!(StartCause::cut("s/a.yaml".to_owned()).detail, START_CUT);
 /// ```
@@ -1335,7 +1335,7 @@ pub const START_CUT: &str = "the read took longer than the start deadline allowe
 /// What the first pull still waits for, as the last merge saw it.
 ///
 /// ```
-/// use semaffore_core::state::StartPlaces;
+/// use semaffore_core::StartPlaces;
 ///
 /// let places = StartPlaces::default();
 /// assert!(places.never_read.is_empty() && places.block_waiting.is_none());
@@ -1379,7 +1379,7 @@ impl StartCause {
     /// The cause of a place that has told none: the read that the bound cut.
     ///
     /// ```
-    /// use semaffore_core::state::StartCause;
+    /// use semaffore_core::StartCause;
     ///
     /// assert_eq!(StartCause::cut("s/a.yaml".to_owned()).reason, "timeout");
     /// ```
@@ -1398,7 +1398,7 @@ impl StartCause {
 /// ```
 /// use std::sync::Arc;
 ///
-/// use semaffore_core::state::{LineDrops, Status};
+/// use semaffore_core::{LineDrops, Status};
 ///
 /// let status = Status::new();
 /// status.set_line_drops(LineDrops::new(Arc::new(|| 3)));
@@ -1460,7 +1460,7 @@ pub struct Status {
 /// The reloads of the bootstrap file that were rejected.
 ///
 /// ```
-/// use semaffore_core::state::RejectedReloads;
+/// use semaffore_core::RejectedReloads;
 ///
 /// assert_eq!(RejectedReloads::default().count, 0);
 /// ```
@@ -1577,8 +1577,8 @@ impl Status {
     /// The segment stores and the usage flusher that `/info` asks for their state; set once, at the start.
     ///
     /// ```
-    /// use semaffore_core::segments::Stores;
-    /// use semaffore_core::state::Status;
+    /// use semaffore_core::Stores;
+    /// use semaffore_core::Status;
     ///
     /// let status = Status::new();
     /// status.set_adapters(Stores::default(), None);
@@ -1695,7 +1695,7 @@ impl Status {
     /// says `waiting-for-flag-sets`.
     ///
     /// ```
-    /// use semaffore_core::state::{Readiness, Status};
+    /// use semaffore_core::{Readiness, Status};
     ///
     /// let status = Status::new();
     /// status.bootstrapped();
@@ -1721,7 +1721,7 @@ impl Status {
     /// (semaphore restores before it looks at the bound).
     ///
     /// ```
-    /// use semaffore_core::state::Status;
+    /// use semaffore_core::Status;
     ///
     /// assert!(!Status::new().is_restoring());
     /// ```
@@ -1733,7 +1733,7 @@ impl Status {
     /// `startTimeout` passed before every flag source was read once.
     ///
     /// ```
-    /// use semaffore_core::state::Status;
+    /// use semaffore_core::Status;
     ///
     /// let status = Status::new();
     /// status.time_out_start();
@@ -1752,7 +1752,7 @@ impl Status {
     /// What the first pull still waits for; none before the places are known.
     ///
     /// ```
-    /// use semaffore_core::state::Status;
+    /// use semaffore_core::Status;
     ///
     /// assert!(Status::new().start_places().is_none());
     /// ```
@@ -1779,7 +1779,7 @@ impl Status {
     /// (semaphore `Consumer.readyAtBound`): the relay is ready, `degraded`.
     ///
     /// ```
-    /// use semaffore_core::state::{Readiness, Status};
+    /// use semaffore_core::{Readiness, Status};
     ///
     /// let status = Status::new();
     /// status.end_first_pull_at_bound();
@@ -1802,7 +1802,7 @@ impl Status {
     /// Whether [`Status::end_first_pull_at_bound`] was called.
     ///
     /// ```
-    /// use semaffore_core::state::Status;
+    /// use semaffore_core::Status;
     ///
     /// let status = Status::new();
     /// assert!(!status.ended_at_bound());
@@ -1818,7 +1818,7 @@ impl Status {
     /// pass is a first one of the start, and each read has its own bound.
     ///
     /// ```
-    /// use semaffore_core::state::Status;
+    /// use semaffore_core::Status;
     ///
     /// let status = Status::new();
     /// assert!(!status.start_deadline_passed());
@@ -1833,7 +1833,7 @@ impl Status {
     /// Whether the start deadline passed: [`Status::pass_start_deadline`] or [`Status::end_first_pull_at_bound`].
     ///
     /// ```
-    /// use semaffore_core::state::Status;
+    /// use semaffore_core::Status;
     ///
     /// let status = Status::new();
     /// status.end_first_pull_at_bound();
@@ -1847,7 +1847,7 @@ impl Status {
     /// The reads of flag set files and flag files that reached their time bound and still run.
     ///
     /// ```
-    /// use semaffore_core::state::Status;
+    /// use semaffore_core::Status;
     ///
     /// assert_eq!(Status::new().slow_reads(), 0);
     /// ```

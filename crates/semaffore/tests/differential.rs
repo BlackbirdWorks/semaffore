@@ -2062,7 +2062,7 @@ async fn block_only_ready(
         Bound::Said => sources["startTimedOut"] == true,
         Bound::Cut => sources["invalid"][0]["reason"]
             .as_str()
-            .is_some_and(|reason| reason.ends_with(semaffore_core::state::START_CUT)),
+            .is_some_and(|reason| reason.ends_with(semaffore_core::START_CUT)),
     }
 }
 

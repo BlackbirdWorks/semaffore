@@ -7,15 +7,15 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
-use semaffore_core::evaluation::{evaluate_many_in, evaluate_one_in};
-use semaffore_core::poll::Waiter;
-use semaffore_core::segments::{
+use semaffore_core::BoxFuture;
+use semaffore_core::Child;
+use semaffore_core::Waiter;
+use semaffore_core::{
     BreakerTuning, CallBound, Command, ConnStates, FileId, LookupSpec, Normalize, Reply,
     SegmentSetup, Segments, Store, StoreError, Ticker, default_key,
 };
-use semaffore_core::source::BoxFuture;
-use semaffore_core::state::{FlagSetState, SegmentsHandle, Snapshot};
-use semaffore_core::trace::Child;
+use semaffore_core::{FlagSetState, SegmentsHandle, Snapshot};
+use semaffore_core::{evaluate_many_in, evaluate_one_in};
 use semaffore_eval::{Clock, Context, Queries};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore};
 use tokio::sync::{Barrier, Semaphore};
@@ -98,7 +98,7 @@ fn set_over(name: &str, store: Arc<dyn Store>, call: CallBound) -> FlagSetState 
             hold: false,
             meta_key: None,
             version_key: None,
-            interval: semaffore_core::segments::DEFAULT_VERSION_INTERVAL,
+            interval: semaffore_core::DEFAULT_VERSION_INTERVAL,
         },
     );
     asking(

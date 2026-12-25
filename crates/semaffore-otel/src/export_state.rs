@@ -18,7 +18,7 @@ use opentelemetry_sdk::metrics::Temporality;
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::trace::{SpanData, SpanExporter};
-use semaffore_core::ratelimit::{Elapsed, Monotonic};
+use semaffore_core::{Elapsed, Monotonic};
 
 /// The time after which an export that keeps failing logs a reminder (Go `exportRemindEvery`).
 const REMIND_EVERY: Duration = Duration::from_mins(15);
@@ -356,7 +356,7 @@ impl<E> StateSpanExporter<E> {
     /// ```
     /// use std::sync::Arc;
     /// use opentelemetry_sdk::trace::InMemorySpanExporter;
-    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_core::Monotonic;
     /// use semaffore_otel::export_state::{Observed, StateSpanExporter};
     ///
     /// let _exporter = StateSpanExporter::with_clock(
@@ -414,7 +414,7 @@ impl<E> StateMetricExporter<E> {
     /// ```
     /// use std::sync::Arc;
     /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
-    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_core::Monotonic;
     /// use semaffore_otel::export_state::{Observed, StateMetricExporter};
     ///
     /// let _exporter = StateMetricExporter::with_clock(

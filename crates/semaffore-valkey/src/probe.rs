@@ -1,9 +1,9 @@
 //! The waits for the connection and the start check.
 
 use glide::{GlideError, ValkeyValue, pipe};
-use semaffore_core::poll::{Check, Class};
-use semaffore_core::segments::InitError;
-use semaffore_core::source::BoxFuture;
+use semaffore_core::BoxFuture;
+use semaffore_core::InitError;
+use semaffore_core::{Check, Class};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -94,7 +94,7 @@ impl ValkeyStore {
     /// `Init` for the plan of one flag set, `None` while the connection is not made.
     pub(super) async fn init_plan(
         &self,
-        plan: &semaffore_core::segments::ProbePlan,
+        plan: &semaffore_core::ProbePlan,
     ) -> Option<Result<(), InitError>> {
         if self.phases.settled(Duration::ZERO).await != connector::Phase::Up {
             return None;
@@ -153,7 +153,7 @@ impl ValkeyStore {
     /// The `HMGET` of the first segment that follows the metadata (`probeMeta`), sent after the other probes passed: a
     /// refusal turns the following off (the first read of the connection starts from it, with the one warning and the
     /// retry schedule) and the check goes on; a key of another kind is an answer; any other failure fails the check.
-    async fn probe_meta(&self, plan: Option<&semaffore_core::segments::ProbePlan>) -> Check {
+    async fn probe_meta(&self, plan: Option<&semaffore_core::ProbePlan>) -> Check {
         let Some(key) = plan.and_then(|plan| plan.meta_key.clone()) else {
             return Check::Passed;
         };
@@ -205,10 +205,7 @@ impl ValkeyStore {
         Check::Passed
     }
 
-    async fn probe_commands_check(
-        &self,
-        plan: Option<&semaffore_core::segments::ProbePlan>,
-    ) -> Check {
+    async fn probe_commands_check(&self, plan: Option<&semaffore_core::ProbePlan>) -> Check {
         let Some(plan) = plan else {
             return Check::Failed(Class::NotUsed, "");
         };
@@ -272,7 +269,7 @@ impl ValkeyStore {
     }
 }
 
-impl semaffore_core::poll::Awaited for ValkeyStore {
+impl semaffore_core::Awaited for ValkeyStore {
     fn check(&self) -> BoxFuture<'_, Check> {
         Box::pin(async move {
             // semaphore dials a connection that writes `startup` at once, before any flag set binds to it: the dial
@@ -285,7 +282,7 @@ impl semaffore_core::poll::Awaited for ValkeyStore {
         })
     }
 
-    fn target(&self) -> semaffore_core::poll::Target {
+    fn target(&self) -> semaffore_core::Target {
         self.target.clone()
     }
 

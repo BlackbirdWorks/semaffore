@@ -8,8 +8,8 @@ use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Barrier};
 
 use semaffore_config::ApiKey;
-use semaffore_core::secret::decode_base64;
-use semaffore_core::state::{Registry, Snapshot, Status};
+use semaffore_core::decode_base64;
+use semaffore_core::{Registry, Snapshot, Status};
 use semaffore_eval::Queries;
 
 #[cfg(test)]

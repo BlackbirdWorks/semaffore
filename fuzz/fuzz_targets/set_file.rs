@@ -7,7 +7,7 @@ mod marker;
 
 use libfuzzer_sys::fuzz_target;
 use semaffore_config::{FlagSetDocument, SetFile};
-use semaffore_core::source::MAX_SET_FILE_BYTES;
+use semaffore_core::MAX_SET_FILE_BYTES;
 
 fuzz_target!(|data: &[u8]| {
     // the relay refuses a set file over this size before it reads it

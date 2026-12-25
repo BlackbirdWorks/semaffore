@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::{Meter, MeterProvider as _};
-use semaffore_core::segments::{ConnectionCounts, connection_counts};
-use semaffore_core::state::{Registry, Status};
+use semaffore_core::{ConnectionCounts, connection_counts};
+use semaffore_core::{Registry, Status};
 use semaffore_eval::Clock;
 
 use crate::RuntimeMetrics;
@@ -26,7 +26,7 @@ impl RuntimeMetrics {
     /// use std::sync::Arc;
     ///
     /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
-    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_core::{Registry, Status};
     /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
     ///
     /// # struct Now;
@@ -345,7 +345,7 @@ fn usage(meter: &Meter, status: &Arc<Status>) {
         .with_unit("{record}")
         .with_description("Usage records taken for the exporter and not written yet")
         .with_callback(move |observer| {
-            if let Some(state) = read.exporter().map(semaffore_core::flush::Flusher::state) {
+            if let Some(state) = read.exporter().map(semaffore_core::Flusher::state) {
                 observer.observe(state.queued, &attributes(state.name, state.kind));
             }
         })
@@ -356,7 +356,7 @@ fn usage(meter: &Meter, status: &Arc<Status>) {
         .with_unit("{use}")
         .with_description("Uses the store refused for good, or that were sent and never confirmed")
         .with_callback(move |observer| {
-            if let Some(state) = read.exporter().map(semaffore_core::flush::Flusher::state) {
+            if let Some(state) = read.exporter().map(semaffore_core::Flusher::state) {
                 let lost = u64::try_from(state.usage_lost).unwrap_or(0);
                 observer.observe(lost, &attributes(state.name, state.kind));
             }

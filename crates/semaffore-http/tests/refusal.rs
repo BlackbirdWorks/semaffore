@@ -16,9 +16,9 @@ mod rows {
     use http_body_util::BodyExt;
     use proptest::prelude::*;
     use semaffore_config::ApiKey;
-    use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store};
-    use semaffore_core::state::{Registry, SegmentsHandle, Snapshot, Status};
-    use semaffore_core::usage::UsageLedger;
+    use semaffore_core::UsageLedger;
+    use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store};
+    use semaffore_core::{Registry, SegmentsHandle, Snapshot, Status};
     use semaffore_eval::Queries;
     use semaffore_http::COLLECT;
     use semaffore_http::Refusal;
@@ -81,7 +81,7 @@ mod rows {
             clock: Arc::new(ManualTicker::default()),
             lru: None,
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
         };
         let document =
             semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(

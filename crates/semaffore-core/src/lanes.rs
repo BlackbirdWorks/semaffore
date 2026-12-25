@@ -62,7 +62,7 @@ pub struct LaneEntry {
 /// A build that no merge has served yet.
 ///
 /// ```
-/// use semaffore_core::lanes::{LaneEntry, Unkept};
+/// use semaffore_core::{LaneEntry, Unkept};
 ///
 /// let mut entry = LaneEntry::claim("checkout", &[]);
 /// entry.unkept = Some(Unkept { token: 1, kept: None });
@@ -188,7 +188,7 @@ impl LaneOut {
 /// How much of what a pass looked for it read.
 ///
 /// ```
-/// use semaffore_core::lanes::Coverage;
+/// use semaffore_core::Coverage;
 ///
 /// assert_ne!(Coverage::All, Coverage::Part);
 /// ```
@@ -205,7 +205,7 @@ pub enum Coverage {
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::lanes::Missed;
+/// use semaffore_core::Missed;
 ///
 /// assert_eq!(Missed::default(), Missed::Place);
 /// ```
@@ -222,7 +222,7 @@ pub enum Missed {
 /// Whether a pass listed a place that a flag set names.
 ///
 /// ```
-/// use semaffore_core::lanes::Listed;
+/// use semaffore_core::Listed;
 ///
 /// assert_eq!(Listed::default(), Listed::Nothing);
 /// ```
@@ -296,7 +296,7 @@ struct Claims<'a> {
 
 /// What a flag set file lost to another one.
 #[derive(Clone, Copy)]
-pub(crate) enum Claimed<'a> {
+pub(super) enum Claimed<'a> {
     Name(&'a str),
     ApiKey,
     PublicFlag,
@@ -305,7 +305,7 @@ pub(crate) enum Claimed<'a> {
 type File = (String, String);
 
 /// A flag set file that lost a claim as `/info` lists it (semaphore `lostReason`). `earlier`: the winner is in an earlier source.
-pub(crate) fn lost_file(
+pub(super) fn lost_file(
     claimed: Claimed<'_>,
     loser: &File,
     winner: Option<&File>,
@@ -796,7 +796,7 @@ impl std::fmt::Debug for Gather {
 
 /// The link of a lane loader to its place.
 #[derive(Debug, Clone)]
-pub struct LaneLink {
+pub(super) struct LaneLink {
     key: LaneKey,
     place: usize,
 }
@@ -804,19 +804,19 @@ pub struct LaneLink {
 impl LaneLink {
     /// A link for the lane that looks at `key`, the place at index `place`.
     #[must_use]
-    pub const fn new(key: LaneKey, place: usize) -> Self {
+    pub(crate) const fn new(key: LaneKey, place: usize) -> Self {
         Self { key, place }
     }
 
     /// The place the lane looks at.
     #[must_use]
-    pub const fn place(&self) -> usize {
+    pub(crate) const fn place(&self) -> usize {
         self.place
     }
 
     /// The identity of the place.
     #[must_use]
-    pub const fn key(&self) -> &LaneKey {
+    pub(crate) const fn key(&self) -> &LaneKey {
         &self.key
     }
 }

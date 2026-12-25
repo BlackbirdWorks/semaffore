@@ -14,8 +14,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
 use jiff::fmt::rfc2822;
-use semaffore_core::inprocess::Configuration;
-use semaffore_core::trace::{Attr, SpanKind, Trace};
+use semaffore_core::Configuration;
+use semaffore_core::{Attr, SpanKind, Trace};
 use serde::Serialize;
 
 use crate::request::decode_flag_list;

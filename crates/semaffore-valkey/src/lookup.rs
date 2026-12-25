@@ -2,13 +2,13 @@
 
 use futures::{FutureExt, StreamExt};
 use glide::{GlideError, PipelineExt, PipelineOptions, ValkeyValue, pipe};
-use semaffore_core::calls;
-use semaffore_core::segments::{
+use semaffore_core::BoxFuture;
+use semaffore_core::{Attr, Child, SpanKind, Trace};
+use semaffore_core::{CallTimer, TimedCall};
+use semaffore_core::{
     Command, DialState, InitError, MetaRead, Reply, SpanNames, Store, StoreError, WatchRead,
     client_span, sent_span,
 };
-use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -27,7 +27,7 @@ use crate::reply::{META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_
 
 /// One call to the store, told when it ends. A call that its bound drops ends as failed.
 struct Timed<'a> {
-    timer: &'a dyn calls::CallTimer,
+    timer: &'a dyn CallTimer,
     /// On the clock of the timer.
     started: Duration,
     failed: bool,
@@ -37,7 +37,7 @@ impl Drop for Timed<'_> {
     fn drop(&mut self) {
         let failed = self.failed;
         let took = self.timer.now().saturating_sub(self.started);
-        self.timer.ran(&calls::Call::Command { failed }, took);
+        self.timer.ran(&TimedCall::Command { failed }, took);
     }
 }
 
@@ -671,7 +671,7 @@ impl Store for ValkeyStore {
         self.revival.succeeded.load(Ordering::Acquire)
     }
 
-    fn declare(&self, plan: &semaffore_core::segments::ProbePlan) {
+    fn declare(&self, plan: &semaffore_core::ProbePlan) {
         self.plan.store(Some(Arc::new(plan.clone())));
     }
 
@@ -681,7 +681,7 @@ impl Store for ValkeyStore {
 
     fn init<'a>(
         &'a self,
-        plan: &'a semaffore_core::segments::ProbePlan,
+        plan: &'a semaffore_core::ProbePlan,
     ) -> BoxFuture<'a, Option<Result<(), InitError>>> {
         Box::pin(self.init_plan(plan))
     }

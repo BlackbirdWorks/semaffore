@@ -16,7 +16,7 @@
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
 mod build;
-pub mod check;
+pub(super) mod check;
 mod cut;
 mod files;
 mod listing;
@@ -158,7 +158,7 @@ impl DefaultSet {
 /// The places of a bootstrap file that was read again: what the running lanes follow.
 ///
 /// ```
-/// use semaffore_core::loader::ReloadedPlaces;
+/// use semaffore_core::ReloadedPlaces;
 ///
 /// let places = ReloadedPlaces::default();
 /// assert!(places.set_sources.is_empty() && places.default_set.is_none());
@@ -300,7 +300,7 @@ type SetParsed = (Result<SetFile, Refusal>, Option<Arc<SetFile>>);
 
 /// Why a document that was read is refused. The text is what the log and the status say: it names no value.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Refusal {
+pub(super) enum Refusal {
     #[error("{}", NOT_UTF8)]
     NotUtf8,
     /// The redacted text of the reader.
@@ -381,7 +381,7 @@ impl UnknownFields {
 
 /// What `/info` says of the unknown fields (semaphore `collectObjectUnknownFields`): for each kind the count and the
 /// ten smallest `object/path` strings.
-pub(crate) fn sum_unknown(objects: &BTreeMap<&str, &UnknownFields>) -> Vec<UnknownSummary> {
+pub(super) fn sum_unknown(objects: &BTreeMap<&str, &UnknownFields>) -> Vec<UnknownSummary> {
     ["flags", "segments"]
         .into_iter()
         .filter_map(|kind| {
@@ -404,12 +404,12 @@ pub(crate) fn sum_unknown(objects: &BTreeMap<&str, &UnknownFields>) -> Vec<Unkno
 }
 
 /// What the log has told of the unknown fields, for each kind: the count and the capped paths.
-pub type ToldUnknown = BTreeMap<&'static str, (usize, Vec<String>)>;
+pub(super) type ToldUnknown = BTreeMap<&'static str, (usize, Vec<String>)>;
 
 /// One WARN for a kind when its unknown keys change, one INFO when they are gone; nothing when they are the same as the
 /// last time told (semaphore: `reportUnknownFields`). The objects are taken in the order of their names, and the paths
 /// of a kind are capped at ten in all.
-pub(crate) fn tell_unknown(objects: &BTreeMap<&str, &UnknownFields>, told: &mut ToldUnknown) {
+pub(super) fn tell_unknown(objects: &BTreeMap<&str, &UnknownFields>, told: &mut ToldUnknown) {
     for kind in ["flags", "segments"] {
         let mut count = 0usize;
         let mut fields: Vec<String> = Vec::new();
@@ -551,7 +551,7 @@ type ReadSegments = (
 type DatedBody = (Arc<[u8]>, Option<jiff::Timestamp>);
 
 /// The saved flag sets built so far, by record id; none for one that does not load.
-pub(crate) struct RebuiltSets {
+pub(super) struct RebuiltSets {
     built: HashMap<String, Option<Rebuilt>>,
     /// The restored segments documents: flag sets that saved the same file share one, and so one check of its store.
     documents: HashMap<(ObjectId, ContentDigest), Arc<SegmentsDocument>>,
@@ -1161,9 +1161,9 @@ impl Loader {
     /// use std::sync::Arc;
     /// use std::time::Duration;
     ///
-    /// use semaffore_core::loader::{Loader, LoaderConfig};
-    /// use semaffore_core::poll::TimerWaiter;
-    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_core::{Loader, LoaderConfig};
+    /// use semaffore_core::TimerWaiter;
+    /// use semaffore_core::{Registry, Status};
     ///
     /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
     /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
@@ -1185,9 +1185,9 @@ impl Loader {
     /// use std::collections::BTreeMap;
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::loader::{Loader, LoaderConfig};
-    /// use semaffore_core::poll::TimerWaiter;
-    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_core::{Loader, LoaderConfig};
+    /// use semaffore_core::TimerWaiter;
+    /// use semaffore_core::{Registry, Status};
     ///
     /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
     /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
@@ -1373,7 +1373,7 @@ fn under_keys(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> 
 /// The held state under the API keys of the definition now, also in what the cache directory is to keep: a rotated key
 /// must not come back with a restart. None when the content was held under keys and there is none now: it is never
 /// served without a key, nor saved as public.
-pub(crate) fn rekeyed(held: &FlagSetState, keys: &[ApiKey]) -> Option<FlagSetState> {
+pub(super) fn rekeyed(held: &FlagSetState, keys: &[ApiKey]) -> Option<FlagSetState> {
     if keys.is_empty() && !held.api_keys.is_empty() {
         return None;
     }

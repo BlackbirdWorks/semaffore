@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use semaffore_core::segments::{SegmentSetup, Store, default_key};
+use semaffore_core::{SegmentSetup, Store, default_key};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 use serde_json::{Value, json};
 
@@ -49,14 +49,14 @@ async fn rig(store: &Arc<MemoryStore>) -> Rig {
     stores.insert("mem".to_owned(), Arc::<MemoryStore>::clone(store));
     prepared.loader = prepared.loader.with(|loader| {
         loader.with_segments(SegmentSetup {
-            call: semaffore_core::segments::CallBound::default(),
-            states: semaffore_core::segments::ConnStates::default(),
+            call: semaffore_core::CallBound::default(),
+            states: semaffore_core::ConnStates::default(),
             stores,
             prefixes: BTreeMap::default(),
             clock: Arc::new(ManualTicker::default()),
             lru: None,
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
         })
     });
     prepared.loader.pass().await;

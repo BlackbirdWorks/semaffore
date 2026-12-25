@@ -11,8 +11,8 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use criterion::{Criterion, criterion_group, criterion_main};
 use semaffore_config::{ApiKey, Layout};
-use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store, default_key};
-use semaffore_core::state::{Registry, SegmentsHandle, Snapshot, Status};
+use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store, default_key};
+use semaffore_core::{Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_eval::Queries;
 use semaffore_http::{AppState, MainService, Settings, router};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file};
@@ -77,7 +77,7 @@ fn app(beta: Beta) -> MainService<Router> {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let document = must(semaffore_testhelpers::segments_document(&segments_file(
         match beta {

@@ -1,18 +1,18 @@
 //! The background tasks of a run.
 
 use semaffore_config::{Bootstrap, Overrides};
-use semaffore_core::flush::Flusher;
-use semaffore_core::guard::{guarded, pause};
-use semaffore_core::loader::{Loader, ReloadedPlaces};
-use semaffore_core::poll::{
-    Awaited, CHECK_BOUND, Checked, MetaWatch, PollSettings, Polling, Spread, StartFailed,
-    StartGate, Tally, TimerWaiter, Waiter, run_after_connections_refreshable, run_check,
+use semaffore_core::Flusher;
+use semaffore_core::Lookup;
+use semaffore_core::Places;
+use semaffore_core::Registry;
+use semaffore_core::{
+    Awaited, CHECK_BOUND, CheckTally, Checked, MetaWatch, PollSettings, Polling, Spread,
+    StartFailed, StartGate, TimerWaiter, Waiter, run_after_connections_refreshable, run_check,
     run_holder_traced, run_meta_watch,
 };
-use semaffore_core::refresh::Places;
-use semaffore_core::secret::Lookup;
-use semaffore_core::state::Registry;
-use semaffore_core::trace::{PassTrace, SharedTracer};
+use semaffore_core::{Loader, ReloadedPlaces};
+use semaffore_core::{PassTrace, SharedTracer};
+use semaffore_core::{guarded, pause};
 use semaffore_http::AppState;
 use std::io;
 use std::path::Path;
@@ -159,7 +159,7 @@ fn spawn_meta_watchers(
 pub(super) fn spawn_checkers(
     checks: Vec<(String, Arc<dyn Awaited>)>,
     stop: &watch::Sender<bool>,
-    tally: &Arc<Tally>,
+    tally: &Arc<CheckTally>,
 ) -> Vec<JoinHandle<()>> {
     checks
         .into_iter()

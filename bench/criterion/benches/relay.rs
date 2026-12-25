@@ -8,7 +8,7 @@ use axum::body::Body;
 use axum::http::{Request, header};
 use criterion::{Criterion, criterion_group, criterion_main};
 use semaffore_config::ApiKey;
-use semaffore_core::state::{Registry, Snapshot, Status};
+use semaffore_core::{Registry, Snapshot, Status};
 use semaffore_eval::Queries;
 use semaffore_http::{AppState, Settings, router};
 use semaffore_testhelpers::FixedClock;

@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dashmap::DashMap;
 use jiff::Timestamp;
-use semaffore_core::changes::{Change, ChangeLane};
-use semaffore_core::scheduled::stamp_of;
-use semaffore_core::state::Snapshot;
+use semaffore_core::Snapshot;
+use semaffore_core::stamp_of;
+use semaffore_core::{Change, ChangeLane};
 use tokio::sync::watch;
 
 /// The longest `Last-Event-ID` that is read; a longer one is not one of ours.
@@ -345,7 +345,7 @@ impl Drop for Subscription {
 /// What the flag set `name` of `snapshot` serves at `now`; none when the snapshot serves no such flag set.
 ///
 /// ```
-/// use semaffore_core::state::Snapshot;
+/// use semaffore_core::Snapshot;
 /// use semaffore_stream::hub::config_of;
 ///
 /// assert!(config_of(&Snapshot::default(), "a", jiff::Timestamp::UNIX_EPOCH).is_none());
@@ -367,7 +367,7 @@ pub fn config_of(snapshot: &Snapshot, name: &str, now: Timestamp) -> Option<Conf
 /// ```
 /// use std::sync::Arc;
 ///
-/// use semaffore_core::changes::{Change, ConfigIdentity, Difference};
+/// use semaffore_core::{Change, ConfigIdentity, Difference};
 /// use semaffore_stream::hub::config_of_change;
 ///
 /// let change = Change {

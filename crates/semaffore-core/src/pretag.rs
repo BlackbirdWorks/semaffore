@@ -25,7 +25,7 @@ struct Table {
 /// made again with the same content, for example under other API keys, shares it: a new generation would drop all that
 /// is remembered.
 #[derive(Debug, Default)]
-pub(crate) struct PreTags(Arc<OnceLock<Table>>);
+pub(super) struct PreTags(Arc<OnceLock<Table>>);
 
 impl PreTags {
     /// The same table, for a flag set of the same content.
@@ -79,8 +79,8 @@ impl FlagSetState {
     /// use std::collections::BTreeSet;
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::rulefail::RuleFailureLog;
-    /// use semaffore_core::state::FlagSetState;
+    /// use semaffore_core::RuleFailureLog;
+    /// use semaffore_core::FlagSetState;
     ///
     /// let set = FlagSetState::shared(
     ///     "a".to_owned(),

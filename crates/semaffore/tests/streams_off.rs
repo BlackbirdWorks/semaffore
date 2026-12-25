@@ -15,11 +15,11 @@ use jiff::Timestamp;
 use semaffore::streaming::{Members, prepare, start};
 use semaffore::wire::from_bootstrap;
 use semaffore_config::ApiKey;
-use semaffore_core::inprocess::InProcess;
-use semaffore_core::segments::{
+use semaffore_core::InProcess;
+use semaffore_core::{
     CallBound, ConnStates, Due, Normalize, SegmentSetup, Segments, Store, SystemTicker,
 };
-use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
+use semaffore_core::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_eval::{Clock, Queries};
 use semaffore_http::{AppState, Settings, ops_router, router};
 use semaffore_http::{DEFAULT_DRAIN, ListenLimits, SSE_PATH, WS_PATH, serve_any};

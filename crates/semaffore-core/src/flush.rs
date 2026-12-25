@@ -324,9 +324,9 @@ impl Flusher {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::flush::{FlushSettings, Flusher, RetrySettings};
-    /// use semaffore_core::usage::{UsageError, UsageLedger, UsageRecord, UsageSink};
-    /// # use semaffore_core::source::BoxFuture;
+    /// use semaffore_core::{FlushSettings, Flusher, RetrySettings};
+    /// use semaffore_core::{UsageError, UsageLedger, UsageRecord, UsageSink};
+    /// # use semaffore_core::BoxFuture;
     /// # struct Discard;
     /// # impl UsageSink for Discard {
     /// #     fn export<'a>(

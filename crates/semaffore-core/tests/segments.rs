@@ -6,10 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
-use semaffore_core::segments::{
-    LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion, default_key,
-};
-use semaffore_core::trace::Trace;
+use semaffore_core::Trace;
+use semaffore_core::{LookupSpec, Normalize, Segments, SnapshotSpec, SnapshotVersion, default_key};
 use semaffore_rules::SegmentState::{self, Member, NotMember, Unknown};
 use semaffore_rules::SegmentStatus;
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
@@ -29,7 +27,7 @@ fn spec(layout: Layout, name: &str, missing: MissingKey, on_error: SegmentOnErro
         hold: false,
         meta_key: None,
         version_key: None,
-        interval: semaffore_core::segments::DEFAULT_VERSION_INTERVAL,
+        interval: semaffore_core::DEFAULT_VERSION_INTERVAL,
     }
 }
 
@@ -287,7 +285,7 @@ async fn static_snapshot_normalisation_and_undefined() {
             normalize: Normalize::None,
             version: SnapshotVersion::Key("ver".to_owned()),
             meta_key: None,
-            interval: semaffore_core::segments::DEFAULT_VERSION_INTERVAL,
+            interval: semaffore_core::DEFAULT_VERSION_INTERVAL,
         },
     );
     assert_eq!(ask(&segments, "snap", "alice").await, Unknown); // not loaded yet: onError
@@ -301,7 +299,7 @@ async fn static_snapshot_normalisation_and_undefined() {
     // a version bump reloads
     store.put_version("ver", "2");
     assert_eq!(
-        watch_pass(&segments, "v", semaffore_core::segments::Due::ALL, None).await,
+        watch_pass(&segments, "v", semaffore_core::Due::ALL, None).await,
         0
     );
     assert_eq!(segments.stats().snapshot_loads, 2);
@@ -310,7 +308,7 @@ async fn static_snapshot_normalisation_and_undefined() {
     store.set_down(true);
     store.put_version("ver", "3");
     assert_eq!(
-        watch_pass(&segments, "v", semaffore_core::segments::Due::ALL, None).await,
+        watch_pass(&segments, "v", semaffore_core::Due::ALL, None).await,
         1
     ); // the read fails: one segment unread, the set stays
     assert_eq!(ask(&segments, "snap", "dora").await, Member);

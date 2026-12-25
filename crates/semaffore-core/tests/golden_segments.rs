@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use semaffore_config::Layout;
-use semaffore_core::segments::{SegmentSetup, Segments, Store, default_key};
-use semaffore_core::trace::Trace;
+use semaffore_core::Trace;
+use semaffore_core::{SegmentSetup, Segments, Store, default_key};
 use semaffore_eval::{Context, EvalInputs, PreparedFlag, Queries, SegmentStatus, evaluate};
 use semaffore_rules::EvalContext;
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
@@ -28,14 +28,14 @@ fn segments(members: &BTreeMap<String, Vec<String>>, down: bool) -> Segments {
     memory.set_down(down);
     let store: Arc<dyn Store> = Arc::new(memory);
     let setup = SegmentSetup {
-        states: semaffore_core::segments::ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::ConnStates::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("v".to_owned(), store)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let vip = members.get("vip").cloned().unwrap_or_default().join(", ");
     let yaml = format!(

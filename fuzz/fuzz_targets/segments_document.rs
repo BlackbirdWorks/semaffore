@@ -15,11 +15,9 @@ use libfuzzer_sys::fuzz_target;
 use semaffore_config::{
     Layout, MissingKey, Mode, SegmentDefinition, SegmentOnError, SegmentsDocument,
 };
-use semaffore_core::segments::{
-    CallBound, ConnStates, Normalize, SegmentSetup, Store, SystemTicker,
-};
-use semaffore_core::source::MAX_OBJECT_BYTES;
-use semaffore_core::trace::Trace;
+use semaffore_core::MAX_OBJECT_BYTES;
+use semaffore_core::Trace;
+use semaffore_core::{CallBound, ConnStates, Normalize, SegmentSetup, Store, SystemTicker};
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::MemoryStore;
 use serde_json::{Map, Value, json};

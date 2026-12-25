@@ -31,12 +31,12 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use futures_util::StreamExt as _;
-use semaffore_core::events::{
+use semaffore_core::FlagSetState;
+use semaffore_core::{Attr, SpanKind, Trace};
+use semaffore_core::{
     ClientEvent, ENTRY_BYTES, EventIntake, EventKind, FeatureEvent, Handed, MAX_ENTRIES,
     MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, TrackingEvent,
 };
-use semaffore_core::state::FlagSetState;
-use semaffore_core::trace::{Attr, SpanKind, Trace};
 use serde::Deserializer as _;
 use serde::de::{self, DeserializeSeed, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};

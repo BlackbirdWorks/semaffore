@@ -7,8 +7,8 @@ use semaffore_testhelpers::watch_pass;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use semaffore_core::segments::{ConnStates, Due, SegmentSetup, Segments, Store, default_key};
-use semaffore_core::trace::Trace;
+use semaffore_core::Trace;
+use semaffore_core::{ConnStates, Due, SegmentSetup, Segments, Store, default_key};
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
@@ -20,13 +20,13 @@ fn shared(store: &Arc<MemoryStore>) -> Arc<dyn Store> {
 fn rig(missing: &str, store: &Arc<MemoryStore>) -> Segments {
     let setup = SegmentSetup {
         states: ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), shared(store))]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let yaml = format!(
         "segments:\n  - {{name: sa, connection: a, mode: snapshot, missingKey: {missing}, onError: unknown, version: {{key: ver, interval: 1s}}}}\n"

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use semaffore_core::poll::Class;
+use semaffore_core::Class;
 use semaffore_valkey::{Dial, Roots, SystemRoots};
 use tokio::net::TcpListener;
 

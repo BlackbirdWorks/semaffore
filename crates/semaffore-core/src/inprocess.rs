@@ -88,7 +88,7 @@ fn mix32(sum: u32, bytes: &[u8]) -> u32 {
 }
 
 /// The hash of a segment definition, its members included.
-pub(crate) fn definition_hash(definition: &semaffore_config::SegmentDefinition) -> u64 {
+pub(super) fn definition_hash(definition: &semaffore_config::SegmentDefinition) -> u64 {
     // a definition always has a JSON form; the name still tells the segment
     let text = encode(definition).unwrap_or_else(|_| definition.name.clone().into_bytes());
     mix(FNV_OFFSET, &text)
@@ -108,7 +108,7 @@ pub struct FlagChange {
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::inprocess::ShownEnrichment;
+/// use semaffore_core::ShownEnrichment;
 ///
 /// assert_eq!(ShownEnrichment::new(&serde_json::Map::new()), Ok(ShownEnrichment::default()));
 /// ```
@@ -150,7 +150,7 @@ impl ShownEnrichment {
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::inprocess::InProcess;
+/// use semaffore_core::InProcess;
 ///
 /// assert_eq!(InProcess::default().limits.segment_ids, 1000);
 /// ```
@@ -312,7 +312,7 @@ impl std::fmt::Debug for Configuration {
 /// The members that one publication gives a flag set (semaphore `captureSnapshots`): what its changes and its tag are
 /// made of, so that the earlier side of a change still shows the members it had.
 #[derive(Debug)]
-pub(crate) struct Captured {
+pub(super) struct Captured {
     held: Held,
     configuration: OnceLock<Result<Arc<Configuration>, EncodeError>>,
     content: OnceLock<u64>,
@@ -359,7 +359,7 @@ impl Captured {
 
 /// The members that were last looked at, to see whether a segment holds others since.
 #[derive(Debug)]
-pub(crate) struct Looked(Seen);
+pub(super) struct Looked(Seen);
 
 impl Looked {
     /// Whether a segment of `set` holds another set than it did: with other members, or the same ones read again,
@@ -371,7 +371,7 @@ impl Looked {
 
 /// How many flags of `set` the flag configuration gives disabled (semaphore `inProcessRefusedCount`): their segments
 /// cannot be written into the rules, or they hold an integer outside the 32-bit range.
-pub(crate) fn refused_count(set: &FlagSetState, shown: &InProcess) -> usize {
+pub(super) fn refused_count(set: &FlagSetState, shown: &InProcess) -> usize {
     let held = Held::now(set, Some(&shown.limits));
     let segments = set.segments.as_ref().map(|handle| &handle.0);
     let mut inliner = segments.map(|segments| Inliner::new(segments, &held, &shown.limits));
@@ -699,7 +699,7 @@ struct Made {
 
 /// The [`FlagSetState::awaitable`] of a published flag set. A copy, which may be changed, has none.
 #[derive(Debug, Default)]
-pub(crate) struct Awaited(OnceLock<Box<[(SegmentsHandle, String)]>>);
+pub(super) struct Awaited(OnceLock<Box<[(SegmentsHandle, String)]>>);
 
 impl Clone for Awaited {
     fn clone(&self) -> Self {
@@ -740,7 +740,7 @@ impl<T> Drop for Landing<T> {
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::inprocess::Builds;
+/// use semaffore_core::Builds;
 ///
 /// # #[tokio::main(flavor = "current_thread")]
 /// # async fn main() {
@@ -849,7 +849,7 @@ struct Kept {
 /// What the first request made of a flag set. A clone starts empty (it may be changed before it is published), and it is
 /// no part of what makes two flag sets equal. The loader shares it with the next snapshot when the content is the same.
 #[derive(Debug, Default)]
-pub(crate) struct InProcessForms(Arc<Kept>);
+pub(super) struct InProcessForms(Arc<Kept>);
 
 impl InProcessForms {
     /// The same forms, for a flag set of the same content.
@@ -989,8 +989,8 @@ impl FlagSetState {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::rulefail::RuleFailureLog;
-    /// use semaffore_core::state::FlagSetState;
+    /// use semaffore_core::RuleFailureLog;
+    /// use semaffore_core::FlagSetState;
     ///
     /// let set = FlagSetState::shared(
     ///     "a".to_owned(),
@@ -1025,9 +1025,9 @@ impl FlagSetState {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::inprocess::InProcess;
-    /// use semaffore_core::rulefail::RuleFailureLog;
-    /// use semaffore_core::state::FlagSetState;
+    /// use semaffore_core::InProcess;
+    /// use semaffore_core::RuleFailureLog;
+    /// use semaffore_core::FlagSetState;
     ///
     /// let set = FlagSetState::shared(
     ///     "a".to_owned(),
@@ -1068,9 +1068,9 @@ impl FlagSetState {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::inprocess::Builds;
-    /// use semaffore_core::rulefail::RuleFailureLog;
-    /// use semaffore_core::state::FlagSetState;
+    /// use semaffore_core::Builds;
+    /// use semaffore_core::RuleFailureLog;
+    /// use semaffore_core::FlagSetState;
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
@@ -1114,9 +1114,9 @@ impl FlagSetState {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::inprocess::{Builds, InProcess};
-    /// use semaffore_core::rulefail::RuleFailureLog;
-    /// use semaffore_core::state::FlagSetState;
+    /// use semaffore_core::{Builds, InProcess};
+    /// use semaffore_core::RuleFailureLog;
+    /// use semaffore_core::FlagSetState;
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {
@@ -1211,8 +1211,8 @@ impl FlagSetState {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::rulefail::RuleFailureLog;
-    /// use semaffore_core::state::FlagSetState;
+    /// use semaffore_core::RuleFailureLog;
+    /// use semaffore_core::FlagSetState;
     ///
     /// let set = FlagSetState::shared(
     ///     "a".to_owned(),

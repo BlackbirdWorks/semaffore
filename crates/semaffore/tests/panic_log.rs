@@ -3,7 +3,7 @@
 
 use base64::Engine as _;
 use semaffore::app::log_panics;
-use semaffore_core::guard::guarded_call;
+use semaffore_core::guarded_call;
 use semaffore_testhelpers::capture_logs;
 
 /// `marker-in-the-panic-text`: stands for request or file content that a panic text could hold.

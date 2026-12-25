@@ -5,15 +5,15 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use semaffore_config::Bootstrap;
-use semaffore_core::changes::{ChangeFeed, Transport};
-use semaffore_core::guard::{guarded, guarded_call};
-use semaffore_core::inprocess::InProcess;
-use semaffore_core::poll::{TimerWaiter, Waiter};
-use semaffore_core::ratelimit::Monotonic;
-use semaffore_core::scheduled::{SCHEDULE_TICK, Schedule};
-use semaffore_core::segments::ConnStates;
-use semaffore_core::state::Registry;
-use semaffore_core::trace::{Attr, Component, SharedTracer, SpanEnd};
+use semaffore_core::ConnStates;
+use semaffore_core::InProcess;
+use semaffore_core::Monotonic;
+use semaffore_core::Registry;
+use semaffore_core::{Attr, Component, SharedTracer, SpanEnd};
+use semaffore_core::{ChangeFeed, Transport};
+use semaffore_core::{SCHEDULE_TICK, ScheduleTicks};
+use semaffore_core::{TimerWaiter, Waiter};
+use semaffore_core::{guarded, guarded_call};
 use semaffore_eval::Clock;
 use semaffore_http::Settings;
 use semaffore_http::{Advertised, SseSettings};
@@ -222,7 +222,7 @@ async fn retell(
 
 /// semaphore `runSchedule`: the first tick runs at once, and only a tick that found a change has a span.
 async fn tick(served: Served, mut stopped: watch::Receiver<bool>) {
-    let mut schedule = Schedule::default();
+    let mut schedule = ScheduleTicks::default();
     loop {
         let now = served.clock.now();
         let tracer = served.tracer.as_ref();
@@ -238,14 +238,14 @@ async fn tick(served: Served, mut stopped: watch::Receiver<bool>) {
 ///
 /// ```
 /// use semaffore::streaming::tick_once;
-/// use semaffore_core::scheduled::Schedule;
-/// use semaffore_core::state::Registry;
+/// use semaffore_core::ScheduleTicks;
+/// use semaffore_core::Registry;
 ///
 /// let now = jiff::Timestamp::UNIX_EPOCH;
-/// tick_once(&mut Schedule::default(), &Registry::new(), now, None);
+/// tick_once(&mut ScheduleTicks::default(), &Registry::new(), now, None);
 /// ```
 pub fn tick_once(
-    schedule: &mut Schedule,
+    schedule: &mut ScheduleTicks,
     registry: &Registry,
     now: Timestamp,
     tracer: Option<&SharedTracer>,

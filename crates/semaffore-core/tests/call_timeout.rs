@@ -6,12 +6,12 @@ use std::future::pending;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use semaffore_core::poll::{Class, Waiter};
-use semaffore_core::segments::{
+use semaffore_core::BoxFuture;
+use semaffore_core::Trace;
+use semaffore_core::{
     CallBound, Command, ConnStates, MetaRead, Reply, SegmentSetup, Store, StoreError,
 };
-use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::Trace;
+use semaffore_core::{Class, Waiter};
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::ManualTicker;
@@ -101,7 +101,7 @@ async fn a_lookup_on_a_silent_store_ends_at_the_call_timeout_and_follows_on_erro
             clock: Arc::new(ManualTicker::default()),
             lru: None,
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
         };
         let yaml = format!(
             "segments:\n  - {{name: s, connection: a, mode: lookup, onError: {}, lru: {{hold: false}}}}\n",
@@ -196,7 +196,7 @@ async fn a_timeout_of_any_command_is_the_timeout_of_the_call() {
             clock: Arc::new(ManualTicker::default()),
             lru: None,
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
         };
         let yaml = "segments:\n  - {name: s, connection: a, mode: lookup, lru: {hold: false}}\n  - {name: t, connection: a, mode: lookup, lru: {hold: false}}\n";
         let segments = setup.build(

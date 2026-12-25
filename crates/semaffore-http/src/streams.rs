@@ -15,7 +15,7 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
-use semaffore_core::state::{KeyId, Registry, Snapshot};
+use semaffore_core::{KeyId, Registry, Snapshot};
 use semaffore_stream::hub::Hub;
 use semaffore_stream::limiter::{
     Caller, Limiter, PerReason, PerTransport, Reason, Slot, Transport,
@@ -218,7 +218,7 @@ impl StreamGate {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_core::Monotonic;
     /// use semaffore_http::StreamGate;
     /// use semaffore_stream::limiter::{Caps, Limiter, Transport, random_jitter};
     ///

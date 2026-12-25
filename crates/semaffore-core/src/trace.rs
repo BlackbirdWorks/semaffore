@@ -30,7 +30,7 @@ impl Component {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::trace::Component;
+    /// use semaffore_core::Component;
     ///
     /// assert_eq!(Component::FlagSource.name(), "flagsource");
     /// assert_eq!(Component::Exporter.name(), "exporter");
@@ -62,7 +62,7 @@ impl SpanLink {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::trace::SpanLink;
+    /// use semaffore_core::SpanLink;
     ///
     /// assert!(SpanLink::new([0; 16], [1; 8], 1).is_none());
     /// assert!(SpanLink::new([1; 16], [0; 8], 1).is_none());
@@ -236,7 +236,7 @@ impl Trace {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::trace::{SpanKind, Trace};
+    /// use semaffore_core::{SpanKind, Trace};
     ///
     /// let trace = Trace::off();
     /// assert!(!trace.is_on());
@@ -381,7 +381,7 @@ pub type SharedTracer = Arc<dyn Tracer>;
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::trace::PassTrace;
+/// use semaffore_core::PassTrace;
 ///
 /// assert!(!PassTrace::default().current().is_on());
 /// ```
@@ -405,7 +405,7 @@ fn pass_task() -> Option<tokio::task::Id> {
 }
 
 /// `work`, for a task of its own, still under the pass of the task that calls this.
-pub(crate) fn of_this_pass<F: Future>(work: F) -> impl Future<Output = F::Output> {
+pub(super) fn of_this_pass<F: Future>(work: F) -> impl Future<Output = F::Output> {
     PASS_TASK.scope(pass_task(), work)
 }
 
@@ -417,8 +417,8 @@ impl PassTrace {
     /// A handle of its own whose calls are told to `calls`: its stores are timed, and no pass is followed.
     ///
     /// ```
-    /// use semaffore_core::calls::Calls;
-    /// use semaffore_core::trace::PassTrace;
+    /// use semaffore_core::Calls;
+    /// use semaffore_core::PassTrace;
     ///
     /// assert!(PassTrace::timed_by(Calls::default()).calls().timer().is_none());
     /// ```
@@ -447,7 +447,7 @@ impl PassTrace {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::trace::PassTrace;
+    /// use semaffore_core::PassTrace;
     ///
     /// assert!(!PassTrace::default().current_segments().is_on());
     /// ```
@@ -624,7 +624,7 @@ impl BackgroundSpan {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::trace::{BackgroundSpan, Component};
+    /// use semaffore_core::{BackgroundSpan, Component};
     ///
     /// let span = BackgroundSpan::start(None, Component::Exporter, "flush", "flush failed");
     /// assert!(!span.is_recording());
@@ -688,7 +688,7 @@ impl BackgroundSpan {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::trace::{BackgroundSpan, Component};
+    /// use semaffore_core::{BackgroundSpan, Component};
     ///
     /// let span = BackgroundSpan::start(None, Component::FlagSource, "poll", "incomplete");
     /// span.finish_failed("failed");
@@ -721,9 +721,6 @@ impl Drop for BackgroundSpan {
     }
 }
 
-/// The name of the `tracing` span that [`ids_span`] makes.
-pub const IDS_SPAN: &str = "trace_ids";
-
 /// The `tracing` span that gives the log lines of a request, a flush or a check their `trace_id` and `span_id` (Go takes
 /// them from the context of the line). [`tracing::Span::none`] without a link.
 ///
@@ -731,7 +728,7 @@ pub const IDS_SPAN: &str = "trace_ids";
 /// `tracing::Instrument`, which enters it for each poll and for the drop.
 ///
 /// ```
-/// use semaffore_core::trace::{SpanLink, ids_span};
+/// use semaffore_core::{SpanLink, ids_span};
 ///
 /// assert!(ids_span(None).is_none());
 /// let _span = ids_span(SpanLink::new([1; 16], [2; 8], 1));

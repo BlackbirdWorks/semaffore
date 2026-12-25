@@ -200,13 +200,13 @@ Rules of this section are facts about the repository unless marked "from now on"
 meet the rule yet and new and changed code must.
 
 - **Injectable everything a test must control.** Time: `semaffore_eval::Clock` (evaluation time, UTC; `WallClock` in
-  `app.rs`, `FixedClock` in the tests), `semaffore_core::segments::Ticker` (`ManualTicker`),
-  `semaffore_core::ratelimit::Elapsed` (`Monotonic`), and waiting: `semaffore_core::poll::Waiter` (`TimerWaiter`,
+  `app.rs`, `FixedClock` in the tests), `semaffore_core::Ticker` (`ManualTicker`),
+  `semaffore_core::Elapsed` (`Monotonic`), and waiting: `semaffore_core::Waiter` (`TimerWaiter`,
   `ManualWaiter`). The doubles live in `crates/semaffore-testhelpers`. Randomness (`Spread` seed) and the stores are
   passed in. Network: a test listens on port 0 and reads the assigned address; a container on the host network gets a
   port from `semaffore_testhelpers::free_port`. No test calls `std::env::set_var` (none does today). From now on: the
   environment and the roots of the file system are passed in as values and not read as globals (`main.rs` is the edge
-  that reads it and hands a `semaffore_core::secret::Lookup` down; `slow_factor` is the edge of the test harness, which
+  that reads it and hands a `semaffore_core::Lookup` down; `slow_factor` is the edge of the test harness, which
   has no `main`, and `slow_factor_from` takes a lookup). No sleeps: see the next bullet.
 - **No sleeps in tests, only waits on the resource.** A test never waits a fixed time for something to happen: machines
   differ in speed, and a sleep tuned to one fails on another. Wait for the event itself: a readiness signal or watch

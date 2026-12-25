@@ -15,7 +15,7 @@ mod rows {
     use axum::http::{HeaderName, HeaderValue, StatusCode, header};
     use http_body_util::BodyExt;
     use proptest::prelude::*;
-    use semaffore_core::state::{Registry, Snapshot, Status};
+    use semaffore_core::{Registry, Snapshot, Status};
     use semaffore_eval::Queries;
     use semaffore_http::Target;
     use semaffore_http::{AppState, Settings, router};

@@ -10,8 +10,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use proptest::prelude::{Just, Strategy, any, prop, prop_oneof};
 use proptest::test_runner::{Config, TestCaseError, TestRunner};
-use semaffore_core::cache::{Clock, ObjectRecord, SetRecord, SnapshotCache, set_id};
-use semaffore_core::text::hex;
+use semaffore_core::hex;
+use semaffore_core::{Clock, ObjectRecord, SetRecord, SnapshotCache, set_id};
 use semaffore_file::StateDir;
 use sha2::{Digest as _, Sha256};
 

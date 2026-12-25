@@ -5,7 +5,7 @@ use std::io::Write;
 use std::sync::Arc;
 
 use semaffore_config::LogFormat;
-use semaffore_core::state::LineDrops;
+use semaffore_core::LineDrops;
 use tracing::Subscriber;
 use tracing_appender::non_blocking::{ErrorCounter, NonBlocking, NonBlockingBuilder, WorkerGuard};
 use tracing_subscriber::Layer;

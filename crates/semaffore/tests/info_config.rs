@@ -12,14 +12,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use jiff::Timestamp;
 use semaffore_config::ApiKey;
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
-use semaffore_core::ratelimit::{Elapsed, Limit, Limited};
-use semaffore_core::report::RequestLimit;
-use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store, SystemTicker};
-use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
-use semaffore_core::state::{Registry, Status};
-use semaffore_core::trace::Trace;
+use semaffore_core::RequestLimit;
+use semaffore_core::Trace;
+use semaffore_core::{BoxFuture, Object, ObjectInfo, Source, SourceError};
+use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store, SystemTicker};
+use semaffore_core::{Elapsed, Limit, Limited};
+use semaffore_core::{Loader, LoaderConfig, SetSource};
+use semaffore_core::{PollSettings, Schedule, Spread, Waiter, run_lanes};
+use semaffore_core::{Registry, Status};
 use semaffore_eval::Clock;
 use semaffore_file::FileSource;
 use semaffore_http::{AppState, Settings, ops_router, router};
@@ -167,7 +167,7 @@ fn no_stores() -> SegmentSetup {
         clock: Arc::new(SystemTicker::start()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
         states: ConnStates::default(),
         call: CallBound::default(),
     }
@@ -940,7 +940,7 @@ async fn config_after(
         clock: Arc::new(SystemTicker::start()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
         states: ConnStates::default(),
         call: CallBound::default(),
     };

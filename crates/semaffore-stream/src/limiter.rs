@@ -15,8 +15,8 @@ use std::time::Duration;
 use dashmap::DashMap;
 use dashmap::mapref::entry::Entry;
 use semaffore_config::Streams;
-use semaffore_core::poll::{Spread, Waiter};
-use semaffore_core::ratelimit::Elapsed;
+use semaffore_core::Elapsed;
+use semaffore_core::{Spread, Waiter};
 use tokio::sync::Notify;
 
 /// The shortest time between two log lines about refused streams.
@@ -253,7 +253,7 @@ impl End {
 /// ```
 /// use std::sync::Arc;
 ///
-/// use semaffore_core::ratelimit::Monotonic;
+/// use semaffore_core::Monotonic;
 /// use semaffore_stream::limiter::{Caller, Caps, Limiter, Reason, Transport, random_jitter};
 ///
 /// let caps = Caps { max: Some(1), ..Caps::default() };
@@ -562,9 +562,9 @@ impl Limiter {
     /// use std::sync::Arc;
     /// use std::time::Duration;
     ///
-    /// use semaffore_core::poll::Waiter;
-    /// use semaffore_core::ratelimit::Monotonic;
-    /// use semaffore_core::source::BoxFuture;
+    /// use semaffore_core::Waiter;
+    /// use semaffore_core::Monotonic;
+    /// use semaffore_core::BoxFuture;
     /// use semaffore_stream::limiter::{Caller, Caps, Limiter, Reason, Transport, random_jitter};
     ///
     /// // a waiter that does not wait; the relay gives `TimerWaiter`
@@ -617,7 +617,7 @@ impl Limiter {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_core::Monotonic;
     /// use semaffore_stream::limiter::{Caller, Caps, Limiter, Transport, random_jitter};
     ///
     /// let clock = Arc::new(Monotonic::start());
@@ -654,7 +654,7 @@ fn nanos(duration: Duration) -> u64 {
 /// ```
 /// use std::sync::Arc;
 ///
-/// use semaffore_core::ratelimit::Monotonic;
+/// use semaffore_core::Monotonic;
 /// use semaffore_stream::limiter::{Caller, Caps, Limiter, Transport, random_jitter};
 ///
 /// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();

@@ -2,7 +2,7 @@
 
 use semaffore::wire::{Parts, WireError};
 use semaffore_config::Bootstrap;
-use semaffore_core::secret::Lookup;
+use semaffore_core::Lookup;
 
 /// The parts of a relay from a bootstrap file, with no tracer.
 ///

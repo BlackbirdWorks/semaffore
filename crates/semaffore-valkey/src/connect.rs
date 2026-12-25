@@ -6,9 +6,9 @@ use glide::{
     GlideClusterClientConfiguration, GlideError, ReadFrom, ServerCredentials, TlsConfig,
 };
 use semaffore_config::ValkeyConnection;
-use semaffore_core::poll::{TimerWaiter, Waiter};
-use semaffore_core::secret::Lookup;
-use semaffore_core::trace::{PassTrace, SharedTracer};
+use semaffore_core::Lookup;
+use semaffore_core::{PassTrace, SharedTracer};
+use semaffore_core::{TimerWaiter, Waiter};
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -110,7 +110,7 @@ impl GlideOptions {
 ///
 /// ```
 /// use std::sync::Arc;
-/// use semaffore_core::poll::TimerWaiter;
+/// use semaffore_core::TimerWaiter;
 /// use semaffore_valkey::{GlideOptions, RetryWaiter};
 ///
 /// let options = GlideOptions {
@@ -161,8 +161,8 @@ fn is_info_refused(err: &GlideError) -> bool {
 }
 
 /// What the connection is, for the text of a failed start: the addresses as the bootstrap file gives them.
-fn target_of(conn: &ValkeyConnection, dial_bound: Duration) -> semaffore_core::poll::Target {
-    semaffore_core::poll::Target {
+fn target_of(conn: &ValkeyConnection, dial_bound: Duration) -> semaffore_core::Target {
+    semaffore_core::Target {
         kind: "valkey",
         endpoint: conn.addresses.join(","),
         dial_bound,
@@ -518,7 +518,7 @@ impl ValkeyStore {
         if conn.password.is_none() {
             return Ok(None);
         }
-        let password = semaffore_core::secret::resolve_secret_with(conn.password.as_ref(), var)
+        let password = semaffore_core::resolve_secret_with(conn.password.as_ref(), var)
             .await
             .ok()
             .flatten()

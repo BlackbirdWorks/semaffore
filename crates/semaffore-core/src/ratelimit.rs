@@ -13,7 +13,7 @@ use tokio::time::Instant;
 use crate::source::{BoxFuture, FolderPage, Object, ObjectInfo, Source, SourceError};
 
 /// The text of the failure of a refused request.
-pub const REFUSED: &str = "request rate limit reached";
+pub(super) const REFUSED: &str = "request rate limit reached";
 
 /// A monotonic clock: the time since some fixed start.
 pub trait Elapsed: Send + Sync {

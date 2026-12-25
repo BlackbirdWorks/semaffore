@@ -6,7 +6,7 @@
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
 use semaffore_config::Layout;
-use semaffore_core::segments::{Normalize, default_key, meta_key, normalize_id};
+use semaffore_core::{Normalize, default_key, meta_key, normalize_id};
 
 /// The characters of a segment name, as the segments file allows them.
 const NAME_CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789_-";

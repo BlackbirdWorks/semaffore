@@ -49,7 +49,7 @@ fn hash_entry(name: &str, value: u64) -> u64 {
 
 /// The sum of a flag set, made once. A copy of a flag set, which may be changed, has none.
 #[derive(Debug, Default)]
-pub(crate) struct ContentSum(OnceLock<u64>);
+pub(super) struct ContentSum(OnceLock<u64>);
 
 impl Clone for ContentSum {
     fn clone(&self) -> Self {
@@ -377,7 +377,7 @@ pub trait ChangeSink: fmt::Debug + Send + Sync {
 }
 
 /// Tell `sink` what `current` changed. The number of the flag sets that were compared flag by flag.
-pub(crate) fn tell(sink: &dyn ChangeSink, previous: &Snapshot, current: &Snapshot) -> u64 {
+pub(super) fn tell(sink: &dyn ChangeSink, previous: &Snapshot, current: &Snapshot) -> u64 {
     sink.revalidate(current);
     if !sink.is_listening() {
         return 0;
@@ -425,7 +425,7 @@ pub(crate) fn tell(sink: &dyn ChangeSink, previous: &Snapshot, current: &Snapsho
 
 /// Offer `sink` one change for each flag set of `current` where a flag is served differently at `now` than at `from`.
 /// The number of those flag sets.
-pub(crate) fn tell_dated(
+pub(super) fn tell_dated(
     sink: &dyn ChangeSink,
     current: &Snapshot,
     from: i128,
@@ -597,8 +597,8 @@ impl Lane {
 /// ```
 /// use std::sync::Arc;
 ///
-/// use semaffore_core::changes::{ChangeFeed, Transport};
-/// use semaffore_core::state::Registry;
+/// use semaffore_core::{ChangeFeed, Transport};
+/// use semaffore_core::Registry;
 ///
 /// let (registry, feed) = (Registry::new(), Arc::new(ChangeFeed::new()));
 /// registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
@@ -699,7 +699,7 @@ impl ChangeLane {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::changes::{ChangeFeed, Transport};
+    /// use semaffore_core::{ChangeFeed, Transport};
     ///
     /// let mut lane = ChangeFeed::new().subscribe(Transport::WebSocket);
     /// let runtime = tokio::runtime::Builder::new_current_thread().build()?;
@@ -721,7 +721,7 @@ impl ChangeLane {
     /// left out: the changes after it are still told.
     ///
     /// ```
-    /// use semaffore_core::changes::{ChangeFeed, Transport};
+    /// use semaffore_core::{ChangeFeed, Transport};
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {

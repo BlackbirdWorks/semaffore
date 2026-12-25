@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
-use semaffore_core::ratelimit::Monotonic;
+use semaffore_core::Monotonic;
 use semaffore_otel::{
     RuntimeMetrics, Settings, StreamCounts, TransportCounts, Variables, WebSocketCounts,
 };

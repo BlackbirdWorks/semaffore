@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use semaffore_config::Connection;
-use semaffore_core::source::Source;
+use semaffore_core::Source;
 use semaffore_s3::S3Source;
 use semaffore_testhelpers::{FLAG_CONNECTION, FLAG_SECTION};
 use semaffore_valkey::{GlideOptions, ValkeyStore};
@@ -413,9 +413,9 @@ fn an_otlp_partial_success_text_of_the_collector_is_not_logged() {
         variables: semaffore_otel::Variables::default(),
     };
     let tracer = semaffore_otel::OtelTracer::otlp(&settings).unwrap();
-    drop(semaffore_core::trace::Tracer::background(
+    drop(semaffore_core::Tracer::background(
         &tracer,
-        semaffore_core::trace::Component::FlagSource,
+        semaffore_core::Component::FlagSource,
         "poll",
     ));
     tracer

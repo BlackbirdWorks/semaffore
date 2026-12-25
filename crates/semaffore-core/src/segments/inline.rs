@@ -32,7 +32,7 @@ impl Segments {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use semaffore_core::segments::{Segments, SystemTicker};
+    /// use semaffore_core::{Segments, SystemTicker};
     ///
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// assert_eq!(segments.member_lists(), 0);
@@ -49,7 +49,7 @@ impl Segments {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use semaffore_core::segments::{Segments, SystemTicker};
+    /// use semaffore_core::{Segments, SystemTicker};
     ///
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// assert_eq!(segments.member_generations(), 0);

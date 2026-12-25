@@ -12,17 +12,15 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use semaffore_config::ApiKey;
-use semaffore_core::cache::set_id;
-use semaffore_core::lanes::{
-    Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listing, RestoredLane,
-};
-use semaffore_core::loader::SetSource;
-use semaffore_core::report::{IncompleteSource, LoadReport, PlaceReport};
-use semaffore_core::segments::{
+use semaffore_core::SetSource;
+use semaffore_core::set_id;
+use semaffore_core::{
     CallBound, ConnStates, Due, MetaRead, Normalize, SdkMeta, SegmentSetup, Store, WriterHints,
     meta_key,
 };
-use semaffore_core::state::{LineDrops, Registry, SegmentsHandle, Status};
+use semaffore_core::{Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listing, RestoredLane};
+use semaffore_core::{IncompleteSource, LoadReport, PlaceReport};
+use semaffore_core::{LineDrops, Registry, SegmentsHandle, Status};
 use semaffore_eval::{Queries, RuleCost, RuleFailure, RuleKind};
 use semaffore_http::{AppState, Settings, ops_router};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
@@ -100,13 +98,13 @@ fn entry(name: &str, key: &str) -> LaneEntry {
 
 fn answer(entries: Vec<LaneEntry>) -> LaneOut {
     LaneOut {
-        listed: semaffore_core::lanes::Listed::Nothing,
+        listed: semaffore_core::Listed::Nothing,
         entries: entries.into_iter().map(Arc::new).collect(),
         modified: BTreeMap::new(),
         unread: false,
         degraded: false,
         incomplete: false,
-        missed: semaffore_core::lanes::Missed::Place,
+        missed: semaffore_core::Missed::Place,
         coverage: Coverage::All,
         listing: Listing::Read,
         set_files: None,

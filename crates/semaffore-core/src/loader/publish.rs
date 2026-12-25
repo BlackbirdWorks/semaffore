@@ -144,8 +144,8 @@ impl Loader {
     /// use std::sync::Arc;
     /// use std::sync::atomic::AtomicBool;
     ///
-    /// use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_core::{Loader, LoaderConfig, SetSource};
+    /// use semaffore_core::{Registry, Status};
     ///
     /// let cfg = LoaderConfig {
     ///     unusable: BTreeMap::new(),
@@ -276,8 +276,8 @@ impl Loader {
     /// use std::collections::BTreeMap;
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::loader::{Loader, LoaderConfig};
-    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_core::{Loader, LoaderConfig};
+    /// use semaffore_core::{Registry, Status};
     ///
     /// let cfg = LoaderConfig {
     ///     unusable: BTreeMap::default(),

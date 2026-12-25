@@ -1,9 +1,9 @@
 //! Shutdown: the bounds, the join of the tasks and the hard stop.
 
-use semaffore_core::flush::Flusher;
-use semaffore_core::inprocess::Builds;
-use semaffore_core::poll::{Awaited, Waiter};
-use semaffore_core::state::{START_CUT, Status};
+use semaffore_core::Builds;
+use semaffore_core::Flusher;
+use semaffore_core::{Awaited, Waiter};
+use semaffore_core::{START_CUT, Status};
 use semaffore_http::VERSION;
 use semaffore_stream::limiter::Limiter;
 use std::sync::{Arc, OnceLock};
@@ -181,7 +181,7 @@ pub async fn cut_by_hard_stop<T>(
 /// use std::time::Duration;
 ///
 /// use semaffore::app::drain_delay;
-/// use semaffore_core::poll::TimerWaiter;
+/// use semaffore_core::TimerWaiter;
 ///
 /// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
 /// # runtime.block_on(async {
@@ -473,8 +473,8 @@ fn end_at_bound(status: &Status, deadline: Duration) -> Result<(), RunError> {
 /// use std::time::Duration;
 ///
 /// use semaffore::app::start_watchdog;
-/// use semaffore_core::poll::TimerWaiter;
-/// use semaffore_core::state::Status;
+/// use semaffore_core::TimerWaiter;
+/// use semaffore_core::Status;
 ///
 /// let (_stop, signal) = tokio::sync::watch::channel(false);
 /// let watchdog = start_watchdog(Arc::new(Status::new()), signal, Duration::from_secs(30), &TimerWaiter);

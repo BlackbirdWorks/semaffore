@@ -1,6 +1,6 @@
 //! Whether the lookups run in `MULTI`/`EXEC`, and the schedule on which a refused transaction is tried again.
 
-use semaffore_core::trace::Component;
+use semaffore_core::Component;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;

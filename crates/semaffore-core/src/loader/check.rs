@@ -164,8 +164,8 @@ impl Loader {
     /// ```
     /// use std::collections::BTreeMap;
     /// use std::sync::Arc;
-    /// use semaffore_core::loader::{Loader, LoaderConfig};
-    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_core::{Loader, LoaderConfig};
+    /// use semaffore_core::{Registry, Status};
     ///
     /// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
     /// let mut loader = Loader::new(

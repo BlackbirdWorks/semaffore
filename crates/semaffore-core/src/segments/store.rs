@@ -70,7 +70,7 @@ impl SdkMeta {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::segments::SdkMeta;
+    /// use semaffore_core::SdkMeta;
     ///
     /// let meta = SdkMeta {
     ///     version: Some(3),
@@ -194,7 +194,7 @@ impl InitError {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::segments::InitError;
+    /// use semaffore_core::InitError;
     ///
     /// assert_eq!(InitError::Unanswered.log_text("valkey"), "valkey segment: store unavailable");
     /// ```

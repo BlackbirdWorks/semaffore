@@ -327,8 +327,8 @@ impl Loader {
     /// use std::sync::Arc;
     /// use std::sync::atomic::AtomicBool;
     ///
-    /// use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-    /// use semaffore_core::state::{Readiness, Registry, Status};
+    /// use semaffore_core::{Loader, LoaderConfig, SetSource};
+    /// use semaffore_core::{Readiness, Registry, Status};
     ///
     /// // a connection that does not exist: the pass of its lane fails and the relay is not ready
     /// let cfg = LoaderConfig {

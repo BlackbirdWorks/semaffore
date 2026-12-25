@@ -38,7 +38,7 @@ impl SegmentLookup for Unprovided {
 }
 
 /// One value for each segments object, in the order they were first named.
-pub(crate) struct Groups<T> {
+pub(super) struct Groups<T> {
     list: Vec<(Arc<Segments>, T)>,
     /// The place in `list` by the address of the object; filled from the second object on, as one needs no search.
     at: HashMap<usize, usize>,
@@ -264,8 +264,8 @@ pub async fn evaluate_one_in<'a>(
 /// ```
 /// use std::sync::Arc;
 /// use std::sync::atomic::AtomicU64;
-/// use semaffore_core::evaluation::evaluate_entry_in;
-/// use semaffore_core::trace::{SpanKind, Trace};
+/// use semaffore_core::evaluate_entry_in;
+/// use semaffore_core::{SpanKind, Trace};
 /// use semaffore_eval::{Context, Queries};
 /// use semaffore_testhelpers::FixedClock;
 ///

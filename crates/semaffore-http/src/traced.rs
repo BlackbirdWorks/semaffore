@@ -23,7 +23,7 @@ use axum::http::{Version, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use percent_encoding::percent_decode_str;
-use semaffore_core::trace::{ServerStart, SharedTracer, Span, SpanEnd};
+use semaffore_core::{ServerStart, SharedTracer, Span, SpanEnd};
 use tower_service::Service;
 
 /// The most bytes of a path or a host that a span carries (Go `requestlog.MaxFieldBytes`).

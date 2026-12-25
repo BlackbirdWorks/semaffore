@@ -7,12 +7,12 @@ use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use semaffore_core::poll::{Class, TimerWaiter};
-use semaffore_core::segments::{
+use semaffore_core::BoxFuture;
+use semaffore_core::Trace;
+use semaffore_core::{
     CallBound, Command, ConnStates, Prefetched, Reply, SegmentSetup, Segments, Store, StoreError,
 };
-use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::Trace;
+use semaffore_core::{Class, TimerWaiter};
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::ManualTicker;
@@ -85,7 +85,7 @@ fn gated() -> (Arc<Gated>, Segments) {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
         states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
     };
@@ -239,7 +239,7 @@ async fn a_partial_answer_reaches_every_waiter_and_fails_only_its_unanswered_seg
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
         states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
     };
@@ -290,7 +290,7 @@ async fn a_hung_store_does_not_delay_a_waiter_on_a_healthy_one() {
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
         states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
     };

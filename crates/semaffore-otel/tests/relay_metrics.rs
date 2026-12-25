@@ -10,17 +10,17 @@ use jiff::Timestamp;
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ScopeMetrics};
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
-use semaffore_core::calls::Call;
-use semaffore_core::flush::{FlushSettings, Flusher};
-use semaffore_core::report::{LoadReport, SetReport, SourceReport};
-use semaffore_core::rulefail::MAX_FLAG_SERIES;
-use semaffore_core::segments::{
+use semaffore_core::MAX_FLAG_SERIES;
+use semaffore_core::TimedCall;
+use semaffore_core::Trace;
+use semaffore_core::{
     CallBound, ConnStates, Due, LookupSpec, MetaRead, Normalize, PassLines, SegmentSetup, Segments,
     Store, Stores,
 };
-use semaffore_core::state::{FlagSetState, LineDrops, Registry, SegmentsHandle, Snapshot, Status};
-use semaffore_core::trace::Trace;
-use semaffore_core::usage::{UsageError, UsageLedger};
+use semaffore_core::{FlagSetState, LineDrops, Registry, SegmentsHandle, Snapshot, Status};
+use semaffore_core::{FlushSettings, Flusher};
+use semaffore_core::{LoadReport, SetReport, SourceReport};
+use semaffore_core::{UsageError, UsageLedger};
 use semaffore_eval::{Clock, RuleFailure};
 use semaffore_otel::{RuntimeMetrics, Settings, Variables};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, MemoryUsageSink};
@@ -266,7 +266,7 @@ async fn the_calls_to_the_stores_are_timed() {
     .unwrap();
     let timer = metrics.call_timer();
     let took = Duration::from_millis(3);
-    let http = |status| Call::Http {
+    let http = |status| TimedCall::Http {
         method: "GET",
         status,
         scheme: "https",
@@ -275,8 +275,8 @@ async fn the_calls_to_the_stores_are_timed() {
     };
     timer.ran(&http(Some(200)), took);
     timer.ran(&http(None), took);
-    timer.ran(&Call::Command { failed: false }, took);
-    timer.ran(&Call::Command { failed: true }, took);
+    timer.ran(&TimedCall::Command { failed: false }, took);
+    timer.ran(&TimedCall::Command { failed: true }, took);
     metrics.meter_provider().force_flush().unwrap();
     let mut got = BTreeMap::new();
     for batch in exporter.get_finished_metrics().unwrap() {
@@ -469,7 +469,7 @@ async fn the_segments_in_an_unsupported_format_are_counted_by_connection() {
         ("read again", None, 0),
     ] {
         for name in ["snap", "look"] {
-            let key = semaffore_core::segments::meta_key("", name);
+            let key = semaffore_core::meta_key("", name);
             match &meta {
                 Some(meta) => store.put_meta(&key, meta.clone()),
                 None => store.remove_meta(&key),

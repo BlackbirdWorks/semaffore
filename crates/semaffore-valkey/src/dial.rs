@@ -28,7 +28,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, ServerName};
-use semaffore_core::poll::Class;
+use semaffore_core::Class;
 use tokio::net::TcpStream;
 
 /// The certificates the platform trusts, read once and shared.

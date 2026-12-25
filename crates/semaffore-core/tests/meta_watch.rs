@@ -11,14 +11,14 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use semaffore_core::poll::{MetaWatch, run_meta_watch};
-use semaffore_core::segments::{
+use semaffore_core::BoxFuture;
+use semaffore_core::Trace;
+use semaffore_core::{
     Command, ConnStates, FileId, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store,
     StoreError,
 };
-use semaffore_core::source::BoxFuture;
-use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
-use semaffore_core::trace::Trace;
+use semaffore_core::{MetaWatch, run_meta_watch};
+use semaffore_core::{Registry, SegmentsHandle, Snapshot};
 use semaffore_eval::Queries;
 use semaffore_rules::{SegmentLookup as _, SegmentState};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs};
@@ -33,12 +33,12 @@ fn announced(version: i64) -> MetaRead {
         updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
         members: Some(1),
         pending: false,
-        writer: semaffore_core::segments::WriterHints::default(),
+        writer: semaffore_core::WriterHints::default(),
     })
 }
 
 fn key_of(name: &str) -> String {
-    semaffore_core::segments::meta_key("", name)
+    semaffore_core::meta_key("", name)
 }
 
 /// A store whose metadata read never answers. Optionally signals when entered.
@@ -75,7 +75,7 @@ impl Store for Hangs {
 
 fn setup(stores: &[(&str, Arc<dyn Store>)], states: ConnStates) -> SegmentSetup {
     SegmentSetup {
-        call: semaffore_core::segments::CallBound::default(),
+        call: semaffore_core::CallBound::default(),
         states,
         stores: stores
             .iter()
@@ -85,7 +85,7 @@ fn setup(stores: &[(&str, Arc<dyn Store>)], states: ConnStates) -> SegmentSetup 
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     }
 }
 
@@ -392,9 +392,10 @@ async fn a_build_does_not_wait_behind_a_hanging_watcher_read() {
         Arc::clone(&handles.first().unwrap().0),
         Arc::clone(&handles.get(1).unwrap().0),
     );
-    let read = tokio::spawn(async move {
-        watch_pass(&watcher, "a", semaffore_core::segments::Due::ALL, None).await
-    });
+    let read =
+        tokio::spawn(
+            async move { watch_pass(&watcher, "a", semaffore_core::Due::ALL, None).await },
+        );
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
         .expect("the watcher must reach the store read");
@@ -740,9 +741,10 @@ async fn a_build_that_skips_the_metadata_read_pulls_no_snapshot() {
             store.entered.notified().await;
         }
         let watcher = Arc::clone(&watcher);
-        let read = tokio::spawn(async move {
-            watch_pass(&watcher, "a", semaffore_core::segments::Due::ALL, None).await
-        });
+        let read =
+            tokio::spawn(
+                async move { watch_pass(&watcher, "a", semaffore_core::Due::ALL, None).await },
+            );
         store.entered.notified().await;
         built.follow_meta().await;
         built.refresh().await;
@@ -750,7 +752,7 @@ async fn a_build_that_skips_the_metadata_read_pulls_no_snapshot() {
         let at_build = ask(&built, "sa", "dora").await;
         store.release.add_permits(10);
         read.await.unwrap();
-        watch_pass(&built, "a", semaffore_core::segments::Due::ALL, None).await;
+        watch_pass(&built, "a", semaffore_core::Due::ALL, None).await;
         let got = Got {
             pulls_at_build,
             at_build,
@@ -825,9 +827,10 @@ async fn an_answer_of_a_key_that_no_binding_follows_pulls_no_snapshot() {
             .put_meta(&key_of("sa"), MetaRead::Unsupported(Some(2)));
         let (_, handles) = registry(&setup, &[SB]);
         let busy = Arc::clone(&handles.first().unwrap().0);
-        let read = tokio::spawn(async move {
-            watch_pass(&busy, "a", semaffore_core::segments::Due::ALL, None).await
-        });
+        let read =
+            tokio::spawn(
+                async move { watch_pass(&busy, "a", semaffore_core::Due::ALL, None).await },
+            );
         store.entered.notified().await;
         let back = listing(&setup, &[("b.yaml", SA)]);
         let before = back.stats().snapshot_loads;
@@ -837,7 +840,7 @@ async fn an_answer_of_a_key_that_no_binding_follows_pulls_no_snapshot() {
         let at_return = ask(&back, "sa", "dora").await;
         store.release.add_permits(10);
         read.await.unwrap();
-        watch_pass(&back, "a", semaffore_core::segments::Due::ALL, None).await;
+        watch_pass(&back, "a", semaffore_core::Due::ALL, None).await;
         let got = Got {
             pulls_at_return,
             at_return,
@@ -881,9 +884,8 @@ async fn what_a_lookup_read_of_a_key_is_what_a_later_snapshot_pulls_by() {
     store.entered.notified().await;
     let (_, handles) = registry(&setup, &[SB]);
     let busy = Arc::clone(&handles.first().unwrap().0);
-    let read = tokio::spawn(async move {
-        watch_pass(&busy, "a", semaffore_core::segments::Due::ALL, None).await
-    });
+    let read =
+        tokio::spawn(async move { watch_pass(&busy, "a", semaffore_core::Due::ALL, None).await });
     store.entered.notified().await;
     let later = listing(&setup, &[("later.yaml", SNAPSHOT)]);
     later.follow_meta().await;

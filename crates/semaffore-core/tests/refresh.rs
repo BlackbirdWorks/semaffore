@@ -7,9 +7,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use semaffore_core::poll::Waiter;
-use semaffore_core::ratelimit::Elapsed;
-use semaffore_core::refresh::{RefreshError, Refresher};
+use semaffore_core::Elapsed;
+use semaffore_core::Waiter;
+use semaffore_core::{RefreshError, Refresher};
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_testhelpers::asked_places;
 use tokio::task::JoinHandle;
@@ -298,7 +298,7 @@ async fn checks_asked_at_once_all_end_while_the_map_is_replaced() {
 fn places(
     interval: Duration,
 ) -> (
-    Arc<semaffore_core::refresh::Places>,
+    Arc<semaffore_core::Places>,
     Arc<TestClock>,
     Arc<ManualWaiter>,
 ) {
@@ -306,7 +306,7 @@ fn places(
     let waiter = Arc::new(ManualWaiter::new());
     let clock_port: Arc<dyn Elapsed> = Arc::<TestClock>::clone(&clock);
     let waiter_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
-    let places = Arc::new(semaffore_core::refresh::Places::new(
+    let places = Arc::new(semaffore_core::Places::new(
         2,
         interval,
         &clock_port,
@@ -321,7 +321,7 @@ fn places(
 }
 
 fn ask(
-    places: &Arc<semaffore_core::refresh::Places>,
+    places: &Arc<semaffore_core::Places>,
     names: &[&str],
 ) -> JoinHandle<Result<(), RefreshError>> {
     let places = Arc::clone(places);
@@ -330,7 +330,7 @@ fn ask(
 }
 
 /// Let the loop see the asks that were made: the places that have a pass asked and not begun.
-async fn asked(places: &semaffore_core::refresh::Places, want: &[usize]) {
+async fn asked(places: &semaffore_core::Places, want: &[usize]) {
     while asked_places(places) != want {
         tokio::task::yield_now().await;
     }
@@ -449,7 +449,7 @@ impl Recording {
 }
 
 impl Waiter for Recording {
-    fn wait(&self, delay: Duration) -> semaffore_core::source::BoxFuture<'_, ()> {
+    fn wait(&self, delay: Duration) -> semaffore_core::BoxFuture<'_, ()> {
         self.delays
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -464,8 +464,8 @@ impl Waiter for Recording {
 
 /// The gate of the flag sets over two places: "a" and "c" on place 0, "b" on place 1.
 struct Gate {
-    places: Arc<semaffore_core::refresh::Places>,
-    check: Arc<semaffore_core::refresh::BoundedCheck>,
+    places: Arc<semaffore_core::Places>,
+    check: Arc<semaffore_core::BoundedCheck>,
     clock: Arc<TestClock>,
     slots: Arc<Recording>,
     place_waits: Arc<Recording>,
@@ -479,7 +479,7 @@ fn gate(interval: Duration) -> Gate {
     let bound = Arc::new(Recording::default());
     let clock_port: Arc<dyn Elapsed> = Arc::<TestClock>::clone(&clock);
     let place_port: Arc<dyn Waiter> = Arc::<Recording>::clone(&place_waits);
-    let places = Arc::new(semaffore_core::refresh::Places::new(
+    let places = Arc::new(semaffore_core::Places::new(
         2,
         SECOND,
         &clock_port,
@@ -494,7 +494,7 @@ fn gate(interval: Duration) -> Gate {
         .into_iter()
         .collect(),
     );
-    let check = Arc::new(semaffore_core::refresh::BoundedCheck::new(
+    let check = Arc::new(semaffore_core::BoundedCheck::new(
         Arc::clone(&places),
         Duration::from_secs(2),
         (
@@ -516,7 +516,7 @@ fn gate(interval: Duration) -> Gate {
 
 impl Gate {
     fn ask(&self, name: &str) -> JoinHandle<bool> {
-        use semaffore_core::refresh::ConfigCheck;
+        use semaffore_core::ConfigCheck;
         let check = Arc::clone(&self.check);
         let name = name.to_owned();
         tokio::spawn(async move { check.check_now(&name, std::slice::from_ref(&name)).await })
@@ -524,7 +524,7 @@ impl Gate {
 
     /// A check under `slot` that looks at the flag sets `names` (the merged public flag set: slot `""`).
     fn ask_slot(&self, slot: &str, names: &[&str]) -> JoinHandle<bool> {
-        use semaffore_core::refresh::ConfigCheck;
+        use semaffore_core::ConfigCheck;
         let check = Arc::clone(&self.check);
         let slot = slot.to_owned();
         let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
@@ -758,23 +758,23 @@ impl CountingSource {
         assert!(ok, "expected at least {count} listings");
     }
 
-    fn info(key: &str, text: &str) -> semaffore_core::source::ObjectInfo {
-        semaffore_core::source::ObjectInfo {
+    fn info(key: &str, text: &str) -> semaffore_core::ObjectInfo {
+        semaffore_core::ObjectInfo {
             key: key.to_owned(),
-            version: semaffore_core::source::Version::new(format!("{:x}", text.len())),
+            version: semaffore_core::Version::new(format!("{:x}", text.len())),
             size: None,
             modified: None,
         }
     }
 }
 
-impl semaffore_core::source::Source for CountingSource {
+impl semaffore_core::Source for CountingSource {
     fn list<'a>(
         &'a self,
         prefix: &'a str,
-    ) -> semaffore_core::source::BoxFuture<
+    ) -> semaffore_core::BoxFuture<
         'a,
-        Result<Vec<semaffore_core::source::ObjectInfo>, semaffore_core::source::SourceError>,
+        Result<Vec<semaffore_core::ObjectInfo>, semaffore_core::SourceError>,
     > {
         Box::pin(async move {
             if prefix == "sets/" {
@@ -795,10 +795,8 @@ impl semaffore_core::source::Source for CountingSource {
     fn read<'a>(
         &'a self,
         key: &'a str,
-    ) -> semaffore_core::source::BoxFuture<
-        'a,
-        Result<semaffore_core::source::Object, semaffore_core::source::SourceError>,
-    > {
+    ) -> semaffore_core::BoxFuture<'a, Result<semaffore_core::Object, semaffore_core::SourceError>>
+    {
         Box::pin(async move {
             let text = self
                 .files
@@ -806,10 +804,10 @@ impl semaffore_core::source::Source for CountingSource {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .get(key)
                 .cloned()
-                .ok_or(semaffore_core::source::SourceError::NotFound)?;
-            Ok(semaffore_core::source::Object {
+                .ok_or(semaffore_core::SourceError::NotFound)?;
+            Ok(semaffore_core::Object {
                 key: key.to_owned(),
-                version: semaffore_core::source::Version::new(format!("{:x}", text.len())),
+                version: semaffore_core::Version::new(format!("{:x}", text.len())),
                 body: text.into_bytes(),
                 modified: None,
             })
@@ -827,7 +825,7 @@ fn set_yaml(name: &str) -> String {
 }
 
 struct LoopRig {
-    places: Arc<semaffore_core::refresh::Places>,
+    places: Arc<semaffore_core::Places>,
     sources: Vec<Arc<CountingSource>>,
     clock: Arc<TestClock>,
     interval_waiter: Arc<ManualWaiter>,
@@ -841,18 +839,16 @@ fn start_loop(
     min_interval: Duration,
     poll_interval: Duration,
 ) -> LoopRig {
-    let registry = Arc::new(semaffore_core::state::Registry::new());
-    let status = Arc::new(semaffore_core::state::Status::new());
-    let mut source_map: std::collections::BTreeMap<
-        String,
-        Arc<dyn semaffore_core::source::Source>,
-    > = std::collections::BTreeMap::new();
+    let registry = Arc::new(semaffore_core::Registry::new());
+    let status = Arc::new(semaffore_core::Status::new());
+    let mut source_map: std::collections::BTreeMap<String, Arc<dyn semaffore_core::Source>> =
+        std::collections::BTreeMap::new();
     let mut set_sources = Vec::new();
     for (idx, src) in sources.iter().enumerate() {
         let conn = format!("c{idx}");
-        let port: Arc<dyn semaffore_core::source::Source> = Arc::<CountingSource>::clone(src);
+        let port: Arc<dyn semaffore_core::Source> = Arc::<CountingSource>::clone(src);
         source_map.insert(conn.clone(), port);
-        set_sources.push(semaffore_core::loader::SetSource {
+        set_sources.push(semaffore_core::SetSource {
             connection: conn,
             prefix: "sets/".to_owned(),
         });
@@ -863,14 +859,14 @@ fn start_loop(
     let clock_port: Arc<dyn Elapsed> = Arc::<TestClock>::clone(&clock);
     let interval_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&interval_waiter);
     let schedule_port: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&schedule_waiter);
-    let places = Arc::new(semaffore_core::refresh::Places::new(
+    let places = Arc::new(semaffore_core::Places::new(
         sources.len(),
         min_interval,
         &clock_port,
         &interval_port,
     ));
-    let loader = semaffore_core::loader::Loader::new(
-        semaffore_core::loader::LoaderConfig {
+    let loader = semaffore_core::Loader::new(
+        semaffore_core::LoaderConfig {
             set_sources,
             default_set: None,
             unusable: std::collections::BTreeMap::default(),
@@ -882,20 +878,20 @@ fn start_loop(
     .with_place_map(places.map());
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let places_for_loop = Arc::clone(&places);
-    let settings = semaffore_core::poll::PollSettings {
+    let settings = semaffore_core::PollSettings {
         interval: poll_interval,
         jitter: 0.0,
         backoff_max: poll_interval,
     };
     let task = tokio::spawn(async move {
-        let polling = semaffore_core::poll::Polling {
+        let polling = semaffore_core::Polling {
             loader,
             settings,
             waiter: schedule_port,
-            spread: semaffore_core::poll::Spread::new(1),
+            spread: semaffore_core::Spread::new(1),
             stop: stopped,
         };
-        Box::pin(semaffore_core::poll::run_refreshable(
+        Box::pin(semaffore_core::run_refreshable(
             polling,
             Some(places_for_loop),
         ))
@@ -936,57 +932,55 @@ fn start_paused_loop(
     sources: Vec<Arc<CountingSource>>,
     schedule_port: Arc<dyn Waiter>,
 ) -> (
-    Arc<semaffore_core::refresh::Places>,
+    Arc<semaffore_core::Places>,
     tokio::sync::watch::Sender<bool>,
     JoinHandle<()>,
 ) {
-    let registry = Arc::new(semaffore_core::state::Registry::new());
-    let status = Arc::new(semaffore_core::state::Status::new());
-    let mut source_map: std::collections::BTreeMap<
-        String,
-        Arc<dyn semaffore_core::source::Source>,
-    > = std::collections::BTreeMap::new();
+    let registry = Arc::new(semaffore_core::Registry::new());
+    let status = Arc::new(semaffore_core::Status::new());
+    let mut source_map: std::collections::BTreeMap<String, Arc<dyn semaffore_core::Source>> =
+        std::collections::BTreeMap::new();
     let mut set_sources = Vec::with_capacity(sources.len());
     for (idx, source) in sources.into_iter().enumerate() {
         let name = format!("c{idx}");
-        let port: Arc<dyn semaffore_core::source::Source> = source;
+        let port: Arc<dyn semaffore_core::Source> = source;
         source_map.insert(name.clone(), port);
-        set_sources.push(semaffore_core::loader::SetSource {
+        set_sources.push(semaffore_core::SetSource {
             connection: name,
             prefix: "sets/".to_owned(),
         });
     }
-    let loader_cfg = semaffore_core::loader::LoaderConfig {
+    let loader_cfg = semaffore_core::LoaderConfig {
         set_sources,
         default_set: None,
         unusable: std::collections::BTreeMap::default(),
     };
     let clock_port: Arc<dyn Elapsed> = Arc::new(PausedClock::start());
-    let timer_port: Arc<dyn Waiter> = Arc::new(semaffore_core::poll::TimerWaiter);
-    let places = Arc::new(semaffore_core::refresh::Places::new(
+    let timer_port: Arc<dyn Waiter> = Arc::new(semaffore_core::TimerWaiter);
+    let places = Arc::new(semaffore_core::Places::new(
         loader_cfg.set_sources.len(),
         Duration::ZERO,
         &clock_port,
         &timer_port,
     ));
-    let loader = semaffore_core::loader::Loader::new(loader_cfg, source_map, registry, status)
+    let loader = semaffore_core::Loader::new(loader_cfg, source_map, registry, status)
         .with_place_map(places.map());
     let (stop, stopped) = tokio::sync::watch::channel(false);
     let places_for_loop = Arc::clone(&places);
-    let settings = semaffore_core::poll::PollSettings {
+    let settings = semaffore_core::PollSettings {
         interval: SECOND,
         jitter: 0.0,
         backoff_max: SECOND,
     };
     let task = tokio::spawn(async move {
-        let polling = semaffore_core::poll::Polling {
+        let polling = semaffore_core::Polling {
             loader,
             settings,
             waiter: schedule_port,
-            spread: semaffore_core::poll::Spread::new(1),
+            spread: semaffore_core::Spread::new(1),
             stop: stopped,
         };
-        Box::pin(semaffore_core::poll::run_refreshable(
+        Box::pin(semaffore_core::run_refreshable(
             polling,
             Some(places_for_loop),
         ))
@@ -1162,7 +1156,7 @@ async fn interval_wait_ends_on_stop_in_run_refreshable() {
 }
 
 async fn run_handover_case(
-    places: &semaffore_core::refresh::Places,
+    places: &semaffore_core::Places,
     first: &CountingSource,
     second: &CountingSource,
     name: &str,
@@ -1307,7 +1301,7 @@ async fn steady_asks_for_place_a_every_100ms_do_not_starve_place_b() {
         let f_body = flag_yaml(1);
         let src_a = CountingSource::new(&[("sets/a.yaml", &a_set), ("f.yaml", &f_body)]);
         let src_b = CountingSource::new(&[("sets/b.yaml", &b_set), ("f.yaml", &f_body)]);
-        let timer_port: Arc<dyn Waiter> = Arc::new(semaffore_core::poll::TimerWaiter);
+        let timer_port: Arc<dyn Waiter> = Arc::new(semaffore_core::TimerWaiter);
         let (places, stop, task) = start_paused_loop(
             vec![
                 Arc::<CountingSource>::clone(&src_a),

@@ -11,17 +11,17 @@ use std::task::Poll;
 use crate::common_serve::serve;
 use crate::{capture, decode};
 use jiff::Timestamp;
-use semaffore_core::evaluation::evaluate_one_in;
-use semaffore_core::lanes::LaneKey;
-use semaffore_core::loader::{Loader, LoaderConfig, LoaderStats, PassReport, SetSource};
-use semaffore_core::poll::{
+use semaffore_core::Child;
+use semaffore_core::LaneKey;
+use semaffore_core::evaluate_one_in;
+use semaffore_core::{
     Awaited, CHECK_RETRY_EVERY, Check, Class, PollSettings, Polling, Spread, StartGate, Waiter,
     run_after_connections_refreshable,
 };
-use semaffore_core::segments::{SegmentSetup, Store, default_key};
-use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::state::{Readiness, Registry, Status};
-use semaffore_core::trace::Child;
+use semaffore_core::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
+use semaffore_core::{Loader, LoaderConfig, LoaderStats, PassReport, SetSource};
+use semaffore_core::{Readiness, Registry, Status};
+use semaffore_core::{SegmentSetup, Store, default_key};
 use semaffore_eval::{Clock, Context};
 use semaffore_http::{AppState, Settings, router};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
@@ -1032,21 +1032,21 @@ impl Awaited for Switch {
         })
     }
 
-    fn target(&self) -> semaffore_core::poll::Target {
+    fn target(&self) -> semaffore_core::Target {
         store_target()
     }
 }
 
-fn store_target() -> semaffore_core::poll::Target {
-    semaffore_core::poll::Target {
+fn store_target() -> semaffore_core::Target {
+    semaffore_core::Target {
         kind: "valkey",
         endpoint: "db:6379".to_owned(),
         dial_bound: Duration::from_secs(5),
     }
 }
 
-fn store_failed(name: &str, class: Class) -> semaffore_core::poll::StartFailed {
-    semaffore_core::poll::StartFailed {
+fn store_failed(name: &str, class: Class) -> semaffore_core::StartFailed {
+    semaffore_core::StartFailed {
         name: name.to_owned(),
         target: store_target(),
         class,
@@ -1087,7 +1087,7 @@ struct Wired {
     up: watch::Sender<bool>,
     tick: mpsc::Sender<()>,
     stop: watch::Sender<bool>,
-    task: JoinHandle<Result<(), semaffore_core::poll::StartFailed>>,
+    task: JoinHandle<Result<(), semaffore_core::StartFailed>>,
     server: Option<oneshot::Sender<()>>,
 }
 
@@ -1101,7 +1101,7 @@ fn wire(loader: Loader, registry: &Arc<Registry>, status: &Arc<Status>, never: b
         waits: vec![("store".to_owned(), awaited)],
         limit: START_LIMIT,
         status: Arc::clone(status),
-        tally: Arc::new(semaffore_core::poll::Tally::new(1)),
+        tally: Arc::new(semaffore_core::CheckTally::new(1)),
     };
     let task = tokio::spawn(async move {
         let waiter: Arc<dyn Waiter> = Arc::new(Release {
@@ -1366,14 +1366,14 @@ fn segments_rig(mem: &Arc<Mem>) -> Rig {
     let mut rig = rig_over(mem);
     rig.loader = rig.loader.with(|loader| {
         loader.with_segments(SegmentSetup {
-            call: semaffore_core::segments::CallBound::default(),
-            states: semaffore_core::segments::ConnStates::default(),
+            call: semaffore_core::CallBound::default(),
+            states: semaffore_core::ConnStates::default(),
             stores: BTreeMap::new(),
             prefixes: BTreeMap::new(),
             clock: Arc::new(ManualTicker::default()),
             lru: None,
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
         })
     });
     rig
@@ -2040,14 +2040,14 @@ async fn a_refused_build_does_not_replace_the_commands_a_store_was_told() {
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with(|loader| {
         loader.with_segments(SegmentSetup {
-            call: semaffore_core::segments::CallBound::default(),
-            states: semaffore_core::segments::ConnStates::default(),
+            call: semaffore_core::CallBound::default(),
+            states: semaffore_core::ConnStates::default(),
             stores,
             prefixes: BTreeMap::new(),
             clock: Arc::new(ManualTicker::default()),
             lru: None,
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
         })
     });
     let told = || {
@@ -2094,14 +2094,14 @@ async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() 
     let loader = Loader::new(cfg, sources, Arc::clone(&registry), Arc::clone(&status));
     let mut rig = segments_rig(&mem);
     rig.loader = semaffore_testhelpers::Steps::new(loader.with_segments(SegmentSetup {
-        call: semaffore_core::segments::CallBound::default(),
-        states: semaffore_core::segments::ConnStates::default(),
+        call: semaffore_core::CallBound::default(),
+        states: semaffore_core::ConnStates::default(),
         stores: BTreeMap::new(),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     }));
     (rig.registry, rig.status) = (registry, status);
     rig.loader.pass().await;
@@ -2146,14 +2146,14 @@ async fn a_released_build_is_kept_before_the_next_pass_of_its_lane() {
         Arc::new(Status::new()),
     );
     let mut loader = semaffore_testhelpers::Steps::new(loader.with_segments(SegmentSetup {
-        call: semaffore_core::segments::CallBound::default(),
-        states: semaffore_core::segments::ConnStates::default(),
+        call: semaffore_core::CallBound::default(),
+        states: semaffore_core::ConnStates::default(),
         stores: BTreeMap::new(),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     }));
     loader.pass().await;
     // the new build of the second claims the key of the first, which keeps it
@@ -2603,7 +2603,7 @@ async fn a_store_timeout_after_a_signal_does_not_fail_the_start() {
         },
     ];
     for row in rows {
-        let (failed_tx, failed_rx) = oneshot::channel::<semaffore_core::poll::StartFailed>();
+        let (failed_tx, failed_rx) = oneshot::channel::<semaffore_core::StartFailed>();
         let (signal_tx, signal_rx) = watch::channel(false);
         if row.signalled {
             signal_tx.send(true).unwrap();
@@ -2637,7 +2637,7 @@ async fn a_store_timeout_after_a_signal_does_not_fail_the_start() {
 #[tokio::test]
 async fn a_failed_store_is_named_when_the_watchdog_is_ready_too() {
     let sink = capture();
-    let (failed_tx, failed_rx) = oneshot::channel::<semaffore_core::poll::StartFailed>();
+    let (failed_tx, failed_rx) = oneshot::channel::<semaffore_core::StartFailed>();
     let (_signal_tx, signal_rx) = watch::channel(false);
     failed_tx
         .send(store_failed("store-one", Class::Timeout))
@@ -2671,14 +2671,14 @@ async fn a_segment_store_that_was_down_at_the_first_pass_is_read_by_the_next() {
     stores.insert("mem".to_owned(), Arc::<MemoryStore>::clone(&store));
     let (loader, registry, status) = wired_rig(&mem);
     let loader = loader.with_segments(SegmentSetup {
-        call: semaffore_core::segments::CallBound::default(),
-        states: semaffore_core::segments::ConnStates::default(),
+        call: semaffore_core::CallBound::default(),
+        states: semaffore_core::ConnStates::default(),
         stores,
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     });
     let wired = wire(loader, &registry, &status, false).serve().await;
     wired.passes(1).await;
@@ -2747,14 +2747,14 @@ async fn unchanged_bad_content_that_never_loaded_is_read_once() {
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with(|loader| {
         loader.with_segments(SegmentSetup {
-            call: semaffore_core::segments::CallBound::default(),
-            states: semaffore_core::segments::ConnStates::default(),
+            call: semaffore_core::CallBound::default(),
+            states: semaffore_core::ConnStates::default(),
             stores,
             prefixes: BTreeMap::new(),
             clock: Arc::new(ManualTicker::default()),
             lru: None,
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
         })
     });
     for _ in 0..3 {
@@ -2783,14 +2783,14 @@ async fn two_different_reasons_of_one_file_are_told_twice_and_no_value_is_logged
     let mut rig = rig_over(&mem);
     rig.loader = rig.loader.with(|loader| {
         loader.with_segments(SegmentSetup {
-            call: semaffore_core::segments::CallBound::default(),
-            states: semaffore_core::segments::ConnStates::default(),
+            call: semaffore_core::CallBound::default(),
+            states: semaffore_core::ConnStates::default(),
             stores,
             prefixes: BTreeMap::new(),
             clock: Arc::new(ManualTicker::default()),
             lru: None,
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
         })
     });
     rig.loader.pass().await;
@@ -2942,21 +2942,21 @@ const DYNAMIC_SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegmen
 fn denied_rig(mem: &Arc<Mem>) -> (Rig, Arc<MemoryStore>) {
     let store = Arc::new(MemoryStore::new());
     store.put_meta(
-        &semaffore_core::segments::meta_key("", "sa"),
-        semaffore_core::segments::MetaRead::Denied,
+        &semaffore_core::meta_key("", "sa"),
+        semaffore_core::MetaRead::Denied,
     );
     let mut rig = rig_over(mem);
     let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     rig.loader = rig.loader.with(|loader| {
         loader.with_segments(SegmentSetup {
-            call: semaffore_core::segments::CallBound::default(),
-            states: semaffore_core::segments::ConnStates::default(),
+            call: semaffore_core::CallBound::default(),
+            states: semaffore_core::ConnStates::default(),
             stores: BTreeMap::from([("c".to_owned(), shared)]),
             prefixes: BTreeMap::new(),
             clock: Arc::new(ManualTicker::default()),
             lru: None,
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
         })
     });
     (rig, store)

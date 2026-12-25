@@ -5,7 +5,7 @@
 //! The sources are in-memory doubles that the test holds, hangs or fails. The schedule and the bound of a pass have
 //! waiters that the test ticks: no real time passes and nothing sleeps. A wait on a pass counts what the double saw.
 
-use semaffore_core::trace::{PassTrace, SharedTracer};
+use semaffore_core::{PassTrace, SharedTracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -15,19 +15,17 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use semaffore_config::ApiKey;
-use semaffore_core::cache::{ObjectRecord, SetRecord, SnapshotCache, set_id};
-use semaffore_core::lanes::{Gather, LaneOut};
-use semaffore_core::loader::{
-    DefaultSet, Loader, LoaderConfig, LoaderStats, ReloadedPlaces, SetSource,
-};
-use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
-use semaffore_core::ratelimit::{Elapsed, Monotonic};
-use semaffore_core::refresh::Places;
-use semaffore_core::report::IncompleteSource;
-use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store};
-use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::state::{FlagSetState, Readiness, Registry, Snapshot, Status};
-use semaffore_core::supervisor::LaneCount;
+use semaffore_core::IncompleteSource;
+use semaffore_core::LaneCount;
+use semaffore_core::Places;
+use semaffore_core::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
+use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store};
+use semaffore_core::{DefaultSet, Loader, LoaderConfig, LoaderStats, ReloadedPlaces, SetSource};
+use semaffore_core::{Elapsed, Monotonic};
+use semaffore_core::{FlagSetState, Readiness, Registry, Snapshot, Status};
+use semaffore_core::{Gather, LaneOut};
+use semaffore_core::{ObjectRecord, SetRecord, SnapshotCache, set_id};
+use semaffore_core::{PollSettings, Schedule, Spread, Waiter, run_lanes};
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, capture_logs, scaled, wait_until,
 };
@@ -526,7 +524,7 @@ impl Rig {
                 clock: Arc::new(ManualTicker::default()),
                 lru: None,
                 max_id: 0,
-                normalize: semaffore_core::segments::Normalize::None,
+                normalize: semaffore_core::Normalize::None,
             })
     }
 
@@ -5401,7 +5399,7 @@ impl Hand {
                 clock: Arc::new(ManualTicker::default()),
                 lru: None,
                 max_id: 0,
-                normalize: semaffore_core::segments::Normalize::None,
+                normalize: semaffore_core::Normalize::None,
             });
         let loader = match reads {
             Some(reads) => loader.with_read_bound(reads, Duration::from_secs(7)),

@@ -15,10 +15,10 @@ use opentelemetry_otlp::{WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::metrics::SdkMeterProvider;
 use opentelemetry_sdk::trace::{BatchSpanProcessor, SdkTracer, SdkTracerProvider, SpanExporter};
 use semaffore_config::{Sampler, Tracing};
-use semaffore_core::ratelimit::{Elapsed, Monotonic};
-use semaffore_core::trace::{
+use semaffore_core::{
     Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanLink, Trace, Tracer,
 };
+use semaffore_core::{Elapsed, Monotonic};
 
 use crate::export_state::StateSpanExporter;
 use crate::propagator::build_propagator;
@@ -350,7 +350,7 @@ impl OtelTracer {
     /// ```
     /// use std::sync::Arc;
     /// use opentelemetry_sdk::trace::InMemorySpanExporter;
-    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_core::Monotonic;
     /// use semaffore_otel::{OtelTracer, Settings, Variables};
     ///
     /// let settings = Settings {
@@ -511,13 +511,13 @@ struct OtelParent {
 }
 
 impl Parent for OtelParent {
-    fn child(&self, name: &str, kind: semaffore_core::trace::SpanKind) -> Box<dyn Span> {
+    fn child(&self, name: &str, kind: semaffore_core::SpanKind) -> Box<dyn Span> {
         let builder = self
             .tracer
             .span_builder(name.to_owned())
             .with_kind(match kind {
-                semaffore_core::trace::SpanKind::Internal => SpanKind::Internal,
-                semaffore_core::trace::SpanKind::Client => SpanKind::Client,
+                semaffore_core::SpanKind::Internal => SpanKind::Internal,
+                semaffore_core::SpanKind::Client => SpanKind::Client,
             });
         let span = self.tracer.build_with_context(builder, &self.cx);
         OtelSpan::boxed(&self.tracer, span, None)

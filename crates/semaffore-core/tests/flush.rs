@@ -6,14 +6,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
-use semaffore_core::flush::{FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted, RetrySettings};
-use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::{
+use semaffore_core::BoxFuture;
+use semaffore_core::{AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
+use semaffore_core::{
     Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanKind, SpanLink, Trace, Tracer,
 };
-use semaffore_core::usage::{
-    AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
-};
+use semaffore_core::{FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted, RetrySettings};
 use semaffore_testhelpers::{ManualWaiter, MemoryUsageSink, capture_logs};
 use tokio::sync::watch;
 

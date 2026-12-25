@@ -9,8 +9,8 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use futures::FutureExt;
-use semaffore_core::poll::{Class, Waiter};
-use semaffore_core::trace::{Attr, Span};
+use semaffore_core::{Attr, Span};
+use semaffore_core::{Class, Waiter};
 use tokio::sync::watch;
 use tokio::time::Instant;
 

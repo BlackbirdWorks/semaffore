@@ -12,7 +12,7 @@ use super::{
 /// The segment stores of the connections, by name.
 ///
 /// ```
-/// use semaffore_core::segments::Stores;
+/// use semaffore_core::Stores;
 ///
 /// assert!(Stores::default().0.is_empty());
 /// ```
@@ -87,7 +87,7 @@ pub struct HeldSets {
 /// The answers that the cache of one lookup segment holds (semaphore `SegmentLookupState.Entries`).
 ///
 /// ```
-/// use semaffore_core::segments::LookupEntries;
+/// use semaffore_core::LookupEntries;
 ///
 /// let seg = LookupEntries { connection: "v".to_owned(), name: "beta".to_owned(), entries: 2 };
 /// assert_eq!(seg.entries, 2);
@@ -107,7 +107,7 @@ pub struct LookupEntries {
 ///
 /// ```
 /// use std::sync::Arc;
-/// use semaffore_core::segments::{Bindings, Segments, SystemTicker};
+/// use semaffore_core::{Bindings, Segments, SystemTicker};
 ///
 /// let mut bindings = Bindings::default();
 /// bindings.add(&Segments::new(Arc::new(SystemTicker::start()), 256));
@@ -205,7 +205,7 @@ impl Bindings {
     /// The cache of each lookup segment, one that flag sets share once, in no order.
     ///
     /// ```
-    /// use semaffore_core::segments::Bindings;
+    /// use semaffore_core::Bindings;
     ///
     /// assert!(Bindings::default().lookups().is_empty());
     /// ```
@@ -298,7 +298,7 @@ impl Segments {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use semaffore_core::segments::{SegmentStates, Segments, SystemTicker};
+    /// use semaffore_core::{SegmentStates, Segments, SystemTicker};
     ///
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// assert_eq!(segments.info(), SegmentStates::default());
@@ -383,7 +383,7 @@ pub struct ConnectionCounts {
 /// once. It takes no lock: a request is not delayed by it.
 ///
 /// ```
-/// use semaffore_core::segments::connection_counts;
+/// use semaffore_core::connection_counts;
 ///
 /// assert!(connection_counts(std::iter::empty()).is_empty());
 /// ```

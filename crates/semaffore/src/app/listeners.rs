@@ -1,7 +1,7 @@
 //! The listeners: the bind of the addresses and the servers on them.
 
-use semaffore_core::poll::TimerWaiter;
-use semaffore_core::trace::SharedTracer;
+use semaffore_core::SharedTracer;
+use semaffore_core::TimerWaiter;
 use semaffore_http::Identity;
 use semaffore_http::Traced;
 use semaffore_http::{AppState, Settings, ops_router, router};

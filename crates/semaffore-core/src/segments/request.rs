@@ -2,11 +2,11 @@
 
 use super::Answers;
 use super::BreakerState;
+use super::CallOutcome;
 use super::Command;
 use super::LookupSegment;
 use super::MAX_IDS_PER_COMMAND;
 use super::Normalize;
-use super::Outcome;
 use super::Permit;
 use super::Prefetched;
 use super::Reply;
@@ -905,13 +905,13 @@ impl Segments {
                 }
             }
             permit.record(if unknown == 0 {
-                Outcome::Success
+                CallOutcome::Success
             } else if call_failed {
-                Outcome::Failure
+                CallOutcome::Failure
             } else if unknown == total {
-                Outcome::Neutral
+                CallOutcome::Neutral
             } else {
-                Outcome::Success
+                CallOutcome::Success
             });
         }
     }

@@ -10,10 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use semaffore_core::poll::{MetaWatch, run_meta_watch};
-use semaffore_core::segments::{ConnStates, MetaRead, SdkMeta, SegmentSetup, Segments, Store};
-use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
-use semaffore_core::trace::Trace;
+use semaffore_core::Trace;
+use semaffore_core::{ConnStates, MetaRead, SdkMeta, SegmentSetup, Segments, Store};
+use semaffore_core::{MetaWatch, run_meta_watch};
+use semaffore_core::{Registry, SegmentsHandle, Snapshot};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
@@ -37,13 +37,13 @@ fn setup(store: &Arc<MemoryStore>) -> SegmentSetup {
     let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
     SegmentSetup {
         states: ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     }
 }
 
@@ -85,7 +85,7 @@ fn announced(version: i64) -> MetaRead {
         updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
         members: Some(1),
         pending: false,
-        writer: semaffore_core::segments::WriterHints::default(),
+        writer: semaffore_core::WriterHints::default(),
     })
 }
 
@@ -363,7 +363,7 @@ async fn a_snapshot_with_no_version_is_pulled_in_full_each_interval_by_the_watch
 async fn a_snapshot_with_convention_metadata_is_pulled_when_the_version_bumps() {
     let store = Arc::new(MemoryStore::new());
     store.put_set(SET, &["alice"]);
-    let key = semaffore_core::segments::meta_key("", "s");
+    let key = semaffore_core::meta_key("", "s");
     store.put_meta(&key, announced(1));
     let registry = Arc::new(Registry::new());
     let segments = publish(&registry, &setup(&store), NONE).await;

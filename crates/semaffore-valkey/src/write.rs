@@ -1,7 +1,7 @@
 //! Writes and single reads, told apart by the reply of the server.
 
 use glide::{ValkeyValue, pipe};
-use semaffore_core::segments::StoreError;
+use semaffore_core::StoreError;
 use std::sync::atomic::Ordering;
 
 use super::errors::{WriteError, classify_write};

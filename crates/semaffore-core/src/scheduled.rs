@@ -1,7 +1,7 @@
 //! The changes that time makes, with no change of any file: a scheduled step that became due, or an experimentation
 //! window that opened or closed. Port of semaphore `flagruntime/schedule.go`.
 //!
-//! A [`Schedule`] is ticked by one task. Each tick looks only at the flags that have dates, and costs one search for a
+//! A [`ScheduleTicks`] is ticked by one task. Each tick looks only at the flags that have dates, and costs one search for a
 //! flag set with no date since the tick before.
 
 use std::sync::OnceLock;
@@ -20,10 +20,10 @@ const NANOS: i128 = 1_000_000_000;
 
 /// The dated flags of a flag set, found once. A copy of a flag set, which may be changed, has none.
 #[derive(Debug, Default)]
-pub(crate) struct Dates(OnceLock<Dated>);
+pub(super) struct Dates(OnceLock<Dated>);
 
 #[derive(Debug, Default)]
-pub(crate) struct Dated {
+pub(super) struct Dated {
     /// The keys of the flags that have dates.
     pub(crate) keys: Box<[String]>,
     /// Their dates in nanoseconds since the epoch, in order, each once.
@@ -75,7 +75,7 @@ impl FlagSetState {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::state::{FlagSetState, Snapshot};
+    /// use semaffore_core::{FlagSetState, Snapshot};
     ///
     /// let set = FlagSetState::shared(
     ///     "a".to_owned(),
@@ -96,7 +96,7 @@ impl FlagSetState {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::state::FlagSetState;
+    /// use semaffore_core::FlagSetState;
     ///
     /// let set = FlagSetState::shared(
     ///     "a".to_owned(),
@@ -120,7 +120,7 @@ impl FlagSetState {
 /// `~` (semaphore `stampOf`).
 ///
 /// ```
-/// use semaffore_core::scheduled::stamp_of;
+/// use semaffore_core::stamp_of;
 ///
 /// assert_eq!(stamp_of(36), "10");
 /// ```
@@ -142,11 +142,11 @@ fn base36(number: i64) -> String {
 
 /// The ticks of one task: the time of the last one.
 #[derive(Debug, Default)]
-pub struct Schedule {
+pub struct ScheduleTicks {
     last: Option<i128>,
 }
 
-impl Schedule {
+impl ScheduleTicks {
     /// Tell the sink of `registry` what time changed since the tick before; the number of flag sets with a change. The
     /// first tick only records its time. A tick whose time is not after the last one does nothing and keeps that time,
     /// so a clock that moves back and forth tells a step once.
@@ -154,10 +154,10 @@ impl Schedule {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::scheduled::Schedule;
-    /// use semaffore_core::state::Registry;
+    /// use semaffore_core::ScheduleTicks;
+    /// use semaffore_core::Registry;
     ///
-    /// let mut schedule = Schedule::default();
+    /// let mut schedule = ScheduleTicks::default();
     /// assert_eq!(schedule.tick(&Registry::new(), jiff::Timestamp::UNIX_EPOCH), 0);
     /// ```
     pub fn tick(&mut self, registry: &Registry, now: Timestamp) -> usize {

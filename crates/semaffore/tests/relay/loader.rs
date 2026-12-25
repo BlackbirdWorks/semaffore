@@ -5,10 +5,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::poll::{PollSettings, Polling, Spread, Waiter, run_refreshable};
-use semaffore_core::source::{BoxFuture, Source};
-use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_core::{BoxFuture, Source};
+use semaffore_core::{Loader, LoaderConfig, SetSource};
+use semaffore_core::{PollSettings, Polling, Spread, Waiter, run_refreshable};
+use semaffore_core::{Readiness, Registry, Status};
 use tokio::sync::{Mutex, mpsc, watch};
 
 use crate::from_bootstrap::from_bootstrap;

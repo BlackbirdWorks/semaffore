@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use axum::http::HeaderMap;
 use semaffore_config::{Flag, check_span_header};
-use semaffore_core::trace::{Attr, Child};
+use semaffore_core::{Attr, Child};
 use semaffore_eval::Outcome;
 use serde_json::Value;
 

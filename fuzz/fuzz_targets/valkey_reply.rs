@@ -5,7 +5,7 @@
 
 use arbitrary::{Arbitrary, Unstructured};
 use libfuzzer_sys::fuzz_target;
-use semaffore_core::segments::{Command, MetaRead};
+use semaffore_core::{Command, MetaRead};
 use semaffore_valkey::ValkeyValue;
 use semaffore_valkey::{
     META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version, slot_ranges,

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use semaffore_core::trace::{Component, Tracer};
+use semaffore_core::{Component, Tracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 use tracing_subscriber::fmt::MakeWriter;
 

@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use opentelemetry_sdk::metrics::InMemoryMetricExporter;
 use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
-use semaffore_core::segments::{Command, Reply, Store, StoreError};
-use semaffore_core::source::BoxFuture;
+use semaffore_core::BoxFuture;
+use semaffore_core::{Command, Reply, Store, StoreError};
 use semaffore_otel::{RuntimeMetrics, Settings, Variables};
 
 /// A store that has refused this many lookups.

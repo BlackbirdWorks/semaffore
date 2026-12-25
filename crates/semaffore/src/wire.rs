@@ -11,20 +11,20 @@ use semaffore_config::{
 };
 use thiserror::Error;
 
-use semaffore_core::flush::{FlushSettings, Flusher, RetrySettings};
-use semaffore_core::inprocess::{InProcess, InlineLimits, ShownEnrichment};
-use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, ReloadedPlaces, SetSource};
-use semaffore_core::poll::{Awaited, PollSettings, TimerWaiter};
-use semaffore_core::ratelimit::{Limit, Limited, Monotonic};
-use semaffore_core::report::RequestLimit;
-use semaffore_core::secret::Lookup;
-use semaffore_core::segments::{
+use semaffore_core::Lookup;
+use semaffore_core::RequestLimit;
+use semaffore_core::Source;
+use semaffore_core::{Awaited, PollSettings, TimerWaiter};
+use semaffore_core::{
     BreakerTuning, CallBound, ConnStates, DEFAULT_CALL_TIMEOUT, Normalize, SegmentSetup, Store,
     SystemTicker,
 };
-use semaffore_core::source::Source;
-use semaffore_core::trace::{PassTrace, SharedTracer};
-use semaffore_core::usage::{UsageLedger, UsageSink};
+use semaffore_core::{DefaultSet, Loader, LoaderConfig, ReloadedPlaces, SetSource};
+use semaffore_core::{FlushSettings, Flusher, RetrySettings};
+use semaffore_core::{InProcess, InlineLimits, ShownEnrichment};
+use semaffore_core::{Limit, Limited, Monotonic};
+use semaffore_core::{PassTrace, SharedTracer};
+use semaffore_core::{UsageLedger, UsageSink};
 use semaffore_file::{FileSource, StateDir};
 use semaffore_http::Connections;
 use semaffore_http::SpanEntries;
@@ -153,7 +153,7 @@ pub async fn admin_keys(bootstrap: &Bootstrap, var: &Lookup) -> Result<Vec<ApiKe
         match key {
             AdminKey::Plain(plain) => keys.push(plain.clone()),
             AdminKey::Secret(secret) => {
-                let text = semaffore_core::secret::resolve_secret_with(Some(secret), var)
+                let text = semaffore_core::resolve_secret_with(Some(secret), var)
                     .await
                     .map_err(|_| WireError::AdminKey(index))?;
                 keys.extend(text.map(ApiKey::from));
@@ -917,11 +917,9 @@ fn flush_settings(
                 .max_elapsed
                 .map_or(base.max_elapsed, semaffore_config::Duration::get),
             on_exhausted: match retry.on_exhausted {
-                Some(semaffore_config::OnExhausted::Drop) => {
-                    semaffore_core::flush::OnExhausted::Drop
-                }
+                Some(semaffore_config::OnExhausted::Drop) => semaffore_core::OnExhausted::Drop,
                 Some(semaffore_config::OnExhausted::Keep) | None => {
-                    semaffore_core::flush::OnExhausted::Keep
+                    semaffore_core::OnExhausted::Keep
                 }
             },
         };
@@ -1227,7 +1225,7 @@ fn pem_secret(
         var(name).ok_or_else(|| fail(format!("environment variable {shown} is not set")))?;
     let text = if encoded {
         // semaphore `decodeBase64`: either alphabet, padded or not, white space anywhere (`base64` wraps its lines)
-        semaffore_core::secret::decode_base64(&value)
+        semaffore_core::decode_base64(&value)
             .ok_or_else(|| fail(format!("environment variable {shown} is not valid base64")))?
     } else {
         value

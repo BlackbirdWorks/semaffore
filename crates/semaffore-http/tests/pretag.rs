@@ -11,12 +11,12 @@ use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use jiff::Timestamp;
 use semaffore_config::ApiKey;
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Segments};
-use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
-use semaffore_core::trace::{Attr, Parent, Span, SpanEnd, SpanKind, Trace};
-use semaffore_core::usage::UsageLedger;
+use semaffore_core::UsageLedger;
+use semaffore_core::{Attr, Parent, Span, SpanEnd, SpanKind, Trace};
+use semaffore_core::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
+use semaffore_core::{CallBound, ConnStates, SegmentSetup, Segments};
+use semaffore_core::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
+use semaffore_core::{Loader, LoaderConfig, SetSource};
 use semaffore_eval::{Clock, Queries};
 use semaffore_http::evaluate_bulk;
 use semaffore_http::{AppState, Settings};
@@ -710,7 +710,7 @@ fn loading(files: &Files, names: &[&str], keys: &str) -> (semaffore_testhelpers:
             clock: Arc::new(ManualTicker::default()),
             lru: None,
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
             states: ConnStates::default(),
             call: CallBound::default(),
         }),

@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use opentelemetry_sdk::trace::InMemorySpanExporter;
 use semaffore_config::Sampler;
-use semaffore_core::trace::{Attr, Component, SharedTracer, SpanKind};
+use semaffore_core::{Attr, Component, SharedTracer, SpanKind};
 use semaffore_otel::{OtelTracer, Settings};
 
 #[test]

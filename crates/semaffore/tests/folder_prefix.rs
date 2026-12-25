@@ -10,8 +10,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use from_bootstrap::from_bootstrap;
-use semaffore_core::loader::Loader;
-use semaffore_core::state::{Registry, Status};
+use semaffore_core::Loader;
+use semaffore_core::{Registry, Status};
 
 fn flag(key: &str) -> String {
     format!("{key}:\n  variations: {{a: 1, b: 0}}\n  defaultRule: {{name: d, variation: a}}\n")

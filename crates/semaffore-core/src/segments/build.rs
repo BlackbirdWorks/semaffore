@@ -149,7 +149,7 @@ impl Segments {
     /// ```
     /// use std::sync::Arc;
     /// use semaffore_config::SegmentsDocument;
-    /// use semaffore_core::segments::{CallBound, ConnStates, FileId, SegmentSetup, Store, SystemTicker};
+    /// use semaffore_core::{CallBound, ConnStates, FileId, SegmentSetup, Store, SystemTicker};
     /// use semaffore_testhelpers::MemoryStore;
     ///
     /// let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
@@ -161,7 +161,7 @@ impl Segments {
     ///     clock: Arc::new(SystemTicker::start()),
     ///     lru: None,
     ///     max_id: 0,
-    ///     normalize: semaffore_core::segments::Normalize::None,
+    ///     normalize: semaffore_core::Normalize::None,
     /// };
     /// let body = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: a, mode: lookup}\n";
     /// let file = Arc::new(SegmentsDocument::from_yaml_noting(body).unwrap().0);

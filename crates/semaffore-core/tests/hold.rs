@@ -8,10 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use semaffore_core::poll::run_holder_traced;
-use semaffore_core::segments::{MetaRead, SdkMeta, SegmentSetup, Segments, Store, meta_key};
-use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
-use semaffore_core::trace::Trace;
+use semaffore_core::Trace;
+use semaffore_core::run_holder_traced;
+use semaffore_core::{MetaRead, SdkMeta, SegmentSetup, Segments, Store, meta_key};
+use semaffore_core::{Registry, SegmentsHandle, Snapshot};
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, capture_logs, wait_until};
@@ -22,14 +22,14 @@ fn rig(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
     let clock = Arc::new(ManualTicker::default());
     let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
     let setup = SegmentSetup {
-        states: semaffore_core::segments::ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::ConnStates::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("v".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
         .unwrap();
@@ -187,8 +187,8 @@ fn two_connections(
     clock: &Arc<ManualTicker>,
 ) -> Arc<Registry> {
     let setup = SegmentSetup {
-        states: semaffore_core::segments::ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::ConnStates::default(),
+        call: semaffore_core::CallBound::default(),
         stores: stores
             .into_iter()
             .map(|(name, store)| {
@@ -200,7 +200,7 @@ fn two_connections(
         clock: Arc::<ManualTicker>::clone(clock),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let yaml = "segments:\n  - {name: a1, connection: a, mode: lookup}\n  - {name: a2, connection: a, mode: lookup}\n  - {name: b1, connection: b, mode: lookup}\n";
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
@@ -320,7 +320,7 @@ fn announced(version: i64) -> MetaRead {
         updated_at: None,
         members: Some(1),
         pending: false,
-        writer: semaffore_core::segments::WriterHints::default(),
+        writer: semaffore_core::WriterHints::default(),
     })
 }
 

@@ -28,7 +28,7 @@ use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::version::{TLS12, TLS13};
 use rustls::{ServerConfig, SupportedProtocolVersion};
-use semaffore_core::poll::Waiter;
+use semaffore_core::Waiter;
 use semaffore_eval::Clock;
 use serde::Serialize;
 

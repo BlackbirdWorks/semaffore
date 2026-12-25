@@ -126,7 +126,7 @@ impl ClientEvent {
     /// strings of 1024 bytes, maps and lists of 64 entries nested twice, a flag value of 64 KiB nested 64 times.
     ///
     /// ```
-    /// use semaffore_core::events::{ClientEvent, TrackingEvent};
+    /// use semaffore_core::{ClientEvent, TrackingEvent};
     ///
     /// let event = |key: String| {
     ///     ClientEvent::Tracking(Box::new(TrackingEvent { key, ..TrackingEvent::default() }))
@@ -258,7 +258,7 @@ pub enum Handed {
 /// The way of the events of clients to the exporters, with its counts.
 ///
 /// ```
-/// use semaffore_core::events::{EventIntake, EventKind};
+/// use semaffore_core::{EventIntake, EventKind};
 ///
 /// // no exporter of events: nothing is taken
 /// assert!(!EventIntake::default().takes(EventKind::Feature));

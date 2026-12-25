@@ -6,8 +6,8 @@ pub mod from_bootstrap;
 use std::sync::Arc;
 
 use from_bootstrap::from_bootstrap;
-use semaffore_core::loader::Loader;
-use semaffore_core::state::{Registry, Status};
+use semaffore_core::Loader;
+use semaffore_core::{Registry, Status};
 
 // a flag key for each place: public sets may not share one
 fn flag(key: &str, value: u32) -> String {

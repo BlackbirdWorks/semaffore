@@ -17,7 +17,7 @@ use crate::source::BoxFuture;
 use crate::state::{Registry, Status};
 
 /// The connection of the flag set `default` in a record (semaphore `flagsource.BootstrapConnection`).
-pub const BOOTSTRAP_CONNECTION: &str = "$bootstrap";
+pub(super) const BOOTSTRAP_CONNECTION: &str = "$bootstrap";
 
 /// One flag file or segments file of a served flag set, with the exact stored bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,7 +56,7 @@ pub struct SetRecord {
 
 /// The identity of the `sources` and `segments` of a `flags` block: a copy saved under other ones is not restored.
 #[must_use]
-pub(crate) fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
+pub(super) fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
     let mut hash = Sha256::new();
     for list in [sources, segments] {
         hash.update(list.len().to_le_bytes());
@@ -99,8 +99,8 @@ pub fn set_id(file: Option<(&str, &str)>) -> String {
 ///
 /// ```
 /// use std::sync::Arc;
-/// use semaffore_core::cache::{SetRecord, SnapshotCache};
-/// use semaffore_core::source::BoxFuture;
+/// use semaffore_core::{SetRecord, SnapshotCache};
+/// use semaffore_core::BoxFuture;
 ///
 /// #[derive(Default)]
 /// struct Memory(Vec<Arc<SetRecord>>);
@@ -179,7 +179,7 @@ impl Backoff {
 /// Save what is served after each change until the stop; the last state is written before this returns. The channels
 /// hold the newest value only, so a slow disk skips what was replaced meanwhile. `saved` is what was restored, so that
 /// the removal of the last flag set is written too (semaphore writes every changed generation, also an empty one).
-pub(crate) async fn run_writer(
+pub(super) async fn run_writer(
     mut cache: Box<dyn SnapshotCache>,
     registry: Arc<Registry>,
     status: Arc<Status>,

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use futures::future::BoxFuture;
 use glide::ValkeyValue;
-use semaffore_core::poll::Class;
+use semaffore_core::Class;
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_valkey::{GlideError, Node, Sent, Shard};
 

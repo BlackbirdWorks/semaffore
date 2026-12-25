@@ -18,7 +18,7 @@ use arc_swap::ArcSwapOption;
 use futures::future::BoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
 use glide::PipelineExt;
-use semaffore_core::poll::{Class, Waiter};
+use semaffore_core::{Class, Waiter};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;

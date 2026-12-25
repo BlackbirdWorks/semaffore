@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use semaffore::app::{RunError, run_with};
 use semaffore_config::Overrides;
-use semaffore_core::secret::Lookup;
+use semaffore_core::Lookup;
 use semaffore_otel::Variables;
 
 /// `run_with` with no flag and no variable over the file.

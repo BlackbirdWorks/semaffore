@@ -6,12 +6,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
-use semaffore_core::loader::MAX_PROBLEMS;
-use semaffore_core::report::{IncompleteSource, LoadReport, SegmentCounts, SetReport};
-use semaffore_core::segments::{Bindings, DialState, SegmentStates, SnapshotState, VersionSource};
-use semaffore_core::state::{
-    Collisions, IgnoredReloads, START_CUT, SegmentsHandle, Snapshot, Status,
-};
+use semaffore_core::MAX_PROBLEMS;
+use semaffore_core::{Bindings, DialState, SegmentStates, SnapshotState, VersionSource};
+use semaffore_core::{Collisions, IgnoredReloads, START_CUT, SegmentsHandle, Snapshot, Status};
+use semaffore_core::{IncompleteSource, LoadReport, SegmentCounts, SetReport};
 use serde::Serialize;
 
 /// The object, ready to serialize.

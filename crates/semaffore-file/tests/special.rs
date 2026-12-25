@@ -9,9 +9,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use semaffore_core::cache::Clock;
-use semaffore_core::cache::SnapshotCache as _;
-use semaffore_core::source::{Source as _, SourceError};
+use semaffore_core::Clock;
+use semaffore_core::SnapshotCache as _;
+use semaffore_core::{Source as _, SourceError};
 use semaffore_file::{FileSource, StateDir};
 
 /// A clock that stands still.
