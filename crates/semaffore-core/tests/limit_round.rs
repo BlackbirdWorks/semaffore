@@ -1553,16 +1553,6 @@ async fn each_never_read_place_is_told_with_its_own_cause() {
     );
 }
 
-/// The clock of the test runtime, so that a wait for the limit takes no real time.
-struct Paused(tokio::time::Instant);
-
-#[cfg(test)]
-impl Elapsed for Paused {
-    fn elapsed(&self) -> Duration {
-        self.0.elapsed()
-    }
-}
-
 /// A clock that moves only when it is waited on.
 #[derive(Clone, Default)]
 struct Stepped(Arc<Mutex<Duration>>);
@@ -1577,7 +1567,9 @@ impl Elapsed for Stepped {
 #[cfg(test)]
 impl Waiter for Stepped {
     fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
-        *self.0.lock().unwrap() += delay;
+        let mut passed = self.0.lock().unwrap();
+        *passed = passed.saturating_add(delay);
+        drop(passed);
         Box::pin(std::future::ready(()))
     }
 }
