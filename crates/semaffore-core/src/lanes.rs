@@ -1121,6 +1121,10 @@ impl Gather {
                 let failed = !silent.is_empty() || unlisted_place;
                 (true, failed.then_some(false))
             });
+        for ended in [Some(first), second].into_iter().flatten() {
+            slots.counter.pass(ended, now);
+        }
+        // one result for the source: good only when it read all of its source
         let name = source_name(key);
         let source = slots
             .sources
@@ -1129,16 +1133,13 @@ impl Gather {
                 source: name,
                 ..SourceReport::default()
             });
-        for ended in [Some(first), second].into_iter().flatten() {
-            slots.counter.pass(ended, now);
-            if ended {
-                source.passes = source.passes.saturating_add(1);
-                source.last_pass = now;
-            } else {
-                source.failures = source.failures.saturating_add(1);
-                source.last_error_at = now;
-                source.last_error = Some(error_of(report));
-            }
+        if complete && report.start_cut.is_none() {
+            source.passes = source.passes.saturating_add(1);
+            source.last_pass = now;
+        } else {
+            source.failures = source.failures.saturating_add(1);
+            source.last_error_at = now;
+            source.last_error = Some(error_of(report));
         }
     }
 

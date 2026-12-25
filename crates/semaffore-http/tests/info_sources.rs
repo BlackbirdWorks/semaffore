@@ -326,3 +326,23 @@ async fn each_source_is_told_with_its_passes_and_each_flag_set_with_its_file() {
     );
     assert_eq!(info["config"]["flagSets"][0]["file"], json!("s/a/1.yaml"));
 }
+
+/// A pass that the start bound cut did not read all of its source: no good pass of it.
+#[tokio::test]
+async fn a_pass_cut_at_the_start_bound_is_no_good_pass_of_its_source() {
+    let state = state();
+    let gather = gather(&state, &["a/"]).with_clock(Some(Arc::new(FixedClock::epoch())));
+    let mut cut = answer(Vec::new());
+    cut.report.start_cut = Some(vec![("s".to_owned(), 1)]);
+    gather.publish(&place("a/"), cut);
+    let (_, info) = get(&state, "/info").await;
+    let source = &info["config"]["flagSources"]["sources"][0];
+    assert_eq!(
+        (
+            &source["passes"],
+            &source["failures"],
+            source.get("lastPass")
+        ),
+        (&json!(0), &json!(1), None)
+    );
+}

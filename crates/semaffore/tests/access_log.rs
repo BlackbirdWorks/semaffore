@@ -20,6 +20,7 @@ use semaffore::logs;
 use semaffore_config::LogFormat;
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::state::{Registry, Snapshot, Status};
+use semaffore_http::access::{Line, Port};
 use semaffore_http::server::{
     AccessClock, AppState, MainService, Settings, ops_router, ops_service, router,
 };
@@ -786,4 +787,16 @@ async fn the_ops_port_tells_a_panic_and_an_abandoned_request() {
             json!(["/broken", 500, "panic recovered"])
         ]
     );
+}
+
+/// A monitoring path that its listener has no route for is a path with no route: its 404 is `debug`.
+#[test]
+fn a_404_of_a_monitoring_path_is_a_debug_line() {
+    let sink = Sink::default();
+    let _default = tracing::subscriber::set_default(lines_of(&sink, tracing::Level::DEBUG));
+    let request = asked("GET", "/metrics").body(Body::empty()).unwrap();
+    Line::of(&request, Duration::ZERO, Port::Ops).write(Duration::ZERO, 404, 0, None);
+    let lines = parsed(&sink);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0]["level"], "DEBUG", "{lines:?}");
 }

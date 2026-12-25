@@ -263,8 +263,6 @@ The calls to the stores are timed under the names of semaphore's client librarie
 | `valkey_command_duration_seconds` | histogram | `s` | | Each command or pipeline of the Valkey segment store and the usage exporter |
 | `valkey_command_errors` | counter | | | Those that ended with an error |
 
-Calls of the usage exporters are not timed.
-
 ## Non-goals
 
 - JSON and TOML documents, other connection types, other retriever and exporter kinds, notifiers, streams.

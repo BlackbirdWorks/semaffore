@@ -106,7 +106,8 @@ impl Line {
                 .unwrap_or(UNMATCHED)
             })
         };
-        let level = level_of(status, || route() == UNMATCHED);
+        // a monitoring path never answers 404 itself: its listener has no route for it
+        let level = level_of(status, || quiet.is_some() || route() == UNMATCHED);
         let message = match status {
             500.. => "Server error",
             400..500 => "Client error",
