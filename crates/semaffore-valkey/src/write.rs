@@ -1,0 +1,105 @@
+//! Writes and single reads, told apart by the reply of the server.
+
+use glide::{ValkeyValue, pipe};
+use semaffore_core::segments::StoreError;
+use std::sync::atomic::Ordering;
+
+use super::errors::{WriteError, classify_write};
+use super::{ValkeyStore, Via};
+
+impl ValkeyStore {
+    /// Runs the commands as one `MULTI`/`EXEC`. One round trip; not retried. The answer holds, for each command, the
+    /// code of its error reply (`None` for a command that was applied): a command refused inside an applied `EXEC`
+    /// (for example `WRONGTYPE`) does not fail the others. A refusal of the whole transaction is judged by its code
+    /// ([`WriteError`]); no answer in time is [`WriteError::Lost`].
+    ///
+    /// # Errors
+    /// [`WriteError`] when the transaction fails.
+    pub async fn transaction(
+        &self,
+        commands: &[Vec<String>],
+    ) -> Result<Vec<Option<String>>, WriteError> {
+        let mut pipeline = pipe();
+        pipeline.atomic();
+        for command in commands {
+            let Some((name, rest)) = command.split_first() else {
+                return Err(WriteError::Owed);
+            };
+            pipeline.cmd(name);
+            for arg in rest {
+                pipeline.arg(arg);
+            }
+        }
+        self.reached().await?;
+        match tokio::time::timeout(
+            self.io_timeout,
+            self.run_mode(&pipeline, true, Via::Cluster),
+        )
+        .await
+        {
+            Ok(Ok(replies)) if replies.len() == commands.len() => Ok(replies
+                .into_iter()
+                .map(|reply| match reply {
+                    ValkeyValue::ServerError(err) => Some(err.err_code().to_owned()),
+                    _ => None,
+                })
+                .collect()),
+            Ok(Err(err)) => Err(self.write_refusal(classify_write(&err))),
+            // a timeout, or an answer that does not hold one reply for each command: the outcome is unknown
+            Ok(Ok(_)) | Err(_) => Err(WriteError::Lost),
+        }
+    }
+
+    /// `GET` of one key: the value, or `None` for a missing key. Not retried.
+    ///
+    /// # Errors
+    /// [`WriteError`] when the command fails.
+    pub async fn get(&self, key: &str) -> Result<Option<String>, WriteError> {
+        let mut pipeline = pipe();
+        pipeline.cmd("GET").arg(key);
+        match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+            Ok(Ok(values)) => match values.into_iter().next() {
+                Some(ValkeyValue::BulkString(bytes)) => {
+                    Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
+                }
+                _ => Ok(None),
+            },
+            Ok(Err(err)) => Err(classify_write(&err)),
+            Err(_) => Err(WriteError::Lost),
+        }
+    }
+
+    /// `SET` of one key with no expiry. Not retried.
+    ///
+    /// # Errors
+    /// [`WriteError`] when the command fails.
+    pub(crate) async fn set(&self, key: &str, value: &str) -> Result<(), WriteError> {
+        let mut pipeline = pipe();
+        pipeline.cmd("SET").arg(key).arg(value);
+        self.reached().await?;
+        match tokio::time::timeout(self.io_timeout, self.run(&pipeline)).await {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(err)) => Err(classify_write(&err)),
+            Err(_) => Err(WriteError::Lost),
+        }
+    }
+
+    /// A write waits for the connection: what refuses the dial is no reply to the write, so the write stays owed (Go
+    /// fails the flush before it sends anything and tries again at the next one).
+    async fn reached(&self) -> Result<(), WriteError> {
+        self.phases.ready().await.map_err(|_| WriteError::Owed)
+    }
+
+    fn write_refusal(&self, err: WriteError) -> WriteError {
+        if err == WriteError::ReadOnly {
+            self.refusal(StoreError::ReadOnly);
+        }
+        err
+    }
+
+    /// How many writes the server has refused with `READONLY` (a counter for the operator, never a key or value).
+    #[must_use]
+    pub fn read_only_refusals(&self) -> u64 {
+        self.read_only_refusals.load(Ordering::Relaxed)
+    }
+}
