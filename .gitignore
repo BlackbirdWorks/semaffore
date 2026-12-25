@@ -14,3 +14,5 @@
 /provider_tests/ofrep-dotnet-tests/obj
 /provider_tests/dotnet-integration-tests/bin
 /provider_tests/dotnet-integration-tests/obj
+/provider_tests/dotnet-inprocess-tests/bin
+/provider_tests/dotnet-inprocess-tests/obj
