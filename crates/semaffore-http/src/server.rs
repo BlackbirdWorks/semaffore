@@ -595,7 +595,7 @@ where
         // with debug off a refused key writes no line, so nothing is read or built for one ahead of the check
         let detailed = access::detailed();
         let begun = detailed.then(|| self.shared.clock.elapsed());
-        let shared = Arc::clone(&self.shared);
+        let shared = &self.shared;
         let started = || begun.unwrap_or_else(|| shared.clock.elapsed());
         let mut line = None;
         // the panic catch of the main port (semaphore's recovery middleware): a handler that panics, while it is called or
@@ -633,7 +633,7 @@ where
                 self.shared
                     .finish(&mut response, &cors, health, unread_body);
                 if let Some(line) = &line {
-                    told(line, &shared, &response);
+                    told(line, shared, &response);
                 }
                 return Either::Left(ready(Ok(response)));
             }
@@ -643,14 +643,17 @@ where
                     .finish(&mut response, &cors, health, unread_body);
                 refusal.after(&mut response);
                 if let Some(line) = &line {
-                    told(line, &shared, &response);
+                    told(line, shared, &response);
                 }
                 return Either::Left(ready(Ok(response)));
             }
             Routed::Panicked => None,
             Routed::Future(future) => Some(future),
         };
-        let mut pending = Pending { line, shared };
+        let mut pending = Pending {
+            line,
+            shared: Arc::clone(shared),
+        };
         Either::Right(Box::pin(async move {
             let shared = Arc::clone(&pending.shared);
             let mut response = match future {

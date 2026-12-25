@@ -199,7 +199,7 @@ fn unusable(name: &'static str, rest: &str, files: Vec<(&'static str, String)>) 
         state: "",
         asks: vec![("KEY_S", "alice", 401, ""), ("KEY_S", "bob", 401, "")],
         logs: &[
-            "\"level\":\"ERROR\"",
+            "\"level\":\"error\"",
             "\"connection\":\"r\"",
             "\"kind\":\"redis\"",
         ],
@@ -432,7 +432,7 @@ async fn an_entry_of_a_connection_with_no_files_refuses_the_flag_set_file() {
             state: "degraded",
             asks: vec![("KEY_S", "alice", 401, "")],
             logs: &[
-                "\"level\":\"WARN\"",
+                "\"level\":\"warn\"",
                 "flag data: a flag set file is not usable",
             ],
         })
@@ -540,7 +540,7 @@ async fn a_public_set_file_that_names_a_flag_of_an_earlier_one_is_not_served_at_
         state: "degraded",
         asks: vec![("", "u", 200, "one=in:-")],
         logs: &[
-            "\"level\":\"ERROR\"",
+            "\"level\":\"error\"",
             "flag data: a flag set file lost a name, API key or public flag key to another file",
         ],
     })

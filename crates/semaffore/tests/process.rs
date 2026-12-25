@@ -2633,9 +2633,9 @@ fn the_start_says_what_telemetry_is_on() {
         let output = relay.output();
         let line = output
             .lines()
-            .find(|line| line.contains("\"message\":\"OpenTelemetry\""))
+            .find(|line| line.contains("\"msg\":\"OpenTelemetry\""))
             .unwrap_or_else(|| panic!("{}: no start line in {output}", case.name));
-        assert!(line.contains("\"level\":\"INFO\""), "{}: {line}", case.name);
+        assert!(line.contains("\"level\":\"info\""), "{}: {line}", case.name);
         for text in case.logged {
             assert!(output.contains(text), "{}: {text} in {output}", case.name);
         }
