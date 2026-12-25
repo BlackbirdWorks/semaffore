@@ -136,6 +136,13 @@ impl Sets {
         named.files.entry(file.clone()).or_default()
     }
 
+    /// The restored copy that no listing had claimed is the entry of `file`.
+    pub(super) fn claim(&mut self, name: &str, file: &FileKey) {
+        if self.0.get(name).is_some_and(|named| named.holder.is_none()) {
+            self.hold(name, file);
+        }
+    }
+
     /// The file serves what it served before: its entry stands for the name again.
     pub(super) fn stand(&mut self, name: &str, file: &FileKey) {
         if let Some(named) = self.0.get_mut(name)
