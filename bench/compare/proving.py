@@ -56,11 +56,11 @@ def rss_mib(pid):
 
 
 class Relay:
-    def __init__(self, run, binary):
-        self.run, self.binary = run, binary
+    def __init__(self, run, binary, config="cfg/bootstrap.yaml"):
+        self.run, self.binary, self.config = run, binary, config
 
     def __enter__(self):
-        env = {"PATH": os.environ["PATH"], "SEMAPHORE_CONFIG": c.p(self.run, "cfg/bootstrap.yaml")}
+        env = {"PATH": os.environ["PATH"], "SEMAPHORE_CONFIG": c.p(self.run, self.config)}
         self.log = open(c.p(self.run, "relay.log"), "w")
         self.proc = subprocess.Popen([self.binary], env=env, stdout=self.log, stderr=self.log)
         if c.wait_ready(time.monotonic()) is None:
@@ -123,6 +123,10 @@ def request(run, before, after, out):
         write(c.p(run, f"data/segs/g{c.name(i)}.yaml"), segment_file([f"seg-{c.name(i)}"]))
     upload(run)
     configure(run, [f"127.0.0.1:{c.VK_PORT}"])
+    # the same relay with eight contextEnrichment entries, which no rule reads: what carrying them costs
+    entries = "".join(f"    enriched{i}: value-{i}\n" for i in range(8))
+    write(c.p(run, "cfg/enriched.yaml"),
+          open(c.p(run, "cfg/bootstrap.yaml")).read() + "evaluation:\n  contextEnrichment:\n" + entries)
     base = f"http://{c.API}/ofrep/v1/evaluate/flags"
     plain = c.read_jsonl(c.p(run, "body-plain.jsonl"))
     seg = c.read_jsonl(c.p(run, "body-segment.jsonl"))
@@ -133,11 +137,18 @@ def request(run, before, after, out):
              ("single_percentage", base + "/flag-18", plan("pct", plain), 300000),
              ("refused_401", base + "/flag-00", plan("bad", plain, [str(uuid.uuid4())]), 300000),   # a key no set has
              ("bulk_20", base, plan("bulk", seg), 100000)]
+    enriched = [("single_enrichment", base + "/flag-00", plan("enriched", seg), 300000)]
+    # PROVING_CASES: a comma-separated list of the cases to run; every case when unset
+    wanted = [name for name in os.environ.get("PROVING_CASES", "").split(",") if name]
     for round_, label, binary in builds(before, after):
-        with Relay(run, binary) as pid:
-            for case, url, path, n in cases:
-                res = measured(pid, url, path, path, 30000, n)
-                emit(out, case=case, round=round_, build=label, **res)
+        for config, group in (("cfg/bootstrap.yaml", cases), ("cfg/enriched.yaml", enriched)):
+            chosen = [case for case in group if not wanted or case[0] in wanted]
+            if not chosen:
+                continue
+            with Relay(run, binary, config) as pid:
+                for case, url, path, n in chosen:
+                    res = measured(pid, url, path, path, 30000, n)
+                    emit(out, case=case, round=round_, build=label, **res)
 
 
 # ---------------------------------------------------------------- several public flag sets

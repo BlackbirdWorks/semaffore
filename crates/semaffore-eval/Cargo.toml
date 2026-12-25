@@ -13,6 +13,7 @@ fnv = "1"
 jiff.workspace = true
 semaffore-config = { path = "../semaffore-config" }
 semaffore-rules = { path = "../semaffore-rules" }
+serde.workspace = true
 serde_json.workspace = true
 yaml_serde.workspace = true
 thiserror.workspace = true

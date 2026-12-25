@@ -382,8 +382,7 @@ fn resolve<'a>(ctx: &EvalContext<'a>, path: &[String]) -> Result<Resolved<'a>, E
         "anonymous" => Resolved::Bool(ctx.anonymous),
         "key" | "targetingKey" => Resolved::Str(ctx.key),
         name => ctx
-            .attributes
-            .get(name)
+            .attribute(name)
             .map_or(Resolved::Missing, Resolved::Json),
     };
     for name in rest {

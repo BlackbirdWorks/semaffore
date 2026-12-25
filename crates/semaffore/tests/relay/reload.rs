@@ -442,6 +442,7 @@ async fn served(registry: &Registry, key: &str, flag: &str) -> Option<i64> {
         key: "user".to_owned(),
         anonymous: false,
         attributes: serde_json::Map::new(),
+        ..Context::default()
     };
     let clock = FixedClock("2025-06-15T12:00:00Z".parse().unwrap());
     evaluate_one_in(&set, flag, &ctx, &clock, &mut Child::default())
@@ -1855,7 +1856,7 @@ async fn a_due_step_of_a_shared_flag_file_is_advanced_once() {
     let one = registry.resolve(KEY).unwrap();
     let two = registry.resolve(&other_key).unwrap();
     assert!(
-        Arc::ptr_eq(&one.flags["f"], &two.flags["f"]),
+        Arc::ptr_eq(&one.flags["f"].prepared, &two.flags["f"].prepared),
         "advanced once"
     );
 }

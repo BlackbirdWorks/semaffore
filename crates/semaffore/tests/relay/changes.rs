@@ -227,7 +227,7 @@ async fn a_reader_that_does_not_read_holds_one_entry_with_the_newest_state() {
         assert_eq!(names(&all[0]), ["added:f"], "g came and went unseen");
         assert!(Arc::ptr_eq(
             &all[0].difference.added["f"].flag,
-            &set.flags["f"]
+            &set.flags["f"].prepared
         ));
     }
 }
@@ -245,8 +245,14 @@ async fn a_flag_that_did_not_change_is_the_same_object_after_its_file_did() {
     .unwrap();
     rig.loader.pass().await;
     let after = rig.registry.load().resolve(&decode(KEY)).unwrap();
-    assert!(Arc::ptr_eq(&before.flags["f"], &after.flags["f"]));
-    assert!(!Arc::ptr_eq(&before.flags["g"], &after.flags["g"]));
+    assert!(Arc::ptr_eq(
+        &before.flags["f"].prepared,
+        &after.flags["f"].prepared
+    ));
+    assert!(!Arc::ptr_eq(
+        &before.flags["g"].prepared,
+        &after.flags["g"].prepared
+    ));
     assert_eq!(rig.registry.publications().differences, 0, "nobody listens");
 }
 

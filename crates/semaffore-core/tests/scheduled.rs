@@ -41,7 +41,7 @@ fn set() -> Result<FlagSetState, Box<dyn std::error::Error>> {
         .into_iter()
         .map(|(key, flag)| {
             let flag = Arc::new(PreparedFlag::new(flag, &Queries::default()));
-            (key, flag)
+            (key, flag.into())
         })
         .collect();
     Ok(FlagSetState::shared(
@@ -282,7 +282,7 @@ fn flag_set(
         .collect();
     let flags: FlagMap = flags
         .into_iter()
-        .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries))))
+        .map(|(key, flag)| (key, Arc::new(PreparedFlag::new(flag, &queries)).into()))
         .collect();
     Ok(FlagSetState::shared(
         name.to_owned(),

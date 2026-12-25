@@ -16,7 +16,7 @@ use semaffore_rules::{
 };
 
 use crate::segments::{Prefetched, Segments, Tally, segment_id};
-use crate::state::{FlagSetState, SegmentsHandle};
+use crate::state::{FlagEntry, FlagSetState, SegmentsHandle};
 use crate::trace::{Attr, Child, Trace};
 use serde_json::Value;
 
@@ -126,23 +126,18 @@ fn describe_store(span: &mut Child, tally: Tally) {
     }
 }
 
-/// The terms of the flags `keys`, by the segments that serve them.
-fn terms_of<'s, 'k>(
+/// The terms of the flags `entries`, by the segments that serve them.
+fn terms_of<'s>(
     set: &'s FlagSetState,
-    keys: impl IntoIterator<Item = &'k str>,
+    entries: impl IntoIterator<Item = &'s FlagEntry>,
 ) -> Groups<Vec<&'s SegmentTerm>> {
     let mut by_segments: Groups<Vec<&SegmentTerm>> = Groups::default();
-    // a set with no term (the usual bulk case) must not cost a search per flag
-    let keys = keys.into_iter().take_while(|_| !set.terms.is_empty());
-    for key in keys {
-        let Some(terms) = set.terms.get(key) else {
-            continue;
-        };
-        let Some(segments) = set.segments_of(key) else {
+    for entry in entries {
+        let Some(segments) = set.segments_for(entry) else {
             continue;
         };
         if let Some(list) = by_segments.entry(segments) {
-            list.extend(terms);
+            list.extend(entry.segment_terms());
         }
     }
     by_segments
@@ -209,15 +204,15 @@ where
 
 impl Batches {
     /// Fetch what the rules of `keys` can ask; `None` is every flag of the set, whose terms were collected at load.
-    async fn gather<'a>(
-        set: &FlagSetState,
-        keys: Option<impl IntoIterator<Item = &'a str>>,
+    async fn gather<'s>(
+        set: &'s FlagSetState,
+        entries: Option<impl IntoIterator<Item = &'s FlagEntry>>,
         ctx: &Context,
         span: &mut Child,
     ) -> Self {
-        let eval_ctx = EvalContext::new(&ctx.attributes, &ctx.key, ctx.anonymous);
+        let eval_ctx = ctx.eval_context();
         let trace = span.trace();
-        let listed = keys.map(|keys| terms_of(set, keys).into_list());
+        let listed = entries.map(|entries| terms_of(set, entries).into_list());
         let groups = if let Some(listed) = listed {
             fetch(listed, &eval_ctx, trace).await
         } else {
@@ -238,17 +233,10 @@ impl Batches {
         Self { groups }
     }
 
-    fn lookup(&self, set: &FlagSetState, key: &str) -> &dyn SegmentLookup {
+    fn lookup(&self, set: &FlagSetState, entry: &FlagEntry) -> &dyn SegmentLookup {
         let none: &dyn SegmentLookup = &Unprovided;
-        // one segments object for every flag: no search. A flag with no `segment()` term never asks its lookup
-        if set.flag_segments.is_empty() {
-            return self
-                .groups
-                .list()
-                .first()
-                .map_or(none, |(_, fetched)| fetched);
-        }
-        set.segments_of(key)
+        // a flag with no `segment()` term never asks its lookup
+        set.segments_for(entry)
             .and_then(|segments| self.groups.get(segments))
             .map_or(none, |fetched| fetched)
     }
@@ -265,17 +253,28 @@ pub async fn evaluate_one_in<'a>(
     clock: &(dyn Clock + Send + Sync),
     span: &mut Child,
 ) -> Option<Outcome<'a>> {
-    let flag = set.flags.get(key)?;
-    let batches = Batches::gather(set, Some([key]), ctx, span).await;
+    let entry = set.flags.get(key)?;
+    Some(evaluate_entry_in(set, (key, entry), ctx, clock, span).await)
+}
+
+/// [`evaluate_one_in`] for a flag that the caller has found: `entry` is the entry of `key` in `set`.
+pub async fn evaluate_entry_in<'a>(
+    set: &'a FlagSetState,
+    (key, entry): (&str, &'a FlagEntry),
+    ctx: &Context,
+    clock: &(dyn Clock + Send + Sync),
+    span: &mut Child,
+) -> Outcome<'a> {
+    let batches = Batches::gather(set, Some([entry]), ctx, span).await;
     let outcome = evaluate(
-        flag,
+        entry,
         key,
         ctx,
-        EvalInputs::new(clock, batches.lookup(set, key)),
+        EvalInputs::new(clock, batches.lookup(set, entry)),
     );
     set.failures.note(&set.name, key, &outcome.rule_failures);
     set.failures.note_cost(&set.name, key, outcome.costly_rule);
-    Some(outcome)
+    outcome
 }
 
 /// The steps after which a bulk evaluation lets the other tasks of its worker run, at the next flag. A tenth of what one
@@ -296,14 +295,17 @@ pub async fn evaluate_many_in<'a>(
     clock: &(dyn Clock + Send + Sync),
     span: &mut Child,
 ) -> Vec<(&'a str, Outcome<'a>)> {
-    // a list is walked itself, not the whole flag set; both are ordered by key
+    // a list is searched once, not the whole flag set walked; both are ordered by key
+    let listed: Vec<(&'a String, &'a FlagEntry)> = wanted
+        .iter()
+        .filter_map(|key| set.flags.get_key_value(key))
+        .collect();
     let chosen = || {
         let all = wanted.is_empty().then(|| set.flags.iter());
-        let listed = wanted.iter().filter_map(|key| set.flags.get_key_value(key));
-        all.into_iter().flatten().chain(listed)
+        all.into_iter().flatten().chain(listed.iter().copied())
     };
-    let keys = chosen().map(|(key, _)| key.as_str());
-    let batches = Batches::gather(set, (!wanted.is_empty()).then_some(keys), ctx, span).await;
+    let entries = (!wanted.is_empty()).then(|| listed.iter().map(|(_, entry)| *entry));
+    let batches = Batches::gather(set, entries, ctx, span).await;
     let mut out = Vec::with_capacity(if wanted.is_empty() {
         set.flags.len()
     } else {
@@ -312,14 +314,14 @@ pub async fn evaluate_many_in<'a>(
     let mut spent = 0_usize;
     // one for the request: the flags that compare one attribute fold it once
     let mut folds = Folds::default();
-    for (key, flag) in chosen() {
+    for (key, entry) in chosen() {
         if spent >= YIELD_STEPS {
             spent = 0;
             tokio::task::yield_now().await;
         }
         let steps = Cell::new(FLAG_STEPS);
-        let inputs = EvalInputs::new(clock, batches.lookup(set, key)).counting(&steps);
-        let outcome = evaluate_folding(flag, key, ctx, inputs, &mut folds);
+        let inputs = EvalInputs::new(clock, batches.lookup(set, entry)).counting(&steps);
+        let outcome = evaluate_folding(entry, key, ctx, inputs, &mut folds);
         spent = spent.saturating_add(steps.get());
         set.failures.note(&set.name, key, &outcome.rule_failures);
         set.failures.note_cost(&set.name, key, outcome.costly_rule);

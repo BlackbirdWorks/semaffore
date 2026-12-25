@@ -90,6 +90,7 @@ async fn segment_rules_agree_with_semaphore() {
             key: key.clone(),
             anonymous: false,
             attributes: attrs.clone(),
+            ..Context::default()
         };
         let flag = &flags[&name];
         let segs = if name.starts_with("down-") {

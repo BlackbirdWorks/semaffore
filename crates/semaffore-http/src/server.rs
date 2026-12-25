@@ -117,13 +117,11 @@ impl StoreWait {
 
 /// Has a segment store that the served flag sets need no outcome of its first dial yet?
 fn awaits_stores(snapshot: &Snapshot) -> bool {
-    let public = snapshot.public();
-    snapshot.sets().chain(public.iter()).any(|set| {
-        set.segments
-            .iter()
-            .chain(set.flag_segments.values())
-            .any(|handle| handle.0.awaiting_first_dial())
-    })
+    // the public flag set serves the segments of keyless sets, which are among these
+    snapshot
+        .sets()
+        .filter_map(|set| set.segments.as_ref())
+        .any(|handle| handle.0.awaiting_first_dial())
 }
 
 /// Does a flag that the in-process providers read wait for the first load of its snapshot segments? It only counts:
@@ -181,7 +179,7 @@ pub struct Settings {
     /// The configured `evaluation.contextEnrichment` with `evaluation.environment` under `env`: merged into the
     /// attributes of every evaluation context, winning over a request attribute of the same name (Go
     /// `flagdef.NewEnrichedContext`).
-    pub context_enrichment: serde_json::Map<String, serde_json::Value>,
+    pub context_enrichment: Arc<serde_json::Map<String, serde_json::Value>>,
     /// Where the answers are counted for the usage exporters; none when no exporter is configured.
     pub usage: Option<Arc<UsageLedger>>,
     /// The check that a bulk evaluation behind the relay asks for (`server.configSync`); none: no request waits.
@@ -275,7 +273,7 @@ impl Default for Settings {
             version_header: true,
             version: format!("v{VERSION}"),
             disable_semaphore_metadata: false,
-            context_enrichment: serde_json::Map::new(),
+            context_enrichment: Arc::default(),
             usage: None,
             config_check: None,
             certificates: Arc::new(CertRegistry::default()),

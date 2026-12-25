@@ -47,6 +47,7 @@ fn context() -> &'static Context {
         ]
         .into_iter()
         .collect(),
+        ..Context::default()
     })
 }
 

@@ -58,7 +58,7 @@ impl Rig {
             .map(|(name, flags)| {
                 let flags: FlagMap = flags
                     .iter()
-                    .map(|(key, text)| ((*key).to_owned(), flag(text)))
+                    .map(|(key, text)| ((*key).to_owned(), flag(text).into()))
                     .collect();
                 let keys = if name.starts_with("public") {
                     Vec::new()
@@ -422,7 +422,7 @@ async fn a_side_that_an_in_process_client_cannot_evaluate_is_refused() {
                 "a".to_owned(),
                 vec![ApiKey::from("a".to_owned())],
                 (
-                    Arc::new(FlagMap::from([("k".to_owned(), prepared)])),
+                    Arc::new(FlagMap::from([("k".to_owned(), prepared.into())])),
                     Arc::new(queries),
                 ),
                 "1".to_owned(),
