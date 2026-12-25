@@ -3005,6 +3005,9 @@ async fn a_restored_default_flag_set_is_not_told_as_refused_for_the_other_copies
     assert_eq!(logs.lines_with(told), 0, "{}", logs.text());
 }
 
+/// No flag.
+const NONE: [&str; 0] = [];
+
 const LOSER_KEY: &str = "bG9zZXIta2V5";
 
 fn loser_key() -> String {
@@ -3030,8 +3033,7 @@ fn flag_named(flag: &str) -> String {
 fn flags_behind(registry: &Registry, key: Option<&str>) -> Vec<String> {
     let snapshot = registry.load();
     let set = key.map_or_else(|| snapshot.public(), |key| snapshot.resolve(key));
-    set.map(|set| set.flags.keys().cloned().collect())
-        .unwrap_or_default()
+    set.map_or_default(|set| set.flags.keys().cloned().collect())
 }
 
 /// Two files of one place name one flag set (semaphore keeps the last good content of each file, `unit.good` and
@@ -3111,18 +3113,14 @@ async fn a_file_that_lost_its_name_keeps_its_own_last_good_content() {
             assert_eq!(got.0, case.want.0, "{}, {pass}: by key", case.name);
             assert_eq!(got.1, case.want.1, "{}, {pass}: no key", case.name);
             let gone = flags_behind(&registry, Some(&winner_key));
-            assert!(gone.is_empty(), "{}, {pass}: the winner's key", case.name);
+            assert_eq!(gone, NONE, "{}, {pass}: the winner's key", case.name);
         }
 
         put(&files, "one/a.yaml", &winner);
         steps.pass().await;
         let served = flags_behind(&registry, Some(&winner_key));
         assert_eq!(served, ["hi-flag"], "{}: the winner is back", case.name);
-        assert!(
-            flags_behind(&registry, Some(&key)).is_empty(),
-            "{}",
-            case.name
-        );
+        assert_eq!(flags_behind(&registry, Some(&key)), NONE, "{}", case.name);
 
         lock(&files.files).remove("one/a.yaml");
         lock(&files.files).remove("one/b.yaml");
@@ -3160,5 +3158,5 @@ async fn a_restart_with_two_files_of_one_name_keeps_the_winner() {
         flags_behind(&restored.registry, Some(&winner_key)),
         ["hi-flag"]
     );
-    assert!(flags_behind(&restored.registry, Some(&key)).is_empty());
+    assert_eq!(flags_behind(&restored.registry, Some(&key)), NONE);
 }
