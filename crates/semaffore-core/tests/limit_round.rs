@@ -737,9 +737,10 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
         );
         loader.pass().await;
         assert_eq!(*files.bounds.lock().unwrap(), [20], "{}", case.name);
+        // the listing's line and the line of the failed pass
         assert_eq!(
             log.lines_with(case.want),
-            1,
+            2,
             "{}: {}",
             case.name,
             log.text()
@@ -1175,6 +1176,177 @@ async fn a_source_by_key_is_read_and_judged_without_a_listing() {
         );
         assert_eq!(lines(not_usable), told, "{state}: {}", log.text());
     }
+}
+
+/// semaphore `lane.failed`: a pass that could not read all it needs is told once until what it lacks changes, and the
+/// first pass that reads it all again is told. A problem of one object (refused) is no failed pass.
+#[tokio::test]
+async fn a_failed_pass_and_its_recovery_are_told_once() {
+    const PART: &str =
+        "flag source: part of the pass failed, what could not be read stays as it was";
+    const WHOLE: &str = "flag source: the pass failed, the previous state stays";
+    const RECOVERED: &str = "flag source recovered";
+    #[derive(Clone, Copy)]
+    enum Broken {
+        Read,
+        Listing,
+        Object,
+    }
+    struct Case {
+        name: &'static str,
+        by_key: bool,
+        broken: Broken,
+        line: &'static str,
+        error: &'static str,
+    }
+    for case in [
+        Case {
+            name: "the read of a named key fails",
+            by_key: true,
+            broken: Broken::Read,
+            line: PART,
+            error: "polling: pass failed: cannot read the connection flags: the store could not be read now (service)",
+        },
+        Case {
+            name: "the only prefix cannot be listed",
+            by_key: false,
+            broken: Broken::Listing,
+            line: WHOLE,
+            error: "polling: pass failed: cannot list flags/flagsets/: ",
+        },
+        Case {
+            name: "one object is refused",
+            by_key: true,
+            broken: Broken::Object,
+            line: "",
+            error: "",
+        },
+    ] {
+        let log = capture_logs();
+        let mut rig = if case.by_key {
+            rig_by_unlisted_key()
+        } else {
+            rig_of(100, 0)
+        };
+        let set = "name: a\napiKeys: [key-of-a]\nflags:\n  - key: f.yaml\n";
+        rig.files.put("k.yaml", set);
+        rig.files.put("flagsets/s00.yaml", set);
+        rig.pass().await;
+        let told = |line: &str| log.lines_with(line);
+        assert_eq!((told(PART), told(WHOLE), told(RECOVERED)), (0, 0, 0));
+        let files = Arc::clone(&rig.files);
+        let (held, key) = match case.broken {
+            Broken::Read => (&files.failing, "k.yaml"),
+            Broken::Listing => (&files.denied, "flagsets/"),
+            Broken::Object => (&files.denied, "k.yaml"),
+        };
+        held.lock().unwrap().insert(key.to_owned());
+        for _ in 0..3 {
+            rig.pass().await;
+        }
+        let want = usize::from(!case.line.is_empty());
+        assert_eq!(
+            told(PART) + told(WHOLE),
+            want,
+            "{}: {}",
+            case.name,
+            log.text()
+        );
+        if want == 1 {
+            let text = log.text();
+            let line = text
+                .lines()
+                .find(|l| l.contains(case.line))
+                .unwrap_or_default();
+            assert!(line.contains("WARN"), "{}: {text}", case.name);
+            assert!(line.contains(case.error), "{}: {text}", case.name);
+            assert!(
+                line.contains("component=\"flagsource\""),
+                "{}: {text}",
+                case.name
+            );
+        }
+        held.lock().unwrap().clear();
+        for _ in 0..3 {
+            rig.pass().await;
+        }
+        assert_eq!(told(RECOVERED), want, "{}: {}", case.name, log.text());
+    }
+}
+
+/// Issue #261, under a request limit: a `key:` file that turns unreadable inside a round is not judged while the round is
+/// open, and is told once a round has read it, as semaphore (which reads it in the next round: `polling`, `held`).
+#[tokio::test]
+async fn a_key_that_turns_unreadable_inside_a_round_is_noticed_in_the_next_one() {
+    const OTHERS: usize = 30;
+    let mut rig = rig_of(100, 0);
+    let set =
+        |name: &str| format!("name: {name}\napiKeys: [key-of-{name}]\nflags:\n  - key: f.yaml\n");
+    rig.files.put("k.yaml", &set("k"));
+    for i in 0..OTHERS {
+        let name = format!("s{i:02}");
+        rig.files.put(&format!("flagsets/{name}.yaml"), &set(&name));
+    }
+    rig.files
+        .unlisted
+        .lock()
+        .unwrap()
+        .insert("k.yaml".to_owned());
+    let source = |prefix: Option<&str>, key: Option<&str>| SetSource {
+        connection: "flags".to_owned(),
+        prefix: prefix.map(str::to_owned),
+        key: key.map(str::to_owned),
+    };
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![
+            source(None, Some("k.yaml")),
+            source(Some("flagsets/"), None),
+        ],
+        default_set: None,
+    };
+    let limited: Arc<dyn Source> = Arc::new(limited(
+        Shared(Arc::clone(&rig.files)),
+        5,
+        TestClock(Arc::clone(&rig.clock)),
+    ));
+    rig.loader = semaffore_testhelpers::Steps::new(Loader::new(
+        config,
+        BTreeMap::from([("flags".to_owned(), limited)]),
+        Arc::clone(&rig.registry),
+        Arc::clone(&rig.status),
+    ));
+    // is the named key among the files that are told invalid?
+    let told = |rig: &Rig| {
+        let report = rig.status.report();
+        report
+            .place
+            .invalid
+            .iter()
+            .any(|file| file.file.ends_with("k.yaml"))
+    };
+    let served = OTHERS + 1;
+    for _ in 0..30 {
+        rig.pass().await;
+    }
+    assert_eq!((rig.pass().await.0, told(&rig)), (served, false));
+    // every listed file changes: the next round takes several passes
+    for i in 0..OTHERS {
+        let name = format!("s{i:02}");
+        rig.files.put(
+            &format!("flagsets/{name}.yaml"),
+            &format!("{}\n", set(&name)),
+        );
+    }
+    rig.pass().await;
+    rig.files.denied.lock().unwrap().insert("k.yaml".to_owned());
+    // still the same round: nobody is judged by a pass that the limit cut
+    assert_eq!((rig.pass().await.0, told(&rig)), (served, false));
+    for _ in 0..30 {
+        rig.pass().await;
+    }
+    // the next round read it: told, and the last good content is served
+    assert_eq!((rig.pass().await.0, told(&rig)), (served, true));
 }
 
 /// "Once while it lasts" is per entry: a prefix that recovers and fails again is told again, also while another prefix

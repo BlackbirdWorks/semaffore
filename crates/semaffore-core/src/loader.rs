@@ -905,6 +905,52 @@ fn identified(
         .collect()
 }
 
+/// The reads of one pass that say something of a connection (semaphore `polling`: `loadRun.down` and `tally`). A
+/// problem of an object (not found, refused, over its size) and the request limit say nothing of it.
+#[derive(Debug, Default)]
+struct UnreadConnections {
+    down: BTreeMap<String, String>,
+    deadlined: BTreeMap<String, usize>,
+    answered: BTreeSet<String>,
+}
+
+impl UnreadConnections {
+    fn note(&mut self, connection: &str, error: Option<&SourceError>) {
+        match error {
+            None => {
+                self.answered.insert(connection.to_owned());
+            }
+            Some(SourceError::Failed { detail }) => {
+                self.down
+                    .entry(connection.to_owned())
+                    .or_insert_with(|| format!("the store could not be read now ({detail})"));
+            }
+            Some(SourceError::StillRunning(_) | SourceError::StartCut) => {
+                let count = self.deadlined.entry(connection.to_owned()).or_default();
+                *count = count.saturating_add(1);
+            }
+            Some(_) => {}
+        }
+    }
+
+    /// One line for each connection that could not be read, a silent one only when no read of it answered.
+    fn trouble(&self) -> impl Iterator<Item = String> {
+        let down = self.down.iter().map(|(connection, detail)| {
+            format!("cannot read the connection {connection}: {detail}")
+        });
+        let silent = self
+            .deadlined
+            .iter()
+            .filter(|(c, _)| !self.answered.contains(*c) && !self.down.contains_key(*c))
+            .map(|(connection, count)| {
+                format!(
+                    "cannot read the connection {connection}: no read answered before its deadline ({count} objects took too long)"
+                )
+            });
+        down.chain(silent)
+    }
+}
+
 /// What stands for a flag set file that is not read again: a file, or nothing.
 struct HeldSet(Option<Arc<SetFile>>);
 
@@ -1488,6 +1534,10 @@ pub struct Loader {
     reached: BTreeSet<String>,
     // the connections whose listing of a missing key failed in this pass: they are asked for no more keys
     unconfirmed: BTreeSet<String>,
+    /// What this pass could not read of a connection, for the line of the pass.
+    unread: UnreadConnections,
+    /// What the last line of a failed pass said: it is told again only when that changes.
+    told_pass: Option<String>,
     // the start bound over the first pass
     starting: cut::Starting,
     // the pass could not read everything (a listing failed, the request limit stopped it)
@@ -1701,6 +1751,8 @@ impl Loader {
             starting: cut::Starting::default(),
             reached: BTreeSet::new(),
             unconfirmed: BTreeSet::new(),
+            unread: UnreadConnections::default(),
+            told_pass: None,
             incomplete: false,
             missed: Missed::Entries,
             listing_failures: Vec::new(),
@@ -3333,6 +3385,8 @@ impl Loader {
         // what the object is read under, whoever asks
         let under_keys = keyed && !self.public_names.name(segments, &ask_id);
         if let Some(known) = self.round.answer(connection, &info.key) {
+            // asked for before in this round: what failed then is not read now either
+            self.unread.note(connection, Some(&known));
             return Some((Err(known), under_keys));
         }
         let ask = slow::Ask {
@@ -3353,6 +3407,7 @@ impl Loader {
             Err(SourceError::StartCut) => self.starting.was_cut(ask_id),
             Err(_) => {}
         }
+        self.unread.note(connection, outcome.as_ref().err());
         self.round.note(connection, &info.key, &outcome);
         if let Err(error) = &outcome {
             self.round.keep_answer(connection, &info.key, error);
@@ -4992,6 +5047,43 @@ impl Loader {
         self.telling.failing_files = now;
     }
 
+    /// semaphore `polling`, `lane.failed` and the end of a good pass: a pass that could not read all of its places is
+    /// told once until what it lacks changes, and the first pass that reads all of them again is told too.
+    fn tell_pass(&mut self) {
+        let places = self.unlisted.iter().zip(&self.listing_failures);
+        let mut trouble: Vec<String> = places
+            // an entry of a flag set is a problem of that flag set, not a place of the pass
+            .filter(|(place, _)| !self.unlisted_entries.contains(place))
+            .map(|(place, (_, reason))| format!("cannot list {}: {reason}", place.source))
+            .chain(self.unread.trouble())
+            .collect();
+        if trouble.is_empty() {
+            if self.told_pass.take().is_some() {
+                tracing::info!(component = "flagsource", "flag source recovered");
+            }
+            return;
+        }
+        trouble.sort();
+        let error = format!("polling: pass failed: {}", trouble.join("; "));
+        if self.told_pass.as_ref() == Some(&error) {
+            return;
+        }
+        if self.nothing_listed() {
+            tracing::warn!(
+                component = "flagsource",
+                error = %error,
+                "flag source: the pass failed, the previous state stays"
+            );
+        } else {
+            tracing::warn!(
+                component = "flagsource",
+                error = %error,
+                "flag source: part of the pass failed, what could not be read stays as it was"
+            );
+        }
+        self.told_pass = Some(error);
+    }
+
     /// semaphore `failPrefix`: an entry that cannot be listed is told, though its pass is a partial one. Once while it
     /// lasts, and after a second pass for a flag set that never loaded (semaphore `noteInvalid`). Not when only the
     /// request limit refused the listing: that pass judges nobody.
@@ -5839,6 +5931,7 @@ impl Loader {
         }
         let mut out = self.published.clone()?;
         self.tell_listing_failures();
+        self.tell_pass();
         let (unread, degraded) = self.health(failures);
         out.unread = unread;
         out.degraded = degraded;
@@ -6015,6 +6108,7 @@ impl Loader {
         self.reads.pass_began();
         self.reached.clear();
         self.unconfirmed.clear();
+        self.unread = UnreadConnections::default();
         self.collapsed.clear();
         let defs = Box::pin(self.discover(&mut failures)).await;
         let unlisted = self.nothing_listed();
@@ -6056,6 +6150,7 @@ impl Loader {
         }
         self.revoked_names = revoked_names;
         self.end_round();
+        self.tell_pass();
         // a revoked file was read and has no flag set: what another owner holds for it goes too
         let revoked = self.set_files.iter().filter(|(_, c)| c.revoked);
         skipped.extend(revoked.map(|(id, _)| id.clone()));

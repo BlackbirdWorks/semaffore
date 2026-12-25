@@ -2237,16 +2237,43 @@ impl Behind {
             docker(&["start", id]);
             return;
         }
+        let log = std::fs::File::create(side.dir.join("semaffore.log")).unwrap();
         self.rig.child = Some(
             Command::new(env!("CARGO_BIN_EXE_semaffore"))
                 .env("SEMAPHORE_CONFIG", side.dir.join("semaffore.yaml"))
                 .env("DIFF_AK", WORD_B64)
                 .env("DIFF_SK", WORD_B64)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stdout(Stdio::from(log.try_clone().unwrap()))
+                .stderr(Stdio::from(log))
                 .spawn()
                 .unwrap(),
         );
+    }
+
+    /// The level and message of each line the relay of `side` wrote of a failed pass or of its end.
+    fn pass_lines(&self, side: &Side) -> Vec<(String, String)> {
+        let text = if let Some(id) = &side.go {
+            let out = Command::new("docker").args(["logs", id]).output().unwrap();
+            String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
+        } else {
+            std::fs::read_to_string(side.dir.join("semaffore.log")).unwrap_or_default()
+        };
+        text.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter_map(|line| {
+                // semaphore writes its fields beside the message, this relay under `fields`
+                let message = line.get("msg").or_else(|| line["fields"].get("message"))?;
+                let message = message.as_str()?;
+                let of_a_pass = message.starts_with("flag source: part of the pass failed")
+                    || message.starts_with("flag source: the pass failed")
+                    || message == "flag source recovered";
+                of_a_pass.then(|| {
+                    // semaphore writes the level in lower case
+                    let level = line["level"].as_str().unwrap_or_default();
+                    (level.to_ascii_uppercase(), message.to_owned())
+                })
+            })
+            .collect()
     }
 
     /// A stop that lets the relay end its last save.
@@ -2508,6 +2535,40 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
         }
         assert_eq!(answers[1], answers[0], "{}", case.name);
     }
+}
+
+/// Issue #261: a store that fails the read of a named flag file, then answers again, is told by both relays with the
+/// same level and message.
+#[tokio::test]
+async fn both_relays_tell_a_failed_pass_and_its_recovery_alike() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    let mut told = Vec::new();
+    for go in [true, false] {
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, THE_BLOCK_POLLED);
+        behind.proxy.set(Fault::None);
+        behind.run(&side);
+        behind
+            .until(&side, "the first run", |s| s["flagSets"] == 1)
+            .await;
+        behind.proxy.set(Fault::Fail("/diff/flags.yaml"));
+        wait_for("the failed pass", String::new, async || {
+            !behind.pass_lines(&side).is_empty()
+        })
+        .await;
+        behind.proxy.set(Fault::None);
+        wait_for("the recovery", String::new, async || {
+            behind.pass_lines(&side).len() >= 2
+        })
+        .await;
+        told.push(behind.pass_lines(&side));
+        behind.halt(&side);
+    }
+    assert_eq!(told[1], told[0]);
 }
 
 /// Issue #250: a read past its bound is counted in `slowReads`, the last good content serves, and the late answer is
