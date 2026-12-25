@@ -2250,32 +2250,6 @@ impl Behind {
         );
     }
 
-    /// The level and message of each line the relay of `side` wrote of a failed pass or of its end.
-    fn pass_lines(&self, side: &Side) -> Vec<(String, String)> {
-        let text = if let Some(id) = &side.go {
-            let out = Command::new("docker").args(["logs", id]).output().unwrap();
-            String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
-        } else {
-            std::fs::read_to_string(side.dir.join("semaffore.log")).unwrap_or_default()
-        };
-        text.lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .filter_map(|line| {
-                // semaphore writes its fields beside the message, this relay under `fields`
-                let message = line.get("msg").or_else(|| line["fields"].get("message"))?;
-                let message = message.as_str()?;
-                let of_a_pass = message.starts_with("flag source: part of the pass failed")
-                    || message.starts_with("flag source: the pass failed")
-                    || message == "flag source recovered";
-                of_a_pass.then(|| {
-                    // semaphore writes the level in lower case
-                    let level = line["level"].as_str().unwrap_or_default();
-                    (level.to_ascii_uppercase(), message.to_owned())
-                })
-            })
-            .collect()
-    }
-
     /// A stop that lets the relay end its last save.
     fn halt(&mut self, side: &Side) {
         if let Some(id) = &side.go {
@@ -2343,6 +2317,33 @@ impl Behind {
             "readyz": status, "body": body, "eval": answered, "value": value["value"], "info": info,
         })
     }
+}
+
+/// The level and message of each line the relay of `side` wrote of a failed pass or of its end.
+fn pass_lines(side: &Side) -> Vec<(String, String)> {
+    let text = side.go.as_ref().map_or_else(
+        || std::fs::read_to_string(side.dir.join("semaffore.log")).unwrap_or_default(),
+        |id| {
+            let out = Command::new("docker").args(["logs", id]).output().unwrap();
+            String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).into_owned()
+        },
+    );
+    text.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter_map(|line| {
+            // semaphore writes its fields beside the message, this relay under `fields`
+            let message = line.get("msg").or_else(|| line["fields"].get("message"))?;
+            let message = message.as_str()?;
+            let of_a_pass = message.starts_with("flag source: part of the pass failed")
+                || message.starts_with("flag source: the pass failed")
+                || message == "flag source recovered";
+            of_a_pass.then(|| {
+                // semaphore writes the level in lower case
+                let level = line["level"].as_str().unwrap_or_default();
+                (level.to_ascii_uppercase(), message.to_owned())
+            })
+        })
+        .collect()
 }
 
 /// A directory that the Go image can use.
@@ -2557,15 +2558,15 @@ async fn both_relays_tell_a_failed_pass_and_its_recovery_alike() {
             .await;
         behind.proxy.set(Fault::Fail("/diff/flags.yaml"));
         wait_for("the failed pass", String::new, async || {
-            !behind.pass_lines(&side).is_empty()
+            !pass_lines(&side).is_empty()
         })
         .await;
         behind.proxy.set(Fault::None);
         wait_for("the recovery", String::new, async || {
-            behind.pass_lines(&side).len() >= 2
+            pass_lines(&side).len() >= 2
         })
         .await;
-        told.push(behind.pass_lines(&side));
+        told.push(pass_lines(&side));
         behind.halt(&side);
     }
     assert_eq!(told[1], told[0]);

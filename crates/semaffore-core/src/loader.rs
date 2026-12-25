@@ -912,9 +912,18 @@ struct UnreadConnections {
     down: BTreeMap<String, String>,
     deadlined: BTreeMap<String, usize>,
     answered: BTreeSet<String>,
+    /// What the last line of a failed pass said: it is told again only when that changes.
+    told: Option<String>,
 }
 
 impl UnreadConnections {
+    /// A new pass: nothing is read yet. What was told stays.
+    fn begin(&mut self) {
+        self.down.clear();
+        self.deadlined.clear();
+        self.answered.clear();
+    }
+
     fn note(&mut self, connection: &str, error: Option<&SourceError>) {
         match error {
             None => {
@@ -1535,9 +1544,7 @@ pub struct Loader {
     // the connections whose listing of a missing key failed in this pass: they are asked for no more keys
     unconfirmed: BTreeSet<String>,
     /// What this pass could not read of a connection, for the line of the pass.
-    unread: UnreadConnections,
-    /// What the last line of a failed pass said: it is told again only when that changes.
-    told_pass: Option<String>,
+    unread: Box<UnreadConnections>,
     // the start bound over the first pass
     starting: cut::Starting,
     // the pass could not read everything (a listing failed, the request limit stopped it)
@@ -1751,8 +1758,7 @@ impl Loader {
             starting: cut::Starting::default(),
             reached: BTreeSet::new(),
             unconfirmed: BTreeSet::new(),
-            unread: UnreadConnections::default(),
-            told_pass: None,
+            unread: Box::default(),
             incomplete: false,
             missed: Missed::Entries,
             listing_failures: Vec::new(),
@@ -5058,14 +5064,14 @@ impl Loader {
             .chain(self.unread.trouble())
             .collect();
         if trouble.is_empty() {
-            if self.told_pass.take().is_some() {
+            if self.unread.told.take().is_some() {
                 tracing::info!(component = "flagsource", "flag source recovered");
             }
             return;
         }
         trouble.sort();
         let error = format!("polling: pass failed: {}", trouble.join("; "));
-        if self.told_pass.as_ref() == Some(&error) {
+        if self.unread.told.as_ref() == Some(&error) {
             return;
         }
         if self.nothing_listed() {
@@ -5081,7 +5087,7 @@ impl Loader {
                 "flag source: part of the pass failed, what could not be read stays as it was"
             );
         }
-        self.told_pass = Some(error);
+        self.unread.told = Some(error);
     }
 
     /// semaphore `failPrefix`: an entry that cannot be listed is told, though its pass is a partial one. Once while it
@@ -6108,7 +6114,7 @@ impl Loader {
         self.reads.pass_began();
         self.reached.clear();
         self.unconfirmed.clear();
-        self.unread = UnreadConnections::default();
+        self.unread.begin();
         self.collapsed.clear();
         let defs = Box::pin(self.discover(&mut failures)).await;
         let unlisted = self.nothing_listed();

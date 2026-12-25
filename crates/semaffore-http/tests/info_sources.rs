@@ -336,10 +336,11 @@ async fn info_shows_the_writer_metadata_of_snapshot_and_lookup_segments() {
     ] {
         store.put_meta(&meta_key("", name), read);
     }
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     let setup = SegmentSetup {
         states: ConnStates::default(),
         call: CallBound::default(),
-        stores: BTreeMap::from([("c".to_owned(), Arc::clone(&store) as Arc<dyn Store>)]),
+        stores: BTreeMap::from([("c".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
