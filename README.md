@@ -187,6 +187,10 @@ The relay writes its log on standard error. `observability.logging.level` is `de
   then the fields of the line.
 - `text` writes logfmt: `ts`, `level`, `caller`, `msg`, then the fields.
 - A line logged while a traced request, a usage flush or a flag source check runs has its `trace_id` and `span_id`.
+- A list (the flag sets of a segment name defined twice) is an array in `json` and comma separated in `text`.
+- A lookup id over `segments.resolver.maxIdBytes` is warned of at most once a minute for each segment, and a segment
+  that is missing in the store with `missingKey: unknown` once when it is found missing and once when it is back
+  (lookup mode). The lines name the segment, never an id.
 
 ### Access log
 
@@ -207,7 +211,7 @@ their status.
 ## Metrics of the relay's state
 
 With OpenTelemetry metrics on, these go out with the process and runtime metrics. They are read from counters when
-the metrics are exported; requests do nothing for them. Attributes hold names of the configuration only.
+the metrics are exported; requests only add to counters. Attributes hold names of the configuration only.
 
 | Name | Kind | Unit | Attributes | Meaning |
 |---|---|---|---|---|
@@ -219,6 +223,13 @@ the metrics are exported; requests do nothing for them. Attributes hold names of
 | `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Failed rule evaluations; 100 flags at most, the others share the series `otel.metric.overflow=true` |
 | `semaffore.usage.queued` | gauge | `{record}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Usage records not written yet |
 | `semaffore.usage.lost` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses refused for good, or sent and never confirmed |
+| `semaffore.segment.lookups` | counter | `{lookup}` | `semaphore.segment.connection` | Ids looked up in lookup segments |
+| `semaffore.segment.cache_hits` | counter | `{lookup}` | `semaphore.segment.connection` | Those answered from the memory of the relay |
+| `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookup calls and snapshot pulls |
+| `semaffore.segment.breakers` | gauge | `{segment}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state` (`closed`, `open`, `half_open`) | Lookup segments by the state of their circuit breaker |
+
+A segment that several flag sets hold is counted once. The three counters are kept by the connection, so a reload does
+not reset them; a lookup adds one to them as it is answered, and nothing else is done for the metrics on a request.
 
 The calls to the stores are timed under the names of semaphore's client libraries, also with traces off:
 
