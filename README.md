@@ -516,18 +516,36 @@ It tells the problems of the flag set files and of the files they name, the flag
 or public flag key to another one (both as `/info` lists them), and, as warnings, the keys that are ignored and the
 OpenTelemetry settings that are not supported. A rule that uses a segment nobody defines is a warning, in the words
 of the start. A segment definition that its connection cannot serve is a problem (exit code 1), although the start
-serves the rest and only warns: the segment would be silently missing. A file that does not decode has each flag and each segment definition judged on its own,
-so a fault of one hides no fault of another; the files that a refused flag set file names are looked at too. A rejected
-definition is also told by its file, line and key path. A file may still have more faults than are told: at most 20 faults or broken rules of
-one flag, definition or flag set file (a line says when there are more), a flag or definition with a value that does not
-decode is not checked against every rule, a flag set file that loses its name is not read further, and only the first
-ten unknown keys of a file are told. So run it again after a fix. A key that no field knows is named
-as semaphore names it, so do not write a secret where a key name belongs. Control characters from a file are shown
-escaped. The `SEMAPHORE_*` overrides apply as at a start.
+serves the rest and only warns: the segment would be silently missing.
 
-The bootstrap file is refused by the same rules, with the same message, as at a start. What needs a secret, a store or a
-file of the relay's host is not checked and is named in a `not checked:` warning. A start can also still fail on a
-listen address that cannot be bound or a store that does not answer.
+The start stops at the first fault of a file; `check` goes on. Every flag set file is read, also one that is refused or
+loses its name, and so are the files that its sound entries name (an entry with exactly one usable `key` or `prefix`, on
+a connection that holds files). Each flag and each segment definition is judged on its own, a repeated key is told and
+the rest is still judged, and each broken rule has its key path and, where the file writes it, its line. A key that no
+field knows is named as semaphore names it, so do not write a secret where a key name belongs. Control characters from
+a file are shown escaped. The `SEMAPHORE_*` overrides apply as at a start.
+
+The bootstrap file is read by the same rules as at a start, with the same words. Every value that does not decode is
+told; once all of them decode, every broken rule is. A rule of the listeners or connections that only the wiring knows
+is told too, and the flag files are still checked. What needs a secret, a store or a file of the relay's host is not
+checked and is named in a `not checked:` warning. A start can also still fail on a listen address that cannot be bound
+or a store that does not answer.
+
+What `check` does not tell:
+
+- At most 20 faults and 20 broken rules of one flag, definition or file are told; a line says when there are more.
+- A flag with a value that does not decode is not judged by the rules. A segment definition is judged, but not by the
+  rules of the refused value. Of the key settings of a flag set file, none are judged when `apiKeys` or `public` does not
+  decode.
+- A bootstrap file that the reader refuses ends the check: no flag file is looked at. A connection name that cannot be
+  shown, or a connection type that the relay cannot use where flags or usage counts need it, is told before the rules.
+- A file that is not YAML has the one fault of the YAML library. A file that is too deep or too large, or holds a second
+  document, is told without a line.
+- No line: a finding about a whole file or place (it cannot be read or listed, is not text, is over a bound), about
+  something the file does not write, about an admin key that a flag set also has, and a warning. The reason of a refused
+  flag set file is also given once as `/info` words it, without a line.
+- The warnings about segment names (defined twice, used but not defined) are told for flag sets that are built.
+- Only the first ten unknown keys of a file are told.
 
 | exit code | meaning |
 |---|---|

@@ -1650,6 +1650,12 @@ impl Tree {
     /// Take out every key a mapping writes again, and tell each: a reader refuses the whole document for one, and a
     /// check still judges the rest.
     pub(super) fn drop_repeated(&mut self) -> Vec<String> {
+        self.drop_repeated_hiding(self.bootstrap)
+    }
+
+    /// As [`Tree::drop_repeated`]; with `hidden` a name of the path is shown only as [`shown_key`] allows, for a file
+    /// that can hold a secret where a key name stands.
+    fn drop_repeated_hiding(&mut self, hidden: bool) -> Vec<String> {
         let mut told = Vec::new();
         // each step once, with the one above it: a long name is not copied for everything below it
         let mut steps: Vec<(Option<usize>, Step)> = Vec::new();
@@ -1679,7 +1685,7 @@ impl Tree {
                             steps.push((above, Step::Key(*key)));
                         } else {
                             let line = self.place(*key).0;
-                            let path = self.path_of(&steps, above, *key);
+                            let path = self.path_of(&steps, above, (*key, hidden));
                             told.push(format!("{path}: the key is written twice at line {line}"));
                         }
                     }
@@ -1695,14 +1701,19 @@ impl Tree {
     }
 
     /// The path of the key `key` below the steps that end at `above`, cut as every told path is.
-    fn path_of(&self, steps: &[(Option<usize>, Step)], above: Option<usize>, key: Id) -> String {
+    fn path_of(
+        &self,
+        steps: &[(Option<usize>, Step)],
+        above: Option<usize>,
+        (key, hidden): (Id, bool),
+    ) -> String {
         let name = |step: Step| match step {
             Step::Index(at) => format!("[{at}]"),
             Step::Key(key) => {
                 let Some(Node::Scalar(scalar)) = self.nodes.get(self.target(key)) else {
                     return String::new();
                 };
-                if self.bootstrap {
+                if hidden {
                     shown_key(&scalar.text)
                 } else {
                     scalar.text.chars().take(MAX_UNKNOWN_PATH_BYTES).collect()
@@ -1782,7 +1793,8 @@ impl ConfigError {
             Err(error) => return vec![whole_fault(text, &error)],
         };
         tree.bootstrap = bootstrap;
-        let mut faults = tree.drop_repeated();
+        // a bootstrap file and a flag set file hold secrets
+        let mut faults = tree.drop_repeated_hiding(true);
         let Some(whole) = tree.whole() else {
             return faults;
         };
