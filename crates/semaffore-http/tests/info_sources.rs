@@ -364,25 +364,31 @@ async fn the_dropped_log_lines_are_told_by_a_relay_that_counts_them() {
 async fn info_counts_what_was_published() {
     struct Case {
         name: &'static str,
-        key: &'static str,
+        read: LaneEntry,
         want: (u64, u64),
     }
+    let first = entry("one", "a/1.yaml");
     let cases = [
         Case {
             name: "the first read",
-            key: "a/1.yaml",
+            read: first.clone(),
             want: (1, 1),
         },
         Case {
-            name: "nothing changed",
-            key: "a/1.yaml",
+            name: "the pass reads the same",
+            read: first,
             want: (1, 1),
+        },
+        Case {
+            name: "the flag set was built again",
+            read: entry("one", "a/1.yaml"),
+            want: (2, 2),
         },
     ];
     let state = state();
     let gather = gather(&state, &["a/"]);
     for case in cases {
-        gather.publish(&place("a/"), answer(vec![entry("one", case.key)]));
+        gather.publish(&place("a/"), answer(vec![case.read]));
         let (_, info) = get(&state, "/info").await;
         let (snapshots, rebuilt) = case.want;
         assert_eq!(
