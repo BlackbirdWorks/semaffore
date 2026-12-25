@@ -2483,13 +2483,25 @@ async fn rest_of(mut blocks: Blocks, what: &str) -> String {
 }
 
 /// The messages a socket still gets until the relay closes it, and the code it closes it with.
+///
+/// The relays ping every second and drop the connection right after their close frame. A client that reads late answers
+/// the pings it finds to a connection that is gone, and that write fails ahead of the close frame it has already
+/// received. So nothing is answered here: the bytes are read until the relay closes the connection, then decoded.
 async fn rest_of_socket(mut socket: WebSocket, what: &str) -> (Vec<String>, Option<u16>) {
     use futures_util::StreamExt as _;
+    use tokio::io::AsyncReadExt as _;
+    use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::protocol::Role;
     let read = async {
+        let mut sent = Vec::new();
+        // a reset leaves what arrived before it in `sent`
+        let _ = socket.get_mut().read_to_end(&mut sent).await;
+        let replay = tokio::io::join(std::io::Cursor::new(sent), tokio::io::sink());
+        let mut replay = WebSocketStream::from_raw_socket(replay, Role::Client, None).await;
         let mut texts = Vec::new();
         loop {
-            match socket.next().await {
+            match replay.next().await {
                 Some(Ok(Message::Text(text))) => texts.push(text.to_string()),
                 Some(Ok(Message::Close(frame))) => {
                     return (texts, frame.map(|frame| u16::from(frame.code)));
@@ -2591,6 +2603,7 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
             ));
         }
         assert_eq!(told[1], told[0], "{what}");
+        assert_eq!(told[0].1.1, Some(1001), "{what}: the close code");
     }
 }
 
