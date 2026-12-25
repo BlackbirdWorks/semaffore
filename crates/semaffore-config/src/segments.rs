@@ -224,7 +224,12 @@ impl SegmentsDocument {
 
     fn validate(&self) -> Result<(), ConfigError> {
         // a name defined twice is not refused: the first definition stands and the relay warns of the later one
-        for (index, seg) in self.segments.iter().enumerate() {
+        self.validations().collect()
+    }
+
+    /// The check of each definition: its first broken rule.
+    fn validations(&self) -> impl Iterator<Item = Result<(), ConfigError>> {
+        self.segments.iter().enumerate().map(|(index, seg)| {
             let path = format!("segments[{index}]");
             if !valid_name(&seg.name) {
                 return Err(ConfigError::invalid(
@@ -248,8 +253,21 @@ impl SegmentsDocument {
                 (None, Some(members)) => validate_static(&path, seg, members)?,
                 (Some(_), None) => validate_dynamic(&path, seg)?,
             }
-        }
-        Ok(())
+            Ok(())
+        })
+    }
+
+    /// Every broken rule of a file that decodes: of the header, then the first of each definition. Empty for a file
+    /// that does not decode.
+    pub(crate) fn broken_rules(text: &str) -> Vec<String> {
+        let Ok((doc, _, header)) = Self::read(text) else {
+            return Vec::new();
+        };
+        std::iter::once(require_header(&header))
+            .chain(doc.validations())
+            .filter_map(Result::err)
+            .map(|error| error.to_string())
+            .collect()
     }
 }
 

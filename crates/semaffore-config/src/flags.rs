@@ -496,7 +496,8 @@ impl SegmentsDocument {
         Ok((doc, tree.unknown_keys(), header))
     }
 
-    /// Every fault of a segments file that does not decode, as [`Flags::read_faults`] tells those of a flag file.
+    /// Every fault of a segments file that does not decode, as [`Flags::read_faults`] tells those of a flag file; of
+    /// one that decodes, every broken rule, one for each definition.
     ///
     /// # Examples
     ///
@@ -509,7 +510,14 @@ impl SegmentsDocument {
     #[must_use]
     pub fn read_faults(text: &str) -> Vec<String> {
         match Self::tree(text) {
-            Ok(mut tree) => yamltree::faults::<Self>(&mut tree),
+            Ok(mut tree) => {
+                let faults = yamltree::faults::<Self>(&mut tree);
+                if faults.is_empty() {
+                    Self::broken_rules(text)
+                } else {
+                    faults
+                }
+            }
             Err(error) => vec![error.to_string()],
         }
     }

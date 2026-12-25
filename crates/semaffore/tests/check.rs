@@ -359,6 +359,23 @@ fn refusal_cases() -> Vec<Case> {
             ],
         },
         Case {
+            name: "every broken segment definition",
+            files: vec![
+                (
+                    "flagsets/a.yaml",
+                    format!("apiKeys: [{marker}]\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: segs.yaml\n"),
+                ),
+                ("flags/a.yaml", FLAG.to_owned()),
+                (
+                    "segs.yaml",
+                    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: Beta, members: [u]}\n  - {name: gamma}\n"
+                        .to_owned(),
+                ),
+            ],
+            code: 1,
+            err: &["segments[0].name: not 1 to 64", "segments[1]: needs a connection"],
+        },
+        Case {
             name: "a finding carries the line of its rule",
             files: one(
                 "f:\n  variations: {a: 1}\n  targeting:\n    - query: a eq 1\n      variation: a\n    -\n    - query: a eq 2\n      variation: b\n  defaultRule:\n    variation: c\n",

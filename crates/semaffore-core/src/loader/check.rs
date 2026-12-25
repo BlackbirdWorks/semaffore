@@ -295,8 +295,12 @@ impl Loader {
         {
             match of {
                 FileKind::Segments => match SegmentsDocument::from_yaml_noting(&text) {
-                    Err(ConfigError::Read(_)) => faults = SegmentsDocument::read_faults(&text),
-                    Err(error) => faults.push(error.to_string()),
+                    Err(error) => {
+                        faults = SegmentsDocument::read_faults(&text);
+                        if faults.is_empty() {
+                            faults.push(error.to_string());
+                        }
+                    }
                     Ok(_) => {}
                 },
                 FileKind::Flags => faults = Self::flag_faults(&text),
