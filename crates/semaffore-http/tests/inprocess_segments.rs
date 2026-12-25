@@ -930,9 +930,11 @@ async fn new_members_of_a_snapshot_are_told_to_the_streams() {
         }
         before = after;
     }
-    // the same members read again are no change
+    // the same members read again are told to no client, and the replaced set is let go
     relay.put("s", &[]);
     relay.store.put_version("ver", "4");
     assert_eq!(relay.poll().await, 0);
-    assert!(!registry.retell_members(), "the same members");
+    assert!(registry.retell_members(), "captured afresh");
+    assert_eq!(lanes.each_ref().map(|lane| lane.waiting()), [0, 0]);
+    assert_eq!(relay.segments.member_generations(), 1, "one copy held");
 }

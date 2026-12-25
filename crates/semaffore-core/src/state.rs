@@ -1011,9 +1011,10 @@ impl Registry {
         drop(writer);
     }
 
-    /// Publish the running snapshot again when a snapshot segment of one of its flag sets holds other members than at
-    /// its publication, so that the changes of the flags that use it are told (semaphore `Engine.SnapshotChanged`).
-    /// Whether it did; false, at the cost of one pointer comparison per segment, when no set was replaced.
+    /// Publish the running snapshot again when a snapshot segment of one of its flag sets was read again since its
+    /// publication, so that the changes of the flags that use it are told (semaphore `Engine.SnapshotChanged`); the
+    /// same members tell no change, and the set they replace is let go. Whether it did; false, at the cost of one
+    /// pointer comparison per segment, when no set was replaced.
     pub fn retell_members(&self) -> bool {
         let mut writer = self.writer();
         let Writer {
@@ -1025,12 +1026,7 @@ impl Registry {
             return false;
         };
         let running = self.load();
-        let mut moved = false;
-        for (name, looked) in looked {
-            if let Some(set) = running.told_set(name) {
-                moved |= looked.moved(set, limits);
-            }
-        }
+        let moved = looked.values().any(|looked| looked.replaced(limits));
         if moved {
             self.publish(&mut writer, Snapshot::clone(&running));
         }

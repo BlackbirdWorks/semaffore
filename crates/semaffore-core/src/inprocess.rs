@@ -362,18 +362,10 @@ impl Captured {
 pub(crate) struct Looked(Seen);
 
 impl Looked {
-    /// Whether a segment of `set` holds other members than it did (semaphore `snapshotsMoved`). Sets that were only
-    /// read again are remembered and are no move.
-    pub(crate) fn moved(&mut self, set: &FlagSetState, limits: &InlineLimits) -> bool {
-        if self.0.is_current(Some(limits)) {
-            return false;
-        }
-        let held = Held::now(set, Some(limits));
-        if !self.0.same_members(&held) {
-            return true;
-        }
-        self.0 = held.seen();
-        false
+    /// Whether a segment of `set` holds another set than it did: with other members, or the same ones read again,
+    /// whose older copy the publication would keep alive.
+    pub(crate) fn replaced(&self, limits: &InlineLimits) -> bool {
+        !self.0.is_current(Some(limits))
     }
 }
 

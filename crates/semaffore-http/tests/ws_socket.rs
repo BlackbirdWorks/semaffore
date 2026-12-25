@@ -193,9 +193,14 @@ mod rows {
                 Arc::clone(&self.registry),
                 stream,
             ));
-            while self.broadcaster.clients() == before {
-                tokio::task::yield_now().await;
-            }
+            let subscribed = async {
+                while self.broadcaster.clients() == before {
+                    tokio::task::yield_now().await;
+                }
+            };
+            let bound = Duration::from_secs(60);
+            let subscribed = tokio::time::timeout(bound, subscribed).await;
+            assert!(subscribed.is_ok(), "the connection subscribed");
             Client {
                 task,
                 texts,
