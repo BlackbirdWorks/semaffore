@@ -1010,7 +1010,17 @@ impl Gather {
         }
         let complete = !out.incomplete && !out.unread;
         let now = self.now();
-        slots.counter.pass(complete, now);
+        match &out.report.start_cut {
+            // semaphore counts a pass that the start bound cut as a pass, and as a failed one too when a connection
+            // gave no answer or a place was not listed
+            Some(silent) => {
+                slots.counter.pass(true, now);
+                if !silent.is_empty() || !out.report.incomplete.is_empty() {
+                    slots.counter.pass(false, now);
+                }
+            }
+            None => slots.counter.pass(complete, now),
+        }
         if matches!(key, LaneKey::Default(_)) {
             // the first build from a full read of the block ends the wait; until then what stands in, and what a pass
             // built from a part of the block, keeps its readers
@@ -1494,6 +1504,15 @@ impl Gather {
         place.waiting_for = waiting_for(places.into_iter());
         place.restored_unconfirmed = slots.ghosts.len();
         place.start_claim_moves = slots.claim_moves;
+        let silent: Vec<(String, usize)> = slots
+            .outs
+            .iter()
+            .flatten()
+            .filter_map(|out| out.report.start_cut.as_ref())
+            .flatten()
+            .cloned()
+            .collect();
+        place.start_cut = Some(silent).filter(|silent| !silent.is_empty());
         for out in slots.outs.iter().flatten() {
             place.invalid.extend(out.report.invalid.iter().cloned());
             place

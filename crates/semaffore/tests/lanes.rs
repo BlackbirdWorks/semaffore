@@ -6063,6 +6063,25 @@ fn info_of_the_sources(rig: &Rig) -> serde_json::Value {
     })
 }
 
+/// The pass after the cut one, which goes as `then` says.
+async fn next_read(rig: &Rig, a: &Double, then: AfterCut) {
+    let next = a.lists().saturating_add(1);
+    match then {
+        AfterCut::Answers => a.gate.add_permits(100),
+        AfterCut::Fails => {
+            a.fail.store(true, Ordering::SeqCst);
+            a.gate.add_permits(100);
+        }
+        AfterCut::RunsPastItsBound => {}
+    }
+    rig.schedule.tick();
+    if matches!(then, AfterCut::RunsPastItsBound) {
+        a.listed(next).await;
+        rig.bound.tick();
+    }
+    rig.passes(2).await;
+}
+
 /// semaphore with a restored copy of the `flags` block whose read hangs: the copy is served until the start bound and
 /// counts as `restoredUnconfirmed`; at the bound it is served no more and the block is listed as not usable, until a
 /// read of the block answers. Run against semaphore `main`.
@@ -6070,7 +6089,7 @@ fn info_of_the_sources(rig: &Rig) -> serde_json::Value {
 async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_bound() {
     let cut = "flags c0/setblock/: the read took longer than the start deadline allowed";
     let waiting = serde_json::json!(
-        {"restoredUnconfirmed": 1, "invalid": [], "invalidCount": 0, "flagSets": 1}
+        {"restoredUnconfirmed": 1, "invalid": [], "invalidCount": 0, "flagSets": 0}
     );
     let gone = serde_json::json!(
         {"restoredUnconfirmed": null, "invalid": [cut], "invalidCount": 1, "flagSets": 0}
@@ -6110,15 +6129,8 @@ async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_
         .await;
         assert_eq!(dropped, Ok(true), "{name}: the copy");
 
-        match then {
-            AfterCut::Answers => a.gate.add_permits(100),
-            AfterCut::Fails => {
-                a.fail.store(true, Ordering::SeqCst);
-                a.gate.add_permits(100);
-            }
-            AfterCut::RunsPastItsBound => rig.bound.tick(),
-        }
         rig.passes(1).await;
+        next_read(&rig, &a, then).await;
         let (serves, want) = match then {
             AfterCut::Answers => (Some(1), &back),
             AfterCut::Fails | AfterCut::RunsPastItsBound => (None, &gone),
@@ -6312,39 +6324,49 @@ fn seen_272(rig: &Rig) -> Seen272 {
     }
 }
 
-/// Let the one lane of `rig` read `double` and merge what it read: the lane is past that once it starts the read after.
+/// Tick until `double` was listed `count` times: a tick releases the wait of whichever lane took it, so it is given
+/// again while another lane only ended a pass.
+async fn listed_by_ticks(rig: &Rig, double: &Double, count: u64) {
+    let reached = tokio::time::timeout(scaled(GUARD), async {
+        while double.lists() < count {
+            let before = rig.status.passes();
+            let mut lists = double.lists.subscribe();
+            let mut passes = rig.status.subscribe();
+            rig.schedule.tick();
+            tokio::select! {
+                _ = lists.wait_for(|n| *n >= count) => {}
+                _ = passes.wait_for(|n| *n > before) => {}
+            }
+        }
+    })
+    .await;
+    assert!(reached.is_ok(), "the count was not reached");
+}
+
+/// Let the lane of `double` read it and merge what it read: the lane is past that once it starts the read after.
 async fn read_again(rig: &Rig, double: &Double) {
     let next = double.lists().saturating_add(1);
-    rig.schedule.tick();
-    double.listed(next).await;
-    rig.schedule.tick();
-    double.listed(next.saturating_add(1)).await;
+    listed_by_ticks(rig, double, next).await;
+    listed_by_ticks(rig, double, next.saturating_add(1)).await;
 }
 
 /// What the first read comes to after the start bound; when it has ended already, a further read that goes as it did.
 async fn late_outcome(rig: &Rig, a: &Double, first: Read) {
-    let before = rig.status.passes();
     match first {
         Read::Answers | Read::Fails | Read::Panics => read_again(rig, a).await,
-        Read::Abandoned => {
+        // semaphore cuts a read that is open at the start bound, so what comes later is the outcome of the next one
+        Read::Abandoned | Read::Hangs => {
             let next = a.lists().saturating_add(1);
-            rig.schedule.tick();
-            a.listed(next).await;
+            listed_by_ticks(rig, a, next).await;
             rig.bound.tick();
             // the read after the abandoned one hangs too: the lane is past the merge of that one
-            rig.schedule.tick();
-            a.listed(next.saturating_add(1)).await;
+            listed_by_ticks(rig, a, next.saturating_add(1)).await;
         }
-        Read::Hangs | Read::HangsThenErrors | Read::HangsThenAnswers => {
-            match first {
-                Read::Hangs => rig.bound.tick(),
-                Read::HangsThenErrors => {
-                    a.fail.store(true, Ordering::SeqCst);
-                    a.gate.add_permits(1);
-                }
-                _ => a.gate.add_permits(1),
-            }
-            rig.passes(before.saturating_add(1)).await;
+        Read::HangsThenErrors | Read::HangsThenAnswers => {
+            a.fail
+                .store(matches!(first, Read::HangsThenErrors), Ordering::SeqCst);
+            a.gate.add_permits(100);
+            read_again(rig, a).await;
         }
     }
 }
@@ -6395,6 +6417,13 @@ async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> 
     seen.push(seen_272(&rig));
 
     start_bound_falls(&rig.status);
+    if matches!(
+        first,
+        Read::Hangs | Read::HangsThenErrors | Read::HangsThenAnswers
+    ) {
+        // the cut pass ends
+        rig.passes(others.saturating_add(1)).await;
+    }
     seen.push(seen_272(&rig));
 
     late_outcome(&rig, &a, first).await;
@@ -6403,7 +6432,7 @@ async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> 
     for fault in [&a.fail, &a.panics, &a.hang, &a.gated] {
         fault.store(false, Ordering::SeqCst);
     }
-    if matches!(first, Read::Abandoned) {
+    if matches!(first, Read::Abandoned | Read::Hangs) {
         rig.bound.tick();
     }
     if beside {
@@ -6543,15 +6572,17 @@ async fn a_listing_of_an_abandoned_read_does_not_end_the_cut_of_the_next_one() {
     a.listed(looks).await;
     assert!(!start_bound_falls(&rig.status));
 
+    rig.passes(1).await;
     a.gate.add_permits(100);
+    rig.schedule.tick();
     a.parked().await;
     rig.bound.tick();
-    rig.passes(1).await;
+    rig.passes(2).await;
     assert_eq!(rig.serves("default"), None, "abandoned");
 
     a.fail.store(true, Ordering::SeqCst);
     rig.schedule.tick();
-    rig.passes(2).await;
+    rig.passes(3).await;
     assert_eq!(rig.serves("default"), None, "a read that listed nothing");
     assert_eq!(
         info_of_the_sources(&rig).get("flagSets"),
@@ -6814,16 +6845,9 @@ async fn a_keyed_block_cut_at_the_start_bound_never_comes_back_public() {
         assert!(rig.registry.load().public().is_none(), "{name}: before");
         assert!(!start_bound_falls(&rig.status), "{name}");
         assert_eq!(rig.serves("default"), None, "{name}: cut");
-
-        match case.then {
-            AfterCut::Answers => a.gate.add_permits(100),
-            AfterCut::Fails => {
-                a.fail.store(true, Ordering::SeqCst);
-                a.gate.add_permits(100);
-            }
-            AfterCut::RunsPastItsBound => rig.bound.tick(),
-        }
+        // the cut pass ends; the next one asks again
         rig.passes(1).await;
+        next_read(&rig, &a, case.then).await;
         let snapshot = rig.registry.load();
         assert!(snapshot.public().is_none(), "{name}: public");
         assert_eq!(

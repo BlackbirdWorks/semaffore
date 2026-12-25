@@ -161,6 +161,7 @@ impl Round {
             | SourceError::Throttled
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
+            | SourceError::StartCut
             | SourceError::Failed { .. } => return,
         };
         self.answers
@@ -232,7 +233,8 @@ impl Round {
                 | SourceError::TooLarge
                 | SourceError::Denied
                 // the request was made
-                | SourceError::StillRunning(_),
+                | SourceError::StillRunning(_)
+                | SourceError::StartCut,
             ) => {
                 self.paid = true;
             }

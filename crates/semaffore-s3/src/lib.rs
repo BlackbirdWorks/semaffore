@@ -461,8 +461,12 @@ impl S3Source {
 
     /// The pages of a listing; `paged` is set once a page of this call was answered.
     /// One named key with one `HeadObject` request (semaphore `s3store.Head` and `polling` `probe`), so a key needs no
-    /// right to list the bucket.
-    async fn head_object(&self, key: &str) -> (Result<Vec<ObjectInfo>, SourceError>, bool) {
+    /// right to list the bucket. `reached`: a request of the pass has succeeded on this store.
+    async fn head_object(
+        &self,
+        key: &str,
+        reached: bool,
+    ) -> (Result<Vec<ObjectInfo>, SourceError>, bool) {
         if let Err(err) = self.take() {
             return (Err(err), false);
         }
@@ -488,6 +492,7 @@ impl S3Source {
                     modified: output.last_modified().and_then(whole_seconds),
                 }
             }
+            Err(err) if status_of(&err) == Some(404) && reached => return (Ok(Vec::new()), false),
             // an answer to a HEAD has no body, so a missing bucket looks like a missing key: a list of the key tells
             // them apart (semaphore `confirmAbsent`)
             Err(err) if status_of(&err) == Some(404) => {
@@ -783,7 +788,14 @@ impl Source for S3Source {
         &'a self,
         key: &'a str,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
-        Box::pin(self.head_object(key))
+        Box::pin(self.head_object(key, false))
+    }
+
+    fn head_in_reached<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(self.head_object(key, true))
     }
 
     fn list_paged<'a>(

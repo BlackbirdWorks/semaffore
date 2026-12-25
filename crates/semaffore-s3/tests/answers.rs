@@ -268,6 +268,44 @@ async fn the_counters_tell_the_retries_of_an_operation_apart() {
     }
 }
 
+/// A 404 of a `HeadObject` is followed by a listing of the key, which names a missing bucket, only while no request of
+/// the pass has succeeded (semaphore `confirmAbsent`).
+#[tokio::test]
+async fn a_missing_key_is_listed_only_before_the_pass_has_an_answer() {
+    struct Case {
+        name: &'static str,
+        reached: bool,
+        // heads, lists
+        want: (u64, u64),
+    }
+    let cases = [
+        Case {
+            name: "nothing answered yet",
+            reached: false,
+            want: (1, 1),
+        },
+        Case {
+            name: "a request of the pass succeeded",
+            reached: true,
+            want: (1, 0),
+        },
+    ];
+    for case in cases {
+        let listing = "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>";
+        let steps = vec![answer(404, "", ""), answer(200, "", listing)];
+        let (endpoint, _requests) = server(steps).await;
+        let store = source(&endpoint, "").await;
+        let (found, _) = if case.reached {
+            store.head_in_reached("f.yaml").await
+        } else {
+            store.head("f.yaml").await
+        };
+        assert_eq!(found, Ok(Vec::new()), "{}", case.name);
+        let stats = store.stats();
+        assert_eq!((stats.heads(), stats.lists()), case.want, "{}", case.name);
+    }
+}
+
 #[tokio::test]
 async fn a_source_names_its_bucket_and_its_request_limit_only() {
     struct Case {

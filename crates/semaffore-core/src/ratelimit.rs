@@ -181,6 +181,18 @@ impl<S: Source> Source for Limited<S> {
         })
     }
 
+    fn head_in_reached<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            if let Err(refused) = self.limit.take() {
+                return (Err(refused), false);
+            }
+            self.inner.head_in_reached(key).await
+        })
+    }
+
     fn lists_folders(&self) -> bool {
         self.inner.lists_folders()
     }

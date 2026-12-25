@@ -16,6 +16,7 @@
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
 pub mod check;
+mod cut;
 mod offload;
 mod prefetch;
 mod slow;
@@ -1424,6 +1425,10 @@ pub struct Loader {
     folders: prefetch::Folders,
     // the reads that have a time bound of their own
     reads: slow::Reads,
+    // the connections a request for a listing or a head succeeded on in this pass (semaphore `listCache.alive`)
+    reached: BTreeSet<String>,
+    // the start bound over the first pass
+    starting: cut::Starting,
     // the pass could not read everything (a listing failed, the request limit stopped it)
     incomplete: bool,
     listing_failures: Vec<ListingFailure>,
@@ -1616,6 +1621,8 @@ impl Loader {
             round: Round::default(),
             folders: prefetch::Folders::default(),
             reads: slow::Reads::default(),
+            starting: cut::Starting::default(),
+            reached: BTreeSet::new(),
             incomplete: false,
             listing_failures: Vec::new(),
             listed_keys: 0,
@@ -2355,7 +2362,11 @@ impl Loader {
     fn note_unlisted_entry(&mut self, owner: &Owner<'_>, of: &str, id: &ObjectId, kept: bool) {
         let problem = Problem {
             kind: ProblemKind::Unreadable,
-            reason: "the store cannot list an entry now".to_owned(),
+            reason: if self.starting.cut_key(&id.0, &id.1) {
+                SourceError::StartCut.to_string()
+            } else {
+                "the store cannot list an entry now".to_owned()
+            },
             child: false,
             kept,
             flag_set: Some(owner.set_name.to_owned()),
@@ -2459,6 +2470,7 @@ impl Loader {
             | SourceError::Throttled
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
+            | SourceError::StartCut
             | SourceError::Failed { .. } => ProblemKind::Unreadable,
         };
         // semaphore: `the object is over N bytes`
@@ -2472,6 +2484,7 @@ impl Loader {
             | SourceError::Throttled
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
+            | SourceError::StartCut
             | SourceError::Failed { .. } => err.to_string(),
         };
         (kind, reason)
@@ -2491,12 +2504,18 @@ impl Loader {
 
     fn note_listing_failure(&mut self, connection: &str, part: &str, err: &SourceError) {
         self.incomplete = true;
+        // semaphore takes the `HeadObject` of a named key for a part of its read: a key the start bound cut is an
+        // object that took too long, not a place that could not be listed
+        if matches!(err, SourceError::StartCut) && self.starting.cut_key(connection, part) {
+            return;
+        }
         let code = match err {
             SourceError::NotFound | SourceError::BadKey => "unresolved",
             SourceError::Throttled => "refused",
             SourceError::Failed { .. }
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
+            | SourceError::StartCut
             | SourceError::RootUnavailable
             | SourceError::Denied
             | SourceError::Empty
@@ -2915,11 +2934,32 @@ impl Loader {
             .get(connection)
             .ok_or_else(|| SourceError::failed("unknown connection"))?;
         let bound = self.bound_of(connection, prefix);
-        let (outcome, paged) = if exact {
-            source.head(prefix).await
-        } else {
-            source.list_bounded(prefix, bound).await
+        let reached = self.reached.contains(connection);
+        let request = async {
+            if exact && reached {
+                source.head_in_reached(prefix).await
+            } else if exact {
+                source.head(prefix).await
+            } else {
+                source.list_bounded(prefix, bound).await
+            }
         };
+        let (outcome, paged) = if self.starting.on {
+            let request = async { Ok(request.await) };
+            match cut::until_bound(&self.status, request).await {
+                Ok(answer) => answer,
+                Err(cut) => (Err(cut), false),
+            }
+        } else {
+            request.await
+        };
+        if exact && matches!(outcome, Err(SourceError::StartCut)) {
+            self.starting
+                .was_cut((connection.to_owned(), prefix.to_owned()));
+        }
+        if outcome.is_ok() {
+            self.reached.insert(connection.to_owned());
+        }
         if paged {
             self.round.paid_part();
         }
@@ -2980,14 +3020,25 @@ impl Loader {
         if let Some(known) = self.round.answer(connection, &info.key) {
             return Some(Err(known));
         }
+        let ask_id = (connection.to_owned(), info.key.clone());
         let ask = slow::Ask {
-            id: (connection.to_owned(), info.key.clone()),
+            id: ask_id.clone(),
             info,
             limit,
             keyed,
             bounded: self.status.ended_at_bound(),
         };
-        let outcome = self.reads.read(ask, source, &self.status).await;
+        let outcome = if self.starting.on {
+            let request = fetch(source.as_ref(), info, limit);
+            cut::until_bound(&self.status, request).await
+        } else {
+            self.reads.read(ask, source, &self.status).await
+        };
+        match &outcome {
+            Ok(_) => self.starting.read_answered(connection),
+            Err(SourceError::StartCut) => self.starting.was_cut(ask_id),
+            Err(_) => {}
+        }
         self.round.note(connection, &info.key, &outcome);
         if let Err(error) = &outcome {
             self.round.keep_answer(connection, &info.key, error);
@@ -3110,6 +3161,7 @@ impl Loader {
             | SourceError::Throttled
             | SourceError::StillRunning(_)
             | SourceError::NotStarted
+            | SourceError::StartCut
             | SourceError::Failed { .. } => "unavailable",
         };
         let reason = err.to_string();
@@ -5416,6 +5468,7 @@ impl Loader {
         out.set_files = None;
         out.skipped.clear();
         out.report.incomplete.clone_from(&self.unlisted);
+        out.report.start_cut = self.starting.any().then(|| self.starting.silent());
         let states = out.entries.iter().filter_map(|entry| entry.state.as_ref());
         // the segments do not come from the source that cannot be listed
         Self::refresh_segments(states.clone()).await;
@@ -5441,6 +5494,7 @@ impl Loader {
             });
         }
         PlaceReport {
+            start_cut: self.starting.any().then(|| self.starting.silent()),
             objects: Vec::new(),
             invalid_count: invalid.len(),
             invalid: invalid.into_values().collect(),
@@ -5569,6 +5623,8 @@ impl Loader {
         self.found_set_files = None;
         self.incomplete = false;
         self.round.begin();
+        self.starting.begin(&self.status);
+        self.reached.clear();
         self.collapsed.clear();
         let defs = Box::pin(self.discover(&mut failures)).await;
         let unlisted = self.nothing_listed();

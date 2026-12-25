@@ -105,6 +105,9 @@ pub enum SourceError {
     /// The read was not started: too many reads of the source still run past their bound.
     #[error("the read was not started: the readers of the source are busy with slow reads")]
     NotStarted,
+    /// The start bound ended a request of the first pass ([`crate::state::START_CUT`]).
+    #[error("{reason}", reason = crate::state::START_CUT)]
+    StartCut,
     /// The store failed.
     #[error("source failed: {detail}")]
     Failed {
@@ -152,6 +155,15 @@ pub trait Source: Send + Sync {
             });
             (found, paged)
         })
+    }
+
+    /// [`Source::head`] once a request of this pass has succeeded on the connection: the store is known to be there, so
+    /// its word that a key is missing needs no second request (semaphore `confirmAbsent`).
+    fn head_in_reached<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        self.head(key)
     }
 
     /// [`Source::list`] that also tells whether the store answered a page of a listing that then failed.

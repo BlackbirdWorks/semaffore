@@ -29,6 +29,8 @@ struct Store {
     page: usize,
     lists: AtomicU64,
     heads: AtomicU64,
+    /// The heads asked after a request of the pass had succeeded.
+    reached_heads: AtomicU64,
     gets: AtomicU64,
     /// Modification times in seconds, of the objects that have one.
     modified: Mutex<BTreeMap<String, i64>>,
@@ -145,6 +147,14 @@ impl Source for Shared {
                 .map(|body| self.0.info(key, body));
             (Ok(found.into_iter().collect()), false)
         })
+    }
+
+    fn head_in_reached<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        self.0.reached_heads.fetch_add(1, Ordering::SeqCst);
+        self.head(key)
     }
 
     fn lists_folders(&self) -> bool {
@@ -835,6 +845,11 @@ async fn a_missing_bucket_is_not_a_missing_file() {
     let mut rig = Rig::with_other(&first, Some(&second), None);
     rig.pass().await;
     assert_eq!(second.counts(), (0, 4, 0), "each key once, and no read");
+    assert_eq!(
+        second.reached_heads.load(Ordering::SeqCst),
+        0,
+        "nothing succeeded on this connection, whatever did on the other"
+    );
     assert_eq!(rig.flags(), 0);
     rig.pass().await;
     assert_eq!(
@@ -843,6 +858,24 @@ async fn a_missing_bucket_is_not_a_missing_file() {
         "{}",
         log.text()
     );
+}
+
+/// semaphore `confirmAbsent`: a store is asked to tell a missing bucket from a missing key only before a request of
+/// the pass has succeeded on its connection, and each pass starts again.
+#[tokio::test]
+async fn a_head_after_an_answer_of_the_pass_is_asked_as_such() {
+    let store = Store::paged(1000);
+    store.put("a/f.yaml", FLAG);
+    store.put(
+        "sets/s.yaml",
+        "apiKeys: [key-s]\nflags:\n  - {key: a/f.yaml}\n  - {key: b/missing.yaml}\n  - {key: c/missing.yaml}\n",
+    );
+    let mut rig = Rig::with_other(&store, None, None);
+    rig.pass().await;
+    // the set files are listed first, so every head of the pass comes after an answer
+    let heads = store.heads.load(Ordering::SeqCst);
+    assert_eq!(store.reached_heads.load(Ordering::SeqCst), heads);
+    assert_eq!(heads, 3);
 }
 
 /// Go `TestSource_Poll_RateLimitRoundBound`: under a limit a round asks what an unlimited pass asks, every pass but the

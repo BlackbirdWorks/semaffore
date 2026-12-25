@@ -448,16 +448,20 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
         invalid.insert(at, cut);
         invalid.truncate(MAX_PROBLEMS);
     }
+    let trouble = first
+        .map(|place| format!("cannot list {}: {}", place.source, place.code))
+        .or_else(|| {
+            let (connection, count) = report.place.start_cut.as_ref()?.first()?;
+            Some(format!(
+                "cannot read the connection {connection:?}: no read answered before its deadline ({count} objects took too long)"
+            ))
+        });
+    let applied = tally.passes > 0 || tally.failures > 0;
     FlagSources {
         last_pass: tally.last_pass,
-        last_error_at: first.and(tally.last_failure),
+        last_error_at: trouble.as_ref().and(tally.last_failure),
         content_checksum: report.content_checksum.clone(),
-        last_error: first.map(|place| {
-            format!(
-                "polling: pass failed: cannot list {}: {}",
-                place.source, place.code
-            )
-        }),
+        last_error: trouble.map(|trouble| format!("polling: pass failed: {trouble}")),
         objects: report
             .place
             .objects
@@ -491,13 +495,14 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
         passes: tally.passes,
         failures: tally.failures,
         passes_seen: tally.passes,
-        flag_sets: report.sets.len(),
+        // semaphore counts what a pass applied: a copy restored from the cache directory counts from the first one
+        flag_sets: if applied { report.sets.len() } else { 0 },
         // semaphore counts the flags of the flag files: one that two flag sets name counts once
         flags: report
             .place
             .objects
             .iter()
-            .filter(|object| object.kind.word() == "flags")
+            .filter(|object| applied && object.kind.word() == "flags")
             .map(|object| object.flags.saturating_add(object.rejected))
             .sum(),
         invalid_count: report.place.invalid_count.saturating_add(cut_count),

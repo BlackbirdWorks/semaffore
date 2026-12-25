@@ -2103,6 +2103,10 @@ struct Side {
 /// The places of a bootstrap file: the `flags` block alone, or one flag set source alone.
 const THE_BLOCK: &str = "flags: {sources: [{connection: s, key: flags.yaml}]}\n";
 const ONE_SOURCE: &str = "flagSets: {sources: [{connection: s, prefix: sets/}]}\n";
+/// The same two, polled every 5 s.
+const THE_BLOCK_POLLED: &str = "flagSets: {pollInterval: 5s, jitter: 0}\nflags: {sources: [{connection: s, key: flags.yaml}]}\n";
+const ONE_SOURCE_POLLED: &str =
+    "flagSets: {pollInterval: 5s, jitter: 0, sources: [{connection: s, prefix: sets/}]}\n";
 
 const BLOCK_FLAGS: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
 
@@ -2278,7 +2282,16 @@ impl Behind {
         let sources = self.sources(side).await;
         let info: serde_json::Map<String, Value> = fields
             .iter()
-            .map(|&field| (field.to_owned(), sources[field].clone()))
+            .map(|&field| {
+                let value = sources[field].clone();
+                // a time: whether there is one is compared
+                let value = if field == "lastPass" {
+                    Value::Bool(!value.is_null())
+                } else {
+                    value
+                };
+                (field.to_owned(), value)
+            })
             .collect();
         serde_json::json!({
             "readyz": status, "body": body, "eval": answered, "value": value["value"], "info": info,
@@ -2303,6 +2316,7 @@ struct StoreCase {
     name: &'static str,
     cached: bool,
     fault: Fault,
+    places: &'static str,
 }
 
 /// What the relay of `side` shows at each moment of the case.
@@ -2318,14 +2332,19 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
         "flags",
         "restoredUnconfirmed",
     ];
-    // not the pass and failure counts: semaphore cuts the read at the bound, this relay leaves it running (README)
+    // what a pass that the start bound cut leaves, and the one after it. Not `startTimedOut`: the image in use says it
+    // only when its timer is read before the cut pass
     const HUNG: &[&str] = &[
-        "generation",
+        "passes",
+        "failures",
+        "lastError",
+        "lastPass",
+        "incompleteSources",
         "invalid",
         "invalidCount",
         "flags",
+        "flagSets",
         "restoredUnconfirmed",
-        "startTimedOut",
     ];
     if case.cached {
         behind.proxy.set(Fault::None);
@@ -2347,13 +2366,26 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
             .await;
         seen.push(
             behind
-                .seen(side, &["restoredUnconfirmed", "invalidCount"])
+                .seen(
+                    side,
+                    &["restoredUnconfirmed", "invalidCount", "flagSets", "flags"],
+                )
                 .await,
         );
         behind
-            .until(side, "the start bound", |s| s["startTimedOut"] == true)
+            .until(side, "the cut pass", |s| s["passes"] == 1)
             .await;
-        seen.push(behind.seen(side, HUNG).await);
+        // a restored flag set source moves it at its first pass here (README)
+        let mut fields = HUNG.to_vec();
+        if case.places == THE_BLOCK_POLLED {
+            fields.push("generation");
+        }
+        seen.push(behind.seen(side, &fields).await);
+        behind.proxy.set(Fault::None);
+        behind
+            .until(side, "the next pass", |s| s["passes"] == 2)
+            .await;
+        seen.push(behind.seen(side, &fields).await);
     } else {
         behind
             .until(side, "the first pass", |s| {
@@ -2387,10 +2419,23 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
     }
     let mut behind = Behind::start().await;
     put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    put(
+        &behind.admin,
+        "sets/s.yaml",
+        "name: s\npublic: true\nflags:\n  - key: flags.yaml\n",
+    )
+    .await;
     let case = |name, cached, fault| StoreCase {
         name,
         cached,
         fault,
+        places: THE_BLOCK_POLLED,
+    };
+    let source = |name, marker| StoreCase {
+        name,
+        cached: true,
+        fault: Fault::Hang(marker),
+        places: ONE_SOURCE_POLLED,
     };
     for case in [
         case(
@@ -2405,11 +2450,22 @@ async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses
             Fault::Hang("/diff/flags.yaml"),
         ),
         case("cold, the store refuses", false, Fault::Refuse("/diff")),
+        case(
+            "cold, the GET hangs",
+            false,
+            Fault::Hang("/diff/flags.yaml?x-id=GetObject"),
+        ),
+        source("restored source, the set file hangs", "/diff/sets/s.yaml"),
+        source("restored source, a flag file hangs", "/diff/flags.yaml"),
     ] {
         let mut answers = Vec::new();
         for go in [true, false] {
             let dir = shared_dir();
-            let side = behind.side(dir.path(), go, &format!("startTimeout: 10s\n{THE_BLOCK}"));
+            let side = behind.side(
+                dir.path(),
+                go,
+                &format!("startTimeout: 10s\n{}", case.places),
+            );
             answers.push(under_fault(&mut behind, &side, &case).await);
         }
         assert_eq!(answers[1], answers[0], "{}", case.name);

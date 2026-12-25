@@ -277,6 +277,9 @@ pub struct PlaceReport {
     pub restored_unconfirmed: usize,
     /// The claims that moved to the file of an earlier place while the first pull was open.
     pub start_claim_moves: u64,
+    /// Set when the start bound ended a request of the first pass of a place: the connections on which no read
+    /// answered in that pass, each with how many reached the bound.
+    pub start_cut: Option<Vec<(String, usize)>>,
 }
 
 /// One flag set as it is served.

@@ -167,6 +167,10 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             degraded: true,
             incomplete: true,
             coverage: Coverage::Part,
+            report: PlaceReport {
+                start_cut: None,
+                ..held.report
+            },
             ..held
         },
     );
