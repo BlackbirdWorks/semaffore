@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use semaffore_config::ConfigError;
+use semaffore_config::{ConfigError, ReadFault};
 use serde_json::Value;
 
 const ROWS: &str = include_str!("fixtures/flag_file_rows.jsonl");
@@ -193,27 +193,36 @@ fn a_valid_flag_file_of_the_size_limit_is_read() {
 }
 
 /// An alias bomb, an alias cycle and a merge bomb are refused by the alias ratio of yaml.v3. The
-/// anchors sit under a key of a valid flag that no field reads, so each text reaches the expansion; a small control
-/// that uses the same anchors is read.
+/// anchors sit under a key of a valid flag that no field reads, so each text reaches the expansion; a control with a
+/// few levels of the same anchors is read. The large anchors are refused even when a field uses only small ones:
+/// `semaphore` follows every alias of the file (`checkYAMLNode`).
 #[test]
 fn alias_bombs_are_refused() {
     let head = "variations: {a: 1}, defaultRule: {variation: a}";
-    let mut bomb = String::from("ignored: {b0: &b0 [x]");
-    for n in 1..12 {
-        let row = vec![format!("*b{}", n - 1); 9].join(", ");
-        let _ = write!(bomb, ", b{n}: &b{n} [{row}]");
-    }
-    bomb.push('}');
-    let mut merge = String::from("ignored: {m0: &m0 {k0: 1}");
-    for n in 1..40 {
-        let _ = write!(
-            merge,
-            ", m{n}: &m{n} {{<<: [*m{}, *m{}], k{n}: 1}}",
-            n - 1,
-            n - 1
-        );
-    }
-    merge.push('}');
+    let bomb = |levels| {
+        let mut bomb = String::from("ignored: {b0: &b0 [x]");
+        for n in 1..levels {
+            let row = vec![format!("*b{}", n - 1); 9].join(", ");
+            let _ = write!(bomb, ", b{n}: &b{n} [{row}]");
+        }
+        bomb.push('}');
+        bomb
+    };
+    let merge = |levels| {
+        let mut merge = String::from("ignored: {m0: &m0 {k0: 1}");
+        for n in 1..levels {
+            let _ = write!(
+                merge,
+                ", m{n}: &m{n} {{<<: [*m{}, *m{}], k{n}: 1}}",
+                n - 1,
+                n - 1
+            );
+        }
+        merge.push('}');
+        merge
+    };
+    let (small_bomb, bomb) = (bomb(4), bomb(12));
+    let (small_merge, merge) = (merge(4), merge(40));
     let anchors = |kind: &str| format!("a: {{{head}, {kind}}}\n");
     let too_big = "the document is too deep or too large";
     let cases = [
@@ -232,7 +241,10 @@ fn alias_bombs_are_refused() {
         ),
         (
             "alias bomb, small control",
-            format!("{}f: {{{head}, metadata: {{m: *b2}}}}\n", anchors(&bomb)),
+            format!(
+                "{}f: {{{head}, metadata: {{m: *b2}}}}\n",
+                anchors(&small_bomb)
+            ),
             None,
         ),
         (
@@ -242,7 +254,7 @@ fn alias_bombs_are_refused() {
         ),
         (
             "merge bomb, small control",
-            format!("{}f: {{<<: *m3, {head}}}\n", anchors(&merge)),
+            format!("{}f: {{<<: *m3, {head}}}\n", anchors(&small_merge)),
             None,
         ),
         (
@@ -251,6 +263,17 @@ fn alias_bombs_are_refused() {
             Some(too_big),
         ),
     ];
+    for (name, text) in [
+        ("large bomb, small use", &bomb),
+        ("large merge, unused", &merge),
+    ] {
+        let text = format!("{}f: {{{head}}}\n", anchors(text));
+        let got = semaffore_testhelpers::flags(&text);
+        assert!(
+            matches!(got, Err(ConfigError::Read(ReadFault::Unchecked))),
+            "{name}: {got:?}"
+        );
+    }
     for (name, text, want) in cases {
         match (semaffore_testhelpers::flags(&text), want) {
             (Ok(_), None) => {}

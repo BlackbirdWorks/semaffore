@@ -61,6 +61,9 @@ pub enum ReadFault {
         /// The key of the flag, when known.
         flag: Option<String>,
     },
+    /// A fault that only the decode of the flag check finds: an alias chain without end (an alias inside its own
+    /// anchor among them), or a value of a step inside a scheduled step. `semaphore` tells neither a line nor a path.
+    Unchecked,
 }
 
 impl std::fmt::Display for ReadFault {
@@ -73,6 +76,7 @@ impl std::fmt::Display for ReadFault {
                 line.map_or(Ok(()), |line| write!(f, " at line {line}"))
             }
             Self::Value { .. } => f.write_str("invalid-value"),
+            Self::Unchecked => f.write_str("invalid flag file"),
         }
     }
 }

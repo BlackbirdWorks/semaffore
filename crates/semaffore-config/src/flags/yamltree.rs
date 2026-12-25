@@ -99,6 +99,21 @@ pub(super) struct Marked {
     node: Option<Id>,
 }
 
+impl Marked {
+    /// Whether the fault lies in a step of a step of `scheduledRollout`: the format reader of `semaphore` does not know
+    /// those, so only the decode of its flag check finds a fault there, which tells no place.
+    fn in_nested_step(&self) -> bool {
+        // innermost first: the flag, the list, the index, the list again
+        let mut outward = self.path.iter().rev().skip(1).step_by(2);
+        outward
+            .next()
+            .is_some_and(|step| step == "scheduledRollout")
+            && outward
+                .next()
+                .is_some_and(|step| step == "scheduledRollout")
+    }
+}
+
 impl ReadError {
     fn marked(self) -> Marked {
         match self {
@@ -502,6 +517,41 @@ impl Tree {
                 Ok(tree)
             }
             Some(_) | None => read.map(|()| tree),
+        }
+    }
+
+    /// The walk of the flag check of `semaphore` (`checkYAMLNode`) before its decode: every alias of the document is
+    /// followed, one that no field reads too, down to [`MAX_DEPTH`] and for `steps` nodes reached through aliases. An
+    /// alias inside its own anchor never ends, and so is refused. `semaphore` decodes a file without an alias flag by
+    /// flag and walks nothing (`FlagsTree.Entries`).
+    pub(super) fn expands_within(&self, steps: usize) -> bool {
+        // the node of the document is at depth 0, its content at 1
+        let aliased = self.nodes.iter().any(|node| matches!(node, Node::Alias(_)));
+        !aliased
+            || self
+                .root
+                .is_none_or(|root| self.walk_within(root, 1, false, &mut { steps }))
+    }
+
+    fn walk_within(&self, id: Id, depth: usize, expanding: bool, left: &mut usize) -> bool {
+        if depth > MAX_DEPTH {
+            return false;
+        }
+        if expanding {
+            let Some(rest) = left.checked_sub(1) else {
+                return false;
+            };
+            *left = rest;
+        }
+        let below = depth.saturating_add(1);
+        let mut within = |id: &Id, expanding| self.walk_within(*id, below, expanding, left);
+        match self.nodes.get(id) {
+            Some(Node::Alias(target)) => within(target, true),
+            Some(Node::Seq(items, _)) => items.iter().all(|item| within(item, expanding)),
+            Some(Node::Map(pairs, _)) => pairs
+                .iter()
+                .all(|(key, value)| within(key, expanding) && within(value, expanding)),
+            Some(Node::Open | Node::Scalar(_)) | None => true,
         }
     }
 
@@ -1338,7 +1388,18 @@ pub(super) fn read<'a, T: Deserialize<'a>>(tree: &'a Tree) -> Result<Option<T>, 
     tree.deserializer()
         .map(|reader| {
             let at = tree.place(reader.id);
-            T::deserialize(reader).map_err(|error| ConfigError::from(error.at(at)))
+            T::deserialize(reader).map_err(|error| {
+                let marked = error.at(at).marked();
+                let nested = marked.in_nested_step();
+                match ConfigError::from(ReadError::Marked(Box::new(marked))) {
+                    ConfigError::Read(ReadFault::Decode { .. } | ReadFault::Date { .. })
+                        if nested =>
+                    {
+                        ConfigError::Read(ReadFault::Unchecked)
+                    }
+                    error => error,
+                }
+            })
         })
         .transpose()
 }

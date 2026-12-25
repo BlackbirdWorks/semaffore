@@ -7,14 +7,11 @@ use semaffore_config::{ConfigError, ReadFault};
 
 const ROWS: &str = include_str!("fixtures/flag_file_faults.jsonl");
 
-/// Rows on which this reader says more than semaphore: the name, and what it says instead. semaphore gives no line for
-/// a fault in a step inside a scheduled step (#226).
-const DIFFERENT: [(&str, &str); 1] = [("nested-step-type", "decode error at line 9")];
-
 fn told(fault: &ReadFault) -> String {
     match fault {
         ReadFault::Value { flag } => format!("invalid-value:{}", flag.as_deref().unwrap_or("")),
         ReadFault::Decode { .. } | ReadFault::Date { .. } => fault.to_string(),
+        ReadFault::Unchecked => "the object is not valid".to_owned(),
     }
 }
 
@@ -30,14 +27,6 @@ fn a_refused_flag_file_names_the_line_as_the_go_relay_does() {
             row["go"].as_str().unwrap_or_default(),
         );
         count += 1;
-        let want = match DIFFERENT.iter().find(|(other, _)| *other == name) {
-            Some((_, own)) => {
-                assert_ne!(want, "", "{name}: the row holds what semaphore says");
-                assert_ne!(want, *own, "{name} no longer differs");
-                own
-            }
-            None => want,
-        };
         // Miri reads YAML thousands of times slower: a spread sample of the rows
         if cfg!(miri) && count % 8 != 1 {
             continue;
