@@ -304,7 +304,8 @@ fn a_key_below_a_secret_setting_is_never_told() {
     let mut shown = Vec::new();
     for setting in SETTINGS {
         for key in KEYS {
-            let yaml = format!("version: 2\n{}\n", setting.replace("{K}", key)).replace("{M}", MARKER);
+            let yaml =
+                format!("version: 2\n{}\n", setting.replace("{K}", key)).replace("{M}", MARKER);
             let load = match semaffore_testhelpers::bootstrap(&yaml) {
                 Ok(read) => format!("{read:?} {:?}", read.ignored),
                 Err(error) => format!("{error} {error:?}"),
