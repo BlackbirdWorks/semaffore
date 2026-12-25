@@ -8,13 +8,13 @@ use std::collections::BTreeMap;
 use serde::de;
 
 use super::{
-    Id, MAX_DEPTH, MAX_FAULTS, Marked, Node, Notes, Reader, Tree, Values, told_fault,
+    Id, MAX_DEPTH, MAX_FAULTS, Marked, Node, Notes, Part, Reader, Tree, Values, told_fault,
     whole_fault,
 };
 use crate::{error::ConfigError, shown_key};
 
 /// The keys that say which kind a mapping is: nothing else of it can be judged without them.
-const KINDS: [&str; 3] = ["type", "kind", "version"];
+const KINDS: [&str; 4] = ["type", "kind", "version", "name"];
 
 /// The most decodes of one reading; what stands past it is told as not told.
 const MAX_PROBES: usize = 4096;
@@ -105,6 +105,29 @@ impl ConfigError {
     }
 }
 
+/// What a part of a flag or segments file gives field by field, and the places of its lists.
+pub(in crate::flags) fn fields_of<T: de::DeserializeOwned>(
+    tree: &mut Tree,
+    part: &Part,
+) -> (Option<T>, BTreeMap<String, Vec<usize>>) {
+    // the alias budget of the file is not given anew to each part
+    let spent = (tree.decodes.get(), tree.aliased.get());
+    let mut reading = Reading {
+        tree,
+        root: part.id,
+        found: Vec::new(),
+        lost: Vec::new(),
+        places: BTreeMap::new(),
+        probes: 0,
+        more: false,
+    };
+    let value = reading.run::<T>();
+    let places = reading.places;
+    tree.decodes.set(spent.0);
+    tree.aliased.set(spent.1);
+    (value, places)
+}
+
 /// `line` with each place in a list that an element was taken out of written as the file has it.
 pub(crate) fn written_places(line: &str, places: &BTreeMap<String, Vec<usize>>) -> String {
     if places.is_empty() {
@@ -176,6 +199,11 @@ impl Tree {
             Some(Node::Map(pairs, _)) => Some(pairs),
             _ => None,
         }
+    }
+
+    /// Is `id` a value with nothing below it to read field by field?
+    fn shell_less(&self, id: Id) -> bool {
+        !matches!(self.nodes.get(id), Some(Node::Map(..) | Node::Seq(..)))
     }
 
     fn items_of(&mut self, id: Id) -> Option<&mut Vec<Id>> {
@@ -418,53 +446,102 @@ impl Reading<'_> {
         path: &str,
         depth: usize,
     ) {
-        let mut kept = Vec::new();
-        let mut taken_out = false;
-        let shell_holds = |tree: &Tree, key: Id| {
+        let holds = |tree: &Tree, key: Id| {
             matches!(tree.nodes.get(into), Some(Node::Map(pairs, _)) if pairs.iter().any(|(k, _)| *k == key))
         };
-        for item in self.items(original) {
-            if let Some((_, key)) = &item.key
-                && shell_holds(self.tree, *key)
-            {
-                continue;
-            }
-            let name = item.key.as_ref().map(|(name, _)| shown_key(name));
-            let here = match &name {
-                Some(name) if path.is_empty() => name.clone(),
-                Some(name) => format!("{path}.{name}"),
-                None => format!("{path}[{}]", item.at),
-            };
-            if self.probes >= MAX_PROBES || depth > MAX_DEPTH {
-                self.more = true;
-                return;
-            }
-            let value = self.tree.target(item.value);
-            if let Some(shell) = self.shell(value) {
-                self.put(into, &item, shell);
-                let probe: Probe<T> = self.probe(false);
-                if probe.refused.is_none() {
-                    self.fill_from::<T>(value, shell, &here, depth.saturating_add(1));
-                    kept.push(item.at);
-                    continue;
-                }
-                self.take_back(into, &item);
-            }
-            // a scalar, or a collection that is taken as a whole or not at all
-            self.put(into, &item, item.value);
-            let probe: Probe<T> = self.probe(false);
-            if probe.refused.is_none() {
-                kept.push(item.at);
-                continue;
-            }
-            self.take_back(into, &item);
-            let at = item.key.as_ref().map_or(item.value, |(_, key)| *key);
-            self.tell_field(probe.refused, &here, at);
-            self.lost.push(here);
-            taken_out = true;
-        }
-        if taken_out && matches!(self.tree.nodes.get(into), Some(Node::Seq(..))) {
+        let items: Vec<Item> = self
+            .items(original)
+            .into_iter()
+            .filter(|item| {
+                !item
+                    .key
+                    .as_ref()
+                    .is_some_and(|(_, key)| holds(self.tree, *key))
+            })
+            .collect();
+        let mut kept = Vec::new();
+        self.fill_range::<T>(into, &items, (path, depth), &mut kept);
+        if kept.len() < items.len() && matches!(self.tree.nodes.get(into), Some(Node::Seq(..))) {
             self.places.insert(path.to_owned(), kept);
         }
+    }
+
+    /// Put `items` into `into`, all at once if the decode takes them, else by halves.
+    fn fill_range<T: de::DeserializeOwned>(
+        &mut self,
+        into: Id,
+        items: &[Item],
+        (path, depth): (&str, usize),
+        kept: &mut Vec<usize>,
+    ) {
+        if self.probes >= MAX_PROBES || depth > MAX_DEPTH {
+            self.more = true;
+            return;
+        }
+        if let [item] = items {
+            self.fill_one::<T>(into, item, (path, depth), kept);
+            return;
+        }
+        if items.is_empty() {
+            return;
+        }
+        for item in items {
+            self.put(into, item, item.value);
+        }
+        if self.probe::<T>(false).refused.is_none() {
+            kept.extend(items.iter().map(|item| item.at));
+            return;
+        }
+        for item in items {
+            self.take_back(into, item);
+        }
+        let (first, second) = items.split_at(items.len() / 2);
+        self.fill_range::<T>(into, first, (path, depth), kept);
+        self.fill_range::<T>(into, second, (path, depth), kept);
+    }
+
+    fn fill_one<T: de::DeserializeOwned>(
+        &mut self,
+        into: Id,
+        item: &Item,
+        (path, depth): (&str, usize),
+        kept: &mut Vec<usize>,
+    ) {
+        let name = item.key.as_ref().map(|(name, _)| shown_key(name));
+        let here = match &name {
+            Some(name) if path.is_empty() => name.clone(),
+            Some(name) => format!("{path}.{name}"),
+            None => format!("{path}[{}]", item.at),
+        };
+        // a field that no value written here gives is told at the end, not held against this one
+        let taken = |probe: &Probe<T>| {
+            probe
+                .refused
+                .as_ref()
+                .is_none_or(|fault| fault.error.to_string().contains(LACKS))
+        };
+        let value = self.tree.target(item.value);
+        if let Some(shell) = self.shell(value) {
+            self.put(into, item, shell);
+            let probe: Probe<T> = self.probe(false);
+            if probe.refused.is_none() {
+                self.fill_from::<T>(value, shell, &here, depth.saturating_add(1));
+                kept.push(item.at);
+                return;
+            }
+            self.take_back(into, item);
+        }
+        // a scalar, or a collection that is taken as a whole or not at all
+        self.put(into, item, item.value);
+        let probe: Probe<T> = self.probe(false);
+        // a mapping that lacks what it must have is not taken: it would hold back its siblings
+        if probe.refused.is_none() || (self.tree.shell_less(value) && taken(&probe)) {
+            kept.push(item.at);
+            return;
+        }
+        self.take_back(into, item);
+        let at = item.key.as_ref().map_or(item.value, |(_, key)| *key);
+        self.tell_field(probe.refused, &here, at);
+        self.lost.push(here);
     }
 }

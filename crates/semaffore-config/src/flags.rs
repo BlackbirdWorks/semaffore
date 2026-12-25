@@ -566,6 +566,7 @@ fn definition_rules(
     index: usize,
     definition: &SegmentDefinition,
     faults: &[String],
+    places: &BTreeMap<String, Vec<usize>>,
 ) -> Vec<String> {
     let own = format!("segments[{index}]");
     let refused: Vec<&str> = faults
@@ -575,7 +576,12 @@ fn definition_rules(
         .map(|(_, below)| below)
         .collect();
     let top = |path: &str| path.split(['.', '[']).next().unwrap_or_default().to_owned();
-    let lost = |field: &str| refused.iter().any(|path| top(path) == field);
+    let unnamed = faults
+        .iter()
+        .any(|fault| fault.contains("missing field `name`"));
+    let lost = |field: &str| {
+        (field == "name" && unnamed) || refused.iter().any(|path| top(path) == field)
+    };
     // a refused value, or one around it: a rule beside it still stands
     let within = |rule: &str| {
         refused.iter().any(|path| {
@@ -594,19 +600,20 @@ fn definition_rules(
             let below = below.strip_prefix('.').unwrap_or(below);
             let field = top(below);
             let field = field.as_str();
-            // the elements of a list with a refused one move up: none of its rules is told
-            let gone = if field == "members" {
-                lost(field)
-            } else {
-                within(below)
-            };
+            // a list there may lack the elements that are not read
+            let at = written_places(&format!("{own}.{below}"), places);
+            let at = at.strip_prefix(&own).unwrap_or(&at);
+            let at = at.strip_prefix('.').unwrap_or(at);
+            let gone = within(at) || (field == "name" && unnamed);
             // without its connection a definition reads as a static one, without its mode as a snapshot one
-            let by_absence = (below.is_empty() && (lost("connection") || lost("members")))
+            let by_absence = (below.is_empty()
+                && (lost("connection") || refused.contains(&"members")))
                 || (field == "layout" && lost("mode"))
                 || (below == "lru" && lost("mode"))
                 || (below == "version.interval" && within("version.key"))
                 || (lost("connection") && !matches!(field, "name" | "members"));
-            (!gone && !by_absence).then(|| at_line(tree.line_in(part, below), &error))
+            (!gone && !by_absence)
+                .then(|| written_places(&at_line(tree.line_in(part, at), &error), places))
         })
         .collect();
     if more {
@@ -698,13 +705,27 @@ impl SegmentsDocument {
         for (index, part) in items.iter().enumerate() {
             let judged = yamltree::judge::<SegmentDefinition>(&mut tree, part);
             tree.forget_ignored(part, &mut faults);
+            let refused = !judged.faults.is_empty();
             let lines: Vec<String> = judged
                 .faults
                 .into_iter()
                 .map(yamltree::fault_line)
                 .collect();
-            if let Some(definition) = &judged.value {
-                faults.extend(definition_rules(&tree, part, index, definition, &lines));
+            // the rules are those of every field that reads, whatever another one is refused for
+            let (read, places) = if !refused || judged.stop {
+                (judged.value, BTreeMap::new())
+            } else {
+                yamltree::fields_of::<SegmentDefinition>(&mut tree, part)
+            };
+            if let Some(definition) = &read {
+                let own = format!("segments[{index}]");
+                let places = places
+                    .into_iter()
+                    .map(|(list, kept)| (format!("{own}.{list}"), kept))
+                    .collect();
+                faults.extend(definition_rules(
+                    &tree, part, index, definition, &lines, &places,
+                ));
             }
             faults.extend(lines);
             if judged.more {

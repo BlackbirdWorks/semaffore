@@ -22,6 +22,7 @@ use yaml_serde::{Number, Value};
 mod blocks;
 mod tolerant;
 
+pub(super) use tolerant::fields_of;
 pub(crate) use tolerant::{Tolerant, written_places};
 mod json;
 
@@ -1449,7 +1450,8 @@ pub(super) fn judge<T: de::DeserializeOwned>(tree: &mut Tree, part: &Part) -> Ju
 }
 
 /// The required fields of the bootstrap file, each with a value that decodes.
-const REQUIRED: [(&str, Supplied); 7] = [
+const REQUIRED: [(&str, Supplied); 8] = [
+    ("name", Supplied::Text(UNWRITTEN)),
     ("sources", Supplied::List),
     ("connection", Supplied::Text(UNWRITTEN)),
     ("region", Supplied::Text(UNWRITTEN)),

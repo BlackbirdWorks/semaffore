@@ -753,6 +753,7 @@ impl Loader {
     fn broken_flags(flags: &Flags, text: &str, lost: &[String]) -> Vec<String> {
         let mut findings = every_flag_fault(flags);
         findings.retain_mut(|finding| partial::stands(finding, lost));
+        partial::drop_refused_steps(&mut findings, lost);
         let mut more = Vec::new();
         let mut of_flag = (String::new(), 0_usize);
         findings.retain(|finding| {

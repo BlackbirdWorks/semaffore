@@ -49,25 +49,41 @@ pub(super) fn stands(finding: &mut FlagFinding, lost: &[String]) -> bool {
                     .is_some_and(|rest| fields.iter().any(|field| within(rest, field)))
         })
     };
-    let variations = || lost.iter().any(|path| within(path, "variations"));
+    let variations = || lost.contains("variations");
+    // a variation is declared whatever its value is
+    let variation = |name: &str| variations() || lost.contains(format!("variations.{name}").as_str());
+    let steps = ["initial", "end"].map(|step| format!("{rule}.progressiveRollout.{step}"));
+    let step_lost = |field: &str| {
+        steps
+            .iter()
+            .any(|step| lost.contains(format!("{step}.{field}").as_str()))
+    };
     match &finding.kind {
         FindingKind::MissingDefaultRule => !lost.iter().any(|path| within(path, "defaultRule")),
         FindingKind::MissingQuery => !refused(&["query"]),
         FindingKind::ImpossibleToReturnValue => {
             !refused(&["variation", "percentage", "progressiveRollout"])
         }
-        FindingKind::ProgressiveStepsRequired
-        | FindingKind::ProgressiveDateRequired
-        | FindingKind::ProgressiveVariationRequired
-        | FindingKind::RolloutInitialNotLowerThanEnd
-        | FindingKind::IncompleteMergedRollout
+        FindingKind::ProgressiveStepsRequired => {
+            !lost.iter().any(|path| {
+                within(rule, path)
+                    || *path == format!("{rule}.progressiveRollout")
+                    || steps.iter().any(|step| path == step)
+            })
+        }
+        FindingKind::ProgressiveDateRequired => !lost.iter().any(|path| within(rule, path)),
+        FindingKind::ProgressiveVariationRequired => !lost.iter().any(|path| within(rule, path)),
+        FindingKind::RolloutInitialNotLowerThanEnd => {
+            !step_lost("percentage") && !lost.iter().any(|path| within(rule, path))
+        }
+        FindingKind::IncompleteMergedRollout
         | FindingKind::PercentagesEmpty
         | FindingKind::PercentageSumZero => !refused(&["percentage", "progressiveRollout"]),
-        FindingKind::NoVariations
-        | FindingKind::InvalidVariation(_)
-        | FindingKind::PercentageVariationUnknown(_)
-        | FindingKind::ProgressiveEndVariationUnknown(_)
-        | FindingKind::ProgressiveInitialVariationUnknown(_) => !variations(),
+        FindingKind::NoVariations => !lost.iter().any(|path| within(path, "variations")),
+        FindingKind::InvalidVariation(name)
+        | FindingKind::PercentageVariationUnknown(name)
+        | FindingKind::ProgressiveEndVariationUnknown(name)
+        | FindingKind::ProgressiveInitialVariationUnknown(name) => !variation(name),
         FindingKind::NilVariationValue(_)
         | FindingKind::VariationTypeMismatch
         | FindingKind::NonFiniteNumber
@@ -81,6 +97,31 @@ pub(super) fn stands(finding: &mut FlagFinding, lost: &[String]) -> bool {
         | FindingKind::SpanHeader(_)
         | FindingKind::SpanMetadataKey
         | FindingKind::StepSpanAttributes => true,
+    }
+}
+
+/// Takes away, of the findings that a step lacks a date or a variation, one for each step whose value is refused: the
+/// reading left that value out, and the file writes it.
+pub(super) fn drop_refused_steps(findings: &mut Vec<FlagFinding>, lost: &[String]) {
+    for (field, date) in [("date", true), ("variation", false)] {
+        let mut spent: BTreeSet<&str> = BTreeSet::new();
+        findings.retain(|finding| {
+            let of_step = matches!(
+                (&finding.kind, date),
+                (FindingKind::ProgressiveDateRequired, true)
+                    | (FindingKind::ProgressiveVariationRequired, false)
+            );
+            if !of_step {
+                return true;
+            }
+            let rule = format!("{}.{}.progressiveRollout", finding.flag, finding.path);
+            let refused = ["initial", "end"].iter().find_map(|step| {
+                let path = format!("{rule}.{step}.{field}");
+                lost.iter()
+                    .find(|lost| **lost == path && !spent.contains(lost.as_str()))
+            });
+            refused.is_none_or(|path| !spent.insert(path.as_str()))
+        });
     }
 }
 

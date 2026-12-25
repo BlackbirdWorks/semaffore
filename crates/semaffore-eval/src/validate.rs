@@ -363,10 +363,11 @@ fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &m
         found.push((path.to_owned(), FindingKind::PercentagesEmpty));
         return;
     }
-    let before = found.len();
+    let mut refused_share = false;
     let mut sum = 0.0_f64;
     for (name, share) in percentages {
         if *share < 0.0 || !share.is_finite() {
+            refused_share = true;
             found.push((
                 path.to_owned(),
                 FindingKind::InvalidPercentage(format!(
@@ -390,7 +391,7 @@ fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &m
         }
     }
     // of shares that are refused, no sum is told
-    if found.len() > before {
+    if refused_share {
         return;
     }
     if sum == 0.0 {
@@ -404,15 +405,20 @@ fn check_progressive(rule: &Rule, variations: &Variations, path: &str, found: &m
     let Some(rollout) = &rule.progressive_rollout else {
         return;
     };
-    let (Some(initial), Some(end)) = (&rollout.initial, &rollout.end) else {
+    let (initial, end) = (rollout.initial.as_ref(), rollout.end.as_ref());
+    let both = initial.is_some() && end.is_some();
+    if !both {
         found.push((path.to_owned(), FindingKind::ProgressiveStepsRequired));
-        return;
-    };
+        // a check judges the step that is there as well
+        if !found.every {
+            return;
+        }
+    }
     let before = found.len();
     let mut tell = |kind| found.push((path.to_owned(), kind));
     let invalid = |what: &str| FindingKind::InvalidPercentage(what.to_owned());
     let mut faults = Vec::new();
-    for step in [initial, end] {
+    for step in [initial, end].into_iter().flatten() {
         if step.date.is_none() {
             faults.push(FindingKind::ProgressiveDateRequired);
         }
@@ -420,8 +426,10 @@ fn check_progressive(rule: &Rule, variations: &Variations, path: &str, found: &m
             faults.push(FindingKind::ProgressiveVariationRequired);
         }
     }
-    let initial_pct = initial.percentage.unwrap_or(0.0);
-    let end_pct = end.percentage.unwrap_or(0.0);
+    let initial_pct = initial.and_then(|step| step.percentage).unwrap_or(0.0);
+    let end_pct = end
+        .and_then(|step| step.percentage)
+        .unwrap_or(if both { 0.0 } else { initial_pct.max(0.0) });
     if initial_pct < 0.0 || !initial_pct.is_finite() {
         faults.push(invalid("initial step percentage"));
     } else if initial_pct > MAX_PROGRESSIVE_PERCENTAGE {
@@ -437,8 +445,15 @@ fn check_progressive(rule: &Rule, variations: &Variations, path: &str, found: &m
             .clone()
             .filter(|name| !variations.contains_key(name))
     };
-    faults.extend(unknown(end).map(FindingKind::ProgressiveEndVariationUnknown));
-    faults.extend(unknown(initial).map(FindingKind::ProgressiveInitialVariationUnknown));
+    faults.extend(
+        end.and_then(unknown)
+            .map(FindingKind::ProgressiveEndVariationUnknown),
+    );
+    faults.extend(
+        initial
+            .and_then(unknown)
+            .map(FindingKind::ProgressiveInitialVariationUnknown),
+    );
     faults.into_iter().for_each(&mut tell);
     // a load tells the first of them
     if !found.every {
