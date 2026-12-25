@@ -43,7 +43,7 @@ async fn served(root: &Path, rest: &str) -> (Vec<(String, Vec<String>)>, usize) 
     );
     semaffore_testhelpers::Steps::new(loader).pass().await;
     let snapshot = registry.load();
-    let info = semaffore_http::config_info::config_info(&status, &snapshot, jiff::Timestamp::now());
+    let info = semaffore_http::config_info(&status, &snapshot, jiff::Timestamp::now());
     let info = serde_json::to_value(&info).unwrap();
     let invalid = info["flagSources"]["invalidCount"].as_u64().unwrap_or(0);
     let mut sets: Vec<(String, Vec<String>)> = snapshot

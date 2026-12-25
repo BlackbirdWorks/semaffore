@@ -1,9 +1,9 @@
 #![no_main]
 
-//! Fuzz target for `semaffore_http::streams::query_value`, the key of a stream in its query (semaphore `FuzzQueryValue`).
+//! Fuzz target for `semaffore_http::query_value`, the key of a stream in its query (semaphore `FuzzQueryValue`).
 
 use libfuzzer_sys::fuzz_target;
-use semaffore_http::streams::query_value;
+use semaffore_http::query_value;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(raw) = std::str::from_utf8(data) else {

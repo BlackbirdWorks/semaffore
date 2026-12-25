@@ -16,7 +16,7 @@ use http_body_util::BodyExt as _;
 use semaffore_config::ApiKey;
 use semaffore_core::state::{Registry, Snapshot, Status};
 use semaffore_eval::Queries;
-use semaffore_http::server::{AppState, Settings, ops_router, router};
+use semaffore_http::{AppState, Settings, ops_router, router};
 use semaffore_testhelpers::FixedClock;
 use tower::ServiceExt as _;
 
@@ -106,7 +106,7 @@ async fn the_main_listener_routes_the_cleaned_path() {
         ("GET", "//startupz", 200, 200, 200),
         ("GET", "/health/", 404, 404, 404),
     ] {
-        let app: semaffore_http::server::MainService<Router> = router(state());
+        let app: semaffore_http::MainService<Router> = router(state());
         for (key, want) in [(Some(KEY), accepted), (Some(WRONG), wrong), (None, none)] {
             let got = status_of(app.clone(), method, path, key).await;
             assert_eq!(got.as_u16(), want, "{method} {path} {key:?}");

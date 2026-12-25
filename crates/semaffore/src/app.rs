@@ -22,11 +22,11 @@ use semaffore_core::source::Source;
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_eval::Clock;
-use semaffore_http::listen::Limits;
-use semaffore_http::server::AppState;
-use semaffore_http::server::Settings;
-use semaffore_http::server::VERSION;
-use semaffore_http::tls::Identity;
+use semaffore_http::AppState;
+use semaffore_http::Identity;
+use semaffore_http::ListenLimits;
+use semaffore_http::Settings;
+use semaffore_http::VERSION;
 use semaffore_otel::Variables;
 use thiserror::Error;
 use tokio::signal::unix::{SignalKind, signal};
@@ -449,7 +449,7 @@ struct Wanted<'a> {
     address: &'a str,
     ops_address: Option<&'a str>,
     tls: (Option<Identity>, Option<Identity>),
-    limits: (Limits, Limits),
+    limits: (ListenLimits, ListenLimits),
 }
 
 /// Bind the listeners; when one cannot bind, the exporters are stopped on the bounded shutdown first.

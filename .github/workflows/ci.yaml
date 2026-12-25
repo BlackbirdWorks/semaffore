@@ -338,6 +338,31 @@ jobs:
       - name: Check advisories, bans and sources of the fuzz workspace
         run: cargo-deny --manifest-path fuzz/Cargo.toml --locked check advisories bans sources
 
+  # Every dependency a manifest names is used, and in the table its use needs. Built from the crates.io source at a pinned
+  # version (no prebuilt binary). Local equivalent: task deps-check.
+  unused-deps:
+    name: unused-deps
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      SHEAR_VERSION: "1.14.1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Install cargo-shear
+        run: cargo install --locked cargo-shear --version "$SHEAR_VERSION"
+      - name: Check for unused dependencies
+        run: cargo shear --deny-warnings --locked
+      # fuzz/ is a workspace of its own
+      - name: Check for unused dependencies of the fuzz workspace
+        run: cargo shear --deny-warnings fuzz
+
   # Secret scan of every commit of the pull request (the whole history on a push to main). Pinned release binary with checksum. Local equivalent: task secrets-check.
   secrets:
     name: secrets
@@ -589,7 +614,7 @@ jobs:
   ci-ok:
     name: ci-ok
     if: always()
-    needs: [fmt, clippy, doc, test, provider-tests, emulator, differential, deny, secrets, build, actionlint, zizmor, fuzz, coverage, vectors]
+    needs: [fmt, clippy, doc, test, provider-tests, emulator, differential, deny, unused-deps, secrets, build, actionlint, zizmor, fuzz, coverage, vectors]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions: {}

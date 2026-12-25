@@ -1,6 +1,8 @@
 //! The OFREP evaluation handlers: port of semaphore `internal/relay/handler/ofrep` (`evaluate.go`, `reason.go`,
 //! `metadata.go`, `decode.go`).
 
+use crate::request::BodyError;
+use crate::{Admitted, JSON, ReadError, bulk_response, json_body, matches_tag};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -10,7 +12,7 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::response::Response;
 use http_body_util::LengthLimitError;
 use percent_encoding::percent_decode_str;
 use semaffore_eval::{Context, ErrorCode, Outcome, Reason};
@@ -21,18 +23,14 @@ use serde_json::{Map, Number, Value};
 
 use semaffore_config::gojson;
 
-use crate::auth::header_key;
-use crate::auth::{Admitted, Refusal, authenticate};
+use crate::auth::Refusal;
 use crate::configsync;
-use crate::etag;
-use crate::request::utf8_lossy_per_byte;
 use crate::server::{AppState, EVALUATE_BULK};
 use crate::sse;
 use semaffore_core::evaluation;
 use semaffore_core::state::{FlagSetState, Snapshot};
 use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
 
-pub(crate) const JSON: &str = "application/json";
 const CACHEABLE: &str = "semaphore_cacheable";
 const LEGACY_CACHEABLE: &str = "gofeatureflag_cacheable";
 const RULE_NAME: &str = "evaluatedRuleName";
@@ -189,57 +187,12 @@ struct CommonError {
     reason: &'static str,
 }
 
-#[derive(Serialize)]
-pub(crate) struct Message {
-    pub(crate) message: &'static str,
-}
-
-pub(crate) fn json_body(status: StatusCode, value: &impl Serialize) -> Response {
-    let mut bytes = gojson::to_vec(value).unwrap_or_default();
-    bytes.push(b'\n');
-    let mut response = (status, bytes).into_response();
-    response
-        .headers_mut()
-        .insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
-    response
-}
-
-/// The 401 answer.
-#[must_use]
-pub fn refused(refusal: Refusal) -> Response {
-    let mut response = Response::new(Body::from(refusal.body()));
-    *response.status_mut() = StatusCode::UNAUTHORIZED;
-    let headers = response.headers_mut();
-    // the headers of the main port are added to these: one allocation for all of them, not one per regrowth
-    headers.reserve(8);
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
-    response
-}
-
-/// The 404 answer of a path that is no route.
-#[must_use]
-pub fn not_found() -> Response {
-    json_body(
-        StatusCode::NOT_FOUND,
-        &Message {
-            message: "Not Found",
-        },
-    )
-}
-
 const fn invalid_context(details: String) -> CommonError {
     CommonError {
         error_code: "INVALID_CONTEXT",
         error_details: details,
         reason: "ERROR",
     }
-}
-
-/// Why a request could not be read.
-pub(crate) enum ReadError {
-    Unsupported,
-    TooLarge(u64),
-    Bad,
 }
 
 impl ReadError {
@@ -250,15 +203,6 @@ impl ReadError {
             Self::Bad => "code=400, message=Bad Request".to_owned(),
         }
     }
-}
-
-/// Go `helper.IsJSON`: the text before the first `;`, trimmed, equals `application/json` exactly: no case folding and
-/// no `+json` suffix.
-pub(crate) fn is_json(headers: &HeaderMap) -> bool {
-    headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.split(';').next().unwrap_or_default().trim() == JSON)
 }
 
 async fn read_context(
@@ -273,7 +217,7 @@ async fn read_context(
     if declared.is_some_and(|d| d > limit) {
         return Err(ReadError::TooLarge(limit));
     }
-    if !is_json(headers) {
+    if !ReadError::is_json(headers) {
         return Err(ReadError::Unsupported);
     }
     let bytes = read_limited(body, limit).await?;
@@ -304,23 +248,6 @@ async fn read_limited(body: Body, limit: u64) -> Result<Bytes, ReadError> {
         }
         ReadError::Bad
     })
-}
-
-/// The body of a route that semaphore's API layer reads before the handler does (`BindRawBody`): the size is looked at
-/// first, and an empty body needs no type.
-pub(crate) async fn read_raw(
-    headers: &HeaderMap,
-    body: Body,
-    limit: u64,
-) -> Result<Bytes, ReadError> {
-    if declared_length(headers).is_some_and(|declared| declared > limit) {
-        return Err(ReadError::TooLarge(limit));
-    }
-    let bytes = read_limited(body, limit).await?;
-    if !bytes.is_empty() && !is_json(headers) {
-        return Err(ReadError::Unsupported);
-    }
-    Ok(bytes)
 }
 
 /// Go reads every request number as a float64, at any depth, so an integer beyond 2^53 is rounded; a whole number
@@ -519,7 +446,7 @@ fn flag_set_of(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<Option<Arc<FlagSetState>>, Response> {
-    authenticate(&state.registry.peek(), headers).map_err(refused)
+    Admitted::authenticate(&state.registry.peek(), headers).map_err(Refusal::response)
 }
 
 /// The flag key of the path, its escapes decoded, one U+FFFD for each byte that is not UTF-8, as Go writes it.
@@ -529,7 +456,7 @@ fn flag_key_of(path: &str) -> String {
         .and_then(|rest| rest.strip_prefix('/'))
         .unwrap_or_default();
     let bytes: Cow<'_, [u8]> = percent_decode_str(raw).into();
-    utf8_lossy_per_byte(&bytes).into_owned()
+    BodyError::utf8_lossy_per_byte(&bytes).into_owned()
 }
 
 /// `POST /ofrep/v1/evaluate/flags/{flagKey}`.
@@ -550,7 +477,7 @@ pub async fn evaluate_one(
     ) = request.into_parts();
     let set = match Admitted::of(&mut extensions, &headers, &state.registry) {
         Ok(admitted) => admitted.set,
-        Err(refusal) => return refused(refusal),
+        Err(refusal) => return Refusal::response(refusal),
     };
     // after the authentication: the `Path` extractor would answer a bad key before it, in its own words
     let flag_key = flag_key_of(uri.path());
@@ -649,23 +576,6 @@ fn tag_of(body: &[u8]) -> String {
     format!("\"{}-{hex}\"", body.len())
 }
 
-pub(crate) fn matches_tag(headers: &HeaderMap, tag: &[u8]) -> bool {
-    let lines = headers.get_all(header::IF_NONE_MATCH);
-    etag::matches_any(lines.iter().map(HeaderValue::as_bytes), tag)
-}
-
-/// The headers a bulk answer can hold by the time it is written: its own, those of every answer of the main port, a
-/// CORS grant, and the date and length of HTTP/2.
-const BULK_HEADERS: usize = 12;
-
-/// An answer of the bulk route with room for [`BULK_HEADERS`], so that its header map is made once and does not grow.
-pub(crate) fn bulk_response(status: StatusCode, body: Body) -> Response {
-    let mut response = Response::new(body);
-    *response.status_mut() = status;
-    *response.headers_mut() = HeaderMap::with_capacity(BULK_HEADERS);
-    response
-}
-
 /// Go `countUsage`: the answer holds the flags of the list that the set holds (all when the list is empty), each once,
 /// and it counts as well when the client answers 304: it holds the answer and uses its flags.
 fn count_usage(state: &AppState, set: Option<&FlagSetState>, wanted: &BTreeSet<String>) {
@@ -689,7 +599,7 @@ async fn checked_set(
         && configsync::behind(&snapshot, set.as_ref(), &target)
     {
         // the flag sets whose places are looked at: the set itself, the keyless sets for the merged public one
-        let (slot, names) = configsync::names_of(&snapshot, set.as_ref());
+        let (slot, names) = names_of(&snapshot, set.as_ref());
         // semaphore logs nothing here, whether the check finished or not
         let cause = trace.and_then(|Extension(trace)| trace.link());
         let _finished = check.check_for(&slot, &names, cause).await;
@@ -755,7 +665,7 @@ pub async fn evaluate_bulk(
     ) = request.into_parts();
     let mut set = match Admitted::of(&mut extensions, &headers, &state.registry) {
         Ok(admitted) => admitted.set,
-        Err(refusal) => return refused(refusal),
+        Err(refusal) => return Refusal::response(refusal),
     };
     // the snapshot is held by a request that names a config version only; one snapshot then answers who asks and what
     // the target is compared with, even when a pass publishes during the body
@@ -763,7 +673,7 @@ pub async fn evaluate_bulk(
     if let Some((_, snapshot)) = &compared {
         set = match Admitted::check(snapshot, &headers) {
             Ok(admitted) => admitted.set,
-            Err(refusal) => return refused(refusal),
+            Err(refusal) => return Refusal::response(refusal),
         };
     }
     let context = match read_context(&headers, body, state.settings.max_body_bytes).await {
@@ -796,7 +706,7 @@ pub async fn evaluate_bulk(
     let memo = &state.settings.tag_memo;
     // the advertised URL carries the key of the caller, so two keys of one flag set have two bodies
     let advertised = state.settings.event_stream.as_deref();
-    let caller = advertised.and_then(|_| header_key(&headers).map(|(key, _)| key));
+    let caller = advertised.and_then(|_| Admitted::header_key(&headers).map(|(key, _)| key));
     let memo_key = memo.key(set.as_deref(), &ctx, &wanted, caller);
     if let (Some(set), Some(key)) = (set.as_deref(), memo_key)
         && let Some(response) = memo.not_modified(key, &headers)
@@ -844,4 +754,69 @@ pub async fn evaluate_bulk(
         .insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
     response.headers_mut().insert(header::ETAG, tag_value);
     response
+}
+
+impl Refusal {
+    /// The 401 answer.
+    #[must_use]
+    pub(crate) fn response(self) -> Response {
+        let mut response = Response::new(Body::from(self.body()));
+        *response.status_mut() = StatusCode::UNAUTHORIZED;
+        let headers = response.headers_mut();
+        // the headers of the main port are added to these: one allocation for all of them, not one per regrowth
+        headers.reserve(8);
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(JSON));
+        response
+    }
+}
+
+impl ReadError {
+    /// Go `helper.IsJSON`: the text before the first `;`, trimmed, equals `application/json` exactly: no case folding and
+    /// no `+json` suffix.
+    pub(crate) fn is_json(headers: &HeaderMap) -> bool {
+        headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.split(';').next().unwrap_or_default().trim() == JSON)
+    }
+
+    /// The body of a route that semaphore's API layer reads before the handler does (`BindRawBody`): the size is looked at
+    /// first, and an empty body needs no type.
+    pub(crate) async fn read_raw(
+        headers: &HeaderMap,
+        body: Body,
+        limit: u64,
+    ) -> Result<Bytes, Self> {
+        if declared_length(headers).is_some_and(|declared| declared > limit) {
+            return Err(Self::TooLarge(limit));
+        }
+        let bytes = read_limited(body, limit).await?;
+        if !bytes.is_empty() && !Self::is_json(headers) {
+            return Err(Self::Unsupported);
+        }
+        Ok(bytes)
+    }
+}
+
+/// The slot of a check and the flag sets it looks at.
+///
+/// The flag set itself (slot: its name), and for the merged public flag set every keyless flag set it merges (slot
+/// `""`, which does not change with the members; semaphore `RefreshFlagSet("")`).
+#[must_use]
+fn names_of(snapshot: &Snapshot, set: Option<&Arc<FlagSetState>>) -> (String, Vec<String>) {
+    let Some(set) = set else {
+        return (String::new(), Vec::new());
+    };
+    if snapshot
+        .public()
+        .is_some_and(|public| Arc::ptr_eq(&public, set))
+    {
+        let keyless = snapshot
+            .sets()
+            .filter(|keyless| keyless.api_keys.is_empty())
+            .map(|keyless| keyless.name.clone())
+            .collect();
+        return (String::new(), keyless);
+    }
+    (set.name.clone(), vec![set.name.clone()])
 }

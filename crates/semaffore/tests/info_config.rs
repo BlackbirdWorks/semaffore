@@ -22,8 +22,8 @@ use semaffore_core::state::{Registry, Status};
 use semaffore_core::trace::Trace;
 use semaffore_eval::Clock;
 use semaffore_file::FileSource;
-use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
-use semaffore_http::server::{AppState, Settings, ops_router, router};
+use semaffore_http::{AppState, Settings, ops_router, router};
+use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::ManualWaiter;
 use semaffore_testhelpers::MemoryStore;
@@ -114,9 +114,9 @@ struct Relay {
 
 /// The limits of a listener, the read ones scaled: `ThreadSanitizer` stops the whole process, the client included,
 /// while it symbolizes its first report, and a limit that passed meanwhile closes a connection unanswered.
-fn limits() -> Limits {
-    let limits = Limits::ops(false, DEFAULT_DRAIN);
-    Limits {
+fn limits() -> ListenLimits {
+    let limits = ListenLimits::ops(false, DEFAULT_DRAIN);
+    ListenLimits {
         read_header: scaled(limits.read_header),
         read: scaled(limits.read),
         ..limits

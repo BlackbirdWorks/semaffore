@@ -32,8 +32,9 @@ ignore = true
 [bans]
 # The official AWS SDK pulls second versions of three crates (syn 2 for its macros; digest and crypto-common 0.10 through
 # crc-fast); the list is short and stable, so it is explicit. Every other crate stays at one version.
-# GLIDE (valkey-glide / glide-core) pulls older second versions of about ten crates (base64, getrandom, itertools, ...);
-# like clippy `multiple_crate_versions` this is a warning, never an error.
+# Outside that list about 30 crate names are in Cargo.lock in more than one version, pulled by GLIDE (valkey-glide /
+# glide-core) and other dependencies (base64, getrandom, itertools, ...); like clippy `multiple_crate_versions` this is a
+# warning, never an error.
 multiple-versions = "warn"
 skip = [
     { crate = "syn@2", reason = "aws-smithy-runtime-api-macros (AWS SDK) can not move to syn 3" },

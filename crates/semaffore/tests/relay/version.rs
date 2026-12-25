@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-use semaffore_http::server::Settings;
+use semaffore_http::Settings;
 
 struct Row {
     name: &'static str,

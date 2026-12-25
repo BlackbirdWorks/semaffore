@@ -14,7 +14,7 @@ use semaffore_core::segments::Stores;
 use semaffore_core::source::BoxFuture;
 use semaffore_core::state::{Registry, Status};
 use semaffore_core::usage::{UsageError, UsageLedger, UsageRecord, UsageSink};
-use semaffore_http::config_info::config_info;
+use semaffore_http::config_info;
 use semaffore_testhelpers::{ManualWaiter, capture_logs, scaled};
 use tokio::sync::watch;
 

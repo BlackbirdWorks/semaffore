@@ -24,7 +24,10 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::reply::slot_ranges;
-use crate::{Client, GlideError, Link, ReadFrom, ValkeyStore, ValkeyValue, dial, pipe, reply_code};
+use crate::{
+    Address, Client, GlideError, GlideNode, Link, ReadFrom, Shards, Table, ValkeyStore,
+    ValkeyValue, dial, pipe, reply_code,
+};
 
 /// The least time between two reads of the slots.
 const REFRESH_PAUSE: Duration = Duration::from_secs(1);
@@ -32,8 +35,6 @@ const REFRESH_PAUSE: Duration = Duration::from_secs(1);
 const DIAL_AFTER: Duration = Duration::from_millis(100);
 /// How often a node that is waited for, or is down, is dialled (semaphore `segmentstore.DefaultRetryInterval`).
 const PROBE_EVERY: Duration = Duration::from_secs(1);
-
-type Address = (String, u16);
 
 /// The connection to one node, as a [`Shard`] uses it.
 pub trait Node: Send + Sync + 'static {
@@ -219,12 +220,6 @@ impl<N> Drop for Shard<N> {
     }
 }
 
-/// The node client of GLIDE, and the relay's own dial of its address.
-pub(super) struct GlideNode {
-    client: Client,
-    dial: Option<dial::Dial>,
-}
-
 impl Node for GlideNode {
     fn send<'a>(
         &'a self,
@@ -252,23 +247,12 @@ impl Drop for Loading<'_> {
     }
 }
 
-/// Which primary owns which slots, and the shard of each.
-struct Table {
-    ranges: Vec<(u16, u16, Address)>,
-    shards: HashMap<Address, Arc<Shard<GlideNode>>>,
-}
-
-/// The shards of a cluster connection. Empty on any other connection, when replicas are read, and until the slots are
-/// known: the lookups then go through the cluster client.
-pub(super) struct Shards {
-    table: ArcSwapOption<Table>,
-    stale: AtomicBool,
-    loading: AtomicBool,
-    loaded: Mutex<Option<Instant>>,
-    waiter: Arc<dyn Waiter>,
-}
-
 impl Shards {
+    /// Is the reply one command's `MOVED` or `ASK`?
+    pub(super) fn is_redirect(value: &ValkeyValue) -> bool {
+        matches!(value, ValkeyValue::ServerError(e) if moved(e.err_code()))
+    }
+
     pub(super) fn new(waiter: Arc<dyn Waiter>) -> Self {
         Self {
             waiter,
@@ -459,14 +443,9 @@ async fn slots(client: &Client) -> Result<Vec<(u16, u16, Address)>, GlideError> 
 /// Did the node say that the slot is elsewhere?
 fn redirected(answer: &Result<Vec<ValkeyValue>, GlideError>) -> bool {
     match answer {
-        Ok(values) => values.iter().any(is_redirect),
+        Ok(values) => values.iter().any(Shards::is_redirect),
         Err(err) => reply_code(err).as_deref().is_some_and(moved),
     }
-}
-
-/// Is the reply one command's `MOVED` or `ASK`?
-pub(super) fn is_redirect(value: &ValkeyValue) -> bool {
-    matches!(value, ValkeyValue::ServerError(e) if moved(e.err_code()))
 }
 
 fn moved(code: &str) -> bool {

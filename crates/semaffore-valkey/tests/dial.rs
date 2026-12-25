@@ -10,7 +10,7 @@ use std::time::Duration;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use semaffore_core::poll::Class;
-use semaffore_valkey::dial::{Dial, Roots, SystemRoots};
+use semaffore_valkey::{Dial, Roots, SystemRoots};
 use tokio::net::TcpListener;
 
 const BOUND: Duration = Duration::from_secs(5);

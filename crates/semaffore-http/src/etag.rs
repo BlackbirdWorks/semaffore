@@ -9,14 +9,14 @@ const WEAK: &[u8] = b"W/";
 /// separated list (RFC 9110 section 5.3).
 ///
 /// ```
-/// use semaffore_http::etag::matches_any;
+/// use semaffore_http::etag_matches_any;
 ///
-/// assert!(matches_any([b"\"a\"".as_slice(), b"W/\"b\""], b"\"b\""));
-/// assert!(!matches_any([b"\"a,b\"".as_slice()], b"b\""));
+/// assert!(etag_matches_any([b"\"a\"".as_slice(), b"W/\"b\""], b"\"b\""));
+/// assert!(!etag_matches_any([b"\"a,b\"".as_slice()], b"b\""));
 /// ```
 #[must_use]
-pub fn matches_any<'a>(lines: impl IntoIterator<Item = &'a [u8]>, tag: &[u8]) -> bool {
-    lines.into_iter().any(|line| matches(line, tag))
+pub fn etag_matches_any<'a>(lines: impl IntoIterator<Item = &'a [u8]>, tag: &[u8]) -> bool {
+    lines.into_iter().any(|line| etag_matches(line, tag))
 }
 
 /// Whether one `If-None-Match` value holds the entity tag (weak comparison, RFC 9110 section 13.1.2).
@@ -25,13 +25,13 @@ pub fn matches_any<'a>(lines: impl IntoIterator<Item = &'a [u8]>, tag: &[u8]) ->
 /// and a tag with no closing quote ends the list without a match.
 ///
 /// ```
-/// use semaffore_http::etag::matches;
+/// use semaffore_http::etag_matches;
 ///
-/// assert!(matches(b"\"x\", W/\"abc\"", b"\"abc\""));
-/// assert!(!matches(b"\"open, *", b"\"abc\""));
+/// assert!(etag_matches(b"\"x\", W/\"abc\"", b"\"abc\""));
+/// assert!(!etag_matches(b"\"open, *", b"\"abc\""));
 /// ```
 #[must_use]
-pub fn matches(if_none_match: &[u8], tag: &[u8]) -> bool {
+pub fn etag_matches(if_none_match: &[u8], tag: &[u8]) -> bool {
     let tag = tag.strip_prefix(WEAK).unwrap_or(tag);
     let mut rest = if_none_match;
     while !rest.is_empty() {

@@ -24,7 +24,7 @@ use semaffore_core::segments::{
 };
 use semaffore_core::state::{LineDrops, Registry, SegmentsHandle, Status};
 use semaffore_eval::{Queries, RuleCost, RuleFailure, RuleKind};
-use semaffore_http::server::{AppState, Settings, ops_router};
+use semaffore_http::{AppState, Settings, ops_router};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;

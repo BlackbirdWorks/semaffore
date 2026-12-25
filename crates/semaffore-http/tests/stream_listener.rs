@@ -16,9 +16,9 @@ mod rows {
     use axum::response::Response;
     use axum::routing::get;
     use hyper_util::rt::TokioIo;
-    use semaffore_http::listen::{
-        Connections, Counted, CutWrite, DEFAULT_DRAIN, IDLE_TIMEOUT, Limits, STREAM_WRITE_TIMEOUT,
-        Streamed, WRITE_TIMEOUT, serve_any,
+    use semaffore_http::{
+        Connections, Counted, CutWrite, DEFAULT_DRAIN, IDLE_TIMEOUT, ListenLimits,
+        STREAM_WRITE_TIMEOUT, Streamed, WRITE_TIMEOUT, serve_any,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -186,13 +186,13 @@ mod rows {
         }
     }
 
-    async fn start(ends: &Ends, limits: Limits) -> Running {
+    async fn start(ends: &Ends, limits: ListenLimits) -> Running {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         start_on(listener, ends, limits)
     }
 
     /// A listener whose sockets hold little that the client has not taken.
-    fn start_narrow(ends: &Ends, limits: Limits) -> Running {
+    fn start_narrow(ends: &Ends, limits: ListenLimits) -> Running {
         let socket = tokio::net::TcpSocket::new_v4().expect("socket");
         socket.set_send_buffer_size(1 << 14).expect("buffer");
         socket
@@ -201,7 +201,7 @@ mod rows {
         start_on(socket.listen(8).expect("listen"), ends, limits)
     }
 
-    fn start_on(listener: TcpListener, ends: &Ends, limits: Limits) -> Running {
+    fn start_on(listener: TcpListener, ends: &Ends, limits: ListenLimits) -> Running {
         start_counted(listener, Arc::default(), ends, limits)
     }
 
@@ -209,7 +209,7 @@ mod rows {
         listener: TcpListener,
         connections: Arc<Connections>,
         ends: &Ends,
-        limits: Limits,
+        limits: ListenLimits,
     ) -> Running {
         let address = listener.local_addr().expect("address");
         let listener = Counted::new(listener, connections);
@@ -276,10 +276,10 @@ mod rows {
         (send, response.into_body())
     }
 
-    fn short_limits(h2c: bool) -> Limits {
-        Limits {
+    fn short_limits(h2c: bool) -> ListenLimits {
+        ListenLimits {
             write: Some(SHORT_WRITE),
-            ..Limits::api(h2c, DEFAULT_DRAIN).with_streams()
+            ..ListenLimits::api(h2c, DEFAULT_DRAIN).with_streams()
         }
     }
 
@@ -293,9 +293,9 @@ mod rows {
             let ends = Ends::default();
             *ends.cut.lock().unwrap() = Some(signal);
             *ends.dropped.lock().unwrap() = Some(dropped);
-            let limits = Limits {
+            let limits = ListenLimits {
                 stream_write: Some(Duration::from_secs(3600)),
-                ..Limits::api(h2, DEFAULT_DRAIN)
+                ..ListenLimits::api(h2, DEFAULT_DRAIN)
             };
             let server = start_narrow(&ends, limits);
             // the client reads the head and nothing of the body
@@ -321,7 +321,11 @@ mod rows {
         let (events, received) = mpsc::channel(1);
         let ends = Ends::default();
         *ends.events.lock().unwrap() = Some(received);
-        let server = start(&ends, Limits::api(false, DEFAULT_DRAIN).with_streams()).await;
+        let server = start(
+            &ends,
+            ListenLimits::api(false, DEFAULT_DRAIN).with_streams(),
+        )
+        .await;
         let mut client = ask(server.address, "/events").await;
         read_until(&mut client, "\r\n\r\n").await;
         for name in ["one", "two", "three"] {
@@ -440,7 +444,7 @@ mod rows {
             let (dropped, cut) = oneshot::channel();
             let ends = Ends::default();
             *ends.dropped.lock().unwrap() = Some(dropped);
-            let server = start(&ends, Limits::api(h2, DEFAULT_DRAIN).with_streams()).await;
+            let server = start(&ends, ListenLimits::api(h2, DEFAULT_DRAIN).with_streams()).await;
             let began = tokio::time::Instant::now();
             let (mut http1, mut http2) = (None, None);
             if h2 {
@@ -504,7 +508,7 @@ mod rows {
         for h2c in [false, true] {
             let server = start(
                 &Ends::default(),
-                Limits::api(h2c, DEFAULT_DRAIN).with_streams(),
+                ListenLimits::api(h2c, DEFAULT_DRAIN).with_streams(),
             )
             .await;
             let mut client = upgraded(server.address).await;
@@ -522,7 +526,7 @@ mod rows {
     async fn the_stop_waits_for_an_upgraded_connection_and_cuts_it_at_the_bound() {
         let bound = Duration::from_secs(7);
         let inside = Duration::from_secs(6);
-        let limits = Limits::api(false, bound).with_streams();
+        let limits = ListenLimits::api(false, bound).with_streams();
 
         let server = start(&Ends::default(), limits).await;
         let mut client = upgraded(server.address).await;
@@ -559,7 +563,7 @@ mod rows {
         for h2c in [false, true] {
             let server = start(
                 &Ends::default(),
-                Limits::api(h2c, DEFAULT_DRAIN).with_streams(),
+                ListenLimits::api(h2c, DEFAULT_DRAIN).with_streams(),
             )
             .await;
             let mut client = upgraded_on(server.address, "/idle").await;
@@ -590,7 +594,10 @@ mod rows {
         let (dropped, mut cut) = oneshot::channel();
         let ends = Ends::default();
         *ends.dropped.lock().unwrap() = Some(dropped);
-        let server = start_narrow(&ends, Limits::api(false, DEFAULT_DRAIN).with_streams());
+        let server = start_narrow(
+            &ends,
+            ListenLimits::api(false, DEFAULT_DRAIN).with_streams(),
+        );
         let mut client = narrow(server.address).await;
         send(&mut client, "/flood").await;
         let mut part = vec![0_u8; 1 << 15];
@@ -614,7 +621,7 @@ mod rows {
             let (dropped, cut) = oneshot::channel();
             let ends = Ends::default();
             *ends.dropped.lock().unwrap() = Some(dropped);
-            let server = start_narrow(&ends, Limits::api(h2c, DEFAULT_DRAIN).with_streams());
+            let server = start_narrow(&ends, ListenLimits::api(h2c, DEFAULT_DRAIN).with_streams());
             let mut client = narrow(server.address).await;
             client
                 .write_all(b"PRI / HTTP/1.1\r\nHost: x\r\n\r\n")
@@ -643,7 +650,7 @@ mod rows {
             let (dropped, cut) = oneshot::channel();
             let ends = Ends::default();
             *ends.dropped.lock().unwrap() = Some(dropped);
-            let server = start(&ends, Limits::api(true, DEFAULT_DRAIN).with_streams()).await;
+            let server = start(&ends, ListenLimits::api(true, DEFAULT_DRAIN).with_streams()).await;
             let socket = TcpStream::connect(server.address).await.expect("connect");
             let mut builder = h2::client::Builder::new();
             if window_of_the_connection_only {
@@ -685,7 +692,7 @@ mod rows {
         let ends = Ends::default();
         *ends.events.lock().unwrap() = Some(received);
         *ends.dropped.lock().unwrap() = Some(dropped);
-        let server = start_narrow(&ends, Limits::api(true, DEFAULT_DRAIN).with_streams());
+        let server = start_narrow(&ends, ListenLimits::api(true, DEFAULT_DRAIN).with_streams());
         let (send, mut connection) = h2::client::Builder::new()
             .initial_window_size(1 << 30)
             .initial_connection_window_size(1 << 30)
@@ -731,7 +738,7 @@ mod rows {
         let ends = Ends::default();
         *ends.events.lock().unwrap() = Some(received);
         *ends.dropped.lock().unwrap() = Some(dropped);
-        let server = start_narrow(&ends, Limits::api(true, DEFAULT_DRAIN).with_streams());
+        let server = start_narrow(&ends, ListenLimits::api(true, DEFAULT_DRAIN).with_streams());
         let (send, mut connection) = h2::client::Builder::new()
             .initial_window_size(1 << 30)
             .initial_connection_window_size(1 << 30)
@@ -798,7 +805,7 @@ mod rows {
         for h2c in [false, true] {
             let server = start(
                 &Ends::default(),
-                Limits::api(h2c, DEFAULT_DRAIN).with_streams(),
+                ListenLimits::api(h2c, DEFAULT_DRAIN).with_streams(),
             )
             .await;
             let client = upgraded(server.address).await;
@@ -811,7 +818,7 @@ mod rows {
     /// Where HTTP/2 over cleartext is off it stays off, with and without streams.
     #[tokio::test(start_paused = true)]
     async fn an_http1_listener_does_not_take_the_preface_of_http2() {
-        let plain = Limits::api(false, DEFAULT_DRAIN);
+        let plain = ListenLimits::api(false, DEFAULT_DRAIN);
         let mut answers = Vec::new();
         for limits in [plain, plain.with_streams()] {
             let server = start(&Ends::default(), limits).await;
@@ -856,7 +863,7 @@ mod rows {
             let (dropped, cut) = oneshot::channel();
             let ends = Ends::default();
             *ends.dropped.lock().unwrap() = Some(dropped);
-            let limits = Limits::api(false, DEFAULT_DRAIN).with_streams();
+            let limits = ListenLimits::api(false, DEFAULT_DRAIN).with_streams();
             let server = start_counted(listener, Arc::clone(&connections), &ends, limits);
             // an upgrade is read up to the end of its head; a flood is never read, only seen to have begun
             let first = if path == "/flood" {
@@ -904,7 +911,7 @@ mod rows {
             let ends = Ends::default();
             *ends.events.lock().unwrap() = Some(received);
             *ends.dropped.lock().unwrap() = Some(dropped);
-            let server = start(&ends, Limits::api(h2, DEFAULT_DRAIN).with_streams()).await;
+            let server = start(&ends, ListenLimits::api(h2, DEFAULT_DRAIN).with_streams()).await;
             if h2 {
                 let (send, body) = ask_h2(server.address, "/events").await;
                 drop((send, body));

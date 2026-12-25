@@ -28,8 +28,8 @@ use semaffore_core::source::{BoxFuture, Object, ObjectInfo, SourceError};
 use semaffore_core::state::Registry;
 use semaffore_core::state::Snapshot;
 use semaffore_core::trace::{Component, SharedTracer, SpanEnd};
-use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
-use semaffore_http::traced::Traced;
+use semaffore_http::Traced;
+use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
@@ -271,18 +271,35 @@ async fn background_span_is_a_new_root_with_its_component() {
     assert!(matches!(span.status, Status::Error { .. }));
 }
 
+/// The accepted key of the panicking route, in base64.
+const PANIC_ROUTE_KEY: &str = "cGFuaWMtcm91dGUta2V5";
+
 #[tokio::test]
 async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
     use semaffore_core::state::Status as Readiness;
-    use semaffore_http::server::{AppState, MainService, Settings as HttpSettings};
+    use semaffore_http::{AppState, MainService, Settings as HttpSettings};
 
     let exporter = InMemorySpanExporter::default();
     let tracer = Arc::new(OtelTracer::with_simple_exporter(
         &settings(false, &[]),
         exporter.clone(),
     ));
+    // the service checks the key of a keyed route before the inner service: give it one that is accepted
+    let api_key = base64::engine::general_purpose::STANDARD
+        .decode(PANIC_ROUTE_KEY)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap();
+    let registry = Arc::new(Registry::new());
+    registry.store(Snapshot::new(vec![semaffore_testhelpers::flag_set(
+        "set0".to_owned(),
+        vec![semaffore_config::ApiKey::from(api_key.clone())],
+        Default::default(),
+        "v".to_owned(),
+        Arc::default(),
+    )]));
     let state = AppState {
-        registry: Arc::new(Registry::new()),
+        registry,
         status: Arc::new(Readiness::new()),
         clock: Arc::new(semaffore_testhelpers::FixedClock(
             jiff::Timestamp::UNIX_EPOCH,
@@ -301,13 +318,14 @@ async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
     // the order of the wiring: the span outside the headers and the panic catch, so it sees the 500
     // kept alive: dropping the tracer shuts the exporter down and clears it
     let shared: SharedTracer = Arc::<OtelTracer>::clone(&tracer);
-    let app = Traced::new(MainService::new(routes, &state), shared);
+    let app = Traced::new(MainService::keyed(routes, &state), shared);
     let response = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/ofrep/v1/evaluate/flags/abc")
                 .header("host", "relay.local")
+                .header("x-api-key", api_key)
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -1500,7 +1518,7 @@ async fn a_cut_request_has_a_status_in_the_duration_metric() {
             listener,
             Traced::new(routes, shared),
             None,
-            Limits::api(false, DEFAULT_DRAIN),
+            ListenLimits::api(false, DEFAULT_DRAIN),
             async {
                 let _ = stopped.await;
             },

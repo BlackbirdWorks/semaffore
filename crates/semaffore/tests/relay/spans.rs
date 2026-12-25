@@ -16,9 +16,9 @@ use semaffore_core::segments::{
 };
 use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::SharedTracer;
-use semaffore_http::server::{AppState, Settings as ServerSettings, StoreWait, router};
-use semaffore_http::spanattr::SpanEntries;
-use semaffore_http::traced::Traced;
+use semaffore_http::SpanEntries;
+use semaffore_http::Traced;
+use semaffore_http::{AppState, Settings as ServerSettings, StoreWait, router};
 use semaffore_otel::{OtelTracer, Settings};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 use serde_json::json;

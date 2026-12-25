@@ -79,6 +79,11 @@ tasks:
     cmds:
       - cargo deny --locked check
       - cargo deny --manifest-path fuzz/Cargo.toml --locked check advisories bans sources
+  deps-check:
+    desc: cargo-shear, no unused or misplaced dependency (CI job unused-deps; `cargo install --locked cargo-shear --version 1.14.1`)
+    cmds:
+      - cargo shear --deny-warnings --locked
+      - cargo shear --deny-warnings fuzz
   secrets-check:
     desc: gitleaks over the tree and over every commit (CI job secrets; needs gitleaks on PATH)
     cmds:
@@ -111,6 +116,7 @@ tasks:
       - task: test-emulator
       - task: provider-tests
       - task: deny
+      - task: deps-check
       - task: secrets-check
       - task: build-release
       - task: workflows-check

@@ -7,6 +7,7 @@
 //! with no key at all gets the public flags when there are some. The headers are read as bytes: a value with bytes from
 //! 0x80 up is a key like any other (a wrong one unless a flag set has it), never "no key".
 
+use crate::Admitted;
 use std::sync::Arc;
 
 use axum::http::{Extensions, HeaderMap, HeaderValue, header};
@@ -34,7 +35,7 @@ impl Refusal {
     /// a constant, so that a refused request serialises nothing.
     ///
     /// ```
-    /// use semaffore_http::auth::Refusal;
+    /// use semaffore_http::Refusal;
     ///
     /// assert_eq!(Refusal::Key.body(), "{\"message\":\"Unauthorized\"}\n");
     /// ```
@@ -68,62 +69,52 @@ fn bearer_token(value: &[u8]) -> Option<&[u8]> {
     is_key(token).then_some(token)
 }
 
-/// The flag set of a candidate key. Flag set keys are text, so bytes that are no UTF-8 match none; the lookup is the
-/// same hashed bucket and constant-time compare for every key.
-pub(crate) fn resolve(snapshot: &Snapshot, key: &[u8]) -> Option<Arc<FlagSetState>> {
-    snapshot.resolve(std::str::from_utf8(key).ok()?)
-}
-
-/// The key of the headers, and the refusal when no flag set has it.
-pub(crate) fn header_key(headers: &HeaderMap) -> Option<(&[u8], Refusal)> {
-    let x_api_key = headers
-        .get(X_API_KEY)
-        .map_or(&[][..], HeaderValue::as_bytes);
-    if is_key(x_api_key) {
-        return Some((x_api_key, Refusal::Key));
-    }
-    headers
-        .get_all(header::AUTHORIZATION)
-        .iter()
-        .find_map(|v| bearer_token(v.as_bytes()))
-        .map(|token| (token, Refusal::Bearer))
-}
-
-/// The flag set a request is allowed to read.
-///
-/// The relay always requires a key where no flag set is public (semaphore:
-/// `APIKeys.AuthenticationEnabled` is true for a relay of flag sets): a relay that serves nothing, or whose sets were
-/// all refused, answers 401 like a wrong key does, and a key that no served flag set has is refused even when a public
-/// flag set exists. The value is `Some` whenever the request is allowed.
-///
-/// # Errors
-/// [`Refusal`] when the request is not allowed.
-pub fn authenticate(
-    snapshot: &Snapshot,
-    headers: &HeaderMap,
-) -> Result<Option<Arc<FlagSetState>>, Refusal> {
-    if let Some((key, refusal)) = header_key(headers) {
-        return resolve(snapshot, key).map(Some).ok_or(refusal);
-    }
-    if !headers.contains_key(header::AUTHORIZATION) {
-        return snapshot.public().map(Some).ok_or(Refusal::Missing);
-    }
-    Err(Refusal::Invalid)
-}
-
-/// An accepted request: the flag set of its key. The snapshot it was found in is not held, so a request writes the
-/// count of its own flag set alone.
-///
-/// The check ahead of the router puts it in the extensions of that one request and the handler takes it out, so that
-/// the key is looked up once. The type is private to this crate: only [`authenticate`] makes one.
-#[derive(Clone)]
-pub(crate) struct Admitted {
-    pub(crate) set: Option<Arc<FlagSetState>>,
-}
-
 impl Admitted {
+    /// The flag set a request is allowed to read.
+    ///
+    /// The relay always requires a key where no flag set is public (semaphore:
+    /// `APIKeys.AuthenticationEnabled` is true for a relay of flag sets): a relay that serves nothing, or whose sets were
+    /// all refused, answers 401 like a wrong key does, and a key that no served flag set has is refused even when a public
+    /// flag set exists. The value is `Some` whenever the request is allowed.
+    ///
+    /// # Errors
+    /// [`Refusal`] when the request is not allowed.
+    pub(crate) fn authenticate(
+        snapshot: &Snapshot,
+        headers: &HeaderMap,
+    ) -> Result<Option<Arc<FlagSetState>>, Refusal> {
+        if let Some((key, refusal)) = Self::header_key(headers) {
+            return Self::resolve(snapshot, key).map(Some).ok_or(refusal);
+        }
+        if !headers.contains_key(header::AUTHORIZATION) {
+            return snapshot.public().map(Some).ok_or(Refusal::Missing);
+        }
+        Err(Refusal::Invalid)
+    }
+
+    /// The flag set of a candidate key. Flag set keys are text, so bytes that are no UTF-8 match none; the lookup is the
+    /// same hashed bucket and constant-time compare for every key.
+    pub(crate) fn resolve(snapshot: &Snapshot, key: &[u8]) -> Option<Arc<FlagSetState>> {
+        snapshot.resolve(std::str::from_utf8(key).ok()?)
+    }
+
+    /// The key of the headers, and the refusal when no flag set has it.
+    pub(crate) fn header_key(headers: &HeaderMap) -> Option<(&[u8], Refusal)> {
+        let x_api_key = headers
+            .get(X_API_KEY)
+            .map_or(&[][..], HeaderValue::as_bytes);
+        if is_key(x_api_key) {
+            return Some((x_api_key, Refusal::Key));
+        }
+        headers
+            .get_all(header::AUTHORIZATION)
+            .iter()
+            .find_map(|v| bearer_token(v.as_bytes()))
+            .map(|token| (token, Refusal::Bearer))
+    }
+
     pub(crate) fn check(snapshot: &Snapshot, headers: &HeaderMap) -> Result<Self, Refusal> {
-        let set = authenticate(snapshot, headers)?;
+        let set = Self::authenticate(snapshot, headers)?;
         Ok(Self { set })
     }
 

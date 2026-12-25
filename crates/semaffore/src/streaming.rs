@@ -15,9 +15,9 @@ use semaffore_core::segments::ConnStates;
 use semaffore_core::state::Registry;
 use semaffore_core::trace::{Attr, Component, SharedTracer, SpanEnd};
 use semaffore_eval::Clock;
-use semaffore_http::server::Settings;
-use semaffore_http::sse::{Advertised, SseSettings};
-use semaffore_http::ws::{self, Broadcaster, WsSettings};
+use semaffore_http::Settings;
+use semaffore_http::{Advertised, SseSettings};
+use semaffore_http::{Broadcaster, WsSettings};
 use semaffore_otel::{RuntimeMetrics, StreamCounts, TransportCounts, WebSocketCounts};
 use semaffore_stream::hub::{HEARTBEAT, Hub, publish_changes};
 use semaffore_stream::limiter::{Caps, Limiter, random_jitter};
@@ -168,7 +168,7 @@ pub fn start(
     }
     if let Some(broadcaster) = clients.ws {
         let lane = feed.subscribe(Transport::WebSocket);
-        let publishing = ws::publish_changes(broadcaster, lane, members.in_process);
+        let publishing = semaffore_http::publish_changes(broadcaster, lane, members.in_process);
         tasks.push(tokio::spawn(publish(feed, publishing, stopped.clone())));
     }
     tasks.push(tokio::spawn(tick(served, stopped.clone())));

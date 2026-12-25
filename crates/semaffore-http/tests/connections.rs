@@ -12,7 +12,7 @@ mod rows {
 
     use axum::Router;
     use axum::routing::get;
-    use semaffore_http::listen::{Connections, Counted, DEFAULT_DRAIN, Limits, serve_any};
+    use semaffore_http::{Connections, Counted, DEFAULT_DRAIN, ListenLimits, serve_any};
     use semaffore_testhelpers::wait_until;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -46,7 +46,7 @@ mod rows {
                 Counted::new(listener, Arc::clone(&connections)),
                 router,
                 None,
-                Limits::api(false, DEFAULT_DRAIN),
+                ListenLimits::api(false, DEFAULT_DRAIN),
                 async {
                     let _ = stopped.await;
                 },
