@@ -799,6 +799,7 @@ impl Loader {
         let mut findings = every_flag_fault(flags);
         findings.retain_mut(|finding| partial::stands(finding, lost, &flags.0));
         partial::drop_refused_steps(&mut findings, lost);
+        partial::drop_refused_shares(&mut findings, lost, &flags.0);
         let mut cut: BTreeMap<String, usize> = BTreeMap::new();
         let mut of_flag = (String::new(), 0_usize);
         findings.retain(|finding| {

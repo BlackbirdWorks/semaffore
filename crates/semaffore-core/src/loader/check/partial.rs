@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
+use semaffore_config::{Flag, Rule};
 use semaffore_eval::{FindingKind, FlagFinding};
 
 /// The lists whose elements a finding names by their place.
@@ -163,6 +164,87 @@ pub(super) fn drop_refused_steps(findings: &mut Vec<FlagFinding>, lost: &BTreeSe
             refused.is_none_or(|path| !spent.insert(path))
         });
     }
+}
+
+/// A finding about the percentages of a scheduled step names the step, not the rule of it. Takes away one for each
+/// rule of the step that only its refused shares give that finding.
+pub(super) fn drop_refused_shares(
+    findings: &mut Vec<FlagFinding>,
+    lost: &BTreeSet<String>,
+    flags: &BTreeMap<String, Flag>,
+) {
+    let mut spare: BTreeMap<(String, String), Vec<FindingKind>> = BTreeMap::new();
+    findings.retain(|finding| {
+        if !matches!(
+            finding.kind,
+            FindingKind::PercentagesEmpty | FindingKind::PercentageSumZero
+        ) || !finding.path.starts_with("scheduledRollout[")
+        {
+            return true;
+        }
+        let spare = spare
+            .entry((finding.flag.clone(), finding.path.clone()))
+            .or_insert_with(|| of_refused_shares(finding, lost, flags));
+        let at = spare.iter().position(|kind| *kind == finding.kind);
+        at.map(|at| spare.swap_remove(at)).is_none()
+    });
+}
+
+/// What the rules of the step of `finding` that lack a refused share give for their percentages.
+fn of_refused_shares(
+    finding: &FlagFinding,
+    lost: &BTreeSet<String>,
+    flags: &BTreeMap<String, Flag>,
+) -> Vec<FindingKind> {
+    let lost = below(lost, &finding.flag, flags);
+    let rules: BTreeSet<&str> = lost
+        .iter()
+        .filter_map(|path| path.strip_prefix(finding.path.as_str())?.strip_prefix('.'))
+        .filter_map(|rest| {
+            let (rule, value) = rest.split_once('.')?;
+            within(value, "percentage").then_some(rule)
+        })
+        .collect();
+    let step = flags.get(&finding.flag).and_then(|flag| {
+        let at = read_place(&lost, "scheduledRollout", &finding.path)?;
+        flag.scheduled_rollout.as_ref()?.get(at)
+    });
+    let Some(step) = step else {
+        return Vec::new();
+    };
+    let targeting = format!("{}.targeting", finding.path);
+    rules
+        .into_iter()
+        .filter_map(|rule| {
+            if rule == "defaultRule" {
+                return step.default_rule.as_ref();
+            }
+            let at = read_place(&lost, &targeting, &format!("{}.{rule}", finding.path))?;
+            let rule = step.targeting.as_ref()?.get(at)?;
+            (rule.disable != Some(true)).then_some(rule)
+        })
+        .filter_map(share_finding)
+        .collect()
+}
+
+fn share_finding(rule: &Rule) -> Option<FindingKind> {
+    let shares = rule.percentage.as_ref()?;
+    if shares.is_empty() {
+        return Some(FindingKind::PercentagesEmpty);
+    }
+    let zero = shares.values().all(|share| *share == 0.0);
+    zero.then_some(FindingKind::PercentageSumZero)
+}
+
+/// The place, in the list as it was read, of the element of `list` that `path` names by its place in the file.
+fn read_place(lost: &BTreeSet<&str>, list: &str, path: &str) -> Option<usize> {
+    let at = path
+        .strip_prefix(list)?
+        .strip_prefix('[')?
+        .strip_suffix(']')?;
+    let written: usize = at.parse().ok()?;
+    let gone = (0..written).filter(|index| lost.contains(format!("{list}[{index}]").as_str()));
+    Some(written.saturating_sub(gone.count()))
 }
 
 /// `path` of a flag read without the refused elements of a list, with the place its element has in the file.

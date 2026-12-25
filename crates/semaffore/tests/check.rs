@@ -3289,3 +3289,24 @@ fn check_tells_no_key_below_a_secret_setting() {
         assert!(ran.err.contains(want), "{want}: {}", ran.err);
     }
 }
+
+/// An empty percentage of a rule of a scheduled step that only a refused share makes is not told; that of another rule
+/// of the same step is.
+#[test]
+fn check_tells_a_scheduled_percentage_rule_only_where_no_refused_share_makes_it() {
+    let step = "  variations: {a: 1}\n  defaultRule: {variation: a}\n  scheduledRollout:\n    - date: 2030-01-01T00:00:00Z\n";
+    let flags = format!(
+        "f:\n{step}      defaultRule:\n        percentage: {{a: nope}}\ng:\n{step}      targeting:\n        - {{query: a eq 1, percentage: {{a: nope}}}}\nh:\n{step}      defaultRule:\n        percentage: {{a: nope}}\n      targeting:\n        - {{query: a eq 1, percentage: {{}}}}\ni:\n{step}      targeting:\n        - 7\n        - {{query: a eq 1, percentage: {{a: 0, b: nope}}}}\n        - {{query: a eq 1, percentage: {{a: 0}}}}\n"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in one(&flags) {
+        write(dir.path(), name, &text);
+    }
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let count = |part: &str| ran.err.lines().filter(|line| line.contains(part)).count();
+    let got = ["f", "g", "h", "i"]
+        .map(|flag| count(&format!("{flag}.scheduledRollout[0]: invalid percentages")));
+    assert_eq!(got, [0, 0, 1, 1], "{}", ran.err);
+}
