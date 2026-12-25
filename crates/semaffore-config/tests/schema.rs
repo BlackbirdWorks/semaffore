@@ -249,3 +249,20 @@ fn the_table_has_the_fields_of_the_readers() {
         }
     }
 }
+
+/// Aliases that double at each step are not all built again field by field: the reading stops and says so.
+#[test]
+fn a_reading_of_multiplying_aliases_ends() {
+    let mut text = "version: 2\nevaluation:\n  contextEnrichment:\n    a0: &a0 [x]\n".to_owned();
+    for at in 1..31 {
+        let below = at - 1;
+        text.push_str(&format!("    a{at}: &a{at} [*a{below}, *a{below}]\n"));
+    }
+    let checked = Bootstrap::check_rules(&text, &Overrides::default());
+    let cut = "parts of the file hold more values than are read and are not checked";
+    assert!(
+        checked.faults.iter().any(|fault| fault == cut),
+        "{:?}",
+        checked.faults
+    );
+}

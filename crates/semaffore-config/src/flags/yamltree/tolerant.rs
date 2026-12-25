@@ -74,6 +74,8 @@ struct Reading<'t> {
     lost: Vec<String>,
     places: BTreeMap<String, Vec<usize>>,
     probes: usize,
+    /// The most probes, from the size of the file as it was written: the reading adds nodes of its own.
+    bound: usize,
     cut: bool,
     stand_in: bool,
     /// Where `root` is in the schema of the document.
@@ -204,8 +206,14 @@ impl Tree {
 }
 
 impl<'t> Reading<'t> {
-    const fn new(tree: &'t mut Tree, root: Id) -> Self {
+    fn new(tree: &'t mut Tree, root: Id) -> Self {
+        let bound = tree
+            .nodes
+            .len()
+            .saturating_mul(PROBES_PER_NODE)
+            .max(PROBES_AT_LEAST);
         Self {
+            bound,
             tree,
             root,
             found: Vec::new(),
@@ -447,14 +455,8 @@ impl<'t> Reading<'t> {
         }
     }
 
-    fn spent(&self) -> bool {
-        let bound = self
-            .tree
-            .nodes
-            .len()
-            .saturating_mul(PROBES_PER_NODE)
-            .max(PROBES_AT_LEAST);
-        self.probes >= bound
+    const fn spent(&self) -> bool {
+        self.probes >= self.bound
     }
 
     /// What the decode refuses the document for as it stands, a field it lacks aside.
