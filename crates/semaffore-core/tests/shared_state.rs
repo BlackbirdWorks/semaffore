@@ -16,7 +16,7 @@ use semaffore_core::segments::{
 use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
 use semaffore_core::trace::Trace;
 use semaffore_eval::Queries;
-use semaffore_rules::{SegmentLookup, SegmentState};
+use semaffore_rules::{SegmentLookup, SegmentState, SegmentStatus};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, refresh_held};
 use tokio::sync::watch;
 
@@ -793,4 +793,90 @@ async fn a_first_metadata_read_that_was_skipped_is_done_by_a_later_build() {
     let before = rig.store.meta_calls();
     build(&rig.setup).follow_meta().await;
     assert_eq!(rig.store.meta_calls(), before + 1);
+}
+
+// a snapshot that a flag set takes while the watcher waits for the versions was not asked about: that pass leaves it
+#[tokio::test]
+async fn a_snapshot_taken_while_the_versions_are_read_is_not_marked_failed() {
+    const VERSIONED: &str = "segments:\n  - {name: one, connection: v, mode: snapshot, version: {key: \"ver:one\", interval: 1s}}\n  - {name: two, connection: v, mode: snapshot, version: {key: \"ver:two\", interval: 1s}}\n";
+    const OTHER: &str = "segments:\n  - {name: two, members: [dave]}\n";
+    let rig = rig();
+    rig.store.put_set("semaphore:segment:{one}", &["carol"]);
+    rig.store.put_set("semaphore:segment:{two}", &["carol"]);
+    let first = listing(&rig.setup, &[("a.yaml", OTHER), ("b.yaml", VERSIONED)]).await;
+    let registry = Arc::new(Registry::new());
+    registry.store(serving(&[&first]));
+    let waiter = Arc::new(ManualWaiter::default());
+    let passes = Arc::new(Passes::default());
+    let (stop, stopped) = watch::channel(false);
+    let watched = MetaWatch {
+        connection: "v".to_owned(),
+        registry,
+        on_pass: passes.hook(),
+        tracer: None,
+    };
+    let task = tokio::spawn({
+        let waiter = Arc::clone(&waiter);
+        async move { run_meta_watch(watched, waiter.as_ref(), |_| Duration::ZERO, stopped).await }
+    });
+    while waiter.waits() < 1 {
+        tokio::task::yield_now().await;
+    }
+    let asked = rig.store.watched().len();
+    rig.store.hold_watch();
+    while rig.store.watched().len() == asked {
+        let next = waiter.waits().saturating_add(1);
+        waiter.tick();
+        while waiter.waits() < next && rig.store.watched().len() == asked {
+            tokio::task::yield_now().await;
+        }
+    }
+    let second = listing(&rig.setup, &[("b.yaml", VERSIONED)]).await;
+    rig.store.let_watch_go();
+    passes.idle().await;
+    let got = second
+        .prefetch_traced(&[("two", "carol")], &Trace::off())
+        .await;
+    let carol = serde_json::Value::String("carol".to_owned());
+    let answer = got.answer("two", Some(&carol));
+    assert_eq!(
+        (answer.state, answer.status),
+        (SegmentState::Member, SegmentStatus::Healthy)
+    );
+    stop.send(true).unwrap();
+    task.await.unwrap();
+}
+
+// a connection that is being read does not hide the failure of the read of another one
+#[tokio::test]
+async fn a_failed_first_metadata_read_is_counted_besides_a_skipped_one() {
+    const TWO: &str = "segments:\n  - {name: more, connection: v, mode: lookup}\n  - {name: far, connection: w, mode: lookup}\n";
+    let mut rig = rig();
+    let down = Arc::new(MemoryStore::new());
+    down.set_down(true);
+    let shared: Arc<dyn Store> = down;
+    rig.setup.stores.insert("w".to_owned(), shared);
+    let first = flag_set(&rig.setup, FILE).await;
+    let loaded = rig.store.set_reads();
+    rig.store.hold_back();
+    let reader = tokio::spawn(async move {
+        let mut lines = PassLines::default();
+        first
+            .watch_pass_lines("v", Due::ALL, None, &mut lines)
+            .await
+    });
+    while rig.store.set_reads() == loaded {
+        tokio::task::yield_now().await;
+    }
+    let body = semaffore_testhelpers::segments_file(TWO);
+    let doc = Arc::new(semaffore_testhelpers::segments_document(&body).unwrap());
+    let file = FileId::new("files", "two.yaml", body.as_bytes());
+    let second = rig
+        .setup
+        .build(&doc.segments)
+        .checked_by_object(&rig.setup, &[(file, doc)]);
+    let unread = second.follow_meta().await;
+    rig.store.let_go();
+    reader.await.unwrap();
+    assert_eq!(unread, 1);
 }

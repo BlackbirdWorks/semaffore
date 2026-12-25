@@ -576,24 +576,23 @@ impl Segments {
     /// only, no version key. Returns how many segments could not be read.
     pub async fn follow_meta(&self) -> usize {
         if self.units.is_empty() {
-            return self.follow_own_meta().await.unwrap_or(0);
+            return self.follow_own_meta().await.0;
         }
         let mut unread = 0_usize;
         for unit in &self.units {
             // once for the binding, however many flag sets take it; the watcher reads it from then on. A read that
             // was skipped, the connection being read, is left to a later build too
-            if !unit.followed_first.load(Ordering::Acquire)
-                && let Some(failed) = unit.follow_own_meta().await
-            {
+            if !unit.followed_first.load(Ordering::Acquire) {
+                let (failed, ran) = unit.follow_own_meta().await;
                 unread = unread.saturating_add(failed);
-                unit.followed_first.store(true, Ordering::Release);
+                unit.followed_first.store(ran, Ordering::Release);
             }
         }
         unread
     }
 
-    /// None when a connection was being read, so its read was skipped.
-    async fn follow_own_meta(&self) -> Option<usize> {
+    /// How many segments could not be read, and whether every connection was read: one that is being read is skipped.
+    async fn follow_own_meta(&self) -> (usize, bool) {
         let mut unread = 0_usize;
         let mut ran = true;
         for connection in self.meta_connections() {
@@ -612,7 +611,7 @@ impl Segments {
                 line.write(&connection, false);
             }
         }
-        ran.then_some(unread)
+        (unread, ran)
     }
 
     /// One tick of the binding of these segments on a connection, for what is `due` (see [`Segments::watch_due`]).
@@ -870,7 +869,12 @@ impl Segments {
             let Some(snap) = self.snapshots.get(name) else {
                 continue;
             };
-            let class = match self.decide(name, snap, results.remove(name.as_str())) {
+            let read = results.remove(name.as_str());
+            // taken by a flag set while the versions were read: this pass did not ask about it, the next one does
+            if read.is_none() && matches!(snap.spec.version, SnapshotVersion::Key(_)) {
+                continue;
+            }
+            let class = match self.decide(name, snap, read) {
                 Refresh::Current => None,
                 Refresh::Failed => Some(Class::Version),
                 Refresh::Pull(token) => {

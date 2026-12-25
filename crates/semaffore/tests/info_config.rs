@@ -1205,6 +1205,16 @@ async fn a_file_that_defines_a_name_twice_is_served_and_told() {
             "static": 1,
         });
         assert_eq!(got, want, "{start}");
+        // the file counts each name once, as semaphore's object does
+        let objects = relay.config().await["objects"].clone();
+        let counted: Vec<&Value> = objects
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|object| object["kind"] == "segments")
+            .map(|object| &object["flags"])
+            .collect();
+        assert_eq!(counted, [1], "{start}: {objects}");
         let told = logs.text();
         assert_eq!(
             told.matches("a segment name is defined twice").count(),

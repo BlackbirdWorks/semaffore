@@ -113,6 +113,7 @@ pub struct MemoryStore {
     meta_denied: AtomicBool,
     hangs: AtomicBool,
     held_back: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    held_watch: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
 }
 
 impl MemoryStore {
@@ -209,6 +210,19 @@ impl MemoryStore {
     /// Answers the reads that [`MemoryStore::hold_back`] holds, and those that follow.
     pub fn let_go(&self) {
         let held = lock(&self.held_back).take();
+        if let Some(gate) = held {
+            gate.close();
+        }
+    }
+
+    /// Holds back the answer of every following watcher call until [`MemoryStore::let_watch_go`].
+    pub fn hold_watch(&self) {
+        *lock(&self.held_watch) = Some(Arc::new(tokio::sync::Semaphore::new(0)));
+    }
+
+    /// Answers the calls that [`MemoryStore::hold_watch`] holds, and those that follow.
+    pub fn let_watch_go(&self) {
+        let held = lock(&self.held_watch).take();
         if let Some(gate) = held {
             gate.close();
         }
@@ -376,6 +390,11 @@ impl Store for MemoryStore {
             lock(&self.watched).push((versions.to_vec(), meta.to_vec()));
             if !meta.is_empty() {
                 self.meta_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            let gate = lock(&self.held_watch).clone();
+            if let Some(gate) = gate {
+                // nothing is ever added: the wait ends when the gate is closed
+                let _closed = gate.acquire().await;
             }
             if self.down.load(Ordering::SeqCst) {
                 return Err(StoreError::Unavailable);

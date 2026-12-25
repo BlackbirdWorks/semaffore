@@ -5575,10 +5575,12 @@ fn tokens_of(entries: &[LaneEntry]) -> BTreeSet<u64> {
 
 fn segment_objects_of(good: &Good) -> impl Iterator<Item = ServedObject> {
     good.segments.iter().filter_map(|(id, copy)| {
+        // semaphore's object holds the first definition of each name
+        let names: BTreeSet<&str> = copy.doc.segments.iter().map(|d| d.name.as_str()).collect();
         Some(ServedObject::segments(
             (&id.0, &id.1),
             copy.digest.as_ref()?,
-            copy.doc.segments.len(),
+            names.len(),
         ))
     })
 }
