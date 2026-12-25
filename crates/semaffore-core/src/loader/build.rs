@@ -24,6 +24,7 @@ use super::parsing::terms_of;
 use super::problems::ProblemKind;
 use super::problems::REJECTED_DEFINITIONS;
 use super::rekeyed;
+use super::served::Served;
 use super::version_of;
 use crate::cache::BOOTSTRAP_CONNECTION;
 use crate::cache::ObjectRecord;
@@ -165,7 +166,8 @@ impl Loader {
     ) -> Option<&FlagSetState> {
         let unkept = self.unkept(&def.name).map(|pending| &pending.state);
         self.sets
-            .state(&def.name)
+            .of(&def.name, &def.file)
+            .and_then(|(_, entry)| entry.state.as_ref())
             .into_iter()
             .chain(unkept)
             .find(|held| {
@@ -226,7 +228,7 @@ impl Loader {
 
     /// What was taken over for the flag set file that `def` comes from: no other definition of the name gets it.
     pub(super) fn taken_of(&self, def: &SetDef) -> Option<&[FileCopy]> {
-        let (file, entry) = self.sets.get(&def.name)?;
+        let (file, entry) = self.sets.of(&def.name, &def.file)?;
         (file.is_some() && def.file == *file).then_some(entry.taken.as_deref()?)
     }
 
@@ -243,10 +245,10 @@ impl Loader {
             return;
         }
         let held = self.held_of(def).is_some();
-        let Some(file) = self.sets.get(&def.name).map(|(file, _)| file.clone()) else {
+        let Some(file) = self.sets.of(&def.name, &def.file).map(|(f, _)| f.clone()) else {
             return;
         };
-        let Some(entry) = self.sets.held_mut(&def.name) else {
+        let Some(entry) = self.sets.of_mut(&def.name, &def.file) else {
             return;
         };
         if let Some(copies) = &mut entry.taken
@@ -273,8 +275,16 @@ impl Loader {
     pub(super) fn forget_keyed(&mut self, defs: &[SetDef]) {
         let mut seen = BTreeSet::new();
         for def in defs {
+            if def.reads_under_keys() {
+                seen.insert(&def.name);
+                continue;
+            }
+            // each file answers for what it read itself, also while another has the name (semaphore `forgetKeyed`)
+            let own = self.sets.of(&def.name, &def.file);
+            let own_keyed = own.is_some_and(|(_, entry)| entry.keyed());
             // the first definition of a name wins
-            if !seen.insert(&def.name) || def.reads_under_keys() || !self.holds_keyed(&def.name) {
+            let first = seen.insert(&def.name);
+            if !(own_keyed || first && self.holds_keyed(&def.name)) {
                 continue;
             }
             let from = self
@@ -289,10 +299,11 @@ impl Loader {
                     && other.standing == Standing::Unreadable
                     && other.reads_under_keys()
             });
-            if yielded {
+            if yielded && !own_keyed {
                 continue;
             }
-            self.forget_content(def);
+            let of_name = first && !yielded && self.holds_keyed(&def.name);
+            self.forget_content(def, of_name);
             tracing::warn!(flag_set = %def.name, "a flag set is public now: what was read under its API keys is not served, its files are read again");
         }
     }
@@ -317,21 +328,26 @@ impl Loader {
             || revoked.into_iter().any(|kept| kept.provider.keyed)
     }
 
-    pub(super) fn forget_content(&mut self, def: &SetDef) {
+    /// Forget what the file of `def` holds, and with `of_name` also what stands for the name.
+    pub(super) fn forget_content(&mut self, def: &SetDef, of_name: bool) {
         let name = &def.name;
         let mut ids = BTreeSet::new();
+        if let Some(entry) = self.sets.of_mut(name, &def.file)
+            && entry.keyed()
+        {
+            Self::empty(entry, &mut ids);
+        }
+        if !of_name {
+            // the file that has the name keeps what it holds, saved copy and waiting build included
+            self.pending
+                .retain(|_, pending| pending.name != *name || pending.file != def.file);
+            for id in &ids {
+                self.objects.forget(id);
+            }
+            return;
+        }
         if let Some(entry) = self.sets.held_mut(name) {
-            let entry = std::mem::take(entry);
-            ids = entry.files;
-            ids.extend(entry.segment_ids.into_iter().flatten());
-            if let Some(good) = entry.good {
-                ids.extend(good.flags.into_keys().chain(good.segments.into_keys()));
-            }
-            ids.extend(entry.taken.into_iter().flatten().map(|copy| copy.id));
-            // the date stays: it is `/info`'s of the name, not content
-            if let Some(held) = self.sets.held_mut(name) {
-                held.modified = entry.modified;
-            }
+            Self::empty(entry, &mut ids);
         }
         // a build that waits for the gather was made from the same content
         self.pending.retain(|_, pending| {
@@ -354,6 +370,19 @@ impl Loader {
                 *kept = None;
             }
         }
+    }
+
+    /// Empty an entry, and say which objects it held content of.
+    fn empty(entry: &mut Served, ids: &mut BTreeSet<ObjectId>) {
+        let entry_now = std::mem::take(entry);
+        // the date stays: it is `/info`'s of the name, not content
+        entry.modified = entry_now.modified;
+        ids.extend(entry_now.files);
+        ids.extend(entry_now.segment_ids.into_iter().flatten());
+        if let Some(good) = entry_now.good {
+            ids.extend(good.flags.into_keys().chain(good.segments.into_keys()));
+        }
+        ids.extend(entry_now.taken.into_iter().flatten().map(|copy| copy.id));
     }
 
     /// Start the build of `def`. The definition of the flag set file that a taken-over flag set came from starts with
@@ -442,7 +471,7 @@ impl Loader {
                     *failures = failures.saturating_add(1);
                     let part = entry.key.as_deref().or(entry.prefix.as_deref());
                     self.note_listing_failure(&connection, part.unwrap_or_default(), &err, true);
-                    let held = self.last_objects(&def.name, index, &identity);
+                    let held = self.last_objects(def, index, &identity);
                     self.judge_unlisted_flags(&owner, &connection, entry, (&held, &err))
                         .await;
                     build.partial = true;
@@ -631,12 +660,11 @@ impl Loader {
 
     /// The files of a flag set that is not read stay: their last good content stands in when it is read again.
     pub(super) fn touch_held(&mut self, set: &str) {
-        let Some(entry) = self.sets.held(set) else {
-            return;
-        };
-        let listed = entry.segment_ids.iter().flatten();
-        self.touched
-            .extend(entry.files.iter().chain(listed).cloned());
+        for entry in self.sets.named(set) {
+            let listed = entry.segment_ids.iter().flatten();
+            self.touched
+                .extend(entry.files.iter().chain(listed).cloned());
+        }
     }
 
     /// The flag set keeps what it served; one that never served claims its keys.
@@ -645,7 +673,10 @@ impl Loader {
             .held_of(def)
             .and_then(|held| rekeyed(held, &def.api_keys))
         {
-            self.sets.entry(&def.name, &def.file).state = Some(held.clone());
+            self.sets.stand(&def.name, &def.file);
+            if let Some(entry) = self.sets.of_mut(&def.name, &def.file) {
+                entry.state = Some(held.clone());
+            }
             serve_state(def, held, entries);
         } else {
             entries.push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));

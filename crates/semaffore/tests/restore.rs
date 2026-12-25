@@ -3004,3 +3004,161 @@ async fn a_restored_default_flag_set_is_not_told_as_refused_for_the_other_copies
     let told = "was read under other sources or segments";
     assert_eq!(logs.lines_with(told), 0, "{}", logs.text());
 }
+
+const LOSER_KEY: &str = "bG9zZXIta2V5";
+
+fn loser_key() -> String {
+    let key = String::from_utf8(BASE64.decode(LOSER_KEY).unwrap_or_default()).unwrap_or_default();
+    assert!(!key.is_empty(), "the key decodes");
+    key
+}
+
+/// A flag set file that names `x` and one flag file, with an API key or public.
+fn file_of_x(key: Option<&str>, flags: &str) -> String {
+    let access = key.map_or_else(
+        || "public: true".to_owned(),
+        |key| format!("apiKeys: [{key}]"),
+    );
+    format!("name: x\n{access}\nflags:\n  - key: {flags}\n")
+}
+
+fn flag_named(flag: &str) -> String {
+    format!("{flag}:\n  variations: {{a: true}}\n  defaultRule: {{variation: a}}\n")
+}
+
+/// The flags that a request with the key, or without one, gets.
+fn flags_behind(registry: &Registry, key: Option<&str>) -> Vec<String> {
+    let snapshot = registry.load();
+    let set = key.map_or_else(|| snapshot.public(), |key| snapshot.resolve(key));
+    set.map(|set| set.flags.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// Two files of one place name one flag set (semaphore keeps the last good content of each file, `unit.good` and
+/// `lastGood`): when the winner goes while the flag file of the other does not parse, what the other served before is
+/// served again. Content read under API keys is never served without one.
+#[tokio::test]
+async fn a_file_that_lost_its_name_keeps_its_own_last_good_content() {
+    struct Case {
+        name: &'static str,
+        /// Whether the file that loses has its API key at first, and whether it has one when the winner goes.
+        keyed: (bool, bool),
+        /// The flags behind the key of the loser and without a key, once the winner is gone.
+        want: (&'static [&'static str], &'static [&'static str]),
+    }
+    let cases = [
+        Case {
+            name: "keyed, as it was",
+            keyed: (true, true),
+            want: (&["lo-flag"], &[]),
+        },
+        Case {
+            name: "public, as it was",
+            keyed: (false, false),
+            want: (&[], &["lo-flag"]),
+        },
+        Case {
+            name: "read under its key, public now",
+            keyed: (true, false),
+            want: (&[], &[]),
+        },
+    ];
+    let (winner_key, key) = (set_key(), loser_key());
+    for case in cases {
+        let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
+        put(&files, "lo.yaml", &flag_named("lo-flag"));
+        put(&files, "hi.yaml", &flag_named("hi-flag"));
+        let access = |keyed: bool| keyed.then_some(key.as_str());
+        put(
+            &files,
+            "one/b.yaml",
+            &file_of_x(access(case.keyed.0), "lo.yaml"),
+        );
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (relay, _) = loader(&files, &cache, "", &registry, &status);
+        let mut steps = semaffore_testhelpers::Steps::new(relay);
+        steps.pass().await;
+        assert_eq!(
+            flags_behind(&registry, access(case.keyed.0)),
+            ["lo-flag"],
+            "{}: served first",
+            case.name
+        );
+
+        let winner = file_of_x(Some(&winner_key), "hi.yaml");
+        put(&files, "one/a.yaml", &winner);
+        steps.pass().await;
+        let served = flags_behind(&registry, Some(&winner_key));
+        assert_eq!(served, ["hi-flag"], "{}: the winner", case.name);
+
+        if case.keyed.0 != case.keyed.1 {
+            put(
+                &files,
+                "one/b.yaml",
+                &file_of_x(access(case.keyed.1), "lo.yaml"),
+            );
+            steps.pass().await;
+        }
+        put(&files, "lo.yaml", "lo-flag: [");
+        steps.pass().await;
+        lock(&files.files).remove("one/a.yaml");
+        for pass in ["first", "second"] {
+            steps.pass().await;
+            let got = (
+                flags_behind(&registry, Some(&key)),
+                flags_behind(&registry, None),
+            );
+            assert_eq!(got.0, case.want.0, "{}, {pass}: by key", case.name);
+            assert_eq!(got.1, case.want.1, "{}, {pass}: no key", case.name);
+            let gone = flags_behind(&registry, Some(&winner_key));
+            assert!(gone.is_empty(), "{}, {pass}: the winner's key", case.name);
+        }
+
+        put(&files, "one/a.yaml", &winner);
+        steps.pass().await;
+        let served = flags_behind(&registry, Some(&winner_key));
+        assert_eq!(served, ["hi-flag"], "{}: the winner is back", case.name);
+        assert!(
+            flags_behind(&registry, Some(&key)).is_empty(),
+            "{}",
+            case.name
+        );
+
+        lock(&files.files).remove("one/a.yaml");
+        lock(&files.files).remove("one/b.yaml");
+        steps.pass().await;
+        assert_eq!(
+            registry.load().sets().count(),
+            0,
+            "{}: both gone",
+            case.name
+        );
+    }
+}
+
+/// The cache directory saves what is served: after a restart two files of one name give the winner of a cold start,
+/// also while the flag files cannot be read.
+#[tokio::test]
+async fn a_restart_with_two_files_of_one_name_keeps_the_winner() {
+    let (winner_key, key) = (set_key(), loser_key());
+    let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
+    put(&files, "lo.yaml", &flag_named("lo-flag"));
+    put(&files, "hi.yaml", &flag_named("hi-flag"));
+    put(&files, "one/b.yaml", &file_of_x(Some(&key), "lo.yaml"));
+    look(&files, &cache, "").await;
+    put(
+        &files,
+        "one/a.yaml",
+        &file_of_x(Some(&winner_key), "hi.yaml"),
+    );
+    let cold = look(&files, &cache, "").await;
+    assert_eq!(flags_behind(&cold.registry, Some(&winner_key)), ["hi-flag"]);
+    lock(&files.down).push("hi.yaml");
+    lock(&files.fails).insert("hi.yaml", || SourceError::failed("down"));
+    let restored = look(&files, &cache, "").await;
+    assert_eq!(
+        flags_behind(&restored.registry, Some(&winner_key)),
+        ["hi-flag"]
+    );
+    assert!(flags_behind(&restored.registry, Some(&key)).is_empty());
+}

@@ -310,19 +310,19 @@ impl Loader {
     /// What an entry named the last time it was listed, else what was restored for it.
     pub(super) fn last_objects(
         &self,
-        set: &str,
+        def: &SetDef,
         index: usize,
         identity: &EntryIdentity,
     ) -> Vec<ObjectInfo> {
         self.sets
-            .held(set)
-            .and_then(|entry| entry.listed.get(&index))
+            .of(&def.name, &def.file)
+            .and_then(|(_, entry)| entry.listed.get(&index))
             .filter(|(cached, _)| cached == identity)
             .map_or_else(
                 || {
-                    let restored = self.restored_objects(set, identity);
+                    let restored = self.restored_objects(&def.name, identity);
                     if restored.is_empty() {
-                        self.taken_objects(set, identity)
+                        self.taken_objects(def, identity)
                     } else {
                         restored
                     }
@@ -332,9 +332,10 @@ impl Loader {
     }
 
     /// The files of a taken-over flag set that the entry names: they stand in while the new place cannot list them.
-    pub(super) fn taken_objects(&self, set: &str, identity: &EntryIdentity) -> Vec<ObjectInfo> {
+    pub(super) fn taken_objects(&self, def: &SetDef, identity: &EntryIdentity) -> Vec<ObjectInfo> {
         let (connection, key, prefix) = identity;
-        let Some(copies) = self.sets.held(set).and_then(|e| e.taken.as_ref()) else {
+        let own = self.sets.of(&def.name, &def.file);
+        let Some(copies) = own.and_then(|(_, e)| e.taken.as_ref()) else {
             return Vec::new();
         };
         copies

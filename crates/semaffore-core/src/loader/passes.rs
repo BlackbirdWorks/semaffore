@@ -217,6 +217,19 @@ impl Loader {
         self.told_unusable.retain(|(name, _)| stays(name));
     }
 
+    /// A flag set file that no definition names any more, and was not revoked, keeps nothing.
+    fn forget_files(&mut self, defs: &[SetDef]) {
+        let defined: BTreeSet<(&str, &Option<ObjectId>)> = defs
+            .iter()
+            .map(|def| (def.name.as_str(), &def.file))
+            .collect();
+        let revoked = &self.revoked_names;
+        self.sets.retain_files(|name, file| {
+            let kept = || file.as_ref().is_some_and(|id| revoked.contains_key(id));
+            defined.contains(&(name, file)) || kept()
+        });
+    }
+
     /// Tell of the flag sets whose version changed.
     pub(super) fn announce(&mut self, states: &[FlagSetState]) -> usize {
         let mut count = 0_usize;
@@ -281,7 +294,7 @@ impl Loader {
         if def.standing == Standing::BadKeys {
             return None;
         }
-        let (from, entry) = self.sets.get(&def.name)?;
+        let (from, entry) = self.sets.of(&def.name, &def.file)?;
         match entry.place {
             // what is held stands in only for the flag set file it came from (semaphore keeps `lastGood` by file)
             Some(place) if place == def.place && (from.is_none() || *from == def.file) => {
@@ -529,6 +542,7 @@ impl Loader {
         let states: Vec<FlagSetState> = entries.iter().filter_map(|e| e.state.clone()).collect();
         self.changed_sets = self.announce(&states);
         self.forget_sets(&names);
+        self.forget_files(&defs);
         self.forget_untouched();
         Self::refresh_segments(states.iter()).await;
         let flags = states.iter().map(|s| s.flags.len()).sum();

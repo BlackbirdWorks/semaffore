@@ -41,10 +41,24 @@ pub(super) struct Served {
     pub(super) taken: Option<Vec<FileCopy>>,
 }
 
+impl Served {
+    /// Is anything here read, or served, under API keys?
+    pub(super) fn keyed(&self) -> bool {
+        let taken = self.taken.iter().flatten();
+        self.state
+            .as_ref()
+            .is_some_and(|state| !state.api_keys.is_empty())
+            || self.good.as_ref().is_some_and(Good::keyed)
+            || self.segments.as_ref().is_some_and(|p| p.keyed)
+            || { taken }.any(|copy| copy.content.keyed())
+    }
+}
+
 /// The entries of the files that use one name.
 #[derive(Default)]
 struct Named {
-    /// The file whose entry stands for the name: the one that was served last.
+    /// The file whose entry stands for the name: the one that was served last (semaphore `choose`: what is served of a
+    /// name is what the file that has it served; the others keep their own).
     holder: FileKey,
     files: BTreeMap<FileKey, Served>,
 }
@@ -82,25 +96,69 @@ impl Sets {
         self.held(name)?.segments.as_ref()
     }
 
-    /// The entry to keep something of `file` in that is not served.
+    /// The entry that a definition of `file` reads, with the file it came from: its own, or the restored copy that no
+    /// listing has claimed for a file while it has nothing served of its own.
+    pub(super) fn of(&self, name: &str, file: &FileKey) -> Option<(&FileKey, &Served)> {
+        let named = self.0.get(name)?;
+        let own = named.files.get_key_value(file);
+        if own.is_some_and(|(_, entry)| entry.place.is_some()) || named.holder.is_some() {
+            return own;
+        }
+        named.files.get_key_value(&named.holder)
+    }
+
+    pub(super) fn of_mut(&mut self, name: &str, file: &FileKey) -> Option<&mut Served> {
+        let from = self.of(name, file)?.0.clone();
+        self.0.get_mut(name)?.files.get_mut(&from)
+    }
+
+    /// The entry of `file`, to keep something in that is not served.
     pub(super) fn entry(&mut self, name: &str, file: &FileKey) -> &mut Served {
         let named = self.0.entry(name.to_owned()).or_insert_with(|| Named {
             holder: file.clone(),
             files: BTreeMap::new(),
         });
-        named.files.entry(named.holder.clone()).or_default()
+        named.files.entry(file.clone()).or_default()
     }
 
-    /// The entry of `file`, which stands for the name from now on.
+    /// The entry of `file`, which stands for the name from now on. A restored copy that no listing had claimed
+    /// becomes the file's, or is dropped when the file has an entry of its own.
     pub(super) fn hold(&mut self, name: &str, file: &FileKey) -> &mut Served {
         let named = self.0.entry(name.to_owned()).or_default();
         if named.holder != *file {
-            if let Some(entry) = named.files.remove(&named.holder) {
-                named.files.insert(file.clone(), entry);
+            if named.holder.is_none()
+                && let Some(unclaimed) = named.files.remove(&None)
+            {
+                named.files.entry(file.clone()).or_insert(unclaimed);
             }
             named.holder.clone_from(file);
         }
         named.files.entry(file.clone()).or_default()
+    }
+
+    /// The file serves what it served before: its entry stands for the name again.
+    pub(super) fn stand(&mut self, name: &str, file: &FileKey) {
+        if let Some(named) = self.0.get_mut(name)
+            && named.files.get(file).is_some_and(|e| e.state.is_some())
+        {
+            named.holder.clone_from(file);
+        }
+    }
+
+    /// Every file of the name.
+    pub(super) fn named(&self, name: &str) -> impl Iterator<Item = &Served> {
+        self.0.get(name).into_iter().flat_map(|n| n.files.values())
+    }
+
+    /// The entries of files that do not stand for their name and are not kept are forgotten (semaphore: a file that
+    /// is gone takes its last good content with it).
+    pub(super) fn retain_files(&mut self, mut stays: impl FnMut(&str, &FileKey) -> bool) {
+        for (name, named) in &mut self.0 {
+            let holder = &named.holder;
+            named
+                .files
+                .retain(|file, _| file == holder || stays(name, file));
+        }
     }
 
     /// Every entry of every file.

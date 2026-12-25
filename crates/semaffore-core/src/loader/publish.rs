@@ -398,14 +398,18 @@ impl Loader {
             .held_of(def)
             .and_then(|held| rekeyed(held, &def.api_keys))
         {
+            self.sets.stand(&def.name, &def.file);
             serve_state(def, held, &mut before);
             self.attach_objects(&mut before);
-            if let (Some(entry), Some(good)) = (before.last_mut(), self.sets.good(&def.name)) {
+            let own = self.sets.of(&def.name, &def.file);
+            let good = own.and_then(|(_, held)| held.good.as_ref());
+            if let (Some(entry), Some(good)) = (before.last_mut(), good) {
                 entry.unknown = good.unknown();
             }
         }
         let kept = before.pop().map(|entry| {
-            let date = self.sets.held(&def.name).and_then(|e| e.modified);
+            let own = self.sets.of(&def.name, &def.file);
+            let date = own.and_then(|(_, e)| e.modified);
             Box::new((entry, date))
         });
         let BuildState {
@@ -421,7 +425,7 @@ impl Loader {
             }
         }
         // semaphore `forgetUnnamed`: a file that the definition no longer names leaves, served or not
-        let held = self.sets.held_mut(&def.name);
+        let held = self.sets.of_mut(&def.name, &def.file);
         if let Some(good) = held.and_then(|e| e.good.as_mut()).filter(|_| !partial) {
             good.flags
                 .retain(|id, _| made.content.flags.contains_key(id));
@@ -464,7 +468,8 @@ impl Loader {
             touched,
             build,
         } = built;
-        if self.sets.state(&def.name).is_none() {
+        let own = self.sets.of(&def.name, &def.file);
+        if own.is_none_or(|(_, entry)| entry.state.is_none()) {
             self.cache_segments(&def.name, &def.file, &build.made);
         }
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
@@ -499,7 +504,10 @@ impl Loader {
             .held_of(def)
             .and_then(|held| rekeyed(held, &def.api_keys))
         {
-            self.sets.entry(&def.name, &def.file).state = Some(held.clone());
+            self.sets.stand(&def.name, &def.file);
+            if let Some(entry) = self.sets.of_mut(&def.name, &def.file) {
+                entry.state = Some(held.clone());
+            }
             serve_state(def, held, entries);
         } else if def.standing == Standing::Unreadable {
             entries.push(LaneEntry::unserved(&def.name).from_file(def.file.clone()));

@@ -419,20 +419,23 @@ impl Loader {
         let gone = restored.iter().filter(|(_, record)| record.id == of);
         let mut names: Vec<String> = gone.map(|(name, _)| name.clone()).collect();
         restored.retain(|_, record| record.id != of);
-        let served = self.sets.holders();
-        names.extend(
-            served
-                .filter(|(_, from, entry)| entry.place.is_some() && from.as_ref() == Some(id))
-                .map(|(name, ..)| name.to_owned()),
-        );
+        // a file that lost its name has an entry too
+        for (name, file, entry) in self.sets.each_mut() {
+            if entry.place.is_some() && file.as_ref() == Some(id) {
+                names.push(name.to_owned());
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        let key = Some(id.clone());
         for name in &names {
-            if let Some(entry) = self.sets.held_mut(name) {
+            if let Some(entry) = self.sets.of_mut(name, &key) {
                 entry.state = None;
             }
         }
         let revoked = self.revoked_names.entry(id.clone()).or_default();
         for name in names {
-            let kept = self.sets.held(&name).and_then(|entry| {
+            let kept = self.sets.of(&name, &key).and_then(|(_, entry)| {
                 let files = entry
                     .good
                     .as_ref()
