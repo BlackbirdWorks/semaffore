@@ -2274,6 +2274,117 @@ fn check_tells_the_fault_the_start_stops_at() {
 
 const WHOLE_CASES: &[Whole] = &[
     Whole {
+        name: "a connection named like the stand-in is still told as undeclared",
+        files: &[
+            (
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  jitter: 7\n  sources:\n    - {connection: control, prefix: flagsets/}\n    - {connection: unwritten-field, prefix: sets/}\n",
+            ),
+        ],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: connection: \"unwritten-field\" is not a connection of the file (flagSets.sources[1].connection, line 8)",
+            "error: bootstrap.yaml: flagSets.jitter: expected a number from 0 up to, not including, 1 (line 5)",
+            "warning: bootstrap: no flag set file was found under flagSets.sources",
+        ],
+    },
+    Whole {
+        name: "refused flag files of one connection leave the rules of another",
+        files: &[
+            (
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  control: {type: file, path: .}\n  a: {type: valkey, addresses: ['h:1'], flagFiles: 7}\n  b: {type: valkey, addresses: ['h:1'], flagFiles: [{key: k.json}, {key: k.json}]}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+            ),
+        ],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: connections.b.flagFiles[1]: duplicate name: same key as flagFiles[0] (line 5)",
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.a: invalid value, expected a sequence at line 4 column 6 (connections.a.flagFiles, line 4)",
+            "warning: bootstrap.yaml: ignored: connections.b.flagFiles",
+            "warning: bootstrap.yaml: not checked: connections.a: the store is not dialled",
+            "warning: bootstrap.yaml: not checked: connections.b: the store is not dialled",
+            "warning: bootstrap: no flag set file was found under flagSets.sources",
+        ],
+    },
+    Whole {
+        name: "an exporter on a connection that is not read is not told again",
+        files: &[
+            (
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  control: {type: file, path: .}\n  vk: {type: [1]}\nexporters:\n  x: {kind: valkey, connection: vk, eventType: usage}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
+            ),
+        ],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.vk.type: invalid value, expected variant identifier at line 4 column 14",
+            "warning: bootstrap.yaml: not checked: connections.vk: it is not read, so nothing that goes through it is checked",
+            "warning: bootstrap: no flag set file was found under flagSets.sources",
+        ],
+    },
+    Whole {
+        name: "a refused date of a scheduled rollout is told alone",
+        files: &[
+            (
+                "flagsets/a.yaml",
+                "public: true\nflags:\n  - key: flags/a.yaml\n",
+            ),
+            (
+                "flags/a.yaml",
+                "m:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  scheduledRollout:\n    - date: 2030-01-01T00:00:00Z\n      defaultRule:\n        progressiveRollout:\n          initial: {variation: a, date: nope}\n          end: {variation: a, date: 2031-01-01T00:00:00Z}\n",
+            ),
+        ],
+        want: &[
+            "error: flags/a.yaml: m.scheduledRollout[0].defaultRule.progressiveRollout.initial.date: expected a timestamp: RFC 3339 such as 2030-01-01T12:00:00Z or 2030-01-01T12:00:00+02:00, or without a zone (UTC) such as 2030-01-01T12:00:00, 2030-01-01 12:00:00 or 2030-01-01 at line 8 (named by flagsets/a.yaml)",
+        ],
+    },
+    Whole {
+        name: "a variation of a scheduled step with a refused value is still declared",
+        files: &[
+            (
+                "flagsets/a.yaml",
+                "public: true\nflags:\n  - key: flags/a.yaml\n",
+            ),
+            (
+                "flags/a.yaml",
+                "v:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  scheduledRollout:\n    - date: 2030-01-01T00:00:00Z\n      variations: {b: 2030-01-01, c: 1}\n      defaultRule: {variation: b}\n",
+            ),
+        ],
+        want: &[
+            "error: flags/a.yaml: v.scheduledRollout[0].variations.b: invalid-value at line 6 (named by flagsets/a.yaml)",
+        ],
+    },
+    Whole {
+        name: "a null scheduled step keeps its place",
+        files: &[
+            (
+                "flagsets/a.yaml",
+                "public: true\nflags:\n  - key: flags/a.yaml\n",
+            ),
+            (
+                "flags/a.yaml",
+                "n:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n  scheduledRollout:\n    - ~\n    - {date: 2030-01-01T00:00:00Z, defaultRule: {variation: zz}}\n    - 7\n",
+            ),
+        ],
+        want: &[
+            "error: flags/a.yaml: line 6: n.scheduledRollout[1]: invalid variation: it does not exist (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: n.scheduledRollout[2]: decode error at line 7 (named by flagsets/a.yaml)",
+        ],
+    },
+    Whole {
+        name: "a flag named below another hides none of its faults",
+        files: &[
+            (
+                "flagsets/a.yaml",
+                "public: true\nflags:\n  - key: flags/a.yaml\n",
+            ),
+            (
+                "flags/a.yaml",
+                "a:\n  variations: {x: 1}\na.defaultRule:\n  variations: {x: 1}\n  defaultRule: {variation: [1]}\n",
+            ),
+        ],
+        want: &[
+            "error: flags/a.yaml: a.defaultRule.defaultRule.variation: decode error at line 5 (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: line 1: a.defaultRule: missing default rule (named by flagsets/a.yaml)",
+        ],
+    },
+    Whole {
         name: "an unknown startup value and a negative maxOverdue are told once, as what they are",
         files: &[(
             "bootstrap.yaml",

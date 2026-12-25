@@ -2095,7 +2095,7 @@ fn unjudged(line: &str, lost: &[String]) -> bool {
         return any(&format!("connections.{name}.bucket"));
     }
     if what.contains("flagFiles") {
-        return lost.iter().any(|at| at.contains(".flagFiles"));
+        return of_connection("flagFiles");
     }
     what.starts_with("required value missing") && any(path)
 }

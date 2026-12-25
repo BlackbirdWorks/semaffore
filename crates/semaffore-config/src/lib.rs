@@ -22,7 +22,8 @@ mod streaming;
 const MEMBER: &str = "$member";
 /// Stands for a required field of the bootstrap file that is not written, so that the rest of its mapping is read. A
 /// fault that names it is not told.
-const UNWRITTEN: &str = "unwritten-field";
+// with a character that no name takes and nobody writes, so no text of a file reads as the stand-in
+const UNWRITTEN: &str = "unwritten\u{b7}field";
 /// The newtype name under which every scalar is a key of the tree reader.
 const ANY_KEYS: &str = "$anyKeys";
 /// The struct name of the context enrichment, whose map takes a null key in the tree reader.

@@ -1,7 +1,7 @@
 //! The flag check of flags that were read without some of their values: a finding that a refused value alone would make
 //! is not one of the file, and every other one is told.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 
 use semaffore_eval::{FindingKind, FlagFinding};
@@ -20,11 +20,23 @@ pub(super) fn lost(faults: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The paths of `lost` below the flag `name`: they stand together in the order of the set.
-fn below<'a>(lost: &'a BTreeSet<String>, name: &str) -> BTreeSet<&'a str> {
+/// The paths of `lost` below the flag `name`: they stand together in the order of the set. A path of another flag of
+/// `flags` whose name starts with this one and a dot is not one of them.
+fn below<'a, T>(
+    lost: &'a BTreeSet<String>,
+    name: &str,
+    flags: &BTreeMap<String, T>,
+) -> BTreeSet<&'a str> {
     let above = format!("{name}.");
+    let longer: Vec<&str> = flags
+        .range::<str, _>((Bound::Included(above.as_str()), Bound::Unbounded))
+        .map(|(other, _)| other.as_str())
+        .take_while(|other| other.starts_with(&above))
+        .collect();
     lost.range::<str, _>((Bound::Included(above.as_str()), Bound::Unbounded))
-        .map_while(|path| path.strip_prefix(&above))
+        .take_while(|path| path.starts_with(&above))
+        .filter(|path| !longer.iter().any(|other| within(path, other)))
+        .filter_map(|path| path.strip_prefix(&above))
         .collect()
 }
 
@@ -35,8 +47,12 @@ fn within(path: &str, part: &str) -> bool {
 }
 
 /// Whether `finding` is one of the file, given the values that are refused; its path gets the place the file writes.
-pub(super) fn stands(finding: &mut FlagFinding, lost: &BTreeSet<String>) -> bool {
-    let lost = below(lost, &finding.flag);
+pub(super) fn stands<T>(
+    finding: &mut FlagFinding,
+    lost: &BTreeSet<String>,
+    flags: &BTreeMap<String, T>,
+) -> bool {
+    let lost = below(lost, &finding.flag, flags);
     if lost.is_empty() {
         return true;
     }
@@ -54,8 +70,17 @@ pub(super) fn stands(finding: &mut FlagFinding, lost: &BTreeSet<String>) -> bool
     };
     let variations = || lost.contains("variations");
     // a variation is declared whatever its value is
-    let variation =
-        |name: &str| variations() || lost.contains(format!("variations.{name}").as_str());
+    // a scheduled step, or one before it, can declare variations of its own
+    let of_step = |path: &str, name: &str| {
+        rule.starts_with("scheduledRollout[")
+            && path.starts_with("scheduledRollout[")
+            && (path.ends_with(".variations") || path.ends_with(&format!(".variations.{name}")))
+    };
+    let variation = |name: &str| {
+        variations()
+            || lost.contains(format!("variations.{name}").as_str())
+            || lost.iter().any(|path| of_step(path, name))
+    };
     let steps = ["initial", "end"].map(|step| format!("{rule}.progressiveRollout.{step}"));
     let step_lost = |field: &str| {
         steps
@@ -78,8 +103,17 @@ pub(super) fn stands(finding: &mut FlagFinding, lost: &BTreeSet<String>) -> bool
         FindingKind::RolloutInitialNotLowerThanEnd => {
             !step_lost("percentage") && !lost.iter().any(|path| within(rule, path))
         }
-        FindingKind::IncompleteMergedRollout
-        | FindingKind::PercentagesEmpty
+        // told at the step, whose rules hold the rollout
+        FindingKind::IncompleteMergedRollout => {
+            !refused(&["percentage", "progressiveRollout"])
+                && !lost.iter().any(|path| {
+                    within(path, rule)
+                        && path
+                            .split('.')
+                            .any(|part| part == "percentage" || part == "progressiveRollout")
+                })
+        }
+        FindingKind::PercentagesEmpty
         | FindingKind::PercentageSumZero => !refused(&["percentage", "progressiveRollout"]),
         FindingKind::NoVariations => !lost.iter().any(|path| within(path, "variations")),
         FindingKind::InvalidVariation(name)

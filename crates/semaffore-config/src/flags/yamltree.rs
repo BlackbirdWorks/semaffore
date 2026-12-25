@@ -1824,6 +1824,9 @@ impl Tree {
             .take(1)
             .find_map(|(name, flag, below)| {
                 let (list, rest) = below.split_once('[')?;
+                if list != RULES {
+                    return None;
+                }
                 let (at, tail) = rest.split_once(']')?;
                 let at: usize = at.parse().ok()?;
                 let entries = self.entries(flag, Keys::Scalars, 0, false).ok()?;
@@ -1845,6 +1848,9 @@ impl Tree {
     /// file has.
     pub(super) fn with_null_items(&self, path: &str, flag: Id) -> Option<String> {
         let (list, rest) = path.split_once('[')?;
+        if list != RULES {
+            return None;
+        }
         let (at, tail) = rest.split_once(']')?;
         let at: usize = at.parse().ok()?;
         let entries = self.entries(flag, Keys::Scalars, 0, false).ok()?;
@@ -1880,7 +1886,9 @@ impl Tree {
             };
             let Some(item) = items
                 .iter()
-                .filter(|item| !(nulls_left_out && self.is_null(self.target(**item))))
+                .filter(|item| {
+                    !(nulls_left_out && name == RULES && self.is_null(self.target(**item)))
+                })
                 .nth(index)
             else {
                 break;
@@ -1890,6 +1898,9 @@ impl Tree {
         line
     }
 }
+
+/// The one list whose null items are no rules: a null step of `scheduledRollout` is a step that changes nothing.
+const RULES: &str = "targeting";
 
 const STRAY_ALIAS: &str = "an alias names no anchor";
 

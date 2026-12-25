@@ -796,7 +796,7 @@ impl Loader {
     /// The rules the flags break, [`MAX_FAULTS`] of one flag at most and then a line that says there are more.
     fn broken_flags(flags: &Flags, text: &str, lost: &BTreeSet<String>) -> Vec<String> {
         let mut findings = every_flag_fault(flags);
-        findings.retain_mut(|finding| partial::stands(finding, lost));
+        findings.retain_mut(|finding| partial::stands(finding, lost, &flags.0));
         partial::drop_refused_steps(&mut findings, lost);
         let mut cut: BTreeMap<String, usize> = BTreeMap::new();
         let mut of_flag = (String::new(), 0_usize);

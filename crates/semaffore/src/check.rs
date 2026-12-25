@@ -429,6 +429,7 @@ async fn bootstrap_faults(
         let wired: Vec<String> = wired
             .into_iter()
             .filter(|fault| !repeats(fault, &faults, &checked.lost))
+            .filter(|fault| !on_unread_connection(fault, part, &checked.lost))
             .flat_map(|fault| {
                 let report = checked.written(&RunError::from(fault).report());
                 lines_told(text, &report)
@@ -441,6 +442,16 @@ async fn bootstrap_faults(
         }
     }
     (faults, checked)
+}
+
+/// Is `fault` of an exporter whose connection the file declares and whose settings are not read?
+fn on_unread_connection(fault: &wire::WireError, part: &Bootstrap, lost: &[String]) -> bool {
+    let wire::WireError::Exporter(name, _) = fault else {
+        return false;
+    };
+    let exporter = part.exporters.get(name.as_str());
+    let connection = exporter.and_then(|one| one.connection.as_deref());
+    connection.is_some_and(|connection| unread_connection(lost, connection))
 }
 
 /// Is a refusal of the wiring already told by a rule of the file, or of a value that does not decode? Only the field it
