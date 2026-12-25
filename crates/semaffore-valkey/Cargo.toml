@@ -29,6 +29,8 @@ tracing.workspace = true
 emulator = []
 
 [dev-dependencies]
+# the recorded documents of the data contract deserialize timestamps
+jiff = { workspace = true, features = ["serde"] }
 rcgen.workspace = true
 semaffore-rules = { path = "../semaffore-rules" }
 semaffore-testhelpers = { path = "../semaffore-testhelpers" }
