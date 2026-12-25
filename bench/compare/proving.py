@@ -99,7 +99,7 @@ def measured(pid, url, plan, warm_plan, warm, requests):
     before = cpu_seconds(pid)
     res = load(url, plan, requests)
     used = cpu_seconds(pid) - before
-    res.update(cpu_s=round(used, 2), cpu_us_per_request=round(used / requests * 1e6, 2), **rss_mib(pid))
+    res.update(cpu_s=round(used, 2), cpu_us_per_request=round(used / res["requests"] * 1e6, 2), **rss_mib(pid))
     return res
 
 
@@ -255,6 +255,8 @@ def cluster(run, before, after, out):
         if all("cluster_state:ok" in node(i, p, "CLUSTER", "INFO") for i, p in zip(ids, CLUSTER_PORTS)):
             break
         time.sleep(0.2)
+    else:
+        raise SystemExit("cluster not ready")
     names = [f"seg-c{i:02d}" for i in range(CLUSTER_SEGMENTS)]
     for name in names:
         node(ids[0], CLUSTER_PORTS[0], "-c", "SADD", f"semaphore:segment:{{{name}}}", "member")
@@ -283,7 +285,7 @@ def cluster(run, before, after, out):
             res = load(url, measured_plan, count)
             used = cpu_seconds(pid) - used
             now = node_counters(ids)
-            res.update(cpu_s=round(used, 2), cpu_us_per_request=round(used / count * 1e6, 2), **rss_mib(pid))
+            res.update(cpu_s=round(used, 2), cpu_us_per_request=round(used / res["requests"] * 1e6, 2), **rss_mib(pid))
             res["nodes"] = [{k: n[k] - o.get(k, 0) for k in n} for n, o in zip(now, counters)]
             emit(out, case="bulk_16_misses_cluster", round=round_, build=label, **res)
 
