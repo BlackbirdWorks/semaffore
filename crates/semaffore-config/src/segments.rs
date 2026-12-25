@@ -237,10 +237,13 @@ impl SegmentsDocument {
 const MAX_BROKEN: usize = 20;
 
 impl SegmentDefinition {
-    /// The broken rules of one definition, in the order of `flagspec.checkSegments`, and whether there are more.
-    pub(crate) fn faults(&self, index: usize) -> (Vec<ConfigError>, bool) {
-        let broken = broken_rules(index, self, MAX_BROKEN);
-        (broken.list, broken.more)
+    /// The first broken rules of one definition, in the order of `flagspec.checkSegments`, and how many more there
+    /// are.
+    pub(crate) fn faults(&self, index: usize) -> (Vec<ConfigError>, usize) {
+        let mut all = broken_rules(index, self, usize::MAX).list;
+        let more = all.len().saturating_sub(MAX_BROKEN);
+        all.truncate(MAX_BROKEN);
+        (all, more)
     }
 }
 

@@ -41,6 +41,26 @@ fn set_text<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Err
 }
 
 /// The faults of the key settings, each with its key path.
+/// What of an [`Entry`] is written and does not read.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UnreadEntry {
+    /// The `connection`.
+    pub connection: bool,
+    /// The `key` or the `prefix`: each stands in the entry as a name that no rule refuses.
+    pub files: bool,
+}
+
+/// An entry of a flag set file as far as it reads, with its place in its list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoundEntry {
+    /// The place in the list.
+    pub at: usize,
+    /// The values that read.
+    pub entry: Entry,
+    /// The values that do not.
+    pub unread: UnreadEntry,
+}
+
 type KeyFaults = Vec<(String, &'static str)>;
 
 /// A flag set file as the relay reads it from a source: strict, one document.
@@ -226,7 +246,7 @@ impl SetFile {
         let [items] = ConfigError::set_file_items::<StrictKey, 1>(text, ["apiKeys"]);
         let keys: Vec<(usize, ApiKey)> = items
             .into_iter()
-            .map(|(at, key)| (at, ApiKey::from(key.0)))
+            .map(|(at, key, _)| (at, ApiKey::from(key.0)))
             .collect();
         let [written] = ConfigError::set_file_items::<yaml_serde::Value, 1>(text, ["apiKeys"]);
         let public = Self::partial(text).is_some_and(|set| set.public);
@@ -336,11 +356,29 @@ impl SetFile {
     /// use semaffore_config::SetFile;
     ///
     /// let [flags, segments] = SetFile::sound_entries("public: 1\nflags:\n  - {key: a.yaml}\n  - {key: [1]}\n");
-    /// assert_eq!((flags.len(), segments.len()), (1, 0));
+    /// assert_eq!((flags.len(), segments.len()), (2, 0));
     /// ```
     #[must_use]
-    pub fn sound_entries(text: &str) -> [Vec<(usize, Entry)>; 2] {
-        ConfigError::set_file_items::<Entry, 2>(text, ["flags", "segments"])
+    pub fn sound_entries(text: &str) -> [Vec<SoundEntry>; 2] {
+        ConfigError::set_file_items::<Entry, 2>(text, ["flags", "segments"]).map(|list| {
+            list.into_iter()
+                .map(|(at, mut entry, lost)| {
+                    let lost_one = |field: &str| lost.iter().any(|path| path == field);
+                    let unread = UnreadEntry {
+                        connection: lost_one("connection"),
+                        files: lost_one("key") || lost_one("prefix"),
+                    };
+                    // what is written still counts as written, whatever it holds
+                    if lost_one("key") {
+                        entry.key = Some("x".to_owned());
+                    }
+                    if lost_one("prefix") {
+                        entry.prefix = Some("x".to_owned());
+                    }
+                    SoundEntry { at, entry, unread }
+                })
+                .collect()
+        })
     }
 
     /// Every fault of a text that does not decode as a flag set file, never a value; empty for one that does.

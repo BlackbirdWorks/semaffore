@@ -2,6 +2,7 @@
 //! is not one of the file, and every other one is told.
 
 use std::collections::BTreeSet;
+use std::ops::Bound;
 
 use semaffore_eval::{FindingKind, FlagFinding};
 
@@ -19,10 +20,12 @@ pub(super) fn lost(faults: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The paths of `lost` below the flag `name`.
-fn below<'a>(lost: &'a [String], name: &'a str) -> impl Iterator<Item = &'a str> {
-    lost.iter()
-        .filter_map(move |path| path.strip_prefix(name)?.strip_prefix('.'))
+/// The paths of `lost` below the flag `name`: they stand together in the order of the set.
+fn below<'a>(lost: &'a BTreeSet<String>, name: &str) -> BTreeSet<&'a str> {
+    let above = format!("{name}.");
+    lost.range::<str, _>((Bound::Included(above.as_str()), Bound::Unbounded))
+        .map_while(|path| path.strip_prefix(&above))
+        .collect()
 }
 
 /// Whether `path` is `part` or stands below it.
@@ -32,8 +35,8 @@ fn within(path: &str, part: &str) -> bool {
 }
 
 /// Whether `finding` is one of the file, given the values that are refused; its path gets the place the file writes.
-pub(super) fn stands(finding: &mut FlagFinding, lost: &[String]) -> bool {
-    let lost: BTreeSet<&str> = below(lost, &finding.flag).collect();
+pub(super) fn stands(finding: &mut FlagFinding, lost: &BTreeSet<String>) -> bool {
+    let lost = below(lost, &finding.flag);
     if lost.is_empty() {
         return true;
     }
@@ -101,9 +104,9 @@ pub(super) fn stands(finding: &mut FlagFinding, lost: &[String]) -> bool {
 
 /// Takes away, of the findings that a step lacks a date or a variation, one for each step whose value is refused: the
 /// reading left that value out, and the file writes it.
-pub(super) fn drop_refused_steps(findings: &mut Vec<FlagFinding>, lost: &[String]) {
+pub(super) fn drop_refused_steps(findings: &mut Vec<FlagFinding>, lost: &BTreeSet<String>) {
     for (field, date) in [("date", true), ("variation", false)] {
-        let mut spent: BTreeSet<&str> = BTreeSet::new();
+        let mut spent: BTreeSet<String> = BTreeSet::new();
         findings.retain(|finding| {
             let of_step = matches!(
                 (&finding.kind, date),
@@ -114,12 +117,11 @@ pub(super) fn drop_refused_steps(findings: &mut Vec<FlagFinding>, lost: &[String
                 return true;
             }
             let rule = format!("{}.{}.progressiveRollout", finding.flag, finding.path);
-            let refused = ["initial", "end"].iter().find_map(|step| {
-                let path = format!("{rule}.{step}.{field}");
-                lost.iter()
-                    .find(|lost| **lost == path && !spent.contains(lost.as_str()))
-            });
-            refused.is_none_or(|path| !spent.insert(path.as_str()))
+            let refused = ["initial", "end"]
+                .iter()
+                .map(|step| format!("{rule}.{step}.{field}"))
+                .find(|path| lost.contains(path) && !spent.contains(path));
+            refused.is_none_or(|path| !spent.insert(path))
         });
     }
 }

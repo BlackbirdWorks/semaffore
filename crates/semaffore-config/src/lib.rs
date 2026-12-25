@@ -58,7 +58,7 @@ pub use segments::{
     Layout, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError, SegmentVersion,
     SegmentsDocument,
 };
-pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile, as_folder};
+pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile, SoundEntry, UnreadEntry, as_folder};
 pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 pub use streaming::{Collector, EventStream, InProcess, Streams, normal_origin};
 

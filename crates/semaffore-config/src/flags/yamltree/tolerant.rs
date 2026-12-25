@@ -3,7 +3,7 @@
 //! The typed decode of the load judges: the document is built again entry by entry, each entry kept only when the
 //! decode takes it, so nothing about a type is written here a second time and no fault of one field hides another.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::de;
 
@@ -18,8 +18,15 @@ use crate::shown_key;
 /// The keys that say which kind a mapping is: nothing else of it can be judged without them.
 const KINDS: [&str; 4] = ["type", "kind", "version", "name"];
 
-/// The most decodes of one reading; what stands past it is told as not told.
-const MAX_PROBES: usize = 4096;
+/// Each entry is judged in a document that holds nothing but the mappings around it, so a reading costs one decode for
+/// each value. The bound, this many decodes for each node of the file, only stops aliases that multiply.
+const PROBES_PER_NODE: usize = 4;
+const PROBES_AT_LEAST: usize = 4096;
+
+/// The most entries of one mapping or list that are added one by one, which costs a decode of all of them each.
+const MAX_JOINT: usize = 256;
+
+const CUT: &str = "parts of the file hold more values than are read and are not checked";
 
 const LACKS: &str = "missing field `";
 
@@ -34,10 +41,11 @@ struct Reading<'t> {
     tree: &'t mut Tree,
     root: Id,
     found: Vec<String>,
+    told: BTreeSet<String>,
     lost: Vec<String>,
     places: BTreeMap<String, Vec<usize>>,
     probes: usize,
-    more: bool,
+    cut: bool,
 }
 
 /// One entry of the original document: its key, or none for a list element, its value and its place in the list.
@@ -57,6 +65,7 @@ impl ConfigError {
             faults: Vec::new(),
             lost: Vec::new(),
             places: BTreeMap::new(),
+            cut: false,
         };
         let mut tree = match Tree::parse_as(text, false) {
             Ok(tree) => tree,
@@ -74,47 +83,47 @@ impl ConfigError {
             tree.reset();
             R::deserialize(tree.reader(root)).ok()
         });
-        let mut reading = Reading {
-            tree: &mut tree,
-            root,
-            found: Vec::new(),
-            lost: Vec::new(),
-            places: BTreeMap::new(),
-            probes: 0,
-            more: false,
-        };
+        let mut reading = Reading::new(&mut tree, root);
         answer.value = reading.run::<T>();
+        let more = reading.found.len().saturating_sub(MAX_FAULTS);
+        reading.found.truncate(MAX_FAULTS);
         answer.faults.append(&mut reading.found);
         answer
             .faults
-            .extend(reading.more.then(|| "more faults are not told".to_owned()));
+            .extend((more > 0).then(|| format!("{more} more faults are not told")));
+        answer.faults.extend(reading.cut.then(|| CUT.to_owned()));
+        answer.cut = reading.cut;
         answer.lost = reading.lost;
         answer.places = reading.places;
         (answer, raw)
     }
 }
 
-/// What a part of a flag or segments file gives field by field, and the places of its lists.
+/// What a part of a flag, flag set or segments file gives field by field.
+pub(in crate::flags) struct Fields<T> {
+    pub(in crate::flags) value: Option<T>,
+    /// For each list an element was taken out of, the place in the file of each element that is left.
+    pub(in crate::flags) places: BTreeMap<String, Vec<usize>>,
+    /// The key paths, below the part, of every value that is not read.
+    pub(in crate::flags) lost: Vec<String>,
+}
+
 pub(in crate::flags) fn fields_of<T: de::DeserializeOwned>(
     tree: &mut Tree,
     part: &Part,
-) -> (Option<T>, BTreeMap<String, Vec<usize>>) {
+) -> Fields<T> {
     // the alias budget of the file is not given anew to each part
     let spent = (tree.decodes.get(), tree.aliased.get());
-    let mut reading = Reading {
-        tree,
-        root: part.id,
-        found: Vec::new(),
-        lost: Vec::new(),
-        places: BTreeMap::new(),
-        probes: 0,
-        more: false,
-    };
+    let mut reading = Reading::new(tree, part.id);
     let value = reading.run::<T>();
-    let places = reading.places;
+    let (places, lost) = (reading.places, reading.lost);
     tree.decodes.set(spent.0);
     tree.aliased.set(spent.1);
-    (value, places)
+    Fields {
+        value,
+        places,
+        lost,
+    }
 }
 
 impl Tree {
@@ -155,7 +164,20 @@ impl Tree {
     }
 }
 
-impl Reading<'_> {
+impl<'t> Reading<'t> {
+    const fn new(tree: &'t mut Tree, root: Id) -> Self {
+        Self {
+            tree,
+            root,
+            found: Vec::new(),
+            told: BTreeSet::new(),
+            lost: Vec::new(),
+            places: BTreeMap::new(),
+            probes: 0,
+            cut: false,
+        }
+    }
+
     /// One decode of the document as it stands. A missing required field is written for the length of the decode, so
     /// that it hides nothing; `keep` leaves them written.
     fn probe<T: de::DeserializeOwned>(&mut self, keep: bool) -> Probe<T> {
@@ -258,13 +280,9 @@ impl Reading<'_> {
         written_places(&told_fault(marked, true).to_string(), &self.places)
     }
 
+    /// A line says its path and place, so only one told twice is left out.
     fn push(&mut self, fault: String) {
-        if self.found.contains(&fault) {
-            return;
-        }
-        if self.found.len() >= MAX_FAULTS {
-            self.more = true;
-        } else {
+        if self.told.insert(fault.clone()) {
             self.found.push(fault);
         }
     }
@@ -276,7 +294,8 @@ impl Reading<'_> {
         }
     }
 
-    /// A fault of the field at `path`. The load words one of a connection at the connection, so the field is named.
+    /// A fault of the field at `path`. The reader of a block that says its own kind names no path below it, so the
+    /// field is named.
     fn tell_field(&mut self, marked: Option<Marked>, path: &str, at: Id) {
         let Some(marked) = marked else {
             return;
@@ -285,8 +304,10 @@ impl Reading<'_> {
         let mut fault = self.line_of(marked);
         let told = fault.strip_prefix("yaml: ").unwrap_or(&fault);
         let named = told.split_once(": ").map_or("", |(path, _)| path);
-        let buffered = named.starts_with("connections.")
+        let buffered = !named.is_empty()
+            && !named.contains(' ')
             && path.len() > named.len()
+            && path.starts_with(named)
             && !told.contains("unknown field");
         if buffered {
             fault = format!("{fault} ({path}, line {line})");
@@ -376,7 +397,23 @@ impl Reading<'_> {
         }
     }
 
-    /// Fill `into` with the entries of `original` that decode.
+    fn spent(&self) -> bool {
+        let bound = self
+            .tree
+            .nodes
+            .len()
+            .saturating_mul(PROBES_PER_NODE)
+            .max(PROBES_AT_LEAST);
+        self.probes >= bound
+    }
+
+    /// What the decode refuses the document for as it stands, a field it lacks aside.
+    fn refuses<T: de::DeserializeOwned>(&mut self) -> Option<Marked> {
+        let refused = self.probe::<T>(false).refused;
+        refused.filter(|fault| !fault.error.to_string().contains(LACKS))
+    }
+
+    /// Fill `into` with the entries of `original` that decode, each judged without the others.
     fn fill_from<T: de::DeserializeOwned>(
         &mut self,
         original: Id,
@@ -395,60 +432,74 @@ impl Reading<'_> {
                     .is_some_and(|(_, key)| holds(self.tree, *key))
             })
             .collect();
-        let mut kept = Vec::new();
-        self.fill_range::<T>(into, &items, (path, depth), &mut kept);
-        if kept.len() < items.len() && matches!(self.tree.nodes.get(into), Some(Node::Seq(..))) {
+        let list = matches!(self.tree.nodes.get(into), Some(Node::Seq(..)));
+        let mut good: Vec<(&Item, Id)> = Vec::with_capacity(items.len());
+        for item in &items {
+            if depth > MAX_DEPTH || self.spent() {
+                self.cut = true;
+                self.lost.push(path.to_owned());
+                break;
+            }
+            // the only element of the probe stands for the one of this place in the file
+            if list {
+                self.places.insert(path.to_owned(), vec![item.at]);
+            }
+            if let Some(value) = self.fill_one::<T>(into, item, (path, depth)) {
+                // what says the kind of the mapping stays for the entries after it
+                if says_kind(item) {
+                    self.put(into, item, value);
+                }
+                good.push((item, value));
+            }
+        }
+        if list {
+            self.places.remove(path);
+        }
+        let rest: Vec<(&Item, Id)> = good
+            .iter()
+            .filter(|(item, _)| !says_kind(item))
+            .copied()
+            .collect();
+        for (item, value) in &rest {
+            self.put(into, item, *value);
+        }
+        // entries that decode alone and not together: they are added one by one, and the one that does not fit is told
+        if !rest.is_empty() && self.refuses::<T>().is_some() {
+            for (item, _) in rest.iter().rev() {
+                self.take_back(into, item);
+            }
+            for (added, (item, value)) in rest.iter().enumerate() {
+                if added >= MAX_JOINT {
+                    self.cut = true;
+                    self.lost.push(path.to_owned());
+                    break;
+                }
+                self.put(into, item, *value);
+                if let Some(fault) = self.refuses::<T>() {
+                    self.take_back(into, item);
+                    good.retain(|(kept, _)| kept.at != item.at);
+                    let here = here_of(path, item, self.tree.bootstrap);
+                    let at = item.key.as_ref().map_or(item.value, |(_, key)| *key);
+                    self.tell_field(Some(fault), &here, at);
+                    self.lost.push(here);
+                }
+            }
+        }
+        if list && good.len() < items.len() {
+            let mut kept: Vec<usize> = good.iter().map(|(item, _)| item.at).collect();
+            kept.sort_unstable();
             self.places.insert(path.to_owned(), kept);
         }
     }
 
-    /// Put `items` into `into`, all at once if the decode takes them, else by halves.
-    fn fill_range<T: de::DeserializeOwned>(
-        &mut self,
-        into: Id,
-        items: &[Item],
-        (path, depth): (&str, usize),
-        kept: &mut Vec<usize>,
-    ) {
-        if self.probes >= MAX_PROBES || depth > MAX_DEPTH {
-            self.more = true;
-            return;
-        }
-        if let [item] = items {
-            self.fill_one::<T>(into, item, (path, depth), kept);
-            return;
-        }
-        if items.is_empty() {
-            return;
-        }
-        for item in items {
-            self.put(into, item, item.value);
-        }
-        if self.probe::<T>(false).refused.is_none() {
-            kept.extend(items.iter().map(|item| item.at));
-            return;
-        }
-        for item in items {
-            self.take_back(into, item);
-        }
-        let (first, second) = items.split_at(items.len() / 2);
-        self.fill_range::<T>(into, first, (path, depth), kept);
-        self.fill_range::<T>(into, second, (path, depth), kept);
-    }
-
+    /// The value to keep for `item`, judged in `into` and taken out of it again; `None` for one that is refused.
     fn fill_one<T: de::DeserializeOwned>(
         &mut self,
         into: Id,
         item: &Item,
         (path, depth): (&str, usize),
-        kept: &mut Vec<usize>,
-    ) {
-        let name = item.key.as_ref().map(|(name, _)| shown_key(name));
-        let here = match &name {
-            Some(name) if path.is_empty() => name.clone(),
-            Some(name) => format!("{path}.{name}"),
-            None => format!("{path}[{}]", item.at),
-        };
+    ) -> Option<Id> {
+        let here = here_of(path, item, self.tree.bootstrap);
         // a field that no value written here gives is told at the end, not held against this one
         let taken = |probe: &Probe<T>| {
             probe
@@ -462,22 +513,44 @@ impl Reading<'_> {
             let probe: Probe<T> = self.probe(false);
             if probe.refused.is_none() {
                 self.fill_from::<T>(value, shell, &here, depth.saturating_add(1));
-                kept.push(item.at);
-                return;
+                self.take_back(into, item);
+                return Some(shell);
             }
             self.take_back(into, item);
         }
         // a scalar, or a collection that is taken as a whole or not at all
         self.put(into, item, item.value);
         let probe: Probe<T> = self.probe(false);
+        self.take_back(into, item);
         // a mapping that lacks what it must have is not taken: it would hold back its siblings
         if probe.refused.is_none() || (self.tree.shell_less(value) && taken(&probe)) {
-            kept.push(item.at);
-            return;
+            return Some(item.value);
         }
-        self.take_back(into, item);
         let at = item.key.as_ref().map_or(item.value, |(_, key)| *key);
         self.tell_field(probe.refused, &here, at);
         self.lost.push(here);
+        None
+    }
+}
+
+fn says_kind(item: &Item) -> bool {
+    item.key
+        .as_ref()
+        .is_some_and(|(name, _)| KINDS.contains(&name.as_str()))
+}
+
+fn here_of(path: &str, item: &Item, hidden: bool) -> String {
+    let name = item.key.as_ref().map(|(name, _)| {
+        // names of the bootstrap file can hold a secret
+        if hidden {
+            shown_key(name)
+        } else {
+            name.clone()
+        }
+    });
+    match name {
+        Some(name) if path.is_empty() => name,
+        Some(name) => format!("{path}.{name}"),
+        None => format!("{path}[{}]", item.at),
     }
 }

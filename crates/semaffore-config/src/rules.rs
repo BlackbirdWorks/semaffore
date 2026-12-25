@@ -897,6 +897,8 @@ pub(crate) struct Tolerant<T> {
     pub(crate) lost: Vec<String>,
     /// For each list an element was taken out of, the place in the file of each element that is left.
     pub(crate) places: BTreeMap<String, Vec<usize>>,
+    /// Some of the file was not read at all: no rule may then say that the file lacks a thing.
+    pub(crate) cut: bool,
 }
 
 /// `line` with each place in a list that an element was taken out of written as the file has it.

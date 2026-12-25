@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use semaffore_config::{
     ConfigError, Entry, Flags, MAX_FAULTS, SegmentDefinition, SegmentsDocument, SetFile,
-    UnknownKeys, as_folder, check_span_header, require_yaml,
+    UnknownKeys, UnreadEntry, as_folder, check_span_header, require_yaml,
 };
 use semaffore_eval::{FindingKind, every_flag_fault};
 
@@ -220,6 +220,7 @@ impl Loader {
                 found.extend(lane.claim_line(file, reason).await);
             }
         }
+        told_once(&mut found);
         let listed = lanes.iter().any(|lane| !lane.set_files.is_empty());
         let unlisted = lanes.iter().any(|lane| !lane.unlisted.is_empty());
         // a set file that is empty or unreadable is in no map of set files, only among the problems of the pass
@@ -456,14 +457,17 @@ impl Loader {
         };
         let file = label(set);
         let [flags, segments] = SetFile::sound_entries(&text);
-        let entries: Vec<(EntryAt, Entry)> = flags
+        let mut unread_entries: BTreeMap<EntryAt, UnreadEntry> = BTreeMap::new();
+        let lists = [("flags", flags), ("segments", segments)];
+        let entries: Vec<(EntryAt, Entry)> = lists
             .into_iter()
-            .map(|(at, entry)| (("flags", at), entry))
-            .chain(
-                segments
-                    .into_iter()
-                    .map(|(at, entry)| (("segments", at), entry)),
-            )
+            .flat_map(|(list, sound)| sound.into_iter().map(move |one| (list, one)))
+            .map(|(list, one)| {
+                if one.unread != UnreadEntry::default() {
+                    unread_entries.insert((list, one.at), one.unread);
+                }
+                ((list, one.at), one.entry)
+            })
             .collect();
         // each rule that is broken: its key path and what it says; the lines are found once, at the end
         let mut ruled: Vec<(String, String)> = Vec::new();
@@ -533,6 +537,12 @@ impl Loader {
         let mut sound = entries;
         sound.retain(|(at, _)| !broken.contains(at));
         for (at, entry) in &sound {
+            if unread_entries
+                .get(at)
+                .is_some_and(|unread| unread.connection)
+            {
+                continue;
+            }
             let connection = named_connection(entry, &set.0);
             let reason = match self.cfg.unusable.get(connection) {
                 Some(kind) => unusable_reason(connection, kind),
@@ -541,6 +551,20 @@ impl Loader {
             };
             ruled.push((format!("{}[{}].connection", at.0, at.1), reason));
         }
+        // a file that an entry names and that is not read is said, whether the entry breaks a rule or not
+        for (at, unread) in &unread_entries {
+            let why = if unread.connection {
+                "connection"
+            } else {
+                "key or prefix"
+            };
+            let text = format!(
+                "not checked: {}[{}]: the files it names are not read, for its {why} is not read",
+                at.0, at.1
+            );
+            found.push(Finding::warning(&file, text));
+        }
+        sound.retain(|(at, _)| !unread_entries.contains_key(at));
         // cut before the lines are looked up: each look-up walks the file
         if ruled.len() > MAX_FAULTS {
             ruled.truncate(MAX_FAULTS);
@@ -750,34 +774,40 @@ impl Loader {
     /// although no flag of it has a fault of its own.
     fn flag_faults(text: &str, reason: &str) -> Vec<String> {
         if let Ok((flags, _)) = Flags::from_yaml_noting(text) {
-            return Self::broken_flags(&flags, text, &[]);
+            return Self::broken_flags(&flags, text, &BTreeSet::new());
         }
-        let (flags, mut faults) = Flags::read_each(text);
+        let (flags, mut faults, dropped) = Flags::read_each(text);
         if faults.is_empty() {
             faults.push(reason.to_owned());
         }
-        let lost = Flags::counted_places(text, partial::lost(&faults));
+        let mut lost = partial::lost(&faults);
+        lost.extend(dropped);
+        let lost = Flags::counted_places(text, lost).into_iter().collect();
         faults.extend(Self::broken_flags(&flags, text, &lost));
         faults
     }
 
     /// The rules the flags break, [`MAX_FAULTS`] of one flag at most and then a line that says there are more.
-    fn broken_flags(flags: &Flags, text: &str, lost: &[String]) -> Vec<String> {
+    fn broken_flags(flags: &Flags, text: &str, lost: &BTreeSet<String>) -> Vec<String> {
         let mut findings = every_flag_fault(flags);
         findings.retain_mut(|finding| partial::stands(finding, lost));
         partial::drop_refused_steps(&mut findings, lost);
-        let mut more = Vec::new();
+        let mut cut: BTreeMap<String, usize> = BTreeMap::new();
         let mut of_flag = (String::new(), 0_usize);
         findings.retain(|finding| {
             if of_flag.0 != finding.flag {
                 of_flag = (finding.flag.clone(), 0);
             }
             of_flag.1 = of_flag.1.saturating_add(1);
-            if of_flag.1 == MAX_FAULTS.saturating_add(1) {
-                more.push(format!("{}: more faults are not told", finding.flag));
+            if of_flag.1 > MAX_FAULTS {
+                let untold = cut.entry(finding.flag.clone()).or_default();
+                *untold = untold.saturating_add(1);
             }
             of_flag.1 <= MAX_FAULTS
         });
+        let more = cut
+            .into_iter()
+            .map(|(flag, count)| format!("{flag}: {count} more broken rules are not told"));
         let places = findings
             .iter()
             .map(|finding| (finding.flag.as_str(), finding.path.as_str()));
@@ -825,6 +855,21 @@ impl Loader {
             }))
             .collect()
     }
+}
+
+/// A set file that does not decode is told value by value, so the one line of the pass for it says nothing more.
+fn told_once(found: &mut BTreeSet<Finding>) {
+    let by_value: BTreeSet<String> = found
+        .iter()
+        .filter(|finding| finding.text.starts_with("yaml: "))
+        .map(|finding| finding.file.clone())
+        .collect();
+    found.retain(|finding| {
+        let whole = ["the object is not a valid document", "not a flag set file"]
+            .iter()
+            .any(|words| finding.text.starts_with(words));
+        !(whole && by_value.contains(&finding.file))
+    });
 }
 
 /// A warning for each later definition of a segment name of the flag set `set`, in the words for a set that is built.

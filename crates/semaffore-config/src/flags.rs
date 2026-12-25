@@ -10,7 +10,10 @@ use crate::Header;
 use crate::date::UtcTime;
 use crate::error::ConfigError;
 use crate::rules::written_places;
-use crate::segments::{SegmentDefinition, SegmentsDocument};
+use crate::segments::{
+    Layout, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError, SegmentVersion,
+    SegmentsDocument,
+};
 mod events;
 mod json;
 mod yamltree;
@@ -425,9 +428,10 @@ impl Flags {
             return paths;
         };
         tree.drop_repeated();
+        let flags = tree.root_values();
         paths
             .into_iter()
-            .map(|path| tree.without_null_items(&path))
+            .map(|path| tree.without_null_items(&path, &flags))
             .collect()
     }
 
@@ -512,7 +516,7 @@ impl Flags {
     }
 
     /// Each flag decoded on its own: every flag that can be read, without the values that are refused, to be judged by
-    /// the flag check, and the faults as [`Self::read_faults`] tells them, a value that only the flag check refuses
+    /// the flag check, the key paths of those values, and the faults as [`Self::read_faults`] tells them, a value that only the flag check refuses
     /// among them.
     ///
     /// # Examples
@@ -520,13 +524,16 @@ impl Flags {
     /// ```
     /// use semaffore_config::Flags;
     ///
-    /// let (flags, faults) = Flags::read_each("a: {targeting: 1}\nb: {}\n");
+    /// let (flags, faults, lost) = Flags::read_each("a: {targeting: 1}\nb: {}\n");
     /// assert_eq!((flags.0.len(), faults.len()), (2, 1));
+    /// assert_eq!(lost, ["a.targeting"]);
     /// ```
     #[must_use]
-    pub fn read_each(text: &str) -> (Self, Vec<String>) {
+    pub fn read_each(text: &str) -> (Self, Vec<String>, Vec<String>) {
         let mut flags = BTreeMap::new();
-        let failed = |error: ConfigError| (Self(BTreeMap::new()), vec![error.to_string()]);
+        let mut lost = Vec::new();
+        let none = |fault: String| (Self(BTreeMap::new()), vec![fault], Vec::new());
+        let failed = |error: ConfigError| none(error.to_string());
         if yamltree::is_json(text)
             && let Err(error) = yamltree::Tree::parse_json(text)
         {
@@ -534,21 +541,27 @@ impl Flags {
         }
         let mut tree = match yamltree::Tree::parse(text) {
             Ok(tree) => tree,
-            Err(error) => {
-                return (
-                    Self(BTreeMap::new()),
-                    vec![yamltree::whole_fault(text, &error)],
-                );
-            }
+            Err(error) => return none(yamltree::whole_fault(text, &error)),
         };
         let mut faults = tree.drop_repeated();
         if let Some(parts) = tree.root_parts(false) {
             for (name, part) in parts {
                 let judged = yamltree::judge::<Flag>(&mut tree, &part);
                 tree.forget_ignored(&part, &mut faults);
-                let more = judged.more.then(|| yamltree::more_faults(&part));
+                let mut flag = judged.value;
+                let mut more = None;
+                if !judged.faults.is_empty() && !judged.stop {
+                    // the rules are those of every value that reads, however many are refused
+                    let fields = yamltree::fields_of::<Flag>(&mut tree, &part);
+                    let untold = fields.lost.len().saturating_sub(judged.faults.len());
+                    more = judged
+                        .more
+                        .then(|| yamltree::more_faults(&part, untold.max(1)));
+                    lost.extend(fields.lost.iter().map(|path| format!("{name}.{path}")));
+                    flag = fields.value.or(flag);
+                }
                 faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
-                if let Some(flag) = judged.value {
+                if let Some(flag) = flag {
                     flags.insert(name, flag);
                 }
                 faults.extend(more);
@@ -560,7 +573,7 @@ impl Flags {
             let judged = yamltree::judge::<Self>(&mut tree, &whole);
             faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
         }
-        (Self(flags), faults)
+        (Self(flags), faults, lost)
     }
 }
 
@@ -582,35 +595,58 @@ fn at_line(line: Option<usize>, error: &ConfigError) -> String {
     line.map_or_else(|| error.to_string(), |line| format!("line {line}: {error}"))
 }
 
-/// The broken rules of one definition, decoded without the values that `faults` tells: a rule of such a value, or one
-/// that only its absence breaks, is not told.
+/// The definition with a stand-in for each value that is written and not read, so that the rules of what reads are
+/// those of the file: a rule of a value's presence still holds, one of the value itself finds nothing wrong, and a mode
+/// that does not read allows every setting of a dynamic segment.
+fn standing_in(definition: &SegmentDefinition, lost: &[String]) -> SegmentDefinition {
+    let mut stands = definition.clone();
+    let text = || Some("x".to_owned());
+    for path in lost {
+        match path.as_str() {
+            "name" => "x".clone_into(&mut stands.name),
+            "connection" => stands.connection = text(),
+            "members" => stands.members = Some(Vec::new()),
+            "mode" => stands.mode = Some(Mode::Lookup),
+            "key" => stands.key = text(),
+            "layout" => stands.layout = Some(Layout::Set),
+            "missingKey" => stands.missing_key = Some(MissingKey::NotMember),
+            "onError" => stands.on_error = Some(SegmentOnError::NotMember),
+            "version" => stands.version = Some(no_version()),
+            "version.value" => stands.version.get_or_insert_with(no_version).value = text(),
+            "version.key" => stands.version.get_or_insert_with(no_version).key = text(),
+            "lru" => stands.lru = Some(NO_LRU),
+            _ => {}
+        }
+    }
+    stands
+}
+
+const fn no_version() -> SegmentVersion {
+    SegmentVersion {
+        value: None,
+        key: None,
+        interval: None,
+    }
+}
+
+const NO_LRU: SegmentLru = SegmentLru {
+    max_entries: None,
+    shards: None,
+    ttl: None,
+    negative_ttl: None,
+    enabled: None,
+    hold: None,
+};
+
+/// The broken rules of one definition, [`MAX_FAULTS`] at most and then how many more there are.
 fn definition_rules(
     tree: &yamltree::Tree,
     part: &yamltree::Part,
     index: usize,
     definition: &SegmentDefinition,
-    (faults, places): (&[String], &BTreeMap<String, Vec<usize>>),
+    places: &BTreeMap<String, Vec<usize>>,
 ) -> Vec<String> {
     let own = format!("segments[{index}]");
-    let refused: Vec<&str> = faults
-        .iter()
-        .filter_map(|fault| fault.split_once(": "))
-        .filter_map(|(path, _)| path.split_once("]."))
-        .map(|(_, below)| below)
-        .collect();
-    let top = |path: &str| path.split(['.', '[']).next().unwrap_or_default().to_owned();
-    let unnamed = faults
-        .iter()
-        .any(|fault| fault.contains("missing field `name`"));
-    let lost =
-        |field: &str| (field == "name" && unnamed) || refused.iter().any(|path| top(path) == field);
-    // a refused value, or one around it: a rule beside it still stands
-    let within = |rule: &str| {
-        refused.iter().any(|path| {
-            rule.strip_prefix(path)
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
-        })
-    };
     let (rules, more) = definition.faults(index);
     let mut lines: Vec<String> = rules
         .into_iter()
@@ -620,26 +656,18 @@ fn definition_rules(
             };
             let below = path.strip_prefix(&own).unwrap_or(path);
             let below = below.strip_prefix('.').unwrap_or(below);
-            let field = top(below);
-            let field = field.as_str();
             // a list there may lack the elements that are not read
             let at = written_places(&format!("{own}.{below}"), places);
             let at = at.strip_prefix(&own).unwrap_or(&at);
             let at = at.strip_prefix('.').unwrap_or(at);
-            let gone = within(at) || (field == "name" && unnamed);
-            // without its connection a definition reads as a static one, without its mode as a snapshot one
-            let by_absence = (below.is_empty()
-                && (lost("connection") || refused.contains(&"members")))
-                || (field == "layout" && lost("mode"))
-                || (below == "lru" && lost("mode"))
-                || (below == "version.interval" && within("version.key"))
-                || (lost("connection") && !matches!(field, "name" | "members"));
-            (!gone && !by_absence)
-                .then(|| written_places(&at_line(tree.line_in(part, at), &error), places))
+            Some(written_places(
+                &at_line(tree.line_in(part, at), &error),
+                places,
+            ))
         })
         .collect();
-    if more {
-        lines.push(format!("{own}: more broken rules are not told"));
+    if more > 0 {
+        lines.push(format!("{own}: {more} more broken rules are not told"));
     }
     lines
 }
@@ -734,10 +762,17 @@ impl SegmentsDocument {
                 .map(yamltree::fault_line)
                 .collect();
             // the rules are those of every field that reads, whatever another one is refused for
+            let mut untold = 0;
             let (read, places) = if !refused || judged.stop {
                 (judged.value, BTreeMap::new())
             } else {
-                yamltree::fields_of::<SegmentDefinition>(&mut tree, part)
+                let fields = yamltree::fields_of::<SegmentDefinition>(&mut tree, part);
+                untold = fields.lost.len().saturating_sub(lines.len());
+                let read = fields.value;
+                (
+                    read.map(|read| standing_in(&read, &fields.lost)),
+                    fields.places,
+                )
             };
             if let Some(definition) = &read {
                 let own = format!("segments[{index}]");
@@ -745,17 +780,11 @@ impl SegmentsDocument {
                     .into_iter()
                     .map(|(list, kept)| (format!("{own}.{list}"), kept))
                     .collect();
-                faults.extend(definition_rules(
-                    &tree,
-                    part,
-                    index,
-                    definition,
-                    (&lines, &places),
-                ));
+                faults.extend(definition_rules(&tree, part, index, definition, &places));
             }
             faults.extend(lines);
             if judged.more {
-                faults.push(yamltree::more_faults(part));
+                faults.push(yamltree::more_faults(part, untold.max(1)));
             }
             if judged.stop {
                 break;
@@ -791,7 +820,14 @@ impl SegmentsDocument {
         for (index, part) in items.unwrap_or_default().iter().enumerate() {
             let line = tree.line_in(part, "connection");
             let judged = yamltree::judge::<SegmentDefinition>(&mut tree, part);
-            read.extend(judged.value.map(|definition| (index, line, definition)));
+            let mut definition = judged.value;
+            if !judged.faults.is_empty() && !judged.stop {
+                let fields = yamltree::fields_of::<SegmentDefinition>(&mut tree, part);
+                // one without its name would read as a second definition of no name
+                let named = !fields.lost.iter().any(|path| path == "name");
+                definition = fields.value.filter(|_| named);
+            }
+            read.extend(definition.map(|definition| (index, line, definition)));
             if judged.stop {
                 break;
             }

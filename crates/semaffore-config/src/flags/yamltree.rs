@@ -1550,11 +1550,11 @@ impl Tree {
 }
 
 /// The line for the faults of one part that are not told.
-pub(super) fn more_faults(part: &Part) -> String {
+pub(super) fn more_faults(part: &Part, count: usize) -> String {
     let mut path = String::new();
     push_capped(&mut path, &path_text(&part.path));
     let lead = if path.is_empty() { "" } else { ": " };
-    format!("{path}{lead}more faults are not told")
+    format!("{path}{lead}{count} more faults are not told")
 }
 
 /// One fault of a flag or segments file: the path of keys and the line, never a value.
@@ -1698,30 +1698,40 @@ impl Tree {
             .collect()
     }
 
+    /// The values of the root mapping by their keys, read once for many paths.
+    pub(super) fn root_values(&self) -> BTreeMap<&str, Id> {
+        self.root
+            .and_then(|root| self.entries(root, Keys::Scalars, 0, false).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, value, ..)| (name, value))
+            .collect()
+    }
+
     /// `path` of a value below a flag, its place in a list counted as the findings of the flag check count it: without
     /// the null items before it.
-    pub(super) fn without_null_items(&self, path: &str) -> String {
-        let flags = self
-            .root
-            .and_then(|root| self.entries(root, Keys::Scalars, 0, false).ok())
-            .unwrap_or_default();
-        let found = flags.into_iter().find_map(|(name, flag, ..)| {
-            let below = path.strip_prefix(name)?.strip_prefix('.')?;
-            let (list, rest) = below.split_once('[')?;
-            let (at, tail) = rest.split_once(']')?;
-            let at: usize = at.parse().ok()?;
-            let entries = self.entries(flag, Keys::Scalars, 0, false).ok()?;
-            let (_, value, ..) = entries.into_iter().find(|entry| entry.0 == list)?;
-            let Some(Node::Seq(items, _)) = self.nodes.get(self.target(value)) else {
-                return None;
-            };
-            let nulls = items
-                .iter()
-                .take(at)
-                .filter(|item| self.is_null(self.target(**item)))
-                .count();
-            Some(format!("{name}.{list}[{}]{tail}", at.saturating_sub(nulls)))
-        });
+    pub(super) fn without_null_items(&self, path: &str, flags: &BTreeMap<&str, Id>) -> String {
+        // a flag name may hold dots: the longest one that starts the path is its flag
+        let dots = path.rmatch_indices('.').map(|(at, _)| path.split_at(at));
+        let found = dots
+            .filter_map(|(name, below)| Some((name, *flags.get(name)?, below.get(1..)?)))
+            .take(1)
+            .find_map(|(name, flag, below)| {
+                let (list, rest) = below.split_once('[')?;
+                let (at, tail) = rest.split_once(']')?;
+                let at: usize = at.parse().ok()?;
+                let entries = self.entries(flag, Keys::Scalars, 0, false).ok()?;
+                let (_, value, ..) = entries.into_iter().find(|entry| entry.0 == list)?;
+                let Some(Node::Seq(items, _)) = self.nodes.get(self.target(value)) else {
+                    return None;
+                };
+                let nulls = items
+                    .iter()
+                    .take(at)
+                    .filter(|item| self.is_null(self.target(**item)))
+                    .count();
+                Some(format!("{name}.{list}[{}]{tail}", at.saturating_sub(nulls)))
+            });
         found.unwrap_or_else(|| path.to_owned())
     }
 
@@ -1970,19 +1980,20 @@ impl ConfigError {
             return faults;
         };
         let judged = judge::<T>(&mut tree, &whole);
-        let more = judged.more.then(|| more_faults(&whole));
+        // of a flag set file only the first faults are counted
+        let more = judged.more.then(|| "more faults are not told".to_owned());
         let told = judged.faults.into_iter();
         faults.extend(told.map(|marked| told_fault(marked, bootstrap).to_string()));
         faults.extend(more);
         faults
     }
 
-    /// The items of the lists `lists` of a flag set file that decode on their own, list by list, each with its place in
-    /// the list.
+    /// The items of the lists `lists` of a flag set file, list by list, each decoded on its own and without the values
+    /// it refuses: with its place in the list and the keys of those values.
     pub(crate) fn set_file_items<T: de::DeserializeOwned, const N: usize>(
         text: &str,
         lists: [&str; N],
-    ) -> [Vec<(usize, T)>; N] {
+    ) -> [Vec<(usize, T, Vec<String>)>; N] {
         let Ok(mut tree) = Tree::parse_as(text, true) else {
             return lists.map(|_| Vec::new());
         };
@@ -2002,9 +2013,13 @@ impl ConfigError {
                     .faults
                     .iter()
                     .all(|fault| fault.error.is_unknown_field());
-                if unknown {
-                    read.extend(judged.value.map(|value| (item.index(), value)));
-                }
+                let (value, lost) = if unknown || judged.stop {
+                    (judged.value.filter(|_| unknown), Vec::new())
+                } else {
+                    let fields = fields_of::<T>(&mut tree, &item);
+                    (fields.value, fields.lost)
+                };
+                read.extend(value.map(|value| (item.index(), value, lost)));
                 if judged.stop {
                     break;
                 }
@@ -2019,7 +2034,12 @@ impl ConfigError {
         tree.bootstrap = bootstrap;
         tree.drop_repeated();
         let whole = tree.whole()?;
-        judge::<T>(&mut tree, &whole).value
+        let judged = judge::<T>(&mut tree, &whole);
+        // past the cut of the faults the values are still read
+        if judged.value.is_none() && !judged.stop {
+            return fields_of::<T>(&mut tree, &whole).value;
+        }
+        judged.value
     }
 
     /// The line of the deepest part of each path (`flags[2].connection`) that a file writes, from one reading of it.

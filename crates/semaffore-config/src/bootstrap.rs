@@ -1236,6 +1236,7 @@ impl Bootstrap {
             faults,
             mut lost,
             places,
+            cut,
         } = read;
         lost.extend(refused_paths(&faults));
         let tree = raw.map(|AnyKeys(tree)| tree);
@@ -1267,7 +1268,13 @@ impl Bootstrap {
         let (refused, rules) = parsed.validate_all(true, &declared);
         errs.extend(refused);
         errs.extend(rules);
-        if !parsed.has_flag_sources() {
+        // the rule reads the two lists of sources: it says nothing of a list that is written and not read
+        let sources_lost = lost.iter().any(|path| {
+            ["flagSets", "flags"]
+                .iter()
+                .any(|block| path == block || within(path, &format!("{block}.sources")))
+        });
+        if !parsed.has_flag_sources() && !sources_lost && !cut {
             errs.push(ConfigError::invalid(
                 "flagSets",
                 "the bootstrap file has neither flagSets.sources nor flags.sources",
