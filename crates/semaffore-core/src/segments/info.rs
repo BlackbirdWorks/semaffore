@@ -79,6 +79,13 @@ pub struct HeldSets {
 }
 
 /// The answers that the cache of one lookup segment holds (semaphore `SegmentLookupState.Entries`).
+///
+/// ```
+/// use semaffore_core::segments::LookupEntries;
+///
+/// let seg = LookupEntries { connection: "v".to_owned(), name: "beta".to_owned(), entries: 2 };
+/// assert_eq!(seg.entries, 2);
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct LookupEntries {
     /// The connection of the segment.
@@ -131,11 +138,14 @@ impl Bindings {
                 if !self.sampled.insert(Arc::as_ptr(seg).addr()) {
                     continue;
                 }
-                self.lookups.push(LookupEntries {
-                    connection: seg.spec.connection.clone(),
-                    name: name.clone(),
-                    entries: seg.cache.len(),
-                });
+                // a definition that every flag set skips, for an earlier one of its name, is not loaded: no row
+                if !holder.shared || Arc::strong_count(seg) > 1 {
+                    self.lookups.push(LookupEntries {
+                        connection: seg.spec.connection.clone(),
+                        name: name.clone(),
+                        entries: seg.cache.len(),
+                    });
+                }
                 if let Some(held) = (**seg.held.load()).as_ref() {
                     self.held_members = self.held_members.saturating_add(held.members.len());
                 }
@@ -187,6 +197,12 @@ impl Bindings {
     }
 
     /// The cache of each lookup segment, one that flag sets share once, in no order.
+    ///
+    /// ```
+    /// use semaffore_core::segments::Bindings;
+    ///
+    /// assert!(Bindings::default().lookups().is_empty());
+    /// ```
     #[must_use]
     pub fn lookups(&self) -> &[LookupEntries] {
         &self.lookups

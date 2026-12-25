@@ -1058,38 +1058,56 @@ async fn a_segments_file_is_one_binding_however_many_flag_sets_and_places_name_i
 async fn info_tells_the_entries_of_each_lookup_cache() {
     struct Case {
         name: &'static str,
+        /// The segment that `y.yaml` defines; `x.yaml` defines `a`.
+        second: &'static str,
         asked: &'static [&'static str],
-        entries: u64,
+        want: &'static [(&'static str, u64)],
     }
     let cases = [
         Case {
             name: "nothing asked",
+            second: "b",
             asked: &[],
-            entries: 0,
+            want: &[("a", 0), ("b", 0)],
         },
         Case {
             name: "two distinct ids, one of them twice",
+            second: "b",
             asked: &["1", "2", "1"],
-            entries: 2,
+            want: &[("a", 2), ("b", 2)],
+        },
+        Case {
+            name: "a later definition of a name is not loaded and not listed",
+            second: "a",
+            asked: &["1"],
+            want: &[("a", 1)],
         },
     ];
     for case in cases {
+        // `s` lists `x.yaml` alone and `t` both files: the cache of `x.yaml` is one for the two of them
         let config = config_after(
             &[
                 ("flagsets/s", &["x.yaml"]),
                 ("flagsets/t", &["x.yaml", "y.yaml"]),
             ],
-            &[("y.yaml", "b"), ("x.yaml", "a")],
+            &[("y.yaml", case.second), ("x.yaml", "a")],
             "lookup",
             case.asked,
         )
         .await;
-        // `t` alone lists `b`; both list `a`
-        let want = serde_json::json!([
-            {"connection": "v", "name": "a", "entries": case.entries},
-            {"connection": "v", "name": "b", "entries": case.entries},
-        ]);
-        assert_eq!(config["segmentBindings"]["lookups"], want, "{}", case.name);
+        let want: Vec<Value> = case
+            .want
+            .iter()
+            .map(|(name, entries)| {
+                serde_json::json!({"connection": "v", "name": name, "entries": entries})
+            })
+            .collect();
+        assert_eq!(
+            config["segmentBindings"]["lookups"],
+            Value::Array(want),
+            "{}",
+            case.name
+        );
     }
 }
 
