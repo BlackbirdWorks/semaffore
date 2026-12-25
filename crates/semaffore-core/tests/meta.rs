@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use semaffore_core::segments::{MetaRead, SdkMeta, SegmentSetup, Segments, Store, meta_key};
 use semaffore_core::trace::Trace;
+use semaffore_rules::SegmentLookup as _;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
-use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use semaffore_rules::SegmentStatus;
+use semaffore_testhelpers::{ManualTicker, MemoryStore, wait_until};
 
 const SET: &str = "semaphore:segment:{s}";
 const META: &str = "semaphore:segment:{s}:meta";
@@ -376,4 +378,50 @@ async fn writer_settings_that_differ_are_told_once_and_shown_until_they_match() 
     assert_eq!(pass(&segments).await, 0);
     let shown = segments.info().snapshots.remove(0);
     assert_eq!(shown.unsupported, Some(("2".to_owned(), false)));
+}
+
+async fn status(segments: &Segments) -> SegmentStatus {
+    let alice = serde_json::Value::String("alice".to_owned());
+    let got = segments
+        .prefetch_traced(&[("s", "alice")], &Trace::off())
+        .await;
+    got.answer("s", Some(&alice)).status
+}
+
+#[tokio::test]
+async fn a_pull_that_a_change_of_format_overtakes_publishes_nothing() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    store.put_meta(META, announced(1));
+    let yaml = "segments:\n  - {name: s, connection: v, mode: snapshot, onError: unknown}\n";
+    let segments = Arc::new(rig(yaml, &store).0);
+    segments.follow_meta().await;
+    store.hold_back();
+    let pull = tokio::spawn({
+        let segments = Arc::clone(&segments);
+        async move { segments.refresh().await }
+    });
+    let pulling = async || store.set_reads() == 1;
+    assert!(wait_until(Duration::from_millis(1), Duration::from_secs(10), pulling).await);
+    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    segments.follow_meta().await;
+    store.let_go();
+    assert_eq!(pull.await.unwrap(), 1, "the pull fails");
+    assert_eq!(ask(&segments, "s", "alice").await, SegmentState::Unknown);
+}
+
+#[tokio::test]
+async fn a_loaded_snapshot_is_stale_as_soon_as_its_format_is_found_unsupported() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    store.put_meta(META, announced(1));
+    let (segments, _) = rig(SNAPSHOT, &store);
+    segments.follow_meta().await;
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(status(&segments).await, SegmentStatus::Healthy);
+    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    // the read of a build: no watcher pass follows it
+    segments.follow_meta().await;
+    assert_eq!(status(&segments).await, SegmentStatus::Stale);
+    assert_eq!(ask(&segments, "s", "alice").await, Member);
 }

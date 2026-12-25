@@ -9,12 +9,12 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_core::poll::run_holder_traced;
-use semaffore_core::segments::{SegmentSetup, Segments, Store};
+use semaffore_core::segments::{MetaRead, SdkMeta, SegmentSetup, Segments, Store, meta_key};
 use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
 use semaffore_core::trace::Trace;
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
-use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, wait_until};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, capture_logs, wait_until};
 use tokio::sync::watch;
 
 #[cfg(test)]
@@ -279,4 +279,91 @@ async fn a_round_ends_at_the_first_unanswered_call_and_the_next_takes_the_other_
     for (round, failed) in [(1, 1), (2, 1), (3, 0)] {
         assert_eq!(refresh_held(&segments, None).await, failed, "round {round}");
     }
+}
+
+const ONE: &str = "segments:\n  - {name: s, connection: v, mode: lookup}\n";
+const TWO: &str = "segments:\n  - {name: s, connection: v, mode: lookup}\n  - {name: t, connection: v, mode: lookup}\n";
+
+/// Start a holder step whose first read the store holds back, give every segment the metadata `then`, and let go.
+async fn overtaken(yaml: &str, then: MetaRead, down: bool) -> (usize, u64) {
+    let store = store_of(&["alice"]);
+    store.put_set("semaphore:segment:{t}", &["bob"]);
+    for name in ["s", "t"] {
+        store.put_meta(&meta_key("", name), announced(1));
+    }
+    let segments = Arc::new(rig(yaml, &store).0);
+    segments.follow_meta().await;
+    store.hold_back();
+    let step = tokio::spawn({
+        let segments = Arc::clone(&segments);
+        async move { refresh_held(&segments, None).await }
+    });
+    until("the first set is read", || store.set_reads() == 1).await;
+    for name in ["s", "t"] {
+        store.put_meta(&meta_key("", name), then.clone());
+    }
+    segments.follow_meta().await;
+    store.set_down(down);
+    store.let_go();
+    (step.await.expect("the step ends"), store.set_reads())
+}
+
+fn announced(version: i64) -> MetaRead {
+    MetaRead::Found(SdkMeta {
+        version: Some(version),
+        updated_at: None,
+        members: Some(1),
+        pending: false,
+        writer: semaffore_core::segments::WriterHints::default(),
+    })
+}
+
+#[tokio::test]
+async fn a_set_that_turns_unsupported_while_another_is_read_is_not_read() {
+    let got = overtaken(TWO, MetaRead::Unsupported(Some(2)), false).await;
+    assert_eq!(got, (0, 1), "failed sets, sets read");
+}
+
+#[tokio::test]
+async fn a_failed_read_of_an_older_version_is_counted() {
+    let got = overtaken(ONE, announced(2), true).await;
+    assert_eq!(got, (1, 1), "failed sets, sets read");
+}
+
+#[tokio::test]
+async fn the_holder_tells_a_failure_once_until_it_reads_again() {
+    let log = capture_logs();
+    let store = store_of(&["alice"]);
+    for name in ["a1", "a2"] {
+        store.put_set(&format!("semaphore:segment:{{{name}}}"), &["alice"]);
+    }
+    let clock = Arc::new(ManualTicker::default());
+    let registry = two_connections([("a", &store), ("b", &store_of(&[]))], &clock);
+    store.set_wrong_type(true);
+    let waiter = Arc::new(ManualWaiter::new());
+    let (stop, stopped) = watch::channel(false);
+    let task = tokio::spawn({
+        let waiter = Arc::clone(&waiter);
+        async move { run_holder_traced(registry, waiter.as_ref(), stopped, None).await }
+    });
+    // two sets of connection `a` are read in each round
+    for (wrong, reads) in [(true, 2), (true, 4), (false, 6), (true, 8)] {
+        store.set_wrong_type(wrong);
+        if reads > 2 {
+            clock.advance(Duration::from_secs(5));
+        }
+        // ticked until it is read: a tick that finds the last round still running starts none
+        until("the round reads both sets", || {
+            waiter.tick();
+            store.set_reads() == reads
+        })
+        .await;
+    }
+    until("both failures are told", || {
+        log.lines_with("held segment sets could not be read") >= 2
+    })
+    .await;
+    stop.send_replace(true);
+    task.await.expect("the holder ends");
+    assert_eq!(log.lines_with("held segment sets could not be read"), 2);
 }

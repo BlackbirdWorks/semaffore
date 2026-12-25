@@ -505,6 +505,8 @@ struct SnapshotSegment {
     /// The sets that were published and may still be alive, for [`Segments::member_generations`].
     generations: Mutex<Vec<Weak<HeldMembers>>>,
     seen_version: Mutex<Option<String>>,
+    /// Counts the changes of `unsupported`, under the lock of `seen_version`: a pull that one overtook publishes nothing.
+    format_changes: AtomicU64,
     loaded: AtomicBool,
     /// The last refresh failed (`snap.failing`): the set answers STALE.
     failing: AtomicBool,
@@ -558,6 +560,8 @@ pub struct Segments {
     conflicts: Vec<SegmentConflict>,
     /// The first read of the metadata of this binding was made.
     followed_first: AtomicBool,
+    /// The connections whose held sets could not be read and were told so.
+    hold_failing: Mutex<HashSet<String>>,
     stores: HashMap<String, Arc<dyn Store>>,
     clock: Arc<dyn Ticker>,
     stats: Stats,
@@ -1125,6 +1129,7 @@ impl Segments {
             shared: false,
             conflicts: Vec::new(),
             followed_first: AtomicBool::new(false),
+            hold_failing: Mutex::default(),
             stores: HashMap::new(),
             clock,
             stats: Stats::default(),
@@ -1596,6 +1601,7 @@ impl Segments {
                 members: ArcSwap::from_pointee(None),
                 generations: Mutex::default(),
                 seen_version: Mutex::new(None),
+                format_changes: AtomicU64::new(0),
                 missing: AtomicBool::new(false),
                 loaded: AtomicBool::new(false),
                 unsupported: AtomicBool::new(false),
@@ -1915,6 +1921,7 @@ impl Segments {
         let Some(store) = self.stores.get(&snap.spec.connection) else {
             return Err(StoreError::Unavailable);
         };
+        let format = snap.format_changes.load(Ordering::Acquire);
         let read = store.members(&snap.spec.key).await;
         // a pull tells a failure and no recovery: semaphore writes `recovered` after a lookup
         let state = &snap.state;
@@ -1934,15 +1941,22 @@ impl Segments {
             (None, MissingKey::NotMember) => Some(HashSet::new()),
             (None, MissingKey::Unknown) => None,
         };
-        snap.missing.store(missing, Ordering::Release);
         let held = Arc::new(held);
+        // published under the lock that `forget` clears under: never loaded with the members forgotten
+        let mut seen = lock(&snap.seen_version);
+        // the format turned while the set was read: nothing says what was read is in the format read here
+        if snap.unsupported.load(Ordering::Acquire)
+            || snap.format_changes.load(Ordering::Acquire) != format
+        {
+            snap.failing.store(true, Ordering::Release);
+            return Err(StoreError::Protocol);
+        }
+        snap.missing.store(missing, Ordering::Release);
         if held.is_some() {
             let mut generations = lock(&snap.generations);
             generations.retain(|old| old.strong_count() > 0);
             generations.push(Arc::downgrade(&held));
         }
-        // published under the lock that `forget` clears under: never loaded with the members forgotten
-        let mut seen = lock(&snap.seen_version);
         snap.members.store(held);
         *seen = version;
         snap.loaded.store(true, Ordering::Release);

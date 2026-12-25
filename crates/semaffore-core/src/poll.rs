@@ -667,20 +667,23 @@ async fn hold_round(
     tracer: Option<crate::trace::SharedTracer>,
 ) -> HeldPass {
     let mut failed = 0_usize;
+    let mut news = false;
     let mut panicked = Vec::new();
     for (_, set) in sets {
         let read = set.refresh_held_of(&connection, tracer.as_ref());
-        let Some((unread, silent)) = crate::guard::guarded("segment holder", read).await else {
+        let Some((unread, silent, new)) = crate::guard::guarded("segment holder", read).await
+        else {
             panicked.push(set);
             continue;
         };
         failed = failed.saturating_add(unread);
+        news |= new;
         if silent {
             break;
         }
     }
     // detail for the connections that are down, as every failure of a pass is (semaphore `reportErrors`)
-    if failed > 0 {
+    if news {
         if connection_down(&connection, &snapshot) {
             tracing::debug!(
                 failed,
@@ -703,8 +706,8 @@ async fn hold_round(
 ///
 /// Each set is read when it is due, and each connection has its own round (semaphore polls each binding apart), so a
 /// store that does not answer delays no other connection; its round ends at that call. Turning `stop` true drops the
-/// rounds that run. A step that fails is retried at the next due time; the failure is logged once per round, with no
-/// names or ids. A `segments hold refresh` root span is started per connection with due held sets when `tracer` is set.
+/// rounds that run. A step that fails is retried at the next due time; the failure is logged once until a round reads all it
+/// asks, with no names or ids. A `segments hold refresh` root span is started per connection with due held sets when `tracer` is set.
 pub async fn run_holder_traced(
     registry: Arc<Registry>,
     waiter: &dyn Waiter,

@@ -133,10 +133,20 @@ impl ConnState {
         if let Some(cell) = said.get(key).and_then(Weak::upgrade) {
             return cell;
         }
-        said.retain(|_, cell| cell.strong_count() > 0);
+        // dead cells are dropped only when the map is full, and room is made: not one scan for each new key
+        if said.len() == said.capacity() {
+            said.retain(|_, cell| cell.strong_count() > 0);
+            let live = said.len().saturating_add(1);
+            said.reserve(live);
+        }
         let cell = Arc::default();
         said.insert(key.to_owned(), Arc::downgrade(&cell));
         cell
+    }
+
+    /// The cell of `key` when a snapshot follows it.
+    fn live_said(&self, key: &str) -> Option<Arc<SaidCell>> {
+        lock(&self.said).get(key).and_then(Weak::upgrade)
     }
 
     /// Keeps how the last call ended.
@@ -962,6 +972,11 @@ impl Segments {
                         })
                 }
             };
+            // the format turned while it was pulled: as for a set that is not pulled, and no line of its own
+            if snap.unsupported.load(Ordering::Acquire) {
+                self.refreshed(connection, name, snap, false);
+                continue;
+            }
             if class.is_some() {
                 failed = failed.saturating_add(1);
             }
@@ -1234,13 +1249,21 @@ impl Segments {
             }
         }
         for (name, key) in segs.iter().filter(|(name, _)| !failed.contains(name)) {
-            if let Some(snap) = self.snapshots.get(name) {
+            // what a lookup read is as new as what a snapshot read: it is kept for the snapshots that follow the key
+            let cell = match self.snapshots.get(name) {
+                Some(snap) => Some(snap.said(key)),
+                None => self
+                    .lookups
+                    .get(name)
+                    .and_then(|seg| seg.state.live_said(key)),
+            };
+            if let Some(cell) = cell {
                 let said = if unsupported.contains_key(name) {
                     Said::Unsupported
                 } else {
                     Said::Token(seen.get(name).and_then(SdkMeta::token))
                 };
-                *lock(&snap.said(key).0) = Some(said);
+                *lock(&cell.0) = Some(said);
             }
         }
         table.seen.extend(seen);
@@ -1252,7 +1275,15 @@ impl Segments {
     /// once the format is read again its held set is due at once. A snapshot keeps its last good set.
     pub(super) fn set_unsupported(&self, name: &str, unsupported: bool) {
         if let Some(snap) = self.snapshots.get(name) {
-            snap.unsupported.store(unsupported, Ordering::Release);
+            let publish = lock(&snap.seen_version);
+            if snap.unsupported.swap(unsupported, Ordering::AcqRel) != unsupported {
+                snap.format_changes.fetch_add(1, Ordering::AcqRel);
+                // stale at once, not at the next pass of the watcher: only a pull that works ends it
+                if unsupported && snap.loaded.load(Ordering::Acquire) {
+                    snap.failing.store(true, Ordering::Release);
+                }
+            }
+            drop(publish);
         }
         let Some(seg) = self.lookups.get(name) else {
             return;
@@ -1305,7 +1336,7 @@ impl Segments {
         &self,
         connection: &str,
         tracer: Option<&SharedTracer>,
-    ) -> (usize, bool) {
+    ) -> (usize, bool, bool) {
         let now = self.clock.elapsed();
         let mut due_sets: Vec<(Duration, &str, &Arc<super::LookupSegment>)> = self
             .used_lookups()
@@ -1319,19 +1350,36 @@ impl Segments {
         // the sets that could not be read, and whether the store did not answer
         let (mut failed, mut silent) = (0_usize, false);
         if due_sets.is_empty() {
-            return (failed, silent);
+            return (failed, silent, false);
         }
+        let mut reads = 0_usize;
         due_sets.sort_by_key(|(due, ..)| *due);
         let span = segment_span(tracer, "hold refresh", connection);
         for (_, name, seg) in due_sets {
             let step_now = self.clock.elapsed();
-            if lock(&seg.hold_due).is_some_and(|due| step_now < due) {
-                continue;
-            }
-            let epoch = seg.epoch.load(Ordering::Acquire);
+            // under the lock that a change of format and of version take: one that came while the sets before this one
+            // were read is seen here (semaphore `refreshHeldOne`)
+            let epoch = {
+                let due = lock(&seg.hold_due);
+                if seg.unsupported.load(Ordering::Acquire) || due.is_some_and(|due| step_now < due)
+                {
+                    continue;
+                }
+                seg.epoch.load(Ordering::Acquire)
+            };
             let read = self.read_whole(seg).await;
+            reads = reads.saturating_add(1);
             let mut due = lock(&seg.hold_due);
             if seg.epoch.load(Ordering::Acquire) != epoch {
+                // the members are of an older set; a call that failed still counts, and ends the round
+                if let Err(error) = &read {
+                    failed = failed.saturating_add(1);
+                    silent = unanswered(error);
+                }
+                drop(due);
+                if silent {
+                    break;
+                }
                 continue;
             }
             *due = Some(step_now.saturating_add(seg.hold_period()));
@@ -1366,7 +1414,16 @@ impl Segments {
             }
         }
         span.finish(failed > 0);
-        (failed, silent)
+        // whether the failure is news (semaphore `holdErr.repeats`): told once until a round reads all it asks
+        let news = if failed > 0 {
+            lock(&self.hold_failing).insert(connection.to_owned())
+        } else {
+            if reads > 0 {
+                lock(&self.hold_failing).remove(connection);
+            }
+            false
+        };
+        (failed, silent, news)
     }
 
     /// One step of the holder: every lookup segment that may hold its set and is due reads it whole (a count first)
@@ -1395,7 +1452,7 @@ impl Segments {
         connections.dedup();
         let mut failed = Vec::new();
         for connection in connections {
-            let (unread, _) = self.refresh_held_of(connection, tracer).await;
+            let (unread, ..) = self.refresh_held_of(connection, tracer).await;
             if unread > 0 {
                 failed.push((connection.to_owned(), unread));
             }

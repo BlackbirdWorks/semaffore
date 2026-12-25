@@ -852,6 +852,51 @@ async fn an_answer_of_a_key_that_no_binding_follows_pulls_no_snapshot() {
     }
 }
 
+/// What a lookup read of a key is the newest answer of it: a snapshot that is built while the connection is read pulls
+/// by it, not by the older answer that another snapshot was given.
+#[tokio::test]
+async fn what_a_lookup_read_of_a_key_is_what_a_later_snapshot_pulls_by() {
+    const SNAPSHOT: &str =
+        "segments:\n  - {name: sa, connection: a, mode: snapshot, onError: unknown}\n";
+    const LOOKUP: &str = "segments:\n  - {name: sa, connection: a, mode: lookup}\n";
+    const SB: &str = "segments:\n  - {name: sb, connection: a, mode: snapshot}\n";
+    let store = Arc::new(HeldMeta {
+        inner: MemoryStore::new(),
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Semaphore::new(1),
+    });
+    store.inner.put_set("semaphore:segment:{sa}", &["dora"]);
+    store.inner.put_meta(&key_of("sa"), announced(1));
+    let shared: Arc<dyn Store> = Arc::<HeldMeta>::clone(&store);
+    let setup = setup(&[("a", shared)], ConnStates::default());
+    let first = listing(&setup, &[("first.yaml", SNAPSHOT)]);
+    first.follow_meta().await;
+    store.entered.notified().await;
+    store
+        .inner
+        .put_meta(&key_of("sa"), MetaRead::Unsupported(Some(2)));
+    store.release.add_permits(1);
+    let lookup = listing(&setup, &[("lookup.yaml", LOOKUP)]);
+    lookup.follow_meta().await;
+    store.entered.notified().await;
+    let (_, handles) = registry(&setup, &[SB]);
+    let busy = Arc::clone(&handles.first().unwrap().0);
+    let read = tokio::spawn(async move {
+        watch_pass(&busy, "a", semaffore_core::segments::Due::ALL, None).await
+    });
+    store.entered.notified().await;
+    let later = listing(&setup, &[("later.yaml", SNAPSHOT)]);
+    later.follow_meta().await;
+    later.refresh().await;
+    let got = (
+        later.stats().snapshot_loads,
+        ask(&later, "sa", "dora").await,
+    );
+    store.release.add_permits(10);
+    read.await.unwrap();
+    assert_eq!(got, (0, SegmentState::Unknown));
+}
+
 /// The segments of one flag set that lists `files` in this order, each a key and its text.
 fn listing(setup: &SegmentSetup, files: &[(&str, &str)]) -> Arc<Segments> {
     let mut definitions = Vec::new();
