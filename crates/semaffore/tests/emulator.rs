@@ -927,13 +927,13 @@ async fn key_forms_and_a_deleted_flag_file() {
     emulator
         .put(bucket, "dir/ignored.txt", b"not yaml".to_vec())
         .await;
-    // the prefix names the set file itself (a key is refused on an S3 connection)
+    // the prefix names a folder without its slash
     let mut rig = Box::pin(rig_sources(
         &emulator.endpoint,
         bucket,
         2,
         "",
-        "{connection: s3, prefix: sets/s0.yaml}",
+        "{connection: s3, prefix: sets}",
     ))
     .await;
     rig.loader.pass().await;

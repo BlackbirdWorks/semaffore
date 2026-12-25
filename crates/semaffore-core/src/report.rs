@@ -269,6 +269,12 @@ pub struct PlaceReport {
     pub invalid_count: usize,
     /// The places that could not be listed.
     pub incomplete: Vec<IncompleteSource>,
+    /// The ones of `incomplete` that are entries of flag sets, not places: semaphore names no such source, so
+    /// `/info` leaves them out.
+    pub incomplete_entries: Vec<IncompleteSource>,
+    /// The pass of the `flags` block that the start bound cut has told what it found of the block, among `invalid` and
+    /// in their count: it stands for the cut read.
+    pub cut_told: bool,
     /// Set when the place listed its flag set files and the source gave none of them.
     pub unread_files: Option<UnreadFiles>,
     /// The places whose first look has not ended, at most ten and then how many more (semaphore `waitingOf`).
@@ -277,6 +283,9 @@ pub struct PlaceReport {
     pub restored_unconfirmed: usize,
     /// The claims that moved to the file of an earlier place while the first pull was open.
     pub start_claim_moves: u64,
+    /// Set when the start bound ended a request of the first pass of a place: the connections on which no read
+    /// answered in that pass, each with how many reached the bound.
+    pub start_cut: Option<Vec<(String, usize)>>,
 }
 
 /// One flag set as it is served.

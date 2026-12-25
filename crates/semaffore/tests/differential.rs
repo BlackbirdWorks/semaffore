@@ -16,7 +16,9 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use sdkwriter::SdkWriter;
-use semaffore_testhelpers::{GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, free_port, wait_until};
+use semaffore_testhelpers::{
+    Fault, GO_RELAY_IMAGE, GOPHERSTACK_IMAGE, StoreProxy, free_port, wait_until,
+};
 use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
@@ -2095,4 +2097,787 @@ async fn both_relays_are_ready_degraded_with_a_flags_block_that_cannot_be_read()
         assert_eq!(go.2["invalidCount"], 1, "{name}");
         assert_eq!(go.2["startTimedOut"] == true, timed_out, "{name}");
     }
+}
+
+/// The two relays over one store behind a proxy that can hang or refuse one request: each has a bootstrap file and a
+/// cache directory of its own in `dir`, and they are run one after the other.
+struct Behind {
+    rig: Rig,
+    proxy: StoreProxy,
+    admin: aws_sdk_s3::Client,
+    http: reqwest::Client,
+}
+
+/// One of the two relays of a [`Behind`].
+struct Side {
+    /// The container of the Go relay, none for this one.
+    go: Option<String>,
+    dir: std::path::PathBuf,
+    api: u16,
+    ops: u16,
+}
+
+/// The places of a bootstrap file: the `flags` block alone, or one flag set source alone.
+const THE_BLOCK: &str = "flags: {sources: [{connection: s, key: flags.yaml}]}\n";
+const ONE_SOURCE: &str = "flagSets: {sources: [{connection: s, prefix: sets/}]}\n";
+/// The same two, polled every 5 s.
+const THE_BLOCK_POLLED: &str = "flagSets: {pollInterval: 5s, jitter: 0}\nflags: {sources: [{connection: s, key: flags.yaml}]}\n";
+const THE_PREFIX_BLOCK_POLLED: &str =
+    "flagSets: {pollInterval: 5s, jitter: 0}\nflags: {sources: [{connection: s, prefix: blk/}]}\n";
+const ONE_SOURCE_POLLED: &str =
+    "flagSets: {pollInterval: 5s, jitter: 0, sources: [{connection: s, prefix: sets/}]}\n";
+
+const BLOCK_FLAGS: &str = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
+
+impl Behind {
+    async fn start() -> Self {
+        let mut rig = Rig::default();
+        let id = docker(&[
+            "run",
+            "--label",
+            &semaffore_testhelpers::containers::owned(),
+            "--rm",
+            "-d",
+            "-p",
+            "127.0.0.1::8000",
+            GOPHERSTACK_IMAGE,
+        ]);
+        assert!(!id.is_empty(), "no s3 emulator container");
+        rig.containers.push(id.clone());
+        let port: u16 = docker(&["port", &id, "8000/tcp"])
+            .lines()
+            .next()
+            .and_then(|line| line.rsplit(':').next())
+            .and_then(|port| port.parse().ok())
+            .unwrap();
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(10))
+            .build()
+            .unwrap();
+        let base = format!("http://127.0.0.1:{port}");
+        wait_for("s3 emulator", String::new, async || {
+            http.get(format!("{base}/_gopherstack/health"))
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+        })
+        .await;
+        let word = decode(WORD_B64);
+        let admin = aws_sdk_s3::Client::from_conf(
+            aws_sdk_s3::Config::builder()
+                .behavior_version(aws_sdk_s3::config::BehaviorVersion::latest())
+                .region(aws_sdk_s3::config::Region::new("us-east-1"))
+                .endpoint_url(&base)
+                .force_path_style(true)
+                .credentials_provider(aws_sdk_s3::config::Credentials::new(
+                    &word, &word, None, None, "diff",
+                ))
+                .build(),
+        );
+        admin.create_bucket().bucket("diff").send().await.unwrap();
+        let proxy = StoreProxy::start(port).await.unwrap();
+        Self {
+            rig,
+            proxy,
+            admin,
+            http,
+        }
+    }
+
+    /// The bootstrap file of a relay with these `settings`, its places among them, and the relay itself, not started.
+    fn side(&mut self, dir: &std::path::Path, go: bool, settings: &str) -> Side {
+        let (api, ops) = (free_port(), free_port());
+        let name = if go { "go" } else { "semaffore" };
+        let cache = if go {
+            format!("/cfg/{name}-cache")
+        } else {
+            dir.join(format!("{name}-cache")).display().to_string()
+        };
+        std::fs::create_dir(dir.join(format!("{name}-cache"))).unwrap();
+        let text = format!(
+            "version: 2\n{settings}cacheDir: {cache}\nconnections:\n  s: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\nserver:\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api}\"}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n",
+            self.proxy.port()
+        );
+        std::fs::write(dir.join(format!("{name}.yaml")), text).unwrap();
+        let go = go.then(|| {
+            // the user of this process, so that what the Go relay writes into the cache directory can be removed
+            let user = Command::new("id").arg("-u").output().unwrap().stdout;
+            let id = docker(&[
+                "create",
+                "--label",
+                &semaffore_testhelpers::containers::owned(),
+                "--network",
+                "host",
+                "--user",
+                String::from_utf8_lossy(&user).trim(),
+                "-e",
+                &format!("DIFF_AK={WORD_B64}"),
+                "-e",
+                &format!("DIFF_SK={WORD_B64}"),
+                "-v",
+                &format!("{}:/cfg", dir.display()),
+                GO_RELAY_IMAGE,
+                "--config",
+                "/cfg/go.yaml",
+            ]);
+            assert!(!id.is_empty(), "the Go relay container was not made");
+            self.rig.containers.push(id.clone());
+            id
+        });
+        Side {
+            go,
+            dir: dir.to_owned(),
+            api,
+            ops,
+        }
+    }
+
+    fn run(&mut self, side: &Side) {
+        if let Some(id) = &side.go {
+            docker(&["start", id]);
+            return;
+        }
+        self.rig.child = Some(
+            Command::new(env!("CARGO_BIN_EXE_semaffore"))
+                .env("SEMAPHORE_CONFIG", side.dir.join("semaffore.yaml"))
+                .env("DIFF_AK", WORD_B64)
+                .env("DIFF_SK", WORD_B64)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
+    }
+
+    /// A stop that lets the relay end its last save.
+    fn halt(&mut self, side: &Side) {
+        if let Some(id) = &side.go {
+            docker(&["stop", id]);
+        } else if let Some(mut child) = self.rig.child.take() {
+            Command::new("kill")
+                .args(["-TERM", &child.id().to_string()])
+                .status()
+                .unwrap();
+            child.wait().unwrap();
+        }
+    }
+
+    /// `config.flagSources` of `/info`, null while the relay does not answer.
+    async fn sources(&self, side: &Side) -> Value {
+        let url = format!("http://127.0.0.1:{}/info", side.ops);
+        let Ok(reply) = self.http.get(url).send().await else {
+            return Value::Null;
+        };
+        let text = reply.text().await.unwrap_or_default();
+        let info: Value = serde_json::from_str(&text).unwrap_or_default();
+        info["config"]["flagSources"].clone()
+    }
+
+    async fn until(&self, side: &Side, what: &str, met: impl Fn(&Value) -> bool + Send + Sync) {
+        wait_for(what, String::new, async || met(&self.sources(side).await)).await;
+    }
+
+    /// `/readyz`, the answer for the flag of the block, and the named `/info` fields.
+    async fn seen(&self, side: &Side, fields: &[&str]) -> Value {
+        let base = format!("http://127.0.0.1:{}", side.api);
+        let ready = self
+            .http
+            .get(format!("{base}/readyz"))
+            .send()
+            .await
+            .unwrap();
+        let status = ready.status().as_u16();
+        let body = ready.text().await.unwrap();
+        let eval = self
+            .http
+            .post(format!("{base}/ofrep/v1/evaluate/flags/f"))
+            .header("content-type", "application/json")
+            .body(r#"{"context":{"targetingKey":"u"}}"#)
+            .send()
+            .await
+            .unwrap();
+        let answered = eval.status().as_u16();
+        let value: Value = serde_json::from_str(&eval.text().await.unwrap()).unwrap_or_default();
+        let sources = self.sources(side).await;
+        let info: serde_json::Map<String, Value> = fields
+            .iter()
+            .map(|&field| {
+                let value = sources[field].clone();
+                // a time: whether there is one is compared
+                let value = if field == "lastPass" {
+                    Value::Bool(!value.is_null())
+                } else {
+                    value
+                };
+                (field.to_owned(), value)
+            })
+            .collect();
+        serde_json::json!({
+            "readyz": status, "body": body, "eval": answered, "value": value["value"], "info": info,
+        })
+    }
+}
+
+/// A directory that the Go image can use.
+fn shared_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(
+        dir.path(),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    dir
+}
+
+/// How the store of a restored or cold `flags` block fails.
+#[derive(Clone)]
+struct StoreCase {
+    name: &'static str,
+    cached: bool,
+    fault: Fault,
+    places: &'static str,
+}
+
+/// What the relay of `side` shows at each moment of the case.
+async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<Value> {
+    const SETTLED: &[&str] = &[
+        "passes",
+        "failures",
+        "generation",
+        "lastError",
+        "incompleteSources",
+        "invalid",
+        "invalidCount",
+        "flags",
+        "restoredUnconfirmed",
+    ];
+    // what a pass that the start bound cut leaves, and the one after it. Not `startTimedOut`: the image in use says it
+    // only when its timer is read before the cut pass
+    const HUNG: &[&str] = &[
+        "passes",
+        "failures",
+        "lastError",
+        "lastPass",
+        "incompleteSources",
+        "invalid",
+        "invalidCount",
+        "flags",
+        "flagSets",
+        "restoredUnconfirmed",
+    ];
+    if case.cached {
+        behind.proxy.set(Fault::None);
+        behind.run(side);
+        behind
+            .until(side, "the first run", |s| s["flagSets"] == 1)
+            .await;
+        behind.halt(side);
+    }
+    behind.proxy.set(case.fault.clone());
+    behind.run(side);
+    let mut seen = Vec::new();
+    if matches!(case.fault, Fault::Hang(_)) {
+        let restored = u64::from(case.cached);
+        behind
+            .until(side, "the hung start", |s| {
+                !s.is_null() && s["restoredUnconfirmed"].as_u64().unwrap_or_default() == restored
+            })
+            .await;
+        seen.push(
+            behind
+                .seen(
+                    side,
+                    &["restoredUnconfirmed", "invalidCount", "flagSets", "flags"],
+                )
+                .await,
+        );
+        behind
+            .until(side, "the cut pass", |s| s["passes"] == 1)
+            .await;
+        // a restored flag set source moves it at its first pass here (README)
+        let mut fields = HUNG.to_vec();
+        if case.places == THE_BLOCK_POLLED {
+            fields.push("generation");
+        }
+        seen.push(behind.seen(side, &fields).await);
+        behind.proxy.set(Fault::None);
+        behind
+            .until(side, "the next pass", |s| s["passes"] == 2)
+            .await;
+        seen.push(behind.seen(side, &fields).await);
+    } else {
+        behind
+            .until(side, "the first pass", |s| {
+                s["passes"] == 1 || s["failures"] == 1
+            })
+            .await;
+        seen.push(behind.seen(side, SETTLED).await);
+    }
+    behind.halt(side);
+    seen
+}
+
+fn without_go_image() -> bool {
+    let missing = !image_present(GO_RELAY_IMAGE);
+    if missing {
+        assert!(
+            std::env::var_os("CI").is_none(),
+            "the Go relay image is not pulled in CI: {GO_RELAY_IMAGE}"
+        );
+        eprintln!("DIFFERENTIAL TEST SKIPPED: {GO_RELAY_IMAGE} is not present");
+    }
+    missing
+}
+
+/// Issue #278: a `flags` block, restored from `cacheDir` or cold, whose store hangs on the flag file or refuses every
+/// request.
+#[tokio::test]
+async fn both_relays_show_the_same_of_a_flags_block_whose_store_hangs_or_refuses() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    put(&behind.admin, "blk/flags.yaml", BLOCK_FLAGS).await;
+    put(
+        &behind.admin,
+        "sets/s.yaml",
+        "name: s\npublic: true\nflags:\n  - key: flags.yaml\n",
+    )
+    .await;
+    let case = |name, cached, fault| StoreCase {
+        name,
+        cached,
+        fault,
+        places: THE_BLOCK_POLLED,
+    };
+    let source = |name, marker| StoreCase {
+        name,
+        cached: true,
+        fault: Fault::Hang(marker),
+        places: ONE_SOURCE_POLLED,
+    };
+    for case in [
+        case(
+            "restored, the read hangs",
+            true,
+            Fault::Hang("/diff/flags.yaml"),
+        ),
+        case("restored, the store refuses", true, Fault::Refuse("/diff")),
+        case(
+            "cold, the read hangs",
+            false,
+            Fault::Hang("/diff/flags.yaml"),
+        ),
+        case("cold, the store refuses", false, Fault::Refuse("/diff")),
+        case(
+            "cold, the GET hangs",
+            false,
+            Fault::Hang("/diff/flags.yaml?x-id=GetObject"),
+        ),
+        StoreCase {
+            name: "cold, the listing of a prefix hangs",
+            cached: false,
+            fault: Fault::Hang("list-type=2"),
+            places: THE_PREFIX_BLOCK_POLLED,
+        },
+        StoreCase {
+            name: "restored, the listing of a prefix is refused",
+            cached: true,
+            fault: Fault::Refuse("list-type=2"),
+            places: THE_PREFIX_BLOCK_POLLED,
+        },
+        StoreCase {
+            name: "cold, the listing of a prefix is refused",
+            cached: false,
+            fault: Fault::Refuse("list-type=2"),
+            places: THE_PREFIX_BLOCK_POLLED,
+        },
+        source("restored source, the set file hangs", "/diff/sets/s.yaml"),
+        source("restored source, a flag file hangs", "/diff/flags.yaml"),
+    ] {
+        let mut answers = Vec::new();
+        for go in [true, false] {
+            let dir = shared_dir();
+            let side = behind.side(
+                dir.path(),
+                go,
+                &format!("startTimeout: 10s\n{}", case.places),
+            );
+            answers.push(under_fault(&mut behind, &side, &case).await);
+        }
+        assert_eq!(answers[1], answers[0], "{}", case.name);
+    }
+}
+
+/// Issue #250: a read past its bound is counted in `slowReads`, the last good content serves, and the late answer is
+/// applied.
+#[tokio::test]
+async fn both_relays_count_a_read_past_its_bound_and_apply_its_late_answer() {
+    const FIELDS: &[&str] = &[
+        "slowReads",
+        "invalid",
+        "invalidCount",
+        "flags",
+        "generation",
+    ];
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    let mut answers = Vec::new();
+    // the GET alone, and every request for the object, its `HeadObject` included
+    let held = ["/diff/flags.yaml?x-id=GetObject", "/diff/flags.yaml"];
+    for (marker, go) in held
+        .into_iter()
+        .flat_map(|marker| [(marker, true), (marker, false)])
+    {
+        behind.proxy.set(Fault::None);
+        put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+        let dir = shared_dir();
+        let side = behind.side(
+            dir.path(),
+            go,
+            &format!("flagSets: {{pollInterval: 5s, jitter: 0}}\n{THE_BLOCK}"),
+        );
+        behind.run(&side);
+        behind
+            .until(&side, "the first run", |s| s["flagSets"] == 1)
+            .await;
+        behind.proxy.set(Fault::Hang(marker));
+        let changed = BLOCK_FLAGS.replace("variation: a", "variation: b");
+        put(&behind.admin, "flags.yaml", &changed).await;
+        behind
+            .until(&side, "the slow read", |s| s["slowReads"] == 1)
+            .await;
+        let slow = behind.seen(&side, FIELDS).await;
+        behind.proxy.set(Fault::None);
+        behind
+            .until(&side, "the late answer", |s| {
+                s["slowReads"].is_null() && s["invalidCount"] == 0 && s["generation"] == 2
+            })
+            .await;
+        let late = behind.seen(&side, FIELDS).await;
+        behind.halt(&side);
+        answers.push([slow, late]);
+    }
+    for (marker, pair) in held.iter().zip(answers.chunks(2)) {
+        assert_eq!(pair.last(), pair.first(), "{marker}");
+    }
+}
+
+/// Issue #250: a flag file named by its key, which `HeadObject` stops describing: it is read, the answer of the read
+/// dates it, and unchanged content changes nothing.
+#[tokio::test]
+async fn both_relays_keep_the_date_of_a_named_object_that_is_not_described() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    let mut answers = Vec::new();
+    for go in [true, false] {
+        behind.proxy.set(Fault::None);
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, THE_BLOCK_POLLED);
+        // the date is served by the flag configuration route, which the in process evaluation turns on
+        let file = dir
+            .path()
+            .join(if go { "go.yaml" } else { "semaffore.yaml" });
+        let text = std::fs::read_to_string(&file).unwrap();
+        let text = text.replacen("server:\n", "server:\n  inProcessEvaluation: true\n", 1);
+        std::fs::write(&file, text).unwrap();
+        behind.run(&side);
+        behind
+            .until(&side, "the first run", |s| s["flagSets"] == 1)
+            .await;
+        let url = format!("http://127.0.0.1:{}/v1/flag/configuration", side.api);
+        let http = behind.http.clone();
+        let date = async || {
+            let request = http.post(&url).header("content-type", "application/json");
+            let response = request.body("{}").send().await.unwrap();
+            assert_eq!(response.status().as_u16(), 200, "go: {go}");
+            let date = response.headers().get("last-modified").cloned();
+            date.and_then(|date| date.to_str().ok().map(str::to_owned))
+        };
+        let first = date().await;
+        assert!(first.is_some(), "a date is served, go: {go}");
+        let described = behind.seen(&side, &["generation", "flags"]).await;
+        let _ = behind.proxy.take_requests();
+        behind.proxy.set(Fault::FailHead("/diff/"));
+        // two more passes: the first of them may have begun before the fault
+        let passes = behind.sources(&side).await["passes"].as_u64().unwrap();
+        behind
+            .until(&side, "two passes", |s| {
+                s["passes"].as_u64().is_some_and(|n| n >= passes + 2)
+            })
+            .await;
+        let asked = behind.proxy.take_requests();
+        assert!(
+            asked.iter().any(|request| request.starts_with("HEAD ")),
+            "{asked:?}"
+        );
+        assert_eq!(date().await, first, "go: {go}");
+        let after = behind.seen(&side, &["generation", "flags"]).await;
+        assert_eq!(after, described, "go: {go}");
+        behind.halt(&side);
+        answers.push(after);
+    }
+    assert_eq!(answers[1], answers[0]);
+}
+
+/// Issue #278: a flag set source restored from `cacheDir` whose first pass fails is ready at once, long before the
+/// start bound.
+#[tokio::test]
+async fn both_relays_are_ready_at_once_with_a_restored_source_whose_first_pass_fails() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    put(
+        &behind.admin,
+        "sets/s.yaml",
+        "name: s\npublic: true\nflags:\n  - key: flags.yaml\n",
+    )
+    .await;
+    let mut answers = Vec::new();
+    for go in [true, false] {
+        behind.proxy.set(Fault::None);
+        let dir = shared_dir();
+        // a bound that no wait of this test reaches: ready before it is ready at once
+        let side = behind.side(dir.path(), go, &format!("startTimeout: 10m\n{ONE_SOURCE}"));
+        behind.run(&side);
+        behind
+            .until(&side, "the first run", |s| s["flagSets"] == 1)
+            .await;
+        behind.halt(&side);
+        behind.proxy.set(Fault::Refuse("/diff"));
+        behind.run(&side);
+        let url = format!("http://127.0.0.1:{}/readyz", side.api);
+        wait_for("ready", String::new, async || {
+            behind
+                .http
+                .get(&url)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success())
+        })
+        .await;
+        answers.push(
+            behind
+                .seen(&side, &["restoredUnconfirmed", "startTimedOut"])
+                .await,
+        );
+        behind.halt(&side);
+    }
+    assert_eq!(answers[1], answers[0]);
+}
+
+/// The requests for the objects of `names` among `requests`, sorted: a listing by its prefix, else the method and path.
+fn asked_of(requests: &[String], names: &[&str]) -> Vec<String> {
+    let mut asked: Vec<String> = requests
+        .iter()
+        .filter(|request| names.iter().any(|name| request.contains(name)))
+        .map(|request| match request.split_once("prefix=") {
+            Some((_, rest)) => {
+                let prefix = rest.split('&').next().unwrap_or_default();
+                format!("LIST {}", prefix.replace("%2F", "/"))
+            }
+            None => request.split('?').next().unwrap_or_default().to_owned(),
+        })
+        .collect();
+    asked.sort();
+    asked
+}
+
+/// semaphore `probe`, `confirmAbsent`: what a `flags` block of named keys asks a store that refuses a key or a listing,
+/// and what `/info` then says. A refused listing also stands for an identity that may not list the bucket.
+#[tokio::test]
+async fn both_relays_ask_the_same_of_named_keys_and_count_the_same() {
+    struct Case {
+        name: &'static str,
+        sources: &'static str,
+        present: &'static [&'static str],
+        fault: Fault,
+        asked: &'static [&'static str],
+    }
+    if without_go_image() {
+        return;
+    }
+    let cases = [
+        Case {
+            name: "the first key refused, the second missing",
+            sources: "{connection: s, key: a1.yaml}, {connection: s, key: a2.yaml}",
+            present: &["a1.yaml"],
+            fault: Fault::Refuse("/diff/a1.yaml"),
+            asked: &["a1.yaml", "a2.yaml"],
+        },
+        Case {
+            name: "two missing keys, listing refused",
+            sources: "{connection: s, key: b1.yaml}, {connection: s, key: b2.yaml}",
+            present: &[],
+            fault: Fault::Refuse("list-type=2"),
+            asked: &["b1.yaml", "b2.yaml"],
+        },
+        Case {
+            name: "a refused key and a missing one, each in a folder of its own",
+            sources: "{connection: s, key: r1/e1.yaml}, {connection: s, key: r2/e2.yaml}",
+            present: &["r1/e1.yaml"],
+            fault: Fault::Refuse("/diff/r1/e1.yaml"),
+            asked: &["e1.yaml", "e2.yaml"],
+        },
+        Case {
+            name: "two missing keys in two folders, listing refused",
+            sources: "{connection: s, key: d1/f1.yaml}, {connection: s, key: d2/f2.yaml}",
+            present: &[],
+            fault: Fault::Refuse("list-type=2"),
+            asked: &["f1.yaml", "f2.yaml"],
+        },
+        Case {
+            name: "two keys, listing refused",
+            sources: "{connection: s, key: c1.yaml}, {connection: s, key: c2.yaml}",
+            present: &["c1.yaml", "c2.yaml"],
+            fault: Fault::Refuse("list-type=2"),
+            asked: &["c1.yaml", "c2.yaml"],
+        },
+    ];
+    let mut behind = Behind::start().await;
+    for case in cases {
+        for key in case.present {
+            put(&behind.admin, key, BLOCK_FLAGS).await;
+        }
+        let mut answers = Vec::new();
+        for go in [true, false] {
+            behind.proxy.set(case.fault.clone());
+            drop(behind.proxy.take_requests());
+            let dir = shared_dir();
+            let places = format!("flags: {{sources: [{}]}}\n", case.sources);
+            let side = behind.side(dir.path(), go, &places);
+            behind.run(&side);
+            behind
+                .until(&side, case.name, |s| s["passes"] == 1 || s["failures"] == 1)
+                .await;
+            let seen = behind
+                .seen(
+                    &side,
+                    &[
+                        "passes",
+                        "failures",
+                        "invalid",
+                        "invalidCount",
+                        "incompleteSources",
+                        "flags",
+                    ],
+                )
+                .await;
+            let asked = asked_of(&behind.proxy.take_requests(), case.asked);
+            answers.push((seen, asked));
+            behind.halt(&side);
+        }
+        assert_eq!(answers[1], answers[0], "{}", case.name);
+    }
+}
+
+/// semaphore `readBound`: a source that a reload adds after the start deadline has the read bound at its first pass.
+#[tokio::test]
+async fn both_relays_count_a_slow_read_of_a_source_added_by_a_reload() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "flags.yaml", BLOCK_FLAGS).await;
+    put(&behind.admin, "slow.yaml", BLOCK_FLAGS).await;
+    for (key, name, file) in [
+        ("sets/s.yaml", "s", "flags.yaml"),
+        ("more/t.yaml", "t", "slow.yaml"),
+    ] {
+        let set = format!("name: {name}\npublic: true\nflags:\n  - key: {file}\n");
+        put(&behind.admin, key, &set).await;
+    }
+    let mut answers = Vec::new();
+    for go in [true, false] {
+        behind.proxy.set(Fault::None);
+        let dir = shared_dir();
+        let side = behind.side(
+            dir.path(),
+            go,
+            &format!("startTimeout: 3s\n{ONE_SOURCE_POLLED}"),
+        );
+        behind.run(&side);
+        // the second pass is 5 s after the first: the start deadline has passed
+        behind
+            .until(&side, "the second pass", |s| {
+                s["passes"].as_u64().unwrap_or_default() >= 2
+            })
+            .await;
+        behind
+            .proxy
+            .set(Fault::Hang("/diff/slow.yaml?x-id=GetObject"));
+        let file = dir
+            .path()
+            .join(if go { "go.yaml" } else { "semaffore.yaml" });
+        let text = std::fs::read_to_string(&file).unwrap().replace(
+            "prefix: sets/}",
+            "prefix: sets/}, {connection: s, prefix: more/}",
+        );
+        std::fs::write(&file, text).unwrap();
+        if let Some(id) = &side.go {
+            docker(&["kill", "--signal", "HUP", id]);
+        } else {
+            let pid = behind.rig.child.as_ref().unwrap().id().to_string();
+            Command::new("kill").args(["-HUP", &pid]).status().unwrap();
+        }
+        behind
+            .until(&side, "the slow read", |s| s["slowReads"] == 1)
+            .await;
+        let sources = behind.sources(&side).await;
+        answers.push((sources["slowReads"].clone(), sources["invalid"].clone()));
+        behind.halt(&side);
+    }
+    assert_eq!(answers[1], answers[0]);
+}
+
+/// A `prefix:` is a folder in both relays: what a sibling whose name starts with it holds is no part of it, for a flag
+/// set source, for an entry of a flag set file and for the `flags` block.
+#[tokio::test]
+async fn both_relays_take_a_prefix_for_a_folder() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    let flag = |key: &str| BLOCK_FLAGS.replacen("f:", &format!("{key}:"), 1);
+    for (key, text) in [
+        ("blk/f.yaml", flag("f")),
+        ("blk-secret/g.yaml", flag("g")),
+        ("in/h.yaml", flag("h")),
+        ("in-secret/i.yaml", flag("i")),
+        (
+            "team/s.yaml",
+            "name: s\npublic: true\nflags:\n  - prefix: in\n".to_owned(),
+        ),
+        (
+            "team-secret/t.yaml",
+            "name: t\npublic: true\nflags:\n  - key: in-secret/i.yaml\n".to_owned(),
+        ),
+    ] {
+        put(&behind.admin, key, &text).await;
+    }
+    let places = "flagSets: {jitter: 0, sources: [{connection: s, prefix: team}]}\nflags: {sources: [{connection: s, prefix: blk}]}\n";
+    let mut answers = Vec::new();
+    for go in [true, false] {
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, places);
+        behind.run(&side);
+        behind
+            // one pass for the source and one for the block
+            .until(&side, "the first passes", |s| {
+                s["passes"].as_u64().unwrap_or_default() >= 2
+            })
+            .await;
+        let fields = ["flagSets", "flags", "invalidCount", "incompleteSources"];
+        answers.push(behind.seen(&side, &fields).await);
+        behind.halt(&side);
+    }
+    assert_eq!(answers[1], answers[0]);
 }

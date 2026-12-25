@@ -261,7 +261,12 @@ impl Loader {
             if all(&scan.seen) {
                 break;
             }
-            let outcome = source.list_folder(folder, scan.token.as_deref()).await;
+            let request = source.list_folder(folder, scan.token.as_deref());
+            let outcome = if self.starting.on {
+                super::cut::until_bound(&self.status, request).await
+            } else {
+                request.await
+            };
             match outcome {
                 Ok(page) => {
                     self.round.paid_part();
@@ -301,9 +306,13 @@ impl Loader {
             } else if complete || found_all {
                 self.round.keep(connection, key, true, &[]);
             } else if let Some(error) = &failed {
-                // another failure: the key is asked for alone, and that answer says what the store says
                 if refused(error) {
                     self.round.fail(connection, key, true, error);
+                } else {
+                    // another failure: the key is read instead, and the read says what the store says (semaphore
+                    // `lists.refused`)
+                    self.round
+                        .keep(connection, key, true, &[super::unseen(key)]);
                 }
             } else {
                 fell_back.push(key.clone());

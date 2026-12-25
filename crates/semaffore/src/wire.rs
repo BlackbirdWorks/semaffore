@@ -163,11 +163,18 @@ pub async fn admin_keys(bootstrap: &Bootstrap, var: &Lookup) -> Result<Vec<ApiKe
     Ok(keys)
 }
 
+/// The `prefix` of a setting as every later use sees it: a folder.
+fn folder(prefix: Option<&String>) -> Option<String> {
+    let mut prefix = prefix.cloned();
+    prefix.iter_mut().for_each(semaffore_config::as_folder);
+    prefix
+}
+
 fn entry(connection: &str, key: Option<&String>, prefix: Option<&String>) -> Entry {
     Entry {
         connection: Some(connection.to_owned()),
         key: key.cloned(),
-        prefix: prefix.cloned(),
+        prefix: folder(prefix),
     }
 }
 
@@ -526,16 +533,19 @@ pub(crate) fn max_objects(bootstrap: &Bootstrap) -> Option<usize> {
 
 /// The set sources of the `flagSets` block, in order.
 fn set_sources(bootstrap: &Bootstrap) -> Vec<SetSource> {
-    bootstrap
-        .flag_sets
-        .iter()
-        .flat_map(|block| block.sources.iter())
-        .map(|s| SetSource {
+    let mut out: Vec<SetSource> = Vec::new();
+    for s in bootstrap.flag_sets.iter().flat_map(|block| &block.sources) {
+        let next = SetSource {
             connection: s.connection.clone(),
-            prefix: s.prefix.clone(),
+            prefix: folder(s.prefix.as_ref()),
             key: s.key.clone(),
-        })
-        .collect()
+        };
+        // semaphore `normalize`: two spellings of one folder are one source
+        if !out.contains(&next) {
+            out.push(next);
+        }
+    }
+    out
 }
 
 /// The loader with the cache directory of the bootstrap file, when it names one.
