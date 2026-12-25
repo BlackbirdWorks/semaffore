@@ -277,6 +277,28 @@ impl RuntimeMetrics {
 
     /// Where the adapters tell how long their calls to the stores take: `http.client.request.duration` and
     /// `valkey_command_duration_seconds` with `valkey_command_errors`.
+    ///
+    /// ```
+    /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    /// use semaffore_core::calls::Call;
+    /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+    ///
+    /// # let settings = Settings {
+    /// #     endpoint: None, service_name: None, sampler: None, skip_paths: Vec::new(),
+    /// #     trusted_caller: false, version: "test".to_owned(), ca_pem: None, variables: Variables::default(),
+    /// # };
+    /// # let runtime = tokio::runtime::Runtime::new().unwrap();
+    /// let metrics = RuntimeMetrics::with_exporter(
+    ///     &settings,
+    ///     InMemoryMetricExporter::default(),
+    ///     None,
+    ///     runtime.handle(),
+    /// )
+    /// .unwrap();
+    /// let timer = metrics.call_timer();
+    /// let started = timer.now();
+    /// timer.ran(&Call::Command { failed: false }, timer.now() - started);
+    /// ```
     #[must_use]
     pub fn call_timer(&self) -> Arc<dyn CallTimer> {
         timer(&self.provider.meter("semaffore.calls"))

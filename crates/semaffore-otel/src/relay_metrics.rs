@@ -21,6 +21,36 @@ const SOURCE: &str = "semaphore.flagsource.source";
 impl RuntimeMetrics {
     /// Export the flag source passes, the flag sets served and refused, the rejected reloads, the failed rules, the
     /// queue of the usage exporter and the segment counts of each connection.
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    ///
+    /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+    ///
+    /// # struct Now;
+    /// # impl semaffore_eval::Clock for Now {
+    /// #     fn now(&self) -> jiff::Timestamp { jiff::Timestamp::UNIX_EPOCH }
+    /// # }
+    /// # let settings = Settings {
+    /// #     endpoint: None, service_name: None, sampler: None, skip_paths: Vec::new(),
+    /// #     trusted_caller: false, version: "test".to_owned(), ca_pem: None, variables: Variables::default(),
+    /// # };
+    /// # let runtime = tokio::runtime::Runtime::new().unwrap();
+    /// let metrics = RuntimeMetrics::with_exporter(
+    ///     &settings,
+    ///     InMemoryMetricExporter::default(),
+    ///     None,
+    ///     runtime.handle(),
+    /// )
+    /// .unwrap();
+    /// metrics.observe_relay(
+    ///     &Arc::new(Registry::new()),
+    ///     &Arc::new(Status::new()),
+    ///     Arc::new(Now),
+    /// );
+    /// ```
     pub fn observe_relay(
         &self,
         registry: &Arc<Registry>,

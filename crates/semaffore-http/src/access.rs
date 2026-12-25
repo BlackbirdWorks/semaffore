@@ -36,6 +36,15 @@ pub fn detailed() -> bool {
 }
 
 /// The listener of a request, whose routes its line names.
+///
+/// ```
+/// use semaffore_http::access::Port;
+///
+/// let port = Port::Main {
+///     configuration: false,
+/// };
+/// assert!(matches!(port, Port::Main { .. }));
+/// ```
 #[derive(Debug, Clone, Copy)]
 pub enum Port {
     /// The main port; `configuration` when it serves the flag configuration of the in-process evaluation.
@@ -48,6 +57,18 @@ pub enum Port {
 }
 
 /// What is kept of a request until it has an answer. Making one copies no text.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use axum::body::Body;
+/// use axum::extract::Request;
+/// use semaffore_http::access::{Line, Port};
+///
+/// let request = Request::get("/health").body(Body::empty()).unwrap();
+/// let line = Line::of(&request, Duration::ZERO, Port::Ops);
+/// line.write(Duration::from_millis(1), 200, 0, None);
+/// ```
 pub struct Line {
     port: Port,
     method: &'static str,
@@ -146,6 +167,14 @@ const fn method_name(method: &Method) -> &'static str {
 }
 
 /// The class of the error of an answer with that status: a fixed text, never the text of the failure.
+///
+/// ```
+/// use axum::http::StatusCode;
+/// use semaffore_http::access::class_of;
+///
+/// assert_eq!(class_of(StatusCode::BAD_REQUEST), Some("Bad Request"));
+/// assert_eq!(class_of(StatusCode::UNAUTHORIZED), None);
+/// ```
 #[must_use]
 pub fn class_of(status: StatusCode) -> Option<&'static str> {
     // semaphore records no error for a refused key (`helper.WriteRefusal`), so its line has none

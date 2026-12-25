@@ -7,6 +7,13 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 /// One call that has ended. Its text is of the configuration or a fixed name, never a key, an id or a path.
+///
+/// ```
+/// use semaffore_core::calls::Call;
+///
+/// let call = Call::Command { failed: false };
+/// assert_eq!(call, Call::Command { failed: false });
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Call<'a> {
     /// One HTTP exchange.
@@ -30,6 +37,27 @@ pub enum Call<'a> {
 }
 
 /// What the durations of the calls are told to.
+///
+/// ```
+/// use std::time::Duration;
+///
+/// use semaffore_core::calls::{Call, CallTimer, Calls};
+///
+/// #[derive(Debug)]
+/// struct Still;
+///
+/// impl CallTimer for Still {
+///     fn now(&self) -> Duration {
+///         Duration::ZERO
+///     }
+///
+///     fn ran(&self, _: &Call<'_>, _: Duration) {}
+/// }
+///
+/// let calls = Calls::default();
+/// calls.set(std::sync::Arc::new(Still));
+/// assert!(calls.timer().is_some());
+/// ```
 pub trait CallTimer: Send + Sync + std::fmt::Debug {
     /// The time on the timer's clock since a start of its own: an adapter measures a call by two readings.
     fn now(&self) -> Duration;
