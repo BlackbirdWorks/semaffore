@@ -11,9 +11,10 @@ use semaffore_config::{
 use semaffore_eval::{FindingKind, validate_flag_file};
 
 use super::{
-    DEFINED_TWICE, FileKind, Loader, ObjectId, Problem, ProblemKind, REJECTED_DEFINITIONS,
-    UNDEFINED_SEGMENT, told_as,
+    FileKind, Loader, ObjectId, Problem, ProblemKind, REJECTED_DEFINITIONS, UNDEFINED_SEGMENT,
+    told_as,
 };
+use crate::state::DEFINED_TWICE;
 
 /// How bad a [`Finding`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -184,8 +185,9 @@ impl Loader {
                 format!("flag {flag}, segment {segment}: {UNDEFINED_SEGMENT}"),
             ));
         }
-        for (set, conflicts) in &self.told_conflicts {
-            found.extend(conflicts.iter().map(|c| {
+        for (set, state) in &self.served {
+            let conflicts = state.segments.iter().flat_map(|held| held.0.conflicts());
+            found.extend(conflicts.map(|c| {
                 Finding::warning(
                     set,
                     format!(

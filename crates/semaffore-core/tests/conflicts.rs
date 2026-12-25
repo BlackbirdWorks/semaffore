@@ -135,3 +135,20 @@ async fn each_flag_set_has_its_own_names() {
     assert_eq!(first.conflicts(), []);
     assert_eq!(second.conflicts(), []);
 }
+
+// a later definition is checked as any other, and a problem names the entry by its position in the file
+#[test]
+fn a_problem_after_a_repeated_name_names_the_position_in_the_file() {
+    for (later, path) in [
+        ("{name: beta, members: [b], connection: v}", "segments[1]"),
+        (
+            "{name: beta, members: [b]}\n  - {name: NO, members: []}",
+            "segments[2].name",
+        ),
+    ] {
+        let text = format!("{ALICE}  - {later}\n");
+        let body = semaffore_testhelpers::segments_file(&text);
+        let refused = semaffore_testhelpers::segments_document(&body).unwrap_err();
+        assert!(refused.to_string().contains(path), "{refused}");
+    }
+}

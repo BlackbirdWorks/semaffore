@@ -56,12 +56,14 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   by the segment watcher (a request releases nothing), and the state goes when no flag set lists the file.
 - A segment name belongs to a flag set. When the listed files define it twice, the first definition stands, in the order
   of the `segments` list, of the keys under a prefix and of each file; the later one is not loaded. It costs no store
-  command and nothing of it is read from a store, unless another flag set that lists the file keeps it. A `warn` line names the flag set,
-  the segment, the file kept and the file skipped, once per change (at most 20 lines and one with the number of the
-  others), and the flag set keeps its state. `semaffore check` warns of it in the same words.
+  command and nothing of it is read from a store, unless another flag set that lists the file keeps it. The flag set
+  keeps its state. One `warn` line tells each skipped definition, however many flag sets have it: `segment`, `kept`,
+  `skipped`, `flagSetCount` and `flagSets` (the first 5 names). It is not written again while a flag set has the
+  conflict. At most 20 new lines are written at a change, and one more gives the number of the others (`notListed`), as
+  in semaphore. `semaffore check` warns of it in the same words.
 - `/info`: `config.flagSets[].segments.conflicts` (`name`, `kept`, `skipped`, at most 20) and `conflictCount`, both left
-  out without a conflict; `config.segmentBindings.heldMembers`, the members held in memory with a shared set counted
-  once (left out at zero).
+  out without a conflict; `config.segmentBindings.heldMembers`, the members in lookup held sets and snapshots with a
+  shared one counted once; members written in files are not counted (left out at zero).
 
 ## Flag set files
 
@@ -204,8 +206,9 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 
 ## Known differences
 
-- A segment name defined twice: semaphore takes the later of two files and refuses a file that defines a name twice;
-  here the first definition stands and the flag set is served (see Segments; semaphore issue 854).
+- A segment name defined twice: the released semaphore takes the later of two files and refuses a file that defines a
+  name twice; here the first definition stands and the flag set is served, as on semaphore `main` (see Segments;
+  semaphore pull request 856, not yet in a release).
 
 - The binary takes no command line flags but `--version`: every setting is in the bootstrap file.
 - There is no manifest route, no pprof and no API that reads the usage counts.

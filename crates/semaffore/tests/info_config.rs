@@ -19,6 +19,8 @@ use semaffore_core::report::RequestLimit;
 use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store, SystemTicker};
 use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
 use semaffore_core::state::{Registry, Status};
+use semaffore_core::trace::Trace;
+use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_eval::Clock;
 use semaffore_file::FileSource;
 use semaffore_http::listen::{DEFAULT_DRAIN, Limits, serve_any};
@@ -1053,7 +1055,8 @@ async fn a_segment_name_defined_twice_is_told() {
         "{told}"
     );
     // the attributes of semaphore's line
-    let named = "flagSet=s segment=beta kept=control/y.yaml skipped=control/x.yaml";
+    let named =
+        r#"segment=beta kept=control/y.yaml skipped=control/x.yaml flagSetCount=1 flagSets=["s"]"#;
     assert!(told.contains(named), "{told}");
 }
 
@@ -1323,14 +1326,167 @@ async fn the_conflicts_that_are_named_are_bounded_and_the_rest_counted() {
     let told = logs.text();
     assert_eq!(told.matches("a segment name is defined twice").count(), 20);
     assert_eq!(
-        told.matches("more segment names are defined twice than this log names")
+        told.matches("more segment names are defined twice than are listed")
             .count(),
         1,
         "{told}"
     );
     assert!(
-        told.contains("not_listed=5") || told.contains("\"not_listed\":5"),
+        told.contains("notListed=5") || told.contains("\"notListed\":5"),
         "{told}"
     );
     relay.stop().await;
+}
+
+/// Flag sets `s00`.. that each list `segments/x.yaml` and then `segments/y.yaml`.
+fn listing_both(dir: &Path, count: usize) {
+    for at in 0..count {
+        let set = set_file(
+            &format!("s{at:02}"),
+            &STANDARD.encode(format!("key-{at:02}")),
+            "{connection: control, key: f.yaml}",
+        );
+        write(
+            dir,
+            &format!("flagsets/s{at:02}.yaml"),
+            &format!(
+                "{set}segments: [{{connection: control, key: x.yaml}}, {{connection: control, key: y.yaml}}]\n"
+            ),
+        );
+    }
+}
+
+// one line for a skipped definition, however many flag sets have it: it counts them and names the first five. It is
+// not written again while one of them has it, and is written again when it went away and returns
+#[tokio::test]
+async fn a_conflict_of_many_flag_sets_is_one_line() {
+    struct Case {
+        name: &'static str,
+        // the flag sets that have the conflict, step by step
+        counts: &'static [usize],
+        lines: &'static [&'static str],
+    }
+    const FIVE: &str = r#"flagSetCount=40 flagSets=["s00", "s01", "s02", "s03", "s04"]"#;
+    const ONE: &str = r#"flagSetCount=1 flagSets=["s00"]"#;
+    const TWO: &str = r#"flagSetCount=2 flagSets=["s00", "s01"]"#;
+    let cases = [
+        Case {
+            name: "more than are named",
+            counts: &[40],
+            lines: &[FIVE],
+        },
+        Case {
+            name: "a flag set joins",
+            counts: &[1, 2],
+            lines: &[ONE],
+        },
+        Case {
+            name: "the conflict returns",
+            counts: &[2, 0, 2],
+            lines: &[TWO, TWO],
+        },
+    ];
+    for case in cases {
+        let logs = capture_logs();
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "f.yaml", FLAG_A);
+        write(dir.path(), "x.yaml", &segments_with("beta", "a"));
+        write(dir.path(), "y.yaml", &segments_with("beta", "b"));
+        let (mut steps, _registry) = steps_over(dir.path());
+        let mut had = 0;
+        for &count in case.counts {
+            for at in count..had {
+                std::fs::remove_file(dir.path().join(format!("flagsets/s{at:02}.yaml"))).unwrap();
+            }
+            listing_both(dir.path(), count);
+            had = count;
+            steps.pass().await;
+            steps.pass().await;
+        }
+        let told = logs.text();
+        let got: Vec<&str> = told
+            .lines()
+            .filter(|line| line.contains("a segment name is defined twice"))
+            .collect();
+        assert_eq!(got.len(), case.lines.len(), "{}: {told}", case.name);
+        for (line, want) in got.iter().zip(case.lines) {
+            let named = format!("segment=beta kept=control/x.yaml skipped=control/y.yaml {want}");
+            assert!(line.ends_with(&named), "{}: {line}", case.name);
+        }
+    }
+}
+
+// the bound of 20 lines is over all flag sets, in the order of the names, and counts the new conflicts only
+#[tokio::test]
+async fn the_bound_on_the_conflict_lines_is_over_all_flag_sets() {
+    let logs = capture_logs();
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "f.yaml", FLAG_A);
+    let twice = |names: std::ops::Range<usize>| {
+        let defined: String = names
+            .flat_map(|at| [at, at])
+            .map(|at| format!("  - {{name: s{at}, members: [u]}}\n"))
+            .collect();
+        format!("apiVersion: semaphore/v1\nkind: Segments\nsegments:\n{defined}")
+    };
+    // two flag sets, each with its own file: the second one's names are first in order
+    for (set, names) in [("one", 30..45), ("two", 10..25)] {
+        write(dir.path(), &format!("{set}.yaml"), &twice(names));
+        let text = set_file(
+            set,
+            &STANDARD.encode(format!("key-{set}")),
+            "{connection: control, key: f.yaml}",
+        );
+        write(
+            dir.path(),
+            &format!("flagsets/{set}.yaml"),
+            &format!("{text}segments: [{{connection: control, key: {set}.yaml}}]\n"),
+        );
+    }
+    let (mut steps, _registry) = steps_over(dir.path());
+    steps.pass().await;
+    steps.pass().await;
+    let told = logs.text();
+    let names: Vec<&str> = told
+        .lines()
+        .filter(|line| line.contains("a segment name is defined twice"))
+        .filter_map(|line| line.split_once("segment=")?.1.split(' ').next())
+        .collect();
+    let want: Vec<String> = (10..25).chain(30..35).map(|at| format!("s{at}")).collect();
+    assert_eq!(names, want, "{told}");
+    let more: Vec<&str> = told
+        .lines()
+        .filter(|line| line.contains("more segment names are defined twice"))
+        .collect();
+    let summary = "more segment names are defined twice than are listed: the later definitions are not loaded \
+                   notListed=10";
+    assert!(more.len() == 1 && more[0].ends_with(summary), "{told}");
+}
+
+// a flag set whose file turned unreadable keeps its last good state: a name that an earlier file gains meanwhile
+// does not take over from the file that the state was built from (semaphore: a frozen flag set keeps its catalog)
+#[tokio::test]
+async fn a_flag_set_that_keeps_its_last_good_state_keeps_its_definitions() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "f.yaml", FLAG_A);
+    write(dir.path(), "x.yaml", &segments_with("other", "a"));
+    write(dir.path(), "y.yaml", &segments_with("beta", "b"));
+    let lists =
+        "segments: [{connection: control, key: x.yaml}, {connection: control, key: y.yaml}]\n";
+    write(dir.path(), "flagsets/s.yaml", &listed(lists));
+    let (mut steps, registry) = steps_over(dir.path());
+    steps.pass().await;
+    write(dir.path(), "flagsets/s.yaml", "apiVersion: [\n");
+    write(dir.path(), "x.yaml", &segments_with("beta", "aaaaa"));
+    steps.pass().await;
+    steps.pass().await;
+    let snapshot = registry.load();
+    let set = snapshot.sets().next().unwrap();
+    let segments = &set.segments.as_ref().unwrap().0;
+    let b = Value::String("b".to_owned());
+    let got = segments
+        .prefetch_traced(&[("beta", "b")], &Trace::off())
+        .await;
+    let member = got.state("beta", Some(&b)) == SegmentState::Member;
+    assert_eq!((segments.conflicts().len(), member), (0, true));
 }
