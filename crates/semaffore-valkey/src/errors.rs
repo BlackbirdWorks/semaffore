@@ -1,10 +1,135 @@
 //! Error classes: what a client error means, for the lookups, the writes and the start check.
+//!
+//! The client gives a typed kind only for a timeout, a lost or closing connection, an open circuit breaker and a failed
+//! request or transaction, and the code word of an error reply. It has no kind for the rest (a denied or unknown
+//! command, a replica, no primary, a broken stream, no cluster), so that is read from its text, in this file and nowhere
+//! else: [`Fault::of`] turns an error into one enum, and every decision is made on that.
 
 use glide::GlideError;
 use semaffore_core::poll::Class;
 use semaffore_core::segments::StoreError;
 
-use super::{Failure, without_address};
+use super::{Failure, ServerReply, without_address};
+
+/// What a client error says, read once from its kind and, where the client gives no kind, from its text.
+enum Fault {
+    Timeout,
+    /// The connection failed or ended.
+    Lost(Vec<Said>),
+    Closing,
+    CircuitOpen,
+    /// A request that failed.
+    Request(Reply),
+    /// A transaction that was aborted.
+    Aborted(Reply),
+    Other,
+}
+
+/// What a failed request or transaction says.
+struct Reply {
+    /// The code word of the server's error reply.
+    code: Option<String>,
+    said: Vec<Said>,
+}
+
+/// What only the text of an error tells.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Said {
+    /// A `NOPERM`, or a command or subcommand the server does not know.
+    Denied,
+    /// The server does not know `MULTI` or `EXEC`.
+    NoTransactions,
+    /// The endpoint is a replica.
+    ReadOnly,
+    /// An I/O error that a lazy client words as a request error.
+    Io,
+    /// A stream that cannot be trusted: a parse failure, or a reply of the wrong shape.
+    Malformed,
+    NoPrimary,
+    /// The reply of `CLUSTER SLOTS` of a server that is no cluster for this connection.
+    NoCluster,
+    /// The server refused `INFO` to this user at the connect.
+    InfoRefused,
+}
+
+const UNKNOWN_COMMAND: &str = "unknown command";
+const UNKNOWN_SUBCOMMAND: &str = "unknown subcommand";
+
+/// The words that both a failed connect and a failed request may carry.
+fn said_at_either(message: &str) -> Vec<Said> {
+    let mut said = Vec::new();
+    if message.contains("ParseError") || message.contains("TypeError") {
+        said.push(Said::Malformed);
+    }
+    if message.contains(NO_PRIMARY) {
+        said.push(Said::NoPrimary);
+    }
+    if message.contains("PermissionDenied") && message.contains("'info' command") {
+        said.push(Said::InfoRefused);
+    }
+    said
+}
+
+impl Fault {
+    fn of(err: &GlideError) -> Self {
+        match err {
+            GlideError::Timeout(_) => Self::Timeout,
+            GlideError::Connection(message) => Self::Lost(said_at_either(message)),
+            GlideError::Closing(_) => Self::Closing,
+            GlideError::CircuitBreaker(_) => Self::CircuitOpen,
+            GlideError::Request(message) => Self::Request(Reply::of(err, message, true)),
+            GlideError::ExecAbort(message) => Self::Aborted(Reply::of(err, message, false)),
+            _ => Self::Other,
+        }
+    }
+
+    fn says(&self, what: Said) -> bool {
+        match self {
+            Self::Lost(said) => said.contains(&what),
+            Self::Request(reply) | Self::Aborted(reply) => reply.said.contains(&what),
+            _ => false,
+        }
+    }
+}
+
+impl Reply {
+    fn of(err: &GlideError, message: &str, request: bool) -> Self {
+        let code = reply_code(err);
+        let mut said = said_at_either(message);
+        if !request {
+            // only a connect or a single request says these
+            said.retain(|what| *what == Said::Malformed);
+        }
+        if code.as_deref() == Some("NOPERM")
+            || [NOPERM, UNKNOWN_COMMAND, UNKNOWN_SUBCOMMAND]
+                .iter()
+                .any(|words| message.contains(words))
+        {
+            said.push(Said::Denied);
+        }
+        let lower = message.to_ascii_lowercase();
+        if lower.contains("unknown command 'multi'") || lower.contains("unknown command 'exec'") {
+            said.push(Said::NoTransactions);
+        }
+        // GLIDE words the server error as `... - ReadOnly: You can't write ...`; a raw reply or the reason of an
+        // aborted transaction keeps the server code `READONLY`
+        if message.contains("ReadOnly:") || message.contains("READONLY") {
+            said.push(Said::ReadOnly);
+        }
+        if request && message.contains("IoError") {
+            said.push(Said::Io);
+        }
+        let text = without_address(message);
+        if request
+            && code.is_some()
+            && (text.to_ascii_uppercase().contains("CLUSTER")
+                || text.contains("command is not allowed"))
+        {
+            said.push(Said::NoCluster);
+        }
+        Self { code, said }
+    }
+}
 
 /// Does the error say that the user may not run a command (semaphore `valkeysegment.isDenied`)?
 ///
@@ -12,13 +137,7 @@ use super::{Failure, without_address};
 /// the permissions of the user.
 #[must_use]
 pub fn is_denied(err: &GlideError) -> bool {
-    let (GlideError::Request(message) | GlideError::ExecAbort(message)) = err else {
-        return false;
-    };
-    reply_code(err).as_deref() == Some("NOPERM")
-        || message.contains("NOPERM")
-        || message.contains("unknown command")
-        || message.contains("unknown subcommand")
+    matches!(Fault::of(err), Fault::Request(reply) | Fault::Aborted(reply) if reply.said.contains(&Said::Denied))
 }
 
 /// Does the error refuse `MULTI` or `EXEC` themselves?
@@ -32,21 +151,27 @@ pub fn is_transaction_denied(err: &GlideError) -> bool {
     if !is_denied(err) {
         return false;
     }
-    let (GlideError::Request(message) | GlideError::ExecAbort(message)) = err else {
-        return false;
-    };
-    if let Some(name) = named_command(message) {
-        return matches!(name.as_str(), "multi" | "exec");
-    }
-    let lower = message.to_ascii_lowercase();
-    lower.contains("unknown command 'multi'") || lower.contains("unknown command 'exec'")
+    named_command(err.message()).map_or_else(
+        || Fault::of(err).says(Said::NoTransactions),
+        |name| matches!(name.as_str(), "multi" | "exec"),
+    )
 }
 
-/// GLIDE words the server error as `... - ReadOnly: You can't write ...`; a raw reply or the reason of an aborted
-/// transaction keeps the server code `READONLY`.
-fn is_read_only(message: &str) -> bool {
-    message.contains("ReadOnly:") || message.contains("READONLY")
+impl ServerReply {
+    pub(super) fn of(code: &str, detail: Option<&str>) -> Self {
+        let detail = detail.unwrap_or_default();
+        match code {
+            "WRONGTYPE" => Self::WrongType,
+            NOPERM => Self::Denied,
+            _ if detail.contains(UNKNOWN_COMMAND) || detail.contains(UNKNOWN_SUBCOMMAND) => {
+                Self::Denied
+            }
+            _ => Self::Other,
+        }
+    }
 }
+
+const NOPERM: &str = "NOPERM";
 
 /// What GLIDE 0.10.0 says when no address of a standalone connection is a primary.
 ///
@@ -61,7 +186,7 @@ pub const NO_PRIMARY: &str = "No primary node found";
 /// Received error: No primary node found`). Both carry the one text.
 #[must_use]
 pub fn is_no_primary(err: &GlideError) -> bool {
-    matches!(err, GlideError::Connection(message) | GlideError::Request(message) if message.contains(NO_PRIMARY))
+    Fault::of(err).says(Said::NoPrimary)
 }
 
 /// The [`StoreError`] of a client error.
@@ -71,18 +196,24 @@ pub fn is_no_primary(err: &GlideError) -> bool {
 /// Semaphore treats `READONLY` the same way (`exporter/kvusage` judge: the exporter stops writing and says so once).
 #[must_use]
 pub fn classify(err: &GlideError) -> StoreError {
-    match err {
-        GlideError::Request(message) | GlideError::ExecAbort(message) if is_read_only(message) => {
-            StoreError::ReadOnly
+    let fault = Fault::of(err);
+    match fault {
+        Fault::Request(ref reply) | Fault::Aborted(ref reply) => {
+            if reply.said.contains(&Said::ReadOnly) {
+                StoreError::ReadOnly
+            } else if reply.said.contains(&Said::Io) {
+                // a lazy client that cannot reach the store words it as a request error with the I/O error in the text
+                StoreError::Unavailable
+            } else if reply.code.as_deref() == Some("WRONGTYPE") {
+                StoreError::WrongType
+            } else {
+                StoreError::Protocol
+            }
         }
-        GlideError::Timeout(_)
-        | GlideError::Connection(_)
-        | GlideError::Closing(_)
-        | GlideError::CircuitBreaker(_) => StoreError::Unavailable,
-        // a lazy client that cannot reach the store words it as a request error with the I/O error in the text
-        GlideError::Request(message) if message.contains("IoError") => StoreError::Unavailable,
-        _ if reply_code(err).as_deref() == Some("WRONGTYPE") => StoreError::WrongType,
-        _ => StoreError::Protocol,
+        Fault::Timeout | Fault::Lost(_) | Fault::Closing | Fault::CircuitOpen => {
+            StoreError::Unavailable
+        }
+        Fault::Other => StoreError::Protocol,
     }
 }
 
@@ -93,14 +224,7 @@ pub fn classify(err: &GlideError) -> StoreError {
 /// parse failure as a lost connection, so only the second kind is seen there.
 #[must_use]
 pub fn is_malformed(err: &GlideError) -> bool {
-    match err {
-        GlideError::Connection(message)
-        | GlideError::Request(message)
-        | GlideError::ExecAbort(message) => {
-            message.contains("ParseError") || message.contains("TypeError")
-        }
-        _ => false,
-    }
+    Fault::of(err).says(Said::Malformed)
 }
 
 impl From<Failure> for StoreError {
@@ -113,6 +237,17 @@ impl From<Failure> for StoreError {
 }
 
 impl Failure {
+    /// Is the reply of `CLUSTER SLOTS` the one of a server that is no cluster for this connection (semaphore falls
+    /// back to one client on a text that holds `CLUSTER` or says the command is not allowed)? A transport error is not.
+    pub(super) fn says_no_cluster(err: &GlideError) -> bool {
+        Fault::of(err).says(Said::NoCluster)
+    }
+
+    /// Did the server refuse `INFO` to this user at the connect?
+    pub(super) fn is_info_refused(err: &GlideError) -> bool {
+        Fault::of(err).says(Said::InfoRefused)
+    }
+
     pub(super) fn of(err: &GlideError) -> Self {
         if is_malformed(err) {
             Self::Malformed
@@ -210,29 +345,25 @@ fn named_command(message: &str) -> Option<String> {
 
 /// Go `refusedForGood`.
 fn refused_for_good(code: &str) -> bool {
-    matches!(code, "NOPERM" | "WRONGTYPE" | "ERR")
+    matches!(code, NOPERM | "WRONGTYPE" | "ERR")
 }
 
 /// The [`WriteError`] of a client error: the one table of the reply codes (Go `judge`, `refusedForGood`,
 /// `readOnlyVerdict`).
 #[must_use]
 pub fn classify_write(err: &GlideError) -> WriteError {
-    match err {
-        GlideError::Request(message) | GlideError::ExecAbort(message) => {
-            match reply_code(err).as_deref() {
-                Some("READONLY") => WriteError::ReadOnly,
-                Some(code) if refused_for_good(code) => WriteError::Refused {
-                    code: code.to_owned(),
-                    command: named_command(message),
-                },
-                _ if is_read_only(message) => WriteError::ReadOnly,
-                _ => WriteError::Owed,
-            }
-        }
-        GlideError::Timeout(_) | GlideError::Connection(_) | GlideError::Closing(_) => {
-            WriteError::Lost
-        }
-        _ => WriteError::Owed,
+    match Fault::of(err) {
+        Fault::Request(reply) | Fault::Aborted(reply) => match reply.code {
+            Some(code) if code == "READONLY" => WriteError::ReadOnly,
+            Some(code) if refused_for_good(&code) => WriteError::Refused {
+                code,
+                command: named_command(err.message()),
+            },
+            _ if reply.said.contains(&Said::ReadOnly) => WriteError::ReadOnly,
+            _ => WriteError::Owed,
+        },
+        Fault::Timeout | Fault::Lost(_) | Fault::Closing => WriteError::Lost,
+        Fault::CircuitOpen | Fault::Other => WriteError::Owed,
     }
 }
 
