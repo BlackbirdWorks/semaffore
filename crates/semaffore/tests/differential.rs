@@ -2320,7 +2320,7 @@ impl Behind {
 }
 
 /// The level and message of each line the relay of `side` wrote of a failed pass or of its end.
-fn pass_lines(side: &Side) -> Vec<(String, String)> {
+fn lines_of(side: &Side, wanted: impl Fn(&str) -> bool) -> Vec<(String, String)> {
     let text = side.go.as_ref().map_or_else(
         || std::fs::read_to_string(side.dir.join("semaffore.log")).unwrap_or_default(),
         |id| {
@@ -2334,16 +2334,21 @@ fn pass_lines(side: &Side) -> Vec<(String, String)> {
             // semaphore writes its fields beside the message, this relay under `fields`
             let message = line.get("msg").or_else(|| line["fields"].get("message"))?;
             let message = message.as_str()?;
-            let of_a_pass = message.starts_with("flag source: part of the pass failed")
-                || message.starts_with("flag source: the pass failed")
-                || message == "flag source recovered";
-            of_a_pass.then(|| {
+            wanted(message).then(|| {
                 // semaphore writes the level in lower case
                 let level = line["level"].as_str().unwrap_or_default();
                 (level.to_ascii_uppercase(), message.to_owned())
             })
         })
         .collect()
+}
+
+fn pass_lines(side: &Side) -> Vec<(String, String)> {
+    lines_of(side, |message| {
+        message.starts_with("flag source: part of the pass failed")
+            || message.starts_with("flag source: the pass failed")
+            || message == "flag source recovered"
+    })
 }
 
 /// A directory that the Go image can use.
@@ -2570,6 +2575,45 @@ async fn both_relays_tell_a_failed_pass_and_its_recovery_alike() {
         behind.halt(&side);
     }
     assert_eq!(told[1], told[0]);
+}
+
+/// semaphore `noteIncomplete`: a place that could never be listed is an error, not the warning of one that was.
+#[tokio::test]
+async fn both_relays_tell_a_source_that_was_never_read_as_an_error() {
+    if without_go_image() {
+        return;
+    }
+    let mut behind = Behind::start().await;
+    put(
+        &behind.admin,
+        "sets/a.yaml",
+        "public: true\nflags: [{key: flags.yaml}]\n",
+    )
+    .await;
+    // the listing is refused; the listing works and the read of the only flag set file is refused
+    for fault in ["prefix=sets", "/diff/sets/a.yaml"] {
+        let mut told = Vec::new();
+        for go in [true, false] {
+            let dir = shared_dir();
+            let side = behind.side(dir.path(), go, ONE_SOURCE_POLLED);
+            behind.proxy.set(Fault::Refuse(fault));
+            behind.run(&side);
+            let unlisted = || {
+                lines_of(&side, |message| {
+                    message.starts_with("flag data: a flag source cannot be read")
+                        || message.starts_with("flag data: a source could not be listed")
+                        || message.starts_with("a flag source could not be listed")
+                })
+            };
+            wait_for("the refused source", String::new, async || {
+                !unlisted().is_empty()
+            })
+            .await;
+            told.push(unlisted());
+            behind.halt(&side);
+        }
+        assert_eq!(told[1], told[0], "{fault}");
+    }
 }
 
 /// Issue #250: a read past its bound is counted in `slowReads`, the last good content serves, and the late answer is

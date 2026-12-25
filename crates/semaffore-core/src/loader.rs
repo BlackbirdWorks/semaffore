@@ -160,6 +160,8 @@ fn told_as<'a>(name: &'a str, problem: &'a Problem) -> (&'a str, String) {
 
 // what the pass warns of the segments of a flag set it serves; `check` says the same words
 const UNDEFINED_SEGMENT: &str = "the rule uses a segment that is not defined: it matches nobody";
+/// semaphore `noteIncomplete`, for a place that was never read.
+const NEVER_READ: &str = "flag data: a flag source cannot be read and has never been read: the relay is not ready until it is read once (check the access of its connection)";
 const REJECTED_DEFINITIONS: &str = "dynamic segment definitions rejected: the connections cannot serve them, the others are applied";
 
 /// The flags of a file, its unknown keys, its queries, and how many flags the engine rejected.
@@ -1575,6 +1577,8 @@ pub struct Loader {
     // the clock that dates what `/info` reports
     clock: Option<Arc<dyn Clock + Send + Sync>>,
     told_listing: Vec<ListingFailure>,
+    // the never-read places whose flag set files could not be read, as last told: place, code and reason
+    told_unread: Vec<(String, &'static str, String)>,
     // set when the last flag set file read failed in the store (not: refused content, not: missing)
     set_read: SetRead,
     /// The first flag set file of the last discovery that the source could not give.
@@ -1768,6 +1772,7 @@ impl Loader {
             unlisted_entries: Vec::new(),
             clock: None,
             told_listing: Vec::new(),
+            told_unread: Vec::new(),
             set_read: SetRead::Fine,
             set_failure: None,
             unread_files: None,
@@ -4911,13 +4916,56 @@ impl Loader {
         handle
     }
 
-    /// Tell of the listings that failed, when they changed.
+    /// Tell of the listings that failed, when they changed. A place that was never read is an error, any other a
+    /// warning (semaphore `noteIncomplete`).
     fn tell_listing_failures(&mut self) {
         if self.listing_failures != self.told_listing {
-            for (connection, text) in &self.listing_failures {
-                tracing::warn!(connection = %connection, error = %text, "a flag source could not be listed, its flag sets stay as they are");
+            for (index, (connection, text)) in self.listing_failures.iter().enumerate() {
+                match self
+                    .unlisted
+                    .get(index)
+                    .filter(|place| self.never_read(&place.source))
+                {
+                    Some(place) => {
+                        tracing::error!(source = %place.source, reason = place.code, detail = %text, "{NEVER_READ}");
+                    }
+                    None => {
+                        tracing::warn!(connection = %connection, error = %text, "a flag source could not be listed, its flag sets stay as they are");
+                    }
+                }
             }
             self.told_listing.clone_from(&self.listing_failures);
+        }
+        self.tell_never_read_files();
+    }
+
+    fn never_read(&self, source: &str) -> bool {
+        self.cfg
+            .set_sources
+            .iter()
+            .zip(&self.spec_read)
+            .any(|(spec, read)| !read && source == format!("{}/{}", spec.connection, spec.prefix))
+    }
+
+    /// semaphore `unreadOf`: a never-read place that was listed and of whose flag set files none could be read.
+    fn tell_never_read_files(&mut self) {
+        let unread: Vec<(String, &'static str, String)> = self
+            .cfg
+            .set_sources
+            .iter()
+            .zip(&self.spec_read)
+            .filter(|(_, read)| !**read)
+            .filter_map(|(spec, _)| {
+                let files = self.unread_files.as_ref()?;
+                let source = format!("{}/{}", spec.connection, spec.prefix);
+                Some((source, files.code, files.reason.clone()))
+            })
+            .collect();
+        if unread != self.told_unread {
+            for (source, code, reason) in &unread {
+                tracing::error!(source = %source, reason = code, detail = %format_args!("no flag set file of the place could be read: {reason}"), "{NEVER_READ}");
+            }
+            self.told_unread = unread;
         }
     }
 
