@@ -81,6 +81,8 @@ struct Reading<'t> {
     bound: usize,
     cut: bool,
     stand_in: bool,
+    /// The lists that stand below a merge key, among those the reading added.
+    merged: BTreeSet<Id>,
     /// Where `root` is in the schema of the document.
     at: At,
 }
@@ -226,6 +228,7 @@ impl<'t> Reading<'t> {
             probes: 0,
             cut: false,
             stand_in: false,
+            merged: BTreeSet::new(),
             at: At::Free,
         }
     }
@@ -387,6 +390,40 @@ impl<'t> Reading<'t> {
         self.push(fault);
     }
 
+    /// The path of `item` of `into`, below `path`, as it may be told, and where that is in the schema: the path stops
+    /// above a key that is not told. A merge key, and a place in its list, are no part of it: what they hold is of the
+    /// mapping they are merged into.
+    fn here_of(&self, (path, at): (&str, At), into: Id, item: &Item) -> (String, At) {
+        let below = at.below(
+            item.key
+                .as_ref()
+                .map_or(schema::Step::Item, |(name, _)| schema::Step::Key(name)),
+        );
+        if matches!(below, At::Cut)
+            || is_merge(item)
+            || (item.key.is_none() && self.merged.contains(&into))
+        {
+            return (path.to_owned(), below);
+        }
+        // names of the bootstrap file can hold a secret
+        let here = match &item.key {
+            Some((key, _)) => {
+                let name = if self.tree.bootstrap {
+                    shown_key(key)
+                } else {
+                    key.clone()
+                };
+                if path.is_empty() {
+                    name
+                } else {
+                    format!("{path}.{name}")
+                }
+            }
+            None => format!("{path}[{}]", item.at),
+        };
+        (here, below)
+    }
+
     fn items(&self, original: Id, kinds: &[&str]) -> Vec<Item> {
         match self.tree.nodes.get(original) {
             Some(Node::Seq(items, _)) => items
@@ -489,8 +526,9 @@ impl<'t> Reading<'t> {
     ) {
         let holds = |tree: &Tree, key: Id| matches!(tree.nodes.get(into), Some(Node::Map(pairs, _)) if pairs.iter().any(|(k, _)| *k == key));
         let kinds = at.kinds();
-        // the places of a list below a cut path would be taken for those of the setting it stands below
-        let placed = !matches!(at, At::Cut);
+        // the places of a list below a cut path, or below a merge key, would be taken for those of the setting it
+        // stands below
+        let placed = !matches!(at, At::Cut) && !self.merged.contains(&into);
         let items: Vec<Item> = self
             .items(original, kinds)
             .into_iter()
@@ -547,7 +585,7 @@ impl<'t> Reading<'t> {
                 if let Some(fault) = self.refuses::<T>() {
                     self.take_back(into, item);
                     good.retain(|(kept, _)| kept.at != item.at);
-                    let (here, below) = here_of((path, at), item, self.tree.bootstrap);
+                    let (here, below) = self.here_of((path, at), into, item);
                     let node = item.key.as_ref().map_or(item.value, |(_, key)| *key);
                     self.tell_field(Some(fault), (&here, below), node);
                     self.lost.push(here);
@@ -569,7 +607,7 @@ impl<'t> Reading<'t> {
         (path, at): (&str, At),
         depth: usize,
     ) -> Option<Id> {
-        let (here, below) = here_of((path, at), item, self.tree.bootstrap);
+        let (here, below) = self.here_of((path, at), into, item);
         // a field that no value written here gives is told at the end, not held against this one
         let taken = |probe: &Probe<T>| {
             probe
@@ -579,6 +617,9 @@ impl<'t> Reading<'t> {
         };
         let value = self.tree.target(item.value);
         if let Some(shell) = self.shell(value, below.kinds()) {
+            if is_merge(item) && matches!(self.tree.nodes.get(shell), Some(Node::Seq(..))) {
+                self.merged.insert(shell);
+            }
             self.put(into, item, shell);
             let probe: Probe<T> = self.probe(false);
             if probe.refused.is_none() {
@@ -638,34 +679,12 @@ impl<'t> Reading<'t> {
     }
 }
 
+fn is_merge(item: &Item) -> bool {
+    item.key.as_ref().is_some_and(|(name, _)| name == "<<")
+}
+
 fn says_kind(item: &Item, kinds: &[&str]) -> bool {
     item.key
         .as_ref()
         .is_some_and(|(name, _)| kinds.contains(&name.as_str()))
-}
-
-/// The path of `item` below `path` as it may be told, and where that is in the schema: the path stops above a key that
-/// is not told.
-fn here_of((path, at): (&str, At), item: &Item, hidden: bool) -> (String, At) {
-    let below = at.below(
-        item.key
-            .as_ref()
-            .map_or(schema::Step::Item, |(name, _)| schema::Step::Key(name)),
-    );
-    if matches!(below, At::Cut) {
-        return (path.to_owned(), below);
-    }
-    // names of the bootstrap file can hold a secret
-    let here = match &item.key {
-        Some((key, _)) => {
-            let name = if hidden { shown_key(key) } else { key.clone() };
-            if path.is_empty() {
-                name
-            } else {
-                format!("{path}.{name}")
-            }
-        }
-        None => format!("{path}[{}]", item.at),
-    };
-    (here, below)
 }

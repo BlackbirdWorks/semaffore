@@ -319,6 +319,23 @@ fn unread_connection(lost: &[String], name: &str) -> bool {
     lost.iter().any(|at| at == "connections" || *at == path)
 }
 
+/// Is `connections`, or an entry of it, not read? A value that is lost below an entry that reads is none.
+fn unread_entry(lost: &[String], bootstrap: &Bootstrap) -> bool {
+    let field_of_one_that_reads = |entry: &str| {
+        bootstrap.connections.keys().any(|name| {
+            entry
+                .strip_prefix(name.as_str())
+                .is_some_and(|rest| rest.starts_with('.'))
+        })
+    };
+    lost.iter().any(|at| {
+        at == "connections"
+            || at
+                .strip_prefix("connections.")
+                .is_some_and(|entry| !field_of_one_that_reads(entry))
+    })
+}
+
 /// What of a refused bootstrap file files can be read by: the sources on a declared connection, with a usable prefix;
 /// and the places of those whose connection is not read.
 fn readable(checked: &Checked, part: &Bootstrap) -> (Bootstrap, Vec<String>) {
@@ -516,6 +533,15 @@ fn folders(
         .map(|(name, _)| name)
         .collect();
     if let Some(folder) = &arguments.folder {
+        // a connection that does not read is missing here, so the one that is left is not known to be the only one
+        if unread_entry(lost, bootstrap) {
+            return Err((
+                Severity::Warning,
+                "not checked: the files of the folder: not every entry of connections is read; give each flag \
+                 connection its folder with --connection-folder NAME=FOLDER"
+                    .to_owned(),
+            ));
+        }
         return match flag_connections.as_slice() {
             [] => Ok(BTreeMap::new()),
             [only] => Ok(BTreeMap::from([((*only).clone(), folder.clone())])),

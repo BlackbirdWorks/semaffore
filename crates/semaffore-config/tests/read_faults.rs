@@ -209,3 +209,11 @@ fn a_tls_source_conflict_stands_beside_refused_files() {
         "{checked:?}"
     );
 }
+
+/// A value refused below a merge key, or below a list of them, is named as the field of the mapping it is merged into.
+#[test]
+fn a_value_refused_below_a_merge_key_is_named_without_it() {
+    let flags = "f: &f\n  variations: {a: 1}\n  defaultRule: [a]\ng:\n  <<: *f\nh:\n  <<: [*f]\n";
+    let (_, _, lost) = Flags::read_each(flags);
+    assert_eq!(lost, ["f.defaultRule", "g.defaultRule", "h.defaultRule"]);
+}

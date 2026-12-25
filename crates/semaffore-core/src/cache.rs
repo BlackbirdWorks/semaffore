@@ -3,6 +3,7 @@
 //! The flag sets the relay serves are saved after they changed and
 //! restored before the first pass, so a restart serves the last content while a source is down.
 
+use std::collections::HashMap;
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
@@ -155,11 +156,12 @@ struct Backoff {
 }
 
 impl Backoff {
-    /// `urgent`: the copy that is kept must be replaced, so only content that no try can save is held back.
-    fn holds(&self, content: &[Arc<SetRecord>], urgent: bool) -> bool {
+    /// `urgent`: the copy that is kept must be replaced, so only content that no try can save is held back. It is asked
+    /// only after a save has failed.
+    fn holds(&self, content: &[Arc<SetRecord>], urgent: impl FnOnce() -> bool) -> bool {
         self.failures > 0
             && self.content == content
-            && (self.hopeless || (self.left > 0 && !urgent))
+            && (self.hopeless || (self.left > 0 && !urgent()))
     }
 
     /// The first retry is at the next pass, then 1, 3, 7 passes go by, up to one try in [`MOST_PASSES`].
@@ -181,8 +183,12 @@ impl Backoff {
 
 /// Does `saved` accept a request for a flag set, by an API key or without one, that `now` does not?
 fn holds_removed_key(saved: &[Arc<SetRecord>], now: &[Arc<SetRecord>]) -> bool {
+    let mut by_id = HashMap::with_capacity(now.len());
+    for set in now {
+        by_id.entry(set.id.as_str()).or_insert(set);
+    }
     saved.iter().any(|old| {
-        let kept = now.iter().find(|set| set.id == old.id);
+        let kept = by_id.get(old.id.as_str());
         // no keys: the flag set is public
         let closed = old.api_keys.is_empty() && kept.is_none_or(|set| !set.api_keys.is_empty());
         closed
@@ -229,7 +235,7 @@ pub(crate) async fn run_writer(
             .filter_map(|set| set.record.clone())
             .collect();
         // the stop writes the last state, whatever came before
-        if now != saved && (stopping || !backoff.holds(&now, holds_removed_key(&saved, &now))) {
+        if now != saved && (stopping || !backoff.holds(&now, || holds_removed_key(&saved, &now))) {
             // as every background task: a panic is told and the writer goes on (the next try may work)
             let worked = AssertUnwindSafe(async { cache.save(&now).await })
                 .catch_unwind()

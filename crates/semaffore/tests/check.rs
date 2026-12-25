@@ -2327,6 +2327,63 @@ fn check_tells_the_fault_the_start_stops_at() {
 
 const WHOLE_CASES: &[Whole] = &[
     Whole {
+        name: "the positional folder is no connection's when an entry of connections is not read",
+        files: &[
+            (
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  a: {type: [1], path: .}\n  b: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: a, prefix: flagsets/}\n    - {connection: b, prefix: other/}\n",
+            ),
+            (
+                "other/b.yaml",
+                "public: true\nflags:\n  - key: missing.yaml\n",
+            ),
+        ],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: yaml: connections.a.type: invalid value, expected variant identifier at line 3 column 13",
+            "warning: bootstrap.yaml: not checked: connections.a: it is not read, so nothing that goes through it is checked",
+            "warning: bootstrap.yaml: not checked: flagSets.sources[0]: the files it names are not read, for its connection is not read",
+            "warning: bootstrap.yaml: not checked: the files of the folder: not every entry of connections is read; give each flag connection its folder with --connection-folder NAME=FOLDER",
+        ],
+    },
+    Whole {
+        name: "a refused mode below a merge key of a segment definition",
+        files: &[
+            (
+                "flagsets/a.yaml",
+                "public: true\nflags:\n  - key: flags/a.yaml\nsegments:\n  - key: flags/s.yaml\n",
+            ),
+            (
+                "flags/a.yaml",
+                "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+            ),
+            (
+                "flags/s.yaml",
+                "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - &b {name: a, connection: control, mode: sometimes, layout: keys}\n  - {<<: *b, name: c}\n  - {<<: [*b], name: d}\n",
+            ),
+        ],
+        want: &[
+            "error: flags/s.yaml: line 4: segments[0].connection: the connection cannot serve this definition",
+            "error: flags/s.yaml: line 4: segments[1].connection: the connection cannot serve this definition",
+            "error: flags/s.yaml: line 4: segments[2].connection: the connection cannot serve this definition",
+            "error: flags/s.yaml: segments[0].mode: decode error at line 4 (named by flagsets/a.yaml)",
+            "error: flags/s.yaml: segments[1].mode: decode error at line 4 (named by flagsets/a.yaml)",
+            "error: flags/s.yaml: segments[2].mode: decode error at line 4 (named by flagsets/a.yaml)",
+        ],
+    },
+    Whole {
+        name: "a refused connection below a merge key of a set file entry",
+        files: &[(
+            "flagsets/a.yaml",
+            "public: true\nflags:\n  - &d {connection: [x], key: a.yaml}\n  - {<<: *d, key: b.yaml}\n  - {<<: [*d], key: c.yaml}\n",
+        )],
+        want: &[
+            "error: control/flagsets/a.yaml: yaml: flags[0].connection: invalid value, expected a string at line 3 column 21",
+            "warning: control/flagsets/a.yaml: not checked: flags[0]: the files it names are not read, for its connection is not read",
+            "warning: control/flagsets/a.yaml: not checked: flags[1]: the files it names are not read, for its connection is not read",
+            "warning: control/flagsets/a.yaml: not checked: flags[2]: the files it names are not read, for its connection is not read",
+        ],
+    },
+    Whole {
         name: "a member id written twice in a segments file is not named",
         files: &[
             (
@@ -2537,9 +2594,9 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  control: {type: file, path: .}\n  vk: {type: [1]}\nexporters:\n  x: {kind: valkey, connection: vk, eventType: usage}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\n",
         )],
         want: &[
+            "warning: bootstrap.yaml: not checked: the files of the folder: not every entry of connections is read; give each flag connection its folder with --connection-folder NAME=FOLDER",
             "error: bootstrap.yaml: bootstrap file: yaml: connections.vk.type: invalid value, expected variant identifier at line 4 column 14",
             "warning: bootstrap.yaml: not checked: connections.vk: it is not read, so nothing that goes through it is checked",
-            "warning: bootstrap: no flag set file was found under flagSets.sources",
         ],
     },
     Whole {
@@ -3010,6 +3067,7 @@ const WHOLE_CASES: &[Whole] = &[
             ("flags/a.yaml", "f:\n  variations: {a: 1}\n"),
         ],
         want: &[
+            "warning: bootstrap.yaml: not checked: the files of the folder: not every entry of connections is read; give each flag connection its folder with --connection-folder NAME=FOLDER",
             "error: bootstrap.yaml: bootstrap file: flagSets.jitter: expected a number from 0 up to, not including, 1 (line 5)",
             "error: bootstrap.yaml: bootstrap file: yaml: connections.control.type: invalid value, expected one of `file`, `s3`, `valkey`, `azureBlobStorage`, `bitbucket`, `dynamodb`, `github`, `gitlab`, `googleStorage`, `http`, `kinesis`, `kubernetesConfigMap`, `mongodb`, `postgresql`, `redis`, `redshift`, `sqs` at line 3 column 19",
             "warning: bootstrap.yaml: not checked: connections.control: it is not read, so nothing that goes through it is checked",
