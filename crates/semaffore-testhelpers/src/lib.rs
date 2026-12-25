@@ -107,6 +107,7 @@ pub struct MemoryStore {
     refused: Mutex<HashSet<String>>,
     calls: AtomicU64,
     set_reads: AtomicU64,
+    set_answers: AtomicU64,
     commands: Mutex<Vec<Command>>,
     inits: Mutex<VecDeque<Option<Result<(), InitError>>>>,
     init_plans: Mutex<Vec<ProbePlan>>,
@@ -257,6 +258,13 @@ impl MemoryStore {
         self.set_reads.load(Ordering::SeqCst)
     }
 
+    /// The number of reads of a whole set that were answered, failed ones included: a read counted by
+    /// [`MemoryStore::set_reads`] may still be on its way.
+    #[must_use]
+    pub fn set_answers(&self) -> u64 {
+        self.set_answers.load(Ordering::SeqCst)
+    }
+
     /// Every command received by lookup round trips, in order.
     #[must_use]
     pub fn commands(&self) -> Vec<Command> {
@@ -347,13 +355,15 @@ impl Store for MemoryStore {
             if self.hangs.load(Ordering::SeqCst) {
                 std::future::pending::<()>().await;
             }
-            if self.down.load(Ordering::SeqCst) {
-                return Err(StoreError::Unavailable);
-            }
-            if self.wrong_type.load(Ordering::SeqCst) {
-                return Err(StoreError::WrongType);
-            }
-            Ok(lock(&self.sets).get(key).cloned())
+            let answer = if self.down.load(Ordering::SeqCst) {
+                Err(StoreError::Unavailable)
+            } else if self.wrong_type.load(Ordering::SeqCst) {
+                Err(StoreError::WrongType)
+            } else {
+                Ok(lock(&self.sets).get(key).cloned())
+            };
+            self.set_answers.fetch_add(1, Ordering::SeqCst);
+            answer
         })
     }
 
