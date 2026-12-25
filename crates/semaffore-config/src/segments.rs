@@ -258,10 +258,15 @@ fn broken_rules(index: usize, seg: &SegmentDefinition, cap: usize) -> Broken {
         );
     }
     match (&seg.connection, &seg.members) {
-        (Some(_), Some(_)) => broken.add(
-            path,
-            "has both a connection (dynamic) and members (static): give one",
-        ),
+        (Some(_), Some(members)) => {
+            broken.add(
+                path.clone(),
+                "has both a connection (dynamic) and members (static): give one",
+            );
+            // the values are judged whichever of the two is taken out
+            validate_members(&mut broken, &path, members);
+            validate_dynamic(&mut broken, &path, seg);
+        }
         (None, None) => broken.add(
             path,
             "needs a connection (dynamic segment) or members (static segment)",
@@ -390,6 +395,11 @@ fn validate_static(broken: &mut Broken, path: &str, seg: &SegmentDefinition, mem
             );
         }
     }
+    validate_members(broken, path, members);
+}
+
+/// The rules of the members themselves, whatever else the definition holds.
+fn validate_members(broken: &mut Broken, path: &str, members: &[String]) {
     if members.len() > MAX_MEMBERS {
         // not walked, as semaphore: each member would be kept to find duplicates
         broken.add(format!("{path}.members"), "too many members");

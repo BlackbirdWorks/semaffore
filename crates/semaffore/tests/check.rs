@@ -2243,6 +2243,28 @@ fn check_tells_the_fault_the_start_stops_at() {
 fn whole_cases() -> Vec<Whole> {
     vec![
         Whole {
+            name: "a set file entry and a segment definition with two kinds at once hide no other fault",
+            files: &[
+                (
+                    "flagsets/a.yaml",
+                    "public: true\nflags:\n  - {key: /x.yaml, prefix: ../y}\nsegments:\n  - key: flags/s.yaml\n",
+                ),
+                (
+                    "flags/s.yaml",
+                    "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: q, connection: main, members: [a, a], version: {interval: '5s'}}\n",
+                ),
+            ],
+            want: &[
+                "error: control/flagsets/a.yaml: flags: each entry sets exactly one of key and prefix",
+                "error: control/flagsets/a.yaml: line 3: flags[0]: a key or prefix must not hold a . or .. element",
+                "error: control/flagsets/a.yaml: line 3: flags[0]: a key or prefix must not start with a slash",
+                "error: control/flagsets/a.yaml: line 3: flags[0]: each entry sets exactly one of key and prefix",
+                "error: flags/s.yaml: line 4: segments[0].members[1]: is a duplicate of an earlier member (named by flagsets/a.yaml)",
+                "error: flags/s.yaml: line 4: segments[0].version.interval: needs a key (named by flagsets/a.yaml)",
+                "error: flags/s.yaml: line 4: segments[0]: has both a connection (dynamic) and members (static): give one (named by flagsets/a.yaml)",
+            ],
+        },
+        Whole {
             name: "a null and a refused rule move no later place",
             files: &[
                 (

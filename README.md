@@ -531,26 +531,33 @@ the rest is still judged, and each broken rule has its key path and, where the f
 field knows is named as semaphore names it, so do not write a secret where a key name belongs. Control characters from
 a file are shown escaped. The `SEMAPHORE_*` overrides apply as at a start.
 
-The bootstrap file is read by the same rules as at a start, with the same words. Every value that does not decode and
-every required field that is missing is told, and beside them every broken rule of what does decode, the rules of the
-listeners, connections and usage exporter that only the wiring knows among them. The flag files are checked with what
-reads of the file. What needs a secret, a store or a file of the relay's host is not checked and is named in a
-`not checked:` warning. A start can also still fail on a listen address that cannot be bound or a store that does not
-answer.
+The bootstrap file is judged by the same rules as at a start, with the same words. A file the start refuses is read
+field by field: a refused value, an unknown key or a repeated key costs only its own field, so every other field and
+list element is still read and judged, with the place it has in the file. Every value that does not decode and every
+required field that is missing is told, and beside them every broken rule of what does decode, the rules of the
+listeners, connections and usage exporter that only the wiring knows among them, and the warnings. The flag files are
+checked with what reads of the file. What could not be checked for a fault elsewhere, and what needs a secret, a store
+or a file of the relay's host, is named in a `not checked:` warning. A start can also still fail on a listen address
+that cannot be bound or a store that does not answer.
 
-A flag with a value that does not decode is judged by the rules all the same, and so are the key settings of a flag set
-file whose `apiKeys` or `public` does not decode. No rule is told of a value that is not read.
+Flags, segment definitions and the key settings of a flag set file are judged in the same way: a value that does not
+decode hides no rule of the values beside it, and no rule is told of a value that is not read.
 
 Some findings have no line: one about a whole file or place (it cannot be read or listed, is not text, is over a
 bound), about something the file does not write, about an admin key that a flag set also has, and a warning. The
-warnings about segment names (defined twice, used but not defined) are told for flag sets that are built.
+warning about a segment that is used and not defined is told for flag sets that are built.
 
-What `check` does not tell:
+What `check` does not tell until something else is mended:
 
 - At most 20 faults and 20 broken rules of one flag, definition or file are told (of a flag set file, its flag set
   rules together), 20 repeated keys and 20 unknown keys of a file; a line says when there are more.
 - A file that the YAML parser cannot read (a syntax error, a second document, a file too deep or too large) has that
   one fault, with a line only when the parser gives one.
+- A connection or exporter whose `type` or `kind` is missing or does not read: its other settings have no meaning
+  without it, and only its name is judged.
+- A flag without any variation: the names that its rules use are not judged.
+- A segment definition with both a `connection` and `members`: the rules of either kind of segment are not run.
+- A flag set file entry with both or neither of `key` and `prefix` has that one problem.
 
 | exit code | meaning |
 |---|---|
