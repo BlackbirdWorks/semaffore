@@ -290,6 +290,7 @@ async fn broken() -> &'static str {
 async fn a_server_error_in_a_traced_request() {
     let sink = Sink::default();
     let subscriber = tracing_subscriber::fmt()
+        .fmt_fields(tracing_subscriber::fmt::format::JsonFields::new())
         .event_format(LogLine::new(LogFormat::Json, Arc::new(FixedClock::epoch())))
         .with_writer(sink.clone())
         .finish();
@@ -350,6 +351,7 @@ async fn a_server_error_in_a_traced_request() {
 /// Lines of `level` and up, as the relay writes them, into `sink`.
 fn lines_of(sink: &Sink, level: tracing::Level) -> impl tracing::Subscriber + Send + Sync + use<> {
     tracing_subscriber::fmt()
+        .fmt_fields(tracing_subscriber::fmt::format::JsonFields::new())
         .event_format(LogLine::new(LogFormat::Json, Arc::new(FixedClock::epoch())))
         .with_max_level(level)
         .with_writer(sink.clone())

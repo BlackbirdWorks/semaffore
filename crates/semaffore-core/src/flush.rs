@@ -6,6 +6,7 @@
 //! wait until the endpoint accepts writes), the retry settings of the exporter entry (`retry`, `onExhausted`: keep or
 //! drop) and the drain at shutdown (one last flush inside `drainTimeout`).
 
+use tracing::Instrument;
 use crate::trace::{self, Component, SharedTracer};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
@@ -593,7 +594,10 @@ impl Flusher {
         }
         // the lines of this flush carry the IDs of its span
         let link = span.trace().link();
-        let failed = trace::InSpan::new(link, self.flush_once(waiter, &mut span)).await;
+        let failed = self
+            .flush_once(waiter, &mut span)
+            .instrument(trace::ids_span(link))
+            .await;
         self.last_failed.store(failed, Ordering::Relaxed);
         self.panicked.store(false, Ordering::Relaxed);
         span.finish(failed);

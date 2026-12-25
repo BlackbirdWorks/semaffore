@@ -10,7 +10,6 @@ use semaffore_core::flush::{FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted
 use semaffore_core::source::BoxFuture;
 use semaffore_core::trace::{
     Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanKind, SpanLink, Trace, Tracer,
-    current_span,
 };
 use semaffore_core::usage::{
     AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
@@ -1162,11 +1161,11 @@ impl Parent for Linked {
     }
 }
 
-/// A sink that notes the span it is written in, after it has been suspended once.
+/// A sink that logs a line after it has been suspended once.
 #[derive(Default)]
-struct InWhichSpan(Mutex<Vec<Option<SpanLink>>>);
+struct Logging;
 
-impl UsageSink for InWhichSpan {
+impl UsageSink for Logging {
     fn kind(&self) -> &'static str {
         "valkey"
     }
@@ -1178,26 +1177,57 @@ impl UsageSink for InWhichSpan {
     ) -> BoxFuture<'a, Result<(), UsageError>> {
         Box::pin(async move {
             tokio::task::yield_now().await;
-            self.0.lock().unwrap().push(current_span());
+            tracing::warn!("in the sink");
             Ok(())
         })
     }
 }
 
-/// Go logs the lines of a pass with the context of its root span: the lines of a flush carry the IDs of the flush.
+#[derive(Clone, Default)]
+struct Written(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Written {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Go logs the lines of a pass with the context of its root span: the lines of a flush are inside the IDs of the flush.
 #[tokio::test]
 async fn a_flush_runs_inside_its_own_span() {
+    let written = Written::default();
+    let writer = written.clone();
+    let _default = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
     let ledger = Arc::new(UsageLedger::new());
-    let sink = Arc::new(InWhichSpan::default());
     let flusher = Flusher::new(
         "usage",
         Arc::clone(&ledger),
-        Arc::<InWhichSpan>::clone(&sink),
+        Arc::new(Logging),
         FlushSettings::default(),
     );
     flusher.set_tracer(Arc::new(Watch::default()));
     count(&ledger, "tenant", "a", 10);
     flusher.flush(&ManualWaiter::new()).await;
-    assert_eq!(*sink.0.lock().unwrap(), [SpanLink::new(PASS.0, PASS.1, 1)]);
-    assert_eq!(current_span(), None);
+    tracing::warn!("after the flush");
+    let text = String::from_utf8(written.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let link = SpanLink::new(PASS.0, PASS.1, 1).unwrap();
+    let ids = format!(
+        "trace_id={:032x} span_id={:016x}",
+        u128::from_be_bytes(link.trace_id()),
+        u64::from_be_bytes(link.span_id())
+    );
+    assert_eq!(lines.len(), 2, "{text}");
+    assert!(lines[0].contains("in the sink") && lines[0].contains(&ids), "{text}");
+    assert!(!lines[1].contains("trace_id"), "{text}");
 }

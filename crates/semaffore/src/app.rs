@@ -12,6 +12,7 @@ use std::time::Duration;
 use crate::describe;
 
 use crate::logline::LogLine;
+use tracing_subscriber::fmt::format::JsonFields;
 use crate::reload::{ReloadFile, ReloadTarget, Reloader};
 use crate::signals::{Drain, Signals, spawn_signals};
 use crate::wire::{Parts, WireError, check_roots, from_bootstrap, offline_rules, with_cache};
@@ -202,6 +203,7 @@ fn logging(bootstrap: &Bootstrap) {
     let _ = tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
+                .fmt_fields(JsonFields::new())
                 .event_format(LogLine::new(format, Arc::new(WallClock)))
                 .with_writer(io::stderr)
                 .with_filter(log_filter(level)),

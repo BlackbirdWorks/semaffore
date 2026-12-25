@@ -8,16 +8,19 @@ use std::fmt;
 use std::sync::Arc;
 
 use semaffore_config::LogFormat;
-use semaffore_core::trace::current_span;
+use semaffore_core::trace::IDS_SPAN;
 use semaffore_eval::Clock;
+use serde::Deserialize;
 use serde_json::Value;
 use tracing::field::{Field, Visit};
 use tracing::{Event, Level, Subscriber};
 use tracing_subscriber::fmt::format::Writer;
-use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields};
+use tracing_subscriber::fmt::{FmtContext, FormatEvent, FormatFields, FormattedFields};
 use tracing_subscriber::registry::LookupSpan;
 
 /// The formatter of the relay's log lines.
+///
+/// The subscriber must format span fields with `JsonFields` (`fmt_fields`): the IDs are read back from them.
 pub struct LogLine {
     format: LogFormat,
     clock: Arc<dyn Clock + Send + Sync>,
@@ -42,7 +45,10 @@ impl LogLine {
     /// use semaffore_testhelpers::FixedClock;
     ///
     /// let lines = LogLine::new(LogFormat::Json, Arc::new(FixedClock::epoch()));
-    /// let _subscriber = tracing_subscriber::fmt().event_format(lines).finish();
+    /// let _subscriber = tracing_subscriber::fmt()
+    ///     .fmt_fields(tracing_subscriber::fmt::format::JsonFields::new())
+    ///     .event_format(lines)
+    ///     .finish();
     /// ```
     #[must_use]
     pub fn new(format: LogFormat, clock: Arc<dyn Clock + Send + Sync>) -> Self {
@@ -92,6 +98,13 @@ impl Visit for Fields {
     }
 }
 
+/// The fields of an [`IDS_SPAN`] span.
+#[derive(Deserialize)]
+struct Ids {
+    trace_id: String,
+    span_id: String,
+}
+
 const fn level_name(level: Level) -> &'static str {
     match level {
         Level::ERROR => "error",
@@ -130,7 +143,7 @@ where
 {
     fn format_event(
         &self,
-        _: &FmtContext<'_, S, N>,
+        context: &FmtContext<'_, S, N>,
         mut writer: Writer<'_>,
         event: &Event<'_>,
     ) -> fmt::Result {
@@ -152,16 +165,21 @@ where
                 Value::from(format!("{site}:{}", metadata.line().unwrap_or(0))),
             )
         });
-        let span = current_span().map(|link| {
+        // the nearest span of the line that carries IDs
+        let ids = context.event_scope().and_then(|mut scope| {
+            scope.find_map(|span| {
+                if span.name() != IDS_SPAN {
+                    return None;
+                }
+                let extensions = span.extensions();
+                let fields = extensions.get::<FormattedFields<N>>()?;
+                serde_json::from_str::<Ids>(&fields.fields).ok()
+            })
+        });
+        let span = ids.map(|ids| {
             [
-                (
-                    "trace_id",
-                    Value::from(format!("{:032x}", u128::from_be_bytes(link.trace_id()))),
-                ),
-                (
-                    "span_id",
-                    Value::from(format!("{:016x}", u64::from_be_bytes(link.span_id()))),
-                ),
+                ("trace_id", Value::from(ids.trace_id)),
+                ("span_id", Value::from(ids.span_id)),
             ]
         });
         let text = matches!(self.format, LogFormat::Text);

@@ -685,92 +685,29 @@ impl Drop for BackgroundSpan {
     }
 }
 
-thread_local! {
-    static CURRENT: std::cell::Cell<Option<SpanLink>> = const { std::cell::Cell::new(None) };
-}
+/// The name of the `tracing` span that [`ids_span`] makes.
+pub const IDS_SPAN: &str = "trace_ids";
 
-/// The span of the request that the calling thread is running.
+/// The `tracing` span that gives the log lines of a request, a flush or a check their `trace_id` and `span_id` (Go takes
+/// them from the context of the line). [`tracing::Span::none`] without a link.
 ///
-/// It is for the `trace_id` and `span_id` of a log line (Go takes them from the context of the line). Spans are passed
-/// explicitly everywhere else; a log line has no parameter to carry them in.
+/// It is for log lines only: spans of a trace are passed explicitly (see [`Trace`]). A future is run in it with
+/// `tracing::Instrument`, which enters it for each poll and for the drop.
+///
+/// ```
+/// use semaffore_core::trace::{SpanLink, ids_span};
+///
+/// assert!(ids_span(None).is_none());
+/// let _span = ids_span(SpanLink::new([1; 16], [2; 8], 1));
+/// ```
 #[must_use]
-pub fn current_span() -> Option<SpanLink> {
-    CURRENT.with(std::cell::Cell::get)
-}
-
-/// Run `work` with `link` as the [`current_span`] of this thread.
-///
-/// The earlier one is back afterwards, also on a panic.
-/// It is for synchronous work: a future moves between threads at each await, so it is run with [`InSpan`].
-///
-/// ```
-/// use semaffore_core::trace::{SpanLink, current_span, within_span};
-///
-/// let link = SpanLink::new([1; 16], [2; 8], 1);
-/// assert_eq!(within_span(link, current_span), link);
-/// assert_eq!(current_span(), None);
-/// ```
-pub fn within_span<T>(link: Option<SpanLink>, work: impl FnOnce() -> T) -> T {
-    struct Restore(Option<SpanLink>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            CURRENT.with(|current| current.set(self.0));
-        }
-    }
-    let _restore = Restore(CURRENT.with(|current| current.replace(link)));
-    work()
-}
-
-/// A future that runs inside a span, as `tracing::Instrument` does for a `tracing` span.
-///
-/// The span is the [`current_span`] while the future is polled and while it is dropped, and at no other time.
-///
-/// ```
-/// use semaffore_core::trace::{InSpan, SpanLink, current_span};
-///
-/// # let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
-/// let link = SpanLink::new([1; 16], [2; 8], 1);
-/// let seen = runtime.block_on(InSpan::new(link, async { current_span() }));
-/// assert_eq!(seen, link);
-/// assert_eq!(current_span(), None);
-/// ```
-#[derive(Debug)]
-#[must_use = "a future does nothing unless it is polled"]
-pub struct InSpan<F> {
-    link: Option<SpanLink>,
-    // boxed so that no pin projection is needed; `None` only while dropping
-    future: Option<std::pin::Pin<Box<F>>>,
-}
-
-impl<F: Future> InSpan<F> {
-    /// `future` inside the span of `link`.
-    pub fn new(link: Option<SpanLink>, future: F) -> Self {
-        Self {
-            link,
-            future: Some(Box::pin(future)),
-        }
-    }
-}
-
-impl<F: Future> Future for InSpan<F> {
-    type Output = F::Output;
-
-    fn poll(
-        mut self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<F::Output> {
-        let link = self.link;
-        self.future
-            .as_mut()
-            .map_or(std::task::Poll::Pending, |future| {
-                within_span(link, || future.as_mut().poll(cx))
-            })
-    }
-}
-
-impl<F> Drop for InSpan<F> {
-    fn drop(&mut self) {
-        let future = self.future.take();
-        within_span(self.link, || drop(future));
-    }
+pub fn ids_span(link: Option<SpanLink>) -> tracing::Span {
+    link.map_or_else(tracing::Span::none, |link| {
+        // at `error`, so that every log level keeps it
+        tracing::error_span!(
+            "trace_ids",
+            trace_id = format_args!("{:032x}", u128::from_be_bytes(link.trace_id())),
+            span_id = format_args!("{:016x}", u64::from_be_bytes(link.span_id())),
+        )
+    })
 }

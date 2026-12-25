@@ -26,7 +26,8 @@ use tokio::task::JoinSet;
 use crate::poll::Waiter;
 use crate::ratelimit::Elapsed;
 use crate::source::BoxFuture;
-use crate::trace::{BackgroundSpan, Component, InSpan, SharedTracer, SpanLink};
+use crate::trace::{BackgroundSpan, Component, SharedTracer, SpanLink, ids_span};
+use tracing::Instrument;
 
 /// Why a requested check gave no answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -576,7 +577,10 @@ impl Job {
         });
         let cause = span.as_ref().and_then(|span| span.trace().link());
         // the lines of this check carry the IDs of its span
-        let checking = InSpan::new(cause, self.places.refresh_for(names, cause));
+        let checking = self
+            .places
+            .refresh_for(names, cause)
+            .instrument(ids_span(cause));
         let ok = tokio::select! {
             done = checking => done.is_ok(),
             () = self.timer.wait(self.bound) => false,
