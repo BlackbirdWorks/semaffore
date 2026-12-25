@@ -325,11 +325,10 @@ async fn waiting(lane: &mut ChangeLane) -> Result<Vec<(String, String)>, &'stati
 #[tokio::test]
 async fn flag_sets_that_step_at_once_are_told_once_each() -> Result<(), Box<dyn std::error::Error>>
 {
-    let flags: String = (0..3)
-        .map(|at| {
-            format!("step-{at}:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: 2030-01-01T12:00:00Z\n      defaultRule: {{variation: b}}\n")
-        })
-        .collect();
+    let flags = ["step-0", "step-1", "step-2"].map(|name| {
+        format!("{name}:\n  variations: {{a: 1, b: 2}}\n  defaultRule: {{variation: a}}\n  scheduledRollout:\n    - date: 2030-01-01T12:00:00Z\n      defaultRule: {{variation: b}}\n")
+    });
+    let flags = flags.concat();
     let all = "step-0,step-1,step-2";
     let named = |names: &[&str]| -> Vec<(String, String)> {
         let told = names.iter();
