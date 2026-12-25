@@ -26,3 +26,12 @@ and `observability.metrics.enabled: false`. The Go binary is built as its releas
 Limits of the comparison: `loadgen` rotates the 100 API keys and the 2000 contexts of a pre-generated plan. The machine is shared and not quiet: read the ratios and the load average, not the raw numbers.
 NOT yet comparable: usage export, tracing, runtime metrics (semaffore has none; they are off on the Go side), TLS,
 streams, a replica or cluster Valkey.
+
+## Before/after of two semaffore builds
+
+`proving.py` takes two semaffore binaries and runs them interleaved (A, B, A, B) on the data set, containers and
+`loadgen` of `compare.py`, natively and with no CPU or memory limit, and records the relay's CPU time per request
+(`/proc/<pid>/stat`), latency and the calls the store saw. `request` covers the request path, `public` a bulk over
+several public flag sets with a segment store 5 ms away, `cluster` a bulk of cache misses on three Valkey nodes.
+
+    python3 proving.py request|public|cluster RUN BEFORE_BINARY AFTER_BINARY     # results in RUN/<mode>.jsonl
