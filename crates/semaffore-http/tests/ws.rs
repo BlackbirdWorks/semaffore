@@ -232,14 +232,18 @@ mod rows {
 
     /// The next text or the code of the close; pings are passed over.
     async fn next(client: &mut Client) -> Result<String, Option<CloseCode>> {
-        loop {
-            match client.next().await {
-                Some(Ok(Message::Text(text))) => return Ok(text.as_str().to_owned()),
-                Some(Ok(Message::Close(frame))) => return Err(frame.map(|frame| frame.code)),
-                Some(Ok(_)) => {}
-                None | Some(Err(_)) => return Err(None),
+        let read = async {
+            loop {
+                match client.next().await {
+                    Some(Ok(Message::Text(text))) => return Ok(text.as_str().to_owned()),
+                    Some(Ok(Message::Close(frame))) => return Err(frame.map(|frame| frame.code)),
+                    Some(Ok(_)) => {}
+                    None | Some(Err(_)) => return Err(None),
+                }
             }
-        }
+        };
+        let read = tokio::time::timeout(Duration::from_secs(60), read).await;
+        read.expect("no message and no close")
     }
 
     fn added(flag: &str) -> String {
@@ -366,7 +370,9 @@ mod rows {
         assert!(closed.is_ok(), "the listener still accepts");
         // a round trip through the connection: the listener has had its turn to return
         client.send(Message::Ping("p".into())).await.expect("ping");
-        while !matches!(client.next().await, Some(Ok(Message::Pong(_)))) {}
+        let pong = async { while !matches!(client.next().await, Some(Ok(Message::Pong(_)))) {} };
+        let pong = tokio::time::timeout(Duration::from_secs(60), pong).await;
+        assert!(pong.is_ok(), "no pong");
         assert!(!rig.served.is_finished(), "a connection is open");
         rig.limiter.end_all();
         assert_eq!(next(&mut client).await, Err(Some(CloseCode::Away)));
