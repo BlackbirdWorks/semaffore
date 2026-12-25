@@ -69,10 +69,51 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
   `config.segmentBindings.lookups` (`connection`, `name`, `entries`), the answers in the cache of each lookup segment,
   a shared cache told once; an expired answer counts until it is asked for again or evicted.
 
+### What the segment writer records
+
+The segment writer of semaphore's Go SDK keeps a metadata hash beside each set: `version`, `updatedAt`, `members`,
+`pending`, `format`, and the settings it wrote under (`layout`, `mode`, `normalize`, `maxIdBytes`). There is nothing to
+turn on: it is read for a segment that declares no version.
+
+- A new `version` reads a snapshot again, and drops the cached answers of a lookup segment.
+- A setting that differs from the relay's is warned of once. Answers do not change.
+
+This relay reads format `1`, also when `format` is not written. Another format is not guessed at:
+
+- A snapshot segment is not pulled and keeps its last set (unknown if it never had one).
+- A lookup segment asks nothing of the store and answers by its `onError`:
+
+```yaml
+segments:
+  - {name: staff, connection: main, mode: lookup, onError: notMember}   # or unknown, or member
+```
+
+The log has one line when it starts and one when it ends:
+
+```text
+WARN a segment uses an unsupported metadata format   connection=main segment=staff format=2 supportedFormat=1
+INFO a segment metadata format is supported again      connection=main segment=staff supportedFormat=1
+```
+
+`/info` on the ops port shows it under `config.flagSets[].segments.dynamicStates`, in `snapshots` or `lookups`:
+
+```json
+{"name": "staff", "sdk": {"format": "2", "formatUnsupported": true, "version": 0, "pending": false, "stale": false}}
+```
+
+To recover, upgrade the relay, or have the writer write format `1` again.
+
 ## Flag set files
 
 A `prefix`, of a source in `flagSets.sources`, of an entry in a flag set file or of the `flags` block, is a folder, as
 in semaphore: a slash ends it when it has none, so `prefix: team` holds nothing of `team-secret/`.
+
+What the store credentials must allow:
+
+- a `key:` entry, of the `flags` block or of a flag set file, is read without a listing: read the object (S3
+  `s3:GetObject`). A source of `flagSets.sources` takes a `prefix` only, not a `key`;
+- a `prefix:` source or entry is listed, then read: list the bucket and read the objects (`s3:ListBucket`,
+  `s3:GetObject`).
 
 **Upgrading (breaking change).** A flag set file with no API keys and no `public: true` used to be served without a
 key. Now it is refused: the flag set is not served (not from the version served before, and not from a `cacheDir` copy
@@ -287,6 +328,7 @@ the metrics are exported; requests only add to counters. Attributes hold names o
 | `semaffore.segment.cache_hits` | counter | `{lookup}` | `semaphore.segment.connection` | Those answered from the memory of the relay |
 | `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookup calls and snapshot pulls; not the failed background reads of held sets |
 | `semaffore.log.lines.dropped` | counter | `{line}` | | Log lines dropped because the queue of the log writer was full |
+| `semaffore.segment.unsupported_format` | gauge | `{segment}` | `semaphore.segment.connection` | Segments whose metadata `format` the relay does not support (semaphore `semaphore_segment_unsupported_format`) |
 | `semaffore.segment.breakers` | gauge | `{segment}` | `semaphore.segment.connection`, `semaphore.segment.breaker.state` (`closed`, `open`, `half_open`) | Lookup segments by the state of their circuit breaker |
 
 A segment that several flag sets hold is counted once. The three counters are kept by the connection, so a reload does
@@ -472,16 +514,41 @@ warning: flags/search.yaml: unknown key ranking.defaultRul is ignored
 
 It tells the problems of the flag set files and of the files they name, the flag set files that lose a name, API key
 or public flag key to another one (both as `/info` lists them), and, as warnings, the keys that are ignored and the
-OpenTelemetry settings that are not supported. A rule that uses a segment nobody defines and a segment definition that
-is rejected are warnings, in the words of the start. A file may have more faults than are told: a file that does not decode
-tells the first one, a segments file the first bad definition, a flag set file that loses its name is not read further,
-and only the first ten unknown keys of a file are told. So run it again after a fix. A key that no field knows is named
-as semaphore names it, so do not write a secret where a key name belongs. Control characters from a file are shown
-escaped. The `SEMAPHORE_*` overrides apply as at a start.
+OpenTelemetry settings that are not supported. A rule that uses a segment nobody defines is a warning, in the words
+of the start. A segment definition that its connection cannot serve is a problem (exit code 1), although the start
+serves the rest and only warns: the segment would be silently missing.
 
-The bootstrap file is refused by the same rules, with the same message, as at a start. What needs a secret, a store or a
-file of the relay's host is not checked and is named in a `not checked:` warning. A start can also still fail on a
-listen address that cannot be bound or a store that does not answer.
+The start stops at the first fault of a file; `check` goes on. Every flag set file is read, also one that is refused or
+loses its name, and so are the files that its sound entries name (an entry with exactly one usable `key` or `prefix`, on
+a connection that holds files). Each flag and each segment definition is judged on its own, a repeated key is told and
+the rest is still judged, and each broken rule has its key path and, where the file writes it, its line. A key that no
+field knows is named as semaphore names it, so do not write a secret where a key name belongs. Control characters from
+a file are shown escaped. The `SEMAPHORE_*` overrides apply as at a start.
+
+The bootstrap file is read by the same rules as at a start, with the same words. Every value that does not decode is
+told; once all of them decode, every broken rule is. The rules of the listeners, connections and usage
+exporter that only the wiring knows are told too, the first fault of each, and the flag files are still checked. What needs a secret, a store or a file of the relay's host is not
+checked and is named in a `not checked:` warning. A start can also still fail on a listen address that cannot be bound
+or a store that does not answer.
+
+What `check` does not tell:
+
+- At most 20 faults and 20 broken rules of one flag, definition or file are told (of a flag set file, its flag set
+  rules together), and 20 repeated keys of a file; a line says when there are more.
+- A flag with a value that does not decode is not judged by the rules. A segment definition is judged, but not by the
+  rules of the refused value. Of the key settings of a flag set file, none are judged when `apiKeys` or `public` does not
+  decode.
+- A bootstrap file that the reader refuses ends the check: no flag file is looked at. A connection name that cannot be
+  shown, or a connection type that the relay cannot use where flags or usage counts need it, is told before the rules,
+  and some settings of a connection that the relay cannot serve are told one at a time. A mapping of the bootstrap file
+  that lacks two required fields is told with one of them.
+- A file that is not YAML has the one fault of the YAML library. A file that is too deep or too large, or holds a second
+  document, is told without a line.
+- No line: a finding about a whole file or place (it cannot be read or listed, is not text, is over a bound), about
+  something the file does not write, about an admin key that a flag set also has, and a warning. The reason of a refused
+  flag set file is also given once as `/info` words it, without a line.
+- The warnings about segment names (defined twice, used but not defined) are told for flag sets that are built.
+- Only the first ten unknown keys of a file are told.
 
 | exit code | meaning |
 |---|---|

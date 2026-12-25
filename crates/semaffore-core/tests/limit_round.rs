@@ -3,11 +3,14 @@
 
 use semaffore_testhelpers::limited;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+use semaffore_config::{ApiKey, Entry};
+use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
+use semaffore_core::poll::{TimerWaiter, Waiter};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::round::Round;
 use semaffore_core::secret::decode_base64;
@@ -41,6 +44,9 @@ struct Files {
     /// Keys whose listing alone is refused.
     unlisted: Mutex<BTreeSet<String>>,
     set_listings: AtomicU64,
+    /// Keys whose read the store refuses for its request limit, and keys whose read never ends.
+    throttled: Mutex<BTreeSet<String>>,
+    hung: Mutex<BTreeSet<String>>,
 }
 
 #[cfg(test)]
@@ -85,6 +91,23 @@ impl Source for Shared {
         self.list_paged(prefix)
     }
 
+    /// As the store of a relay: a key it does not describe is read, and the read says why.
+    fn head<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        Box::pin(async move {
+            if self.0.unlisted.lock().unwrap().contains(key) {
+                return (Err(SourceError::Unseen { down: false }), false);
+            }
+            let found = self.list(key).await.map(|mut found| {
+                found.retain(|o| o.key == key);
+                found
+            });
+            (found, false)
+        })
+    }
+
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
             self.0.request()?;
@@ -116,6 +139,13 @@ impl Source for Shared {
         Box::pin(async move {
             self.0.request()?;
             self.0.refuses(key)?;
+            if self.0.throttled.lock().unwrap().contains(key) {
+                return Err(SourceError::Throttled);
+            }
+            let hangs = self.0.hung.lock().unwrap().contains(key);
+            if hangs {
+                std::future::pending::<()>().await;
+            }
             if self.0.failing.lock().unwrap().contains(key) {
                 return Err(SourceError::failed("service"));
             }
@@ -167,8 +197,7 @@ fn rig_of(limit: u32, sets: usize) -> Rig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
             connection: "flags".to_owned(),
-            prefix: Some("flagsets/".to_owned()),
-            key: None,
+            prefix: "flagsets/".to_owned(),
         }],
         default_set: None,
     };
@@ -518,8 +547,7 @@ async fn the_pages_of_a_listing_count_as_paid_passes() {
             unusable: BTreeMap::default(),
             set_sources: vec![SetSource {
                 connection: "flags".to_owned(),
-                prefix: Some("flagsets/".to_owned()),
-                key: None,
+                prefix: "flagsets/".to_owned(),
             }],
             default_set: None,
         };
@@ -703,8 +731,7 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
             unusable: BTreeMap::default(),
             set_sources: vec![SetSource {
                 connection: "flags".to_owned(),
-                prefix: Some("flagsets/".to_owned()),
-                key: None,
+                prefix: "flagsets/".to_owned(),
             }],
             default_set: None,
         };
@@ -720,9 +747,10 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
         );
         loader.pass().await;
         assert_eq!(*files.bounds.lock().unwrap(), [20], "{}", case.name);
+        // the listing's line and the line of the failed pass
         assert_eq!(
             log.lines_with(case.want),
-            1,
+            2,
             "{}: {}",
             case.name,
             log.text()
@@ -793,8 +821,7 @@ async fn first_pass_of(limit: u32, entries: &[&str]) -> (usize, Readiness) {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
             connection: "flags".to_owned(),
-            prefix: Some("flagsets/".to_owned()),
-            key: None,
+            prefix: "flagsets/".to_owned(),
         }],
         default_set: None,
     };
@@ -1078,6 +1105,312 @@ async fn a_round_with_more_unlisted_keys_than_the_limit_ends() {
     assert_eq!(served, 2);
 }
 
+/// The `flags` block naming one flag file by `key:`, and a store that refuses every listing of it.
+#[cfg(test)]
+fn rig_by_unlisted_key() -> Rig {
+    let mut rig = rig_of(100, 0);
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: Vec::new(),
+        default_set: Some(block_of("k.yaml")),
+    };
+    let shared: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&rig.files)));
+    rig.loader = semaffore_testhelpers::Steps::new(Loader::new(
+        config,
+        BTreeMap::from([("flags".to_owned(), shared)]),
+        Arc::clone(&rig.registry),
+        Arc::clone(&rig.status),
+    ));
+    rig.files
+        .unlisted
+        .lock()
+        .unwrap()
+        .insert("k.yaml".to_owned());
+    rig
+}
+
+fn block_of(key: &str) -> DefaultSet {
+    DefaultSet {
+        sources: vec![Entry {
+            connection: Some("flags".to_owned()),
+            key: Some(key.to_owned()),
+            prefix: None,
+        }],
+        segments: Vec::new(),
+        api_keys: vec![ApiKey::from("block".to_owned())],
+        connection: String::new(),
+    }
+}
+
+#[tokio::test]
+async fn a_named_key_of_the_flags_block_is_read_and_judged_without_a_listing() {
+    let flag =
+        |key: &str| format!("{key}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n");
+    let log = capture_logs();
+    let not_usable = || log.lines_with("is not usable");
+    let names = |rig: &Rig| {
+        let sets = rig.registry.load();
+        sets.sets()
+            .flat_map(|set| set.flags.keys().map(ToString::to_string))
+            .collect::<Vec<_>>()
+    };
+    let invalid = |rig: &Rig| rig.status.report().place.invalid.len();
+
+    // never read and unreadable
+    let mut rig = rig_by_unlisted_key();
+    rig.files.put("k.yaml", &flag("a"));
+    rig.files.denied.lock().unwrap().insert("k.yaml".to_owned());
+    for _ in 0..3 {
+        rig.pass().await;
+    }
+    assert_eq!((names(&rig).len(), invalid(&rig)), (0, 1));
+
+    // a place that is only read has no listing to fail
+    assert_eq!(log.lines_with("could not be listed"), 0, "{}", log.text());
+    assert_eq!(rig.status.report().place.incomplete, []);
+
+    // readable: served, and unchanged it stays so
+    rig.files.denied.lock().unwrap().clear();
+    for _ in 0..3 {
+        rig.pass().await;
+        assert_eq!((names(&rig), invalid(&rig)), (vec!["a".to_owned()], 0));
+    }
+    // new content is served
+    rig.files.put("k.yaml", &flag("b"));
+    rig.pass().await;
+    assert_eq!(names(&rig), ["b"]);
+    // broken content, then unreadable: the last good content is served and the problem told
+    for state in ["broken", "unreadable"] {
+        if state == "broken" {
+            rig.files.put("k.yaml", "f: {disable: [1]}\n");
+        } else {
+            rig.files.denied.lock().unwrap().insert("k.yaml".to_owned());
+        }
+        for _ in 0..4 {
+            rig.pass().await;
+        }
+        assert_eq!(
+            (names(&rig), invalid(&rig)),
+            (vec!["b".to_owned()], 1),
+            "{state}"
+        );
+    }
+    assert_eq!(not_usable(), 3, "{}", log.text());
+}
+
+#[derive(Clone, Copy)]
+enum Broken {
+    Read,
+    Listing,
+    Object,
+    EntryAndRead,
+}
+
+const NAMED: &str = "k:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+
+/// The files of the places of a pass line row.
+fn put_places(rig: &Rig, broken: Broken, by_key: bool) {
+    let set = "name: a\napiKeys: [key-of-a]\nflags:\n  - key: f.yaml\n";
+    let with_entry = "name: a\napiKeys: [key-of-a]\nflags:\n  - key: f.yaml\n  - prefix: extra/\n";
+    rig.files.put("k.yaml", if by_key { NAMED } else { set });
+    rig.files.put(
+        "flagsets/s00.yaml",
+        match broken {
+            Broken::EntryAndRead => with_entry,
+            Broken::Read | Broken::Listing | Broken::Object => set,
+        },
+    );
+    rig.files.put("extra/x.yaml", NAMED);
+    rig.files.put("f.yaml", NAMED);
+}
+
+/// Break what the row breaks; the sets of `files.denied` and `files.failing` undo it.
+fn break_places(files: &Files, broken: Broken) {
+    let (held, key) = match broken {
+        Broken::Read => (&files.failing, "k.yaml"),
+        Broken::Listing => (&files.denied, "flagsets/"),
+        Broken::Object => (&files.denied, "k.yaml"),
+        Broken::EntryAndRead => (&files.denied, "extra/"),
+    };
+    held.lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .insert(key.to_owned());
+    if matches!(broken, Broken::EntryAndRead) {
+        // a new version, so that it is read again, and the read fails
+        files.put(
+            "f.yaml",
+            "j:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+        );
+        files
+            .failing
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert("f.yaml".to_owned());
+    }
+}
+
+/// semaphore `lane.failed`: a pass that could not read all it needs is told once until what it lacks changes, and the
+/// first pass that reads it all again is told. A problem of one object (refused) is no failed pass.
+#[tokio::test]
+async fn a_failed_pass_and_its_recovery_are_told_once() {
+    const PART: &str =
+        "flag source: part of the pass failed, what could not be read stays as it was";
+    const WHOLE: &str = "flag source: the pass failed, the previous state stays";
+    const RECOVERED: &str = "flag source recovered";
+    struct Case {
+        name: &'static str,
+        by_key: bool,
+        broken: Broken,
+        line: &'static str,
+        error: &'static str,
+    }
+    for case in [
+        Case {
+            name: "the read of a named key fails",
+            by_key: true,
+            broken: Broken::Read,
+            line: PART,
+            error: "polling: pass failed: cannot read the connection flags: the store could not be read now (service)",
+        },
+        Case {
+            name: "the only prefix cannot be listed",
+            by_key: false,
+            broken: Broken::Listing,
+            line: WHOLE,
+            error: "polling: pass failed: cannot list flags/flagsets/: ",
+        },
+        Case {
+            name: "one object is refused",
+            by_key: true,
+            broken: Broken::Object,
+            line: "",
+            error: "",
+        },
+        Case {
+            name: "a prefix of a set file cannot be listed and an object cannot be read",
+            by_key: false,
+            broken: Broken::EntryAndRead,
+            line: PART,
+            error: "polling: pass failed: cannot read the connection flags: ",
+        },
+    ] {
+        let log = capture_logs();
+        let mut rig = if case.by_key {
+            rig_by_unlisted_key()
+        } else {
+            rig_of(100, 0)
+        };
+        put_places(&rig, case.broken, case.by_key);
+        rig.pass().await;
+        let told = |line: &str| log.lines_with(line);
+        assert_eq!((told(PART), told(WHOLE), told(RECOVERED)), (0, 0, 0));
+        let files = Arc::clone(&rig.files);
+        break_places(&files, case.broken);
+        for _ in 0..3 {
+            rig.pass().await;
+        }
+        let want = usize::from(!case.line.is_empty());
+        assert_eq!(
+            told(PART) + told(WHOLE),
+            want,
+            "{}: {}",
+            case.name,
+            log.text()
+        );
+        if want == 1 {
+            let text = log.text();
+            let line = text
+                .lines()
+                .find(|l| l.contains(case.line))
+                .unwrap_or_default();
+            assert!(line.contains("WARN"), "{}: {text}", case.name);
+            assert!(line.contains(case.error), "{}: {text}", case.name);
+            assert!(
+                line.contains("component=\"flagsource\""),
+                "{}: {text}",
+                case.name
+            );
+        }
+        files.denied.lock().unwrap().clear();
+        files.failing.lock().unwrap().clear();
+        for _ in 0..3 {
+            rig.pass().await;
+        }
+        assert_eq!(told(RECOVERED), want, "{}: {}", case.name, log.text());
+    }
+}
+
+/// Issue #261, under a request limit: a `key:` file of the `flags` block that turns unreadable inside a round is not judged while the round is
+/// open, and is told once a round has read it, as semaphore (which reads it in the next round: `polling`, `held`).
+#[tokio::test]
+async fn a_key_that_turns_unreadable_inside_a_round_is_noticed_in_the_next_one() {
+    const OTHERS: usize = 30;
+    let mut rig = rig_of(100, 0);
+    let set =
+        |name: &str| format!("name: {name}\napiKeys: [key-of-{name}]\nflags:\n  - key: f.yaml\n");
+    let named = "k:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+    rig.files.put("k.yaml", named);
+    for i in 0..OTHERS {
+        let name = format!("s{i:02}");
+        rig.files.put(&format!("flagsets/{name}.yaml"), &set(&name));
+    }
+    rig.files
+        .unlisted
+        .lock()
+        .unwrap()
+        .insert("k.yaml".to_owned());
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![SetSource {
+            connection: "flags".to_owned(),
+            prefix: "flagsets/".to_owned(),
+        }],
+        default_set: Some(block_of("k.yaml")),
+    };
+    let limited: Arc<dyn Source> = Arc::new(limited(
+        Shared(Arc::clone(&rig.files)),
+        5,
+        TestClock(Arc::clone(&rig.clock)),
+    ));
+    rig.loader = semaffore_testhelpers::Steps::new(Loader::new(
+        config,
+        BTreeMap::from([("flags".to_owned(), limited)]),
+        Arc::clone(&rig.registry),
+        Arc::clone(&rig.status),
+    ));
+    // is the named key among the files that are told invalid?
+    let told = |rig: &Rig| {
+        let report = rig.status.report();
+        report
+            .place
+            .invalid
+            .iter()
+            .any(|file| file.reason.contains("k.yaml"))
+    };
+    let served = OTHERS + 1;
+    for _ in 0..30 {
+        rig.pass().await;
+    }
+    assert_eq!((rig.pass().await.0, told(&rig)), (served, false));
+    // every listed file changes: the next round takes several passes
+    for i in 0..OTHERS {
+        let name = format!("s{i:02}");
+        rig.files.put(
+            &format!("flagsets/{name}.yaml"),
+            &format!("{}\n", set(&name)),
+        );
+    }
+    rig.pass().await;
+    rig.files.denied.lock().unwrap().insert("k.yaml".to_owned());
+    // still the same round: nobody is judged by a pass that the limit cut
+    assert_eq!((rig.pass().await.0, told(&rig)), (served, false));
+    for _ in 0..30 {
+        rig.pass().await;
+    }
+    // the next round read it: told, and the last good content is served
+    assert_eq!((rig.pass().await.0, told(&rig)), (served, true));
+}
+
 /// "Once while it lasts" is per entry: a prefix that recovers and fails again is told again, also while another prefix
 /// keeps every pass partial.
 #[tokio::test]
@@ -1176,4 +1509,193 @@ async fn a_source_whose_flag_set_files_cannot_be_read_tells_why_at_the_start() {
         assert_eq!(cause.reason, case.reason, "{}", case.name);
         assert_eq!(cause.detail, case.detail, "{}", case.name);
     }
+}
+
+/// Two places that list their flag set files and can read none of them: each is told with its own cause.
+#[tokio::test]
+async fn each_never_read_place_is_told_with_its_own_cause() {
+    let log = capture_logs();
+    let files = Arc::new(Files::default());
+    files.put("f.yaml", FLAGS);
+    files.put("p/a.yaml", "name: a\nflags:\n  - key: f.yaml\n");
+    files.put("q/b.yaml", "name: b\nflags:\n  - key: f.yaml\n");
+    files.denied.lock().unwrap().insert("p/a.yaml".to_owned());
+    files.failing.lock().unwrap().insert("q/b.yaml".to_owned());
+    let source: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&files)));
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: ["p/", "q/"]
+            .map(|prefix| SetSource {
+                connection: "flags".to_owned(),
+                prefix: prefix.to_owned(),
+            })
+            .into(),
+        default_set: None,
+    };
+    let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
+        config,
+        BTreeMap::from([("flags".to_owned(), source)]),
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    ));
+    loader.pass().await;
+    let text = log.text();
+    let told: Vec<(&str, bool, bool)> = ["flags/p/", "flags/q/"]
+        .into_iter()
+        .map(|place| {
+            let lines: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains("has never been read") && line.contains(place))
+                .collect();
+            (
+                place,
+                lines.iter().any(|line| line.contains("(denied)")),
+                lines
+                    .iter()
+                    .any(|line| line.contains("source failed: service")),
+            )
+        })
+        .collect();
+    assert_eq!(
+        told,
+        [("flags/p/", true, false), ("flags/q/", false, true)],
+        "{text}"
+    );
+}
+
+/// A clock that moves only when it is waited on.
+#[derive(Clone, Default)]
+struct Stepped(Arc<Mutex<Duration>>);
+
+#[cfg(test)]
+impl Elapsed for Stepped {
+    fn elapsed(&self) -> Duration {
+        *self.0.lock().unwrap()
+    }
+}
+
+#[cfg(test)]
+impl Waiter for Stepped {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        let mut passed = self.0.lock().unwrap();
+        *passed = passed.saturating_add(delay);
+        drop(passed);
+        Box::pin(std::future::ready(()))
+    }
+}
+
+/// `check` reads the files of a refused flag set file under the request limit as the store lets it: the limit is waited
+/// for, and only the store's own answer is told of a file.
+#[tokio::test]
+async fn a_check_waits_for_the_limit_and_tells_why_a_file_cannot_be_read() {
+    let files = Arc::new(Files::default());
+    let keys = ["a.yaml", "b.yaml", "c.yaml", "d.yaml"];
+    for key in keys {
+        files.put(key, FLAGS);
+    }
+    files.denied.lock().unwrap().insert("d.yaml".to_owned());
+    let mut set_file = "public: true\ncolour: red\nflags:\n".to_owned();
+    for key in keys.iter().chain(&["gone.yaml"]) {
+        writeln!(set_file, "  - key: {key}").unwrap();
+    }
+    files.put("flagsets/s.yaml", &set_file);
+    // the listing and the set file of the pass use both requests of the first second
+    let clock = Stepped::default();
+    let source = limited(Shared(files), 2, clock.clone());
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: vec![SetSource {
+            connection: "flags".to_owned(),
+            prefix: "flagsets/".to_owned(),
+        }],
+        default_set: None,
+    };
+    let shared: Arc<dyn Source> = Arc::new(source);
+    let mut loader = Loader::new(
+        config,
+        BTreeMap::from([("flags".to_owned(), shared)]),
+        Arc::new(Registry::new()),
+        Arc::new(Status::new()),
+    )
+    .with_check_waiter(Arc::new(clock.clone()));
+    let told: Vec<(String, String)> = loader
+        .check()
+        .await
+        .into_iter()
+        .filter(|found| found.file != "flags/flagsets/s.yaml")
+        .map(|found| (found.file, found.text))
+        .collect();
+    let unread = |file: &str, why: &str| {
+        let text = format!("cannot be read: {why} (named by flagsets/s.yaml)");
+        (file.to_owned(), text)
+    };
+    let want = [
+        unread("d.yaml", "the store refuses the object (denied)"),
+        unread("gone.yaml", "the object does not exist"),
+    ];
+    assert_eq!(told, want);
+    assert!(
+        clock.elapsed() >= Duration::from_secs(1),
+        "the limit was waited for"
+    );
+}
+
+/// A pass that did not ask all it needs shows no recovery: the failure stays told until a whole pass reads.
+#[tokio::test]
+async fn a_pass_the_request_limit_cuts_is_no_recovery() {
+    let log = capture_logs();
+    let mut rig = rig_by_unlisted_key();
+    put_places(&rig, Broken::Read, true);
+    rig.pass().await;
+    let files = Arc::clone(&rig.files);
+    files.failing.lock().unwrap().insert("k.yaml".to_owned());
+    rig.pass().await;
+    files.failing.lock().unwrap().clear();
+    files.throttled.lock().unwrap().insert("k.yaml".to_owned());
+    rig.pass().await;
+    let recovered = || log.lines_with("flag source recovered");
+    assert_eq!(recovered(), 0, "{}", log.text());
+    files.throttled.lock().unwrap().clear();
+    rig.pass().await;
+    assert_eq!(recovered(), 1, "{}", log.text());
+}
+
+/// A store that answers for one object is not silent: one slow object beside a missing one is no line about the
+/// connection.
+#[tokio::test(start_paused = true)]
+async fn an_answer_for_a_missing_object_is_an_answer_of_its_connection() {
+    let log = capture_logs();
+    let files = Arc::new(Files::default());
+    files.put("h.yaml", NAMED);
+    files.put("gone.yaml", "{}\n");
+    // no listing answers for them: each is read
+    files
+        .unlisted
+        .lock()
+        .unwrap()
+        .extend(["h.yaml".to_owned(), "gone.yaml".to_owned()]);
+    let mut block = block_of("h.yaml");
+    let mut gone = block_of("gone.yaml");
+    block.sources.append(&mut gone.sources);
+    let config = LoaderConfig {
+        unusable: BTreeMap::default(),
+        set_sources: Vec::new(),
+        default_set: Some(block),
+    };
+    let shared: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&files)));
+    let status = Arc::new(Status::new());
+    let loader = Loader::new(
+        config,
+        BTreeMap::from([("flags".to_owned(), shared)]),
+        Arc::new(Registry::new()),
+        status,
+    )
+    .with_read_bound(Arc::new(TimerWaiter), Duration::from_secs(5));
+    let mut loader = semaffore_testhelpers::Steps::new(loader);
+    loader.pass().await;
+    files.objects.lock().unwrap().remove("gone.yaml");
+    files.hung.lock().unwrap().insert("h.yaml".to_owned());
+    loader.pass().await;
+    loader.pass().await;
+    assert_eq!(log.lines_with("no read answered"), 0, "{}", log.text());
 }

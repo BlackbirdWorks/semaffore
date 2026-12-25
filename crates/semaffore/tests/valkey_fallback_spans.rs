@@ -440,7 +440,7 @@ async fn each_read_of_the_background_work_has_a_client_span_under_its_pass() {
         ("SSCAN", "39"),
         ("GET", "33"),
         ("SCARD", "29"),
-        ("HMGET", "76"),
+        ("HMGET", "107"),
     ]
     .map(|(name, size)| (name.to_owned(), true, Some(size.to_owned())));
     assert_eq!(got, want);

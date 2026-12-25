@@ -152,6 +152,8 @@ impl Relay {
     }
 
     async fn load(&self) {
+        // as a build: the metadata is read first
+        self.segments.follow_meta().await;
         assert_eq!(self.segments.refresh().await, 0, "each segment is read");
     }
 

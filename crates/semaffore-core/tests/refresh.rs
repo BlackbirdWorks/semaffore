@@ -854,8 +854,7 @@ fn start_loop(
         source_map.insert(conn.clone(), port);
         set_sources.push(semaffore_core::loader::SetSource {
             connection: conn,
-            prefix: Some("sets/".to_owned()),
-            key: None,
+            prefix: "sets/".to_owned(),
         });
     }
     let clock = Arc::new(TestClock::default());
@@ -954,8 +953,7 @@ fn start_paused_loop(
         source_map.insert(name.clone(), port);
         set_sources.push(semaffore_core::loader::SetSource {
             connection: name,
-            prefix: Some("sets/".to_owned()),
-            key: None,
+            prefix: "sets/".to_owned(),
         });
     }
     let loader_cfg = semaffore_core::loader::LoaderConfig {

@@ -18,10 +18,14 @@ use semaffore_core::lanes::{
 };
 use semaffore_core::loader::SetSource;
 use semaffore_core::report::{IncompleteSource, LoadReport, PlaceReport};
-use semaffore_core::state::{LineDrops, Registry, Status};
+use semaffore_core::segments::{
+    CallBound, ConnStates, Due, MetaRead, Normalize, SdkMeta, SegmentSetup, Store, WriterHints,
+    meta_key,
+};
+use semaffore_core::state::{LineDrops, Registry, SegmentsHandle, Status};
 use semaffore_eval::{Queries, RuleCost, RuleFailure, RuleKind};
 use semaffore_http::server::{AppState, Settings, ops_router};
-use semaffore_testhelpers::FixedClock;
+use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -55,8 +59,7 @@ async fn get(state: &AppState, path: &str) -> (u16, Value) {
 fn place(prefix: &str) -> LaneKey {
     LaneKey::Source(SetSource {
         connection: "s".to_owned(),
-        prefix: Some(prefix.to_owned()),
-        key: None,
+        prefix: prefix.to_owned(),
     })
 }
 
@@ -300,6 +303,81 @@ async fn info_shows_the_rules_that_failed_or_were_costly() {
 
     let want = json!({"failures": 1, "overBudget": 1, "mostSteps": 40_000, "mostNodes": 2_000});
     assert_eq!(get(&state, "/info").await.1.get("rules"), Some(&want));
+}
+
+/// semaphore `addSegmentInfo`: what the segment writer's metadata says of a snapshot and of a lookup segment, a
+/// format that is not read and a setting that differs included (`snapshotVersions`, `lookupVersions`).
+#[tokio::test]
+async fn info_shows_the_writer_metadata_of_snapshot_and_lookup_segments() {
+    const YAML: &str = "segments:
+  - {name: s2, connection: c, mode: snapshot}
+  - {name: l1, connection: c, mode: lookup}
+  - {name: l2, connection: c, mode: lookup}
+  - {name: plain, connection: c, mode: lookup}
+";
+    let store = Arc::new(MemoryStore::new());
+    let found = |mode: &str| {
+        MetaRead::Found(SdkMeta {
+            version: Some(3),
+            updated_at: None,
+            members: None,
+            pending: false,
+            writer: WriterHints {
+                mode: Some(mode.to_owned()),
+                ..WriterHints::default()
+            },
+        })
+    };
+    for (name, read) in [
+        ("s2", MetaRead::Unsupported(Some(2))),
+        ("l1", MetaRead::Unsupported(Some(2))),
+        ("l2", found("snapshot")),
+    ] {
+        store.put_meta(&meta_key("", name), read);
+    }
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        call: CallBound::default(),
+        stores: BTreeMap::from([("c".to_owned(), shared)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        normalize: Normalize::None,
+    };
+    let file = semaffore_testhelpers::segments_file(YAML);
+    let document = semaffore_testhelpers::segments_document(&file).expect("segments");
+    let segments = setup.build(&document.segments);
+    for connection in segments.meta_connections() {
+        semaffore_testhelpers::watch_pass(&segments, &connection, Due::ALL, None).await;
+    }
+    segments.refresh().await;
+
+    let state = state();
+    let gather = gather(&state, &["a/"]);
+    let mut served = entry("one", "a/1.yaml");
+    served.state.as_mut().expect("state").segments = Some(SegmentsHandle(Arc::new(segments)));
+    gather.publish(&place("a/"), answer(vec![served]));
+    let (_, info) = get(&state, "/info").await;
+    let states = &info["config"]["flagSets"][0]["segments"]["dynamicStates"];
+    let unsupported = json!({"format": "2", "formatUnsupported": true, "version": 0, "pending": false, "stale": false});
+    assert_eq!(
+        states["snapshots"],
+        json!([{"name": "s2", "sdk": unsupported}]),
+        "{info}"
+    );
+    assert_eq!(
+        states["lookups"],
+        json!([
+            {"name": "l1", "sdk": unsupported},
+            {"name": "l2", "versionSource": "sdk", "sdk": {
+                "version": 3, "pending": false, "stale": false,
+                "mismatches": [{"field": "mode", "writer": "snapshot", "relay": "lookup"}],
+            }},
+        ]),
+        "{info}"
+    );
 }
 
 /// The last good pass and the last error of each source, and the file of each flag set.

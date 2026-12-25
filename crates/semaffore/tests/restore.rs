@@ -222,8 +222,7 @@ fn loader(
             .into_iter()
             .map(|prefix| SetSource {
                 connection: if apart && prefix == "two/" { "d" } else { "c" }.to_owned(),
-                prefix: Some(prefix.to_owned()),
-                key: None,
+                prefix: prefix.to_owned(),
             })
             .collect(),
         default_set,
@@ -567,8 +566,7 @@ async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothin
             .into_iter()
             .map(|prefix| SetSource {
                 connection: "c".to_owned(),
-                prefix: Some(prefix.to_owned()),
-                key: None,
+                prefix: prefix.to_owned(),
             })
             .collect(),
         default_set: None,
@@ -1200,6 +1198,91 @@ async fn a_rotated_key_does_not_come_back_from_the_copy() {
         lock(&files.down).push("one/");
         let looked = look(&files, &cache, "").await;
         assert_eq!(seen(&looked).1, ["set-new"], "{}: restored", case.name);
+    }
+}
+
+/// A save that failed can leave a copy from before a key was removed. A restart serves it until the flag set file is
+/// read and parses: that read refuses a key that is gone from it, whatever else cannot be read.
+#[tokio::test]
+async fn a_key_of_an_older_copy_is_refused_at_the_first_read_of_its_flag_set_file() {
+    struct Case {
+        name: &'static str,
+        /// The flag set file when the relay starts again, none when it is gone.
+        now: Option<&'static str>,
+        /// What else is wrong at that start.
+        break_it: fn(&Bucket),
+        want: &'static [&'static str],
+    }
+    const NEW: &str = "apiKeys: [set-new]\nflags:\n  - key: f.yaml\n";
+    let cases = [
+        Case {
+            name: "all else reads",
+            now: Some(NEW),
+            break_it: |_| {},
+            want: &["set-new"],
+        },
+        Case {
+            name: "the flag file does not parse",
+            now: Some(NEW),
+            break_it: |files| {
+                lock(&files.files).insert("f.yaml".to_owned(), "f: [".to_owned());
+            },
+            want: &["set-new"],
+        },
+        Case {
+            name: "the flag file is refused by the store",
+            now: Some(NEW),
+            break_it: |files| {
+                lock(&files.fails).insert("f.yaml", || SourceError::Denied);
+            },
+            want: &["set-new"],
+        },
+        Case {
+            name: "the request limit cuts the flag file",
+            now: Some(NEW),
+            break_it: |files| {
+                lock(&files.fails).insert("f.yaml", || SourceError::Throttled);
+            },
+            want: &["set-new"],
+        },
+        Case {
+            name: "the flag set file names a file that is not there",
+            now: Some("apiKeys: [set-new]\nflags:\n  - key: gone.yaml\n"),
+            break_it: |_| {},
+            want: &["set-new"],
+        },
+        Case {
+            name: "the flag set file does not parse: the copy stands, as before the restart",
+            now: Some("apiKeys: ["),
+            break_it: |_| {},
+            want: &["set-a"],
+        },
+        Case {
+            name: "the store refuses the flag set file",
+            now: Some(NEW),
+            break_it: |files| {
+                lock(&files.fails).insert("one/a.yaml", || SourceError::Denied);
+            },
+            want: &["set-a"],
+        },
+        Case {
+            name: "the flag set file is gone",
+            now: None,
+            break_it: |_| {},
+            want: &[],
+        },
+    ];
+    for case in cases {
+        let (files, cache) = source(false);
+        run(&files, &cache, "").await;
+        assert_eq!(saved_keys(&cache), ["set-a"], "{}: the copy", case.name);
+        lock(&files.files).remove("one/a.yaml");
+        if let Some(text) = case.now {
+            lock(&files.files).insert("one/a.yaml".to_owned(), text.to_owned());
+        }
+        (case.break_it)(&files);
+        let looked = look(&files, &cache, "").await;
+        assert_eq!(seen(&looked).1, case.want, "{}: served", case.name);
     }
 }
 
@@ -2831,6 +2914,81 @@ async fn a_public_flag_set_turned_keyed_keeps_serving_through_a_failed_flag_file
         let flags = snapshot.resolve(&key).map(|set| set.flags.len());
         assert_eq!(flags, Some(2), "{pass}");
         assert!(snapshot.public().is_none(), "{pass}: behind the keys");
+    }
+}
+
+/// A copy whose every save fails, over a limit or not; it counts the saves that were tried.
+struct Failing {
+    saves: Arc<AtomicUsize>,
+    over_limit: bool,
+}
+
+impl SnapshotCache for Failing {
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    fn save<'a>(&'a mut self, _: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            self.saves.fetch_add(1, Ordering::SeqCst);
+            false
+        })
+    }
+
+    fn over_limit(&self) -> bool {
+        self.over_limit
+    }
+}
+
+#[tokio::test]
+async fn a_save_that_keeps_failing_is_tried_less_often_than_the_passes() {
+    const PASSES: u64 = 20;
+    for (name, over_limit, most) in [("a failure", false, 8), ("over a limit", true, 1)] {
+        let (files, cache) = source(false);
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let saves = Arc::new(AtomicUsize::new(0));
+        let (mut loader, _) = loader(&files, &cache, "default", &registry, &status);
+        loader = loader.with_cache(Box::new(Failing {
+            saves: Arc::clone(&saves),
+            over_limit,
+        }));
+        let (stop, stopped) = watch::channel(false);
+        let waiter = Arc::new(ManualWaiter::new());
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+            Arc::<ManualWaiter>::clone(&waiter),
+            Arc::<ManualWaiter>::clone(&waiter),
+        );
+        let task = tokio::spawn(run_lanes(
+            loader,
+            Schedule {
+                settings: PollSettings::default(),
+                waits,
+                spread: Spread::new(7),
+            },
+            stopped,
+            None,
+            None,
+        ));
+        let seen = status.subscribe();
+        let passed = semaffore_testhelpers::wait_until(
+            Duration::from_millis(1),
+            scaled(GUARD),
+            async || {
+                waiter.tick();
+                *seen.borrow() >= PASSES
+            },
+        )
+        .await;
+        assert!(passed, "{name}: {} passes", *seen.borrow());
+        let tried = saves.load(Ordering::SeqCst);
+        assert!((1..=most).contains(&tried), "{name}: {tried} saves");
+        stop.send_replace(true);
+        let joined = tokio::time::timeout(scaled(GUARD), task).await;
+        assert!(matches!(joined, Ok(Ok(()))), "{name}: joined");
+        assert!(
+            saves.load(Ordering::SeqCst) > tried,
+            "{name}: the stop tries once more"
+        );
     }
 }
 

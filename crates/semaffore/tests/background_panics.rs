@@ -87,8 +87,7 @@ impl Waiter for PanicsAtJoin {
 fn place(connection: &str) -> SetSource {
     SetSource {
         connection: connection.to_owned(),
-        prefix: Some("sets/".to_owned()),
-        key: None,
+        prefix: "sets/".to_owned(),
     }
 }
 

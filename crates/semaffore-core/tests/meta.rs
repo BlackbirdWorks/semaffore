@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use semaffore_core::segments::{MetaRead, SdkMeta, SegmentSetup, Segments, Store, meta_key};
 use semaffore_core::trace::Trace;
+use semaffore_rules::SegmentLookup as _;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
-use semaffore_testhelpers::{ManualTicker, MemoryStore};
+use semaffore_rules::SegmentStatus;
+use semaffore_testhelpers::{ManualTicker, MemoryStore, wait_until};
 
 const SET: &str = "semaphore:segment:{s}";
 const META: &str = "semaphore:segment:{s}:meta";
@@ -50,6 +52,7 @@ fn announced(version: i64) -> MetaRead {
         updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
         members: Some(1),
         pending: false,
+        writer: semaffore_core::segments::WriterHints::default(),
     })
 }
 
@@ -89,6 +92,7 @@ async fn a_snapshot_pulls_again_when_the_metadata_version_changes() {
             updated_at: Some("2026-12-20T11:00:00Z".to_owned()),
             members: None,
             pending: false,
+            writer: semaffore_core::segments::WriterHints::default(),
         }),
     );
     assert_eq!(pass(&segments).await, 0);
@@ -113,6 +117,7 @@ async fn no_metadata_is_unmanaged_and_behaves_as_before() {
             updated_at: None,
             members: None,
             pending: true,
+            writer: semaffore_core::segments::WriterHints::default(),
         }),
     );
     assert_eq!(pass(&segments).await, 0);
@@ -143,10 +148,6 @@ async fn a_declared_version_wins_over_the_convention() {
         Row {
             name: "lookup with version.key",
             yaml: "segments:\n  - {name: s, connection: v, mode: lookup, version: {key: ver}}\n",
-        },
-        Row {
-            name: "lookup with no cache",
-            yaml: "segments:\n  - {name: s, connection: v, mode: lookup, lru: {enabled: false}}\n",
         },
     ];
     for row in rows {
@@ -278,4 +279,158 @@ async fn pass(segments: &Segments) -> usize {
         );
     }
     unread.saturating_add(segments.refresh().await)
+}
+
+#[tokio::test]
+async fn an_unsupported_format_keeps_the_last_snapshot_and_is_told_once_until_it_recovers() {
+    let logs = semaffore_testhelpers::capture_logs();
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    store.put_meta(META, announced(1));
+    let (segments, _) = rig(SNAPSHOT, &store);
+    assert_eq!(pass(&segments).await, 0);
+    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    store.put_set(SET, &["dora"]);
+    for round in 0..2 {
+        assert_eq!(pass(&segments).await, 0, "round {round}");
+        assert_eq!(ask(&segments, "s", "alice").await, Member, "round {round}");
+        assert_eq!(
+            ask(&segments, "s", "dora").await,
+            NotMember,
+            "round {round}"
+        );
+    }
+    assert_eq!(segments.stats().snapshot_loads, 1, "not pulled");
+    let told = |line: &str| logs.text().matches(line).count();
+    assert_eq!(told("a segment uses an unsupported metadata format"), 1);
+    store.put_meta(META, announced(2));
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(ask(&segments, "s", "dora").await, Member);
+    assert_eq!(told("a segment metadata format is supported again"), 1);
+}
+
+#[tokio::test]
+async fn an_unsupported_format_stops_lookups_without_a_store_call_and_drops_cached_answers() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    let yaml = "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown, lru: {hold: false}}\n";
+    let (segments, _) = rig(yaml, &store);
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(ask(&segments, "s", "alice").await, Member);
+    store.put_meta(META, MetaRead::Unsupported(None));
+    assert_eq!(pass(&segments).await, 0);
+    let calls = store.calls();
+    assert_eq!(ask(&segments, "s", "alice").await, SegmentState::Unknown);
+    assert_eq!(store.calls(), calls, "nothing is asked");
+    assert_eq!(segments.info().store_error, 1, "told as not healthy");
+    store.remove_meta(META);
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(ask(&segments, "s", "alice").await, Member);
+}
+
+#[tokio::test]
+async fn writer_settings_that_differ_are_told_once_and_shown_until_they_match() {
+    let logs = semaffore_testhelpers::capture_logs();
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    let written = |version: i64, mode: &str, normalize: &str, max: i64| {
+        let MetaRead::Found(mut meta) = announced(version) else {
+            unreachable!()
+        };
+        meta.writer.format = Some("1".to_owned());
+        meta.writer.layout = Some("set".to_owned());
+        meta.writer.mode = Some(mode.to_owned());
+        meta.writer.normalize = Some(normalize.to_owned());
+        meta.writer.max_id_bytes = Some(max);
+        MetaRead::Found(meta)
+    };
+    store.put_meta(META, written(1, "lookup", "shout", 7));
+    let (segments, _) = rig(SNAPSHOT, &store);
+    let told = |line: &str| logs.text().matches(line).count();
+    for _ in 0..2 {
+        assert_eq!(pass(&segments).await, 0);
+    }
+    assert_eq!(
+        told("a segment writer setting differs"),
+        1,
+        "{}",
+        logs.text()
+    );
+    assert!(
+        logs.text()
+            .contains("maxIdBytes:7!=512,mode:lookup!=snapshot,normalize:invalid!=none"),
+        "{}",
+        logs.text()
+    );
+    let shown = segments.info().snapshots.remove(0);
+    assert_eq!(shown.mismatches.len(), 3);
+    assert_eq!(shown.unsupported, None);
+    store.put_meta(META, written(2, "snapshot", "none", 512));
+    assert_eq!(pass(&segments).await, 0);
+    assert_eq!(told("segment writer settings match"), 1);
+    assert_eq!(segments.info().snapshots.remove(0).mismatches, []);
+    // a format that is not read is shown with its label
+    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    assert_eq!(pass(&segments).await, 0);
+    let shown = segments.info().snapshots.remove(0);
+    assert_eq!(shown.unsupported, Some(("2".to_owned(), false)));
+}
+
+async fn status(segments: &Segments) -> SegmentStatus {
+    let alice = serde_json::Value::String("alice".to_owned());
+    let got = segments
+        .prefetch_traced(&[("s", "alice")], &Trace::off())
+        .await;
+    got.answer("s", Some(&alice)).status
+}
+
+#[tokio::test]
+async fn a_pull_that_a_change_of_format_overtakes_publishes_nothing() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    store.put_meta(META, announced(1));
+    let yaml = "segments:\n  - {name: s, connection: v, mode: snapshot, onError: unknown}\n";
+    let segments = Arc::new(rig(yaml, &store).0);
+    segments.follow_meta().await;
+    store.hold_back();
+    let pull = tokio::spawn({
+        let segments = Arc::clone(&segments);
+        async move { segments.refresh().await }
+    });
+    let pulling = async || store.set_reads() == 1;
+    assert!(wait_until(Duration::from_millis(1), Duration::from_secs(10), pulling).await);
+    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    segments.follow_meta().await;
+    store.let_go();
+    assert_eq!(pull.await.unwrap(), 1, "the pull fails");
+    assert_eq!(ask(&segments, "s", "alice").await, SegmentState::Unknown);
+}
+
+#[tokio::test]
+async fn a_loaded_snapshot_is_stale_as_soon_as_its_format_is_found_unsupported() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    store.put_meta(META, announced(1));
+    let (segments, _) = rig(SNAPSHOT, &store);
+    segments.follow_meta().await;
+    assert_eq!(segments.refresh().await, 0);
+    assert_eq!(status(&segments).await, SegmentStatus::Healthy);
+    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    // the read of a build: no watcher pass follows it
+    segments.follow_meta().await;
+    assert_eq!(status(&segments).await, SegmentStatus::Stale);
+    assert_eq!(ask(&segments, "s", "alice").await, Member);
+}
+
+#[tokio::test]
+async fn an_unsupported_format_stops_a_lookup_that_has_no_cache_too() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(SET, &["alice"]);
+    let yaml = "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown, lru: {enabled: false}}\n";
+    let (segments, _) = rig(yaml, &store);
+    store.put_meta(META, MetaRead::Unsupported(Some(2)));
+    assert_eq!(pass(&segments).await, 0);
+    let calls = store.calls();
+    assert_eq!(ask(&segments, "s", "alice").await, SegmentState::Unknown);
+    assert_eq!(store.calls(), calls, "nothing is asked");
 }

@@ -100,8 +100,7 @@ async fn a_folder_that_can_not_be_listed_does_not_hold_the_round() {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
             connection: "c".to_owned(),
-            prefix: Some("sets/".to_owned()),
-            key: None,
+            prefix: "sets/".to_owned(),
         }],
         default_set: None,
     };
