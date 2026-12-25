@@ -2911,7 +2911,7 @@ fn check_tells_no_key_below_a_secret_setting() {
     assert!(!ran.out.contains(&marker), "{}", ran.out);
     for want in [
         "auth.adminKeys[1]: a key there is not allowed: it is written twice at line",
-        "(auth.adminKeys[0]: a key there is not allowed, line",
+        "(auth.adminKeys[0], line 9: a key there is not allowed)",
     ] {
         assert!(ran.err.contains(want), "{want}: {}", ran.err);
     }
