@@ -146,17 +146,16 @@ struct Rig {
 }
 
 fn rig_over(mem: &Arc<Mem>) -> Rig {
-    rig_at(mem, Some("sets/"), None)
+    rig_at(mem, "sets/")
 }
 
-fn rig_at(mem: &Arc<Mem>, prefix: Option<&str>, key: Option<&str>) -> Rig {
+fn rig_at(mem: &Arc<Mem>, prefix: &str) -> Rig {
     let source: Arc<dyn Source> = Arc::<Mem>::clone(mem);
     let cfg = LoaderConfig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
             connection: "mem".to_owned(),
-            prefix: prefix.map(str::to_owned),
-            key: key.map(str::to_owned),
+            prefix: prefix.to_owned(),
         }],
         default_set: None,
     };
@@ -1976,8 +1975,7 @@ async fn an_unusable_connection_is_told_again_for_a_flag_set_that_came_back() {
         unusable: BTreeMap::from([("other".to_owned(), "redis".to_owned())]),
         set_sources: vec![SetSource {
             connection: "mem".to_owned(),
-            prefix: Some("sets/".to_owned()),
-            key: None,
+            prefix: "sets/".to_owned(),
         }],
         default_set: None,
     };
@@ -2083,8 +2081,7 @@ async fn the_segments_of_another_connection_are_not_taken_for_the_served_ones() 
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
             connection: "mem".to_owned(),
-            prefix: Some("sets/".to_owned()),
-            key: None,
+            prefix: "sets/".to_owned(),
         }],
         default_set: None,
     };
@@ -2135,8 +2132,7 @@ async fn a_released_build_is_kept_before_the_next_pass_of_its_lane() {
         set_sources: ["one/", "two/"]
             .map(|prefix| SetSource {
                 connection: "mem".to_owned(),
-                prefix: Some(prefix.to_owned()),
-                key: None,
+                prefix: prefix.to_owned(),
             })
             .into(),
         default_set: None,
@@ -2206,8 +2202,7 @@ async fn the_stats_of_the_lanes_count_a_shared_parse_once() {
     let source: Arc<dyn Source> = Arc::<Mem>::clone(&mem);
     let spec = |prefix: &str| SetSource {
         connection: "mem".to_owned(),
-        prefix: Some(prefix.to_owned()),
-        key: None,
+        prefix: prefix.to_owned(),
     };
     let cfg = LoaderConfig {
         unusable: BTreeMap::default(),
@@ -2253,8 +2248,7 @@ async fn a_place_that_another_lane_names_is_not_forgotten() {
     let lane = |place: usize, prefix: &str| {
         let spec = SetSource {
             connection: "mem".to_owned(),
-            prefix: Some(prefix.to_owned()),
-            key: None,
+            prefix: prefix.to_owned(),
         };
         rig.loader.loader().lane_of(LaneKey::Source(spec), place)
     };
@@ -3461,65 +3455,44 @@ async fn an_object_gone_or_empty_between_listing_and_read() {
     }
 }
 
-/// A flag set file that is not found after a version refused for its API keys alone: semaphore keeps the claims of a
-/// file that its source names by key (`keepNamed`), so it goes on serving nothing, and gives a listed one its last good
-/// version back (`assignClaims`, phase two).
+/// A flag set file that is not found after a version refused for its API keys alone: semaphore gives a listed file
+/// its last good version back (`assignClaims`, phase two).
 #[tokio::test]
 async fn a_set_file_gone_after_it_was_refused_for_its_keys() {
-    let rows = [
-        ("named by key", None, Some("sets/s.yaml"), None),
-        ("found by a listing", Some("sets/"), None, Some(1)),
-    ];
-    for (name, prefix, key, served_after) in rows {
-        let mem = Arc::new(Mem::default());
-        mem.put("f.yaml", &flag_file(1));
-        mem.put("sets/s.yaml", SET);
-        let mut rig = rig_at(&mem, prefix, key);
-        rig.loader.pass().await;
-        assert_eq!(value(&rig, "f").await, Some(1), "{name}: good");
-        mem.put(
-            "sets/s.yaml",
-            &SET.replace("[reload-key]", "[reload-key, reload-key]"),
-        );
-        rig.loader.pass().await;
-        assert_eq!(value(&rig, "f").await, None, "{name}: bad keys");
-        mem.put("sets/s.yaml", SET);
-        *mem.vanished.lock().unwrap() = Some(("sets/s.yaml", false));
-        rig.loader.pass().await;
-        rig.loader.pass().await;
-        assert_eq!(value(&rig, "f").await, served_after, "{name}: gone");
-    }
+    let mem = Arc::new(Mem::default());
+    mem.put("f.yaml", &flag_file(1));
+    mem.put("sets/s.yaml", SET);
+    let mut rig = rig_at(&mem, "sets/");
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "good");
+    mem.put(
+        "sets/s.yaml",
+        &SET.replace("[reload-key]", "[reload-key, reload-key]"),
+    );
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, None, "bad keys");
+    mem.put("sets/s.yaml", SET);
+    *mem.vanished.lock().unwrap() = Some(("sets/s.yaml", false));
+    rig.loader.pass().await;
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "gone");
 }
 
 /// A flag set file that cannot be read after a version refused for its API keys alone keeps the claims of that
 /// version, so the old keys do not serve again: semaphore keeps the claims through an unanswered read
-/// (`Reason.Transient`), and through a refusal of a file that its source names by key (`keepNamed`).
+/// (`Reason.Transient`).
 #[tokio::test]
 async fn a_set_file_that_cannot_be_read_after_it_was_refused_for_its_keys() {
     let rows = [
-        (
-            "no answer, named by key",
-            None,
-            Some("sets/s.yaml"),
-            false,
-            None,
-        ),
-        ("no answer, listed", Some("sets/"), None, false, None),
-        (
-            "denied, named by key",
-            None,
-            Some("sets/s.yaml"),
-            true,
-            None,
-        ),
+        ("no answer", false, None),
         // a refused listed file loses its claims, so the last good version serves
-        ("denied, listed", Some("sets/"), None, true, Some(1)),
+        ("denied", true, Some(1)),
     ];
-    for (name, prefix, key, denied, unread) in rows {
+    for (name, denied, unread) in rows {
         let mem = Arc::new(Mem::default());
         mem.put("f.yaml", &flag_file(1));
         mem.put("sets/s.yaml", SET);
-        let mut rig = rig_at(&mem, prefix, key);
+        let mut rig = rig_at(&mem, "sets/");
         rig.loader.pass().await;
         assert_eq!(value(&rig, "f").await, Some(1), "{name}: good");
         mem.put(
@@ -3552,16 +3525,15 @@ async fn a_set_file_that_cannot_be_read_after_it_was_refused_for_its_keys() {
 async fn claims_that_were_given_up_stay_given_up() {
     // the read between: empty (`Some(true)`), not found (`Some(false)`) or denied (`None`)
     let rows = [
-        ("empty, named by key", None, Some("sets/s.yaml"), Some(true)),
-        ("empty, listed", Some("sets/"), None, Some(true)),
-        ("not found, listed", Some("sets/"), None, Some(false)),
-        ("denied, listed", Some("sets/"), None, None),
+        ("empty", Some(true)),
+        ("not found", Some(false)),
+        ("denied", None),
     ];
-    for (name, prefix, key, between) in rows {
+    for (name, between) in rows {
         let mem = Arc::new(Mem::default());
         mem.put("f.yaml", &flag_file(1));
         mem.put("sets/s.yaml", SET);
-        let mut rig = rig_at(&mem, prefix, key);
+        let mut rig = rig_at(&mem, "sets/");
         rig.loader.pass().await;
         assert_eq!(value(&rig, "f").await, Some(1), "{name}: good");
         mem.put(

@@ -222,8 +222,7 @@ fn loader(
             .into_iter()
             .map(|prefix| SetSource {
                 connection: if apart && prefix == "two/" { "d" } else { "c" }.to_owned(),
-                prefix: Some(prefix.to_owned()),
-                key: None,
+                prefix: prefix.to_owned(),
             })
             .collect(),
         default_set,
@@ -567,8 +566,7 @@ async fn a_source_that_cannot_be_listed_keeps_what_it_published_and_reads_nothin
             .into_iter()
             .map(|prefix| SetSource {
                 connection: "c".to_owned(),
-                prefix: Some(prefix.to_owned()),
-                key: None,
+                prefix: prefix.to_owned(),
             })
             .collect(),
         default_set: None,

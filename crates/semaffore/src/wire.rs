@@ -535,13 +535,11 @@ pub(crate) fn max_objects(bootstrap: &Bootstrap) -> Option<usize> {
 fn set_sources(bootstrap: &Bootstrap) -> Vec<SetSource> {
     let mut out: Vec<SetSource> = Vec::new();
     for s in bootstrap.flag_sets.iter().flat_map(|block| &block.sources) {
-        // semaphore keeps plain strings: with no key, an unset prefix is the empty one, the whole connection
-        let key = s.key.clone().filter(|key| !key.is_empty());
-        let prefix = folder(s.prefix.as_ref()).filter(|prefix| !prefix.is_empty());
+        // an unset prefix is the whole connection. A `key` never reaches here: the validation refuses it for every
+        // connection that holds flag files
         let next = SetSource {
             connection: s.connection.clone(),
-            prefix: prefix.or_else(|| key.is_none().then(String::new)),
-            key,
+            prefix: folder(s.prefix.as_ref()).unwrap_or_default(),
         };
         // semaphore `normalize`: two spellings of one folder are one source
         if !out.contains(&next) {

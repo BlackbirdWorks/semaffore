@@ -475,8 +475,7 @@ async fn a_source_that_was_never_read_keeps_the_relay_unready() {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
             connection: "down".to_owned(),
-            prefix: Some("flagsets/".to_owned()),
-            key: None,
+            prefix: "flagsets/".to_owned(),
         }],
         default_set: None,
     };

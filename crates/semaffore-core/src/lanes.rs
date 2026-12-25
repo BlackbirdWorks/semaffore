@@ -701,8 +701,7 @@ fn start_causes<'a>(
 
 /// A place as `/info` and the log name it.
 fn place_name(source: &SetSource) -> String {
-    let at = source.key.as_deref().or(source.prefix.as_deref());
-    format!("{}/{}", source.connection, at.unwrap_or_default())
+    format!("{}/{}", source.connection, source.prefix)
 }
 
 /// The places of `order` that have not answered, as `/info` names them.
@@ -750,13 +749,7 @@ impl Slots {
 /// Whether the flag set file `file` is one that the source looks at.
 fn covers(source: &SetSource, file: &(String, String)) -> bool {
     let (connection, key) = file;
-    source.connection == *connection
-        && (source.key.as_deref() == Some(key.as_str())
-            || source.key.is_none()
-                && source
-                    .prefix
-                    .as_deref()
-                    .is_some_and(|prefix| key.starts_with(prefix)))
+    source.connection == *connection && key.starts_with(&source.prefix)
 }
 
 impl std::fmt::Debug for Gather {

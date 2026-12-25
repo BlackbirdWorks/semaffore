@@ -59,15 +59,14 @@ use crate::source::{
 };
 use crate::state::{FlagMap, FlagSetState, Parse, Parsed, Registry, SegmentsHandle, Status};
 
-/// One place that holds flag set files: a connection and a prefix or one key.
+/// One place that holds flag set files: a connection and a prefix.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetSource {
     /// Name of the connection.
     pub connection: String,
     /// Every object below this prefix is a flag set file.
-    pub prefix: Option<String>,
-    /// One object that is a flag set file.
-    pub key: Option<String>,
+    /// Empty for the whole connection.
+    pub prefix: String,
 }
 
 /// The flag set of the `flags` block of the bootstrap file.
@@ -1434,11 +1433,11 @@ const DEFAULT_MAX_OBJECTS: usize = 20_000;
 /// semaphore `place`: the prefix or the key of a source, with no query string or fragment (a key that is a path of a
 /// URL could carry a signed query).
 fn span_place(spec: &SetSource) -> String {
-    let text = [spec.prefix.as_deref(), spec.key.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect::<String>();
-    text.split(['?', '#']).next().unwrap_or_default().to_owned()
+    spec.prefix
+        .split(['?', '#'])
+        .next()
+        .unwrap_or_default()
+        .to_owned()
 }
 
 /// The last listing of each entry of a flag set, by the index of the entry.
@@ -2475,8 +2474,7 @@ impl Loader {
     ///     unusable: BTreeMap::new(),
     ///     set_sources: vec![SetSource {
     ///         connection: "mem".to_owned(),
-    ///         prefix: Some("sets/".to_owned()),
-    ///         key: None,
+    ///         prefix: "sets/".to_owned(),
     ///     }],
     ///     default_set: None,
     /// };
@@ -2762,10 +2760,11 @@ impl Loader {
     /// The set source at `index` could not list its flag set files.
     fn note_place_failure(&mut self, index: usize, err: &SourceError) {
         self.listing = Listing::Failed;
-        let place = self.cfg.set_sources.get(index).map(|spec| {
-            let part = spec.key.as_deref().or(spec.prefix.as_deref());
-            (spec.connection.clone(), part.unwrap_or_default().to_owned())
-        });
+        let place = self
+            .cfg
+            .set_sources
+            .get(index)
+            .map(|spec| (spec.connection.clone(), spec.prefix.clone()));
         if let Some((connection, part)) = place {
             self.note_listing_failure(&connection, &part, err, false);
         }
@@ -2838,12 +2837,11 @@ impl Loader {
     /// semaphore `discover`: a place with more flag set files than the bound, or more than twice that many keys, is not
     /// listed: its flag sets stay as they are.
     fn over_budget(&mut self, index: usize, files: usize, keys: usize) -> bool {
-        let prefix = self.cfg.set_sources.get(index).and_then(|spec| {
-            let prefix = spec.prefix.as_deref()?;
-            Some((
+        let prefix = self.cfg.set_sources.get(index).map(|spec| {
+            (
                 spec.connection.clone(),
-                format!("{}/{prefix}", spec.connection),
-            ))
+                format!("{}/{}", spec.connection, spec.prefix),
+            )
         });
         let max_keys = self.max_keys();
         let Some((connection, source)) =
@@ -3189,10 +3187,11 @@ impl Loader {
     /// The most keys a listing of `prefix` is read for.
     fn bound_of(&self, connection: &str, prefix: &str) -> usize {
         // a place of flag set files is read no further than its key bound
-        let place =
-            self.cfg.set_sources.iter().any(|spec| {
-                spec.connection == connection && spec.prefix.as_deref() == Some(prefix)
-            });
+        let place = self
+            .cfg
+            .set_sources
+            .iter()
+            .any(|spec| spec.connection == connection && spec.prefix == prefix);
         // and a prefix of a flag set file no further than its own
         if place {
             self.max_keys()
@@ -3470,7 +3469,7 @@ impl Loader {
             return;
         };
         let source = self.cfg.set_sources.first().map_or_else(String::new, |s| {
-            let place = s.prefix.as_deref().or(s.key.as_deref()).unwrap_or_default();
+            let place = s.prefix.as_str();
             format!("{}/{place}", s.connection)
         });
         tracing::warn!(
@@ -3567,12 +3566,6 @@ impl Loader {
             // listed and not found: semaphore serves the last good version until a listing drops the file
             Err(SourceError::NotFound) => {
                 let problem = (ProblemKind::Missing, "the object does not exist");
-                // semaphore `keepNamed`: a file named by its key keeps its claims, so one refused for its keys stays so
-                if let Some(claimed) = claimed.filter(|_| spec.key.is_some()) {
-                    self.set_read = SetRead::BadKeys;
-                    self.note_set(&id, problem.0, problem.1.to_owned(), false);
-                    return Some(claimed);
-                }
                 return self.hold_set(&id, problem, previous);
             }
             Err(SourceError::Empty) => {
@@ -3586,20 +3579,14 @@ impl Loader {
                     self.refusal_failures = self.refusal_failures.saturating_add(1);
                 }
                 let (kind, reason) = self.judge_read_error(&err, MAX_SET_FILE_BYTES);
-                // semaphore: a read with no answer keeps the claims (`Reason.Transient`), and so does a refusal of a
-                // file named by its key (`keepNamed`); a refused listed file loses them
-                let refusal_drops = err == SourceError::Denied && spec.key.is_none();
+                // semaphore: a read with no answer keeps the claims (`Reason.Transient`); a refused listed file loses them
+                let refusal_drops = err == SourceError::Denied;
                 if let Some(claimed) = self.claims_kept(&id, claimed, refusal_drops) {
                     self.set_read = SetRead::BadKeys;
                     self.note_set(&id, kind, reason, false);
                     return Some(claimed);
                 }
                 self.note_set(&id, kind, reason, kept);
-                // semaphore: a file named by its key is no listing that failed, so its problem is told while the
-                // place is not read
-                if spec.key.is_some() {
-                    self.unlisted_problems.insert(label(&id));
-                }
                 self.set_read = SetRead::store_failed(kept, &err);
                 self.note_unread_file(&err);
                 return previous;
@@ -3655,7 +3642,7 @@ impl Loader {
         if let Some(cached) = self
             .set_files
             .get(id)
-            // a key that `HeadObject` did not describe has no version: nothing says that it is unchanged
+            // without a version nothing says that the file is unchanged
             .filter(|c| {
                 !late
                     && !info.version.as_str().is_empty()
@@ -3964,7 +3951,7 @@ impl Loader {
         Some(def)
     }
 
-    /// The version and date of a flag set file: those of its listing, else (a key that was not described) those of
+    /// The version and date of a flag set file: those of its listing, else (a listing that gives no version) those of
     /// the content that was read last.
     fn stamp_of_set(&self, id: &ObjectId, info: &ObjectInfo) -> (Version, Option<jiff::Timestamp>) {
         if !info.version.as_str().is_empty() {
@@ -4038,11 +4025,7 @@ impl Loader {
                 continue;
             };
             match self
-                .list_counted(
-                    &spec.connection,
-                    spec.key.as_deref(),
-                    spec.prefix.as_deref(),
-                )
+                .list_counted(&spec.connection, None, Some(&spec.prefix))
                 .await
             {
                 Ok((objects, keys)) if self.over_budget(index, objects.len(), keys) => {
@@ -4065,8 +4048,6 @@ impl Loader {
                             // the file defines another flag set now: what was taken over for it stands in for nothing
                             self.taken
                                 .retain(|name, (of, _)| *of != read || *name == named);
-                            // a named key that no `HeadObject` described: the read's version and date
-                            // stand for it, so that nothing is built anew while the content is the same
                             let (object_version, modified) = self.stamp_of_set(&read, info);
                             found.push(SetDef {
                                 name: named,
@@ -4139,10 +4120,11 @@ impl Loader {
 
     /// The prefixes and keys of the set sources and of the entries of `defs`.
     fn places_of(&self, defs: &[SetDef]) -> BTreeSet<(String, String)> {
-        let sources = self.cfg.set_sources.iter().flat_map(|spec| {
-            let places = spec.prefix.iter().chain(&spec.key);
-            places.map(|place| (spec.connection.clone(), place.clone()))
-        });
+        let sources = self
+            .cfg
+            .set_sources
+            .iter()
+            .map(|spec| (spec.connection.clone(), spec.prefix.clone()));
         let entries = defs.iter().flat_map(|def| {
             let entries = def.entries.iter().chain(&def.segment_entries);
             entries.flat_map(|entry| {
@@ -5383,8 +5365,7 @@ impl Loader {
     ///     unusable: BTreeMap::new(),
     ///     set_sources: vec![SetSource {
     ///         connection: "mem".to_owned(),
-    ///         prefix: Some("sets/".to_owned()),
-    ///         key: None,
+    ///         prefix: "sets/".to_owned(),
     ///     }],
     ///     default_set: None,
     /// };

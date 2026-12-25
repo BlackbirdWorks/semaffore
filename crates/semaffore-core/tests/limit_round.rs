@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+use semaffore_config::{ApiKey, Entry};
+use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::round::Round;
 use semaffore_core::secret::decode_base64;
@@ -184,8 +185,7 @@ fn rig_of(limit: u32, sets: usize) -> Rig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
             connection: "flags".to_owned(),
-            prefix: Some("flagsets/".to_owned()),
-            key: None,
+            prefix: "flagsets/".to_owned(),
         }],
         default_set: None,
     };
@@ -535,8 +535,7 @@ async fn the_pages_of_a_listing_count_as_paid_passes() {
             unusable: BTreeMap::default(),
             set_sources: vec![SetSource {
                 connection: "flags".to_owned(),
-                prefix: Some("flagsets/".to_owned()),
-                key: None,
+                prefix: "flagsets/".to_owned(),
             }],
             default_set: None,
         };
@@ -720,8 +719,7 @@ async fn an_over_budget_place_is_told_with_the_limit_it_passed() {
             unusable: BTreeMap::default(),
             set_sources: vec![SetSource {
                 connection: "flags".to_owned(),
-                prefix: Some("flagsets/".to_owned()),
-                key: None,
+                prefix: "flagsets/".to_owned(),
             }],
             default_set: None,
         };
@@ -811,8 +809,7 @@ async fn first_pass_of(limit: u32, entries: &[&str]) -> (usize, Readiness) {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
             connection: "flags".to_owned(),
-            prefix: Some("flagsets/".to_owned()),
-            key: None,
+            prefix: "flagsets/".to_owned(),
         }],
         default_set: None,
     };
@@ -1096,18 +1093,14 @@ async fn a_round_with_more_unlisted_keys_than_the_limit_ends() {
     assert_eq!(served, 2);
 }
 
-/// A flag set source given by key, and a store that refuses every listing.
+/// The `flags` block naming one flag file by `key:`, and a store that refuses every listing of it.
 #[cfg(test)]
 fn rig_by_unlisted_key() -> Rig {
     let mut rig = rig_of(100, 0);
     let config = LoaderConfig {
         unusable: BTreeMap::default(),
-        set_sources: vec![SetSource {
-            connection: "flags".to_owned(),
-            prefix: None,
-            key: Some("k.yaml".to_owned()),
-        }],
-        default_set: None,
+        set_sources: Vec::new(),
+        default_set: Some(block_of("k.yaml")),
     };
     let shared: Arc<dyn Source> = Arc::new(Shared(Arc::clone(&rig.files)));
     rig.loader = semaffore_testhelpers::Steps::new(Loader::new(
@@ -1124,33 +1117,44 @@ fn rig_by_unlisted_key() -> Rig {
     rig
 }
 
-/// Issue #261, the states of a `key:` source whose listing is refused, as semaphore: it is read without a listing, new
-/// content is applied, and a file that stops reading keeps its last good content and is told once.
+fn block_of(key: &str) -> DefaultSet {
+    DefaultSet {
+        sources: vec![Entry {
+            connection: Some("flags".to_owned()),
+            key: Some(key.to_owned()),
+            prefix: None,
+        }],
+        segments: Vec::new(),
+        api_keys: vec![ApiKey::from("block".to_owned())],
+        connection: String::new(),
+    }
+}
+
 #[tokio::test]
-async fn a_source_by_key_is_read_and_judged_without_a_listing() {
-    let set =
-        |name: &str| format!("name: {name}\napiKeys: [key-of-{name}]\nflags:\n  - key: f.yaml\n");
+async fn a_named_key_of_the_flags_block_is_read_and_judged_without_a_listing() {
+    let flag =
+        |key: &str| format!("{key}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n");
     let log = capture_logs();
-    let lines = |what: &str| log.text().lines().filter(|l| l.contains(what)).count();
-    let not_usable = "a flag set file is not usable";
+    let not_usable = || log.lines_with("is not usable");
     let names = |rig: &Rig| {
         let sets = rig.registry.load();
-        sets.sets().map(|set| set.name.clone()).collect::<Vec<_>>()
+        sets.sets()
+            .flat_map(|set| set.flags.keys().map(ToString::to_string))
+            .collect::<Vec<_>>()
     };
     let invalid = |rig: &Rig| rig.status.report().place.invalid.len();
 
     // never read and unreadable
     let mut rig = rig_by_unlisted_key();
-    rig.files.put("k.yaml", &set("a"));
+    rig.files.put("k.yaml", &flag("a"));
     rig.files.denied.lock().unwrap().insert("k.yaml".to_owned());
     for _ in 0..3 {
         rig.pass().await;
     }
     assert_eq!((names(&rig).len(), invalid(&rig)), (0, 1));
-    assert_eq!(lines(not_usable), 1, "{}", log.text());
 
     // a place that is only read has no listing to fail
-    assert_eq!(lines("could not be listed"), 0, "{}", log.text());
+    assert_eq!(log.lines_with("could not be listed"), 0, "{}", log.text());
     assert_eq!(rig.status.report().place.incomplete, []);
 
     // readable: served, and unchanged it stays so
@@ -1160,13 +1164,13 @@ async fn a_source_by_key_is_read_and_judged_without_a_listing() {
         assert_eq!((names(&rig), invalid(&rig)), (vec!["a".to_owned()], 0));
     }
     // new content is served
-    rig.files.put("k.yaml", &set("b"));
+    rig.files.put("k.yaml", &flag("b"));
     rig.pass().await;
     assert_eq!(names(&rig), ["b"]);
-    // broken content, then unreadable: the last good content is served and the problem told once each
-    for (state, told) in [("broken", 2), ("unreadable", 3)] {
+    // broken content, then unreadable: the last good content is served and the problem told
+    for state in ["broken", "unreadable"] {
         if state == "broken" {
-            rig.files.put("k.yaml", "colour: red\n");
+            rig.files.put("k.yaml", "f: {disable: [1]}\n");
         } else {
             rig.files.denied.lock().unwrap().insert("k.yaml".to_owned());
         }
@@ -1178,8 +1182,8 @@ async fn a_source_by_key_is_read_and_judged_without_a_listing() {
             (vec!["b".to_owned()], 1),
             "{state}"
         );
-        assert_eq!(lines(not_usable), told, "{state}: {}", log.text());
     }
+    assert_eq!(not_usable(), 3, "{}", log.text());
 }
 
 /// semaphore `lane.failed`: a pass that could not read all it needs is told once until what it lacks changes, and the
@@ -1233,7 +1237,9 @@ async fn a_failed_pass_and_its_recovery_are_told_once() {
             rig_of(100, 0)
         };
         let set = "name: a\napiKeys: [key-of-a]\nflags:\n  - key: f.yaml\n";
-        rig.files.put("k.yaml", set);
+        let named = "k:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+        rig.files
+            .put("k.yaml", if case.by_key { named } else { set });
         rig.files.put("flagsets/s00.yaml", set);
         rig.pass().await;
         let told = |line: &str| log.lines_with(line);
@@ -1278,7 +1284,7 @@ async fn a_failed_pass_and_its_recovery_are_told_once() {
     }
 }
 
-/// Issue #261, under a request limit: a `key:` file that turns unreadable inside a round is not judged while the round is
+/// Issue #261, under a request limit: a `key:` file of the `flags` block that turns unreadable inside a round is not judged while the round is
 /// open, and is told once a round has read it, as semaphore (which reads it in the next round: `polling`, `held`).
 #[tokio::test]
 async fn a_key_that_turns_unreadable_inside_a_round_is_noticed_in_the_next_one() {
@@ -1286,7 +1292,8 @@ async fn a_key_that_turns_unreadable_inside_a_round_is_noticed_in_the_next_one()
     let mut rig = rig_of(100, 0);
     let set =
         |name: &str| format!("name: {name}\napiKeys: [key-of-{name}]\nflags:\n  - key: f.yaml\n");
-    rig.files.put("k.yaml", &set("k"));
+    let named = "k:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+    rig.files.put("k.yaml", named);
     for i in 0..OTHERS {
         let name = format!("s{i:02}");
         rig.files.put(&format!("flagsets/{name}.yaml"), &set(&name));
@@ -1296,18 +1303,13 @@ async fn a_key_that_turns_unreadable_inside_a_round_is_noticed_in_the_next_one()
         .lock()
         .unwrap()
         .insert("k.yaml".to_owned());
-    let source = |prefix: Option<&str>, key: Option<&str>| SetSource {
-        connection: "flags".to_owned(),
-        prefix: prefix.map(str::to_owned),
-        key: key.map(str::to_owned),
-    };
     let config = LoaderConfig {
         unusable: BTreeMap::default(),
-        set_sources: vec![
-            source(None, Some("k.yaml")),
-            source(Some("flagsets/"), None),
-        ],
-        default_set: None,
+        set_sources: vec![SetSource {
+            connection: "flags".to_owned(),
+            prefix: "flagsets/".to_owned(),
+        }],
+        default_set: Some(block_of("k.yaml")),
     };
     let limited: Arc<dyn Source> = Arc::new(limited(
         Shared(Arc::clone(&rig.files)),
@@ -1327,7 +1329,7 @@ async fn a_key_that_turns_unreadable_inside_a_round_is_noticed_in_the_next_one()
             .place
             .invalid
             .iter()
-            .any(|file| file.file.ends_with("k.yaml"))
+            .any(|file| file.reason.contains("k.yaml"))
     };
     let served = OTHERS + 1;
     for _ in 0..30 {

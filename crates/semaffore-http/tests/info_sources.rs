@@ -59,8 +59,7 @@ async fn get(state: &AppState, path: &str) -> (u16, Value) {
 fn place(prefix: &str) -> LaneKey {
     LaneKey::Source(SetSource {
         connection: "s".to_owned(),
-        prefix: Some(prefix.to_owned()),
-        key: None,
+        prefix: prefix.to_owned(),
     })
 }
 
