@@ -1,11 +1,11 @@
-// The GO Feature Flag provider for Go in remote mode, which asks over OFREP. Port of semaphore's
-// go-integration-tests/provider_test.go. The provider's default, in-process mode, reads routes this relay does not have.
+// The GO Feature Flag provider for Go, in both of its modes: remote, which asks over OFREP, and in process, which reads
+// the flags from the relay and evaluates them itself. Port of semaphore's go-integration-tests/provider_test.go.
+// inprocess_test.go lists what the two modes answer differently.
 package integrationtests_test
 
 import (
 	"context"
 	"encoding/base64"
-	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -13,7 +13,6 @@ import (
 
 	gofeatureflag "github.com/open-feature/go-sdk-contrib/providers/go-feature-flag/pkg"
 	"github.com/open-feature/go-sdk/openfeature"
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -69,35 +68,28 @@ func startGOFFRelay(t *testing.T) string {
 	return startOFREPRelay(t, string(flags))
 }
 
-// newRemoteClient is a client of its own, named by the test, on a provider that evaluates on the relay proxy at the
+// newClient is a client of its own, named by the test, on a provider of the given mode for the relay proxy at the
 // endpoint with the API key.
-func newRemoteClient(t *testing.T, endpoint, apiKey string) *openfeature.Client {
+func newClient(t *testing.T, mode gofeatureflag.EvaluationType, endpoint, apiKey string) *openfeature.Client {
+	t.Helper()
+
+	require.NoError(t, openfeature.SetNamedProviderAndWait(t.Name(), newProvider(t, mode, endpoint, apiKey)))
+
+	return openfeature.NewClient(t.Name())
+}
+
+// newProvider is a provider of the given mode, not yet initialised.
+func newProvider(t *testing.T, mode gofeatureflag.EvaluationType, endpoint, apiKey string) *gofeatureflag.Provider {
 	t.Helper()
 
 	provider, err := gofeatureflag.NewProvider(gofeatureflag.ProviderOptions{
 		Endpoint:       endpoint,
 		APIKey:         apiKey,
-		EvaluationType: gofeatureflag.EvaluationTypeRemote,
+		EvaluationType: mode,
 	})
 	require.NoError(t, err)
-	require.NoError(t, openfeature.SetNamedProviderAndWait(t.Name(), provider))
 
-	return openfeature.NewClient(t.Name())
-}
-
-// assertEvaluationError checks the error of an evaluation: none when the case wants no error code, else the one that
-// the provider builds from the code and the message.
-func assertEvaluationError(t *testing.T, err error, code openfeature.ErrorCode, message string) {
-	t.Helper()
-
-	if code == "" {
-		require.NoError(t, err)
-
-		return
-	}
-
-	require.Error(t, err)
-	assert.Equal(t, fmt.Sprintf("error code: %s: %s", code, message), err.Error())
+	return provider
 }
 
 func defaultEvaluationCtx() openfeature.EvaluationContext {
@@ -245,22 +237,22 @@ func TestProvider_module_BooleanEvaluation(t *testing.T) {
 			},
 		},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+	for _, mode := range evaluationModes() {
+		for _, tt := range tests {
+			t.Run(mode.name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
 
-			client := newRemoteClient(t, relayURL, ofrepKey)
-			value, err := client.BooleanValueDetails(
-				context.TODO(),
-				tt.args.flag,
-				tt.args.defaultValue,
-				tt.args.evalCtx,
-			)
+				client := newClient(t, mode.evaluation, relayURL, ofrepKey)
+				value, err := client.BooleanValueDetails(
+					context.TODO(),
+					tt.args.flag,
+					tt.args.defaultValue,
+					tt.args.evalCtx,
+				)
 
-			assertEvaluationError(t, err, tt.want.ErrorCode, tt.want.ErrorMessage)
-
-			assert.Equal(t, tt.want, value)
-		})
+				assertAnswer(t, mode, err, tt.want, value)
+			})
+		}
 	}
 }
 
@@ -399,17 +391,17 @@ func TestProvider_module_StringEvaluation(t *testing.T) {
 			},
 		},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+	for _, mode := range evaluationModes() {
+		for _, tt := range tests {
+			t.Run(mode.name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
 
-			client := newRemoteClient(t, relayURL, ofrepKey)
-			value, err := client.StringValueDetails(context.TODO(), tt.args.flag, tt.args.defaultValue, tt.args.evalCtx)
+				client := newClient(t, mode.evaluation, relayURL, ofrepKey)
+				value, err := client.StringValueDetails(context.TODO(), tt.args.flag, tt.args.defaultValue, tt.args.evalCtx)
 
-			assertEvaluationError(t, err, tt.want.ErrorCode, tt.want.ErrorMessage)
-
-			assert.Equal(t, tt.want, value)
-		})
+				assertAnswer(t, mode, err, tt.want, value)
+			})
+		}
 	}
 }
 
@@ -476,17 +468,17 @@ func TestProvider_module_FloatEvaluation(t *testing.T) {
 		defaultValue: 123.45, flagValue: 100.25,
 	}
 
-	for _, tt := range numberCases(kind) {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+	for _, mode := range evaluationModes() {
+		for _, tt := range numberCases(kind) {
+			t.Run(mode.name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
 
-			client := newRemoteClient(t, relayURL, ofrepKey)
-			value, err := client.FloatValueDetails(context.TODO(), tt.flag, tt.defaultValue, defaultEvaluationCtx())
+				client := newClient(t, mode.evaluation, relayURL, ofrepKey)
+				value, err := client.FloatValueDetails(context.TODO(), tt.flag, tt.defaultValue, defaultEvaluationCtx())
 
-			assertEvaluationError(t, err, tt.want.ErrorCode, tt.want.ErrorMessage)
-
-			assert.Equal(t, openfeature.FloatEvaluationDetails{Value: tt.wantValue, EvaluationDetails: tt.want}, value)
-		})
+				assertAnswer(t, mode, err, openfeature.FloatEvaluationDetails{Value: tt.wantValue, EvaluationDetails: tt.want}, value)
+			})
+		}
 	}
 }
 
@@ -505,17 +497,17 @@ func TestProvider_module_IntEvaluation(t *testing.T) {
 		flagValue:    100,
 	}
 
-	for _, tt := range numberCases(kind) {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+	for _, mode := range evaluationModes() {
+		for _, tt := range numberCases(kind) {
+			t.Run(mode.name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
 
-			client := newRemoteClient(t, relayURL, ofrepKey)
-			value, err := client.IntValueDetails(context.TODO(), tt.flag, tt.defaultValue, defaultEvaluationCtx())
+				client := newClient(t, mode.evaluation, relayURL, ofrepKey)
+				value, err := client.IntValueDetails(context.TODO(), tt.flag, tt.defaultValue, defaultEvaluationCtx())
 
-			assertEvaluationError(t, err, tt.want.ErrorCode, tt.want.ErrorMessage)
-
-			assert.Equal(t, openfeature.IntEvaluationDetails{Value: tt.wantValue, EvaluationDetails: tt.want}, value)
-		})
+				assertAnswer(t, mode, err, openfeature.IntEvaluationDetails{Value: tt.wantValue, EvaluationDetails: tt.want}, value)
+			})
+		}
 	}
 }
 
@@ -615,17 +607,17 @@ func TestProvider_module_ObjectEvaluation(t *testing.T) {
 			},
 		},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+	for _, mode := range evaluationModes() {
+		for _, tt := range tests {
+			t.Run(mode.name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
 
-			client := newRemoteClient(t, relayURL, ofrepKey)
-			value, err := client.ObjectValueDetails(context.TODO(), tt.args.flag, tt.args.defaultValue, tt.args.evalCtx)
+				client := newClient(t, mode.evaluation, relayURL, ofrepKey)
+				value, err := client.ObjectValueDetails(context.TODO(), tt.args.flag, tt.args.defaultValue, tt.args.evalCtx)
 
-			assertEvaluationError(t, err, tt.want.ErrorCode, tt.want.ErrorMessage)
-
-			assert.Equal(t, tt.want, value)
-		})
+				assertAnswer(t, mode, err, tt.want, value)
+			})
+		}
 	}
 }
 
@@ -636,6 +628,8 @@ func TestProvider_apikey_relay_proxy(t *testing.T) {
 
 	type args struct {
 		apiKey string
+		// inProcessStartError is what the in-process provider says when it cannot start with the key
+		inProcessStartError string
 	}
 
 	wrongKey, err := base64.StdEncoding.DecodeString(wrongB64)
@@ -673,7 +667,8 @@ func TestProvider_apikey_relay_proxy(t *testing.T) {
 		{
 			name: "should resolve a default value with an invalid apiKey",
 			args: args{
-				apiKey: string(wrongKey),
+				apiKey:              string(wrongKey),
+				inProcessStartError: refusedUnauthorized,
 			},
 			want: openfeature.BooleanEvaluationDetails{
 				Value: false,
@@ -692,7 +687,7 @@ func TestProvider_apikey_relay_proxy(t *testing.T) {
 		},
 		{
 			name: "should resolve a default value with no apiKey",
-			args: args{},
+			args: args{inProcessStartError: refusedNoKey},
 			want: openfeature.BooleanEvaluationDetails{
 				Value: false,
 				EvaluationDetails: openfeature.EvaluationDetails{
@@ -709,22 +704,31 @@ func TestProvider_apikey_relay_proxy(t *testing.T) {
 			},
 		},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+	for _, mode := range evaluationModes() {
+		for _, tt := range tests {
+			t.Run(mode.name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
 
-			client := newRemoteClient(t, relayURL, tt.args.apiKey)
-			value, err := client.BooleanValueDetails(
-				context.TODO(),
-				flagBoolTargetingMatch,
-				false,
-				defaultEvaluationCtx(),
-			)
+				// in process the provider reads the flags when it starts, so a key that the relay refuses fails the start
+				if refusal := tt.args.inProcessStartError; mode.evaluation == gofeatureflag.EvaluationTypeInProcess &&
+					refusal != "" {
+					provider := newProvider(t, mode.evaluation, relayURL, tt.args.apiKey)
+					require.ErrorContains(t, openfeature.SetNamedProviderAndWait(t.Name(), provider), refusal)
 
-			assertEvaluationError(t, err, tt.want.ErrorCode, tt.want.ErrorMessage)
+					return
+				}
 
-			assert.Equal(t, tt.want, value)
-		})
+				client := newClient(t, mode.evaluation, relayURL, tt.args.apiKey)
+				value, err := client.BooleanValueDetails(
+					context.TODO(),
+					flagBoolTargetingMatch,
+					false,
+					defaultEvaluationCtx(),
+				)
+
+				assertAnswer(t, mode, err, tt.want, value)
+			})
+		}
 	}
 }
 
@@ -797,21 +801,21 @@ func TestProvider_rules_semverEvaluation(t *testing.T) {
 			},
 		},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
+	for _, mode := range evaluationModes() {
+		for _, tt := range tests {
+			t.Run(mode.name+"/"+tt.name, func(t *testing.T) {
+				t.Parallel()
 
-			client := newRemoteClient(t, relayURL, ofrepKey)
-			value, err := client.BooleanValueDetails(
-				context.TODO(),
-				tt.args.flag,
-				tt.args.defaultValue,
-				tt.args.evalCtx,
-			)
+				client := newClient(t, mode.evaluation, relayURL, ofrepKey)
+				value, err := client.BooleanValueDetails(
+					context.TODO(),
+					tt.args.flag,
+					tt.args.defaultValue,
+					tt.args.evalCtx,
+				)
 
-			assertEvaluationError(t, err, tt.want.ErrorCode, tt.want.ErrorMessage)
-
-			assert.Equal(t, tt.want, value)
-		})
+				assertAnswer(t, mode, err, tt.want, value)
+			})
+		}
 	}
 }

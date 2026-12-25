@@ -53,6 +53,7 @@ const fn reader(tree: &Tree, id: Id) -> Reader<'_> {
         depth: 1,
         top: Values::Plain,
         aliased: false,
+        passed: None,
     }
 }
 

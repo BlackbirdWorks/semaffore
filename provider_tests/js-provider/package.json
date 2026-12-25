@@ -1,0 +1,21 @@
+{
+  "name": "js-provider-tests",
+  "version": "1.0.0",
+  "private": true,
+  "description": "The GO Feature Flag provider for JavaScript against the relay, in process and remote.",
+  "scripts": {
+    "test": "jest --detectOpenHandles"
+  },
+  "devDependencies": {
+    "jest": "30.5.2"
+  },
+  "dependencies": {
+    "@jest/globals": "30.5.2",
+    "@openfeature/go-feature-flag-provider": "2.3.1",
+    "@openfeature/server-sdk": "1.23.0"
+  },
+  "overrides": {
+    "glob": "^15.0.0",
+    "minimatch": "^11.0.1"
+  }
+}

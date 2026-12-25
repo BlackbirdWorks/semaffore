@@ -57,7 +57,7 @@ if have go; then
 fi
 
 if have node && have npm; then
-  for suite in ofrep-js-web ofrep-js-server; do
+  for suite in ofrep-js-web ofrep-js-server js-provider; do
     (
       cd "provider_tests/$suite"
       retry npm ci --no-audit --no-fund
@@ -107,7 +107,7 @@ if have java && have mvn; then
 fi
 
 if have dotnet; then
-  for suite in ofrep-dotnet-tests dotnet-integration-tests; do
+  for suite in ofrep-dotnet-tests dotnet-integration-tests dotnet-inprocess-tests; do
     (
       cd "provider_tests/$suite"
       export DOTNET_CLI_TELEMETRY_OPTOUT=1

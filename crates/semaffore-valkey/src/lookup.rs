@@ -1,0 +1,957 @@
+//! The lookups and the snapshot reads: the port [`Store`] and the sends below it.
+
+use futures::{FutureExt, StreamExt};
+use glide::{GlideError, PipelineExt, PipelineOptions, ValkeyValue, pipe};
+use semaffore_core::calls;
+use semaffore_core::segments::{
+    Command, DialState, InitError, MetaRead, Reply, SpanNames, Store, StoreError, WatchRead,
+    client_span, sent_span,
+};
+use semaffore_core::source::BoxFuture;
+use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
+use std::collections::{BTreeMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use tokio::time::Instant;
+use tokio::time::error::Elapsed;
+
+use super::errors::{classify, is_no_primary, is_transaction_denied};
+use super::slots::slot_of;
+use super::{
+    Client, FAILED, Failure, MAX_CLUSTER_CONCURRENCY, REVIVE_AFTER_FAILURES, REVIVE_GAP, Reviving,
+    SCAN_COUNT, TIMED_OUT, ValkeyStore, Via, backoff, unanswered,
+};
+use crate::reply::{META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version};
+use crate::{connector, shards};
+
+/// One call to the store, told when it ends. A call that its bound drops ends as failed.
+struct Timed<'a> {
+    timer: &'a dyn calls::CallTimer,
+    /// On the clock of the timer.
+    started: Duration,
+    failed: bool,
+}
+
+impl Drop for Timed<'_> {
+    fn drop(&mut self) {
+        let failed = self.failed;
+        let took = self.timer.now().saturating_sub(self.started);
+        self.timer.ran(&calls::Call::Command { failed }, took);
+    }
+}
+
+/// The client span of a call that may be given up: dropped before the call ended (the lookup bound of the core, a
+/// client that left), it is an error as a call that timed out is (valkey-go records the context's end).
+struct ClientCall {
+    span: Child,
+    ended: bool,
+}
+
+impl ClientCall {
+    const fn new(span: Child) -> Self {
+        Self { span, ended: false }
+    }
+
+    fn failed(&mut self, exception: &str, description: &str) {
+        self.ended = true;
+        self.span.record_exception(exception, description);
+        self.span.fail(description);
+    }
+}
+
+impl Drop for ClientCall {
+    fn drop(&mut self) {
+        if !self.ended {
+            self.failed(TIMED_OUT, "the call timed out");
+        }
+    }
+}
+
+fn key_of(command: &Command) -> &str {
+    match command {
+        Command::Members { key, .. } | Command::Exists { key } => key,
+    }
+}
+
+impl ValkeyStore {
+    /// Runs the pipeline on a client. `inline` keeps the error replies of single commands in the answer (GLIDE
+    /// `exec` with `raise_on_error = false`) instead of failing the whole call with the first one.
+    pub(super) async fn run_on(
+        client: &Client,
+        pipeline: &glide::pipeline::Pipeline,
+        inline: bool,
+    ) -> Result<Vec<ValkeyValue>, GlideError> {
+        match (client, inline) {
+            (Client::Standalone(client), false) => pipeline.query_async(client).await,
+            (Client::Cluster(client), false) => pipeline.query_async(client).await,
+            (Client::Standalone(client), true) => {
+                client
+                    .exec(pipeline, false, &PipelineOptions::default())
+                    .await
+            }
+            (Client::Cluster(client), true) => {
+                client
+                    .exec(pipeline, false, None, &PipelineOptions::default())
+                    .await
+            }
+        }
+    }
+
+    /// Runs a pipeline. A standalone client that was made while the store was down fails every request with
+    /// [`NO_PRIMARY`] when the store comes up as a replica-only endpoint: that error, at this place only, makes the
+    /// client again in the static way (one address) and the request is sent once more.
+    pub(super) async fn run(
+        &self,
+        pipeline: &glide::pipeline::Pipeline,
+    ) -> Result<Vec<ValkeyValue>, GlideError> {
+        self.run_mode(pipeline, false, Via::Cluster).await
+    }
+
+    pub(super) async fn run_mode(
+        &self,
+        pipeline: &glide::pipeline::Pipeline,
+        inline: bool,
+        via: Via<'_>,
+    ) -> Result<Vec<ValkeyValue>, GlideError> {
+        self.phases.ready().await?;
+        let mut timed = self.pass_trace.calls().timer().map(|timer| Timed {
+            timer,
+            started: timer.now(),
+            failed: true,
+        });
+        // of a node batch the caller sends a redirected command again: the node answered, so the call did not fail
+        let resent = matches!(via, Via::Node(_));
+        let result = self.send(pipeline, inline, via).await;
+        if let Some(timed) = &mut timed {
+            // an error reply of one command of a pipeline is a failure too, as it is for the span
+            timed.failed = result.as_ref().map_or(true, |values| {
+                values.iter().any(|value| {
+                    matches!(value, ValkeyValue::ServerError(_))
+                        && !(resent && shards::is_redirect(value))
+                })
+            });
+        }
+        result
+    }
+
+    /// The pipeline of [`Self::run_mode`] on the shard or the client.
+    async fn send(
+        &self,
+        pipeline: &glide::pipeline::Pipeline,
+        inline: bool,
+        via: Via<'_>,
+    ) -> Result<Vec<ValkeyValue>, GlideError> {
+        let shard = match via {
+            Via::Cluster => None,
+            Via::Slot(shard) | Via::Node(shard) => Some(shard),
+        };
+        if let Some(shard) = shard {
+            match shard.send(pipeline).await {
+                shards::Sent::Answer(answer) => return answer,
+                // the slots are read again; the cluster client, which follows redirects, sends a batch of one slot
+                // once more, and the caller of a batch of a node sends the commands that were told so
+                shards::Sent::Redirected(answer) => {
+                    self.endpoint.shards.doubt();
+                    if matches!(via, Via::Node(_)) {
+                        return answer;
+                    }
+                }
+            }
+        }
+        let client = self.endpoint.client.load_full();
+        let result = Self::run_on(&client, pipeline, inline).await;
+        match result {
+            Err(err) if is_no_primary(&err) && self.to_static(&client).await => {
+                Self::run_on(&self.endpoint.client.load_full(), pipeline, inline).await
+            }
+            other => other,
+        }
+    }
+
+    /// Swap in a static client. False when the connection cannot be read-only or the client cannot be made.
+    async fn to_static(&self, failed: &Arc<Client>) -> bool {
+        let Some(link) = &self.link else {
+            return false;
+        };
+        self.endpoint
+            .to_static(link, &self.name, Some(failed), true)
+            .await
+    }
+
+    fn batch(commands: &[&Command], transaction: bool) -> glide::pipeline::Pipeline {
+        let mut pipeline = pipe();
+        if transaction {
+            pipeline.atomic();
+        }
+        for command in commands {
+            match command {
+                Command::Members { key, ids } => {
+                    pipeline.cmd("SMISMEMBER").arg(key).arg(ids);
+                }
+                Command::Exists { key } => {
+                    pipeline.cmd("EXISTS").arg(key);
+                }
+            }
+        }
+        pipeline
+    }
+
+    /// Ends the status of a client span by the replies: an error reply of one command fails it (the text of the
+    /// error is not recorded), as valkey-go's client span does for a command that answered with an error.
+    fn settle(span: &mut Child, values: &[ValkeyValue]) {
+        if values
+            .iter()
+            .any(|value| matches!(value, ValkeyValue::ServerError(_)))
+        {
+            span.fail("a command answered with an error");
+        } else {
+            span.ok();
+        }
+    }
+
+    /// One attempt of one batch.
+    async fn once(
+        &self,
+        commands: &[&Command],
+        plain: bool,
+        call: Call<'_>,
+        via: Via<'_>,
+    ) -> Result<Vec<ValkeyValue>, Failure> {
+        let Call { trace, deadline } = call;
+        self.start_retry();
+        let transaction = !plain && self.tx.on.load(Ordering::Relaxed);
+        let pipeline = Self::batch(commands, transaction);
+        let mut call = ClientCall::new(client_span(trace, Some(span_names(transaction)), commands));
+        self.sends.fetch_add(1, Ordering::Relaxed);
+        let first = tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, via)).await;
+        match first {
+            Ok(Ok(values)) => {
+                call.ended = true;
+                Self::settle(&mut call.span, &values);
+                Ok(values)
+            }
+            // a user that may not run MULTI or EXEC, when `atomic` was not set: the call runs again without a
+            // transaction (this once; the next calls go out plain), so that no evaluation fails for it
+            Ok(Err(err)) if transaction && !self.tx.explicit && is_transaction_denied(&err) => {
+                call.failed(FAILED, "the transaction commands are not allowed");
+                drop(call);
+                self.tx.disable(&self.name);
+                let pipeline = Self::batch(commands, false);
+                let mut plain =
+                    ClientCall::new(client_span(trace, Some(span_names(false)), commands));
+                self.sends.fetch_add(1, Ordering::Relaxed);
+                match tokio::time::timeout_at(deadline, self.run_mode(&pipeline, true, via)).await {
+                    Ok(Ok(values)) => {
+                        plain.ended = true;
+                        Self::settle(&mut plain.span, &values);
+                        Ok(values)
+                    }
+                    Ok(Err(err)) => {
+                        plain.failed(FAILED, "the call failed");
+                        Err(Failure::of(&err))
+                    }
+                    Err(_) => {
+                        plain.failed(TIMED_OUT, "the call timed out");
+                        Err(Failure::Batch(StoreError::Timeout))
+                    }
+                }
+            }
+            Ok(Err(err)) => {
+                call.failed(FAILED, "the call failed");
+                Err(Failure::of(&err))
+            }
+            Err(_) => {
+                call.failed(TIMED_OUT, "the call timed out");
+                Err(Failure::Batch(StoreError::Timeout))
+            }
+        }
+    }
+
+    /// One batch with the read retries, all inside `deadline`, the one deadline of the lookup call. A network error
+    /// is tried again after [`backoff`] until the deadline, when the connection has a `retry` block and the batch was
+    /// sent without a transaction: valkey-go retries a batch only when every command of it is a read, and `MULTI` and
+    /// `EXEC` are not (`allRetryable`), so a transaction is never sent again. An attempt that would start after the
+    /// deadline is not made (semaphore `callContext`).
+    async fn batch_retry(
+        &self,
+        commands: &[&Command],
+        plain: bool,
+        call: Call<'_>,
+        via: Via<'_>,
+    ) -> Result<Vec<ValkeyValue>, Failure> {
+        let deadline = call.deadline;
+        // returned only when no attempt fit before the deadline
+        let mut last = Failure::Batch(StoreError::Timeout);
+        let mut failures: u32 = 0;
+        while Instant::now() < deadline {
+            match self.once(commands, plain, call, via).await {
+                Ok(values) => {
+                    self.note(true);
+                    return Ok(values);
+                }
+                Err(Failure::Batch(
+                    err
+                    @ (StoreError::Unavailable | StoreError::Unreached(_) | StoreError::Timeout),
+                )) => {
+                    self.note(false);
+                    // a primary that does not answer may have been replaced
+                    self.endpoint.shards.doubt();
+                    last = Failure::Batch(err);
+                }
+                Err(
+                    err @ (Failure::Malformed
+                    | Failure::Batch(
+                        StoreError::ReadOnly | StoreError::Protocol | StoreError::WrongType,
+                    )),
+                ) => return Err(err),
+            }
+            // a connection that is not made is refused at once, whatever the retry block says: the read retries are for
+            // a connection that was made
+            if !self.read_retry
+                || (!plain && self.tx.on.load(Ordering::Relaxed))
+                || self.phases.now() != connector::Phase::Up
+            {
+                break;
+            }
+            failures = failures.saturating_add(1);
+            let left = deadline.saturating_duration_since(Instant::now());
+            tokio::time::sleep(backoff(failures).min(left)).await;
+        }
+        Err(last)
+    }
+
+    /// The values of all commands, in order: one batch, or on a cluster the batches of [`cluster_groups`] sent
+    /// together. A failed batch of a cluster is the error of its own commands only (semaphore `fillAll` on the indexes
+    /// of the group); the others keep their replies. `Err` is a call that cannot be trusted as a whole (a malformed
+    /// stream on any batch, a group that answered the wrong number of replies: semaphore `isMalformed`, `ErrProtocol`)
+    /// or the failure of the one batch of a standalone call.
+    async fn values(
+        &self,
+        commands: &[Command],
+        trace: &Trace,
+    ) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
+        let now = Instant::now();
+        let deadline = now.checked_add(self.lookup_timeout).unwrap_or(now);
+        let call = Call { trace, deadline };
+        if self.phases.refuses_at_once(now) {
+            self.refused_while_dialing.fetch_add(1, Ordering::Relaxed);
+            return Err(self.not_connected(trace));
+        }
+        // which client serves the call is known once the connection is made
+        let made = tokio::time::timeout_at(deadline, self.phases.ready_from(now)).await;
+        if !matches!(made, Ok(Ok(()))) {
+            return Err(self.not_connected(trace));
+        }
+        if !matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
+            let all: Vec<&Command> = commands.iter().collect();
+            let values = self
+                .batch_retry(
+                    &all,
+                    false,
+                    call,
+                    self.owner_of(&all)
+                        .as_deref()
+                        .map_or(Via::Cluster, Via::Slot),
+                )
+                .await
+                .map_err(StoreError::from)?;
+            return Ok(values.into_iter().map(Ok).collect());
+        }
+        self.start_reload();
+        let (checked, plain) = cluster_groups(commands, self.tx.on.load(Ordering::Relaxed));
+        let mut calls = Vec::with_capacity(checked.len());
+        for indexes in checked {
+            calls.push(self.group(commands, indexes, call).boxed());
+        }
+        // At most this many at once, so a call with many slots never opens one transaction for each together. A batch
+        // that ended makes room at once, whatever came before it (`buffered` would keep it until the slower ones ended,
+        // and the later groups would miss the deadline unsent): each answer carries its own indexes.
+        let (mut answers, rest): (Vec<_>, Vec<_>) = futures::join!(
+            futures::stream::iter(calls)
+                .buffer_unordered(MAX_CLUSTER_CONCURRENCY)
+                .collect(),
+            self.plain_groups(commands, plain, call)
+        );
+        answers.extend(rest);
+        merge_groups(commands.len(), answers)
+    }
+
+    /// The failure of a lookup that found no connection, with the client span a call of a made connection has
+    /// (semaphore `traceUnreached`): one for each call, named after the kind, with the class and nothing of the
+    /// address, the user or the password.
+    fn not_connected(&self, trace: &Trace) -> StoreError {
+        self.note(false);
+        let class = self.phases.class();
+        let mut span = trace.child("valkey lookup", SpanKind::Client);
+        span.set("db.system.name", Attr::Str("valkey".to_owned()));
+        span.set("error.type", Attr::Str(class.word().to_owned()));
+        span.fail(class.word());
+        StoreError::Unreached(class)
+    }
+
+    /// The node that owns the slot of the first command, when the slots are known.
+    fn owner_of(&self, commands: &[&Command]) -> Option<Arc<shards::Shard<shards::GlideNode>>> {
+        let slot = commands.first().map(|c| slot_of(key_of(c)))?;
+        self.endpoint.shards.owner(slot)
+    }
+
+    /// One batch of a cluster call, of one hash slot, with the places of its commands.
+    async fn group(&self, commands: &[Command], indexes: Vec<usize>, call: Call<'_>) -> Group {
+        let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
+        let owner = self.owner_of(&chosen);
+        let via = owner.as_deref().map_or(Via::Cluster, Via::Slot);
+        let answer = self.batch_retry(&chosen, false, call, via).await;
+        (indexes, answer)
+    }
+
+    /// The plain commands of one node, or of one slot whose node is not known, in one request. A command that the node
+    /// answers with `MOVED` or `ASK` is sent again through the cluster client, with those of its slot that were told the
+    /// same; the others keep their replies.
+    async fn node_group(
+        &self,
+        commands: &[Command],
+        (owner, indexes): NodeBatch,
+        call: Call<'_>,
+    ) -> Vec<Group> {
+        let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
+        let via = owner.as_deref().map_or(Via::Cluster, Via::Node);
+        let values = match self.batch_retry(&chosen, true, call, via).await {
+            Ok(values)
+                if values.len() == indexes.len() && values.iter().any(shards::is_redirect) =>
+            {
+                values
+            }
+            answer => return vec![(indexes, answer)],
+        };
+        let (mut kept, mut replies) = (Vec::new(), Vec::new());
+        let mut moved: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+        for (index, value) in indexes.into_iter().zip(values) {
+            match commands.get(index) {
+                Some(command) if shards::is_redirect(&value) => {
+                    moved
+                        .entry(slot_of(key_of(command)))
+                        .or_default()
+                        .push(index);
+                }
+                Some(_) | None => {
+                    kept.push(index);
+                    replies.push(value);
+                }
+            }
+        }
+        let again = moved.into_values().map(|indexes| async move {
+            let chosen: Vec<&Command> = indexes.iter().filter_map(|i| commands.get(*i)).collect();
+            let answer = self.batch_retry(&chosen, true, call, Via::Cluster).await;
+            (indexes, answer)
+        });
+        let mut out = futures::future::join_all(again).await;
+        out.push((kept, Ok(replies)));
+        out
+    }
+
+    /// The plain lookups of a cluster call, one request for each node that owns some of their slots (one for each slot
+    /// while the slots are not known), all sent together: a silent node holds back its own replies only. semaphore sends
+    /// them in one `DoMulti`, which its library splits by node and which has a reply or an error for each command, so
+    /// they have one client span, and no bound of their own.
+    async fn plain_groups(
+        &self,
+        commands: &[Command],
+        slots: Vec<Vec<usize>>,
+        call: Call<'_>,
+    ) -> Vec<Group> {
+        if slots.is_empty() {
+            return Vec::new();
+        }
+        let all: Vec<&Command> = slots
+            .iter()
+            .flatten()
+            .filter_map(|i| commands.get(*i))
+            .collect();
+        let mut span = client_span(call.trace, Some(span_names(false)), &all);
+        let off = Trace::off();
+        let unspanned = Call {
+            trace: &off,
+            ..call
+        };
+        let mut nodes: Vec<NodeBatch> = Vec::new();
+        for indexes in slots {
+            let first = indexes.first().and_then(|i| commands.get(*i));
+            let owner = first.and_then(|c| self.endpoint.shards.owner(slot_of(key_of(c))));
+            let held = nodes.iter_mut().find(
+                |(known, _)| matches!((known, &owner), (Some(a), Some(b)) if Arc::ptr_eq(a, b)),
+            );
+            match held {
+                Some((_, list)) => list.extend(indexes),
+                None => nodes.push((owner, indexes)),
+            }
+        }
+        let answers: Vec<Group> = futures::future::join_all(
+            nodes
+                .into_iter()
+                .map(|batch| self.node_group(commands, batch, unspanned)),
+        )
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
+        if answers.iter().any(|(_, answer)| answer.is_err()) {
+            span.fail("the call failed");
+        } else {
+            let failed = answers
+                .iter()
+                .filter_map(|(_, answer)| answer.as_ref().ok())
+                .flatten()
+                .any(|value| matches!(value, ValkeyValue::ServerError(_)));
+            if failed {
+                span.fail("a command answered with an error");
+            } else {
+                span.ok();
+            }
+        }
+        answers
+    }
+
+    /// The lookup call: each real round trip, a retry and the plain call after a refused transaction included, has its
+    /// client span under `trace`.
+    async fn traced_round_trip(
+        &self,
+        commands: &[Command],
+        trace: &Trace,
+    ) -> Result<Vec<Result<Reply, StoreError>>, StoreError> {
+        let values = self.values(commands, trace).await;
+        self.revive_after(commands, &values);
+        decode_replies(commands, values?)
+    }
+
+    /// Watches the lookup calls for a lost connection (semaphore `reviveAfter`): after two in a row that the store
+    /// did not answer, one task sends the commands of the last one until the store answers or the connect timeout
+    /// ends, and counts the reconnect. The client opens the connection again by itself; this is how the relay learns
+    /// of it when the open breakers let no lookup through.
+    fn revive_after(
+        &self,
+        commands: &[Command],
+        values: &Result<Vec<Result<ValkeyValue, StoreError>>, StoreError>,
+    ) {
+        let lost = match values {
+            Ok(replies) => replies
+                .iter()
+                .any(|reply| reply.as_ref().is_err_and(unanswered)),
+            Err(err) if unanswered(err) => true,
+            Err(_) => return,
+        };
+        if !lost {
+            self.revival.streak.store(0, Ordering::Relaxed);
+            return;
+        }
+        let streak = self.revival.streak.fetch_add(1, Ordering::Relaxed);
+        if streak.saturating_add(1) < REVIVE_AFTER_FAILURES
+            || self.phases.now() != connector::Phase::Up
+            || self.revival.running.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        let claim = Reviving(Arc::clone(&self.revival));
+        let pipeline = Self::batch(&commands.iter().collect::<Vec<_>>(), false);
+        let endpoint = Arc::clone(&self.endpoint);
+        let waiter = Arc::clone(&self.waiter);
+        let (name, bound) = (self.name.clone(), self.connect_timeout);
+        let task = tokio::spawn(async move {
+            tracing::info!(connection = %name, "segment store: opening the lost connection again");
+            let answered = tokio::time::timeout(bound, async {
+                loop {
+                    let client = endpoint.client.load_full();
+                    match Self::run_on(&client, &pipeline, false).await {
+                        Err(err) if unanswered(&classify(&err)) => waiter.wait(REVIVE_GAP).await,
+                        Ok(_) | Err(_) => return,
+                    }
+                }
+            })
+            .await
+            .is_ok();
+            if answered {
+                claim.0.succeeded.fetch_add(1, Ordering::Release);
+                tracing::info!(connection = %name, "segment store: the connection is open again");
+            } else {
+                tracing::info!(connection = %name, "segment store: the connection could not be opened again");
+            }
+            waiter.wait(REVIVE_GAP).await;
+        });
+        self.revive.keep(task);
+    }
+
+    /// One send of background work with its client span under the segment pass of this task.
+    pub(super) async fn reported(
+        &self,
+        commands: &[Vec<&str>],
+        atomic: bool,
+        send: impl Future<Output = Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed>>,
+    ) -> Result<Result<Vec<ValkeyValue>, GlideError>, Elapsed> {
+        let trace = self.pass_trace.current_segments();
+        let mut call = ClientCall::new(sent_span(&trace, Some(span_names(atomic)), commands));
+        let answer = send.await;
+        match &answer {
+            Ok(Ok(values)) => {
+                call.ended = true;
+                Self::settle(&mut call.span, values);
+            }
+            Ok(Err(_)) => call.failed(FAILED, "the call failed"),
+            Err(_) => call.failed(TIMED_OUT, "the call timed out"),
+        }
+        answer
+    }
+
+    async fn scan_all(&self, key: &str) -> Result<Option<HashSet<String>>, StoreError> {
+        let mut scan = Scan::default();
+        loop {
+            let cursor = scan.cursor().to_string();
+            let count = SCAN_COUNT.to_string();
+            let mut pipeline = pipe();
+            pipeline
+                .cmd("SSCAN")
+                .arg(key)
+                .arg(&cursor)
+                .arg("COUNT")
+                .arg(SCAN_COUNT);
+            let words = [vec!["SSCAN", key, &cursor, "COUNT", &count]];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            let page = self.reported(&words, false, send).await;
+            let values = match page {
+                Ok(Ok(values)) => values,
+                Ok(Err(err)) => {
+                    let err = classify(&err);
+                    if err == StoreError::Unavailable {
+                        self.note(false);
+                    }
+                    return Err(err);
+                }
+                Err(_) => {
+                    self.note(false);
+                    return Err(StoreError::Unavailable);
+                }
+            };
+            self.note(true);
+            let reply = values.into_iter().next().ok_or(StoreError::Protocol)?;
+            match scan.page(reply)? {
+                Step::More(next) => scan = next,
+                Step::Done(members) => return Ok(members),
+            }
+        }
+    }
+}
+
+/// The names of the client spans, as the Valkey client library of semaphore records them.
+fn span_names(transaction: bool) -> SpanNames {
+    SpanNames {
+        system: "valkey",
+        members: "SMISMEMBER",
+        exists: "EXISTS",
+        wrapper: transaction.then_some(["MULTI", "EXEC"]),
+    }
+}
+
+impl Store for ValkeyStore {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn dial_state(&self) -> DialState {
+        match self.phases.now() {
+            connector::Phase::Dialing => DialState::Connecting,
+            connector::Phase::Down => DialState::Failed,
+            connector::Phase::Up => DialState::Connected,
+        }
+    }
+
+    fn read_only(&self) -> bool {
+        self.read_only_endpoint()
+    }
+
+    fn reconnects(&self) -> u64 {
+        self.revival.succeeded.load(Ordering::Acquire)
+    }
+
+    fn declare(&self, plan: &semaffore_core::segments::ProbePlan) {
+        self.plan.store(Some(Arc::new(plan.clone())));
+    }
+
+    fn checks_after_start(&self) -> bool {
+        true
+    }
+
+    fn init<'a>(
+        &'a self,
+        plan: &'a semaffore_core::segments::ProbePlan,
+    ) -> BoxFuture<'a, Option<Result<(), InitError>>> {
+        Box::pin(self.init_plan(plan))
+    }
+
+    fn take_meta_denial(&self) -> bool {
+        self.meta_denied.swap(false, Ordering::Relaxed)
+    }
+
+    fn refused_while_dialing(&self) -> u64 {
+        self.refused_while_dialing.load(Ordering::Relaxed)
+    }
+
+    fn round_trip<'a>(
+        &'a self,
+        commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(async move { self.traced_round_trip(commands, &Trace::off()).await })
+    }
+
+    fn round_trip_traced<'a>(
+        &'a self,
+        commands: &'a [Command],
+        trace: &'a Trace,
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(self.traced_round_trip(commands, trace))
+    }
+
+    fn members<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        Box::pin(self.scan_all(key))
+    }
+
+    fn size<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<usize>, StoreError>> {
+        Box::pin(async move {
+            let mut pipeline = pipe();
+            pipeline.cmd("SCARD").arg(key);
+            let words = [vec!["SCARD", key]];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            match self.reported(&words, false, send).await {
+                Ok(Ok(values)) => {
+                    self.note(true);
+                    match values.into_iter().next() {
+                        Some(ValkeyValue::Int(n)) => usize::try_from(n)
+                            .map(Some)
+                            .map_err(|_| StoreError::Protocol),
+                        _ => Err(StoreError::Protocol),
+                    }
+                }
+                Ok(Err(err)) => {
+                    let err = classify(&err);
+                    if err == StoreError::Unavailable {
+                        self.note(false);
+                    }
+                    Err(err)
+                }
+                Err(_) => {
+                    self.note(false);
+                    Err(StoreError::Unavailable)
+                }
+            }
+        })
+    }
+
+    fn metadata<'a>(
+        &'a self,
+        keys: &'a [String],
+    ) -> BoxFuture<'a, Result<Vec<MetaRead>, StoreError>> {
+        Box::pin(async move {
+            if keys.is_empty() {
+                return Ok(Vec::new());
+            }
+            // one pipelined call (no transaction): one `HMGET` for each key, the error replies kept one by one
+            let mut pipeline = pipe();
+            for key in keys {
+                let command = pipeline.cmd("HMGET").arg(key);
+                for field in META_FIELDS {
+                    command.arg(field);
+                }
+            }
+            let words: Vec<Vec<&str>> = keys.iter().map(|key| meta_words(key)).collect();
+            let send = tokio::time::timeout(
+                self.io_timeout,
+                self.run_mode(&pipeline, true, Via::Cluster),
+            );
+            match self.reported(&words, false, send).await {
+                Ok(Ok(values)) if values.len() == keys.len() => {
+                    self.note(true);
+                    Ok(values.iter().map(decode_meta).collect())
+                }
+                Ok(Ok(_)) => Err(StoreError::Protocol),
+                Ok(Err(err)) => {
+                    let err = classify(&err);
+                    if err == StoreError::Unavailable {
+                        self.note(false);
+                    }
+                    Err(err)
+                }
+                Err(_) => {
+                    self.note(false);
+                    Err(StoreError::Unavailable)
+                }
+            }
+        })
+    }
+
+    fn watch<'a>(
+        &'a self,
+        versions: &'a [String],
+        meta: &'a [String],
+    ) -> BoxFuture<'a, Result<WatchRead, StoreError>> {
+        Box::pin(async move {
+            let total = versions.len().saturating_add(meta.len());
+            if total == 0 {
+                return Ok(WatchRead {
+                    versions: Vec::new(),
+                    meta: Vec::new(),
+                });
+            }
+            // one pipelined call (no transaction): a `GET` for each version key, then one `HMGET` for each metadata key, the
+            // error replies kept one by one
+            let mut pipeline = pipe();
+            for key in versions {
+                pipeline.cmd("GET").arg(key);
+            }
+            for key in meta {
+                let command = pipeline.cmd("HMGET").arg(key);
+                for field in META_FIELDS {
+                    command.arg(field);
+                }
+            }
+            let gets = versions.iter().map(|key| vec!["GET", key.as_str()]);
+            let words: Vec<Vec<&str>> =
+                gets.chain(meta.iter().map(|key| meta_words(key))).collect();
+            let send = tokio::time::timeout(
+                self.io_timeout,
+                self.run_mode(&pipeline, true, Via::Cluster),
+            );
+            match self.reported(&words, false, send).await {
+                Ok(Ok(values)) if values.len() == total => {
+                    self.note(true);
+                    let (gets, hashes) = values.split_at(versions.len());
+                    Ok(WatchRead {
+                        versions: gets.iter().map(decode_version).collect(),
+                        meta: hashes.iter().map(decode_meta).collect(),
+                    })
+                }
+                Ok(Ok(_)) => Err(StoreError::Protocol),
+                Ok(Err(err)) => {
+                    let err = classify(&err);
+                    if err == StoreError::Unavailable {
+                        self.note(false);
+                    }
+                    Err(err)
+                }
+                Err(_) => {
+                    self.note(false);
+                    Err(StoreError::Unavailable)
+                }
+            }
+        })
+    }
+
+    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        Box::pin(async move {
+            let mut pipeline = pipe();
+            pipeline.cmd("GET").arg(key);
+            let words = [vec!["GET", key]];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            match self.reported(&words, false, send).await {
+                Ok(Ok(values)) => {
+                    self.note(true);
+                    values.first().map_or(Ok(None), decode_version)
+                }
+                Ok(Err(err)) => {
+                    let err = classify(&err);
+                    if err == StoreError::Unavailable {
+                        self.note(false);
+                    }
+                    Err(err)
+                }
+                Err(_) => {
+                    self.note(false);
+                    Err(StoreError::Unavailable)
+                }
+            }
+        })
+    }
+}
+
+/// The words of the `HMGET` of one metadata key.
+fn meta_words(key: &str) -> Vec<&str> {
+    ["HMGET", key].into_iter().chain(META_FIELDS).collect()
+}
+
+/// The batches of a lookup call on a cluster (semaphore `groupsOf`), each the places of its commands of one hash slot:
+/// first those sent as a `MULTI`/`EXEC`, the sets that check their key (`EXISTS` and `SMISMEMBER` of one key) when
+/// `transaction` is set, then the plain ones, every other command.
+fn cluster_groups(commands: &[Command], transaction: bool) -> (Vec<Vec<usize>>, Vec<Vec<usize>>) {
+    let kinds = |exists: bool| -> HashSet<&str> {
+        commands
+            .iter()
+            .filter(|c| matches!(c, Command::Exists { .. }) == exists)
+            .map(key_of)
+            .collect()
+    };
+    let (checked, members) = (kinds(true), kinds(false));
+    let mut slots: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+    let mut plain: BTreeMap<u16, Vec<usize>> = BTreeMap::new();
+    for (index, command) in commands.iter().enumerate() {
+        let key = key_of(command);
+        let groups = if transaction && checked.contains(key) && members.contains(key) {
+            &mut slots
+        } else {
+            &mut plain
+        };
+        groups.entry(slot_of(key)).or_default().push(index);
+    }
+    (slots.into_values().collect(), plain.into_values().collect())
+}
+
+/// What every batch of one lookup call shares.
+#[derive(Clone, Copy)]
+struct Call<'a> {
+    /// Where the client span of a round trip goes.
+    trace: &'a Trace,
+    /// The one deadline of the call.
+    deadline: Instant,
+}
+
+/// The places of the plain commands that one node is asked, and the node when it is known.
+type NodeBatch = (Option<Arc<shards::Shard<shards::GlideNode>>>, Vec<usize>);
+
+/// The places of the commands of one batch of a cluster call, and its replies.
+type Group = (Vec<usize>, Result<Vec<ValkeyValue>, Failure>);
+
+/// The values of the groups of a cluster call put back in the order of the commands: a group that failed fills its
+/// own indexes with its error (semaphore `fillAll`), a group that answered the wrong number of replies or sent a
+/// malformed stream fails the whole call (`ErrProtocol` and `isMalformed` mean the connection cannot be trusted, not
+/// that one node is down).
+///
+/// # Errors
+/// [`StoreError::Protocol`] when a group is malformed or holds a count of replies that is not the count of its commands.
+fn merge_groups(
+    total: usize,
+    groups: impl IntoIterator<Item = Group>,
+) -> Result<Vec<Result<ValkeyValue, StoreError>>, StoreError> {
+    let mut out: Vec<Result<ValkeyValue, StoreError>> = vec![Err(StoreError::Protocol); total];
+    for (indexes, answer) in groups {
+        match answer {
+            Err(Failure::Malformed) => return Err(StoreError::Protocol),
+            Err(Failure::Batch(err)) => {
+                for index in indexes {
+                    if let Some(slot) = out.get_mut(index) {
+                        *slot = Err(err.clone());
+                    }
+                }
+            }
+            Ok(values) => {
+                if values.len() != indexes.len() {
+                    return Err(StoreError::Protocol);
+                }
+                for (index, value) in indexes.into_iter().zip(values) {
+                    if let Some(slot) = out.get_mut(index) {
+                        *slot = Ok(value);
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
