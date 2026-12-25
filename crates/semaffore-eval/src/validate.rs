@@ -321,6 +321,7 @@ fn check_finite(flag: &Flag, found: &mut Found) {
 
 fn check_variations(variations: &Variations, found: &mut Found) {
     let mut expected: Option<&'static str> = None;
+    let mut mismatched = false;
     for (name, value) in variations.iter() {
         if matches!(value, Value::Null) {
             found.push((
@@ -342,9 +343,12 @@ fn check_variations(variations: &Variations, found: &mut Found) {
         let current = type_name(value);
         match expected {
             None => expected = Some(current),
-            Some(first) if first != current => {
+            Some(first) if first != current && !mismatched => {
+                mismatched = true;
                 found.push(("variations".to_owned(), FindingKind::VariationTypeMismatch));
-                return;
+                if !found.every {
+                    return;
+                }
             }
             Some(_) => {}
         }
@@ -369,10 +373,9 @@ fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &m
                     "variation {name} has a negative or non-finite percentage"
                 )),
             ));
-            if found.every {
-                continue;
+            if !found.every {
+                return;
             }
-            return;
         }
         sum += share;
         if !variations.contains_key(name) {

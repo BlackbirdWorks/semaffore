@@ -2018,6 +2018,19 @@ fn together_file_cases(marker: &str) -> Vec<Together> {
     let ignored = ignored.concat();
     vec![
         Together {
+            name: "flag file: a fault of one variation or share hides no other",
+            files: one(
+                "h:\n  variations: {a: 1, b: x, c: ~}\n  defaultRule: {name: d, percentage: {zz: -1}}\n",
+            ),
+            told: &[
+                "h.variations",
+                "nil value for variation c",
+                "negative, not finite or above 100",
+                "a variation does not exist",
+            ],
+            untold: &["Valid"],
+        },
+        Together {
             name: "flag file: a flag with a value that does not decode is judged by the other rules",
             files: one(&format!(
                 "f:\n  variations: {{a: 1, b: 2}}\n  disable: {marker}\n  targeting:\n    - 7\n    - {{query: 'a eq 1', variation: zz}}\ng:\n  variations: 7\n  targeting:\n    - {{variation: a}}\nh:\n  variations: {{a: 1, b: 2030-01-01}}\n  defaultRule: {{variation: b}}\ni:\n  variations: {{a: 1}}\n  defaultRule: {{variation: {{}}}}\n"
