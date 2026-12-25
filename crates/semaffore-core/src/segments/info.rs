@@ -1,10 +1,13 @@
 //! What `GET /info` says of the dynamic segments: plain reads of what is held, no call to a store.
 
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 
-use super::{BreakerState, FileId, SdkMeta, Segments, SnapshotSegment, SnapshotVersion, Store};
+use super::{
+    BreakerState, FileId, SdkMeta, SegmentConflict, Segments, SnapshotSegment, SnapshotVersion,
+    Store,
+};
 
 /// The segment stores of the connections, by name.
 ///
@@ -56,6 +59,8 @@ pub struct SegmentStates {
     pub store_error: usize,
     /// The snapshot segments, by name.
     pub snapshots: Vec<SnapshotState>,
+    /// The later definitions of a name that are not loaded.
+    pub conflicts: Vec<SegmentConflict>,
 }
 
 /// The held sets of one connection by state (semaphore `ConnectionSnapshots`).
@@ -89,6 +94,9 @@ pub struct Bindings {
     live: HashSet<(Option<FileId>, String)>,
     counted: HashSet<(Option<FileId>, String)>,
     snapshots: BTreeMap<String, HeldSets>,
+    /// The segments already counted, by address: one that flag sets share is one segment, whatever it holds by now.
+    sampled: HashSet<usize>,
+    held_members: usize,
 }
 
 impl Bindings {
@@ -100,6 +108,28 @@ impl Bindings {
                 .iter()
                 .map(|check| (check.file.clone(), check.connection.clone())),
         );
+        // what a binding holds that no flag set does is in memory too, until the watcher releases it
+        let holders: Vec<&Segments> = if segments.units.is_empty() {
+            vec![segments]
+        } else {
+            segments.units.iter().map(AsRef::as_ref).collect()
+        };
+        for holder in &holders {
+            for seg in holder.lookups.values() {
+                if self.sampled.insert(Arc::as_ptr(seg).addr())
+                    && let Some(held) = (**seg.held.load()).as_ref()
+                {
+                    self.held_members = self.held_members.saturating_add(held.members.len());
+                }
+            }
+            for snap in holder.snapshots.values() {
+                if self.sampled.insert(Arc::as_ptr(snap).addr())
+                    && let Some(set) = (**snap.members.load()).as_ref()
+                {
+                    self.held_members = self.held_members.saturating_add(set.len());
+                }
+            }
+        }
         for (name, snap) in &segments.snapshots {
             // the file that defines it, not the files of the flag set: another set may name more of them
             if self.counted.insert((snap.file.clone(), name.clone())) {
@@ -107,6 +137,35 @@ impl Bindings {
                 snap.count(into.or_default());
             }
         }
+    }
+
+    /// The members of the segments written in their files that the flag sets of `segments` hold in memory, one set
+    /// counted once however many of them use it. Not part of [`Bindings::add`]: nothing serves it.
+    #[must_use]
+    pub fn static_members<'a>(segments: impl IntoIterator<Item = &'a Segments>) -> usize {
+        let mut counted = HashSet::new();
+        let mut members = 0_usize;
+        for flag_set in segments {
+            let mut written: Vec<Arc<HashSet<String>>> =
+                flag_set.statics.values().cloned().collect();
+            for unit in &flag_set.units {
+                let shared = super::lock(&unit.shared_statics);
+                written.extend(shared.values().filter_map(Weak::upgrade));
+            }
+            for set in written {
+                if counted.insert(Arc::as_ptr(&set).addr()) {
+                    members = members.saturating_add(set.len());
+                }
+            }
+        }
+        members
+    }
+
+    /// The members held in memory by lookup sets and snapshots, each segment counted once however many flag sets use
+    /// it.
+    #[must_use]
+    pub const fn held_members(&self) -> usize {
+        self.held_members
     }
 
     /// The number of bindings in use.
@@ -174,14 +233,14 @@ impl Segments {
     #[must_use]
     pub fn info(&self) -> SegmentStates {
         let lookups = self.lookups.values().map(|seg| {
-            !self.states.of(&seg.spec.connection).lookups_failing()
+            !seg.state.lookups_failing()
                 && seg
                     .breaker
                     .as_ref()
                     .is_none_or(|breaker| breaker.state() != BreakerState::Open)
         });
         let answers: Vec<bool> = lookups
-            .chain(self.snapshots.values().map(SnapshotSegment::healthy))
+            .chain(self.snapshots.values().map(|snap| snap.healthy()))
             .collect();
         let healthy = answers.iter().filter(|healthy| **healthy).count();
         let mut snapshots: Vec<SnapshotState> = self
@@ -208,6 +267,7 @@ impl Segments {
             healthy,
             store_error: answers.len().saturating_sub(healthy),
             snapshots,
+            conflicts: self.conflicts().to_vec(),
         }
     }
 }

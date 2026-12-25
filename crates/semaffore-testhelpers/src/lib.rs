@@ -112,6 +112,8 @@ pub struct MemoryStore {
     has_check: AtomicBool,
     meta_denied: AtomicBool,
     hangs: AtomicBool,
+    held_back: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
+    held_watch: Mutex<Option<Arc<tokio::sync::Semaphore>>>,
 }
 
 impl MemoryStore {
@@ -198,6 +200,32 @@ impl MemoryStore {
     /// Makes every following read of a whole set never answer.
     pub fn hang(&self) {
         self.hangs.store(true, Ordering::SeqCst);
+    }
+
+    /// Holds back the answer of every following read of a whole set until [`MemoryStore::let_go`].
+    pub fn hold_back(&self) {
+        *lock(&self.held_back) = Some(Arc::new(tokio::sync::Semaphore::new(0)));
+    }
+
+    /// Answers the reads that [`MemoryStore::hold_back`] holds, and those that follow.
+    pub fn let_go(&self) {
+        let held = lock(&self.held_back).take();
+        if let Some(gate) = held {
+            gate.close();
+        }
+    }
+
+    /// Holds back the answer of every following watcher call until [`MemoryStore::let_watch_go`].
+    pub fn hold_watch(&self) {
+        *lock(&self.held_watch) = Some(Arc::new(tokio::sync::Semaphore::new(0)));
+    }
+
+    /// Answers the calls that [`MemoryStore::hold_watch`] holds, and those that follow.
+    pub fn let_watch_go(&self) {
+        let held = lock(&self.held_watch).take();
+        if let Some(gate) = held {
+            gate.close();
+        }
     }
 
     /// Makes every following call fail (or work again).
@@ -307,6 +335,13 @@ impl Store for MemoryStore {
     ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
         Box::pin(async move {
             self.set_reads.fetch_add(1, Ordering::SeqCst);
+            // as a store across a network does, this is not answered at the first poll
+            tokio::task::yield_now().await;
+            let gate = lock(&self.held_back).clone();
+            if let Some(gate) = gate {
+                // nothing is ever added: the wait ends when the gate is closed
+                let _closed = gate.acquire().await;
+            }
             if self.hangs.load(Ordering::SeqCst) {
                 std::future::pending::<()>().await;
             }
@@ -355,6 +390,11 @@ impl Store for MemoryStore {
             lock(&self.watched).push((versions.to_vec(), meta.to_vec()));
             if !meta.is_empty() {
                 self.meta_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            let gate = lock(&self.held_watch).clone();
+            if let Some(gate) = gate {
+                // nothing is ever added: the wait ends when the gate is closed
+                let _closed = gate.acquire().await;
             }
             if self.down.load(Ordering::SeqCst) {
                 return Err(StoreError::Unavailable);
@@ -713,6 +753,9 @@ pub async fn probe_store(
 }
 
 /// [`Segments::checked_by_object`] for documents that came with no object: each document is a file of its own.
+///
+/// A file is told apart by the address of its document: keep every document alive until the last call that must not
+/// share with it.
 ///
 /// ```
 /// use std::sync::Arc;

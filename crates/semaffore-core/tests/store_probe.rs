@@ -208,10 +208,13 @@ async fn the_lines_of_a_pass_are_detail_while_the_connection_is_down_for_every_f
     let mut seen = 0;
     for case in pass_cases() {
         let states = ConnStates::default();
+        // a document of its own for each flag set, all alive at once: the file is told apart by its address
+        let files: Vec<_> = case.sets.iter().map(|&(yaml, _)| file(yaml)).collect();
         let sets = case
             .sets
             .iter()
-            .map(|&(yaml, fault)| {
+            .zip(&files)
+            .map(|(&(_, fault), own)| {
                 let store = Arc::new(MemoryStore::new());
                 store.script_init([Some(Err(InitError::Command("SSCAN")))]);
                 match fault {
@@ -220,7 +223,7 @@ async fn the_lines_of_a_pass_are_detail_while_the_connection_is_down_for_every_f
                     Fault::MetadataDenied => store.deny_meta_check(),
                     Fault::WrongType => store.set_wrong_type(true),
                 }
-                Arc::new(flag_set(&states, &store, &[&file(yaml)]))
+                Arc::new(flag_set(&states, &store, &[own]))
             })
             .collect();
         let watched = Watched::over(sets).await;

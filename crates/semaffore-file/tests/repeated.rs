@@ -21,8 +21,9 @@ fn state_dir(dir: impl Into<std::path::PathBuf>) -> StateDir {
     StateDir::new(dir, Arc::new(At(jiff::Timestamp::UNIX_EPOCH)))
 }
 
+// a later flag file wins on a flag key and the first segments file keeps a segment name
 #[tokio::test]
-async fn a_file_that_is_named_again_is_restored_where_it_is_named_last() {
+async fn a_file_that_is_named_again_is_restored_where_it_stands() {
     struct Case {
         name: &'static str,
         segments: bool,
@@ -40,7 +41,7 @@ async fn a_file_that_is_named_again_is_restored_where_it_is_named_last() {
             name: "a segments file",
             segments: true,
             saved: &["f.yaml", "a.yaml", "b.yaml", "a.yaml"],
-            want: &["f.yaml", "b.yaml", "a.yaml"],
+            want: &["f.yaml", "a.yaml", "b.yaml"],
         },
     ];
     for case in cases {

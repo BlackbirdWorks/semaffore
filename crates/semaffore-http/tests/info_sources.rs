@@ -98,7 +98,7 @@ fn entry(name: &str, key: &str) -> LaneEntry {
 fn answer(entries: Vec<LaneEntry>) -> LaneOut {
     LaneOut {
         listed: semaffore_core::lanes::Listed::Nothing,
-        entries,
+        entries: entries.into_iter().map(Arc::new).collect(),
         modified: BTreeMap::new(),
         unread: false,
         degraded: false,
