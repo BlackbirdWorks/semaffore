@@ -128,3 +128,46 @@ fn what_was_saved_reads_back_equal() {
         })
         .unwrap();
 }
+
+// a later flag file wins on a flag key and the first segments file keeps a segment name, so a file listed again is
+// saved where the read let it stand
+#[test]
+fn a_file_listed_again_is_saved_where_it_stands() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let object = |segments: bool, key: &str| ObjectRecord {
+        segments,
+        connection: "c".to_owned(),
+        key: key.to_owned(),
+        body: Arc::from(key.as_bytes()),
+        modified: None,
+    };
+    let listed = [
+        object(false, "x"),
+        object(false, "y"),
+        object(false, "x"),
+        object(true, "z"),
+        object(true, "a"),
+        object(true, "z"),
+    ];
+    let set = Arc::new(SetRecord {
+        name: "s".to_owned(),
+        connection: "c".to_owned(),
+        id: set_id(Some(("c", "sets/s.yaml"))),
+        api_keys: Vec::new(),
+        objects: listed.to_vec(),
+        modified: None,
+        definition: None,
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let cache = dir.path().join("cache");
+    assert!(runtime.block_on(state_dir(&cache).save(&[set])));
+    let restored = runtime.block_on(state_dir(&cache).restore());
+    let order: Vec<&str> = restored
+        .iter()
+        .flat_map(|set| &set.objects)
+        .map(|object| object.key.as_str())
+        .collect();
+    assert_eq!(order, ["y", "x", "z", "a"]);
+}
