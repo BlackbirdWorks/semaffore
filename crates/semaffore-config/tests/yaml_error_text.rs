@@ -1,5 +1,7 @@
 //! A YAML reading error shows the position and the key, never a value of the document (it may be a secret).
 
+use semaffore_config::{Bootstrap, Overrides};
+
 #[test]
 fn a_reading_error_holds_no_value_of_the_document() {
     struct Case {
@@ -52,4 +54,43 @@ fn a_reading_error_holds_no_value_of_the_document() {
 fn an_unknown_key_is_named() {
     let err = semaffore_testhelpers::bootstrap("version: 2\nzzUnknown: 1\n").unwrap_err();
     assert!(err.to_string().contains("zzUnknown"), "{err}");
+}
+
+/// Below a free-form block the start tells the whole path, as semaphore; a check tells no key of the owner's data,
+/// and keeps the reason.
+#[test]
+fn a_bad_value_in_a_free_form_block_keeps_its_reason() {
+    struct Case {
+        name: &'static str,
+        text: &'static str,
+        start: &'static str,
+        check: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            name: "context enrichment",
+            text: "version: 2\nevaluation: {contextEnrichment: {team: {ids: [a, ~]}}}\n",
+            start: "yaml: evaluation.contextEnrichment.team.ids[1]: empty list entry at line 2 column 50",
+            check: &[
+                "yaml: evaluation.contextEnrichment.team: empty list entry at line 2 column 50",
+            ],
+        },
+        Case {
+            name: "client block",
+            text: "version: 2\nconnections: {control: {type: s3, bucket: b, client: {team: {ids: [a, ~]}}}}\n",
+            start: "yaml: connections.control.client.team.ids[1]: empty list entry at line 2 column 71",
+            check: &[
+                "yaml: connections.control.client: empty list entry at line 2 column 71",
+                "yaml: connections.control: missing field `region` at line 2 column 24",
+            ],
+        },
+    ];
+    for case in cases {
+        let start = Bootstrap::from_yaml_with(case.text, &Overrides::default())
+            .map(|_| ())
+            .map_err(|error| error.to_string());
+        assert_eq!(start, Err(case.start.to_owned()), "{}", case.name);
+        let checked = Bootstrap::check_rules(case.text, &Overrides::default());
+        assert_eq!(checked.faults, case.check, "{}", case.name);
+    }
 }

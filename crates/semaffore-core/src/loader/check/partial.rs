@@ -47,17 +47,102 @@ fn within(path: &str, part: &str) -> bool {
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
 }
 
-/// Whether `finding` is one of the file, given the values that are refused; its path gets the place the file writes.
-pub(super) fn stands<T>(
-    finding: &mut FlagFinding,
-    lost: &BTreeSet<String>,
-    flags: &BTreeMap<String, T>,
-) -> bool {
-    let lost = below(lost, &finding.flag, flags);
+/// Which findings are those of the file, given the values that are refused; asked of each in the order it is made.
+pub(super) struct Standing<'a> {
+    lost: &'a BTreeSet<String>,
+    flags: &'a BTreeMap<String, Flag>,
+    /// The flag of the last finding, and the refused paths below it.
+    below: (String, BTreeSet<&'a str>),
+    /// The last finding judged, and its place in the file when it stands: the merged steps make the same one over and
+    /// over.
+    last: Option<(String, FindingKind, Option<String>)>,
+    /// The refused values that have taken their finding of a missing date or variation.
+    spent: BTreeSet<String>,
+    /// What the refused shares of each step still take away.
+    spare: BTreeMap<(String, String), Vec<FindingKind>>,
+}
+
+impl<'a> Standing<'a> {
+    pub(super) fn new(lost: &'a BTreeSet<String>, flags: &'a BTreeMap<String, Flag>) -> Self {
+        Self {
+            lost,
+            flags,
+            below: (String::new(), BTreeSet::new()),
+            last: None,
+            spent: BTreeSet::new(),
+            spare: BTreeMap::new(),
+        }
+    }
+
+    /// Whether `finding` is one of the file; its path gets the place the file writes.
+    pub(super) fn stands(&mut self, finding: &mut FlagFinding) -> bool {
+        if self.lost.is_empty() {
+            return true;
+        }
+        if self.below.0 != finding.flag {
+            let paths = below(self.lost, &finding.flag, self.flags);
+            self.below = (finding.flag.clone(), paths);
+            self.last = None;
+        }
+        let written = match &self.last {
+            Some((path, kind, written)) if *path == finding.path && *kind == finding.kind => {
+                written.clone()
+            }
+            _ => {
+                let mut judged = finding.clone();
+                let written = stands(&mut judged, &self.below.1).then_some(judged.path);
+                self.last = Some((finding.path.clone(), finding.kind.clone(), written.clone()));
+                written
+            }
+        };
+        let Some(written) = written else {
+            return false;
+        };
+        finding.path = written;
+        !self.of_refused_step(finding) && !self.of_refused_share(finding)
+    }
+
+    /// Of the findings that a step lacks a date or a variation, one for each step whose value is refused: the reading
+    /// left that value out, and the file writes it.
+    fn of_refused_step(&mut self, finding: &FlagFinding) -> bool {
+        let field = match finding.kind {
+            FindingKind::ProgressiveDateRequired => "date",
+            FindingKind::ProgressiveVariationRequired => "variation",
+            _ => return false,
+        };
+        let rule = format!("{}.{}.progressiveRollout", finding.flag, finding.path);
+        let refused = ["initial", "end"]
+            .iter()
+            .map(|step| format!("{rule}.{step}.{field}"))
+            .find(|path| self.lost.contains(path) && !self.spent.contains(path));
+        refused.is_some_and(|path| self.spent.insert(path))
+    }
+
+    /// A finding about the percentages of a scheduled step names the step, not the rule of it. One is taken away for
+    /// each rule of the step that only its refused shares give that finding.
+    fn of_refused_share(&mut self, finding: &FlagFinding) -> bool {
+        if !matches!(
+            finding.kind,
+            FindingKind::PercentagesEmpty | FindingKind::PercentageSumZero
+        ) || !finding.path.starts_with("scheduledRollout[")
+        {
+            return false;
+        }
+        let spare = self
+            .spare
+            .entry((finding.flag.clone(), finding.path.clone()))
+            .or_insert_with(|| of_refused_shares(finding, &self.below.1, self.flags));
+        let at = spare.iter().position(|kind| *kind == finding.kind);
+        at.map(|at| spare.swap_remove(at)).is_some()
+    }
+}
+
+/// Whether `finding` is one of the flag whose refused paths are `lost`; its path gets the place the file writes.
+fn stands(finding: &mut FlagFinding, lost: &BTreeSet<&str>) -> bool {
     if lost.is_empty() {
         return true;
     }
-    finding.path = written_path(&finding.path, &lost);
+    finding.path = written_path(&finding.path, lost);
     let rule = finding.path.as_str();
     // the rule, or one around it, or a value of the rule is refused
     let refused = |fields: &[&str]| {
@@ -142,61 +227,12 @@ pub(super) fn stands<T>(
     }
 }
 
-/// Takes away, of the findings that a step lacks a date or a variation, one for each step whose value is refused: the
-/// reading left that value out, and the file writes it.
-pub(super) fn drop_refused_steps(findings: &mut Vec<FlagFinding>, lost: &BTreeSet<String>) {
-    for (field, date) in [("date", true), ("variation", false)] {
-        let mut spent: BTreeSet<String> = BTreeSet::new();
-        findings.retain(|finding| {
-            let of_step = matches!(
-                (&finding.kind, date),
-                (FindingKind::ProgressiveDateRequired, true)
-                    | (FindingKind::ProgressiveVariationRequired, false)
-            );
-            if !of_step {
-                return true;
-            }
-            let rule = format!("{}.{}.progressiveRollout", finding.flag, finding.path);
-            let refused = ["initial", "end"]
-                .iter()
-                .map(|step| format!("{rule}.{step}.{field}"))
-                .find(|path| lost.contains(path) && !spent.contains(path));
-            refused.is_none_or(|path| !spent.insert(path))
-        });
-    }
-}
-
-/// A finding about the percentages of a scheduled step names the step, not the rule of it. Takes away one for each
-/// rule of the step that only its refused shares give that finding.
-pub(super) fn drop_refused_shares(
-    findings: &mut Vec<FlagFinding>,
-    lost: &BTreeSet<String>,
-    flags: &BTreeMap<String, Flag>,
-) {
-    let mut spare: BTreeMap<(String, String), Vec<FindingKind>> = BTreeMap::new();
-    findings.retain(|finding| {
-        if !matches!(
-            finding.kind,
-            FindingKind::PercentagesEmpty | FindingKind::PercentageSumZero
-        ) || !finding.path.starts_with("scheduledRollout[")
-        {
-            return true;
-        }
-        let spare = spare
-            .entry((finding.flag.clone(), finding.path.clone()))
-            .or_insert_with(|| of_refused_shares(finding, lost, flags));
-        let at = spare.iter().position(|kind| *kind == finding.kind);
-        at.map(|at| spare.swap_remove(at)).is_none()
-    });
-}
-
 /// What the rules of the step of `finding` that lack a refused share give for their percentages.
 fn of_refused_shares(
     finding: &FlagFinding,
-    lost: &BTreeSet<String>,
+    lost: &BTreeSet<&str>,
     flags: &BTreeMap<String, Flag>,
 ) -> Vec<FindingKind> {
-    let lost = below(lost, &finding.flag, flags);
     let rules: BTreeSet<&str> = lost
         .iter()
         .filter_map(|path| path.strip_prefix(finding.path.as_str())?.strip_prefix('.'))
@@ -206,7 +242,7 @@ fn of_refused_shares(
         })
         .collect();
     let step = flags.get(&finding.flag).and_then(|flag| {
-        let at = read_place(&lost, "scheduledRollout", &finding.path)?;
+        let at = read_place(lost, "scheduledRollout", &finding.path)?;
         flag.scheduled_rollout.as_ref()?.get(at)
     });
     let Some(step) = step else {
@@ -219,7 +255,7 @@ fn of_refused_shares(
             if rule == "defaultRule" {
                 return step.default_rule.as_ref();
             }
-            let at = read_place(&lost, &targeting, &format!("{}.{rule}", finding.path))?;
+            let at = read_place(lost, &targeting, &format!("{}.{rule}", finding.path))?;
             let rule = step.targeting.as_ref()?.get(at)?;
             (rule.disable != Some(true)).then_some(rule)
         })

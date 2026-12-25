@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::de;
 
 use super::{
-    Id, MAX_DEPTH, MAX_FAULTS, Marked, Node, Notes, Part, Reader, Scalar, ScalarStyle, Tree,
-    Values, shown_keys, told_fault, whole_fault,
+    Id, MAX_DEPTH, MAX_FAULTS, Marked, Node, Notes, Part, PathStep, Reader, Scalar, ScalarStyle,
+    Tree, Values, shown_keys, told_fault, whole_fault,
 };
 use crate::error::{ConfigError, YamlError};
 use crate::rules::{Tolerant, written_places};
@@ -56,6 +56,9 @@ const PROBES_AT_LEAST: usize = 4096;
 const MAX_JOINT: usize = 256;
 
 const CUT: &str = "parts of the file hold more values than are read and are not checked";
+
+/// The most missing fields that one decode supplies: each costs a decode of its own.
+const MAX_SUPPLIED: usize = 256;
 
 const LACKS: &str = "missing field `";
 
@@ -266,7 +269,7 @@ impl<'t> Reading<'t> {
                 .supply(lacking, message.get(from..).unwrap_or_default());
             // each retry is one more decode: the bound of the reading stops them, not how many faults are told
             self.probes = self.probes.saturating_add(1);
-            if !supplied || self.spent() {
+            if !supplied || probe.missing.len() >= MAX_SUPPLIED || self.spent() {
                 self.cut |= supplied;
                 probe.refused = Some(marked);
                 break;
@@ -361,12 +364,16 @@ impl<'t> Reading<'t> {
             return;
         };
         let line = self.tree.places.get(at).map_or(0, |place| place.0);
+        // a path cut where the schema ends already says all that may be said of what is below it
+        let cut = self.tree.schema.is_some_and(|root| {
+            root.told(marked.path.iter().rev().map(PathStep::step)) < marked.path.len()
+        });
         let mut fault = self.line_of(marked);
         let told = fault.strip_prefix("yaml: ").unwrap_or(&fault);
         let named = told.split_once(": ").map_or("", |(path, _)| path);
         let buffered = !named.is_empty()
             && !named.contains(' ')
-            && (path.len() > named.len() || matches!(here, At::Cut))
+            && (path.len() > named.len() || matches!(here, At::Cut) && !cut)
             && path.starts_with(named)
             && !told.contains("unknown field");
         if buffered {

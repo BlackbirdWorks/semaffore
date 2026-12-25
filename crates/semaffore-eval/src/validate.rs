@@ -146,14 +146,16 @@ const MAX_PROGRESSIVE_PERCENTAGE: f64 = 100.0;
 /// ```
 #[must_use]
 pub fn validate_flag_file(flags: &Flags) -> Vec<FlagFinding> {
-    judged(flags, false)
+    judged(flags, false, usize::MAX, |_| true).0
 }
 
-/// Every problem of every flag, for a check.
+/// Every problem of every flag, for a check: the findings that `stands` keeps, which may give one another place,
+/// at most `most` of one flag, and how many more each flag has.
 ///
 /// What [`validate_flag_file`] stops a flag at (no variation, a broken
 /// variation, no default rule, the first fault of a rule) hides nothing here, so no problem shows only after another is
-/// mended. The findings of a flag begin with its first one of [`validate_flag_file`].
+/// mended. The findings of a flag begin with its first one of [`validate_flag_file`]. The merged scheduled rollouts of
+/// one flag can make findings by the square of its steps, so only those told are held.
 ///
 /// # Examples
 ///
@@ -163,63 +165,90 @@ pub fn validate_flag_file(flags: &Flags) -> Vec<FlagFinding> {
 ///
 /// let flags = Flags::from_yaml_noting("f: {variations: {a: 1}, targeting: [{variation: a}]}")?.0;
 /// assert_eq!(validate_flag_file(&flags).len(), 1);
-/// assert_eq!(every_flag_fault(&flags).len(), 2);
+/// let (held, untold) = every_flag_fault(&flags, 1, |_| true);
+/// assert_eq!((held.len(), untold.get("f")), (1, Some(&1)));
 /// # Ok::<(), semaffore_config::ConfigError>(())
 /// ```
 #[must_use]
-pub fn every_flag_fault(flags: &Flags) -> Vec<FlagFinding> {
-    judged(flags, true)
+pub fn every_flag_fault(
+    flags: &Flags,
+    most: usize,
+    stands: impl FnMut(&mut FlagFinding) -> bool,
+) -> (Vec<FlagFinding>, BTreeMap<String, usize>) {
+    judged(flags, true, most, stands)
 }
 
-fn judged(flags: &Flags, every: bool) -> Vec<FlagFinding> {
+fn judged(
+    flags: &Flags,
+    every: bool,
+    most: usize,
+    mut stands: impl FnMut(&mut FlagFinding) -> bool,
+) -> (Vec<FlagFinding>, BTreeMap<String, usize>) {
     let mut out = Vec::new();
+    let mut untold = BTreeMap::new();
     let none = Variations::default();
     for (key, flag) in &flags.0 {
-        let mut found = validate_flag(flag, every);
         let variations = flag.variations().filter(|v| !v.is_empty());
-        if every || variations.is_some() {
-            check_steps(flag, variations.unwrap_or(&none), &mut found);
-        }
-        // without a variation every name is unknown: the one fault says it
-        if variations.is_none() {
-            found.list.retain(|(_, kind)| !names_a_variation(kind));
-        }
-        for (path, kind) in found.list {
-            out.push(FlagFinding {
+        let mut held = 0_usize;
+        let mut take = |path, kind| {
+            // without a variation every name is unknown: the one fault says it
+            if variations.is_none() && names_a_variation(&kind) {
+                return;
+            }
+            let mut finding = FlagFinding {
                 flag: key.clone(),
                 path,
                 kind,
-            });
+            };
+            if !stands(&mut finding) {
+                return;
+            }
+            if held < most {
+                held = held.saturating_add(1);
+                out.push(finding);
+            } else {
+                let more: &mut usize = untold.entry(finding.flag).or_default();
+                *more = more.saturating_add(1);
+            }
+        };
+        let mut found = Found::new(every, &mut take);
+        validate_flag(flag, &mut found);
+        if every || variations.is_some() {
+            check_steps(flag, variations.unwrap_or(&none), &mut found);
         }
     }
-    out
+    (out, untold)
 }
 
-/// What is found of one flag. A load stops a part at its first fault; a check (`every`) goes on.
-struct Found {
-    list: Vec<(String, FindingKind)>,
+/// What is found of one flag, each finding given to `take` as it is made. A load stops a part at its first fault; a
+/// check (`every`) goes on.
+struct Found<'a> {
+    count: usize,
     every: bool,
+    take: &'a mut dyn FnMut(String, FindingKind),
 }
 
-impl Found {
-    const fn new(every: bool) -> Self {
+impl<'a> Found<'a> {
+    fn new(every: bool, take: &'a mut dyn FnMut(String, FindingKind)) -> Self {
         Self {
-            list: Vec::new(),
+            count: 0,
             every,
+            take,
         }
     }
 
-    fn push(&mut self, finding: (String, FindingKind)) {
-        self.list.push(finding);
+    fn push(&mut self, (path, kind): (String, FindingKind)) {
+        self.count = self.count.saturating_add(1);
+        (self.take)(path, kind);
     }
 
     const fn len(&self) -> usize {
-        self.list.len()
+        self.count
     }
 
     /// Is the part that found more than `before` ends at it?
     const fn stops(&self, before: usize) -> bool {
-        !self.every && self.list.len() > before
+        !self.every && self.count > before
     }
 }
 
@@ -278,7 +307,7 @@ fn percentage_finite(rule: &Rule) -> Option<FindingKind> {
         .then_some(FindingKind::NonFiniteNumber)
 }
 
-fn check_finite(flag: &Flag, found: &mut Found) {
+fn check_finite(flag: &Flag, found: &mut Found<'_>) {
     for value in flag.metadata.iter().flat_map(BTreeMap::values) {
         if let Some(kind) = servable(value) {
             found.push(("metadata".to_owned(), kind));
@@ -319,7 +348,7 @@ fn check_finite(flag: &Flag, found: &mut Found) {
     }
 }
 
-fn check_variations(variations: &Variations, found: &mut Found) {
+fn check_variations(variations: &Variations, found: &mut Found<'_>) {
     let mut expected: Option<&'static str> = None;
     let mut mismatched = false;
     for (name, value) in variations.iter() {
@@ -355,7 +384,7 @@ fn check_variations(variations: &Variations, found: &mut Found) {
     }
 }
 
-fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &mut Found) {
+fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &mut Found<'_>) {
     let Some(percentages) = &rule.percentage else {
         return;
     };
@@ -401,7 +430,7 @@ fn check_percentages(rule: &Rule, variations: &Variations, path: &str, found: &m
     }
 }
 
-fn check_progressive(rule: &Rule, variations: &Variations, path: &str, found: &mut Found) {
+fn check_progressive(rule: &Rule, variations: &Variations, path: &str, found: &mut Found<'_>) {
     let Some(rollout) = &rule.progressive_rollout else {
         return;
     };
@@ -414,7 +443,8 @@ fn check_progressive(rule: &Rule, variations: &Variations, path: &str, found: &m
             return;
         }
     }
-    let before = found.len();
+    // a load tells the first of them
+    let most = if found.every { usize::MAX } else { 1 };
     let mut tell = |kind| found.push((path.to_owned(), kind));
     let invalid = |what: &str| FindingKind::InvalidPercentage(what.to_owned());
     let mut faults = Vec::new();
@@ -455,16 +485,10 @@ fn check_progressive(rule: &Rule, variations: &Variations, path: &str, found: &m
             .and_then(unknown)
             .map(FindingKind::ProgressiveInitialVariationUnknown),
     );
-    faults.into_iter().for_each(&mut tell);
-    // a load tells the first of them
-    if !found.every {
-        found
-            .list
-            .truncate(before.saturating_add(1).min(found.list.len()));
-    }
+    faults.into_iter().take(most).for_each(&mut tell);
 }
 
-fn check_query(rule: &Rule, is_default: bool, path: &str, found: &mut Found) -> bool {
+fn check_query(rule: &Rule, is_default: bool, path: &str, found: &mut Found<'_>) -> bool {
     if is_default {
         if let Some(text) = rule.query.as_deref().map(str::trim) {
             let has_segment = match Query::parse_rule(text) {
@@ -515,7 +539,7 @@ fn check_rule(
     is_default: bool,
     variations: &Variations,
     path: &str,
-    found: &mut Found,
+    found: &mut Found<'_>,
 ) {
     if !is_default && rule.disable == Some(true) {
         return;
@@ -553,7 +577,7 @@ fn complete(rollout: &ProgressiveRollout) -> bool {
 
 /// A step may bring half a rollout and complete one that the flag or an earlier step started: the flag is judged as it
 /// is once the steps up to each date are merged. Only the rules the steps named are judged.
-fn check_scheduled(flag: &Flag, variations: &Variations, found: &mut Found) {
+fn check_scheduled(flag: &Flag, variations: &Variations, found: &mut Found<'_>) {
     let Some(steps) = flag.scheduled_rollout.as_deref() else {
         return;
     };
@@ -595,7 +619,9 @@ fn check_scheduled(flag: &Flag, variations: &Variations, found: &mut Found) {
             continue;
         }
         let path = format!("scheduledRollout[{index}]");
-        let mut judged = Found::new(found.every);
+        let mut list = Vec::new();
+        let mut take = |_, kind| list.push(kind);
+        let mut judged = Found::new(found.every, &mut take);
         if let (true, Some(rule)) = (touched_default, &merged.default_rule) {
             check_rollout_complete(rule, variations, "defaultRule", &mut judged);
         }
@@ -609,7 +635,7 @@ fn check_scheduled(flag: &Flag, variations: &Variations, found: &mut Found) {
                 check_rollout_complete(rule, variations, "targeting", &mut judged);
             }
         }
-        for (_, kind) in judged.list {
+        for kind in list {
             found.push((path.clone(), kind));
             if !found.every {
                 return;
@@ -618,7 +644,7 @@ fn check_scheduled(flag: &Flag, variations: &Variations, found: &mut Found) {
     }
 }
 
-fn check_rollout_complete(rule: &Rule, variations: &Variations, path: &str, found: &mut Found) {
+fn check_rollout_complete(rule: &Rule, variations: &Variations, path: &str, found: &mut Found<'_>) {
     let Some(rollout) = &rule.progressive_rollout else {
         return;
     };
@@ -632,19 +658,17 @@ fn check_rollout_complete(rule: &Rule, variations: &Variations, path: &str, foun
 /// `flagspec.ValidateFlags` on the steps of a flag: the variations of a step that has some of its own are checked like
 /// those of the flag, and its rules, which may leave out what the rule they update holds, are checked for what they
 /// set, against the variations of the step or else of the flag. A disabled targeting rule is not checked.
-fn check_steps(flag: &Flag, flag_variations: &Variations, found: &mut Found) {
+fn check_steps(flag: &Flag, flag_variations: &Variations, found: &mut Found<'_>) {
     for (index, step) in flag.scheduled_rollout.iter().flatten().enumerate() {
         let path = format!("scheduledRollout[{index}]");
         let own = step.variations.as_ref().filter(|v| !v.is_empty());
         if let Some(variations) = own {
-            let mut judged = Found::new(found.every);
-            check_variations(variations, &mut judged);
-            found.list.extend(
-                judged
-                    .list
-                    .into_iter()
-                    .map(|(_, kind)| (path.clone(), kind)),
-            );
+            let mut list = Vec::new();
+            let mut take = |_, kind| list.push(kind);
+            check_variations(variations, &mut Found::new(found.every, &mut take));
+            for kind in list {
+                found.push((path.clone(), kind));
+            }
         }
         let variations = own.unwrap_or(flag_variations);
         let default = step.default_rule.iter().map(|rule| (rule, true));
@@ -668,7 +692,12 @@ fn check_steps(flag: &Flag, flag_variations: &Variations, found: &mut Found) {
 }
 
 /// The progressive rollout of a rule of a step: each half it brings is judged, none is required.
-fn check_partial_progressive(rule: &Rule, variations: &Variations, path: &str, found: &mut Found) {
+fn check_partial_progressive(
+    rule: &Rule,
+    variations: &Variations,
+    path: &str,
+    found: &mut Found<'_>,
+) {
     let Some(rollout) = &rule.progressive_rollout else {
         return;
     };
@@ -708,7 +737,7 @@ fn check_partial_progressive(rule: &Rule, variations: &Variations, path: &str, f
 }
 
 /// The names the operator refuses are not here: semaphore leaves such a flag out later, the file is not refused.
-fn check_span_attributes(flag: &Flag, found: &mut Found) {
+fn check_span_attributes(flag: &Flag, found: &mut Found<'_>) {
     if let Some(lists) = &flag.span_attributes {
         let path = || "spanAttributes".to_owned();
         for name in &lists.request_headers {
@@ -730,41 +759,40 @@ fn check_span_attributes(flag: &Flag, found: &mut Found) {
     }
 }
 
-fn validate_flag(flag: &Flag, every: bool) -> Found {
-    let mut found = Found::new(every);
+fn validate_flag(flag: &Flag, found: &mut Found<'_>) {
     let empty = Variations::default();
     let variations = flag.variations().unwrap_or(&empty);
     if variations.is_empty() {
         found.push(("variations".to_owned(), FindingKind::NoVariations));
     }
     if found.stops(0) {
-        return found;
+        return;
     }
-    check_variations(variations, &mut found);
+    check_variations(variations, found);
     if found.stops(0) {
-        return found;
+        return;
     }
-    check_finite(flag, &mut found);
+    check_finite(flag, found);
     if found.stops(0) {
-        return found;
+        return;
     }
     if flag.default_rule.is_none() {
         found.push(("defaultRule".to_owned(), FindingKind::MissingDefaultRule));
     }
     if found.stops(0) {
-        return found;
+        return;
     }
-    check_span_attributes(flag, &mut found);
+    check_span_attributes(flag, found);
     if found.stops(0) {
-        return found;
+        return;
     }
     if let Some(default) = &flag.default_rule {
-        check_rule(default, true, variations, "defaultRule", &mut found);
+        check_rule(default, true, variations, "defaultRule", found);
     }
     let mut names: Vec<&str> = Vec::new();
     for (i, rule) in flag.targeting.iter().flatten().enumerate() {
         let path = format!("targeting[{i}]");
-        check_rule(rule, false, variations, &path, &mut found);
+        check_rule(rule, false, variations, &path, found);
         if let Some(name) = rule.name.as_deref().filter(|n| !n.is_empty()) {
             if names.contains(&name) {
                 found.push((path, FindingKind::DuplicatedRuleName(name.to_owned())));
@@ -773,6 +801,5 @@ fn validate_flag(flag: &Flag, every: bool) -> Found {
             }
         }
     }
-    check_scheduled(flag, variations, &mut found);
-    found
+    check_scheduled(flag, variations, found);
 }

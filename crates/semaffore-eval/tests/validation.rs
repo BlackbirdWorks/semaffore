@@ -1,7 +1,8 @@
 //! Parity of flag validation: semaphore's `flagcheck` (`tools/golden/validate`) judged each document of
 //! `golden/validation_rows.json`; semaffore must refuse the same flag for the same reason.
 
-use semaffore_eval::{FindingKind, validate_flag_file};
+use semaffore_config::Flags;
+use semaffore_eval::{FindingKind, every_flag_fault, validate_flag_file};
 use serde_json::Value;
 
 /// The text of semaphore's reason that the kind corresponds to.
@@ -96,5 +97,24 @@ fn validation_agrees_with_flagcheck() {
         failures.len(),
         rows.len(),
         failures.join("\n")
+    );
+}
+
+/// Of one flag, at most as many findings as are asked for are held; the others that stand are counted.
+#[test]
+fn a_check_counts_the_findings_it_does_not_hold() {
+    let rules = "{variation: zz}, ".repeat(5);
+    let text =
+        format!("f: {{variations: {{a: 1}}, targeting: [{rules}]}}\ng: {{variations: {{a: 1}}}}\n");
+    let flags = Flags::from_yaml_noting(&text).expect("a readable file").0;
+    let (held, untold) = every_flag_fault(&flags, 2, |finding| {
+        finding.kind != FindingKind::MissingQuery
+    });
+    let held: Vec<&str> = held.iter().map(|finding| finding.flag.as_str()).collect();
+    // f: no default rule and five unknown variations stand, its five missing queries do not
+    assert_eq!(held, ["f", "f", "g"]);
+    assert_eq!(
+        untold.into_iter().collect::<Vec<_>>(),
+        [("f".to_owned(), 4)]
     );
 }

@@ -152,6 +152,21 @@ fn many_missing_fields_are_counted_and_the_rules_still_judged() {
     );
 }
 
+/// A file that lacks more fields than one reading supplies is told as read in part.
+#[test]
+fn a_reading_that_lacks_too_much_is_cut_and_says_so() {
+    let text = format!(
+        "version: 2\nflags:\n  sources:\n{}",
+        "    - {}\n".repeat(300)
+    );
+    let checked = Bootstrap::check_rules(&text, &Overrides::default());
+    assert_eq!(
+        checked.faults.last().map(String::as_str),
+        Some("parts of the file hold more values than are read and are not checked"),
+        "{checked:?}"
+    );
+}
+
 /// Two names that are told alike stay two definitions, and neither shows what was cut.
 #[test]
 fn names_told_alike_keep_their_definitions() {

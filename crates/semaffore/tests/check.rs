@@ -8,6 +8,7 @@ pub mod refused_exporters;
 #[path = "common/refused_s3.rs"]
 pub mod refused_s3;
 
+use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Arc;
@@ -843,6 +844,47 @@ fn check_cuts_the_broken_rules_of_one_flag_at_twenty() {
         count("g.defaultRule: missing default rule"),
     ];
     assert_eq!(got, [20, 1, 1], "{}", ran.err);
+}
+
+/// Each step adds a rule, and every step judges all of them: two million findings, of which twenty are kept and the
+/// rest only counted.
+#[test]
+fn check_counts_the_broken_rules_it_does_not_keep() {
+    let mut flags = String::from(
+        "f:\n  variations: {a: true}\n  defaultRule: {variation: a}\n  scheduledRollout:\n",
+    );
+    for step in 0..2000 {
+        let (day, hour) = (step / 24 + 1, step % 24);
+        let (month, day) = ((day - 1) / 28 + 1, (day - 1) % 28 + 1);
+        writeln!(
+            flags,
+            "    - date: 2020-{month:02}-{day:02}T{hour:02}:00:00Z\n      \
+             targeting: [{{query: 'k eq \"v\"', progressiveRollout: {{}}}}]"
+        )
+        .unwrap();
+    }
+    let dir = tempfile::tempdir().unwrap();
+    for (name, text) in one(&flags) {
+        write(dir.path(), name, &text);
+    }
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let told: Vec<&str> = ran
+        .err
+        .lines()
+        .filter_map(|line| line.split_once("f.scheduledRollout[").map(|(_, rest)| rest))
+        .filter_map(|rest| rest.split_once(']').map(|(step, _)| step))
+        .collect();
+    // the first twenty are those of the first six steps, and a line is told once
+    let mut told = told;
+    told.sort_unstable();
+    assert_eq!(told, ["0", "1", "2", "3", "4", "5"], "{}", ran.err);
+    assert!(
+        tells(&ran.err, "f: 2000980 more broken rules are not told"),
+        "{}",
+        ran.err
+    );
 }
 
 #[test]

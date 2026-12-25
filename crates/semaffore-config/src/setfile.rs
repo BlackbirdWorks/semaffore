@@ -40,7 +40,6 @@ fn set_text<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Err
     Option::<String>::deserialize(from).map(|text| text.filter(|text| !text.is_empty()))
 }
 
-/// The faults of the key settings, each with its key path.
 /// What of an [`Entry`] is written and does not read.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UnreadEntry {

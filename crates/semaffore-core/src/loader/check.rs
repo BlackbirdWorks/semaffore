@@ -796,23 +796,9 @@ impl Loader {
 
     /// The rules the flags break, [`MAX_FAULTS`] of one flag at most and then a line that says there are more.
     fn broken_flags(flags: &Flags, text: &str, lost: &BTreeSet<String>) -> Vec<String> {
-        let mut findings = every_flag_fault(flags);
-        findings.retain_mut(|finding| partial::stands(finding, lost, &flags.0));
-        partial::drop_refused_steps(&mut findings, lost);
-        partial::drop_refused_shares(&mut findings, lost, &flags.0);
-        let mut cut: BTreeMap<String, usize> = BTreeMap::new();
-        let mut of_flag = (String::new(), 0_usize);
-        findings.retain(|finding| {
-            if of_flag.0 != finding.flag {
-                of_flag = (finding.flag.clone(), 0);
-            }
-            of_flag.1 = of_flag.1.saturating_add(1);
-            if of_flag.1 > MAX_FAULTS {
-                let untold = cut.entry(finding.flag.clone()).or_default();
-                *untold = untold.saturating_add(1);
-            }
-            of_flag.1 <= MAX_FAULTS
-        });
+        let mut standing = partial::Standing::new(lost, &flags.0);
+        let (findings, cut) =
+            every_flag_fault(flags, MAX_FAULTS, |finding| standing.stands(finding));
         let more = cut
             .into_iter()
             .map(|(flag, count)| format!("{flag}: {count} more broken rules are not told"));
