@@ -1407,7 +1407,8 @@ pub(super) fn judge<T: de::DeserializeOwned>(tree: &mut Tree, part: &Part) -> Ju
         let node = marked.node;
         judged.stop = matches!(marked.error, ReadError::Reason(TOO_BIG));
         // a field that is missing only because its refused value was left out is no fault of the file
-        if tree.skipped.is_empty() || !marked.error.to_string().starts_with("missing field") {
+        let lacking = node.unwrap_or(part.id);
+        if !tree.left_out(lacking, &marked.error.to_string()) {
             if judged.faults.len() == MAX_FAULTS {
                 judged.more = true;
                 return judged;
@@ -1418,6 +1419,28 @@ pub(super) fn judge<T: de::DeserializeOwned>(tree: &mut Tree, part: &Part) -> Ju
         if judged.stop || !node.is_some_and(|node| tree.skipped.insert(node)) {
             return judged;
         }
+    }
+}
+
+impl Tree {
+    /// Whether `message` is of a missing field that the mapping `id` writes, with a value that was left out as
+    /// refused.
+    fn left_out(&mut self, id: Id, message: &str) -> bool {
+        let field = message.strip_prefix("missing field `");
+        let Some((field, _)) = field.and_then(|rest| rest.split_once('`')) else {
+            return false;
+        };
+        // the entries of a mapping pass over what is skipped
+        let skipped = std::mem::take(&mut self.skipped);
+        let entries = self
+            .entries(id, Keys::Scalars, 0, false)
+            .unwrap_or_default();
+        let left_out = entries
+            .iter()
+            .any(|(name, value, ..)| *name == field && skipped.contains(value));
+        drop(entries);
+        self.skipped = skipped;
+        left_out
     }
 }
 

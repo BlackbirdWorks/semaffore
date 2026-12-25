@@ -533,13 +533,15 @@ or a store that does not answer.
 
 What `check` does not tell:
 
-- At most 20 faults and 20 broken rules of one flag, definition or file are told; a line says when there are more.
+- At most 20 faults and 20 broken rules of one flag, definition or file are told (of a flag set file, its flag set
+  rules together); a line says when there are more.
 - A flag with a value that does not decode is not judged by the rules. A segment definition is judged, but not by the
   rules of the refused value. Of the key settings of a flag set file, none are judged when `apiKeys` or `public` does not
   decode.
 - A bootstrap file that the reader refuses ends the check: no flag file is looked at. A connection name that cannot be
   shown, or a connection type that the relay cannot use where flags or usage counts need it, is told before the rules,
-  and some settings of a connection that the relay cannot serve are told one at a time.
+  and some settings of a connection that the relay cannot serve are told one at a time. A mapping of the bootstrap file
+  that lacks two required fields is told with one of them.
 - A file that is not YAML has the one fault of the YAML library. A file that is too deep or too large, or holds a second
   document, is told without a line.
 - No line: a finding about a whole file or place (it cannot be read or listed, is not text, is over a bound), about

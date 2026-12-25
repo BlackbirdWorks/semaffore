@@ -48,7 +48,7 @@ use crate::lanes::{
     self, Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneLink, LaneOut, Listed, Listing, Missed,
     RestoredLane, Unkept,
 };
-use crate::poll::Waiter;
+use crate::poll::{TimerWaiter, Waiter};
 use crate::refresh::PlaceMap;
 use crate::report::{
     ContentDigest, FileStates, IncompleteSource, InvalidFile, PlaceReport, ServedObject,
@@ -1599,6 +1599,8 @@ pub struct Loader {
     public_names: PublicNames,
     // the reads that have a time bound of their own
     reads: slow::Reads,
+    // what a `check` waits on when the request limit of a connection refuses it
+    check_waiter: Arc<dyn Waiter>,
     // the connections a request for a listing or a head succeeded on in this pass (semaphore `listCache.alive`)
     reached: BTreeSet<String>,
     // the connections whose listing of a missing key failed in this pass: they are asked for no more keys
@@ -1897,6 +1899,7 @@ impl Loader {
             folders: prefetch::Folders::default(),
             public_names: PublicNames::default(),
             reads: slow::Reads::default(),
+            check_waiter: Arc::new(TimerWaiter),
             starting: cut::Starting::default(),
             reached: BTreeSet::new(),
             unconfirmed: BTreeSet::new(),
@@ -2008,6 +2011,7 @@ impl Loader {
         );
         lane.tracer.clone_from(&self.tracer);
         lane.reads = self.reads.sibling();
+        lane.check_waiter = Arc::clone(&self.check_waiter);
         lane.namers = Arc::clone(&self.namers);
         lane.max_objects = self.max_objects;
         lane.refused_span_headers = Arc::clone(&self.refused_span_headers);
@@ -2041,6 +2045,30 @@ impl Loader {
     #[must_use]
     pub fn with_read_bound(mut self, waiter: Arc<dyn Waiter>, interval: Duration) -> Self {
         self.reads.set_bound(waiter, interval);
+        self
+    }
+
+    /// What [`Loader::check`] waits on when the request limit of a connection refuses it; a timer unless this is
+    /// called.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::loader::{Loader, LoaderConfig};
+    /// use semaffore_core::poll::TimerWaiter;
+    /// use semaffore_core::state::{Registry, Status};
+    ///
+    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
+    ///     .with_check_waiter(Arc::new(TimerWaiter));
+    /// # drop(loader);
+    /// ```
+    #[must_use]
+    pub fn with_check_waiter(mut self, waiter: Arc<dyn Waiter>) -> Self {
+        self.check_waiter = waiter;
         self
     }
 

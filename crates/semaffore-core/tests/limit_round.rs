@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use semaffore_config::{ApiKey, Entry};
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
+use semaffore_core::poll::Waiter;
 use semaffore_core::ratelimit::Elapsed;
 use semaffore_core::round::Round;
 use semaffore_core::secret::decode_base64;
@@ -1562,9 +1563,28 @@ impl Elapsed for Paused {
     }
 }
 
+/// A clock that moves only when it is waited on.
+#[derive(Clone, Default)]
+struct Stepped(Arc<Mutex<Duration>>);
+
+#[cfg(test)]
+impl Elapsed for Stepped {
+    fn elapsed(&self) -> Duration {
+        *self.0.lock().unwrap()
+    }
+}
+
+#[cfg(test)]
+impl Waiter for Stepped {
+    fn wait(&self, delay: Duration) -> BoxFuture<'_, ()> {
+        *self.0.lock().unwrap() += delay;
+        Box::pin(std::future::ready(()))
+    }
+}
+
 /// `check` reads the files of a refused flag set file under the request limit as the store lets it: the limit is waited
 /// for, and only the store's own answer is told of a file.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_check_waits_for_the_limit_and_tells_why_a_file_cannot_be_read() {
     let files = Arc::new(Files::default());
     let keys = ["a.yaml", "b.yaml", "c.yaml", "d.yaml"];
@@ -1578,7 +1598,8 @@ async fn a_check_waits_for_the_limit_and_tells_why_a_file_cannot_be_read() {
     }
     files.put("flagsets/s.yaml", &set_file);
     // the listing and the set file of the pass use both requests of the first second
-    let source = limited(Shared(files), 2, Paused(tokio::time::Instant::now()));
+    let clock = Stepped::default();
+    let source = limited(Shared(files), 2, clock.clone());
     let config = LoaderConfig {
         unusable: BTreeMap::default(),
         set_sources: vec![SetSource {
@@ -1593,7 +1614,8 @@ async fn a_check_waits_for_the_limit_and_tells_why_a_file_cannot_be_read() {
         BTreeMap::from([("flags".to_owned(), shared)]),
         Arc::new(Registry::new()),
         Arc::new(Status::new()),
-    );
+    )
+    .with_check_waiter(Arc::new(clock.clone()));
     let told: Vec<(String, String)> = loader
         .check()
         .await
@@ -1610,4 +1632,8 @@ async fn a_check_waits_for_the_limit_and_tells_why_a_file_cannot_be_read() {
         unread("gone.yaml", "the object does not exist"),
     ];
     assert_eq!(told, want);
+    assert!(
+        clock.elapsed() >= Duration::from_secs(1),
+        "the limit was waited for"
+    );
 }

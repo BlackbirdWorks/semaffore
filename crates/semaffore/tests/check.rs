@@ -1698,6 +1698,18 @@ fn bootstrap_matrix(marker: &str) -> Vec<Matrix> {
                 "error: bootstrap.yaml: flagSets.sources[1].prefix: expected a key prefix without a leading slash and without .. (line 8)",
             ],
         },
+        Matrix {
+            name: "bootstrap file: a missing field beside a refused value",
+            files: file(format!(
+                "version: 2\nconnections:\n  control: {{type: file, path: .}}\nflagSets:\n  jitter: {marker}\nflags:\n  sources:\n    - {{key: a.yaml}}\n    - {{connection: control, key: b.yaml, colour: {marker}}}\n    - {{key: c.yaml}}\n"
+            )),
+            want: &[
+                "error: bootstrap.yaml: bootstrap file: yaml: flagSets.jitter: invalid value, expected f64 at line 5 column 11",
+                "error: bootstrap.yaml: bootstrap file: yaml: flags.sources[0]: missing field `connection` at line 8 column 7",
+                "error: bootstrap.yaml: bootstrap file: yaml: flags.sources[1]: unknown field `colour`, expected one of `connection`, `key`, `prefix` at line 9 column 42",
+                "error: bootstrap.yaml: bootstrap file: yaml: flags.sources[2]: missing field `connection` at line 10 column 7",
+            ],
+        },
     ]
 }
 
@@ -1835,7 +1847,7 @@ fn document_matrix(marker: &str) -> Vec<Matrix> {
             files: with(
                 FLAG.to_owned(),
                 format!(
-                    "apiVersion: semaphore/v9\nkind: Segments\nsegments:\n  - {{name: B, memberz: {marker}, members: [{marker}]}}\n  - {{name: c, members: {marker}}}\n  - name: ghost\n    connection: nowhere\n    connection: {marker}\n"
+                    "apiVersion: semaphore/v9\nkind: Segments\nsegments:\n  - {{name: B, memberz: {marker}, members: [{marker}]}}\n  - {{name: c, members: {marker}}}\n  - name: ghost\n    connection: nowhere\n    connection: {marker}\n  - {{members: [{marker}]}}\n"
                 ),
             ),
             want: &[
@@ -1844,6 +1856,7 @@ fn document_matrix(marker: &str) -> Vec<Matrix> {
                 "error: segs.yaml: line 7: segments[2].connection: the connection cannot serve this definition",
                 "error: segs.yaml: segments[1].members: decode error at line 5 (named by flagsets/a.yaml)",
                 "error: segs.yaml: segments[2].connection: the key is written twice at line 8 (named by flagsets/a.yaml)",
+                "error: segs.yaml: line 9: segments[3].name: not 1 to 64 characters of a-z, 0-9, _ and - (named by flagsets/a.yaml)",
                 "warning: segs.yaml: unknown key segments[0].memberz is ignored",
             ],
         },
@@ -1885,6 +1898,33 @@ fn document_matrix(marker: &str) -> Vec<Matrix> {
             ],
         },
     ]
+}
+
+#[test]
+fn check_cuts_the_broken_rules_of_a_flag_set_file_at_twenty() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let entries = "  - {}\n".repeat(25);
+    let set = format!("public: true\nflags:\n{entries}");
+    write(dir.path(), "flagsets/a.yaml", &set);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    assert_eq!(ran.code, Some(1), "{}", ran.err);
+    let told = ran.err.replace(&format!("{root}/"), "");
+    let mut told: Vec<&str> = told
+        .lines()
+        .filter(|line| line.contains("flags[") || line.contains("more faults"))
+        .collect();
+    told.sort_unstable();
+    let mut want: Vec<String> = (0..20)
+        .map(|at| {
+            let line = at + 3;
+            format!("error: control/flagsets/a.yaml: line {line}: flags[{at}]: each entry sets exactly one of key and prefix")
+        })
+        .collect();
+    want.push("error: control/flagsets/a.yaml: more faults are not told".to_owned());
+    want.sort_unstable();
+    assert_eq!(told, want);
 }
 
 /// The proof of "every problem of every file, with line and key path": each row holds faults of several classes, and

@@ -18,6 +18,7 @@ use super::{
     entry_rules, fetch, is_listed, label, read_flags, set_file_rules, told_as, unusable_reason,
     without_files_reason,
 };
+use crate::poll::Waiter;
 use crate::segments::effective;
 use crate::source::{
     MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, SourceError, Version,
@@ -111,13 +112,13 @@ fn without_values(kind: &FindingKind) -> String {
 
 /// `ask`, and once more a second later when the request limit of the connection refused it. The limit gives a second's
 /// worth of requests each second and a check asks for one thing at a time.
-async fn waited<T, F>(ask: impl Fn() -> F) -> Result<T, SourceError>
+async fn waited<T, F>(waiter: &dyn Waiter, ask: impl Fn() -> F) -> Result<T, SourceError>
 where
     F: Future<Output = Result<T, SourceError>>,
 {
     match ask().await {
         Err(SourceError::Throttled) => {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            waiter.wait(Duration::from_secs(1)).await;
             ask().await
         }
         answer => answer,
@@ -344,7 +345,10 @@ impl Loader {
             size: None,
             modified: None,
         };
-        waited(|| fetch(source.as_ref(), &info, limit)).await
+        waited(self.check_waiter.as_ref(), || {
+            fetch(source.as_ref(), &info, limit)
+        })
+        .await
     }
 
     async fn text_of(&self, of: FileKind, id: &ObjectId) -> Option<String> {
@@ -515,6 +519,11 @@ impl Loader {
             };
             ruled.push((format!("{}[{}].connection", at.0, at.1), reason));
         }
+        // cut before the lines are looked up: each look-up walks the file
+        if ruled.len() > MAX_FAULTS {
+            ruled.truncate(MAX_FAULTS);
+            found.push(Finding::problem(&file, "more faults are not told"));
+        }
         let lines = SetFile::lines_of(&text, ruled.iter().map(|(path, _)| path.as_str()));
         found.extend(ruled.into_iter().zip(lines).map(|((path, what), line)| {
             let line = line.map_or_else(String::new, |line| format!("line {line}: "));
@@ -560,7 +569,7 @@ impl Loader {
                 as_folder(&mut prefix);
                 // under the bound of a load: a prefix over it refuses the set, and none of its files is read
                 let listing = || async { source.list_bounded(&prefix, MAX_PREFIX_KEYS).await.0 };
-                let problem = match waited(listing).await {
+                let problem = match waited(self.check_waiter.as_ref(), listing).await {
                     Ok(objects) if objects.len() > MAX_PREFIX_KEYS => {
                         format!("{list}[{at}]: a prefix holds more than {MAX_PREFIX_KEYS} keys")
                     }
