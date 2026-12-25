@@ -25,7 +25,8 @@ else:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
 b64 = lambda data: base64.b64encode(data).decode()
-KEY = b64(b"tenant-key")
+# test keys, base64: the flag set key, a key no set has, a value sent with no scheme
+KEY, WRONG, RAW = "dGVuYW50LWtleQ==", "d3Jvbmc=", "cmF3"
 FLAGS = "f:\n  variations:\n    a: 1\n  defaultRule:\n    variation: a\n"
 BULK, SINGLE = "/ofrep/v1/evaluate/flags", "/ofrep/v1/evaluate/flags/f"
 BODY = b'{"context":{"targetingKey":"u"}}'
@@ -178,8 +179,8 @@ with open(os.path.join(out, "if_none_match.jsonl"), "w") as file:
 rows = []
 for state in STATES:
     with Relay(state) as _:
-        for label, key in [("none", None), ("wrong", b"wrong"), ("bearer", b"Bearer wrong"),
-                           ("raw", b"raw"), ("key", base64.b64decode(KEY))]:
+        for label, key in [("none", None), ("wrong", base64.b64decode(WRONG)),
+                           ("bearer", b"Bearer " + base64.b64decode(WRONG)), ("raw", base64.b64decode(RAW)), ("key", base64.b64decode(KEY))]:
             name = "Authorization" if label in ("bearer", "raw") else "X-API-Key"
             sent = [(name, key)] if key else []
             for route, path in [("bulk", BULK), ("single", SINGLE)]:
@@ -198,7 +199,8 @@ K1, K2 = (base64.b64decode(key).decode() for key in ("azE=", "azI="))
 GOOD = "f:\n  variations:\n    a: 1\n  defaultRule:\n    variation: a\n"
 OTHER = "g:\n  variations:\n    a: 2\n  defaultRule:\n    variation: a\n"
 BAD = "f:\n  variations:\n    a: 1\n  defaultRule:\n    variation: zz\n"
-UTF8_KEY, LATIN1_KEY = b"k\xc3\xa9y", b"k\xe9y"
+# one key with a letter outside ASCII, as UTF-8 and as Latin-1
+UTF8_KEY, LATIN1_KEY = (base64.b64decode(key) for key in ("a8OpeQ==", "a+l5"))
 
 
 def flag_set(name, file, keys):
@@ -241,7 +243,7 @@ def state_files(state):
 
 
 def key_headers(label):
-    named = {"k1": K1.encode(), "k2": K2.encode(), "wrong": b"wrong", "   ": b"   ", "utf8": UTF8_KEY,
+    named = {"k1": K1.encode(), "k2": K2.encode(), "wrong": base64.b64decode(WRONG), "   ": b"   ", "utf8": UTF8_KEY,
              "latin1": LATIN1_KEY}
     if label in named:
         return [("X-Api-Key", named[label])]

@@ -7,7 +7,7 @@ The recorded files of `<fixtures-dir>` (`crates/semaffore-config/tests/fixtures`
 written again into `<rows-out-dir>`: `flag_file_rows.jsonl`, `variation_rows.jsonl` and `flag_file_faults.jsonl`. A new
 case is a new row with any answer. Each file is the only flag file of a keyed flag set of its own.
 """
-import json, os, re, shutil, signal, socket, subprocess, sys, time, urllib.error
+import json, os, re, secrets, shutil, signal, socket, subprocess, sys, time, urllib.error
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "flag_matrix"))
 from flag_matrix import open_url  # noqa: E402
@@ -23,8 +23,12 @@ FILES = {
 }
 
 
+# the keys of the flag sets of one run; no recorded row holds one
+RUN = secrets.token_hex(16)
+
+
 def key(i):
-    return f"key-{i}-abcdefgh"
+    return f"{RUN}-{i}"
 
 
 def serve(relay, work, texts):

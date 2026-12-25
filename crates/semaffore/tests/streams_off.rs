@@ -27,7 +27,11 @@ use semaffore_http::{sse, ws};
 use semaffore_testhelpers::{MemoryStore, segments_document, segments_file, watch_pass};
 use tokio::net::TcpListener;
 use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
 use tower::Service;
+
+/// A test key, base64.
+const KEY_ONE: &str = "a2V5LW9uZQ==";
 
 #[tokio::test]
 async fn with_sse_and_websocket_off_no_route_and_no_task_exists() {
@@ -59,7 +63,7 @@ async fn with_sse_and_websocket_off_no_route_and_no_task_exists() {
         let registry = Arc::new(Registry::new());
         let started = start(clients, Members::default(), &registry, None, &stopped);
         assert_eq!(started.len(), tasks, "{streams}");
-        started.iter().for_each(tokio::task::JoinHandle::abort);
+        started.iter().for_each(JoinHandle::abort);
     }
 }
 
@@ -154,10 +158,10 @@ async fn seen(server: &str) -> Seen {
         clock: Arc::new(Fixed),
         settings: Arc::new(settings),
     };
-    let (api, main_done) = serve(router(state.clone())).await;
-    let (ops, ops_done) = serve(ops_router(state)).await;
+    let (api, main_done, main_task) = serve(router(state.clone())).await;
+    let (ops, ops_done, ops_task) = serve(ops_router(state)).await;
 
-    let key = String::from_utf8(BASE64.decode("a2V5LW9uZQ==").expect("base64")).expect("text");
+    let key = String::from_utf8(BASE64.decode(KEY_ONE).expect("base64")).expect("text");
     let segments = static_segments();
 
     let http = reqwest::Client::new();
@@ -218,6 +222,9 @@ async fn seen(server: &str) -> Seen {
         task.await.expect("the task ends");
     }
     drop((main_done, ops_done));
+    for server in [main_task, ops_task] {
+        server.await.expect("the server ends").expect("served");
+    }
     seen
 }
 
@@ -258,8 +265,8 @@ fn flag_set(key: &str, segments: &Arc<Segments>, value: u64) -> FlagSetState {
     .with_segments(terms, Some(SegmentsHandle(Arc::clone(segments))))
 }
 
-/// Serve `service` on a port of its own, until the sender that is returned is dropped.
-async fn serve<S>(service: S) -> (String, oneshot::Sender<()>)
+/// Serve `service` on a port of its own, until the sender that is returned is dropped; the handle is that of its task.
+async fn serve<S>(service: S) -> (String, oneshot::Sender<()>, JoinHandle<std::io::Result<()>>)
 where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
@@ -268,10 +275,10 @@ where
     let url = format!("http://{}", listener.local_addr().expect("an address"));
     let (done, ended) = oneshot::channel::<()>();
     let limits = Limits::ops(false, DEFAULT_DRAIN);
-    tokio::spawn(serve_any(listener, service, None, limits, async move {
+    let task = tokio::spawn(serve_any(listener, service, None, limits, async move {
         let _ = ended.await;
     }));
-    (url, done)
+    (url, done, task)
 }
 
 /// With in-process evaluation on, the content of a flag set holds the members of its snapshot segments, streams or

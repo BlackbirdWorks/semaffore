@@ -22,6 +22,9 @@ const {
 } = require("@openfeature/go-feature-flag-provider");
 const { API_KEY, LiveStore, startRelay } = require("../js/harness");
 
+// a key that the relay does not know, in base64
+const UNKNOWN_KEY = Buffer.from("dW5rbm93bg==", "base64").toString();
+
 const REFUSED = "authentication/authorization error";
 
 let store;
@@ -398,7 +401,7 @@ describe("Provider tests", () => {
       await OpenFeature.close();
       const goFeatureFlagProvider = new GoFeatureFlagProvider({
         endpoint: relay.url,
-        apiKey: "unknown",
+        apiKey: UNKNOWN_KEY,
       });
       goffClient = OpenFeature.getClient("my-app");
       await expect(

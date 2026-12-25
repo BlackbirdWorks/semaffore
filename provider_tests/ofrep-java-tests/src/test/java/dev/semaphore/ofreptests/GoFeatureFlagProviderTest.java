@@ -15,8 +15,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.function.Consumer;
@@ -30,6 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * flags from the relay and evaluates them itself. EvaluationModesTest asks in both modes and compares.
  */
 class GoFeatureFlagProviderTest {
+    /** A key that the relay does not know, in base64. */
+    private static final String UNKNOWN_KEY = "dW5rbm93bg==";
+
     private static Relay relay;
     private EvaluationContext defaultEvaluationContext;
     private Client goffClient;
@@ -415,7 +420,7 @@ class GoFeatureFlagProviderTest {
     @Test
     void authenticatedRelayProxyInvalidToken() throws InvalidOptions, ExecutionException, InterruptedException {
         GoFeatureFlagProviderOptions options = GoFeatureFlagProviderOptions.builder()
-                .apiKey("unknown").endpoint(relay.url).build();
+                .apiKey(new String(Base64.getDecoder().decode(UNKNOWN_KEY), StandardCharsets.UTF_8)).endpoint(relay.url).build();
         GoFeatureFlagProvider provider = new GoFeatureFlagProvider(options);
         assertThrows(AuthenticationFailure.class, () -> {
             OpenFeatureAPI.getInstance().setProviderAndWait(provider);
