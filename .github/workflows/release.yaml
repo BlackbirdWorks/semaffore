@@ -522,12 +522,6 @@ jobs:
         if: steps.measure.outcome == 'failure'
         run: |
           echo "- plain against PGO: not measured, the step did not finish (see its log)" >> "$GITHUB_STEP_SUMMARY"
-      # A release ships a plain binary when PGO fails; a dry run is a proof, and it must not pass on plain binaries.
-      - name: Fail the dry run when a PGO step did not do its work
-        if: ${{ !cancelled() && steps.report.outputs.failed != '' }}
-        run: |
-          echo "::error::a PGO step did not do its work (see the PGO warnings): the second snapshot does not prove the SBOMs of optimised binaries, an archive of it may hold the PLAIN build" | tee -a "$GITHUB_STEP_SUMMARY"
-          exit 1
 
   # Compiles the third-party code (build scripts and procedural macros run here) with a read-only token: no
   # id-token, no write permission, no secret. It uploads the binaries; the job that signs and publishes never compiles.
@@ -1195,3 +1189,10 @@ jobs:
           pgo "dry run" "$PGO_DRY_RUN"
           pgo "arm64 optimised binary check" "$PGO_ARM64_CHECK"
           pgo "release" "$PGO_RELEASE"
+      # A release ships a plain binary when PGO fails; a dry run is a proof, and it must not pass then. Here and not in
+      # the job that failed: every job still runs, the arm64 check included.
+      - name: Fail a dry run when a PGO step did not do its work
+        if: ${{ always() && needs.plan.outputs.dry-run == 'true' && format('{0}{1}{2}{3}', needs.pgo-arm64-instrument.outputs.pgo-failed, needs.pgo-arm64.outputs.pgo-failed, needs.dry-run.outputs.pgo-failed, needs.pgo-arm64-check.outputs.pgo-failed) != '' }}
+        run: |
+          echo "::error::a PGO step of this dry run did not do its work (see the PGO warnings): a release would ship a PLAIN binary, and the SBOM check of the second snapshot may have read one" | tee -a "$GITHUB_STEP_SUMMARY"
+          exit 1
