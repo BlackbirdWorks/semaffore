@@ -526,8 +526,8 @@ field knows is named as semaphore names it, so do not write a secret where a key
 a file are shown escaped. The `SEMAPHORE_*` overrides apply as at a start.
 
 The bootstrap file is read by the same rules as at a start, with the same words. Every value that does not decode is
-told; once all of them decode, every broken rule is. A rule of the listeners or connections that only the wiring knows
-is told too, and the flag files are still checked. What needs a secret, a store or a file of the relay's host is not
+told; once all of them decode, every broken rule is. The rules of the listeners, connections and usage
+exporter that only the wiring knows are told too, the first fault of each, and the flag files are still checked. What needs a secret, a store or a file of the relay's host is not
 checked and is named in a `not checked:` warning. A start can also still fail on a listen address that cannot be bound
 or a store that does not answer.
 
@@ -538,7 +538,8 @@ What `check` does not tell:
   rules of the refused value. Of the key settings of a flag set file, none are judged when `apiKeys` or `public` does not
   decode.
 - A bootstrap file that the reader refuses ends the check: no flag file is looked at. A connection name that cannot be
-  shown, or a connection type that the relay cannot use where flags or usage counts need it, is told before the rules.
+  shown, or a connection type that the relay cannot use where flags or usage counts need it, is told before the rules,
+  and some settings of a connection that the relay cannot serve are told one at a time.
 - A file that is not YAML has the one fault of the YAML library. A file that is too deep or too large, or holds a second
   document, is told without a line.
 - No line: a finding about a whole file or place (it cannot be read or listed, is not text, is over a bound), about
