@@ -15,8 +15,8 @@
 //! Errors and logs carry no key, member or credential.
 
 pub mod dial;
-pub mod reply;
-pub mod usage;
+mod reply;
+mod usage;
 
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -48,7 +48,12 @@ pub use errors::{
     NO_PRIMARY, WriteError, classify, classify_check, classify_write, is_denied, is_malformed,
     is_no_primary, is_transaction_denied, reply_code,
 };
+pub use reply::{
+    MAX_SCAN_PAGES, META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version,
+    slot_ranges,
+};
 pub use slots::{slot_groups, slot_of};
+pub use usage::{InvalidPrefix, Layout, Retention, ValkeyUsageSink};
 
 /// `COUNT` hint of each `SSCAN` page.
 const SCAN_COUNT: usize = 1000;
