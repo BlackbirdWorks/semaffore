@@ -255,6 +255,7 @@ fn make_loader(
     let loader = Loader::new(config, sources, Arc::clone(registry), Arc::clone(status))
         .with_clock(Arc::new(WallClock))
         .with_segments(segments)
+        .with_read_bound(Arc::new(TimerWaiter), interval)
         .with_reload(changes);
     let (places, clock) = timed_places(loader.places(), interval);
     let places = Arc::new(places);
@@ -1203,22 +1204,33 @@ pub async fn start_watchdog(
     };
     let expired = async {
         waiter.wait(deadline).await;
-        while status.is_waiting() {
+        // a place that was never read fails the start, and the restore may still bring its copy
+        let restoring = || {
+            let places = status.start_places();
+            status.is_restoring() && places.is_none_or(|places| !places.never_read.is_empty())
+        };
+        while status.is_waiting() || restoring() {
             waiter.wait(Duration::from_millis(20)).await;
         }
     };
+    tokio::pin!(expired);
     tokio::select! {
         // a stop wins over the deadline (semaphore: a run that ends is a stop, not a start timeout); the deadline wins
         // over the read: with both ready, the check below decides, and its row runs it every time
         biased;
         _ = signal_rx.changed() => {}
-        () = expired => {
+        () = &mut expired => {
             // a source read just as the deadline fell made the start
             if !status.flag_sources_read() {
                 end_at_bound(&status, deadline)?;
             }
+            status.pass_start_deadline();
         }
-        () = read => {}
+        () = read => {
+            // the start is over; a pass that a reload begins after the deadline is still to be told that it passed
+            expired.await;
+            status.pass_start_deadline();
+        }
     }
     std::future::pending().await
 }

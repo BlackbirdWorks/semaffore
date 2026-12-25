@@ -15,6 +15,7 @@ mod signal;
 mod slow;
 mod spread;
 mod steps;
+mod store_proxy;
 mod wait;
 
 pub use body::read_json;
@@ -27,6 +28,7 @@ pub use signal::signal_target;
 pub use slow::{scaled, slow_factor, slow_factor_from};
 pub use spread::spread_lines;
 pub use steps::Steps;
+pub use store_proxy::{Fault, StoreProxy};
 pub use wait::wait_until;
 
 /// The places, among the first 64, with a pass that a call asked for and the poll loop has not begun.

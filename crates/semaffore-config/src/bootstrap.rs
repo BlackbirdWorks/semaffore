@@ -1022,6 +1022,51 @@ pub struct Bootstrap {
     /// The connections of a type with no adapter here, name to type.
     #[serde(skip)]
     pub unusable_connections: BTreeMap<String, String>,
+    /// The settings that hold a URL as the file wrote them, for a reload to compare.
+    #[serde(skip)]
+    pub written: Written,
+}
+
+/// The settings that hold a URL, as the file wrote them: semaphore compares that text in a reload, and the fields of
+/// [`Bootstrap`] hold what the `url` library read.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_config::{Bootstrap, Overrides};
+///
+/// let yaml = "
+/// version: 2
+/// connections:
+///   control: {type: file, path: flags}
+/// flagSets:
+///   sources:
+///     - {connection: control, prefix: flagsets/}
+/// ";
+/// let bootstrap = Bootstrap::from_yaml_with(yaml, &Overrides::default())?;
+/// assert_eq!(bootstrap.written.connections, bootstrap.connections);
+/// assert_eq!(bootstrap.written.base_url, None);
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Written {
+    /// `connections`.
+    pub connections: BTreeMap<String, Connection>,
+    /// `server.streams.allowedOrigins`.
+    pub allowed_origins: Vec<String>,
+    /// `server.ofrepEventStream.baseUrl`.
+    pub base_url: Option<String>,
+}
+
+// the URL settings are as written: they can hold a user name and a password
+impl std::fmt::Debug for Written {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Written")
+            .field("connections", &self.connections)
+            .field("allowed_origins", &self.allowed_origins.len())
+            .field("base_url", &self.base_url.is_some())
+            .finish()
+    }
 }
 
 /// A value of the bootstrap file that is only looked at for some of its keys: a key of any type is its text, as
@@ -1145,6 +1190,15 @@ impl Bootstrap {
                 "the bootstrap file has neither flagSets.sources nor flags.sources",
             ));
         }
+        parsed.written = Written {
+            connections: parsed.connections.clone(),
+            allowed_origins: parsed.server.streams.allowed_origins().to_vec(),
+            base_url: parsed
+                .server
+                .ofrep_event_stream
+                .base_url()
+                .map(str::to_owned),
+        };
         parsed.urls_as_read();
         parsed.ignored = IgnoredKey::collect(&tree, &parsed);
         parsed.unusable_connections = Connection::unusable(&tree);

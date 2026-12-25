@@ -21,6 +21,20 @@ pub struct Entry {
     pub prefix: Option<String>,
 }
 
+/// A `prefix` names a folder: a slash ends it (semaphore `normalize` and `resolvePrefix`), so that `team` holds nothing
+/// of `team-secret/`. An empty one stays empty: the whole connection.
+///
+/// ```
+/// let mut prefix = String::from("team");
+/// semaffore_config::as_folder(&mut prefix);
+/// assert_eq!(prefix, "team/");
+/// ```
+pub fn as_folder(prefix: &mut String) {
+    if !prefix.is_empty() && !prefix.ends_with('/') {
+        prefix.push('/');
+    }
+}
+
 // semaphore tells a key or prefix that is not set by the empty string
 fn set_text<'de, D: Deserializer<'de>>(from: D) -> Result<Option<String>, D::Error> {
     Option::<String>::deserialize(from).map(|text| text.filter(|text| !text.is_empty()))

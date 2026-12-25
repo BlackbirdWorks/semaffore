@@ -36,7 +36,7 @@ pub use bootstrap::{
     Observability, OnExhausted, Ops, OverflowPolicy, Pipelining, Pprof, Protocol, RedisFlagFile,
     Retry, Role, Sampler, Secret, SegmentResolver, SegmentTuning, Segments, SelfSigned, Server,
     Shutdown, SpanAttributes, Startup, StoreRetry, StoreSentinel, StoreTls, Timeouts, Tls, Tracing,
-    VERSION, ValkeyTimeouts, valid_name,
+    VERSION, ValkeyTimeouts, Written, valid_name,
 };
 pub use connection::{
     ClientBlock, Connection, FileConnection, S3Connection, Serves, ValkeyConnection,
@@ -55,7 +55,7 @@ pub use segments::{
     Layout, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError, SegmentVersion,
     SegmentsDocument,
 };
-pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile};
+pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile, as_folder};
 pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 pub use streaming::{Collector, EventStream, InProcess, Streams};
 

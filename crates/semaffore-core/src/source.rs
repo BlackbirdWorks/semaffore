@@ -61,6 +61,9 @@ pub struct Object {
     pub version: Version,
     /// The bytes.
     pub body: Vec<u8>,
+    /// The modification time that the answer of the read reports (`Last-Modified`), none when it does not say. It
+    /// dates a named object that no listing or `HeadObject` described.
+    pub modified: Option<std::time::SystemTime>,
 }
 
 /// One page of the objects directly in a folder.
@@ -99,6 +102,22 @@ pub enum SourceError {
     /// The request limit of the connection is used up: nothing was asked, and the pass is partial.
     #[error("source failed: {reason}", reason = crate::ratelimit::REFUSED)]
     Throttled,
+    /// The read took longer than the bound of a pass and still runs: the last good version stays.
+    #[error("the read took longer than {0:?} and still runs")]
+    StillRunning(std::time::Duration),
+    /// The read was not started: too many reads of the source still run past their bound.
+    #[error("the read was not started: the readers of the source are busy with slow reads")]
+    NotStarted,
+    /// The start bound ended a request of the first pass ([`crate::state::START_CUT`]).
+    #[error("{reason}", reason = crate::state::START_CUT)]
+    StartCut,
+    /// A `HeadObject` did not describe a named key: the key is read, and the read says why.
+    #[error("the store does not describe the key")]
+    Unseen {
+        /// The listing that tells a missing bucket from a missing key failed too: the store is asked for no more keys
+        /// in this pass.
+        down: bool,
+    },
     /// The store failed.
     #[error("source failed: {detail}")]
     Failed {
@@ -146,6 +165,41 @@ pub trait Source: Send + Sync {
             });
             (found, paged)
         })
+    }
+
+    /// [`Source::head`] once a request of this pass has succeeded on the connection: the store is known to be there, so
+    /// its word that a key is missing needs no second request (semaphore `confirmAbsent`).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::source::{BoxFuture, ObjectInfo, Source, SourceError};
+    ///
+    /// struct Empty;
+    ///
+    /// impl Source for Empty {
+    ///     fn list<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
+    ///         Box::pin(async { Ok(Vec::new()) })
+    ///     }
+    ///
+    ///     fn read<'a>(
+    ///         &'a self,
+    ///         _: &'a str,
+    ///     ) -> BoxFuture<'a, Result<semaffore_core::source::Object, SourceError>> {
+    ///         Box::pin(async { Err(SourceError::NotFound) })
+    ///     }
+    /// }
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+    /// let (found, paged) = Empty.head_in_reached("f.yaml").await;
+    /// assert_eq!((found, paged), (Ok(Vec::new()), false));
+    /// # });
+    /// ```
+    fn head_in_reached<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
+        self.head(key)
     }
 
     /// [`Source::list`] that also tells whether the store answered a page of a listing that then failed.

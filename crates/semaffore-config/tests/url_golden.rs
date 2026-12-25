@@ -41,8 +41,10 @@ const KNOWN_DIFFERENCES: &[(&str, &[Listed])] = &[
         ],
     ),
     (
-        "a host of numbers must be an IPv4 address",
+        "a host whose last label is a number is read as IPv4",
         &[
+            ("http://minio.1", "bad", "bad"),
+            ("http://minio.1:9000", "bad", "bad"),
             ("http://999.1.1.1", "bad", "bad"),
             ("base64:aHR0cDovL0A5OTkuMS4xLjE=", "bad", "bad"),
             ("base64:aHR0cDovL3VAOTk5LjEuMS4x", "bad", "bad"),

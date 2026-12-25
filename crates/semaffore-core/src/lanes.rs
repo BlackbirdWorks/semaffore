@@ -140,6 +140,8 @@ pub struct LaneOut {
     pub degraded: bool,
     /// The pass could not read everything.
     pub incomplete: bool,
+    /// What it could not: semaphore counts a pass that only missed entries of flag sets.
+    pub missed: Missed,
     /// Whether the pass listed a place that a flag set of this lane names.
     pub listed: Listed,
     /// How much of what it looked for the pass read. Only a pass of a new `flags` block that read all of it ends the
@@ -192,6 +194,25 @@ pub enum Coverage {
     All,
     /// A listing or a read failed or was held back, or content that was held stands in.
     Part,
+}
+
+/// What an incomplete pass of a place could not read.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_core::lanes::Missed;
+///
+/// assert_eq!(Missed::default(), Missed::Place);
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Missed {
+    /// A place, or a read that the request limit refused: the pass failed. A listing of an entry that the limit
+    /// refused is told like any entry ([`Missed::Entries`]), as in semaphore.
+    #[default]
+    Place,
+    /// Only entries of flag sets could not be listed.
+    Entries,
 }
 
 /// Whether a pass listed a place that a flag set names.
@@ -1006,6 +1027,9 @@ impl Gather {
                 kept
             });
         }
+        // judged by what the pass itself read: a block that stays cut because an entry is still not listed is not
+        // a failed pass (semaphore `troubleOf` holds places and connections only)
+        let complete = (!out.incomplete || out.missed == Missed::Entries) && !out.unread;
         if matches!(key, LaneKey::Default(_)) {
             // the block's lane has no source of its own, so it never calls itself unread: it was read when its places
             // were all listed, or when the pass listed one of them
@@ -1015,13 +1039,28 @@ impl Gather {
                 // still not read: its cut entry says so, and nothing of it is served
                 out.entries.clear();
                 out.modified.clear();
-                out.report.invalid.clear();
+                // an entry that cannot be listed is a problem that semaphore tells all the same
+                out.report.cut_told = out.missed == Missed::Entries;
+                if !out.report.cut_told {
+                    out.report.invalid.clear();
+                }
                 (out.unread, out.degraded) = (true, true);
             }
         }
-        let complete = !out.incomplete && !out.unread;
         let now = self.now();
-        slots.counter.pass(complete, now);
+        match &out.report.start_cut {
+            // semaphore counts a pass that the start bound cut as a pass, and as a failed one too when a connection
+            // gave no answer or a place was not listed. An entry of the `flags` block is no such place
+            Some(silent) => {
+                slots.counter.pass(true, now);
+                let unlisted_place =
+                    !out.report.incomplete.is_empty() && !matches!(key, LaneKey::Default(_));
+                if !silent.is_empty() || unlisted_place {
+                    slots.counter.pass(false, now);
+                }
+            }
+            None => slots.counter.pass(complete, now),
+        }
         if matches!(key, LaneKey::Default(_)) {
             // the first build from a full read of the block ends the wait; until then what stands in, and what a pass
             // built from a part of the block, keeps its readers
@@ -1137,6 +1176,27 @@ impl Gather {
         drop(slots);
     }
 
+    /// Whether the start bound cut the `flags` block and nothing of it was read since.
+    pub(crate) fn block_cut(&self) -> bool {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        slots.cut.is_some()
+    }
+
+    /// The restored flag set `id` serves `state` from now on; none when nothing of its copy is left.
+    pub(crate) fn narrow_ghost(&self, id: &str, state: Option<FlagSetState>) {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(at) = slots.ghosts.iter().position(|ghost| ghost.id == id) else {
+            return;
+        };
+        if let (Some(state), Some(ghost)) = (state, slots.ghosts.get_mut(at)) {
+            ghost.entry.state = Some(state);
+        } else {
+            slots.ghosts.remove(at);
+        }
+        self.serve(&mut slots, None, |_, _, _| {});
+        drop(slots);
+    }
+
     /// What a removed place served that the place `key` is to cover.
     pub(crate) fn held_for(&self, key: &LaneKey) -> Vec<(Arc<LaneEntry>, Option<jiff::Timestamp>)> {
         let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1219,6 +1279,26 @@ impl Gather {
         self.store(slots);
         drop(guard);
         kept.is_some()
+    }
+
+    /// A reload took the `flags` block away: its place and what it answered go in one merge (semaphore
+    /// `laneSet.follow`), so no look at the readiness finds a place without an answer between the two.
+    pub(crate) fn remove_block(&self) {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(index) = slots
+            .order
+            .iter()
+            .position(|(key, _)| matches!(key, LaneKey::Default(_)))
+        else {
+            return;
+        };
+        slots.order.remove(index);
+        slots.outs.remove(index);
+        slots.held.remove(index);
+        slots.cut = None;
+        slots.readers = None;
+        self.store(&mut slots);
+        drop(slots);
     }
 
     /// Take the places of a changed source list (semaphore `laneSet.follow`): a place that stays keeps its answer, what
@@ -1488,11 +1568,23 @@ impl Gather {
         place.waiting_for = waiting_for(places.into_iter());
         place.restored_unconfirmed = slots.ghosts.len();
         place.start_claim_moves = slots.claim_moves;
+        let silent: Vec<(String, usize)> = slots
+            .outs
+            .iter()
+            .flatten()
+            .filter_map(|out| out.report.start_cut.as_ref())
+            .flatten()
+            .cloned()
+            .collect();
+        place.start_cut = Some(silent).filter(|silent| !silent.is_empty());
         for out in slots.outs.iter().flatten() {
             place.invalid.extend(out.report.invalid.iter().cloned());
             place
                 .incomplete
                 .extend(out.report.incomplete.iter().cloned());
+            let entries = out.report.incomplete_entries.iter().cloned();
+            place.incomplete_entries.extend(entries);
+            place.cut_told |= out.report.cut_told;
         }
         // semaphore `Consumer.apply`: the files are in the order of their names, and the first ones are listed
         // semaphore: a file is one flag set file, whatever number of places hold it; one that lost a claim and has a
