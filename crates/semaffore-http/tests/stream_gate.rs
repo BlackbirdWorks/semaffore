@@ -615,13 +615,18 @@ mod rows {
             "staleEvents": 0,
             "sse": {
                 "open": 1,
+                "registered": 1,
                 "refused": {"cap": 0, "draining": 0, "key_cap": 0, "anonymous_cap": 0},
             },
             "websocket": {
                 "open": 0,
+                "registered": 0,
                 "refused": {"cap": 1, "draining": 0, "key_cap": 0, "anonymous_cap": 0},
             },
         });
+        // one client of the hub, as a stream that has started to write is
+        let hub = Arc::new(semaffore_stream::hub::Hub::default());
+        let _client = hub.subscribe("a", false);
         for (name, streams, want) in [
             ("streams", Some(limiter), Some(&shown)),
             ("no streams", None, None),
@@ -629,6 +634,10 @@ mod rows {
             let state = AppState {
                 settings: Arc::new(Settings {
                     streams,
+                    sse: Some(semaffore_http::sse::SseSettings {
+                        hub: Arc::clone(&hub),
+                        debug: false,
+                    }),
                     ..Settings::default()
                 }),
                 ..state(false)

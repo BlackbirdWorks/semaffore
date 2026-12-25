@@ -299,6 +299,8 @@ impl StreamGate {
 #[derive(Serialize)]
 struct TransportInfo {
     open: u64,
+    /// The clients that a change published now reaches (semaphore `Stats.Registered`).
+    registered: u64,
     refused: RefusedInfo,
 }
 
@@ -334,10 +336,11 @@ pub(crate) fn info(
     broadcaster: Option<&Broadcaster>,
 ) -> StreamInfo {
     let (caps, stats) = (limiter.caps(), limiter.stats());
-    let of = |transport| {
+    let of = |transport, registered| {
         let refused: &PerReason<u64> = PerTransport::of(&stats.refused, transport);
         TransportInfo {
             open: *stats.open.of(transport),
+            registered: u64::try_from(registered).unwrap_or(u64::MAX),
             refused: RefusedInfo {
                 cap: refused.cap,
                 draining: refused.draining,
@@ -352,7 +355,10 @@ pub(crate) fn info(
         max_anonymous: caps.anonymous.unwrap_or(0),
         stale_events: hub.map_or(0, Hub::stale),
         websocket_closed: broadcaster.map(Broadcaster::closed),
-        sse: of(Transport::Sse),
-        websocket: of(Transport::WebSocket),
+        sse: of(Transport::Sse, hub.map_or(0, Hub::clients)),
+        websocket: of(
+            Transport::WebSocket,
+            broadcaster.map_or(0, Broadcaster::clients),
+        ),
     }
 }
