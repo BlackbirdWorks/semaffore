@@ -705,7 +705,7 @@ impl SegmentsDocument {
     /// ```
     /// use semaffore_config::SegmentsDocument;
     ///
-    /// let text = "segments:\n  - {name: B, connection: main}\n  - {name: [1]}\n";
+    /// let text = "segments:\n  - {name: B, connection: main}\n  - no definition\n";
     /// assert_eq!(SegmentsDocument::sound_definitions(text).len(), 1);
     /// ```
     #[must_use]
