@@ -55,7 +55,21 @@ hand crates/semaffore-config/tests/fixtures/variation_gaps.jsonl the rows on whi
 hand crates/semaffore-eval/tests/golden/flag_matrix_gaps.jsonl the rows on which this relay differs from the recorded ones, each with the reason
 hand crates/semaffore-config/tests/golden/bootstrap_gaps.txt the rows on which this relay differs from the recorded ones, each with the reason
 hand crates/semaffore-config/tests/golden/bootstrap_path_gaps.txt the rows on which this relay differs from the recorded ones, each with the reason
-hand crates/semaffore-config/tests/fixtures/*.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/bootstrap-full-ignored.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/bootstrap-s3-valkey.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/flags-basic.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/flags-goff.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/flags-numbers.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/flags-quoted-strings.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/flags-rollouts.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/flags-s3-valkey.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/flagset-document.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/invalid-segments-keys-snapshot.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/segments-dynamic.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/segments-mixed.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/segments-static.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/segments-valkey-lookup.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fixtures/setfile-s3-valkey.yaml flag, segment and bootstrap files that tests load; input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-config/tests/golden/bootstrap_base.json input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-config/tests/golden/flag_json.yaml input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore-core/tests/golden_segments/flags.yaml input that a recorder or a test reads; holds no answer of semaphore
@@ -66,4 +80,8 @@ hand crates/semaffore/tests/fixtures/change_feed/steps.json input that a recorde
 hand crates/semaffore/tests/fixtures/flags-a.yaml input that a recorder or a test reads; holds no answer of semaphore
 hand crates/semaffore/tests/fixtures/info_config/README.md documentation
 hand crates/semaffore/tests/fixtures/cache-go-sets/README.md documentation
-hand crates/*/tests/fuzz_seeds/** fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fuzz_seeds/FuzzParseConfig-159b86cba7016a58 fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-config/tests/fuzz_seeds/FuzzSegmentsDocument-empty-static-members fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-eval/tests/fuzz_seeds/FuzzPercentageRollout-2faecd1ecdc11932 fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-http/tests/fuzz_seeds/FuzzCollectEvalData_Handle-d60fa5b208d0bb12 fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
+hand crates/semaffore-rules/tests/fuzz_seeds/FuzzNewEvaluator-4ec6141365b8462e fuzz corpus seeds: input that a recorder or a test reads; holds no answer of semaphore
