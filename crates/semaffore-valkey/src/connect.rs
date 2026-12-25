@@ -1,0 +1,545 @@
+//! The connect: the settings of a connection and the client made from them.
+
+use arc_swap::ArcSwap;
+use glide::{
+    BackoffStrategy, GlideClient, GlideClientConfiguration, GlideClusterClient,
+    GlideClusterClientConfiguration, GlideError, ReadFrom, ServerCredentials, TlsConfig,
+};
+use semaffore_config::ValkeyConnection;
+use semaffore_core::poll::{TimerWaiter, Waiter};
+use semaffore_core::secret::Lookup;
+use semaffore_core::trace::{PassTrace, SharedTracer};
+use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use thiserror::Error;
+use tokio::time::Instant;
+
+use super::{
+    CONNECT_RETRY, Client, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_LOOKUP_TIMEOUT,
+    Endpoint, Link, Owned, RECONNECT_STRATEGY, TX_RECHECK_FIRST, Transaction, ValkeyStore,
+};
+use crate::{connector, dial, shards, topology};
+
+/// A Valkey connection that cannot be built.
+#[derive(Debug, Error)]
+#[non_exhaustive]
+pub enum ValkeyBuildError {
+    /// A setting that this relay does not serve yet.
+    #[error("connection {0:?}: {1} is not supported yet")]
+    NotSupported(String, &'static str),
+    /// No address.
+    #[error("connection {0:?}: a valkey connection needs an address")]
+    NoAddress(String),
+    /// An address that is not `host:port`.
+    #[error("connection {0:?}: the address is not host:port")]
+    Address(String),
+    /// A secret that cannot be read.
+    #[error("connection {0:?}: a secret could not be read")]
+    Secret(String),
+    /// The CA bundle file cannot be read.
+    #[error("connection {0:?}: the CA bundle file could not be read")]
+    CaBundle(String),
+    /// The client refused the settings.
+    #[error("connection {0:?}: the client could not be made")]
+    Client(String),
+}
+
+/// Deployment settings that the bootstrap does not carry (yet).
+#[derive(Debug, Clone, Default)]
+pub struct GlideOptions {
+    /// The segment pass that the calls of the background work are told under.
+    pub pass_trace: PassTrace,
+    /// Use the cluster client without asking the server. When unset, the server is asked at the connect whether it is
+    /// a cluster (unless the connection sets `forceSingleClient`), as semaphore does.
+    pub cluster: bool,
+    /// Where reads go: `None` is the primary only. A replica-only deployment (a Global Datastore secondary) needs
+    /// a replica strategy.
+    pub read_from: Option<ReadFrom>,
+    /// The address is a read-only endpoint (a replica, for example a Global Datastore secondary) with no primary
+    /// among the addresses. The standalone client then trusts the address as given (GLIDE `NodeDiscoveryMode::Static`)
+    /// instead of asking for a primary with `INFO REPLICATION`, and reads (also batches and `MULTI`/`EXEC` of read
+    /// commands) go to that node. Writes are refused by the server with `READONLY`.
+    pub read_only_endpoint: bool,
+    /// The request timeout when the connection sets none (`timeouts.io`). `None` takes one second, the default of the
+    /// lookups; the usage exporter takes 30 seconds, as semaphore's exporter does (`cloudtimeout.Default`, the bound
+    /// of one flush), because one transaction of 500 flags is about a thousand commands.
+    pub default_io_timeout: Option<Duration>,
+    /// The wait before the first try of a refused transaction; `None` is one minute (it doubles up to 15 minutes).
+    pub transaction_recheck: Option<Duration>,
+    /// The roots the platform trusts, when not read from the platform (a test puts a run-time root here). `None`
+    /// reads them once, off the runtime workers.
+    pub system_roots: Option<dial::SystemRoots>,
+    /// The wait between the tries of the connection that is not made yet; `None` is a timer. A test drives it.
+    pub retry_waiter: Option<RetryWaiter>,
+    /// The tracer of the `valkey.dial` span of each try of the background dial; `None` traces nothing.
+    pub dial_tracer: Option<DialTracer>,
+}
+
+impl GlideOptions {
+    /// The waiter of the connection's retries: the one given, else a timer.
+    fn waiter(&self) -> Arc<dyn Waiter> {
+        let timer: Arc<dyn Waiter> = Arc::new(TimerWaiter);
+        self.retry_waiter
+            .as_ref()
+            .map_or(timer, |w| Arc::clone(&w.0))
+    }
+}
+
+/// The [`Waiter`] of the connection's retries, shared.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::poll::TimerWaiter;
+/// use semaffore_valkey::{GlideOptions, RetryWaiter};
+///
+/// let options = GlideOptions {
+///     retry_waiter: Some(RetryWaiter(Arc::new(TimerWaiter))),
+///     ..GlideOptions::default()
+/// };
+/// assert!(options.retry_waiter.is_some());
+/// ```
+#[derive(Clone)]
+pub struct RetryWaiter(pub Arc<dyn Waiter>);
+
+/// The tracer of the background work of a store: the dial of the connection and the recheck of the transaction.
+///
+/// ```
+/// use semaffore_valkey::GlideOptions;
+///
+/// assert!(GlideOptions::default().dial_tracer.is_none());
+/// ```
+#[derive(Clone)]
+pub struct DialTracer(pub SharedTracer);
+
+impl std::fmt::Debug for DialTracer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("DialTracer")
+    }
+}
+
+impl std::fmt::Debug for RetryWaiter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RetryWaiter")
+    }
+}
+
+fn split_address(name: &str, address: &str) -> Result<(String, u16), ValkeyBuildError> {
+    let bad = || ValkeyBuildError::Address(name.to_owned());
+    let (host, port) = address.rsplit_once(':').ok_or_else(bad)?;
+    let port = port.parse::<u16>().map_err(|_| bad())?;
+    if host.is_empty() {
+        return Err(bad());
+    }
+    Ok((host.to_owned(), port))
+}
+
+/// Did the server refuse `INFO` to this user at the connect?
+fn is_info_refused(err: &GlideError) -> bool {
+    matches!(err, GlideError::Connection(message) | GlideError::Request(message)
+        if message.contains("PermissionDenied") && message.contains("'info' command"))
+}
+
+/// What the connection is, for the text of a failed start: the addresses as the bootstrap file gives them.
+fn target_of(conn: &ValkeyConnection, dial_bound: Duration) -> semaffore_core::poll::Target {
+    semaffore_core::poll::Target {
+        kind: "valkey",
+        endpoint: conn.addresses.join(","),
+        dial_bound,
+    }
+}
+
+/// Does the connection retry a read after a network error (semaphore `StoreRetry.NetworkRetry`)? A `retry` block that
+/// does not say `attempts: 0` turns it on; the count never bounds it (Go uses it for the flag source only), the one
+/// deadline of the call does. A batch with a transaction is never sent again, whatever this says.
+fn retries_of(conn: &ValkeyConnection) -> bool {
+    conn.retry.is_some_and(|r| r.attempts != Some(0))
+}
+
+/// The request timeout of the client: the connection's `timeouts.io`, else the default of the deployment.
+fn io_timeout_of(set: Option<semaffore_config::Duration>, options: &GlideOptions) -> Duration {
+    set.map_or_else(
+        || options.default_io_timeout.unwrap_or(DEFAULT_IO_TIMEOUT),
+        semaffore_config::Duration::get,
+    )
+}
+
+impl Link {
+    /// The reconnect wait of the client the link makes.
+    fn reconnect(&self, cluster: bool) -> Result<Option<BackoffStrategy>, GlideError> {
+        Ok(if cluster {
+            self.cluster_config(true)?.reconnect_strategy
+        } else {
+            self.standalone_config(true)?.reconnect_strategy
+        })
+    }
+
+    pub(super) async fn cluster(self, lazy: bool) -> Result<GlideClusterClient, GlideError> {
+        GlideClusterClient::connect(self.cluster_config(lazy)?).await
+    }
+
+    fn cluster_config(&self, lazy: bool) -> Result<GlideClusterClientConfiguration, GlideError> {
+        let Some(((host, port), rest)) = self.addresses.split_first() else {
+            return Err(GlideError::Configuration("no address".to_owned()));
+        };
+        let mut cfg = GlideClusterClientConfiguration::with_address(host.clone(), *port)
+            .read_from(self.read_from.clone())
+            .request_timeout(self.io_timeout)
+            .connection_timeout(self.connect_timeout)
+            .reconnect_strategy(RECONNECT_STRATEGY)
+            .lazy_connect(lazy);
+        for (host, port) in rest {
+            cfg.addresses
+                .push(glide::NodeAddress::new(host.clone(), *port));
+        }
+        if let Some(pems) = &self.tls {
+            cfg = cfg.tls(TlsConfig::SecureTls);
+            for pem in pems {
+                cfg = cfg.tls_ca_cert(pem.clone());
+            }
+        }
+        if let Some(creds) = &self.credentials {
+            cfg = cfg.credentials(creds.clone());
+        }
+        Ok(cfg)
+    }
+
+    pub(super) async fn standalone(self, lazy: bool) -> Result<GlideClient, GlideError> {
+        match GlideClient::connect(self.standalone_config(lazy)?).await {
+            // the client looks for the primary with `INFO REPLICATION`, which the user may not run; semaphore asks
+            // nothing of the kind, so the one address is trusted as given
+            Err(err)
+                if !self.read_only_endpoint
+                    && self.addresses.len() == 1
+                    && is_info_refused(&err) =>
+            {
+                let trusted = Self {
+                    read_only_endpoint: true,
+                    ..self
+                };
+                GlideClient::connect(trusted.standalone_config(lazy)?).await
+            }
+            other => other,
+        }
+    }
+
+    fn standalone_config(&self, lazy: bool) -> Result<GlideClientConfiguration, GlideError> {
+        let Some(((host, port), _)) = self.addresses.split_first() else {
+            return Err(GlideError::Configuration("no address".to_owned()));
+        };
+        let mut cfg = GlideClientConfiguration::with_address(host.clone(), *port)
+            .read_from(self.read_from.clone())
+            .request_timeout(self.io_timeout)
+            .connection_timeout(self.connect_timeout)
+            .reconnect_strategy(RECONNECT_STRATEGY)
+            .lazy_connect(lazy)
+            .database_id(self.db);
+        if self.read_only_endpoint {
+            cfg = cfg.node_discovery_mode(glide::NodeDiscoveryMode::Static);
+        }
+        if let Some(pems) = &self.tls {
+            cfg = cfg.tls(TlsConfig::SecureTls);
+            for pem in pems {
+                cfg = cfg.tls_ca_cert(pem.clone());
+            }
+        }
+        if let Some(creds) = &self.credentials {
+            cfg = cfg.credentials(creds.clone());
+        }
+        Ok(cfg)
+    }
+}
+
+impl ValkeyStore {
+    /// What the connection trusts when TLS is on (`tls` holds its bundle path): the system roots (read once) plus the
+    /// CA bundle.
+    async fn roots(
+        name: &str,
+        tls: Option<&semaffore_config::StoreTls>,
+        options: &GlideOptions,
+    ) -> Result<Option<dial::Roots>, ValkeyBuildError> {
+        let Some(tls) = tls else {
+            return Ok(None);
+        };
+        let ca = match tls.ca_bundle_file.as_deref() {
+            Some(path) => Some(
+                tokio::fs::read(path)
+                    .await
+                    .map_err(|_| ValkeyBuildError::CaBundle(name.to_owned()))?,
+            ),
+            None => None,
+        };
+        let system = match &options.system_roots {
+            Some(system) => Arc::<[rustls::pki_types::CertificateDer<'_>]>::clone(system),
+            None => dial::native_roots().await,
+        };
+        Ok(Some(dial::Roots::new(system, ca)))
+    }
+
+    /// A `tls.serverName` is refused: GLIDE takes the name to check from the address and has no setting for another
+    /// one (SNI and the certificate name come from the host), so the setting is refused rather than ignored.
+    /// Evidence (`valkey-glide` 0.10.0, the newest release): `glide-core` 0.3.0 `client/mod.rs`
+    /// `get_connection_info` puts the one address host into `ConnectionAddr::TcpTls { host, .. }`; `redis` 1.8.5
+    /// `aio/tokio.rs` `connect_tcp_tls` uses that same `hostname` as the rustls `ServerName`. `TlsConnParams` has no
+    /// name field, and `glide-core`'s `ConnectionRequest::address_resolver` is not reachable from the `valkey-glide`
+    /// config (`config/common.rs` leaves it at its default); a resolver would only rewrite the same host.
+    fn refuse_server_name(name: &str, conn: &ValkeyConnection) -> Result<(), ValkeyBuildError> {
+        if conn
+            .tls
+            .as_ref()
+            .is_some_and(|t| t.enable && t.server_name.is_some())
+        {
+            return Err(ValkeyBuildError::NotSupported(
+                name.to_owned(),
+                "tls.serverName (the GLIDE client checks the certificate against the address host)",
+            ));
+        }
+        Ok(())
+    }
+
+    /// What the clients of the connection are made from, and the relay's own dial of the first address.
+    async fn link(
+        name: &str,
+        conn: &ValkeyConnection,
+        options: &GlideOptions,
+        var: &Lookup,
+    ) -> Result<(Link, Option<dial::Dial>), ValkeyBuildError> {
+        let addresses = conn
+            .addresses
+            .iter()
+            .map(|a| split_address(name, a))
+            .collect::<Result<Vec<_>, _>>()?;
+        let timeouts = conn.timeouts;
+        let connect_timeout = timeouts
+            .and_then(|t| t.connect)
+            .map_or(DEFAULT_CONNECT_TIMEOUT, semaffore_config::Duration::get);
+        let tls = conn.tls.as_ref().filter(|t| t.enable);
+        let roots = Self::roots(name, tls, options).await?;
+        let credentials = Self::credentials(name, conn, var).await?;
+        let dial = dial::Dial::of(&addresses, roots.clone(), connect_timeout);
+        let link = Link {
+            addresses,
+            read_from: options.read_from.clone().unwrap_or_default(),
+            io_timeout: io_timeout_of(timeouts.and_then(|t| t.io), options),
+            connect_timeout,
+            tls: roots.as_ref().map(dial::Roots::pems),
+            credentials,
+            db: conn.db.unwrap_or(0),
+            read_only_endpoint: options.read_only_endpoint,
+        };
+        Ok((link, dial))
+    }
+
+    /// The refusals of [`connect_with`](Self::connect_with) that need no secret, no file and no network. It calls
+    /// this first, so whoever asks here gets the start's answer.
+    ///
+    /// # Errors
+    /// [`ValkeyBuildError`] for settings that cannot be used.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Connection};
+    /// use semaffore_valkey::{GlideOptions, ValkeyBuildError, ValkeyStore};
+    ///
+    /// let bootstrap = Bootstrap::from_yaml_with(
+    ///     "version: 2\nconnections:\n  one: {type: file, path: .}\n  two: {type: valkey, addresses: [localhost:1], tls: {enable: true, serverName: x}}\nflags: {sources: [{connection: one, key: a.yaml}]}\n",
+    ///     &Default::default(),
+    /// )?;
+    /// let Some(Connection::Valkey(connection)) = bootstrap.connections.get("two") else {
+    ///     return Err("no valkey connection".into());
+    /// };
+    /// let refused = ValkeyStore::rules("two", connection, &GlideOptions::default());
+    /// assert!(matches!(refused, Err(ValkeyBuildError::NotSupported(..))));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn rules(
+        name: &str,
+        conn: &ValkeyConnection,
+        options: &GlideOptions,
+    ) -> Result<(), ValkeyBuildError> {
+        let first = Self::faults(name, conn, options).into_iter().next();
+        first.map_or(Ok(()), Err)
+    }
+
+    /// Every refusal of [`ValkeyStore::rules`], whose answer is the first: a check tells them all.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Connection};
+    /// use semaffore_valkey::{GlideOptions, ValkeyStore};
+    ///
+    /// let bootstrap = Bootstrap::from_yaml_with(
+    ///     "version: 2\nconnections:\n  one: {type: file, path: .}\n  two: {type: valkey, addresses: [localhost:1]}\nflags: {sources: [{connection: one, key: a.yaml}]}\n",
+    ///     &Default::default(),
+    /// )?;
+    /// let Some(Connection::Valkey(connection)) = bootstrap.connections.get("two") else {
+    ///     return Err("no valkey connection".into());
+    /// };
+    /// assert!(ValkeyStore::faults("two", connection, &GlideOptions::default()).is_empty());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn faults(
+        name: &str,
+        conn: &ValkeyConnection,
+        options: &GlideOptions,
+    ) -> Vec<ValkeyBuildError> {
+        let mut faults = Vec::new();
+        if conn.sentinel.is_some() {
+            faults.push(ValkeyBuildError::NotSupported(name.to_owned(), "sentinel"));
+        }
+        if options.cluster && options.read_only_endpoint {
+            faults.push(ValkeyBuildError::NotSupported(
+                name.to_owned(),
+                "a read-only endpoint in cluster mode (the cluster client reads replicas through readFrom)",
+            ));
+        }
+        faults.extend(Self::refuse_server_name(name, conn).err());
+        if conn.addresses.is_empty() {
+            faults.push(ValkeyBuildError::NoAddress(name.to_owned()));
+        }
+        // one address that does not read says it for all: the text names no address
+        faults.extend(
+            conn.addresses
+                .iter()
+                .find_map(|address| split_address(name, address).err()),
+        );
+        faults
+    }
+
+    /// Make the store of a connection with the deployment settings of `options`. The connection is made lazily: a
+    /// store that is down never fails this call.
+    ///
+    /// # Errors
+    /// [`ValkeyBuildError`] for settings that cannot be used.
+    pub async fn connect_with(
+        name: &str,
+        conn: &ValkeyConnection,
+        options: &GlideOptions,
+        var: &Lookup,
+    ) -> Result<Self, ValkeyBuildError> {
+        Self::rules(name, conn, options)?;
+        let lookup_timeout = conn
+            .lookup_timeout
+            .map_or(DEFAULT_LOOKUP_TIMEOUT, semaffore_config::Duration::get);
+        let (link, dial) = Self::link(name, conn, options, var).await?;
+        let (io_timeout, connect_timeout) = (link.io_timeout, link.connect_timeout);
+        let broken = || ValkeyBuildError::Client(name.to_owned());
+        let reconnect = link.reconnect(options.cluster).map_err(|_| broken())?;
+        let dialing = link.clone();
+        let cluster_link = link.clone();
+        let (client, read_only, link) = Self::placeholder(name, link, options.cluster).await?;
+        let endpoint = Arc::new(Endpoint {
+            client: ArcSwap::from_pointee(client),
+            read_only: AtomicBool::new(read_only),
+            #[cfg(feature = "emulator")]
+            read_only_tx: tokio::sync::watch::Sender::new(read_only),
+            rebuild: tokio::sync::Mutex::new(()),
+            shards: shards::Shards::new(options.waiter()),
+        });
+        let phases = Arc::new(connector::Phases::new(lookup_timeout));
+        // with several seeds the client tries each of them: a look at the first address alone would call a live
+        // store down
+        let probe = if dialing.addresses.len() == 1 {
+            dial.clone()
+        } else {
+            None
+        };
+        let connector = connector::spawn(connector::Dial {
+            name: name.to_owned(),
+            link: dialing,
+            probe,
+            topology: topology::Topology::of(conn, options),
+            bound: connect_timeout,
+            retry: CONNECT_RETRY,
+            waiter: options.waiter(),
+            tracer: options.dial_tracer.clone(),
+            endpoint: Arc::clone(&endpoint),
+            phases: Arc::clone(&phases),
+        });
+        Ok(Self {
+            name: name.to_owned(),
+            endpoint,
+            link,
+            cluster_link,
+            late: Owned(Mutex::new(Some(connector))),
+            phases,
+            pass_trace: options.pass_trace.clone(),
+            tx: Arc::new(Transaction {
+                on: AtomicBool::new(conn.atomic.unwrap_or(true)),
+                explicit: conn.atomic.is_some(),
+                first_wait: options.transaction_recheck.unwrap_or(TX_RECHECK_FIRST),
+                epoch: Instant::now(),
+                due_ms: AtomicU64::new(0),
+                wait_ms: AtomicU64::new(0),
+                probing: AtomicBool::new(false),
+                tries: AtomicU64::new(0),
+            }),
+            dial,
+            plan: arc_swap::ArcSwapOption::empty(),
+            eager: conn.startup.is_some(),
+            meta_denied: AtomicBool::new(false),
+            retry: Owned::default(),
+            tracer: options.dial_tracer.clone(),
+            reload: Owned::default(),
+            read_retry: retries_of(conn),
+            reconnect,
+            lookup_timeout,
+            io_timeout,
+            connect_timeout,
+            revival: Arc::default(),
+            revive: Owned::default(),
+            waiter: options.waiter(),
+            target: target_of(conn, connect_timeout),
+            up: AtomicBool::new(true),
+            refused_logged: AtomicBool::new(false),
+            read_only_refusals: AtomicU64::new(0),
+            refused_while_dialing: AtomicU64::new(0),
+            sends: AtomicU64::new(0),
+        })
+    }
+
+    /// The client the endpoint holds until the task of the connection has made the real one: lazy, so it sends nothing
+    /// by itself and no request reaches it before the connection is made.
+    async fn placeholder(
+        name: &str,
+        link: Link,
+        cluster: bool,
+    ) -> Result<(Client, bool, Option<Link>), ValkeyBuildError> {
+        let broken = || ValkeyBuildError::Client(name.to_owned());
+        if cluster {
+            let client = Box::pin(link.cluster(true)).await.map_err(|_| broken())?;
+            return Ok((Client::Cluster(client), false, None));
+        }
+        let read_only = link.read_only_endpoint;
+        let client = Box::pin(link.clone().standalone(true))
+            .await
+            .map_err(|_| broken())?;
+        // one address that is not known to be read-only: a store that was down at the start may come up later as a
+        // replica-only endpoint, so the link is kept to look again when a request says so
+        let again = (!read_only && link.addresses.len() == 1).then_some(link);
+        Ok((Client::Standalone(client), read_only, again))
+    }
+
+    /// The credentials of the connection: none without a password.
+    async fn credentials(
+        name: &str,
+        conn: &ValkeyConnection,
+        var: &Lookup,
+    ) -> Result<Option<ServerCredentials>, ValkeyBuildError> {
+        if conn.password.is_none() {
+            return Ok(None);
+        }
+        let password = semaffore_core::secret::resolve_secret_with(conn.password.as_ref(), var)
+            .await
+            .ok()
+            .flatten()
+            .ok_or_else(|| ValkeyBuildError::Secret(name.to_owned()))?;
+        Ok(Some(
+            match conn.username.as_deref().filter(|u| !u.is_empty()) {
+                Some(user) => ServerCredentials::username_password(user, password),
+                None => ServerCredentials::password(password),
+            },
+        ))
+    }
+}

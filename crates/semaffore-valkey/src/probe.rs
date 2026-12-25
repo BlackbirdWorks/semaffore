@@ -1,0 +1,310 @@
+//! The waits for the connection and the start check.
+
+use glide::{GlideError, ValkeyValue, pipe};
+use semaffore_core::poll::{Check, Class};
+use semaffore_core::segments::InitError;
+use semaffore_core::source::BoxFuture;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use super::errors::{is_denied, is_transaction_denied};
+use super::slots::slot_groups;
+use super::{Client, TRANSACTION_REFUSED, ValkeyStore, Via, class_of, pipeline_of, probe_commands};
+use crate::connector;
+
+impl ValkeyStore {
+    /// Does the server answer `PING`? Logs the state change (up or down), never anything of the data.
+    pub async fn ping(&self) -> bool {
+        let mut pipeline = pipe();
+        pipeline.cmd("PING");
+        let answered = tokio::time::timeout(
+            self.io_timeout.max(Duration::from_secs(1)),
+            self.run(&pipeline),
+        )
+        .await
+        .is_ok_and(|r| r.is_ok());
+        self.note(answered);
+        answered
+    }
+
+    /// Wait until the server answers, for at most `limit`.
+    pub async fn wait_up(&self, limit: Duration) -> bool {
+        let wait = async {
+            while !self.ping().await {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        };
+        tokio::time::timeout(limit, wait).await.is_ok()
+    }
+
+    /// Wait until the connector finishes dialing and reaches the connected phase, for at most `limit`.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// # async fn demo(store: &semaffore_valkey::ValkeyStore) {
+    /// let _connected = store.wait_connected(Duration::from_secs(5)).await;
+    /// # }
+    /// ```
+    #[cfg(feature = "emulator")]
+    pub async fn wait_connected(&self, limit: Duration) -> bool {
+        self.phases.wait_up(limit).await
+    }
+
+    /// Wait until the endpoint is discovered to be read-only (no primary found), for at most `limit`.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use std::time::Duration;
+    ///
+    /// # async fn demo(store: &semaffore_valkey::ValkeyStore) {
+    /// let _read_only = store.wait_read_only(Duration::from_secs(5)).await;
+    /// # }
+    /// ```
+    #[cfg(feature = "emulator")]
+    pub async fn wait_read_only(&self, limit: Duration) -> bool {
+        let mut rx = self.endpoint.read_only_tx.subscribe();
+        tokio::time::timeout(limit, rx.wait_for(|&ro| ro))
+            .await
+            .is_ok_and(|res| res.is_ok())
+    }
+
+    /// One try of the start-up check (semaphore `Provider.Init`): `PING` (a user that may not run it is not refused for
+    /// it), then the commands the declared segments of the connection need, each alone: `SMISMEMBER` (and `EXISTS` of a
+    /// checked key) of the set namespaces, `EXISTS` of the keys namespaces, `SSCAN` and `GET` of the snapshots. A
+    /// command the user may not run is [`Class::Permission`]. When the lookups run in a transaction and there is a
+    /// lookup command, the same commands run in `MULTI`/`EXEC` (`probeTransaction`): a user that may not run them is
+    /// refused when `atomic` was set; otherwise the transaction goes off, with the one warning, and the check goes on.
+    /// A connection that no segment declared a use of is [`Class::NotUsed`] until one does.
+    pub async fn probe(&self) -> Check {
+        match self.dialed().await {
+            Check::Passed => {}
+            failed @ Check::Failed(..) => return failed,
+        }
+        let plan = self.plan.load_full();
+        match self.probe_commands_check(plan.as_deref()).await {
+            Check::Passed => self.probe_meta(plan.as_deref()).await,
+            other @ Check::Failed(..) => other,
+        }
+    }
+
+    /// `Init` for the plan of one flag set, `None` while the connection is not made.
+    pub(super) async fn init_plan(
+        &self,
+        plan: &semaffore_core::segments::ProbePlan,
+    ) -> Option<Result<(), InitError>> {
+        if self.phases.settled(Duration::ZERO).await != connector::Phase::Up {
+            return None;
+        }
+        let checked = match self.probe_commands_check(Some(plan)).await {
+            Check::Passed => self.probe_meta(Some(plan)).await,
+            other @ Check::Failed(..) => other,
+        };
+        Some(match checked {
+            Check::Passed => Ok(()),
+            Check::Failed(Class::Permission, command) => Err(InitError::Command(command)),
+            // the one failure of the class `other` that carries a text is the refused transaction
+            Check::Failed(Class::Other, detail) if !detail.is_empty() => {
+                Err(InitError::Transaction(TRANSACTION_REFUSED))
+            }
+            Check::Failed(..) => Err(InitError::Unanswered),
+        })
+    }
+
+    /// The dial and a `PING` (semaphore `valkey.NewClient`): the store is reached and takes the login. A user that may
+    /// not run `PING` is not refused for it.
+    async fn dialed(&self) -> Check {
+        // semaphore dials first and checks after: the check waits for the first dial, within the connect timeout
+        if self
+            .phases
+            .settled(self.target.dial_bound.saturating_mul(3))
+            .await
+            != connector::Phase::Up
+        {
+            return Check::Failed(self.failed_class(&self.phases.why()).await, "");
+        }
+        let mut ping = pipe();
+        ping.cmd("PING");
+        let limit = self.io_timeout.max(Duration::from_secs(1));
+        let send = tokio::time::timeout(limit, self.run(&ping));
+        match self.reported(&[vec!["PING"]], false, send).await {
+            Ok(Ok(_)) => {
+                self.note(true);
+                Check::Passed
+            }
+            Ok(Err(err)) if is_denied(&err) => {
+                self.note(true);
+                Check::Passed
+            }
+            Ok(Err(err)) => {
+                self.note(false);
+                Check::Failed(self.failed_class(&err).await, "")
+            }
+            Err(_) => {
+                self.note(false);
+                Check::Failed(self.unreached().await, "")
+            }
+        }
+    }
+
+    /// The `HMGET` of the first segment that follows the metadata (`probeMeta`), sent after the other probes passed: a
+    /// refusal turns the following off (the first read of the connection starts from it, with the one warning and the
+    /// retry schedule) and the check goes on; a key of another kind is an answer; any other failure fails the check.
+    async fn probe_meta(&self, plan: Option<&semaffore_core::segments::ProbePlan>) -> Check {
+        let Some(key) = plan.and_then(|plan| plan.meta_key.clone()) else {
+            return Check::Passed;
+        };
+        let mut pipeline = pipe();
+        pipeline.cmd("HMGET").arg(&key).arg("version");
+        let words = [vec!["HMGET", key.as_str(), "version"]];
+        let send = tokio::time::timeout(
+            self.io_timeout,
+            self.run_mode(&pipeline, true, Via::Cluster),
+        );
+        match self.reported(&words, false, send).await {
+            Ok(Ok(values)) => match values.first() {
+                Some(ValkeyValue::ServerError(err)) => match err.err_code() {
+                    "WRONGTYPE" => Check::Passed,
+                    "NOPERM" => self.deny_meta(),
+                    _ if err
+                        .details()
+                        .unwrap_or_default()
+                        .contains("unknown command") =>
+                    {
+                        self.deny_meta()
+                    }
+                    _ => Check::Failed(Class::Other, ""),
+                },
+                Some(_) => Check::Passed,
+                None => Check::Failed(Class::Other, ""),
+            },
+            Ok(Err(err)) => Check::Failed(self.failed_class(&err).await, ""),
+            Err(_) => Check::Failed(self.unreached().await, ""),
+        }
+    }
+
+    /// The class of a failed try of the check: the kind of the client error ([`classify_check`]), and for a failure
+    /// to make the connection (which the client reports as a timeout) the class of the relay's own dial ([`dial`]).
+    async fn failed_class(&self, err: &GlideError) -> Class {
+        class_of(self.dial.as_ref(), err).await
+    }
+
+    /// A try that was not answered: why the connection cannot be made, else a timeout.
+    async fn unreached(&self) -> Class {
+        match &self.dial {
+            Some(dial) => dial.class().await.unwrap_or(Class::Timeout),
+            None => Class::Timeout,
+        }
+    }
+
+    fn deny_meta(&self) -> Check {
+        self.meta_denied.store(true, Ordering::Relaxed);
+        Check::Passed
+    }
+
+    async fn probe_commands_check(
+        &self,
+        plan: Option<&semaffore_core::segments::ProbePlan>,
+    ) -> Check {
+        let Some(plan) = plan else {
+            return Check::Failed(Class::NotUsed, "");
+        };
+        for (name, words) in probe_commands(plan, false) {
+            let pipeline = pipeline_of(std::slice::from_ref(&words));
+            let listed = [words.iter().map(String::as_str).collect()];
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            match self.reported(&listed, false, send).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) if is_denied(&err) => return Check::Failed(Class::Permission, name),
+                Ok(Err(err)) => return Check::Failed(self.failed_class(&err).await, ""),
+                Err(_) => return Check::Failed(self.unreached().await, ""),
+            }
+        }
+        if !plan.has_lookup_commands() || !self.tx.on.load(Ordering::Relaxed) {
+            return Check::Passed;
+        }
+        let commands: Vec<Vec<String>> = probe_commands(plan, true)
+            .into_iter()
+            .map(|(_, words)| words)
+            .collect();
+        // one transaction for each hash slot on a cluster, as the lookups send them (semaphore `probeTransaction` goes
+        // through the same `do`); all sent together
+        let groups = if matches!(*self.endpoint.client.load_full(), Client::Cluster(_)) {
+            slot_groups(&paired(&commands))
+        } else {
+            vec![commands]
+        };
+        let calls = groups.iter().map(|group| async move {
+            let mut pipeline = pipeline_of(group);
+            pipeline.atomic();
+            let listed: Vec<Vec<&str>> = group
+                .iter()
+                .map(|words| words.iter().map(String::as_str).collect())
+                .collect();
+            let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
+            self.reported(&listed, true, send).await
+        });
+        let mut denied = false;
+        for answer in futures::future::join_all(calls).await {
+            match answer {
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) if is_transaction_denied(&err) => denied = true,
+                Ok(Err(err)) => return Check::Failed(self.failed_class(&err).await, ""),
+                Err(_) => return Check::Failed(self.unreached().await, ""),
+            }
+        }
+        if !denied {
+            return Check::Passed;
+        }
+        if self.tx.explicit {
+            // semaphore: an `ErrInit` that wraps `ErrServer` with no reply code is `ClassOther`
+            Check::Failed(
+                Class::Other,
+                "the transaction commands MULTI and EXEC are not available (grant +multi +exec to the user, or set atomic to false)",
+            )
+        } else {
+            self.tx.disable(&self.name);
+            Check::Passed
+        }
+    }
+}
+
+impl semaffore_core::poll::Awaited for ValkeyStore {
+    fn check(&self) -> BoxFuture<'_, Check> {
+        Box::pin(async move {
+            // semaphore dials a connection that writes `startup` at once, before any flag set binds to it: the dial
+            // ends the check and `Init` runs later, off the start
+            if self.eager {
+                self.dialed().await
+            } else {
+                self.probe().await
+            }
+        })
+    }
+
+    fn target(&self) -> semaffore_core::poll::Target {
+        self.target.clone()
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        Box::pin(Self::close(self))
+    }
+}
+
+/// The probe commands that the lookups send in a transaction on a cluster: the `EXISTS` and `SMISMEMBER` of one key
+/// (semaphore `probeTransaction` sends the others plain, and they were probed so already).
+fn paired(commands: &[Vec<String>]) -> Vec<Vec<String>> {
+    let has = |name: &str, key: Option<&String>| {
+        commands
+            .iter()
+            .any(|c| c.first().is_some_and(|w| w == name) && c.get(1) == key)
+    };
+    commands
+        .iter()
+        .filter(|c| has("EXISTS", c.get(1)) && has("SMISMEMBER", c.get(1)))
+        .cloned()
+        .collect()
+}
