@@ -678,17 +678,43 @@ async fn a_build_that_skips_the_metadata_read_pulls_no_snapshot() {
         name: &'static str,
         meta: MetaRead,
         after_watch: SegmentState,
+        /// Another binding read the same metadata before: a segments file that was edited.
+        read_before: bool,
+        pulls_at_build: u64,
+        at_build: SegmentState,
     }
     for case in [
         Case {
             name: "unsupported format",
             meta: MetaRead::Unsupported(Some(2)),
             after_watch: SegmentState::Unknown,
+            read_before: false,
+            pulls_at_build: 0,
+            at_build: SegmentState::Unknown,
         },
         Case {
             name: "format read here",
             meta: announced(1),
             after_watch: SegmentState::Member,
+            read_before: false,
+            pulls_at_build: 0,
+            at_build: SegmentState::Unknown,
+        },
+        Case {
+            name: "unsupported format, read before",
+            meta: MetaRead::Unsupported(Some(2)),
+            after_watch: SegmentState::Unknown,
+            read_before: true,
+            pulls_at_build: 0,
+            at_build: SegmentState::Unknown,
+        },
+        Case {
+            name: "format read here, read before",
+            meta: announced(1),
+            after_watch: SegmentState::Member,
+            read_before: true,
+            pulls_at_build: 1,
+            at_build: SegmentState::Member,
         },
     ] {
         let store = Arc::new(HeldMeta {
@@ -707,6 +733,12 @@ async fn a_build_that_skips_the_metadata_read_pulls_no_snapshot() {
             Arc::clone(&handles.first().unwrap().0),
             Arc::clone(&handles.get(1).unwrap().0),
         );
+        if case.read_before {
+            store.release.add_permits(1);
+            watcher.follow_meta().await;
+            store.entered.notified().await;
+        }
+        let watcher = Arc::clone(&watcher);
         let read = tokio::spawn(async move {
             watch_pass(&watcher, "a", semaffore_core::segments::Due::ALL, None).await
         });
@@ -724,8 +756,8 @@ async fn a_build_that_skips_the_metadata_read_pulls_no_snapshot() {
             after_watch: ask(&built, "sa", "dora").await,
         };
         let want = Got {
-            pulls_at_build: 0,
-            at_build: SegmentState::Unknown,
+            pulls_at_build: case.pulls_at_build,
+            at_build: case.at_build,
             after_watch: case.after_watch,
         };
         assert_eq!(got, want, "{}", case.name);

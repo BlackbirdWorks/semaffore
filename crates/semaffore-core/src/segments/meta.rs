@@ -32,6 +32,14 @@ const OVERDUE_AFTER: u32 = 3;
 const META_RECHECK_FIRST: Duration = Duration::from_mins(1);
 const META_RECHECK_MAX: Duration = Duration::from_mins(15);
 
+/// The answer of a metadata read about a snapshot set.
+#[derive(Debug, Clone)]
+enum Said {
+    /// A format that is read, with its version token.
+    Token(Option<String>),
+    Unsupported,
+}
+
 /// What one connection remembers about the metadata read, whatever the flag set.
 #[derive(Debug, Default)]
 pub struct ConnState {
@@ -41,6 +49,9 @@ pub struct ConnState {
     /// One read of the connection at a time (the first read at build and the watcher): the decision to read and what the
     /// read found are one step for the state, as semaphore reads through one provider.
     gate: tokio::sync::Mutex<()>,
+    /// What the last answered read of each metadata key of a snapshot said, for any binding of the connection. A
+    /// build that skips the read pulls by it.
+    said: Mutex<HashMap<String, Said>>,
     /// The last call of any kind failed (semaphore `Provider.Health`).
     failing: AtomicBool,
     /// The last call of a lookup failed: what `/info` says of the lookup segments (semaphore's resolver `Health`).
@@ -1010,10 +1021,22 @@ impl Segments {
         if table.unsupported.contains_key(name) {
             return Err(StoreError::Protocol);
         }
-        if table.failed.contains(name) || !table.answered.contains(name) {
+        if table.failed.contains(name) {
             return Err(StoreError::Unavailable);
         }
-        Ok(table.seen.get(name).and_then(SdkMeta::token))
+        if table.answered.contains(name) {
+            return Ok(table.seen.get(name).and_then(SdkMeta::token));
+        }
+        drop(table);
+        // not asked by this binding yet (an edited segments file built while the connection is read): what another
+        // binding was last told of the same key
+        let snap = self.snapshots.get(name).ok_or(StoreError::Unavailable)?;
+        let key = snap.spec.meta_key.as_ref();
+        match key.and_then(|key| lock(&snap.state.said).get(key).cloned()) {
+            Some(Said::Token(token)) => Ok(token),
+            Some(Said::Unsupported) => Err(StoreError::Protocol),
+            None => Err(StoreError::Unavailable),
+        }
     }
 
     /// The lines of the failures of a tick, each told once as often as semaphore does.
@@ -1191,6 +1214,16 @@ impl Segments {
             table.bad.remove(name);
             if !failed.contains(name) {
                 table.answered.insert(name.clone());
+            }
+        }
+        for (name, key) in segs.iter().filter(|(name, _)| !failed.contains(name)) {
+            if let Some(snap) = self.snapshots.get(name) {
+                let said = if unsupported.contains_key(name) {
+                    Said::Unsupported
+                } else {
+                    Said::Token(seen.get(name).and_then(SdkMeta::token))
+                };
+                lock(&snap.state.said).insert(key.clone(), said);
             }
         }
         table.seen.extend(seen);
