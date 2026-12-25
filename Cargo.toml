@@ -73,7 +73,8 @@ all = { level = "deny", priority = -1 }
 pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
 cargo = { level = "deny", priority = -1 }
-# The official AWS SDK and its TLS stack pull second versions of crates that we can not unify.
+# The official AWS SDK and its TLS stack, GLIDE (valkey-glide) and other dependencies pull second versions of about 30
+# crates that we can not unify.
 multiple_crate_versions = "allow"
 unwrap_used = "deny"
 expect_used = "deny"

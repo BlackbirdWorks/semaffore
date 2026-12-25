@@ -3684,7 +3684,6 @@ dependencies = [
  "semaffore-otel",
  "thiserror 2.0.21",
  "tokio",
- "tracing",
 ]
 
 [[package]]
@@ -3718,13 +3717,11 @@ dependencies = [
  "semaffore-config",
  "semaffore-core",
  "semaffore-eval",
- "semaffore-http",
  "semaffore-rules",
  "semver",
  "serde",
  "serde_json",
  "tokio",
- "tower",
  "tracing",
  "tracing-subscriber",
 ]
