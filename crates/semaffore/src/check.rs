@@ -24,7 +24,8 @@ use semaffore_valkey::ValkeyBuildError;
 
 use crate::{
     app::{RunError, WallClock, bounded},
-    describe, wire,
+    describe,
+    wire::{self, cap_of, lone_cap_warning, password_warning},
 };
 
 /// Check a bootstrap file, and the flag files of a folder, as the relay would read them.
@@ -252,24 +253,23 @@ fn wiring_warnings(bootstrap: &Bootstrap, lost: &[String]) -> Vec<String> {
     let mut found: Vec<String> = bootstrap
         .connections
         .iter()
-        .filter(|(name, connection)| {
-            matches!(connection, Connection::Valkey(valkey)
-                if valkey.password.is_some() && !valkey.tls.as_ref().is_some_and(|tls| tls.enable))
-                && !unread_tls(lost, name)
+        .filter_map(|(name, connection)| {
+            let Connection::Valkey(valkey) = connection else {
+                return None;
+            };
+            let warning = password_warning(valkey).filter(|_| !unread_tls(lost, name))?;
+            Some(format!("connections.{name}: {warning}"))
         })
-        .map(|(name, _)| format!("connections.{name}: valkey password is sent without TLS"))
         .collect();
-    let listeners = &bootstrap.server.listeners;
+    let has_ops = bootstrap
+        .server
+        .listeners
+        .iter()
+        .any(|one| one.role == Some(Role::Ops));
     if !unread_listener_role(lost)
-        && !listeners.iter().any(|one| one.role == Some(Role::Ops))
-        && listeners
-            .iter()
-            .any(|one| one.max_connections.is_some_and(|max| max > 0))
+        && let Some(warning) = lone_cap_warning(has_ops, cap_of(bootstrap, Role::Api))
     {
-        found.push(
-            "maxConnections is set on the only listener: at the limit the health probes wait too; add a listener with the role ops"
-                .to_owned(),
-        );
+        found.push(warning.to_owned());
     }
     found
 }
@@ -296,10 +296,13 @@ fn refused_and_ignored(told: &Finding, found: &[Finding]) -> bool {
         // the value of the key, or of a key below it
         // a topology key is followed by its reason in brackets
         let of_key = [format!(" {key}: "), format!(" {key}."), format!(" {key} (")];
+        // or of an item of its list, which refuses a client option as a whole; the items of another list, such as
+        // `flagFiles`, have faults of their own beside a key that is still ignored
+        let of_item = key.contains(".client.").then(|| format!(" {key}["));
         // the space in front: only the first broken rule of a refusal has `bootstrap file: ` before its path
         found.iter().any(|problem| {
             let line = format!(" {}", problem.text);
-            of_key.iter().any(|at| line.contains(at))
+            of_key.iter().chain(&of_item).any(|at| line.contains(at))
         })
     })
 }

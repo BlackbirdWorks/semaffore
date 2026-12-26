@@ -15,6 +15,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use super::RunError;
+use crate::wire::lone_cap_warning;
 
 /// The limits of the main and the ops listener; `h2c` is in the same order.
 pub(super) const fn limits(
@@ -144,10 +145,8 @@ pub(super) async fn serve_listeners(
     };
     let (main_listener, main_address, main_tls, main_limits) = listeners.main;
     let connections = state.settings.connections.clone();
-    if listeners.ops.is_none() && connections.api.max().is_some() {
-        tracing::warn!(
-            "maxConnections is set on the only listener: at the limit the health probes wait too; add a listener with the role ops"
-        );
+    if let Some(warning) = lone_cap_warning(listeners.ops.is_some(), connections.api.max()) {
+        tracing::warn!("{warning}");
     }
     if listeners.ops.is_none() {
         // Go `logOpsListener`
