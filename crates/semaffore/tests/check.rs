@@ -3504,3 +3504,24 @@ fn check_tells_nothing_of_the_value_that_stands_for_a_refused_one() {
         );
     }
 }
+
+/// A set file with neither `apiKeys` nor `public` has one fault, told once.
+#[test]
+fn check_tells_a_set_file_without_keys_once() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write(
+        dir.path(),
+        "flagsets/a.yaml",
+        "flags:\n  - key: flags/a.yaml\n",
+    );
+    write(dir.path(), "flags/a.yaml", FLAG);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let told = ran
+        .err
+        .lines()
+        .filter(|line| line.contains("flag set has no API keys"))
+        .count();
+    assert_eq!((ran.code, told), (Some(1), 1), "{}", ran.err);
+}

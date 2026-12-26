@@ -887,6 +887,13 @@ fn told_once(found: &mut BTreeSet<Finding>) {
         .filter(|finding| finding.text.starts_with("line "))
         .map(|finding| (finding.file.clone(), finding.text.clone()))
         .collect();
+    let found_fields: BTreeSet<(String, String)> = found
+        .iter()
+        .filter(|finding| {
+            finding.text.starts_with("apiKeys: ") || finding.text.starts_with("public: ")
+        })
+        .map(|finding| (finding.file.clone(), finding.text.clone()))
+        .collect();
     found.retain(|finding| {
         let again = located.iter().any(|(file, text)| {
             *file == finding.file
@@ -894,6 +901,11 @@ fn told_once(found: &mut BTreeSet<Finding>) {
                     .strip_suffix(finding.text.as_str())
                     .is_some_and(|above| above.ends_with(": "))
         });
+        // a key setting that is not written has no line: its rule starts with the field alone
+        let again = again
+            || ["apiKeys", "public"].iter().any(|field| {
+                found_fields.contains(&(finding.file.clone(), format!("{field}: {}", finding.text)))
+            });
         if again {
             return false;
         }
