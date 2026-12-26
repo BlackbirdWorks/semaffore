@@ -760,7 +760,7 @@ fn trouble_of(report: &PlaceReport) -> Option<String> {
         .chain(report.unread_connections.iter().cloned())
         .collect();
     lines.sort();
-    Some(lines.join("; ")).filter(|_| !lines.is_empty())
+    (!lines.is_empty()).then(|| lines.join("; "))
 }
 
 /// What the log told of a pass that did not read everything: the first of what it found.
