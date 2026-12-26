@@ -5893,6 +5893,34 @@ async fn a_throttled_set_file_alone_keeps_the_last_full_read_of_a_losing_set() {
     }
 }
 
+/// A narrower prefix that was never listed is not stood in by the files that a wider one listed: the whole last good
+/// version stays.
+#[tokio::test]
+async fn a_narrower_prefix_that_was_never_listed_keeps_the_whole_version() {
+    let set = |prefix: &str| format!("name: x\npublic: true\nflags:\n  - prefix: {prefix}\n");
+    let double = Double::new(&set("p/"), ONE);
+    double.put("p/f.yaml", ONE);
+    double.put("p/a/g.yaml", &ONE.replace("one:", "three:"));
+    let mut hand = Hand::new(std::slice::from_ref(&double));
+    hand.read(0).await;
+    assert_eq!(hand.serves("x"), Some(2), "read");
+    double
+        .unlisted
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push("p/a/");
+    double.put("sets/x.yaml", &format!("{}#\n", set("p/a/")));
+    hand.read(0).await;
+    assert_eq!(hand.serves("x"), Some(2), "cannot be listed");
+    double
+        .unlisted
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    hand.read(0).await;
+    assert_eq!(hand.serves("x"), Some(1), "listed");
+}
+
 /// A served flag set that loses, with changed segments files, makes its segment provider once and not on every pass:
 /// each provider that is made reads the metadata of its snapshot segment once.
 #[tokio::test]
