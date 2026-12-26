@@ -1131,6 +1131,107 @@ mod rows {
             .expect("task");
     }
 
+    /// A stop does not wait out its bound for a connection that has sent no request: semaphore's `net/http` closes one
+    /// that is 5 seconds old (`closeIdleConns`, Go issue 22682), and lets a younger one finish its handshake and ask.
+    #[tokio::test]
+    async fn shutdown_and_a_connection_that_has_not_asked_yet() {
+        #[derive(Clone, Copy, Debug)]
+        enum Client {
+            /// Sends nothing.
+            Silent,
+            /// Finishes its handshake and sends nothing.
+            SilentAfterHandshake,
+            /// Makes its handshake and asks once the stop has begun.
+            Late,
+        }
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        for row in [Client::Silent, Client::SilentAfterHandshake, Client::Late] {
+            let identity = Identity::load(
+                settings(files.source(), false, false),
+                Arc::default(),
+                clock(),
+            )
+            .await
+            .expect("identity");
+            // neither the handshake bound nor the drain bound ends within the test
+            let never = Duration::from_secs(3600);
+            let tls = TlsListener::new(identity, Arc::new(ManualWaiter::new()))
+                .with_handshake_timeout(never);
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let address = listener.local_addr().expect("address");
+            let connections: Arc<Connections> = Arc::default();
+            let (stop, stopped) = oneshot::channel::<()>();
+            let task = tokio::spawn(serve_tls(
+                Counted::new(listener, Arc::clone(&connections)),
+                routes(None),
+                tls,
+                ListenLimits::api(false, never),
+                async {
+                    let _ = stopped.await;
+                },
+            ));
+            let tcp = TcpStream::connect(address).await.expect("connect");
+            let accepted = wait_until(Duration::from_millis(5), BOUND, async || {
+                connections.open() == 1
+            })
+            .await;
+            assert!(accepted, "{row:?}");
+            let connector = connector(&authority.pem);
+            let name = ServerName::try_from("localhost").expect("name");
+            let held = match row {
+                Client::Silent => Some(tcp),
+                Client::SilentAfterHandshake => {
+                    let mut client = connector.connect(name, tcp).await.expect("handshake");
+                    stop.send(()).expect("stop");
+                    let ended = tokio::time::timeout(BOUND, task).await;
+                    ended
+                        .expect("the listener ends")
+                        .expect("task")
+                        .expect("served");
+                    let mut rest = Vec::new();
+                    let _ = client.read_to_end(&mut rest).await;
+                    continue;
+                }
+                Client::Late => {
+                    stop.send(()).expect("stop");
+                    // a refused connect tells that the listener has seen the stop
+                    let refused = wait_until(Duration::from_millis(5), BOUND, async || {
+                        TcpStream::connect(address).await.is_err()
+                    })
+                    .await;
+                    assert!(refused, "{row:?}");
+                    let mut client = connector.connect(name, tcp).await.expect("handshake");
+                    client
+                        .write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                        .await
+                        .expect("request");
+                    let mut answer = Vec::new();
+                    tokio::time::timeout(BOUND, client.read_to_end(&mut answer))
+                        .await
+                        .expect("the connection ends")
+                        .expect("answer");
+                    let answer = String::from_utf8_lossy(&answer);
+                    assert!(answer.ends_with("pong"), "{row:?}: {answer}");
+                    let ended = tokio::time::timeout(BOUND, task).await;
+                    ended
+                        .expect("the listener ends")
+                        .expect("task")
+                        .expect("served");
+                    continue;
+                }
+            };
+            stop.send(()).expect("stop");
+            let ended = tokio::time::timeout(BOUND, task).await;
+            ended
+                .expect("the listener ends")
+                .expect("task")
+                .expect("served");
+            drop(held);
+        }
+    }
+
     #[tokio::test]
     async fn the_registry_of_a_listener_is_what_info_says() {
         let authority = authority();

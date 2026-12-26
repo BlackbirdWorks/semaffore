@@ -167,6 +167,9 @@ pub(super) fn report_to(
     if let Some(metrics) = &telemetry.metrics {
         parts.pass_trace.calls().set(metrics.call_timer());
     }
+    if let Some(metrics) = &telemetry.metrics {
+        metrics.observe_lookups(&parts.segment_setup.states);
+    }
     if let Some(flusher) = &parts.flusher
         && let Some(tracer) = &telemetry.tracer
     {

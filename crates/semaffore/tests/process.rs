@@ -2992,3 +2992,58 @@ fn an_s3_call_is_in_the_exported_client_duration_metric() {
         }
     }
 }
+
+/// One connection that never began its handshake does not make a stop fail: it is closed once it is 5 seconds old, as
+/// `net/http` closes it, long before the shutdown bound.
+#[test]
+fn a_silent_tls_connection_does_not_fail_the_stop() {
+    let pair = rcgen::generate_simple_self_signed(vec!["localhost".to_owned()]).unwrap();
+    let port = free_port();
+    let dir = Site::new(port, "");
+    let certificate = dir.dir.path().join("tls.crt");
+    let key = dir.dir.path().join("tls.key");
+    std::fs::write(&certificate, pair.cert.pem()).unwrap();
+    std::fs::write(&key, pair.signing_key.serialize_pem()).unwrap();
+    let plain = format!("address: \"127.0.0.1:{port}\"");
+    let tls = format!(
+        "{plain}, tls: {{certFile: {}, keyFile: {}}}",
+        certificate.display(),
+        key.display()
+    );
+    // a timeout beyond the bound of the waits: a stop that waits for it out fails the row
+    let bootstrap = dir.bootstrap(port, "  shutdown: {drainDelay: 0s, timeout: 600s}\n");
+    dir.write(&bootstrap.replace(&plain, &tls));
+    let config = dir.config().display().to_string();
+    let mut relay = Relay::start(dir.dir.path(), &[], &[("SEMAPHORE_CONFIG", &config)]);
+
+    let mut silent = None;
+    assert!(
+        until(|| {
+            silent = TcpStream::connect(("127.0.0.1", port)).ok();
+            silent.is_some()
+        }),
+        "{}",
+        relay.output()
+    );
+    // accepts are in the order of the connects: once a later one is answered, the silent one is held
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(pair.cert.der().clone()).unwrap();
+    let client = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+    let session = rustls::ClientConnection::new(Arc::new(client), name).unwrap();
+    let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    tcp.set_read_timeout(Some(scaled(BOUND))).unwrap();
+    let mut asking = rustls::StreamOwned::new(session, tcp);
+    write!(asking, "GET /livez HTTP/1.0\r\nHost: x\r\n\r\n").unwrap();
+    let mut answer = [0_u8; 12];
+    asking.read_exact(&mut answer).unwrap();
+
+    relay.signal("TERM");
+    assert_eq!(relay.code(), Some(0), "{}", relay.output());
+}

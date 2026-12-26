@@ -11,8 +11,8 @@ pub mod schedule;
 pub mod validate;
 
 pub use engine::{
-    COSTLY_NODES, COSTLY_STEPS, Clock, Context, ErrorCode, EvalInputs, Outcome, Reason, RuleCost,
-    RuleFailure, RuleKind, evaluate, evaluate_folding,
+    COSTLY_NODES, COSTLY_STEPS, Clock, Context, ErrorCode, EvalInputs, NoKey, Outcome, Reason,
+    RuleCost, RuleFailure, RuleKind, evaluate, evaluate_folding,
 };
 pub use prepared::PreparedFlag;
 pub use queries::Queries;

@@ -13,7 +13,8 @@ use semaffore_config::{
     Flag, Flags, ProgressiveRollout, ProgressiveRolloutStep, Rule, SpanHeaderError, Variations,
     check_span_header,
 };
-use semaffore_rules::{EvalContext, JsonLogicError, ParseError, Query};
+use semaffore_rules::jsonlogic::is_json_logic;
+use semaffore_rules::{EvalContext, JsonLogicError, ParseError, Query, has_segment_call, str_trim};
 use serde_json::Map;
 use thiserror::Error;
 use yaml_serde::Value;
@@ -534,6 +535,68 @@ fn check_query(rule: &Rule, is_default: bool, path: &str, found: &mut Found<'_>)
     }
 }
 
+/// semaphore `validateScheduledSegments`: a step replaces the query of a rule when it is due, and nothing else reads it
+/// before then. Every rule of every step is read, disabled and undated ones too.
+fn check_step_queries(flag: &Flag, found: &mut Found<'_>) {
+    for (index, step) in flag.scheduled_rollout.iter().flatten().enumerate() {
+        let targeting = step.targeting.iter().flatten().map(|rule| (rule, false));
+        let default = step.default_rule.iter().map(|rule| (rule, true));
+        for (rule, is_default) in targeting.chain(default) {
+            let Some(kind) = step_query_fault(rule, is_default) else {
+                continue;
+            };
+            found.push((format!("scheduledRollout[{index}]"), kind));
+            if !found.every {
+                return;
+            }
+        }
+    }
+}
+
+/// semaphore `validateStepSegments`: a step is a partial update, so only a query that calls a segment is checked, and
+/// one that opens like JSON Logic and does not decode.
+fn step_query_fault(rule: &Rule, is_default: bool) -> Option<FindingKind> {
+    let text = rule.query.as_deref()?;
+    let logic = is_json_logic(text);
+    let opens_like_logic = text
+        .trim_start_matches([' ', '\t', '\r', '\n'])
+        .starts_with('{');
+    if !is_default && !logic && opens_like_logic {
+        return Some(FindingKind::InvalidJsonLogic);
+    }
+    let calls = if logic {
+        serde_json::from_str::<serde_json::Value>(text)
+            .is_ok_and(|document| has_in_segment(&document))
+    } else {
+        has_segment_call(&str_trim(text))
+    };
+    if !calls {
+        return None;
+    }
+    if is_default {
+        return Some(FindingKind::SegmentInDefaultRule);
+    }
+    match Query::parse_rule(text) {
+        Ok(_) => None,
+        Err(ParseError::JsonLogic(JsonLogicError::Invalid)) => Some(FindingKind::InvalidJsonLogic),
+        Err(error) => Some(FindingKind::InvalidQuery(error.to_string())),
+    }
+}
+
+/// Whether the operation `inSegment` is a key of the document (semaphore `hasInSegment`).
+fn has_in_segment(node: &serde_json::Value) -> bool {
+    match node {
+        serde_json::Value::Object(map) => map
+            .iter()
+            .any(|(operation, argument)| operation == "inSegment" || has_in_segment(argument)),
+        serde_json::Value::Array(items) => items.iter().any(has_in_segment),
+        serde_json::Value::Null
+        | serde_json::Value::Bool(_)
+        | serde_json::Value::Number(_)
+        | serde_json::Value::String(_) => false,
+    }
+}
+
 fn check_rule(
     rule: &Rule,
     is_default: bool,
@@ -800,6 +863,11 @@ fn validate_flag(flag: &Flag, found: &mut Found<'_>) {
                 names.push(name);
             }
         }
+    }
+    let before = found.len();
+    check_step_queries(flag, found);
+    if found.stops(before) {
+        return;
     }
     check_scheduled(flag, variations, found);
 }

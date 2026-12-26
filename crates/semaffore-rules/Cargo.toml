@@ -10,6 +10,8 @@ license.workspace = true
 [dependencies]
 # the Unicode categories by which Go prints a character
 icu_properties = { version = "2", default-features = false, features = ["compiled_data"] }
+# finds a segment() call in a rule that does not parse
+regex-lite = "0.1"
 serde_json.workspace = true
 thiserror.workspace = true
 

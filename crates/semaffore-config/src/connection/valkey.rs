@@ -38,6 +38,7 @@ pub struct ValkeyConnection {
     /// Timeouts.
     pub timeouts: Option<ValkeyTimeouts>,
     /// Startup mode.
+    #[serde(default, deserialize_with = "crate::rules::startup_mode")]
     pub startup: Option<Startup>,
     /// More client options, as semaphore documents them.
     #[serde(default, deserialize_with = "crate::rules::null_default")]
