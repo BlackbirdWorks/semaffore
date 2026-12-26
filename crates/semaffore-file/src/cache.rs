@@ -12,8 +12,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use semaffore_config::{ApiKey, FlagSetDocument};
-use semaffore_core::cache::{Clock, ObjectRecord, SetRecord, SnapshotCache};
-use semaffore_core::source::BoxFuture;
+use semaffore_core::{BoxFuture, Clock, ObjectRecord, SetRecord, SnapshotCache};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -120,7 +119,7 @@ struct SetBody<'a> {
 ///
 /// ```
 /// use std::sync::Arc;
-/// use semaffore_core::cache::{Clock, SnapshotCache};
+/// use semaffore_core::{Clock, SnapshotCache};
 /// use semaffore_file::StateDir;
 ///
 /// struct Epoch;
@@ -439,7 +438,7 @@ impl SnapshotCache for StateDir {
 }
 
 fn hex(bytes: &[u8]) -> String {
-    semaffore_core::text::hex(bytes)
+    semaffore_core::hex(bytes)
 }
 
 fn sum_of(bytes: &[u8]) -> String {
@@ -524,7 +523,7 @@ fn records(document: &Document, bodies: &BTreeMap<&str, Arc<[u8]>>) -> Option<Ve
         if object.kind != "flagSets" {
             continue;
         }
-        let parsed = FlagSetDocument::from_yaml(&semaffore_core::text::document(body)?).ok()?;
+        let parsed = FlagSetDocument::from_yaml(&semaffore_core::document(body)?).ok()?;
         let [set] = parsed.flag_sets.as_slice() else {
             continue;
         };

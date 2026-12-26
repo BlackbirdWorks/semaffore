@@ -11,10 +11,10 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_config::SegmentsDocument;
-use semaffore_core::poll::{MetaWatch, run_holder_traced, run_meta_watch};
-use semaffore_core::segments::{ConnStates, InitError, SegmentSetup, Segments, Store};
-use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
-use semaffore_core::trace::Trace;
+use semaffore_core::{
+    ConnStates, InitError, MetaWatch, Registry, SegmentSetup, Segments, SegmentsHandle, Snapshot,
+    Store, Trace, run_holder_traced, run_meta_watch,
+};
 use semaffore_eval::Queries;
 use semaffore_testhelpers::{
     ManualTicker, ManualWaiter, MemoryStore, Passes, capture_logs, wait_until,
@@ -32,13 +32,13 @@ fn setup(states: &ConnStates, store: &Arc<MemoryStore>) -> SegmentSetup {
     let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
     SegmentSetup {
         states: states.clone(),
-        call: semaffore_core::segments::CallBound::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     }
 }
 

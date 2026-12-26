@@ -6,19 +6,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use semaffore_core::poll::{Class, TimerWaiter};
-use semaffore_core::segments::{
-    Breaker, BreakerState, BreakerTuning, CallBound, Command, ConnStates, Outcome, Reply,
-    SegmentSetup, Store, StoreError,
+use semaffore_core::{
+    BoxFuture, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Class, Command,
+    ConnStates, Reply, SegmentSetup, Store, StoreError, TimerWaiter, Trace,
 };
-use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::ManualTicker;
 
 use BreakerState::{Closed, HalfOpen, Open};
-use Outcome::{Failure, Neutral, Success};
+use CallOutcome::{Failure, Neutral, Success};
 
 /// No span: the calls of these rows are not traced.
 static OFF: Trace = Trace::off();
@@ -32,25 +29,25 @@ const DOCUMENT: &str = "segments:\n  - {name: s, connection: c, mode: lookup, on
 #[derive(Clone, Copy)]
 enum Step {
     Allow(u64, bool),
-    Record(u64, Outcome),
-    Stale(u64, Outcome),
+    Record(u64, CallOutcome),
+    Stale(u64, CallOutcome),
 }
 
-type Row = (Step, BreakerState, u32);
+type Row = (Step, BreakerState);
 
-/// The named steps of semaphore's `TestBreaker`, with the state and the failure count after each.
+/// The named steps of semaphore's `TestBreaker`, with the state after each.
 fn breaker_cases() -> Vec<(&'static str, Vec<Row>)> {
     use Step::{Allow, Record, Stale};
-    let first: [Row; 2] = [(Allow(0, true), Closed, 0), (Record(0, Failure), Closed, 1)];
-    let opens: [Row; 2] = [(Allow(0, true), Closed, 1), (Record(0, Failure), Open, 2)];
-    let probe: Row = (Allow(10_000, true), HalfOpen, 2);
+    let first: [Row; 2] = [(Allow(0, true), Closed), (Record(0, Failure), Closed)];
+    let opens: [Row; 2] = [(Allow(0, true), Closed), (Record(0, Failure), Open)];
+    let probe: Row = (Allow(10_000, true), HalfOpen);
     let after = |parts: &[&[Row]]| parts.concat();
     vec![
         (
             "closed counts consecutive failures and opens at the threshold",
             after(&[
                 &first,
-                &[(Allow(1, true), Closed, 1), (Record(1, Success), Closed, 0)],
+                &[(Allow(1, true), Closed), (Record(1, Success), Closed)],
                 &first,
                 &opens,
             ]),
@@ -59,7 +56,7 @@ fn breaker_cases() -> Vec<(&'static str, Vec<Row>)> {
             "a neutral result neither counts nor resets",
             after(&[
                 &first,
-                &[(Allow(0, true), Closed, 1), (Record(0, Neutral), Closed, 1)],
+                &[(Allow(0, true), Closed), (Record(0, Neutral), Closed)],
                 &opens,
             ]),
         ),
@@ -69,10 +66,10 @@ fn breaker_cases() -> Vec<(&'static str, Vec<Row>)> {
                 &first,
                 &opens,
                 &[
-                    (Allow(5_000, false), Open, 2),
-                    (Allow(9_999, false), Open, 2),
+                    (Allow(5_000, false), Open),
+                    (Allow(9_999, false), Open),
                     probe,
-                    (Allow(10_000, false), HalfOpen, 2),
+                    (Allow(10_000, false), HalfOpen),
                 ],
             ]),
         ),
@@ -81,11 +78,10 @@ fn breaker_cases() -> Vec<(&'static str, Vec<Row>)> {
             after(&[
                 &first,
                 &opens,
-                &[
-                    probe,
-                    (Record(11_000, Success), Closed, 0),
-                    (Allow(11_000, true), Closed, 0),
-                ],
+                &[probe, (Record(11_000, Success), Closed)],
+                // counted from nothing again: one failure stays closed, the second opens
+                &first,
+                &opens,
             ]),
         ),
         (
@@ -95,9 +91,9 @@ fn breaker_cases() -> Vec<(&'static str, Vec<Row>)> {
                 &opens,
                 &[
                     probe,
-                    (Record(12_000, Failure), Open, 2),
-                    (Allow(21_000, false), Open, 2),
-                    (Allow(22_000, true), HalfOpen, 2),
+                    (Record(12_000, Failure), Open),
+                    (Allow(21_000, false), Open),
+                    (Allow(22_000, true), HalfOpen),
                 ],
             ]),
         ),
@@ -108,8 +104,8 @@ fn breaker_cases() -> Vec<(&'static str, Vec<Row>)> {
                 &opens,
                 &[
                     probe,
-                    (Record(11_000, Neutral), HalfOpen, 2),
-                    (Allow(11_000, true), HalfOpen, 2),
+                    (Record(11_000, Neutral), HalfOpen),
+                    (Allow(11_000, true), HalfOpen),
                 ],
             ]),
         ),
@@ -120,9 +116,9 @@ fn breaker_cases() -> Vec<(&'static str, Vec<Row>)> {
                 &opens,
                 &[
                     probe,
-                    (Stale(11_000, Success), HalfOpen, 2),
-                    (Stale(11_000, Failure), HalfOpen, 2),
-                    (Allow(11_000, false), HalfOpen, 2),
+                    (Stale(11_000, Success), HalfOpen),
+                    (Stale(11_000, Failure), HalfOpen),
+                    (Allow(11_000, false), HalfOpen),
                 ],
             ]),
         ),
@@ -131,7 +127,7 @@ fn breaker_cases() -> Vec<(&'static str, Vec<Row>)> {
             after(&[
                 &first,
                 &opens,
-                &[(Stale(1, Success), Open, 2), (Stale(1, Failure), Open, 2)],
+                &[(Stale(1, Success), Open), (Stale(1, Failure), Open)],
             ]),
         ),
     ]
@@ -144,7 +140,7 @@ fn the_breaker_opens_probes_and_closes_as_semaphores_does() {
     for (name, steps) in breaker_cases() {
         let breaker = Breaker::new(BreakerTuning::new(Some(2), Some(COOLDOWN)));
         let mut generations: Vec<u64> = Vec::new();
-        for (at, (step, state, failures)) in steps.into_iter().enumerate() {
+        for (at, (step, state)) in steps.into_iter().enumerate() {
             match step {
                 Allow(now, want) => {
                     let got = breaker.allow(ms(now));
@@ -161,11 +157,7 @@ fn the_breaker_opens_probes_and_closes_as_semaphores_does() {
                     breaker.record(generation, outcome, ms(now));
                 }
             }
-            assert_eq!(
-                (breaker.state(), breaker.failures()),
-                (state, failures),
-                "{name}: step {at}"
-            );
+            assert_eq!(breaker.state(), state, "{name}: step {at}");
         }
     }
 }
@@ -311,7 +303,7 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
             clock: Arc::<ManualTicker>::clone(&clock),
             lru: None,
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
             states: ConnStates::default(),
             call: CallBound::new(None, Arc::new(TimerWaiter)).with_breaker(case.tuning),
         };
@@ -352,7 +344,7 @@ async fn a_probe_that_nobody_waits_for_leaves_the_next_call_to_probe() {
         clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
         states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter))
             .with_breaker(Some(BreakerTuning::new(Some(1), Some(COOLDOWN)))),
@@ -390,7 +382,7 @@ fn a_revived_breaker_probes_at_once_and_once() {
     struct Case {
         name: &'static str,
         revive: bool,
-        probe: Outcome,
+        probe: CallOutcome,
         /// Allowed while open, the state after, and allowed again a second later.
         want: (bool, BreakerState, bool),
     }
@@ -454,7 +446,7 @@ async fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
         clock,
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
         states: ConnStates::default(),
         call: CallBound::new(None, Arc::new(TimerWaiter))
             .with_breaker(Some(BreakerTuning::new(Some(5), Some(COOLDOWN * 30)))),

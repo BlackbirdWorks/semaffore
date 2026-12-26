@@ -6,11 +6,10 @@
 //! # Examples
 //!
 //! ```
-//! use semaffore_core::report::{
-//!     IncompleteSource, InvalidFile, LoadReport, ObjectKind, PlaceReport, ServedObject,
-//!     SetReport, Tally,
+//! use semaffore_core::{
+//!     IncompleteSource, InvalidFile, LoadReport, ObjectKind, PlaceReport, ServedObject, SetReport, Tally,
 //! };
-//! use semaffore_core::state::Status;
+//! use semaffore_core::Status;
 //!
 //! let status = Status::new();
 //! assert_eq!(*status.report(), LoadReport::default());
@@ -57,9 +56,9 @@
 //!
 //! ```
 //! use std::sync::Arc;
-//! use semaffore_core::ratelimit::{Limit, Monotonic};
-//! use semaffore_core::report::RequestLimit;
-//! use semaffore_core::state::Status;
+//! use semaffore_core::{Limit, Monotonic};
+//! use semaffore_core::RequestLimit;
+//! use semaffore_core::Status;
 //!
 //! let limit = Arc::new(Limit::new(5, Arc::new(Monotonic::start())));
 //! Status::new().set_request_limits(vec![RequestLimit {
@@ -69,6 +68,7 @@
 //! }]);
 //! ```
 
+use crate::{ContentDigest, Counter};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -77,12 +77,14 @@ use jiff::Timestamp;
 use semaffore_config::ApiKey;
 use sha2::{Digest, Sha256};
 
-use crate::ratelimit::Limit;
-use crate::state::{FlagSetState, Snapshot};
+use crate::{
+    ratelimit::Limit,
+    state::{FlagSetState, Snapshot},
+};
 
 /// The SHA-256 of `bytes` in lower case hexadecimal.
 #[must_use]
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .fold(String::with_capacity(64), |mut text, byte| {
@@ -202,13 +204,6 @@ fn short(text: &str, length: usize) -> &str {
     text.get(..length).unwrap_or(text)
 }
 
-/// The checksum and size of a content.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(crate) struct ContentDigest {
-    checksum: String,
-    size: u64,
-}
-
 impl ContentDigest {
     #[must_use]
     pub(crate) fn of(body: &[u8]) -> Self {
@@ -242,7 +237,7 @@ pub struct IncompleteSource {
 /// Why none of the flag set files of a place could be read.
 ///
 /// ```
-/// use semaffore_core::report::UnreadFiles;
+/// use semaffore_core::UnreadFiles;
 ///
 /// let unread = UnreadFiles {
 ///     code: "refused",
@@ -298,7 +293,7 @@ pub struct PlaceReport {
 /// counts are of every file, also when `invalid` names only the first ones.
 ///
 /// ```
-/// use semaffore_core::report::FileStates;
+/// use semaffore_core::FileStates;
 ///
 /// assert_eq!(FileStates::default().kept, 0);
 /// ```
@@ -317,7 +312,7 @@ pub struct FileStates {
 /// The passes of one configured place: a source of flag set files, or `$bootstrap/` for the `flags` block.
 ///
 /// ```
-/// use semaffore_core::report::SourceReport;
+/// use semaffore_core::SourceReport;
 ///
 /// let source = SourceReport {
 ///     source: "control/flagsets/".to_owned(),
@@ -471,14 +466,6 @@ fn cap_withdrawn(withdrawn: &mut BTreeMap<String, u64>) {
     for (_, name) in oldest.iter().take(over) {
         withdrawn.remove(name);
     }
-}
-
-/// What the merge of the places counted, between passes.
-#[derive(Debug, Default)]
-pub(crate) struct Counter {
-    report: LoadReport,
-    /// The API keys of the flag sets of the report, in its order: compared, never shown.
-    keys: Vec<Vec<ApiKey>>,
 }
 
 impl Counter {

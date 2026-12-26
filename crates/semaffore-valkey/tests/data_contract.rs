@@ -9,12 +9,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::{Connection, Layout as SegmentLayout};
-use semaffore_core::segments::{
+use semaffore_core::{
     CallBound, ConnStates, MetaRead, Normalize, SdkMeta, SegmentSetup, Segments, Store,
-    SystemTicker, default_key, meta_key, normalize_id,
+    SystemTicker, Trace, UsageRecord, UsageSink, default_key, meta_key, normalize_id,
 };
-use semaffore_core::trace::Trace;
-use semaffore_core::usage::{UsageRecord, UsageSink};
 use semaffore_valkey::{GlideOptions, ValkeyStore, ValkeyValue};
 use semaffore_valkey::{Layout, Retention, ValkeyUsageSink};
 use semaffore_valkey::{META_FIELDS, decode_meta};
@@ -346,7 +344,7 @@ async fn a_metadata_hash_is_read_as_semaphore_reads_it() {
                 updated_at: meta.updated_at,
                 members: meta.members,
                 pending: meta.pending,
-                writer: semaffore_core::segments::WriterHints::default(),
+                writer: semaffore_core::WriterHints::default(),
             }),
             (read, _) => panic!("{}: {read} is no answer of a reader", row.name),
         };
@@ -469,7 +467,7 @@ fn semaphores_metadata_vectors_are_read_as_they_say() {
                 updated_at: vector.want_updated_at,
                 members: vector.want_members,
                 pending: vector.want_pending,
-                writer: semaffore_core::segments::WriterHints::default(),
+                writer: semaffore_core::WriterHints::default(),
             }),
             other => panic!("{}: {other} is no answer of a reader", vector.name),
         };
@@ -496,7 +494,7 @@ fn semaphores_metadata_vectors_are_read_as_they_say() {
 fn without_hints(read: MetaRead) -> MetaRead {
     match read {
         MetaRead::Found(meta) => MetaRead::Found(SdkMeta {
-            writer: semaffore_core::segments::WriterHints::default(),
+            writer: semaffore_core::WriterHints::default(),
             ..meta
         }),
         other => other,

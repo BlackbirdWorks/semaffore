@@ -14,15 +14,17 @@ use axum::response::{IntoResponse, Response};
 use futures_util::FutureExt as _;
 use futures_util::stream::{self, StreamExt};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use semaffore_core::state::Registry;
+use semaffore_core::Registry;
 use semaffore_stream::hub::{Hub, Message, Subscription, config_of};
 use semaffore_stream::limiter::Slot;
 use serde::Serialize;
 use tokio::sync::watch;
 
-use crate::listen::{CutWrite, Streamed};
-use crate::server::AppState;
-use crate::streams::OpenStream;
+use crate::{
+    listen::{CutWrite, Streamed},
+    server::AppState,
+    streams::OpenStream,
+};
 
 /// The path of the change stream.
 pub const SSE_PATH: &str = "/stream/v1/sse/flag/change";

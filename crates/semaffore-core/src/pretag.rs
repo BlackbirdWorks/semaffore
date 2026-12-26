@@ -1,31 +1,15 @@
 //! What a bulk evaluation needs of a flag set to tag its answer before it evaluates a flag (port of semaphore
 //! `flagruntime/pretag.go`).
 
+use crate::{PreTags, Table};
+use std::collections::BTreeSet;
 use std::collections::hash_map::RandomState;
-use std::collections::{BTreeSet, HashSet};
 use std::hash::BuildHasher;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use semaffore_config::{Flag, Rule};
 
 use crate::state::FlagSetState;
-
-/// What [`FlagSetState::pre_tag`] computes once for a flag set.
-#[derive(Debug)]
-struct Table {
-    /// Drawn at random: no other generation of a flag set has it, so an answer remembered for one is never taken for
-    /// the answer of another.
-    generation: u64,
-    /// The flags that are never pre-taggable.
-    never: HashSet<String>,
-}
-
-/// The table of a flag set, made by the first bulk evaluation. A clone starts empty (it may be changed before it is
-/// published), and the table is no part of what makes two flag sets equal. A flag set that is
-/// made again with the same content, for example under other API keys, shares it: a new generation would drop all that
-/// is remembered.
-#[derive(Debug, Default)]
-pub(crate) struct PreTags(Arc<OnceLock<Table>>);
 
 impl PreTags {
     /// The same table, for a flag set of the same content.
@@ -79,8 +63,8 @@ impl FlagSetState {
     /// use std::collections::BTreeSet;
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::rulefail::RuleFailureLog;
-    /// use semaffore_core::state::FlagSetState;
+    /// use semaffore_core::RuleFailureLog;
+    /// use semaffore_core::FlagSetState;
     ///
     /// let set = FlagSetState::shared(
     ///     "a".to_owned(),

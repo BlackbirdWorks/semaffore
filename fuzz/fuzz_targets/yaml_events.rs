@@ -1,10 +1,10 @@
 #![no_main]
 
-//! Fuzz target for `semaffore_yaml` (events and tokens) on raw bytes, and for `semaffore_core::text::document`: a text
+//! Fuzz target for `semaffore_yaml` (events and tokens) on raw bytes, and for `semaffore_core::document`: a text
 //! gives the same events in UTF-8 and in UTF-16.
 
 use libfuzzer_sys::fuzz_target;
-use semaffore_core::text::document;
+use semaffore_core::document;
 use semaffore_yaml::{Event, Mark, Parser, Tokens};
 
 type Placed = (Event, (usize, usize), (usize, usize));

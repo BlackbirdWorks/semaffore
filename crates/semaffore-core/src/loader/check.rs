@@ -14,16 +14,15 @@ use semaffore_eval::{FindingKind, every_flag_fault};
 
 use super::{
     EntryAt, FileKind, Loader, MAX_PREFIX_ENTRIES, MAX_PREFIX_KEYS, MAX_SET_ENTRIES, NO_SOURCE,
-    ObjectId, Problem, ProblemKind, REJECTED_DEFINITIONS, Refusal, SetFault, UNDEFINED_SEGMENT,
-    entry_rules, fetch, is_listed, label, read_flags, repeated_keys, set_file_rules, told_as,
-    unusable_reason, without_files_reason,
+    Problem, ProblemKind, REJECTED_DEFINITIONS, SetFault, UNDEFINED_SEGMENT, entry_rules, fetch,
+    is_listed, label, read_flags, repeated_keys, set_file_rules, told_as, unusable_reason,
+    without_files_reason,
 };
-use crate::poll::Waiter;
-use crate::segments::effective;
-use crate::source::{
-    MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, SourceError, Version,
+use crate::{
+    DEFINED_TWICE, ObjectId, Refusal, Segments,
+    poll::Waiter,
+    source::{MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, SourceError, Version},
 };
-use crate::state::DEFINED_TWICE;
 
 /// How bad a [`Finding`] is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -171,8 +170,8 @@ impl Loader {
     /// ```
     /// use std::collections::BTreeMap;
     /// use std::sync::Arc;
-    /// use semaffore_core::loader::{Loader, LoaderConfig};
-    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_core::{Loader, LoaderConfig};
+    /// use semaffore_core::{Registry, Status};
     ///
     /// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
     /// let mut loader = Loader::new(
@@ -695,7 +694,7 @@ impl Loader {
         let Some(setup) = &self.segment_setup else {
             return Vec::new();
         };
-        let standing = effective(definitions);
+        let standing = Segments::effective(definitions);
         definitions
             .iter()
             .zip(places)

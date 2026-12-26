@@ -9,13 +9,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::{ApiKey, Entry};
-use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
-use semaffore_core::poll::{TimerWaiter, Waiter};
-use semaffore_core::ratelimit::Elapsed;
-use semaffore_core::round::Round;
-use semaffore_core::secret::decode_base64;
-use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_core::{
+    BoxFuture, DefaultSet, Elapsed, Loader, LoaderConfig, Object, ObjectInfo, Readiness, Registry,
+    Round, SetSource, Source, SourceError, Status, TimerWaiter, Version, Waiter, decode_base64,
+};
 use semaffore_testhelpers::{LogCapture, capture_logs};
 
 const SETS: usize = 60;

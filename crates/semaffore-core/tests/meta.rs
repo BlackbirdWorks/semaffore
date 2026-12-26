@@ -8,8 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use semaffore_core::segments::{MetaRead, SdkMeta, SegmentSetup, Segments, Store, meta_key};
-use semaffore_core::trace::Trace;
+use semaffore_core::{MetaRead, SdkMeta, SegmentSetup, Segments, Store, Trace, meta_key};
 use semaffore_rules::SegmentLookup as _;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_rules::SegmentStatus;
@@ -23,14 +22,14 @@ fn rig(yaml: &str, store: &Arc<MemoryStore>) -> (Segments, Arc<ManualTicker>) {
     let clock = Arc::new(ManualTicker::default());
     let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(store);
     let setup = SegmentSetup {
-        states: semaffore_core::segments::ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::ConnStates::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("v".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
         .unwrap();
@@ -52,7 +51,7 @@ fn announced(version: i64) -> MetaRead {
         updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
         members: Some(1),
         pending: false,
-        writer: semaffore_core::segments::WriterHints::default(),
+        writer: semaffore_core::WriterHints::default(),
     })
 }
 
@@ -92,7 +91,7 @@ async fn a_snapshot_pulls_again_when_the_metadata_version_changes() {
             updated_at: Some("2026-12-20T11:00:00Z".to_owned()),
             members: None,
             pending: false,
-            writer: semaffore_core::segments::WriterHints::default(),
+            writer: semaffore_core::WriterHints::default(),
         }),
     );
     assert_eq!(pass(&segments).await, 0);
@@ -117,7 +116,7 @@ async fn no_metadata_is_unmanaged_and_behaves_as_before() {
             updated_at: None,
             members: None,
             pending: true,
-            writer: semaffore_core::segments::WriterHints::default(),
+            writer: semaffore_core::WriterHints::default(),
         }),
     );
     assert_eq!(pass(&segments).await, 0);
@@ -269,13 +268,7 @@ async fn pass(segments: &Segments) -> usize {
     let mut unread = 0_usize;
     for connection in segments.meta_connections() {
         unread = unread.saturating_add(
-            watch_pass(
-                segments,
-                &connection,
-                semaffore_core::segments::Due::ALL,
-                None,
-            )
-            .await,
+            watch_pass(segments, &connection, semaffore_core::Due::ALL, None).await,
         );
     }
     unread.saturating_add(segments.refresh().await)

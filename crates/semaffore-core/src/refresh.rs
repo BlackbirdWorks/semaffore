@@ -23,10 +23,12 @@ use futures_util::FutureExt as _;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
-use crate::poll::Waiter;
-use crate::ratelimit::Elapsed;
-use crate::source::BoxFuture;
-use crate::trace::{BackgroundSpan, Component, SharedTracer, SpanLink, ids_span};
+use crate::{
+    poll::Waiter,
+    ratelimit::Elapsed,
+    source::BoxFuture,
+    trace::{BackgroundSpan, Component, SharedTracer, SpanLink, ids_span},
+};
 use tracing::Instrument;
 
 /// Why a requested check gave no answer.
@@ -150,9 +152,9 @@ impl Refresher {
     /// ```
     /// use std::sync::Arc;
     /// use std::time::Duration;
-    /// use semaffore_core::poll::{TimerWaiter, Waiter};
-    /// use semaffore_core::ratelimit::{Elapsed, Monotonic};
-    /// use semaffore_core::refresh::Refresher;
+    /// use semaffore_core::{TimerWaiter, Waiter};
+    /// use semaffore_core::{Elapsed, Monotonic};
+    /// use semaffore_core::Refresher;
     ///
     /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
     /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
@@ -647,9 +649,9 @@ impl BoundedCheck {
     /// ```
     /// use std::sync::Arc;
     /// use std::time::Duration;
-    /// use semaffore_core::poll::{TimerWaiter, Waiter};
-    /// use semaffore_core::ratelimit::{Elapsed, Monotonic};
-    /// use semaffore_core::refresh::{BoundedCheck, Places};
+    /// use semaffore_core::{TimerWaiter, Waiter};
+    /// use semaffore_core::{Elapsed, Monotonic};
+    /// use semaffore_core::{BoundedCheck, Places};
     ///
     /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
     /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());
@@ -671,9 +673,9 @@ impl BoundedCheck {
     /// ```
     /// use std::sync::Arc;
     /// use std::time::Duration;
-    /// use semaffore_core::poll::{TimerWaiter, Waiter};
-    /// use semaffore_core::ratelimit::{Elapsed, Monotonic};
-    /// use semaffore_core::refresh::{BoundedCheck, Places};
+    /// use semaffore_core::{TimerWaiter, Waiter};
+    /// use semaffore_core::{Elapsed, Monotonic};
+    /// use semaffore_core::{BoundedCheck, Places};
     ///
     /// let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
     /// let clock: Arc<dyn Elapsed> = Arc::new(Monotonic::start());

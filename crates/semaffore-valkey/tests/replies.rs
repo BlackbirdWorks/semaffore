@@ -10,13 +10,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_config::Connection;
-use semaffore_core::flush::{FlushSettings, Flusher, OnExhausted};
-use semaffore_core::poll::Awaited;
-use semaffore_core::segments::{
-    Command, Due, MetaRead, Reply, SegmentSetup, Segments, Store, StoreError, SystemTicker,
+use semaffore_core::{
+    Awaited, Command, Due, FlushSettings, Flusher, MetaRead, OnExhausted, Reply, SegmentSetup,
+    Segments, Settlement, Store, StoreError, SystemTicker, Trace, UsageError, UsageLedger,
+    UsageRecord, UsageSink,
 };
-use semaffore_core::trace::Trace;
-use semaffore_core::usage::{Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
 use semaffore_rules::SegmentStatus;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{ManualWaiter, watch_pass};
@@ -409,14 +407,14 @@ fn segments(store: Arc<ValkeyStore>) -> Segments {
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     stores.insert("v".to_owned(), store);
     let setup = SegmentSetup {
-        states: semaffore_core::segments::ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::ConnStates::default(),
+        call: semaffore_core::CallBound::default(),
         stores,
         prefixes: BTreeMap::new(),
         clock: Arc::new(SystemTicker::start()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let yaml = "segments:
   - {name: beta, connection: v, mode: lookup, onError: unknown}
@@ -1049,14 +1047,14 @@ async fn a_scanned_member_is_never_rewritten_and_must_be_a_string() {
         });
         let client: Arc<dyn Store> = connected(store(fake.port, "").await).await;
         let segments = SegmentSetup {
-            states: semaffore_core::segments::ConnStates::default(),
-            call: semaffore_core::segments::CallBound::default(),
+            states: semaffore_core::ConnStates::default(),
+            call: semaffore_core::CallBound::default(),
             stores: BTreeMap::from([("v".to_owned(), client)]),
             prefixes: BTreeMap::new(),
             clock: Arc::new(SystemTicker::start()),
             lru: None,
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
         }
         .build(&definitions);
         segments.follow_meta().await;
@@ -1075,14 +1073,14 @@ fn unversioned(client: Arc<dyn Store>) -> Segments {
             .unwrap()
             .segments;
     SegmentSetup {
-        states: semaffore_core::segments::ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::ConnStates::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("v".to_owned(), client)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(SystemTicker::start()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     }
     .build(&definitions)
 }
@@ -1292,13 +1290,13 @@ fn a_scan_stops_at_the_page_limit() {
 #[derive(Debug, Default)]
 struct Told(Mutex<Vec<bool>>);
 
-impl semaffore_core::calls::CallTimer for Told {
+impl semaffore_core::CallTimer for Told {
     fn now(&self) -> Duration {
         Duration::ZERO
     }
 
-    fn ran(&self, call: &semaffore_core::calls::Call<'_>, _: Duration) {
-        if let semaffore_core::calls::Call::Command { failed } = call {
+    fn ran(&self, call: &semaffore_core::TimedCall<'_>, _: Duration) {
+        if let semaffore_core::TimedCall::Command { failed } = call {
             self.0
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)

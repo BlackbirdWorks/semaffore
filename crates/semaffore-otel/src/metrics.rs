@@ -11,15 +11,10 @@ use opentelemetry_otlp::{MetricExporter, WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::metrics::{PeriodicReader, SdkMeterProvider};
 use semaffore_config::Tracing;
-use semaffore_core::calls::{Call, CallTimer};
-use semaffore_core::events::EventIntake;
-use semaffore_core::segments::Store;
-use semaffore_core::segments::{SystemTicker, Ticker};
+use semaffore_core::{CallTimer, EventIntake, Store, SystemTicker, Ticker, TimedCall};
 use semaffore_stream::limiter::{Limiter, Reason, Transport};
 
-use crate::tracer::Settings;
-use crate::{BUILD_FAILED, Variables, resource};
-use crate::{OtelError, ShutdownError};
+use crate::{BUILD_FAILED, OtelError, ShutdownError, Variables, resource, tracer::Settings};
 
 /// Whether the metrics go out (Go `metricsEnabled`: the same rule as the traces with the metrics variables).
 #[must_use]
@@ -231,7 +226,7 @@ impl RuntimeMetrics {
     /// use std::sync::Arc;
     ///
     /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
-    /// use semaffore_core::events::EventIntake;
+    /// use semaffore_core::EventIntake;
     /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
     ///
     /// let rt = tokio::runtime::Builder::new_current_thread().build().unwrap();
@@ -280,7 +275,7 @@ impl RuntimeMetrics {
     ///
     /// ```
     /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
-    /// use semaffore_core::calls::Call;
+    /// use semaffore_core::TimedCall;
     /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
     ///
     /// # let settings = Settings {
@@ -297,7 +292,7 @@ impl RuntimeMetrics {
     /// .unwrap();
     /// let timer = metrics.call_timer();
     /// let started = timer.now();
-    /// timer.ran(&Call::Command { failed: false }, timer.now() - started);
+    /// timer.ran(&TimedCall::Command { failed: false }, timer.now() - started);
     /// ```
     #[must_use]
     pub fn call_timer(&self) -> Arc<dyn CallTimer> {
@@ -311,7 +306,7 @@ impl RuntimeMetrics {
     /// use std::sync::Arc;
     ///
     /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
-    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_core::Monotonic;
     /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
     /// use semaffore_stream::limiter::{Caps, Limiter, random_jitter};
     ///
@@ -534,9 +529,9 @@ impl CallTimer for Instruments {
         self.clock.elapsed()
     }
 
-    fn ran(&self, call: &Call<'_>, took: Duration) {
+    fn ran(&self, call: &TimedCall<'_>, took: Duration) {
         match *call {
-            Call::Http {
+            TimedCall::Http {
                 method,
                 status,
                 scheme,
@@ -559,7 +554,7 @@ impl CallTimer for Instruments {
                 }
                 self.http.record(took.as_secs_f64(), &labels);
             }
-            Call::Command { failed } => {
+            TimedCall::Command { failed } => {
                 self.command.record(took.as_secs_f64(), &[]);
                 if failed {
                     self.errors.add(1, &[]);

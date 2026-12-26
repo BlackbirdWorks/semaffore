@@ -15,17 +15,15 @@ use opentelemetry_otlp::{WithExportConfig, WithHttpConfig};
 use opentelemetry_sdk::metrics::SdkMeterProvider;
 use opentelemetry_sdk::trace::{BatchSpanProcessor, SdkTracer, SdkTracerProvider, SpanExporter};
 use semaffore_config::{Sampler, Tracing};
-use semaffore_core::ratelimit::{Elapsed, Monotonic};
-use semaffore_core::trace::{
-    Attr, Component, Parent, ServerStart, Span, SpanEnd, SpanLink, Trace, Tracer,
+use semaffore_core::{
+    Attr, Component, Elapsed, Monotonic, Parent, ServerStart, Span, SpanEnd, SpanLink, Trace,
+    Tracer,
 };
 
-use crate::export_state::StateSpanExporter;
-use crate::propagator::build_propagator;
-use crate::sampler::SamplerChoice;
 use crate::{
-    BUILD_FAILED, OtelError, ShutdownError, Variables, export_headers, http_client, resource,
-    timeout_of,
+    BUILD_FAILED, OtelError, ShutdownError, Variables, export_headers,
+    export_state::StateSpanExporter, http_client, propagator::build_propagator, resource,
+    sampler::SamplerChoice, timeout_of,
 };
 
 const WORK: &str = "semaphore.work";
@@ -350,7 +348,7 @@ impl OtelTracer {
     /// ```
     /// use std::sync::Arc;
     /// use opentelemetry_sdk::trace::InMemorySpanExporter;
-    /// use semaffore_core::ratelimit::Monotonic;
+    /// use semaffore_core::Monotonic;
     /// use semaffore_otel::{OtelTracer, Settings, Variables};
     ///
     /// let settings = Settings {
@@ -511,13 +509,13 @@ struct OtelParent {
 }
 
 impl Parent for OtelParent {
-    fn child(&self, name: &str, kind: semaffore_core::trace::SpanKind) -> Box<dyn Span> {
+    fn child(&self, name: &str, kind: semaffore_core::SpanKind) -> Box<dyn Span> {
         let builder = self
             .tracer
             .span_builder(name.to_owned())
             .with_kind(match kind {
-                semaffore_core::trace::SpanKind::Internal => SpanKind::Internal,
-                semaffore_core::trace::SpanKind::Client => SpanKind::Client,
+                semaffore_core::SpanKind::Internal => SpanKind::Internal,
+                semaffore_core::SpanKind::Client => SpanKind::Client,
             });
         let span = self.tracer.build_with_context(builder, &self.cx);
         OtelSpan::boxed(&self.tracer, span, None)

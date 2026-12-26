@@ -11,8 +11,8 @@ mod rows {
     use base64::prelude::BASE64_STANDARD;
     use futures_util::FutureExt;
     use semaffore_config::Streams;
-    use semaffore_core::poll::Waiter;
-    use semaffore_core::source::BoxFuture;
+    use semaffore_core::BoxFuture;
+    use semaffore_core::Waiter;
     use semaffore_stream::limiter::{
         Caller, Caps, Jitter, Limiter, PerReason, PerTransport, Reason, Slot, Stats, Transport,
         random_jitter,
@@ -773,7 +773,7 @@ mod rows {
     #[test]
     fn the_refusal_line_comes_once_a_minute() {
         struct Millis(AtomicU64);
-        impl semaffore_core::ratelimit::Elapsed for Millis {
+        impl semaffore_core::Elapsed for Millis {
             fn elapsed(&self) -> Duration {
                 Duration::from_millis(self.0.load(Ordering::Relaxed))
             }

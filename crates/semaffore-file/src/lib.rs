@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use cap_std::ambient_authority;
 use cap_std::fs::{Dir, Metadata, OpenOptions, OpenOptionsExt as _};
 
-use semaffore_core::source::{
+use semaffore_core::{
     BoxFuture, FolderPage, MAX_OBJECT_BYTES, Object, ObjectInfo, Source, SourceError, Version,
 };
 
@@ -21,7 +21,7 @@ use semaffore_core::source::{
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::source::{Source, SourceError};
+/// use semaffore_core::{Source, SourceError};
 /// use semaffore_file::FileSource;
 ///
 /// let source = FileSource::new(env!("CARGO_MANIFEST_DIR"));
@@ -55,7 +55,7 @@ impl FileSource {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::source::{Source as _, SourceError};
+    /// use semaffore_core::{Source as _, SourceError};
     /// use semaffore_file::FileSource;
     ///
     /// # let runtime = tokio::runtime::Builder::new_current_thread().build()?;

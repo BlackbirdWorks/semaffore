@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use semaffore_core::usage::{UsageLedger, UsageRecord};
+use semaffore_core::{UsageLedger, UsageRecord};
 use std::collections::BTreeSet;
 
 /// One answer of one flag, counted as a published flag set counts it.

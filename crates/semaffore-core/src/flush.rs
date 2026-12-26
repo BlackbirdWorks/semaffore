@@ -15,8 +15,10 @@ use tracing::Instrument;
 
 use tokio::sync::watch;
 
-use crate::poll::Waiter;
-use crate::usage::{AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
+use crate::{
+    poll::Waiter,
+    usage::{AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink},
+};
 
 /// Most flags of one flag set in one chunk, one `MULTI`/`EXEC` (Go `kvusage.FlagsPerTransaction`).
 pub const FLAGS_PER_CHUNK: usize = 500;
@@ -305,7 +307,7 @@ impl Flusher {
         self.panicked.store(true, Ordering::Relaxed);
     }
 
-    /// The task of the flusher ended: [`ExporterState::state`] says `stopped` from now on.
+    /// The task of the flusher ended: the state of the exporter says `stopped` from now on.
     pub fn stopped(&self) {
         self.stopped.store(true, Ordering::Relaxed);
     }
@@ -324,9 +326,9 @@ impl Flusher {
     /// ```
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::flush::{FlushSettings, Flusher, RetrySettings};
-    /// use semaffore_core::usage::{UsageError, UsageLedger, UsageRecord, UsageSink};
-    /// # use semaffore_core::source::BoxFuture;
+    /// use semaffore_core::{FlushSettings, Flusher, RetrySettings};
+    /// use semaffore_core::{UsageError, UsageLedger, UsageRecord, UsageSink};
+    /// # use semaffore_core::BoxFuture;
     /// # struct Discard;
     /// # impl UsageSink for Discard {
     /// #     fn export<'a>(

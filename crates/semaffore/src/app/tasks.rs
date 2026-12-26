@@ -1,18 +1,12 @@
 //! The background tasks of a run.
 
 use semaffore_config::{Bootstrap, Overrides};
-use semaffore_core::flush::Flusher;
-use semaffore_core::guard::{guarded, pause};
-use semaffore_core::loader::{Loader, ReloadedPlaces};
-use semaffore_core::poll::{
-    Awaited, CHECK_BOUND, Checked, MetaWatch, PollSettings, Polling, Spread, StartFailed,
-    StartGate, Tally, TimerWaiter, Waiter, run_after_connections_refreshable, run_check,
+use semaffore_core::{
+    Awaited, CHECK_BOUND, CheckTally, Checked, Flusher, Loader, Lookup, MetaWatch, PassTrace,
+    Places, PollSettings, Polling, Registry, ReloadedPlaces, SharedTracer, Spread, StartFailed,
+    StartGate, TimerWaiter, Waiter, guarded, pause, run_after_connections_refreshable, run_check,
     run_holder_traced, run_meta_watch,
 };
-use semaffore_core::refresh::Places;
-use semaffore_core::secret::Lookup;
-use semaffore_core::state::Registry;
-use semaffore_core::trace::{PassTrace, SharedTracer};
 use semaffore_http::AppState;
 use std::io;
 use std::path::Path;
@@ -23,8 +17,10 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 
 use super::telemetry::seed;
-use crate::reload::{ReloadFile, ReloadTarget, Reloader};
-use crate::signals::{Drain, Signals, spawn_signals};
+use crate::{
+    reload::{ReloadFile, ReloadTarget, Reloader},
+    signals::{Drain, Signals, spawn_signals},
+};
 
 /// The signal task over the two stop signals of the process.
 pub(super) fn spawn_signal(state: &AppState, delay: Duration) -> Signals {
@@ -159,7 +155,7 @@ fn spawn_meta_watchers(
 pub(super) fn spawn_checkers(
     checks: Vec<(String, Arc<dyn Awaited>)>,
     stop: &watch::Sender<bool>,
-    tally: &Arc<Tally>,
+    tally: &Arc<CheckTally>,
 ) -> Vec<JoinHandle<()>> {
     checks
         .into_iter()

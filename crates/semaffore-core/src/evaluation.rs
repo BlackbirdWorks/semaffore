@@ -4,6 +4,7 @@
 //! request, as semaphore's `segprefetch.go`) and runs the engine. Driving adapters only decode a request, call this
 //! and encode the answer.
 
+use crate::Groups;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::HashSet;
@@ -15,9 +16,11 @@ use semaffore_rules::{
     EvalContext, SegmentAnswer, SegmentLookup, SegmentState, SegmentStatus, SegmentTerm,
 };
 
-use crate::segments::{Prefetched, Segments, Tally, segment_id};
-use crate::state::{FlagEntry, FlagSetState, SegmentsHandle};
-use crate::trace::{Attr, Child, Trace};
+use crate::{
+    segments::{Prefetched, SegmentTally, Segments, segment_id},
+    state::{FlagEntry, FlagSetState, SegmentsHandle},
+    trace::{Attr, Child, Trace},
+};
 use serde_json::Value;
 
 /// A flag set with no segments document has no provider (semaphore `queryContext.lookup`, `q.segments == nil`): nobody
@@ -35,13 +38,6 @@ impl SegmentLookup for Unprovided {
             },
         }
     }
-}
-
-/// One value for each segments object, in the order they were first named.
-pub(crate) struct Groups<T> {
-    list: Vec<(Arc<Segments>, T)>,
-    /// The place in `list` by the address of the object; filled from the second object on, as one needs no search.
-    at: HashMap<usize, usize>,
 }
 
 impl<T> Default for Groups<T> {
@@ -109,7 +105,7 @@ struct Batches {
 
 /// Tell on the span of the evaluation whether the store was asked (Go `describeStore`): the lookups answered from the
 /// cache and asked of the store, and the calls to the store. No call means no client span below it.
-fn describe_store(span: &mut Child, tally: Tally) {
+fn describe_store(span: &mut Child, tally: SegmentTally) {
     if tally.hits == 0 && tally.misses == 0 && tally.coalesced == 0 && tally.error_class.is_none() {
         return;
     }
@@ -224,7 +220,7 @@ impl Batches {
             fetch(whole, &eval_ctx, trace).await
         };
         if span.is_on() {
-            let mut total = Tally::default();
+            let mut total = SegmentTally::default();
             for (_, fetched) in groups.list() {
                 total.add(fetched.tally());
             }
@@ -264,8 +260,8 @@ pub async fn evaluate_one_in<'a>(
 /// ```
 /// use std::sync::Arc;
 /// use std::sync::atomic::AtomicU64;
-/// use semaffore_core::evaluation::evaluate_entry_in;
-/// use semaffore_core::trace::{SpanKind, Trace};
+/// use semaffore_core::evaluate_entry_in;
+/// use semaffore_core::{SpanKind, Trace};
 /// use semaffore_eval::{Context, Queries};
 /// use semaffore_testhelpers::FixedClock;
 ///

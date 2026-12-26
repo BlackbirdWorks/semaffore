@@ -2,12 +2,12 @@
 
 mod cors;
 
-use crate::cleanpath::clean_path;
-use crate::{Admitted, Panicked, StreamRefusal};
-use crate::{Message, StreamInfo, json_body};
+use crate::{
+    Admitted, Message, Panicked, StreamInfo, StreamRefusal, cleanpath::clean_path, json_body,
+};
 use axum::http::Uri;
 use axum::http::uri::PathAndQuery;
-use semaffore_core::rulefail::RuleStats;
+use semaffore_core::RuleStats;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::convert::Infallible;
@@ -34,27 +34,25 @@ use serde::Serialize;
 use tower_service::Service;
 use tracing::Instrument as _;
 
-use crate::access::{Line, Port};
-use crate::auth::Refusal;
-use crate::collect::{self, COLLECT};
-use crate::config_info::{ConfigInfo, config_info};
-use crate::listen::{Connections, Streamed};
-use crate::ofrep;
-use crate::otel_info::OpenTelemetryInfo;
-use crate::pretag::TagMemo;
-use crate::spanattr::SpanEntries;
-use crate::sse;
-use crate::streams::StreamGate;
-use crate::tls::{CertRegistry, ListenerInfo};
-use crate::ws;
-use semaffore_core::events::EventIntake;
-use semaffore_core::inprocess::{Builds, InProcess};
-use semaffore_core::ratelimit::{Elapsed, Monotonic};
-use semaffore_core::refresh::ConfigCheck;
-use semaffore_core::state::Snapshot;
-use semaffore_core::state::{Readiness, Registry, Status};
-use semaffore_core::trace::{Trace, ids_span};
-use semaffore_core::usage::UsageLedger;
+use crate::{
+    access::{Line, Port},
+    auth::Refusal,
+    collect::{self, COLLECT},
+    config_info::{ConfigInfo, config_info},
+    listen::{Connections, Streamed},
+    ofrep,
+    otel_info::OpenTelemetryInfo,
+    pretag::TagMemo,
+    spanattr::SpanEntries,
+    sse,
+    streams::StreamGate,
+    tls::{CertRegistry, ListenerInfo},
+    ws,
+};
+use semaffore_core::{
+    Builds, ConfigCheck, Elapsed, EventIntake, InProcess, Monotonic, Readiness, Registry, Snapshot,
+    Status, Trace, UsageLedger, ids_span,
+};
 use semaffore_stream::limiter::{Limiter, Transport};
 
 /// Default largest request body of an evaluation (semaphore `helper.DefaultEvaluationMaxBodyBytes`).
@@ -330,8 +328,8 @@ const VERSION_HEADERS: [HeaderName; 2] = [
 /// What the main port reads before the router and on every answer, built once.
 struct Shared {
     version: Option<HeaderValue>,
-    /// Set by [`MainService::keyed`]: the keys that a request of a keyed route is checked against before it is routed.
-    registry: Option<Arc<Registry>>,
+    /// The keys that a request of a keyed route is checked against before it is routed.
+    registry: Arc<Registry>,
     /// Set by [`MainService::with_streams`].
     streams: Option<StreamGate>,
     /// The flag configuration route is there.
@@ -394,16 +392,13 @@ impl Shared {
     /// key may send any number of these: routing one builds path parameters and clones the route and the state for a
     /// handler that only says no. What an accepted request's check found goes with that request to its handler.
     fn admit(&self, request: &mut Request) -> Result<(), Refused> {
-        let Some(registry) = self.registry.as_ref() else {
-            return Ok(());
-        };
         if !self.is_keyed(request.method(), request.uri().path()) {
             return self.streams.as_ref().map_or(Ok(()), |gate| {
-                gate.admit(registry, request).map_err(Refused::Stream)
+                gate.admit(&self.registry, request).map_err(Refused::Stream)
             });
         }
-        let admitted =
-            Admitted::check(&registry.peek(), request.headers()).map_err(Refused::Evaluation)?;
+        let admitted = Admitted::check(&self.registry.peek(), request.headers())
+            .map_err(Refused::Evaluation)?;
         request.extensions_mut().insert(admitted);
         Ok(())
     }
@@ -456,7 +451,7 @@ impl Shared {
     fn of(state: &AppState) -> Self {
         let settings = &state.settings;
         Self {
-            registry: None,
+            registry: Arc::clone(&state.registry),
             streams: None,
             configuration: settings.in_process.is_some(),
             // as `router` installs them: a stream without the limiter has no route
@@ -492,8 +487,8 @@ impl<S> MainService<S> {
     /// use axum::extract::Request;
     /// use axum::http::StatusCode;
     /// use axum::routing::get;
-    /// use semaffore_core::ratelimit::Monotonic;
-    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_core::Monotonic;
+    /// use semaffore_core::{Registry, Status};
     /// use semaffore_testhelpers::FixedClock;
     /// use semaffore_http::{AppState, MainService, Settings};
     /// use semaffore_http::StreamGate;
@@ -524,7 +519,6 @@ impl<S> MainService<S> {
         Self {
             inner: self.inner,
             shared: Arc::new(Shared {
-                registry: Some(Arc::clone(&state.registry)),
                 streams: Some(gate),
                 ..Shared::of(state)
             }),
@@ -537,10 +531,7 @@ impl<S> MainService<S> {
     pub fn keyed(inner: S, state: &AppState) -> Self {
         Self {
             inner,
-            shared: Arc::new(Shared {
-                registry: Some(Arc::clone(&state.registry)),
-                ..Shared::of(state)
-            }),
+            shared: Arc::new(Shared::of(state)),
         }
     }
 }

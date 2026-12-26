@@ -14,7 +14,7 @@ use std::sync::OnceLock;
 use jiff::Timestamp;
 use libfuzzer_sys::fuzz_target;
 use semaffore_config::{Flag, Flags, Rule, UtcTime};
-use semaffore_core::source::MAX_OBJECT_BYTES;
+use semaffore_core::MAX_OBJECT_BYTES;
 use semaffore_eval::bucket::MULTIPLIER;
 use semaffore_eval::schedule::with_due_steps;
 use semaffore_eval::{

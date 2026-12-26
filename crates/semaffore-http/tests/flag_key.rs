@@ -7,7 +7,7 @@ mod rows {
     use axum::body::Body;
     use axum::http::{Request, StatusCode, header};
     use http_body_util::BodyExt;
-    use semaffore_core::state::{Registry, Snapshot, Status};
+    use semaffore_core::{Registry, Snapshot, Status};
     use semaffore_eval::Queries;
     use semaffore_http::{AppState, Settings, router};
     use semaffore_testhelpers::FixedClock;

@@ -17,10 +17,8 @@ mod rows {
     use base64::engine::general_purpose::STANDARD;
     use http_body_util::BodyExt;
     use semaffore_config::ApiKey;
-    use semaffore_core::state::{Registry, Snapshot, Status};
-    use semaffore_core::trace::{
-        Attr, Component, ServerStart, Span, SpanEnd, SpanKind, Trace, Tracer,
-    };
+    use semaffore_core::{Attr, Component, ServerStart, Span, SpanEnd, SpanKind, Trace, Tracer};
+    use semaffore_core::{Registry, Snapshot, Status};
     use semaffore_eval::Queries;
     use semaffore_http::Traced;
     use semaffore_http::{AppState, MainService, Settings, ops_router};

@@ -19,11 +19,10 @@ use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use jiff::Timestamp;
 use semaffore_config::ApiKey;
-use semaffore_core::inprocess::{InProcess, ShownEnrichment};
-use semaffore_core::segments::{
-    CallBound, ConnStates, Normalize, SegmentSetup, Store, SystemTicker,
+use semaffore_core::{
+    CallBound, ConnStates, FlagSetState, InProcess, Normalize, Registry, SegmentSetup,
+    SegmentsHandle, ShownEnrichment, Snapshot, Status, Store, SystemTicker,
 };
-use semaffore_core::state::{FlagSetState, Registry, SegmentsHandle, Snapshot, Status};
 use semaffore_eval::Queries;
 use semaffore_http::decode_flag_list;
 use semaffore_http::{AppState, FLAG_CHANGE, FLAG_CONFIGURATION, MainService, Settings, router};

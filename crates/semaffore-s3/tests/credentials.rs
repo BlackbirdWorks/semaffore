@@ -9,7 +9,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use common::{answer, connection, server};
 use semaffore_config::{CredentialsKind, S3Connection};
-use semaffore_core::source::{Source, SourceError};
+use semaffore_core::{Source, SourceError};
 use semaffore_s3::S3Source;
 
 /// `static-id`, `chain-id`, `issued-id`: the access key ids that tell the signers apart.

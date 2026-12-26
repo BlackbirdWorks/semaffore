@@ -142,7 +142,7 @@ impl SetCounters {
     /// ```
     /// use std::collections::BTreeSet;
     ///
-    /// use semaffore_core::usage::UsageLedger;
+    /// use semaffore_core::UsageLedger;
     ///
     /// let ledger = UsageLedger::new();
     /// let counters = ledger.retain("default", ["a", "b"].into_iter());
@@ -241,7 +241,7 @@ impl Book {
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::usage::{UsageLedger, UsageRecord};
+/// use semaffore_core::{UsageLedger, UsageRecord};
 ///
 /// let ledger = UsageLedger::new();
 /// let counters = ledger.retain("default", std::iter::once("feature-a"));
@@ -317,7 +317,7 @@ impl UsageLedger {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::usage::UsageLedger;
+    /// use semaffore_core::UsageLedger;
     ///
     /// let ledger = UsageLedger::new();
     /// let held = ledger.retain("default", ["a", "b"].into_iter());
@@ -335,7 +335,7 @@ impl UsageLedger {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::usage::UsageLedger;
+    /// use semaffore_core::UsageLedger;
     ///
     /// let ledger = UsageLedger::new();
     /// let held = ledger.retain("default", std::iter::once("feature-a"));
@@ -352,7 +352,7 @@ impl UsageLedger {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::usage::UsageLedger;
+    /// use semaffore_core::UsageLedger;
     ///
     /// let ledger = UsageLedger::new();
     /// assert_eq!(ledger.registrations(), 0);

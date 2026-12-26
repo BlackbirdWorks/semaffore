@@ -1,6 +1,7 @@
 //! The bound of the wait of a pass for one object (semaphore `polling/bound.go`): a read that takes longer is left
 //! running, the pass goes on without the file and the next pass takes the answer, with no new request.
 
+use crate::{PassTrace, PollSettings};
 use std::collections::{BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -13,11 +14,13 @@ use tokio::task::JoinHandle;
 use tracing::Instrument as _;
 use tracing::instrument::WithSubscriber as _;
 
-use super::{ObjectId, fetch, label};
-use crate::poll::{Waiter, pass_timeout_of};
-use crate::source::{Object, ObjectInfo, Source, SourceError};
-use crate::state::Status;
-use crate::trace::of_this_pass;
+use super::{fetch, label};
+use crate::{
+    ObjectId,
+    poll::Waiter,
+    source::{Object, ObjectInfo, Source, SourceError},
+    state::Status,
+};
 
 /// The bounds of the wait (semaphore `minReadBound`, `maxReadBound`): the interval, kept between them.
 const MIN_BOUND: Duration = Duration::from_secs(5);
@@ -65,6 +68,12 @@ struct Flight {
 }
 
 impl Flight {
+    /// Whether the read has ended. Not `task.is_finished()`: the read wakes a pass as it ends, and that pass may run
+    /// before the task has returned.
+    fn ended(&self) -> bool {
+        self.state.load(Ordering::Acquire) == DONE
+    }
+
     /// The pass does not wait for this read any more. False when it has ended.
     fn abandon(&self, status: &Status) -> bool {
         status.slow_read_started();
@@ -110,7 +119,7 @@ pub(super) struct Ask<'a> {
 impl Reads {
     pub(super) fn set_bound(&mut self, waiter: Arc<dyn Waiter>, interval: Duration) {
         self.bound = Some((waiter, interval.clamp(MIN_BOUND, MAX_BOUND)));
-        self.limit = pass_timeout_of(interval);
+        self.limit = PollSettings::pass_timeout_of(interval);
     }
 
     /// What a request that is not a read, and that the pass can do without, is given up at.
@@ -120,9 +129,7 @@ impl Reads {
 
     /// Whether a read of `id` that an earlier pass left still runs.
     pub(super) fn running(&self, id: &ObjectId) -> bool {
-        self.flights
-            .get(id)
-            .is_some_and(|flight| !flight.task.is_finished())
+        self.flights.get(id).is_some_and(|flight| !flight.ended())
     }
 
     /// The same bound for another loader.
@@ -142,7 +149,7 @@ impl Reads {
     pub(super) fn answered(&self, id: &ObjectId) -> bool {
         self.flights
             .get(id)
-            .is_some_and(|flight| flight.task.is_finished() && flight.good.load(Ordering::Acquire))
+            .is_some_and(|flight| flight.ended() && flight.good.load(Ordering::Acquire))
     }
 
     /// Asked by a pass for an object that it would answer from what it holds: whether a slow read of it has answered,
@@ -152,7 +159,7 @@ impl Reads {
         let Some(flight) = self.flights.get(id) else {
             return false;
         };
-        if flight.state.load(Ordering::Acquire) != DONE {
+        if !flight.ended() {
             return false;
         }
         if flight.good.load(Ordering::Acquire) && (keyed || !flight.keyed) {
@@ -170,7 +177,7 @@ impl Reads {
     /// The end of a pass: answers that no pass asked for are dropped in time.
     pub(super) fn pass_ended(&mut self) {
         self.flights.retain(|_, flight| {
-            if flight.task.is_finished() {
+            if flight.ended() {
                 flight.unasked = flight.unasked.saturating_add(1);
             }
             flight.unasked <= LATE_PASSES
@@ -191,7 +198,7 @@ impl Reads {
             );
         };
         if let Some(flight) = self.flights.get(&ask.id) {
-            if !flight.task.is_finished() && flight.abandon(status) {
+            if !flight.ended() && flight.abandon(status) {
                 return (Err(SourceError::StillRunning(bound)), under_keys);
             }
             if let Some(mut flight) = self.flights.remove(&ask.id) {
@@ -211,7 +218,7 @@ impl Reads {
                 }
             }
         }
-        let running = self.flights.values().filter(|f| !f.task.is_finished());
+        let running = self.flights.values().filter(|f| !f.ended());
         if running.count() >= MAX_RUNNING {
             self.starved.store(true, Ordering::Release);
             return (Err(SourceError::NotStarted), under_keys);
@@ -228,7 +235,7 @@ impl Reads {
         let (info, limit, time_limit) = (ask.info.clone(), ask.limit, self.limit);
         let name = label(&ask.id);
         let task = tokio::spawn(
-            of_this_pass(async move {
+            PassTrace::of_this_pass(async move {
                 // caught here: a read that no pass waits for would else end with nothing told
                 let request = AssertUnwindSafe(fetch(source.as_ref(), &info, limit));
                 // the request is dropped at the limit, so that the object is read again

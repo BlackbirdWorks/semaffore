@@ -10,12 +10,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use semaffore_core::segments::Ticker;
-use semaffore_core::segments::{
-    Command, ConnStates, Due, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
+use semaffore_core::{
+    BoxFuture, Command, ConnStates, Due, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store,
+    StoreError, Ticker, Trace,
 };
-use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentStatus;
 use semaffore_testhelpers::{ManualTicker, MemoryStore, capture_logs};
@@ -32,7 +30,7 @@ fn shared<S: Store + 'static>(store: &Arc<S>) -> Arc<dyn Store> {
 }
 
 fn key_of(name: &str) -> String {
-    semaffore_core::segments::meta_key("", name)
+    semaffore_core::meta_key("", name)
 }
 
 fn announced(version: i64) -> MetaRead {
@@ -41,7 +39,7 @@ fn announced(version: i64) -> MetaRead {
         updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
         members: Some(1),
         pending: false,
-        writer: semaffore_core::segments::WriterHints::default(),
+        writer: semaffore_core::WriterHints::default(),
     })
 }
 
@@ -50,7 +48,7 @@ fn rig(yaml: &str, stores: &[(&str, Arc<dyn Store>)]) -> (Segments, Arc<ManualTi
     let clock = Arc::new(ManualTicker::default());
     let setup = SegmentSetup {
         states: ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        call: semaffore_core::CallBound::default(),
         stores: stores
             .iter()
             .map(|(name, store)| ((*name).to_owned(), Arc::clone(store)))
@@ -59,7 +57,7 @@ fn rig(yaml: &str, stores: &[(&str, Arc<dyn Store>)]) -> (Segments, Arc<ManualTi
         clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
         .unwrap();
@@ -69,7 +67,7 @@ fn rig(yaml: &str, stores: &[(&str, Arc<dyn Store>)]) -> (Segments, Arc<ManualTi
 fn store_with(name: &str, read: MetaRead) -> Arc<MemoryStore> {
     let store = Arc::new(MemoryStore::new());
     store.put_set(
-        &semaffore_core::segments::default_key("", name, semaffore_config::Layout::Set),
+        &semaffore_core::default_key("", name, semaffore_config::Layout::Set),
         &["alice"],
     );
     store.put_meta(&key_of(name), read);
@@ -277,7 +275,7 @@ async fn stale_of(segments: &Segments) -> bool {
 async fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
     let inner = Arc::new(MemoryStore::new());
     inner.put_set(
-        &semaffore_core::segments::default_key("", "sa", semaffore_config::Layout::Set),
+        &semaffore_core::default_key("", "sa", semaffore_config::Layout::Set),
         &["alice"],
     );
     inner.put_version("ver", "1");
@@ -288,13 +286,13 @@ async fn a_slow_read_that_worked_is_fresh_from_the_time_it_ended() {
     });
     let setup = SegmentSetup {
         states: ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), slow)]),
         prefixes: BTreeMap::new(),
         clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n  - {name: sa, connection: a, mode: snapshot, version: {key: ver, interval: 1s}}\n"))
     .unwrap();
@@ -335,13 +333,13 @@ async fn a_sibling_flag_set_reads_in_full_while_the_connection_denies_the_metada
     let clock = Arc::new(ManualTicker::default());
     let setup = SegmentSetup {
         states: ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("a".to_owned(), shared(&store))]),
         prefixes: BTreeMap::new(),
         clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(ONE))
         .unwrap();

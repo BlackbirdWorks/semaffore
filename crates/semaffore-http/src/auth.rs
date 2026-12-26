@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use axum::http::{Extensions, HeaderMap, HeaderValue, header};
 
-use semaffore_core::state::{FlagSetState, Registry, Snapshot};
+use semaffore_core::{FlagSetState, Registry, Snapshot};
 
 const X_API_KEY: &str = "x-api-key";
 const BEARER: &str = "Bearer ";

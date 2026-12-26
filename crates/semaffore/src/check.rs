@@ -12,19 +12,19 @@ use clap::Parser;
 use semaffore_config::{
     AdminKey, ApiKey, Bootstrap, Checked, ConfigError, Connection, FlagEntry, Overrides, Startup,
 };
-use semaffore_core::loader::Loader;
-use semaffore_core::loader::check::{Finding, Severity};
-use semaffore_core::segments::{Command, Reply, Store, StoreError};
-use semaffore_core::source::{BoxFuture, Source};
-use semaffore_core::state::{Registry, Status};
+use semaffore_core::{
+    BoxFuture, Command, Finding, Loader, Registry, Reply, Severity, Source, Status, Store,
+    StoreError,
+};
 use semaffore_file::FileSource;
 use semaffore_otel::Variables;
 use semaffore_s3::S3BuildError;
 use semaffore_valkey::ValkeyBuildError;
 
-use crate::app::{RunError, WallClock, bounded};
-use crate::describe;
-use crate::wire;
+use crate::{
+    app::{RunError, WallClock, bounded},
+    describe, wire,
+};
 
 /// Check a bootstrap file, and the flag files of a folder, as the relay would read them.
 ///

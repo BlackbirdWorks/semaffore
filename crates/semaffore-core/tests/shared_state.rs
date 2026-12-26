@@ -8,13 +8,11 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
-use semaffore_core::poll::{MetaWatch, run_meta_watch};
-use semaffore_core::segments::{
-    Bindings, CallBound, ConnStates, Due, FileId, MetaRead, Normalize, PassLines, SdkMeta,
-    SegmentSetup, Segments, Store, VersionSource, WriterHints,
+use semaffore_core::{
+    Bindings, CallBound, ConnStates, Due, FileId, MetaRead, MetaWatch, Normalize, PassLines,
+    Registry, SdkMeta, SegmentSetup, Segments, SegmentsHandle, Snapshot, Store, Trace,
+    VersionSource, WriterHints, run_meta_watch,
 };
-use semaffore_core::state::{Registry, SegmentsHandle, Snapshot};
-use semaffore_core::trace::Trace;
 use semaffore_eval::Queries;
 use semaffore_rules::{SegmentLookup, SegmentState, SegmentStatus};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter, MemoryStore, Passes, refresh_held};

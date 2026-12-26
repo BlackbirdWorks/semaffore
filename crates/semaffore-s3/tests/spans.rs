@@ -7,8 +7,7 @@ use std::sync::Arc;
 use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use semaffore_config::{Bootstrap, Connection, Sampler};
-use semaffore_core::source::{Source, SourceError};
-use semaffore_core::trace::{Component, PassTrace, SharedTracer, SpanEnd};
+use semaffore_core::{Component, PassTrace, SharedTracer, Source, SourceError, SpanEnd};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 use semaffore_s3::S3Source;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -291,12 +290,12 @@ async fn two_passes_at_once_keep_their_own_calls() {
     let turn = Arc::new(Barrier::new(2));
 
     let (tracer_a, store_a, turn_a) = (
-        Arc::<dyn semaffore_core::trace::Tracer>::clone(&followed),
+        Arc::<dyn semaffore_core::Tracer>::clone(&followed),
         Arc::<S3Source>::clone(&store),
         Arc::<Barrier>::clone(&turn),
     );
     // the exporter forgets its spans when the tracer is dropped, so one handle stays until they are read
-    let tracer_b = Arc::<dyn semaffore_core::trace::Tracer>::clone(&followed);
+    let tracer_b = Arc::<dyn semaffore_core::Tracer>::clone(&followed);
     let lists = tokio::spawn(async move {
         let mut root = tracer_a.background(Component::FlagSource, "a");
         turn_a.wait().await; // both passes are open

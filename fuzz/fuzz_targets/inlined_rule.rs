@@ -7,7 +7,7 @@ use std::collections::HashSet;
 
 use arbitrary::Arbitrary;
 use libfuzzer_sys::fuzz_target;
-use semaffore_core::segments::segment_id;
+use semaffore_core::segment_id;
 use semaffore_rules::{
     EvalContext, MemberList, NoSegments, Query, SegmentAnswer, SegmentLookup, SegmentState,
     SegmentStatus, inline_segments, str_trim,

@@ -10,7 +10,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt;
 use semaffore_config::ApiKey;
-use semaffore_core::state::{Registry, Snapshot, Status};
+use semaffore_core::{Registry, Snapshot, Status};
 use semaffore_eval::Queries;
 use semaffore_http::{AppState, Settings, router};
 use semaffore_testhelpers::FixedClock;

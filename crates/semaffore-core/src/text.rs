@@ -7,7 +7,7 @@ use std::borrow::Cow;
 /// # Examples
 ///
 /// ```
-/// assert_eq!(semaffore_core::text::hex(&[0x0a, 0xff]), "0aff");
+/// assert_eq!(semaffore_core::hex(&[0x0a, 0xff]), "0aff");
 /// ```
 #[must_use]
 pub fn hex(bytes: &[u8]) -> String {
@@ -25,7 +25,7 @@ pub fn hex(bytes: &[u8]) -> String {
 /// readers count a second one. `None` for a body that is neither.
 ///
 /// ```
-/// assert_eq!(semaffore_core::text::document(b"a").as_deref(), Some("a"));
+/// assert_eq!(semaffore_core::document(b"a").as_deref(), Some("a"));
 /// ```
 #[must_use]
 pub fn document(body: &[u8]) -> Option<Cow<'_, str>> {

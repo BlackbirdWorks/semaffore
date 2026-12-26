@@ -6,16 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use semaffore_core::loader::{Loader, LoaderConfig, ReloadedPlaces, SetSource};
-use semaffore_core::poll::{
-    MetaWatch, PollSettings, Schedule, Spread, Waiter, run_holder_traced, run_lanes, run_meta_watch,
+use semaffore_core::{
+    BoxFuture, CallBound, ConnStates, Elapsed, JOIN_BOUND, Loader, LoaderConfig, MetaWatch,
+    Monotonic, Object, ObjectInfo, Places, PollSettings, RefreshError, Registry, ReloadedPlaces,
+    Schedule, SegmentSetup, SegmentsHandle, SetSource, Snapshot, Source, SourceError, Spread,
+    Status, Store, Ticker, Waiter, run_holder_traced, run_lanes, run_meta_watch,
 };
-use semaffore_core::ratelimit::{Elapsed, Monotonic};
-use semaffore_core::refresh::{Places, RefreshError};
-use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store, Ticker};
-use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError};
-use semaffore_core::state::{Registry, SegmentsHandle, Snapshot, Status};
-use semaffore_core::supervisor::JOIN_BOUND;
 use semaffore_eval::{Clock, Queries};
 use semaffore_testhelpers::{ManualWaiter, MemoryStore, capture_logs, scaled};
 use tokio::sync::watch;
@@ -212,7 +208,7 @@ fn segmented_sets(sets: &[(&str, Arc<dyn Ticker>)]) -> Arc<Registry> {
     registry
 }
 
-fn segmented_set(name: &str, clock: Arc<dyn Ticker>) -> semaffore_core::state::FlagSetState {
+fn segmented_set(name: &str, clock: Arc<dyn Ticker>) -> semaffore_core::FlagSetState {
     let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
     let setup = SegmentSetup {
         call: CallBound::default(),
@@ -222,7 +218,7 @@ fn segmented_set(name: &str, clock: Arc<dyn Ticker>) -> semaffore_core::state::F
         clock,
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let file = semaffore_testhelpers::segments_file(
         "segments:\n  - {name: sa, connection: a, mode: snapshot}\n",

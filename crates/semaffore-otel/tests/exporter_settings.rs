@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
-use semaffore_core::trace::{Component, Tracer};
+use semaffore_core::{Component, Tracer};
 use semaffore_otel::{OtelTracer, Settings, Variables};
 
 fn decode(text: &str) -> String {

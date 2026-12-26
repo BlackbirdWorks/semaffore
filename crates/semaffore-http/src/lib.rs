@@ -1,5 +1,5 @@
 //! The HTTP adapter of semaffore: the OFREP routes, the health and probes, key authentication and the axum server.
-//! It takes the core's state ([`semaffore_core::state`]); it knows no source and no segment store.
+//! It takes the core's state ([`semaffore_core::Registry`]); it knows no source and no segment store.
 //!
 //! Go to Rust map: `internal/relay/handler/ofrep` -> `ofrep`; `internal/relay/api` (routes, key authentication,
 //! protected responses, probes) -> `server`, `auth`; its `stream_authorizer.go` and `stream_limiter.go` ->
@@ -12,7 +12,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use semaffore_config::gojson;
-use semaffore_core::state::FlagSetState;
+use semaffore_core::FlagSetState;
 use semaffore_stream::limiter::Reason;
 use serde::Serialize;
 

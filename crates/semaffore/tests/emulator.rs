@@ -21,10 +21,7 @@ use aws_sdk_s3::primitives::ByteStream;
 use common_serve::serve;
 use from_bootstrap::from_bootstrap;
 use semaffore_config::{Bootstrap, Connection};
-use semaffore_core::loader::Loader;
-use semaffore_core::ratelimit::{Elapsed, Limit};
-use semaffore_core::source::{Source, SourceError};
-use semaffore_core::state::{Readiness, Registry, Status};
+use semaffore_core::{Elapsed, Limit, Loader, Readiness, Registry, Source, SourceError, Status};
 use semaffore_http::{AppState, router};
 use semaffore_s3::{S3Source, S3Stats};
 use semaffore_testhelpers::{FixedClock, wait_until};
@@ -1015,9 +1012,9 @@ async fn a_round_under_the_request_limit_ends_in_thirteen_passes() {
     let stats = source.stats();
     let shared: Arc<dyn Source> = Arc::new(source);
     let mut loader = semaffore_testhelpers::Steps::new(Loader::new(
-        semaffore_core::loader::LoaderConfig {
+        semaffore_core::LoaderConfig {
             unusable: BTreeMap::default(),
-            set_sources: vec![semaffore_core::loader::SetSource {
+            set_sources: vec![semaffore_core::SetSource {
                 connection: "s3".to_owned(),
                 prefix: "round/".to_owned(),
             }],

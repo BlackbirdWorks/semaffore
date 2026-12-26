@@ -4,8 +4,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use semaffore_core::changes::{Change, ChangeFeed, ChangeLane, Transport};
-use semaffore_core::segments::{CallBound, ConnStates, Normalize, SegmentSetup};
+use semaffore_core::{
+    CallBound, Change, ChangeFeed, ChangeLane, ConnStates, Normalize, SegmentSetup, Transport,
+};
 use semaffore_testhelpers::ManualTicker;
 use serde::Deserialize;
 

@@ -7,10 +7,11 @@
 //! each [`ChangeLane`] holds one entry per flag set, the net effect of all that waits, so a slow reader costs a bounded
 //! amount of memory and always gets the newest state.
 
+use crate::ContentSum;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::hash::Hasher as _;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 use fnv::FnvHasher;
 use jiff::Timestamp;
@@ -18,9 +19,11 @@ use semaffore_eval::PreparedFlag;
 use semaffore_eval::schedule::{boundaries, changed_between};
 use tokio::sync::Notify;
 
-use crate::guard::guarded;
-use crate::inprocess::Captured;
-use crate::state::{FlagSetState, PUBLIC_NAME, Snapshot};
+use crate::{
+    Captured,
+    guard::guarded,
+    state::{FlagSetState, PUBLIC_NAME, Snapshot},
+};
 
 /// What semaphore mixes the sums of the public flag sets with.
 const PUBLIC_FACTOR: u64 = 0x0000_0100_0000_01b3;
@@ -46,10 +49,6 @@ fn hash_entry(name: &str, value: u64) -> u64 {
     hasher.write(&value.to_le_bytes());
     hasher.finish()
 }
-
-/// The sum of a flag set, made once. A copy of a flag set, which may be changed, has none.
-#[derive(Debug, Default)]
-pub(crate) struct ContentSum(OnceLock<u64>);
 
 impl Clone for ContentSum {
     fn clone(&self) -> Self {
@@ -376,104 +375,109 @@ pub trait ChangeSink: fmt::Debug + Send + Sync {
     fn offer(&self, change: Change);
 }
 
-/// Tell `sink` what `current` changed. The number of the flag sets that were compared flag by flag.
-pub(crate) fn tell(sink: &dyn ChangeSink, previous: &Snapshot, current: &Snapshot) -> u64 {
-    sink.revalidate(current);
-    if !sink.is_listening() {
-        return 0;
-    }
-    let same = |name: &str| {
-        let states = State::of(previous, name).zip(State::of(current, name));
-        states.is_some_and(|(before, after)| before.is(after))
-    };
-    let mut names: Vec<(&str, Option<&Arc<FlagSetState>>)> = current
-        .told_sets()
-        .filter(|(name, _)| !same(name))
-        .map(|(name, set)| (name, Some(set)))
-        .collect();
-    let gone = previous
-        .told_sets()
-        .filter(|(name, _)| current.told_set(name).is_none())
-        .map(|(name, _)| (name, None));
-    names.extend(gone);
-    names.sort_unstable_by_key(|(name, _)| (*name == PUBLIC_NAME, *name));
-    let mut compared = 0_u64;
-    for (name, now) in names {
-        compared = compared.saturating_add(1);
-        let difference = Difference::between(State::of(previous, name), State::of(current, name));
-        // another key or date of the same flags is no change of the flag set
-        if difference.is_empty() {
-            continue;
+impl Change {
+    /// Tell `sink` what `current` changed. The number of the flag sets that were compared flag by flag.
+    pub(crate) fn tell(sink: &dyn ChangeSink, previous: &Snapshot, current: &Snapshot) -> u64 {
+        sink.revalidate(current);
+        if !sink.is_listening() {
+            return 0;
         }
-        let identity = now.map_or_else(
-            || ConfigIdentity {
-                number: current.number(),
-                ..ConfigIdentity::default()
-            },
-            |set| current.identity(set),
-        );
-        sink.offer(Change {
-            flag_set: name.to_owned(),
-            difference,
-            identity,
-            served: now.map(Arc::clone),
-            removed: now.is_none(),
-        });
-    }
-    compared
-}
-
-/// Offer `sink` one change for each flag set of `current` where a flag is served differently at `now` than at `from`.
-/// The number of those flag sets.
-pub(crate) fn tell_dated(
-    sink: &dyn ChangeSink,
-    current: &Snapshot,
-    from: i128,
-    now: i128,
-) -> usize {
-    let mut due: Vec<(&str, &Arc<FlagSetState>)> = current
-        .told_sets()
-        .filter(|(_, set)| set.due_in(from, now))
-        .collect();
-    due.sort_unstable_by_key(|(name, _)| (*name == PUBLIC_NAME, *name));
-    let mut told = 0_usize;
-    for (name, set) in due {
-        let mut difference = Difference::default();
-        let state = State {
-            set,
-            captured: current.captured(name),
+        let same = |name: &str| {
+            let states = State::of(previous, name).zip(State::of(current, name));
+            states.is_some_and(|(before, after)| before.is(after))
         };
-        for key in &set.dated().keys {
-            let Some(flag) = set.flags.get(key) else {
-                continue;
-            };
-            if !boundaries(flag.flag()).any(|date| (from..=now).contains(&date))
-                || !changed_between(flag.flag(), from, now)
-            {
+        let mut names: Vec<(&str, Option<&Arc<FlagSetState>>)> = current
+            .told_sets()
+            .filter(|(name, _)| !same(name))
+            .map(|(name, set)| (name, Some(set)))
+            .collect();
+        let gone = previous
+            .told_sets()
+            .filter(|(name, _)| current.told_set(name).is_none())
+            .map(|(name, _)| (name, None));
+        names.extend(gone);
+        names.sort_unstable_by_key(|(name, _)| (*name == PUBLIC_NAME, *name));
+        let mut compared = 0_u64;
+        for (name, now) in names {
+            compared = compared.saturating_add(1);
+            let difference =
+                Difference::between(State::of(previous, name), State::of(current, name));
+            // another key or date of the same flags is no change of the flag set
+            if difference.is_empty() {
                 continue;
             }
-            let side = |at| ToldFlag {
-                at: Some(at),
-                ..state.told(key, &flag.prepared)
-            };
-            let (before, after) = (side(from), side(now));
-            difference
-                .updated
-                .insert(key.clone(), Update { before, after });
+            let identity = now.map_or_else(
+                || ConfigIdentity {
+                    number: current.number(),
+                    ..ConfigIdentity::default()
+                },
+                |set| current.identity(set),
+            );
+            sink.offer(Self {
+                flag_set: name.to_owned(),
+                difference,
+                identity,
+                served: now.map(Arc::clone),
+                removed: now.is_none(),
+            });
         }
-        if difference.is_empty() {
-            continue;
-        }
-        told = told.saturating_add(1);
-        sink.offer(Change {
-            flag_set: name.to_owned(),
-            difference,
-            identity: current.identity(set),
-            served: Some(Arc::clone(set)),
-            removed: false,
-        });
+        compared
     }
-    told
+}
+
+impl Change {
+    /// Offer `sink` one change for each flag set of `current` where a flag is served differently at `now` than at `from`.
+    /// The number of those flag sets.
+    pub(crate) fn tell_dated(
+        sink: &dyn ChangeSink,
+        current: &Snapshot,
+        from: i128,
+        now: i128,
+    ) -> usize {
+        let mut due: Vec<(&str, &Arc<FlagSetState>)> = current
+            .told_sets()
+            .filter(|(_, set)| set.due_in(from, now))
+            .collect();
+        due.sort_unstable_by_key(|(name, _)| (*name == PUBLIC_NAME, *name));
+        let mut told = 0_usize;
+        for (name, set) in due {
+            let mut difference = Difference::default();
+            let state = State {
+                set,
+                captured: current.captured(name),
+            };
+            for key in &set.dated().keys {
+                let Some(flag) = set.flags.get(key) else {
+                    continue;
+                };
+                if !boundaries(flag.flag()).any(|date| (from..=now).contains(&date))
+                    || !changed_between(flag.flag(), from, now)
+                {
+                    continue;
+                }
+                let side = |at| ToldFlag {
+                    at: Some(at),
+                    ..state.told(key, &flag.prepared)
+                };
+                let (before, after) = (side(from), side(now));
+                difference
+                    .updated
+                    .insert(key.clone(), Update { before, after });
+            }
+            if difference.is_empty() {
+                continue;
+            }
+            told = told.saturating_add(1);
+            sink.offer(Self {
+                flag_set: name.to_owned(),
+                difference,
+                identity: current.identity(set),
+                served: Some(Arc::clone(set)),
+                removed: false,
+            });
+        }
+        told
+    }
 }
 
 /// What the clients of a lane are told, which decides what is worth telling them.
@@ -590,15 +594,15 @@ impl Lane {
     }
 }
 
-/// The changes for those who tell the clients, a lane for each of them. See the [module](self).
+/// The changes for those who tell the clients, a lane for each of them.
 ///
 /// # Examples
 ///
 /// ```
 /// use std::sync::Arc;
 ///
-/// use semaffore_core::changes::{ChangeFeed, Transport};
-/// use semaffore_core::state::Registry;
+/// use semaffore_core::{ChangeFeed, Transport};
+/// use semaffore_core::Registry;
 ///
 /// let (registry, feed) = (Registry::new(), Arc::new(ChangeFeed::new()));
 /// registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
@@ -699,7 +703,7 @@ impl ChangeLane {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::changes::{ChangeFeed, Transport};
+    /// use semaffore_core::{ChangeFeed, Transport};
     ///
     /// let mut lane = ChangeFeed::new().subscribe(Transport::WebSocket);
     /// let runtime = tokio::runtime::Builder::new_current_thread().build()?;
@@ -721,7 +725,7 @@ impl ChangeLane {
     /// left out: the changes after it are still told.
     ///
     /// ```
-    /// use semaffore_core::changes::{ChangeFeed, Transport};
+    /// use semaffore_core::{ChangeFeed, Transport};
     ///
     /// # #[tokio::main(flavor = "current_thread")]
     /// # async fn main() {

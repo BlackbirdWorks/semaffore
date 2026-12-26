@@ -23,9 +23,9 @@
 
 use std::collections::HashSet;
 
-use semaffore_core::segments::{Command, MetaRead, Reply, Store};
-use semaffore_core::source::{ObjectInfo, Source, SourceError};
-use semaffore_core::usage::{UsageRecord, UsageSink};
+use semaffore_core::{
+    Command, MetaRead, ObjectInfo, Reply, Source, SourceError, Store, UsageRecord, UsageSink,
+};
 
 /// The objects of a source under test, key and body.
 pub const SOURCE_OBJECTS: [(&str, &str); 5] = [

@@ -1,5 +1,6 @@
 //! Segments made from the definitions of the segments files (port of semaphore's segment bindings).
 
+use crate::InProcess;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
@@ -10,15 +11,14 @@ use semaffore_config::{
     SegmentsDocument,
 };
 
-use crate::inprocess::definition_hash;
 use crate::poll::{TimerWaiter, Waiter};
 
-use super::lru::DEFAULT_SHARDS;
 use super::{
-    BreakerTuning, DEFAULT_VERSION_INTERVAL, Definition, FileId, LookupSpec, Normalize,
-    SegmentConflict, Segments, SnapshotSpec, SnapshotVersion, Store, StoreCheck, Ticker,
-    default_key, effective, meta_key,
+    BreakerTuning, DEFAULT_VERSION_INTERVAL, FileId, LookupSpec, Normalize, SegmentConflict,
+    Segments, SnapshotSpec, SnapshotVersion, Store, StoreCheck, Ticker, default_key,
+    lru::DEFAULT_SHARDS, meta_key,
 };
+use crate::Definition;
 
 /// Default time a member answer is cached.
 const DEFAULT_TTL: Duration = Duration::from_secs(30);
@@ -149,7 +149,7 @@ impl Segments {
     /// ```
     /// use std::sync::Arc;
     /// use semaffore_config::SegmentsDocument;
-    /// use semaffore_core::segments::{CallBound, ConnStates, FileId, SegmentSetup, Store, SystemTicker};
+    /// use semaffore_core::{CallBound, ConnStates, FileId, SegmentSetup, Store, SystemTicker};
     /// use semaffore_testhelpers::MemoryStore;
     ///
     /// let store: Arc<dyn Store> = Arc::new(MemoryStore::new());
@@ -161,7 +161,7 @@ impl Segments {
     ///     clock: Arc::new(SystemTicker::start()),
     ///     lru: None,
     ///     max_id: 0,
-    ///     normalize: semaffore_core::segments::Normalize::None,
+    ///     normalize: semaffore_core::Normalize::None,
     /// };
     /// let body = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, connection: a, mode: lookup}\n";
     /// let file = Arc::new(SegmentsDocument::from_yaml_noting(body).unwrap().0);
@@ -268,13 +268,13 @@ impl SegmentSetup {
     /// The segments of a set of definitions; the first definition of a name stands.
     #[must_use]
     pub fn build(&self, definitions: &[SegmentDefinition]) -> Segments {
-        let effective = effective(definitions);
+        let effective = Segments::effective(definitions);
         let mut segments = self.bind(&effective);
         for def in effective.into_values() {
             segments.definitions.insert(
                 def.name.clone(),
                 Definition {
-                    hash: definition_hash(def),
+                    hash: InProcess::definition_hash(def),
                     mode: def
                         .connection
                         .is_some()
@@ -293,7 +293,7 @@ impl SegmentSetup {
     /// The binding of one segments file: its segments and the check of its store on each connection.
     fn unit(&self, id: &FileId, file: &SegmentsDocument) -> Segments {
         // only the reads are wanted: `build` of the whole has hashed the definitions
-        let mut stored = effective(&file.segments);
+        let mut stored = Segments::effective(&file.segments);
         stored.retain(|_, def| def.connection.is_some() && def.members.is_none());
         let mut unit = self.bind(&stored);
         for snap in unit.snapshots.values_mut().filter_map(Arc::get_mut) {

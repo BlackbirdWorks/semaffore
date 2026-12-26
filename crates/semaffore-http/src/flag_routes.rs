@@ -3,8 +3,7 @@
 //!
 //! `GET /v1/flag/change` is always there; `POST /v1/flag/configuration` only with `server.inProcessEvaluation`.
 
-use crate::auth::Refusal;
-use crate::{Admitted, JSON, Message, ReadError, json_body, matches_tag};
+use crate::{Admitted, JSON, Message, ReadError, auth::Refusal, json_body, matches_tag};
 use std::sync::Arc;
 
 use axum::Extension;
@@ -14,12 +13,10 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use jiff::Timestamp;
 use jiff::fmt::rfc2822;
-use semaffore_core::inprocess::Configuration;
-use semaffore_core::trace::{Attr, SpanKind, Trace};
+use semaffore_core::{Attr, Configuration, SpanKind, Trace};
 use serde::Serialize;
 
-use crate::request::decode_flag_list;
-use crate::server::AppState;
+use crate::{request::decode_flag_list, server::AppState};
 
 /// The largest body of a flag configuration request (semaphore `helper.MaxBodyBytes`).
 const MAX_BODY_BYTES: u64 = 1 << 20;

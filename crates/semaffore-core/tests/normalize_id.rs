@@ -1,7 +1,7 @@
 //! The id of a segment lookup: trimmed and lowercased as the segment says, and bounded after that. The wanted ids
 //! are those of semaphore `resolver.KeyWithin` (`strings.TrimSpace`, `strings.ToLower`).
 
-use semaffore_core::segments::{Normalize, TooLong, normalize_id};
+use semaffore_core::{Normalize, TooLong, normalize_id};
 
 #[test]
 fn trim_lower_bounds_the_id_as_it_is_looked_up() {

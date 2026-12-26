@@ -17,8 +17,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use semaffore_core::source::BoxFuture;
-use semaffore_core::usage::{AttemptId, Settlement, UsageError, UsageRecord, UsageSink};
+use semaffore_core::{AttemptId, BoxFuture, Settlement, UsageError, UsageRecord, UsageSink};
 use thiserror::Error;
 
 use crate::{ValkeyStore, WriteError};

@@ -6,8 +6,7 @@
 //! else: [`Fault::of`] turns an error into one enum, and every decision is made on that.
 
 use glide::GlideError;
-use semaffore_core::poll::Class;
-use semaffore_core::segments::StoreError;
+use semaffore_core::{Class, StoreError};
 
 use super::{Failure, ServerReply, without_address};
 
@@ -131,32 +130,6 @@ impl Reply {
     }
 }
 
-/// Does the error say that the user may not run a command (semaphore `valkeysegment.isDenied`)?
-///
-/// A `NOPERM`, a command or subcommand the server does not know, or an `EXEC` aborted because of a `NOPERM`. No other error says anything of
-/// the permissions of the user.
-#[must_use]
-pub fn is_denied(err: &GlideError) -> bool {
-    matches!(Fault::of(err), Fault::Request(reply) | Fault::Aborted(reply) if reply.said.contains(&Said::Denied))
-}
-
-/// Does the error refuse `MULTI` or `EXEC` themselves?
-///
-/// Semaphore reads the denial only from the replies of `MULTI` and
-/// `EXEC` (`transport.go` `transaction`); a refused queued command (a lookup command the user may not run) is that
-/// lookup's error. GLIDE hands over the first error reply of the transaction, so the command the text names tells which
-/// reply it was.
-#[must_use]
-pub fn is_transaction_denied(err: &GlideError) -> bool {
-    if !is_denied(err) {
-        return false;
-    }
-    named_command(err.message()).map_or_else(
-        || Fault::of(err).says(Said::NoTransactions),
-        |name| matches!(name.as_str(), "multi" | "exec"),
-    )
-}
-
 impl ServerReply {
     pub(super) fn of(code: &str, detail: Option<&str>) -> Self {
         let detail = detail.unwrap_or_default();
@@ -222,8 +195,7 @@ pub fn classify(err: &GlideError) -> StoreError {
 /// It is neither an error reply of the server nor the end of the connection. GLIDE words a parse failure as a connection error with `ParseError` in its text, and a
 /// reply it cannot turn into the shape of its command as a request error with `TypeError`. On a cluster it words a
 /// parse failure as a lost connection, so only the second kind is seen there.
-#[must_use]
-pub fn is_malformed(err: &GlideError) -> bool {
+fn is_malformed(err: &GlideError) -> bool {
     Fault::of(err).says(Said::Malformed)
 }
 
@@ -246,6 +218,30 @@ impl Failure {
     /// Did the server refuse `INFO` to this user at the connect?
     pub(super) fn is_info_refused(err: &GlideError) -> bool {
         Fault::of(err).says(Said::InfoRefused)
+    }
+
+    /// Does the error say that the user may not run a command (semaphore `valkeysegment.isDenied`)?
+    ///
+    /// A `NOPERM`, a command or subcommand the server does not know, or an `EXEC` aborted because of a `NOPERM`. No other error says anything of
+    /// the permissions of the user.
+    pub(super) fn is_denied(err: &GlideError) -> bool {
+        matches!(Fault::of(err), Fault::Request(reply) | Fault::Aborted(reply) if reply.said.contains(&Said::Denied))
+    }
+
+    /// Does the error refuse `MULTI` or `EXEC` themselves?
+    ///
+    /// Semaphore reads the denial only from the replies of `MULTI` and
+    /// `EXEC` (`transport.go` `transaction`); a refused queued command (a lookup command the user may not run) is that
+    /// lookup's error. GLIDE hands over the first error reply of the transaction, so the command the text names tells which
+    /// reply it was.
+    pub(super) fn is_transaction_denied(err: &GlideError) -> bool {
+        if !Self::is_denied(err) {
+            return false;
+        }
+        named_command(err.message()).map_or_else(
+            || Fault::of(err).says(Said::NoTransactions),
+            |name| matches!(name.as_str(), "multi" | "exec"),
+        )
     }
 
     pub(super) fn of(err: &GlideError) -> Self {

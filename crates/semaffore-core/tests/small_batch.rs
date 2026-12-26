@@ -4,8 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
-use semaffore_core::segments::{LookupSpec, Normalize, Segments, default_key};
-use semaffore_core::trace::Trace;
+use semaffore_core::{LookupSpec, Normalize, Segments, Trace, default_key};
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 use serde_json::Value;
@@ -35,7 +34,7 @@ fn segments(count: usize) -> Segments {
                 hold: false,
                 meta_key: None,
                 version_key: None,
-                interval: semaffore_core::segments::DEFAULT_VERSION_INTERVAL,
+                interval: semaffore_core::DEFAULT_VERSION_INTERVAL,
             },
         );
     }

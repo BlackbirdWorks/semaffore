@@ -10,12 +10,10 @@ use axum::body::Body;
 use axum::http::Request;
 use opentelemetry::trace::SpanKind;
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
-use semaffore_core::inprocess::InProcess;
-use semaffore_core::segments::{
-    Command, DialState, MetaRead, Reply, SegmentSetup, Store, StoreError, default_key,
+use semaffore_core::{
+    BoxFuture, Command, DialState, InProcess, MetaRead, Reply, SegmentSetup, SharedTracer, Store,
+    StoreError, default_key,
 };
-use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::SharedTracer;
 use semaffore_http::SpanEntries;
 use semaffore_http::Traced;
 use semaffore_http::{AppState, Settings as ServerSettings, StoreWait, router};
@@ -84,14 +82,14 @@ async fn run(
     stores.insert("mem".to_owned(), Arc::<MemoryStore>::clone(&store));
     prepared.loader = prepared.loader.with(|loader| {
         loader.with_segments(SegmentSetup {
-            call: semaffore_core::segments::CallBound::default(),
+            call: semaffore_core::CallBound::default(),
             stores,
             prefixes: BTreeMap::default(),
             clock: Arc::new(ManualTicker::default()),
             lru: None,
-            states: semaffore_core::segments::ConnStates::default(),
+            states: semaffore_core::ConnStates::default(),
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
         })
     });
     prepared.loader.pass().await;
@@ -509,14 +507,14 @@ async fn readyz_waits_for_the_first_dial_of_the_segment_stores_in_use() {
         stores.insert("mem".to_owned(), Arc::<Undialled>::clone(&store));
         prepared.loader = prepared.loader.with(|loader| {
             loader.with_segments(SegmentSetup {
-                call: semaffore_core::segments::CallBound::default(),
+                call: semaffore_core::CallBound::default(),
                 stores,
                 prefixes: BTreeMap::default(),
                 clock: Arc::new(ManualTicker::default()),
                 lru: None,
-                states: semaffore_core::segments::ConnStates::default(),
+                states: semaffore_core::ConnStates::default(),
                 max_id: 0,
-                normalize: semaffore_core::segments::Normalize::None,
+                normalize: semaffore_core::Normalize::None,
             })
         });
         prepared.loader.pass().await;
@@ -566,14 +564,14 @@ async fn readyz_waits_for_no_snapshot_of_a_store_that_does_not_connect() {
         let shared: Arc<dyn Store> = Arc::<Undialled>::clone(&store);
         prepared.loader = prepared.loader.with(|loader| {
             loader.with_segments(SegmentSetup {
-                call: semaffore_core::segments::CallBound::default(),
+                call: semaffore_core::CallBound::default(),
                 stores: [("mem".to_owned(), shared)].into(),
                 prefixes: BTreeMap::default(),
                 clock: Arc::new(ManualTicker::default()),
                 lru: None,
-                states: semaffore_core::segments::ConnStates::default(),
+                states: semaffore_core::ConnStates::default(),
                 max_id: 0,
-                normalize: semaffore_core::segments::Normalize::None,
+                normalize: semaffore_core::Normalize::None,
             })
         });
         prepared.loader.pass().await;

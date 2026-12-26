@@ -4,9 +4,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::inprocess::{InProcess, refused_count};
-use crate::report::LoadReport;
-use crate::state::{FlagMap, FlagSetState, Snapshot};
+use crate::{
+    inprocess::InProcess,
+    report::LoadReport,
+    state::{FlagMap, FlagSetState, Snapshot},
+};
 
 #[derive(Default)]
 struct Changes {
@@ -54,7 +56,7 @@ pub(super) fn tell(
     let mut refused = 0_usize;
     let mut count = |set: &FlagSetState| {
         if let Some(shown) = in_process {
-            refused = refused.saturating_add(refused_count(set, shown));
+            refused = refused.saturating_add(InProcess::refused_count(set, shown));
         }
     };
     let none = FlagMap::new();

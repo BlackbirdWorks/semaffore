@@ -7,7 +7,7 @@
 pub mod from_bootstrap;
 
 use from_bootstrap::from_bootstrap;
-use semaffore_core::source::SourceError;
+use semaffore_core::SourceError;
 
 const CALLS: usize = 40;
 

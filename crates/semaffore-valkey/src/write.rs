@@ -1,11 +1,13 @@
 //! Writes and single reads, told apart by the reply of the server.
 
 use glide::{ValkeyValue, pipe};
-use semaffore_core::segments::StoreError;
+use semaffore_core::StoreError;
 use std::sync::atomic::Ordering;
 
-use super::errors::{WriteError, classify_write};
-use super::{ValkeyStore, Via};
+use super::{
+    ValkeyStore, Via,
+    errors::{WriteError, classify_write},
+};
 
 impl ValkeyStore {
     /// Runs the commands as one `MULTI`/`EXEC`. One round trip; not retried. The answer holds, for each command, the

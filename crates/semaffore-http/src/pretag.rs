@@ -22,7 +22,7 @@ use axum::body::Body;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use lru::LruCache;
-use semaffore_core::state::FlagSetState;
+use semaffore_core::FlagSetState;
 use semaffore_eval::Context;
 
 /// The number of answers whose tag is remembered (semaphore `DefaultBulkTagMemo`).

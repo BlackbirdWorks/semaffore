@@ -7,7 +7,7 @@ pub mod common_serve;
 use std::sync::Arc;
 
 use common_serve::serve;
-use semaffore_core::state::{Registry, Status};
+use semaffore_core::{Registry, Status};
 use semaffore_http::{AppState, Settings, router};
 use semaffore_testhelpers::FixedClock;
 use tokio::net::TcpListener;

@@ -6,8 +6,7 @@ use std::time::Duration;
 
 use futures_util::FutureExt;
 use semaffore::app::drain_delay;
-use semaffore_core::poll::TimerWaiter;
-use semaffore_core::ratelimit::Monotonic;
+use semaffore_core::{Monotonic, TimerWaiter};
 use semaffore_stream::limiter::{Caller, Caps, Limiter, Reason, Slot, Transport};
 use semaffore_testhelpers::{ManualTicker, ManualWaiter};
 

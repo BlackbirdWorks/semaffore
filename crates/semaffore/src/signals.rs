@@ -4,10 +4,7 @@ use std::io;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use semaffore_core::guard::{guarded, guarded_call};
-use semaffore_core::poll::Waiter;
-use semaffore_core::source::BoxFuture;
-use semaffore_core::state::Status;
+use semaffore_core::{BoxFuture, Status, Waiter, guarded, guarded_call};
 use semaffore_stream::limiter::Limiter;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -72,8 +69,8 @@ pub struct Signals {
 /// use std::time::Duration;
 ///
 /// use semaffore::signals::{Drain, spawn_signals};
-/// use semaffore_core::poll::TimerWaiter;
-/// use semaffore_core::state::Status;
+/// use semaffore_core::TimerWaiter;
+/// use semaffore_core::Status;
 /// use tokio::signal::unix::{SignalKind, signal};
 ///
 /// # fn run() {

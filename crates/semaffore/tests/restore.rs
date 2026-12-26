@@ -10,14 +10,12 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use semaffore_config::{ApiKey, Entry};
-use semaffore_core::cache::{Clock, SetRecord, SnapshotCache, set_id};
-use semaffore_core::evaluation::evaluate_one_in;
-use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
-use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
-use semaffore_core::segments::{ConnStates, SegmentConflict, SegmentSetup, Store};
-use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::state::{Readiness, Registry, SegmentsHandle, Status};
-use semaffore_core::trace::{Child, Trace};
+use semaffore_core::{
+    BoxFuture, Child, Clock, ConnStates, DefaultSet, Loader, LoaderConfig, Object, ObjectInfo,
+    PollSettings, Readiness, Registry, Schedule, SegmentConflict, SegmentSetup, SegmentsHandle,
+    SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status, Store, Trace,
+    Version, Waiter, evaluate_one_in, run_lanes, set_id,
+};
 use semaffore_eval::Context;
 use semaffore_file::StateDir;
 use semaffore_rules::{SegmentLookup as _, SegmentState};
@@ -237,13 +235,13 @@ fn loader(
     .with_refused_span_headers(&lock(&files.refused))
     .with_segments(SegmentSetup {
         states: ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("v".to_owned(), store)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     });
     (loader, places)
 }

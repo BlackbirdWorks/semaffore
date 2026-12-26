@@ -8,8 +8,8 @@ use std::sync::atomic::Ordering;
 use semaffore_config::SegmentOnError;
 use semaffore_rules::MemberList;
 
-use super::{DialState, HeldMembers, NoList, Normalize, Segments, bump, lock};
-use crate::inprocess::InlineLimits;
+use super::{DialState, Normalize, Segments, bump, lock};
+use crate::{HeldMembers, NoList, inprocess::InlineLimits};
 
 impl Segments {
     /// The set that a snapshot segment holds now; none when `name` is no snapshot segment that is served.
@@ -32,7 +32,7 @@ impl Segments {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use semaffore_core::segments::{Segments, SystemTicker};
+    /// use semaffore_core::{Segments, SystemTicker};
     ///
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// assert_eq!(segments.member_lists(), 0);
@@ -49,7 +49,7 @@ impl Segments {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use semaffore_core::segments::{Segments, SystemTicker};
+    /// use semaffore_core::{Segments, SystemTicker};
     ///
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// assert_eq!(segments.member_generations(), 0);

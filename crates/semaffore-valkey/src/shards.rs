@@ -18,15 +18,14 @@ use arc_swap::ArcSwapOption;
 use futures::future::BoxFuture;
 use futures::stream::{FuturesUnordered, StreamExt};
 use glide::PipelineExt;
-use semaffore_core::poll::{Class, Waiter};
+use semaffore_core::{Class, Waiter};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::reply::slot_ranges;
 use crate::{
     Address, Client, GlideError, GlideNode, Link, ReadFrom, Shards, Table, ValkeyStore,
-    ValkeyValue, dial, pipe, reply_code,
+    ValkeyValue, dial, pipe, reply::slot_ranges, reply_code,
 };
 
 /// The least time between two reads of the slots.

@@ -2,7 +2,7 @@
 #![cfg(test)]
 
 use semaffore_config::{Bootstrap, Connection};
-use semaffore_core::source::Source;
+use semaffore_core::Source;
 use semaffore_s3::S3Source;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;

@@ -1,33 +1,11 @@
 //! The request path: what a request asks of the segments, one round trip per connection, and the answers.
 
-use super::Answers;
-use super::BreakerState;
-use super::Command;
-use super::LookupSegment;
-use super::MAX_IDS_PER_COMMAND;
-use super::Normalize;
-use super::Outcome;
-use super::Permit;
-use super::Prefetched;
-use super::Reply;
-use super::Segments;
-use super::SnapshotSegment;
-use super::StoreError;
-use super::Tally;
-use super::bump;
-use super::ended;
-use super::flight::Lead;
-use super::flight::Part;
-use super::flight::Told;
-use super::normalize_id;
-use super::set;
-use super::spans::count;
-use super::spans::count_u64;
-use crate::poll;
-use crate::trace::Attr;
-use crate::trace::Child;
-use crate::trace::SpanKind;
-use crate::trace::Trace;
+use super::{
+    Answers, BreakerState, CallOutcome, Command, LookupSegment, MAX_IDS_PER_COMMAND, Normalize,
+    Permit, Prefetched, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, bump, ended,
+    flight::Lead, flight::Part, flight::Told, normalize_id, set, spans::count, spans::count_u64,
+};
+use crate::{poll, trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
 use futures_util::future::join_all;
 use semaffore_config::Layout;
 use semaffore_config::MissingKey;
@@ -132,7 +110,7 @@ impl Answers {
     }
 }
 
-impl Tally {
+impl SegmentTally {
     /// Add the tally of another prefetch.
     pub const fn add(&mut self, other: Self) {
         self.hits = self.hits.saturating_add(other.hits);
@@ -159,7 +137,7 @@ impl Tally {
 impl Prefetched {
     /// What the prefetch did.
     #[must_use]
-    pub const fn tally(&self) -> Tally {
+    pub const fn tally(&self) -> SegmentTally {
         self.tally
     }
 }
@@ -351,7 +329,7 @@ impl Segments {
 
     // Go `describeSpan`: the connections (names of the bootstrap file) and counts, never a segment, an identifier or
     // the text of an error.
-    pub(super) fn describe(&self, span: &mut Child, tally: &Tally, lookups: usize) {
+    pub(super) fn describe(&self, span: &mut Child, tally: &SegmentTally, lookups: usize) {
         let result = if tally.timed_out {
             span.fail("timeout");
             "timeout"
@@ -619,7 +597,7 @@ impl Segments {
         &self,
         seg: &LookupSegment,
         commands: &[Command],
-        tally: &mut Tally,
+        tally: &mut SegmentTally,
         trace: &Trace,
     ) -> Option<Vec<Result<Reply, StoreError>>> {
         let connection = seg.spec.connection.as_str();
@@ -674,7 +652,7 @@ impl Segments {
         let mut out = Prefetched::default();
         let misses = misses.as_slice();
         let (commands, slots) = self.plan(misses);
-        let mut call = Tally::default();
+        let mut call = SegmentTally::default();
         // the misses are of one connection: the state of any of their segments is its state
         let asked = misses
             .first()
@@ -905,13 +883,13 @@ impl Segments {
                 }
             }
             permit.record(if unknown == 0 {
-                Outcome::Success
+                CallOutcome::Success
             } else if call_failed {
-                Outcome::Failure
+                CallOutcome::Failure
             } else if unknown == total {
-                Outcome::Neutral
+                CallOutcome::Neutral
             } else {
-                Outcome::Success
+                CallOutcome::Success
             });
         }
     }

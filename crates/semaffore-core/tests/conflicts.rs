@@ -6,11 +6,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use semaffore_core::segments::{
+use semaffore_core::{
     CallBound, ConnStates, FileId, Normalize, SegmentConflict, SegmentSetup, Segments, Store,
-    SystemTicker,
+    SystemTicker, Trace,
 };
-use semaffore_core::trace::Trace;
 use semaffore_rules::{SegmentLookup, SegmentState};
 use semaffore_testhelpers::MemoryStore;
 

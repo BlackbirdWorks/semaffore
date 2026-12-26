@@ -17,13 +17,9 @@ use std::time::Duration;
 
 use common_serve::serve;
 use from_bootstrap::from_bootstrap;
-use semaffore_core::calls::{Call, CallTimer};
-use semaffore_core::flush::Flusher;
-use semaffore_core::loader::Loader;
-use semaffore_core::poll::Waiter;
-use semaffore_core::source::BoxFuture;
-use semaffore_core::state::{Registry, Status};
-use semaffore_core::trace::PassTrace;
+use semaffore_core::{
+    BoxFuture, CallTimer, Flusher, Loader, PassTrace, Registry, Status, TimedCall, Waiter,
+};
 use semaffore_http::{AppState, router};
 use semaffore_testhelpers::{
     FixedClock, ManualWaiter, capture_logs, install_logs, signal_target, wait_until,
@@ -314,7 +310,7 @@ impl CallTimer for Timed {
         Duration::ZERO
     }
 
-    fn ran(&self, _: &Call<'_>, _: Duration) {
+    fn ran(&self, _: &TimedCall<'_>, _: Duration) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
 }

@@ -1,36 +1,18 @@
 //! The segments files of a flag set and the segment provider built from them.
 
-use super::CachedFlags;
-use super::Child;
-use super::Good;
-use super::Lacks;
-use super::Loader;
-use super::Made;
-use super::ObjectId;
-use super::Owner;
-use super::Provider;
-use super::SegmentCopy;
-use super::SetDef;
-use super::UnknownFields;
-use super::UsedSegments;
-use super::build::BuildState;
-use super::date_of;
-use super::modified_of;
-use super::parse_of;
-use super::parsing::parse_segments;
-use super::problems::ProblemKind;
-use super::problems::invalid;
-use super::publish::Pending;
-use super::segments_key;
-use crate::cache::ObjectRecord;
-use crate::report::ContentDigest;
-use crate::segments::FileId;
-use crate::segments::SegmentSetup;
-use crate::segments::effective;
-use crate::source::MAX_OBJECT_BYTES;
-use crate::source::ObjectInfo;
-use crate::source::SourceError;
-use crate::state::SegmentsHandle;
+use super::{
+    Child, Good, Lacks, Loader, Made, Owner, Provider, SegmentCopy, SetDef, UnknownFields,
+    UsedSegments, build::BuildState, date_of, modified_of, parse_of, parsing::parse_segments,
+    problems::ProblemKind, problems::invalid, publish::Pending, segments_key,
+};
+use crate::{
+    CachedFlags, ContentDigest, ObjectId, Segments, cache::ObjectRecord, segments::FileId,
+    segments::SegmentSetup,
+};
+
+use crate::{
+    source::MAX_OBJECT_BYTES, source::ObjectInfo, source::SourceError, state::SegmentsHandle,
+};
 use semaffore_config::SegmentDefinition;
 use semaffore_config::semaphore_serves;
 use std::collections::BTreeMap;
@@ -450,7 +432,7 @@ impl Loader {
             build.lacks.segments = true;
         }
         build.made.segment_ids = Some(used);
-        let effective = effective(&definitions);
+        let effective = Segments::effective(&definitions);
         if self.refuse_dynamic(def, owner, &effective, &mut build.lacks) {
             return None;
         }

@@ -19,18 +19,16 @@ use base64::engine::general_purpose::STANDARD;
 use dashmap::DashMap;
 use futures_util::{FutureExt as _, Sink, SinkExt as _, Stream, StreamExt as _};
 use semaffore_config::normal_origin;
-use semaffore_core::changes::{Change, ChangeLane, Difference, ToldFlag};
-use semaffore_core::guard::guarded;
-use semaffore_core::inprocess::{EncodeError, InProcess};
-use semaffore_core::state::Registry;
+use semaffore_core::{
+    Change, ChangeLane, Difference, EncodeError, InProcess, Registry, ToldFlag, guarded,
+};
 use semaffore_stream::limiter::Slot;
 use serde::{Serialize, Serializer};
 use tokio::sync::{broadcast, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 use tokio_tungstenite::tungstenite;
 
-use crate::server::AppState;
-use crate::streams::OpenStream;
+use crate::{server::AppState, streams::OpenStream};
 
 /// The path of the change stream.
 pub const WS_PATH: &str = "/stream/v1/ws/flag/change";
@@ -119,8 +117,8 @@ impl Broadcaster {
     /// Queue `change` for the clients of its flag set. It waits for none of them.
     ///
     /// ```
-    /// use semaffore_core::changes::{Change, ConfigIdentity, Difference};
-    /// use semaffore_core::state::{FlagSetState, Snapshot};
+    /// use semaffore_core::{Change, ConfigIdentity, Difference};
+    /// use semaffore_core::{FlagSetState, Snapshot};
     /// use semaffore_http::Broadcaster;
     ///
     /// let set = FlagSetState::shared(
@@ -248,13 +246,13 @@ impl Broadcaster {
 /// The text of the message of `difference` with the definitions of the flags (semaphore `inProcessForms`).
 ///
 /// ```
-/// use semaffore_core::changes::Difference;
-/// use semaffore_core::inprocess::InProcess;
+/// use semaffore_core::Difference;
+/// use semaffore_core::InProcess;
 /// use semaffore_http::full_message;
 ///
 /// let text = full_message(&Difference::default(), &InProcess::default())?;
 /// assert_eq!(text, "{\"deleted\":{},\"added\":{},\"updated\":{}}\n");
-/// # Ok::<(), semaffore_core::inprocess::EncodeError>(())
+/// # Ok::<(), semaffore_core::EncodeError>(())
 /// ```
 ///
 /// # Errors
@@ -485,7 +483,7 @@ impl<S> Socket for S where
 /// use std::sync::Arc;
 ///
 /// use axum::extract::ws::WebSocket;
-/// use semaffore_core::state::Registry;
+/// use semaffore_core::Registry;
 /// use semaffore_http::OpenStream;
 /// use semaffore_http::{Broadcaster, serve_socket};
 ///

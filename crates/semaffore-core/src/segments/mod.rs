@@ -5,6 +5,7 @@
 //! flag need, answers what it can from memory (static sets, snapshots, cache hits), sends all the misses of all
 //! segments of one connection in ONE call, and returns a [`Prefetched`] that the rules engine reads synchronously.
 
+use crate::{Definition, HeldMembers, PassLine, ReadClass};
 mod breaker;
 mod build;
 mod flight;
@@ -19,9 +20,7 @@ mod spans;
 pub use spans::{SpanNames, client_span, sent_span};
 mod store;
 
-use crate::poll;
-use crate::report::ContentDigest;
-use crate::trace::SharedTracer;
+use crate::{ContentDigest, poll, trace::SharedTracer};
 use arc_swap::ArcSwap;
 use flight::Flights;
 use lru::ShardedLru;
@@ -50,7 +49,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-pub use breaker::{Breaker, BreakerState, BreakerTuning, Outcome};
+pub use breaker::{Breaker, BreakerState, BreakerTuning, CallOutcome};
 pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
 pub use info::{
     Bindings, ConnectionCounts, HeldSets, LookupEntries, SegmentStates, SnapshotState, Stores,
@@ -58,20 +57,20 @@ pub use info::{
 };
 pub use lru::Lru;
 pub use meta::{ConnState, ConnStates, Due, Plan};
-pub use probe::{MAX_INIT_PROBES, PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
+pub use probe::{PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
 pub use store::{
     Command, DialState, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead,
     WriterHints,
 };
 
 /// The key prefix of a segment that names no key.
-pub const DEFAULT_KEY_PREFIX: &str = "semaphore:segment:";
+const DEFAULT_KEY_PREFIX: &str = "semaphore:segment:";
 /// Most ids in one `SMISMEMBER`; more ids of a segment are several commands in the same round trip.
-pub const MAX_IDS_PER_COMMAND: usize = 1000;
+const MAX_IDS_PER_COMMAND: usize = 1000;
 /// How often a version is read when the definition names no interval (semaphore `DefaultVersionInterval`).
 pub const DEFAULT_VERSION_INTERVAL: Duration = Duration::from_secs(5);
 /// Default longest id that is looked up.
-pub const DEFAULT_MAX_ID_BYTES: usize = 512;
+const DEFAULT_MAX_ID_BYTES: usize = 512;
 
 /// A monotonic clock (offset from an arbitrary start), injected so tests control expiry.
 pub trait Ticker: Send + Sync {
@@ -106,7 +105,7 @@ pub fn default_key(prefix: &str, name: &str, layout: Layout) -> String {
 
 /// The key of the metadata hash of a segment: `<prefix>{<name>}:meta` (semaphore `redisproto.MetaKey`).
 ///
-/// An empty prefix is [`DEFAULT_KEY_PREFIX`]. The name is the hash tag, so the metadata of a segment with the default key lands
+/// An empty prefix is `semaphore:segment:`. The name is the hash tag, so the metadata of a segment with the default key lands
 /// in the cluster slot of its set; for the keys layout it is outside the prefix of the member keys.
 #[must_use]
 pub fn meta_key(prefix: &str, name: &str) -> String {
@@ -227,7 +226,7 @@ impl OversizeLog {
 
 /// Counters that tests and later metrics read.
 #[derive(Debug, Default)]
-pub struct Stats {
+struct Stats {
     round_trips: AtomicU64,
     members_commands: AtomicU64,
     exists_commands: AtomicU64,
@@ -318,7 +317,7 @@ struct Permit<'a> {
 }
 
 impl Permit<'_> {
-    fn record(&mut self, outcome: Outcome) {
+    fn record(&mut self, outcome: CallOutcome) {
         if let (Some(breaker), Some(generation)) = (self.breaker, self.generation.take()) {
             breaker.record(generation, outcome, self.clock.elapsed());
         }
@@ -327,7 +326,7 @@ impl Permit<'_> {
 
 impl Drop for Permit<'_> {
     fn drop(&mut self) {
-        self.record(Outcome::Neutral);
+        self.record(CallOutcome::Neutral);
     }
 }
 
@@ -390,9 +389,6 @@ pub struct SnapshotSpec {
     /// How often the declared version key ([`SnapshotVersion::Key`]) is read (`version.interval`).
     pub interval: Duration,
 }
-
-/// The set of a snapshot segment; none before the first load, and for a missing set that means unknown.
-pub(crate) type HeldMembers = Option<HashSet<String>>;
 
 struct SnapshotSegment {
     spec: SnapshotSpec,
@@ -479,48 +475,7 @@ pub struct Segments {
     probes: Mutex<HashMap<String, Arc<Mutex<Probe>>>>,
 }
 
-/// What the in-process providers are told of a segment definition.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct Definition {
-    /// The hash of the definition as it is written, with its members.
-    pub(crate) hash: u64,
-    /// The mode of a segment that is in a store; none for one whose members are written in the file.
-    pub(crate) mode: Option<semaffore_config::Mode>,
-}
-
-/// Why the members of a segment are not written into a rule. It names no member.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum NoList {
-    #[error("the segment has no members in the relay")]
-    NoMembers,
-    #[error("the failure policy of the segment is not notMember")]
-    FailurePolicy,
-    #[error("the relay normalizes the ids of the segment")]
-    Normalized,
-    #[error("the segment is not loaded yet")]
-    NotLoaded,
-    #[error("a segment has {count} ids, the bound is {bound}")]
-    Ids { count: usize, bound: usize },
-    #[error("a member is longer than the {0} bytes that the relay looks up")]
-    LongMember(usize),
-    #[error("a segment has {size} bytes of ids, the bound is {bound}")]
-    Bytes { size: usize, bound: usize },
-    #[error(transparent)]
-    Member(semaffore_rules::NotWritable),
-}
-
-/// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Class {
-    /// The store answered about this one set: its key holds a value of another type (semaphore `ClassSet`).
-    Set,
-    /// The version could not be read.
-    Version,
-    /// The members could not be read.
-    Read,
-}
-
-impl Class {
+impl ReadClass {
     pub(crate) const fn word(self) -> &'static str {
         match self {
             Self::Set => "set",
@@ -528,20 +483,6 @@ impl Class {
             Self::Read => "read",
         }
     }
-}
-
-/// One failure a pass has to tell, written when the whole pass is over (semaphore `reportErrors`): its level follows
-/// the state of the whole connection then.
-#[derive(Debug)]
-pub(crate) enum PassLine {
-    /// The check of the store of this [`Store::kind`] failed.
-    Check(&'static str, InitError),
-    /// The version keys of lookup segments could not be read.
-    Versions { failed: usize, error: String },
-    /// The metadata of the segment writer could not be read.
-    Metadata(String),
-    /// One snapshot segment could not be refreshed.
-    Snapshot { segment: String, class: Class },
 }
 
 impl PassLine {
@@ -579,21 +520,25 @@ impl PassLine {
                 line!(down, connection = %connection, error = %error, "the metadata of the segment writer could not be read, the segments keep their version: the cached answers live until their ttl");
             }
             Self::Snapshot { segment, class } => {
-                line!(down && *class != Class::Set, connection = %connection, segment = %segment, class = class.word(), "a segment could not be refreshed, it keeps the last good set");
+                line!(down && *class != ReadClass::Set, connection = %connection, segment = %segment, class = class.word(), "a segment could not be refreshed, it keeps the last good set");
             }
         }
     }
 }
 
-/// The definition that stands for each name: the first one, whatever the two are. `definitions` are in the order of
-/// the `segments` list, key order within a prefix and document order within a file.
-pub(crate) fn effective(definitions: &[SegmentDefinition]) -> BTreeMap<&str, &SegmentDefinition> {
-    // a later entry of a map replaces an earlier one, so the first is put last
-    definitions
-        .iter()
-        .rev()
-        .map(|d| (d.name.as_str(), d))
-        .collect()
+impl Segments {
+    /// The definition that stands for each name: the first one, whatever the two are. `definitions` are in the order of
+    /// the `segments` list, key order within a prefix and document order within a file.
+    pub(crate) fn effective(
+        definitions: &[SegmentDefinition],
+    ) -> BTreeMap<&str, &SegmentDefinition> {
+        // a later entry of a map replaces an earlier one, so the first is put last
+        definitions
+            .iter()
+            .rev()
+            .map(|d| (d.name.as_str(), d))
+            .collect()
+    }
 }
 
 /// A later definition of a segment name of a flag set, which is not loaded. It names files and the segment, nothing of
@@ -617,7 +562,7 @@ impl FileId {
     /// The file `key` of `connection` that holds `body`.
     ///
     /// ```
-    /// use semaffore_core::segments::FileId;
+    /// use semaffore_core::FileId;
     ///
     /// let file = FileId::new("audiences", "beta.yaml", b"segments: []");
     /// assert_eq!(file, FileId::new("audiences", "beta.yaml", b"segments: []"));
@@ -647,7 +592,7 @@ impl FileId {
 /// The lines a pass has to tell, kept until it is over and then written at once.
 ///
 /// ```
-/// use semaffore_core::segments::PassLines;
+/// use semaffore_core::PassLines;
 ///
 /// // nothing was read, so nothing is written
 /// PassLines::default().write("audiences", false);
@@ -734,7 +679,7 @@ pub struct MetaStatus {
 #[derive(Debug, Default)]
 pub struct Prefetched {
     answers: Answers,
-    tally: Tally,
+    tally: SegmentTally,
 }
 
 /// The answers of one prefetch. A list while they are few; above [`SMALL_BATCH`] by id, then by segment name, so a
@@ -747,7 +692,7 @@ enum Answers {
 
 /// What one prefetch did, for the span of the evaluation (Go `resolver.Tally`): no id, key or segment name.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Tally {
+pub struct SegmentTally {
     /// Lookups answered from the cache.
     pub hits: u64,
     /// Lookups the cache could not answer: asked of the store.
@@ -1049,7 +994,7 @@ impl Segments {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use semaffore_core::segments::{Segments, SystemTicker};
+    /// use semaffore_core::{Segments, SystemTicker};
     ///
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// assert!(segments.checks_of("audiences").is_empty());
@@ -1135,7 +1080,7 @@ impl Segments {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use semaffore_core::segments::{Segments, SystemTicker};
+    /// use semaffore_core::{Segments, SystemTicker};
     ///
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {

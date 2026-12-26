@@ -1,8 +1,7 @@
 //! The OFREP evaluation handlers: port of semaphore `internal/relay/handler/ofrep` (`evaluate.go`, `reason.go`,
 //! `metadata.go`, `decode.go`).
 
-use crate::request::BodyError;
-use crate::{Admitted, JSON, ReadError, bulk_response, json_body, matches_tag};
+use crate::{Admitted, JSON, ReadError, bulk_response, json_body, matches_tag, request::BodyError};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -23,13 +22,15 @@ use serde_json::{Map, Number, Value};
 
 use semaffore_config::gojson;
 
-use crate::auth::Refusal;
-use crate::configsync;
-use crate::server::{AppState, EVALUATE_BULK};
-use crate::sse;
-use semaffore_core::evaluation;
-use semaffore_core::state::{FlagSetState, Snapshot};
-use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
+use crate::{
+    auth::Refusal,
+    configsync,
+    server::{AppState, EVALUATE_BULK},
+    sse,
+};
+use semaffore_core::{
+    Attr, Child, FlagSetState, Snapshot, SpanKind, Trace, evaluate_entry_in, evaluate_many_in,
+};
 
 const CACHEABLE: &str = "semaphore_cacheable";
 const LEGACY_CACHEABLE: &str = "gofeatureflag_cacheable";
@@ -367,10 +368,9 @@ async fn evaluate_in_span<'a>(
     // the one search for the flag
     let found = set.and_then(|set| Some((set, set.flags.get(flag_key)?)));
     let outcome = match found {
-        Some((set, entry)) => Some(
-            evaluation::evaluate_entry_in(set, (flag_key, entry), ctx, &*state.clock, &mut span)
-                .await,
-        ),
+        Some((set, entry)) => {
+            Some(evaluate_entry_in(set, (flag_key, entry), ctx, &*state.clock, &mut span).await)
+        }
         None => None,
     };
     if let Some(outcome) = outcome.as_ref().filter(|o| o.reason != Reason::Error) {
@@ -572,7 +572,7 @@ pub async fn evaluate_one(
 fn tag_of(body: &[u8]) -> String {
     // the library of TLS: its assembly is faster than plain Rust on a processor without SHA instructions
     let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY, body);
-    let hex = semaffore_core::text::hex(digest.as_ref());
+    let hex = semaffore_core::hex(digest.as_ref());
     format!("\"{}-{hex}\"", body.len())
 }
 
@@ -715,9 +715,7 @@ pub async fn evaluate_bulk(
         return response;
     }
     let outcomes = match &set {
-        Some(set) => {
-            evaluation::evaluate_many_in(set, &wanted, &ctx, &*state.clock, &mut span).await
-        }
+        Some(set) => evaluate_many_in(set, &wanted, &ctx, &*state.clock, &mut span).await,
         None => Vec::new(),
     };
     span.set(

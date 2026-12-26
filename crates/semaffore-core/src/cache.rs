@@ -14,11 +14,10 @@ pub use semaffore_eval::Clock;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 
-use crate::source::BoxFuture;
-use crate::state::{Registry, Status};
-
-/// The connection of the flag set `default` in a record (semaphore `flagsource.BootstrapConnection`).
-pub const BOOTSTRAP_CONNECTION: &str = "$bootstrap";
+use crate::{
+    source::BoxFuture,
+    state::{Registry, Status},
+};
 
 /// One flag file or segments file of a served flag set, with the exact stored bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,7 +39,7 @@ pub struct ObjectRecord {
 pub struct SetRecord {
     /// Name of the flag set.
     pub name: String,
-    /// Connection of the flag set file, [`BOOTSTRAP_CONNECTION`] for the flag set `default`.
+    /// Connection of the flag set file, `$bootstrap` for the flag set `default`.
     pub connection: String,
     /// Identifies the flag set file (see [`set_id`]).
     pub id: String,
@@ -57,7 +56,7 @@ pub struct SetRecord {
 
 /// The identity of the `sources` and `segments` of a `flags` block: a copy saved under other ones is not restored.
 #[must_use]
-pub(crate) fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
+fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
     let mut hash = Sha256::new();
     for list in [sources, segments] {
         hash.update(list.len().to_le_bytes());
@@ -100,8 +99,8 @@ pub fn set_id(file: Option<(&str, &str)>) -> String {
 ///
 /// ```
 /// use std::sync::Arc;
-/// use semaffore_core::cache::{SetRecord, SnapshotCache};
-/// use semaffore_core::source::BoxFuture;
+/// use semaffore_core::{SetRecord, SnapshotCache};
+/// use semaffore_core::BoxFuture;
 ///
 /// #[derive(Default)]
 /// struct Memory(Vec<Arc<SetRecord>>);
@@ -199,7 +198,7 @@ fn holds_removed_key(saved: &[Arc<SetRecord>], now: &[Arc<SetRecord>]) -> bool {
 /// Save what is served after each change until the stop; the last state is written before this returns. The channels
 /// hold the newest value only, so a slow disk skips what was replaced meanwhile. `saved` is what was restored, so that
 /// the removal of the last flag set is written too (semaphore writes every changed generation, also an empty one).
-pub(crate) async fn run_writer(
+async fn run_writer(
     mut cache: Box<dyn SnapshotCache>,
     registry: Arc<Registry>,
     status: Arc<Status>,
@@ -257,5 +256,23 @@ pub(crate) async fn run_writer(
             changed = passes.changed() => if changed.is_err() { return } else { backoff.passed() },
             stopped = stop.wait_for(|stopped| *stopped) => abandoned = stopped.is_err(),
         }
+    }
+}
+
+impl dyn SnapshotCache {
+    /// The identity of a `flags` block (see [`definition_id`]).
+    pub(crate) fn definition_id(sources: &[Entry], segments: &[Entry], fallback: &str) -> String {
+        definition_id(sources, segments, fallback)
+    }
+
+    /// Save what is served until the stop (see [`run_writer`]).
+    pub(crate) async fn keep_saved(
+        self: Box<Self>,
+        registry: Arc<Registry>,
+        status: Arc<Status>,
+        saved: Vec<Arc<SetRecord>>,
+        stop: watch::Receiver<bool>,
+    ) {
+        run_writer(self, registry, status, saved, stop).await;
     }
 }

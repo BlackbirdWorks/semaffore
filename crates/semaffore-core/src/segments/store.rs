@@ -4,8 +4,7 @@ use std::collections::HashSet;
 
 use thiserror::Error;
 
-use crate::poll::Class;
-use crate::source::BoxFuture;
+use crate::{poll::Class, source::BoxFuture};
 
 /// One command of a lookup round trip.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,7 +69,7 @@ impl SdkMeta {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::segments::SdkMeta;
+    /// use semaffore_core::SdkMeta;
     ///
     /// let meta = SdkMeta {
     ///     version: Some(3),
@@ -194,7 +193,7 @@ impl InitError {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::segments::InitError;
+    /// use semaffore_core::InitError;
     ///
     /// assert_eq!(InitError::Unanswered.log_text("valkey"), "valkey segment: store unavailable");
     /// ```

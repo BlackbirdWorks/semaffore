@@ -7,12 +7,9 @@ use std::time::Duration;
 
 use opentelemetry::trace::Status;
 use opentelemetry_sdk::trace::InMemorySpanExporter;
-use semaffore_core::flush::{FlushSettings, Flusher};
-use semaffore_core::poll::Waiter;
-use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::SharedTracer;
-use semaffore_core::usage::{
-    AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
+use semaffore_core::{
+    AttemptId, BoxFuture, FlushSettings, Flusher, Settlement, SharedTracer, UsageError,
+    UsageLedger, UsageRecord, UsageSink, Waiter,
 };
 use semaffore_otel::{OtelTracer, Settings};
 

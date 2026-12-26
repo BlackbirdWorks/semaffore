@@ -10,20 +10,22 @@ use std::collections::{BTreeMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use tokio::sync::watch;
 
-use crate::loader::Loader;
-use crate::refresh::Places;
-use crate::segments::{PassLines, Segments, StoreCheck};
-use crate::source::BoxFuture;
-use crate::state::{Registry, Snapshot, Status};
-pub use crate::supervisor::{Schedule, run_lanes};
+use crate::{
+    loader::Loader,
+    refresh::Places,
+    segments::{PassLines, Segments, StoreCheck},
+    source::BoxFuture,
+    state::{Registry, Snapshot, Status},
+    supervisor::{Schedule, run_lanes},
+};
 use std::sync::Arc;
 
 /// Default time between two looks (semaphore `polling.DefaultPollInterval`).
-pub const DEFAULT_INTERVAL: Duration = Duration::from_secs(60);
+const DEFAULT_INTERVAL: Duration = Duration::from_secs(60);
 /// Default spread of the interval (semaphore `polling.DefaultJitter`).
-pub const DEFAULT_JITTER: f64 = 0.1;
+const DEFAULT_JITTER: f64 = 0.1;
 /// Cap of the wait after failed passes (semaphore `polling.DefaultBackoffMax`).
-pub const DEFAULT_BACKOFF_MAX: Duration = Duration::from_secs(300);
+const DEFAULT_BACKOFF_MAX: Duration = Duration::from_secs(300);
 /// The share of the backoff that the jitter never takes.
 const BACKOFF_FLOOR: f64 = 0.5;
 
@@ -78,7 +80,7 @@ impl PollSettings {
     ///
     /// ```
     /// use std::time::Duration;
-    /// use semaffore_core::poll::PollSettings;
+    /// use semaffore_core::PollSettings;
     ///
     /// let settings = PollSettings {
     ///     interval: Duration::from_secs(60),
@@ -130,7 +132,7 @@ impl Spread {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::poll::Spread;
+    /// use semaffore_core::Spread;
     ///
     /// let mut spread = Spread::new(1);
     /// assert!((0.0..=1.0).contains(&spread.next_unit()));
@@ -382,7 +384,7 @@ pub struct StartGate {
     /// The status that tells `waiting-for-connections`.
     pub status: Arc<Status>,
     /// The count of every checked connection (the ones that wait and the ones that do not).
-    pub tally: Arc<Tally>,
+    pub tally: Arc<CheckTally>,
 }
 
 /// What the passes of the flag sources run with.
@@ -393,9 +395,9 @@ pub struct StartGate {
 /// use std::collections::BTreeMap;
 /// use std::sync::Arc;
 ///
-/// use semaffore_core::loader::{Loader, LoaderConfig};
-/// use semaffore_core::poll::{PollSettings, Polling, Spread, TimerWaiter, run_refreshable};
-/// use semaffore_core::state::{Registry, Status};
+/// use semaffore_core::{Loader, LoaderConfig};
+/// use semaffore_core::{PollSettings, Polling, Spread, TimerWaiter, run_refreshable};
+/// use semaffore_core::{Registry, Status};
 /// use tokio::sync::watch;
 ///
 /// # tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(async {
@@ -504,7 +506,7 @@ async fn wait_for_connections(
     limit: Duration,
     waiter: &dyn Waiter,
     mut stop: watch::Receiver<bool>,
-    tally: &Tally,
+    tally: &CheckTally,
 ) -> Result<(), StartFailed> {
     let mut running = FuturesUnordered::new();
     for (name, store) in waits {
@@ -548,12 +550,14 @@ impl PollSettings {
     /// nobody and itself only until the bound.
     #[must_use]
     pub fn pass_timeout(&self) -> Duration {
-        pass_timeout_of(self.interval)
+        Self::pass_timeout_of(self.interval)
     }
 }
 
-pub(crate) fn pass_timeout_of(interval: Duration) -> Duration {
-    MIN_PASS_TIMEOUT.max(interval.saturating_mul(PASS_TIMEOUT_POLLS))
+impl PollSettings {
+    pub(crate) fn pass_timeout_of(interval: Duration) -> Duration {
+        MIN_PASS_TIMEOUT.max(interval.saturating_mul(PASS_TIMEOUT_POLLS))
+    }
 }
 
 /// Run passes until `stop` turns true: a pass, then a wait. Returns when stopped. `places` are the checks that
@@ -583,7 +587,7 @@ pub async fn run_refreshable(polling: Polling, places: Option<Arc<Places>>) {
 }
 
 /// How often the holder looks for a held set that is due (semaphore wakes its poll loop every 100 ms).
-pub const HOLD_STEP: Duration = Duration::from_millis(100);
+const HOLD_STEP: Duration = Duration::from_millis(100);
 
 /// How many rounds a set that panicked is left alone: one that panics every time costs two log lines in 10 s, not
 /// twenty in each second.
@@ -754,10 +758,10 @@ pub async fn run_holder_traced(
 
 /// The resolution of the watcher of the versions: a binding is read when its due time has come (semaphore
 /// `segmentVersionTick`).
-pub const META_TICK: Duration = Duration::from_millis(100);
+const META_TICK: Duration = Duration::from_millis(100);
 
 /// The deadline of one refresh of a snapshot set (semaphore `DefaultPullTimeout`): the bound of the hung rule.
-pub const PULL_TIMEOUT: Duration = Duration::from_mins(1);
+const PULL_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// How many pull deadlines a pass may go without ending before it is hung (semaphore `hungFactor`).
 const HUNG_FACTOR: u32 = 2;
@@ -817,13 +821,13 @@ impl std::fmt::Debug for MetaWatch {
 
 /// Read what the segments of one connection follow, off the flag pass, until `stop` turns true.
 ///
-/// Port of semaphore `segmentruntime` `RunVersions`: the loop wakes at a constant tick ([`META_TICK`]); time is the sum
+/// Port of semaphore `segmentruntime` `RunVersions`: the loop wakes at a constant tick (100 ms); time is the sum
 /// of the ticks it waited (so a test that drives the [`Waiter`] drives the reads, and the time goes on while a read
 /// runs). Each tick it marks the sets that no refresh reached for three intervals (they answer STALE), and, when no
 /// pass of the connection runs, starts ONE pass in a task of its own for the bindings that are due: the loop never
 /// waits for a pass, and a connection whose pass still runs is skipped, so a store that hangs delays no other
 /// connection and there is at most one pass for each connection. A pass that runs for more than twice
-/// [`PULL_TIMEOUT`] is hung: it is logged once. Each binding is one [`crate::segments::Segments`] object (one flag set's segments); a
+/// one minute is hung: it is logged once. Each binding is one [`crate::segments::Segments`] object (one flag set's segments); a
 /// pass reads its bindings in order, with ONE call each. The due times are absolute and live with the segments
 /// ([`crate::segments::Segments::watch_due`]), so a reload that keeps the segments moves nothing. `jitter(limit)` is the spread of the
 /// first poll of a binding, in `[0, limit)`; `on_pass(true)` is called when a pass starts and `on_pass(false)` when it
@@ -1006,7 +1010,7 @@ fn connection_down(connection: &str, snapshot: &Snapshot) -> bool {
 
 /// How a checked connection ended, for the count of `connections checked`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
+pub enum CheckOutcome {
     /// The check passed.
     Passed,
     /// The check failed.
@@ -1018,12 +1022,12 @@ pub enum Outcome {
 /// The count of the checked connections (`connectcheck.Run`): when the last one is recorded, ONE line tells how many
 /// passed, failed and were skipped.
 #[derive(Debug)]
-pub struct Tally {
+pub struct CheckTally {
     total: u32,
     counts: std::sync::Mutex<(u32, u32, u32)>,
 }
 
-impl Tally {
+impl CheckTally {
     /// A count for `total` connections.
     #[must_use]
     pub const fn new(total: u32) -> Self {
@@ -1034,16 +1038,16 @@ impl Tally {
     }
 
     /// Record one connection; the last one logs `connections checked`.
-    pub fn record(&self, outcome: Outcome) {
+    pub fn record(&self, outcome: CheckOutcome) {
         let (passed, failed, skipped) = {
             let mut counts = self
                 .counts
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             match outcome {
-                Outcome::Passed => counts.0 = counts.0.saturating_add(1),
-                Outcome::Failed => counts.1 = counts.1.saturating_add(1),
-                Outcome::Skipped => counts.2 = counts.2.saturating_add(1),
+                CheckOutcome::Passed => counts.0 = counts.0.saturating_add(1),
+                CheckOutcome::Failed => counts.1 = counts.1.saturating_add(1),
+                CheckOutcome::Skipped => counts.2 = counts.2.saturating_add(1),
             }
             *counts
         };
@@ -1057,17 +1061,17 @@ impl Tally {
 ///
 /// `connection check passed` (info) or `connection check failed` (warn) with the connection, kind, endpoint, attempts and duration, and for a failure the class and its cause
 /// (for the class `other` the cause carries the detail); a connection nothing uses is told at debug.
-pub fn log_verdict(name: &str, target: &Target, verdict: &Verdict, elapsed: Duration) -> Outcome {
+fn log_verdict(name: &str, target: &Target, verdict: &Verdict, elapsed: Duration) -> CheckOutcome {
     let (kind, endpoint, attempts) = (target.kind, target.endpoint.as_str(), verdict.attempts);
     let duration = format!("{}ms", elapsed.as_millis());
     match verdict.check {
         Check::Passed if verdict.skipped => {
             tracing::debug!(connection = %name, kind = %kind, endpoint = %endpoint, attempts, "connection check skipped: nothing uses the connection");
-            Outcome::Skipped
+            CheckOutcome::Skipped
         }
         Check::Passed => {
             tracing::info!(connection = %name, kind = %kind, endpoint = %endpoint, attempts, duration = %duration, "connection check passed");
-            Outcome::Passed
+            CheckOutcome::Passed
         }
         Check::Failed(class, detail) => {
             let cause = if class == Class::Other && !detail.is_empty() {
@@ -1076,7 +1080,7 @@ pub fn log_verdict(name: &str, target: &Target, verdict: &Verdict, elapsed: Dura
                 class.cause().to_owned()
             };
             tracing::warn!(connection = %name, kind = %kind, endpoint = %endpoint, attempts, duration = %duration, error = %class.word(), cause, "connection check failed");
-            Outcome::Failed
+            CheckOutcome::Failed
         }
     }
 }
@@ -1088,8 +1092,8 @@ pub fn log_verdict(name: &str, target: &Target, verdict: &Verdict, elapsed: Dura
 /// ```
 /// use std::time::Duration;
 ///
-/// use semaffore_core::poll::{Awaited, Check, Checked, Tally, Target, TimerWaiter, run_check};
-/// use semaffore_core::source::BoxFuture;
+/// use semaffore_core::{Awaited, Check, Checked, CheckTally, Target, TimerWaiter, run_check};
+/// use semaffore_core::BoxFuture;
 /// use tokio::sync::watch;
 ///
 /// struct Up;
@@ -1115,7 +1119,7 @@ pub fn log_verdict(name: &str, target: &Target, verdict: &Verdict, elapsed: Dura
 ///     bound: Duration::from_secs(5),
 /// };
 /// let (_stopper, stop) = watch::channel(false);
-/// run_check(checked, &TimerWaiter, stop, &Tally::new(1)).await;
+/// run_check(checked, &TimerWaiter, stop, &CheckTally::new(1)).await;
 /// # });
 /// ```
 pub struct Checked<'a> {
@@ -1137,7 +1141,7 @@ pub async fn run_check(
     checked: Checked<'_>,
     waiter: &dyn Waiter,
     mut stop: watch::Receiver<bool>,
-    tally: &Tally,
+    tally: &CheckTally,
 ) {
     let Checked { name, store, bound } = checked;
     let began = tokio::time::Instant::now();

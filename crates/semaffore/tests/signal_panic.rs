@@ -6,9 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use semaffore::signals::{Drain, StopSignals, spawn_signals};
-use semaffore_core::poll::Waiter;
-use semaffore_core::source::BoxFuture;
-use semaffore_core::state::Status;
+use semaffore_core::{BoxFuture, Status, Waiter};
 use semaffore_testhelpers::{capture_logs, scaled};
 use tokio::sync::{mpsc, watch};
 

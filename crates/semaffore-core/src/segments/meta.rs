@@ -12,10 +12,13 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
 use super::{
-    Class, DEFAULT_VERSION_INTERVAL, FileId, HeldSet, MetaRead, PassLine, PassLines, SdkMeta,
-    Segments, SnapshotVersion, StoreCheck, StoreError, WatchRead, bump, lock,
+    DEFAULT_VERSION_INTERVAL, FileId, HeldSet, MetaRead, PassLines, SdkMeta, Segments,
+    SnapshotVersion, StoreCheck, StoreError, WatchRead, bump, lock,
 };
-use crate::trace::{Attr, BackgroundSpan, Component, SharedTracer};
+use crate::{
+    PassLine, ReadClass,
+    trace::{Attr, BackgroundSpan, Component, SharedTracer},
+};
 
 /// How soon a snapshot that never loaded is read again (semaphore `firstPollSpread`).
 const UNLOADED_RETRY: Duration = Duration::from_secs(1);
@@ -242,7 +245,7 @@ impl ConnState {
     }
 }
 
-/// The [`ConnState`] of every connection, by name.
+/// The state of every connection, by name.
 ///
 /// Cloning shares it: the bootstrap wiring makes one and hands it to the [`super::SegmentSetup`], so every flag set sees
 /// the same state and a reload keeps it. The bootstrap file is read once, so a connection lives as long as the relay.
@@ -263,7 +266,7 @@ impl ConnStates {
     /// one reader.
     ///
     /// ```
-    /// use semaffore_core::segments::ConnStates;
+    /// use semaffore_core::ConnStates;
     ///
     /// let states = ConnStates::default();
     /// let _next_load = states.members_installed();
@@ -386,7 +389,7 @@ pub(super) struct Watch {
     /// `metaErr`: the text of the metadata failure told last (`failureNote`).
     meta_text: Option<String>,
     /// `lastClass`: the class of the failure told last for each snapshot segment.
-    pub(super) classes: HashMap<String, Class>,
+    pub(super) classes: HashMap<String, ReadClass>,
 }
 
 /// What one tick decided for a snapshot segment.
@@ -414,7 +417,7 @@ struct TickReport<'a> {
     connection: &'a str,
     version_failure: Option<(usize, String)>,
     meta: MetaOutcome,
-    outcomes: &'a [(String, Option<Class>)],
+    outcomes: &'a [(String, Option<ReadClass>)],
 }
 
 /// Inputs to [`Segments::apply_metas`] for one connection's metadata read.
@@ -452,7 +455,7 @@ pub(super) fn segment_span(
 }
 
 impl Segments {
-    /// What the segments of a connection follow, and how often (see [`Plan`]). Every snapshot segment counts: with a
+    /// What the segments of a connection follow, and how often. Every snapshot segment counts: with a
     /// declared key its interval, otherwise the default (`bindObject`).
     #[must_use]
     pub fn watch_plan(&self, connection: &str) -> Plan {
@@ -726,7 +729,7 @@ impl Segments {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use semaffore_core::segments::{Due, PassLines, Segments, SystemTicker};
+    /// use semaffore_core::{Due, PassLines, Segments, SystemTicker};
     ///
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// let mut lines = PassLines::default();
@@ -926,7 +929,7 @@ impl Segments {
         if let Some(span) = version_span {
             span.finish(lookup_failed > 0);
         }
-        let mut outcomes: Vec<(String, Option<Class>)> = Vec::new();
+        let mut outcomes: Vec<(String, Option<ReadClass>)> = Vec::new();
         let snapshot_failed = if versions && due.snapshots {
             self.refresh_snapshots(connection, &mut results, &mut outcomes)
                 .await
@@ -953,7 +956,7 @@ impl Segments {
         &self,
         connection: &str,
         results: &mut HashMap<&str, Result<Option<String>, StoreError>>,
-        outcomes: &mut Vec<(String, Option<Class>)>,
+        outcomes: &mut Vec<(String, Option<ReadClass>)>,
     ) -> usize {
         let mut failed = 0_usize;
         let mut names: Vec<&String> = self
@@ -981,18 +984,18 @@ impl Segments {
             }
             let class = match self.decide(name, snap, read) {
                 Refresh::Current => None,
-                Refresh::Failed => Some(Class::Version),
+                Refresh::Failed => Some(ReadClass::Version),
                 Refresh::Pull(token) => {
                     self.load_snapshot(snap, token)
                         .await
                         .err()
                         .map(|error| match error {
-                            StoreError::WrongType => Class::Set,
+                            StoreError::WrongType => ReadClass::Set,
                             StoreError::Unavailable
                             | StoreError::Unreached(_)
                             | StoreError::Timeout
                             | StoreError::ReadOnly
-                            | StoreError::Protocol => Class::Read,
+                            | StoreError::Protocol => ReadClass::Read,
                         })
                 }
             };
@@ -1005,7 +1008,7 @@ impl Segments {
                 failed = failed.saturating_add(1);
             }
             snap.broken
-                .store(class == Some(Class::Set), Ordering::Release);
+                .store(class == Some(ReadClass::Set), Ordering::Release);
             snap.failing.store(class.is_some(), Ordering::Release);
             self.refreshed(connection, name, snap, class.is_none());
             outcomes.push((name.clone(), class));
@@ -1465,7 +1468,7 @@ impl Segments {
     ///
     /// ```
     /// use std::sync::Arc;
-    /// use semaffore_core::segments::{Segments, SystemTicker};
+    /// use semaffore_core::{Segments, SystemTicker};
     ///
     /// let segments = Segments::new(Arc::new(SystemTicker::start()), 256);
     /// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {

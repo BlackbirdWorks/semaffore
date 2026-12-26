@@ -3,21 +3,21 @@
 //! semaphore applies `flagSets.sources`, the `flags` block and `auth.adminKeys` in place. This relay has no admin API;
 //! the places are handed to the lanes of the poll loop, everything else that differs waits for a restart.
 
-use semaffore_core::secret::Lookup;
+use semaffore_core::Lookup;
 use std::path::Path;
 use std::sync::Arc;
 
 use jiff::Timestamp;
 use semaffore_config::{Bootstrap, ConfigError, FlagSets, IgnoredKey, Overrides};
-use semaffore_core::guard::{guarded, guarded_call};
-use semaffore_core::loader::ReloadedPlaces;
-use semaffore_core::state::{Registry, Status};
+use semaffore_core::{Registry, ReloadedPlaces, Status, guarded, guarded_call};
 use semaffore_eval::Clock;
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 
-use crate::app::RunError;
-use crate::wire::{WireError, bootstrap_reads_flags_from, places};
+use crate::{
+    app::RunError,
+    wire::{WireError, bootstrap_reads_flags_from, places},
+};
 
 /// What a file that could be read and checked changes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,8 +83,8 @@ impl Reloader {
     /// use semaffore::app::WallClock;
     /// use semaffore::reload::{ReloadFile, ReloadTarget, Reloader};
     /// use semaffore_config::{Bootstrap, Overrides};
-    /// use semaffore_core::loader::ReloadedPlaces;
-    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_core::ReloadedPlaces;
+    /// use semaffore_core::{Registry, Status};
     /// use tokio::sync::watch;
     ///
     /// # async fn run(running: Bootstrap, started: ReloadedPlaces) {

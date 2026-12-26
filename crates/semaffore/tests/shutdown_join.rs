@@ -9,10 +9,9 @@ use std::time::Duration;
 use semaffore::app::{
     RunError, TELEMETRY_BOUND, cut_by_hard_stop, end_run, join_bounded, spawn_flusher, stop_tasks,
 };
-use semaffore_core::flush::{FlushSettings, Flusher};
-use semaffore_core::poll::Waiter;
-use semaffore_core::source::BoxFuture;
-use semaffore_core::usage::{UsageError, UsageLedger, UsageRecord, UsageSink};
+use semaffore_core::{
+    BoxFuture, FlushSettings, Flusher, UsageError, UsageLedger, UsageRecord, UsageSink, Waiter,
+};
 use semaffore_testhelpers::ManualWaiter;
 use tokio::sync::{Notify, watch};
 

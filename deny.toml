@@ -31,7 +31,7 @@ ignore = true
 
 [bans]
 # The official AWS SDK pulls second versions of three crates (syn 2 for its macros; digest and crypto-common 0.10 through
-# crc-fast); the list is short and stable, so it is explicit. Every other crate stays at one version.
+# crc-fast); the list is short and stable, so it is explicit. No other crate is skipped.
 # Outside that list about 30 crate names are in Cargo.lock in more than one version, pulled by GLIDE (valkey-glide /
 # glide-core) and other dependencies (base64, getrandom, itertools, ...); like clippy `multiple_crate_versions` this is a
 # warning, never an error.

@@ -2,13 +2,10 @@
 
 use futures::{FutureExt, StreamExt};
 use glide::{GlideError, PipelineExt, PipelineOptions, ValkeyValue, pipe};
-use semaffore_core::calls;
-use semaffore_core::segments::{
-    Command, DialState, InitError, MetaRead, Reply, SpanNames, Store, StoreError, WatchRead,
-    client_span, sent_span,
+use semaffore_core::{
+    Attr, BoxFuture, CallTimer, Child, Command, DialState, InitError, MetaRead, Reply, SpanKind,
+    SpanNames, Store, StoreError, TimedCall, Trace, WatchRead, client_span, sent_span,
 };
-use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::{Attr, Child, SpanKind, Trace};
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -16,18 +13,21 @@ use std::time::Duration;
 use tokio::time::Instant;
 use tokio::time::error::Elapsed;
 
-use super::errors::{classify, is_no_primary, is_transaction_denied};
-use super::slots::slot_of;
 use super::{
     Client, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY, REVIVE_AFTER_FAILURES, REVIVE_GAP,
-    Reviving, SCAN_COUNT, Sent, Shard, Shards, TIMED_OUT, ValkeyStore, Via, backoff, unanswered,
+    Reviving, SCAN_COUNT, Sent, Shard, Shards, TIMED_OUT, ValkeyStore, Via, backoff,
+    errors::{classify, is_no_primary},
+    slots::slot_of,
+    unanswered,
 };
-use crate::connector;
-use crate::reply::{META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version};
+use crate::{
+    connector,
+    reply::{META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version},
+};
 
 /// One call to the store, told when it ends. A call that its bound drops ends as failed.
 struct Timed<'a> {
-    timer: &'a dyn calls::CallTimer,
+    timer: &'a dyn CallTimer,
     /// On the clock of the timer.
     started: Duration,
     failed: bool,
@@ -37,7 +37,7 @@ impl Drop for Timed<'_> {
     fn drop(&mut self) {
         let failed = self.failed;
         let took = self.timer.now().saturating_sub(self.started);
-        self.timer.ran(&calls::Call::Command { failed }, took);
+        self.timer.ran(&TimedCall::Command { failed }, took);
     }
 }
 
@@ -233,7 +233,9 @@ impl ValkeyStore {
             }
             // a user that may not run MULTI or EXEC, when `atomic` was not set: the call runs again without a
             // transaction (this once; the next calls go out plain), so that no evaluation fails for it
-            Ok(Err(err)) if transaction && !self.tx.explicit && is_transaction_denied(&err) => {
+            Ok(Err(err))
+                if transaction && !self.tx.explicit && Failure::is_transaction_denied(&err) =>
+            {
                 call.failed(FAILED, "the transaction commands are not allowed");
                 drop(call);
                 self.tx.disable(&self.name);
@@ -671,7 +673,7 @@ impl Store for ValkeyStore {
         self.revival.succeeded.load(Ordering::Acquire)
     }
 
-    fn declare(&self, plan: &semaffore_core::segments::ProbePlan) {
+    fn declare(&self, plan: &semaffore_core::ProbePlan) {
         self.plan.store(Some(Arc::new(plan.clone())));
     }
 
@@ -681,7 +683,7 @@ impl Store for ValkeyStore {
 
     fn init<'a>(
         &'a self,
-        plan: &'a semaffore_core::segments::ProbePlan,
+        plan: &'a semaffore_core::ProbePlan,
     ) -> BoxFuture<'a, Option<Result<(), InitError>>> {
         Box::pin(self.init_plan(plan))
     }

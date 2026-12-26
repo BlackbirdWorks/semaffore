@@ -21,13 +21,10 @@ use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData};
 use opentelemetry_sdk::metrics::{InMemoryMetricExporter, PeriodicReader, SdkMeterProvider};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use semaffore::streaming::tick_once;
-use semaffore_core::changes::{ChangeFeed, Transport};
-use semaffore_core::scheduled::Schedule;
-use semaffore_core::segments::{Command, MetaRead, Reply, StoreError};
-use semaffore_core::source::{BoxFuture, Object, ObjectInfo, SourceError};
-use semaffore_core::state::Registry;
-use semaffore_core::state::Snapshot;
-use semaffore_core::trace::{Component, SharedTracer, SpanEnd};
+use semaffore_core::{
+    BoxFuture, ChangeFeed, Command, Component, MetaRead, Object, ObjectInfo, Registry, Reply,
+    ScheduleTicks, SharedTracer, Snapshot, SourceError, SpanEnd, StoreError, Transport,
+};
 use semaffore_http::Traced;
 use semaffore_http::{DEFAULT_DRAIN, ListenLimits, serve_any};
 use semaffore_otel::{OtelTracer, Settings, Variables};
@@ -276,7 +273,7 @@ const PANIC_ROUTE_KEY: &str = "cGFuaWMtcm91dGUta2V5";
 
 #[tokio::test]
 async fn a_panicking_route_is_a_500_and_its_span_ends_with_an_error() {
-    use semaffore_core::state::Status as Readiness;
+    use semaffore_core::Status as Readiness;
     use semaffore_http::{AppState, MainService, Settings as HttpSettings};
 
     let exporter = InMemorySpanExporter::default();
@@ -610,7 +607,7 @@ async fn the_host_header_is_split_without_brackets() {
 
 struct HangingSegmentStore;
 
-impl semaffore_core::segments::Store for HangingSegmentStore {
+impl semaffore_core::Store for HangingSegmentStore {
     fn round_trip<'a>(
         &'a self,
         _: &'a [Command],
@@ -670,7 +667,7 @@ fn assert_segment_span(span: &SpanData, want_name: &str, want_error: bool) {
 }
 
 async fn run_one_meta_pass(registry: Arc<Registry>, tracer: SharedTracer) {
-    use semaffore_core::poll::{MetaWatch, run_meta_watch};
+    use semaffore_core::{MetaWatch, run_meta_watch};
     use semaffore_testhelpers::{ManualWaiter, Passes};
     use std::time::Duration;
 
@@ -711,8 +708,8 @@ async fn run_one_meta_pass(registry: Arc<Registry>, tracer: SharedTracer) {
 /// a root span with exact attributes, no segment name or member ID, and error status only on store failure.
 #[tokio::test]
 async fn segment_background_spans_are_roots_with_connection_attribute() {
-    use semaffore_core::segments::{ConnStates, Due, SegmentSetup, Store};
-    use semaffore_core::state::{SegmentsHandle, Snapshot};
+    use semaffore_core::{ConnStates, Due, SegmentSetup, Store};
+    use semaffore_core::{SegmentsHandle, Snapshot};
     use semaffore_eval::Queries;
     use semaffore_testhelpers::{ManualTicker, MemoryStore};
     use std::collections::BTreeMap;
@@ -734,13 +731,13 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
     let shared_store: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     let setup = SegmentSetup {
         states: ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("audiences".to_owned(), shared_store)]),
         prefixes: BTreeMap::new(),
         clock: Arc::<ManualTicker>::clone(&clock),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n\
          - {name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver-snap, interval: 1s}}\n\
@@ -785,7 +782,7 @@ async fn segment_background_spans_are_roots_with_connection_attribute() {
 /// Port of Go `TestRunVersions_BackgroundSpans_CutIsNoError`: dropping an in-flight segment refresh ends without error.
 #[tokio::test]
 async fn segment_background_span_cut_by_shutdown_is_no_error() {
-    use semaffore_core::segments::{ConnStates, Due, SegmentSetup, Store};
+    use semaffore_core::{ConnStates, Due, SegmentSetup, Store};
     use semaffore_testhelpers::ManualTicker;
     use std::collections::BTreeMap;
 
@@ -797,13 +794,13 @@ async fn segment_background_span_cut_by_shutdown_is_no_error() {
     let hung: Arc<dyn Store> = Arc::new(HangingSegmentStore);
     let setup = SegmentSetup {
         states: ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("audiences".to_owned(), hung)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n  - {name: secret-seg, connection: audiences, mode: snapshot, version: {key: ver, interval: 1s}}\n"))
     .unwrap();
@@ -826,7 +823,7 @@ async fn segment_background_span_cut_by_shutdown_is_no_error() {
 /// and no phantom `segments version check` span while backed off.
 #[tokio::test]
 async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off() {
-    use semaffore_core::segments::{ConnStates, Due, MetaRead, SegmentSetup, Store, meta_key};
+    use semaffore_core::{ConnStates, Due, MetaRead, SegmentSetup, Store, meta_key};
     use semaffore_testhelpers::{ManualTicker, MemoryStore};
     use std::collections::BTreeMap;
 
@@ -840,13 +837,13 @@ async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off()
     let shared_store: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
     let setup = SegmentSetup {
         states: ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("audiences".to_owned(), shared_store)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file("segments:\n  - {name: secret-look, connection: audiences, mode: lookup, lru: {hold: false}}\n"))
     .unwrap();
@@ -868,7 +865,7 @@ async fn denied_lookup_metadata_emits_no_phantom_version_span_while_backed_off()
 struct SilentStore;
 
 #[cfg(test)]
-impl semaffore_core::segments::Store for SilentStore {
+impl semaffore_core::Store for SilentStore {
     fn round_trip<'a>(
         &'a self,
         _commands: &'a [Command],
@@ -903,7 +900,7 @@ impl semaffore_core::segments::Store for SilentStore {
 struct Elapsed;
 
 #[cfg(test)]
-impl semaffore_core::poll::Waiter for Elapsed {
+impl semaffore_core::Waiter for Elapsed {
     fn wait(&self, _delay: std::time::Duration) -> BoxFuture<'_, ()> {
         Box::pin(async {})
     }
@@ -911,7 +908,7 @@ impl semaffore_core::poll::Waiter for Elapsed {
 
 #[tokio::test]
 async fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore() {
-    use semaffore_core::segments::{CallBound, ConnStates, SegmentSetup, Store};
+    use semaffore_core::{CallBound, ConnStates, SegmentSetup, Store};
     use semaffore_testhelpers::ManualTicker;
 
     let (_app, exporter, tracer) = app(false, &[]);
@@ -925,7 +922,7 @@ async fn the_lookup_span_of_a_call_over_its_bound_says_timeout_as_in_semaphore()
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let document = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
         "segments:\n  - {name: s, connection: audiences, mode: lookup, lru: {hold: false}}\n",
@@ -973,13 +970,13 @@ async fn one_set_parts(dir: &std::path::Path) -> semaffore::wire::Parts {
         .unwrap()
 }
 
-async fn one_set_loader(dir: &std::path::Path) -> semaffore_core::loader::Loader {
+async fn one_set_loader(dir: &std::path::Path) -> semaffore_core::Loader {
     let parts = one_set_parts(dir).await;
-    semaffore_core::loader::Loader::new(
+    semaffore_core::Loader::new(
         parts.loader,
         parts.sources,
         Arc::new(Registry::new()),
-        Arc::new(semaffore_core::state::Status::new()),
+        Arc::new(semaffore_core::Status::new()),
     )
 }
 
@@ -1014,7 +1011,7 @@ async fn the_poll_span_counts_what_was_listed_and_what_changed() {
 /// A source whose listing never answers; it says when it was asked.
 struct Hanging(Arc<tokio::sync::Notify>);
 
-impl semaffore_core::source::Source for Hanging {
+impl semaffore_core::Source for Hanging {
     fn list<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         self.0.notify_one();
         Box::pin(std::future::pending())
@@ -1036,11 +1033,11 @@ async fn a_pass_that_is_cut_has_the_cancelled_result() {
         .sources
         .insert("one".to_owned(), Arc::new(Hanging(Arc::clone(&asked))));
     let mut loader = semaffore_testhelpers::Steps::new(
-        semaffore_core::loader::Loader::new(
+        semaffore_core::Loader::new(
             parts.loader,
             parts.sources,
             Arc::new(Registry::new()),
-            Arc::new(semaffore_core::state::Status::new()),
+            Arc::new(semaffore_core::Status::new()),
         )
         .with_tracer(Arc::new(OtelTracer::with_simple_exporter(
             &settings(false, &[]),
@@ -1064,7 +1061,7 @@ async fn a_pass_that_is_cut_has_the_cancelled_result() {
 /// Semaphore `lane.endPass` of a pass abandoned at its bound (`lane.readPass`): the result is `failed`, an error.
 #[tokio::test]
 async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
-    use semaffore_core::poll::{PollSettings, Waiter};
+    use semaffore_core::{PollSettings, Waiter};
     use semaffore_testhelpers::{ManualWaiter, wait_until};
     use std::time::Duration;
 
@@ -1075,11 +1072,11 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
     parts
         .sources
         .insert("one".to_owned(), Arc::new(Hanging(Arc::clone(&asked))));
-    let loader = semaffore_core::loader::Loader::new(
+    let loader = semaffore_core::Loader::new(
         parts.loader,
         parts.sources,
         Arc::new(Registry::new()),
-        Arc::new(semaffore_core::state::Status::new()),
+        Arc::new(semaffore_core::Status::new()),
     )
     .with_tracer(Arc::new(OtelTracer::with_simple_exporter(
         &settings(false, &[]),
@@ -1088,12 +1085,12 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
     let (schedule, bound) = (Arc::new(ManualWaiter::new()), Arc::new(ManualWaiter::new()));
     let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (schedule, Arc::<ManualWaiter>::clone(&bound));
     let (stop, stopped) = tokio::sync::watch::channel(false);
-    let lanes = tokio::spawn(semaffore_core::supervisor::run_lanes(
+    let lanes = tokio::spawn(semaffore_core::run_lanes(
         loader,
-        semaffore_core::supervisor::Schedule {
+        semaffore_core::Schedule {
             settings: PollSettings::default(),
             waits,
-            spread: semaffore_core::poll::Spread::new(1),
+            spread: semaffore_core::Spread::new(1),
         },
         stopped,
         None,
@@ -1122,9 +1119,9 @@ async fn a_pass_abandoned_at_its_bound_is_a_failed_pass() {
 /// apart from its requests, so their leaving is no failure of it.
 #[tokio::test]
 async fn a_check_whose_request_goes_away_is_not_a_failed_span() {
-    use semaffore_core::poll::Waiter;
-    use semaffore_core::ratelimit::{Elapsed, Monotonic};
-    use semaffore_core::refresh::{BoundedCheck, ConfigCheck, Places};
+    use semaffore_core::Waiter;
+    use semaffore_core::{BoundedCheck, ConfigCheck, Places};
+    use semaffore_core::{Elapsed, Monotonic};
     use semaffore_testhelpers::{ManualWaiter, wait_until};
     use std::time::Duration;
 
@@ -1176,7 +1173,7 @@ async fn a_check_whose_request_goes_away_is_not_a_failed_span() {
 /// Semaphore `segBinding.probe`: the check of the store is background work of its own, until it passes.
 #[tokio::test]
 async fn the_store_check_has_a_root_span_until_it_passes() {
-    use semaffore_core::segments::{ConnStates, InitError, SegmentSetup, Store};
+    use semaffore_core::{ConnStates, InitError, SegmentSetup, Store};
     use semaffore_testhelpers::{ManualTicker, MemoryStore};
     use std::collections::BTreeMap;
 
@@ -1195,13 +1192,13 @@ async fn the_store_check_has_a_root_span_until_it_passes() {
     let shared: Arc<dyn Store> = store;
     let setup = SegmentSetup {
         states: ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("audiences".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
         "segments:\n  - {name: secret-seg, connection: audiences, mode: lookup}\n",
@@ -1223,9 +1220,9 @@ async fn the_store_check_has_a_root_span_until_it_passes() {
 /// request still waits for it.
 #[tokio::test]
 async fn a_check_that_is_cut_is_one_failed_span() {
-    use semaffore_core::poll::Waiter;
-    use semaffore_core::ratelimit::{Elapsed, Monotonic};
-    use semaffore_core::refresh::{BoundedCheck, ConfigCheck, Places};
+    use semaffore_core::Waiter;
+    use semaffore_core::{BoundedCheck, ConfigCheck, Places};
+    use semaffore_core::{Elapsed, Monotonic};
     use semaffore_testhelpers::{ManualWaiter, wait_until};
     use std::time::Duration;
 
@@ -1278,11 +1275,11 @@ async fn a_check_that_is_cut_is_one_failed_span() {
 /// request, and the pass it asks for is a root span linked to the check.
 #[tokio::test]
 async fn a_check_links_its_request_and_the_pass_links_the_check() {
-    use semaffore_core::poll::Waiter;
-    use semaffore_core::poll::{PollSettings, Polling, Spread, run_refreshable};
-    use semaffore_core::ratelimit::{Elapsed, Monotonic};
-    use semaffore_core::refresh::{BoundedCheck, ConfigCheck, Places};
-    use semaffore_core::trace::SpanLink;
+    use semaffore_core::SpanLink;
+    use semaffore_core::Waiter;
+    use semaffore_core::{BoundedCheck, ConfigCheck, Places};
+    use semaffore_core::{Elapsed, Monotonic};
+    use semaffore_core::{PollSettings, Polling, Spread, run_refreshable};
     use semaffore_testhelpers::{ManualWaiter, wait_until};
     use std::time::Duration;
 
@@ -1369,11 +1366,11 @@ async fn a_check_links_its_request_and_the_pass_links_the_check() {
 /// for the end of the place's interval links nothing, and the pass the check asks for links it.
 #[tokio::test]
 async fn a_scheduled_pass_does_not_take_the_link_of_a_check_that_waits_for_its_turn() {
-    use semaffore_core::poll::Waiter;
-    use semaffore_core::poll::{PollSettings, Polling, Spread, run_refreshable};
-    use semaffore_core::ratelimit::{Elapsed, Monotonic};
-    use semaffore_core::refresh::{BoundedCheck, ConfigCheck, Places};
-    use semaffore_core::trace::SpanLink;
+    use semaffore_core::SpanLink;
+    use semaffore_core::Waiter;
+    use semaffore_core::{BoundedCheck, ConfigCheck, Places};
+    use semaffore_core::{Elapsed, Monotonic};
+    use semaffore_core::{PollSettings, Polling, Spread, run_refreshable};
     use semaffore_testhelpers::{ManualWaiter, wait_until};
     use std::time::Duration;
 
@@ -1582,7 +1579,7 @@ async fn a_schedule_tick_has_a_root_span_only_when_it_found_a_change() {
     registry.tell_changes(Arc::<ChangeFeed>::clone(&feed));
     registry.store(Snapshot::new(vec![set]));
     let _lane = feed.subscribe(Transport::Sse);
-    let mut schedule = Schedule::default();
+    let mut schedule = ScheduleTicks::default();
     let mut tick = |at: &str| {
         let now = at.parse().expect("time");
         tick_once(&mut schedule, &registry, now, Some(&tracer));

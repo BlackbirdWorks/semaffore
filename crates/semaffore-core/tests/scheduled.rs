@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use semaffore_config::ApiKey;
-use semaffore_core::changes::{ChangeFeed, ChangeLane, Transport};
-use semaffore_core::scheduled::{Schedule, stamp_of};
-use semaffore_core::state::{FlagMap, FlagSetState, Registry, Snapshot};
+use semaffore_core::{
+    ChangeFeed, ChangeLane, FlagMap, FlagSetState, Registry, ScheduleTicks, Snapshot, Transport,
+    stamp_of,
+};
 use semaffore_eval::{PreparedFlag, Queries};
 
 const FLAGS: &str = "
@@ -69,7 +70,7 @@ fn at(text: &str) -> Result<Timestamp, jiff::Error> {
 async fn each_border_passed_since_the_tick_before_is_one_change()
 -> Result<(), Box<dyn std::error::Error>> {
     let (registry, _feed, mut lane) = rig()?;
-    let mut schedule = Schedule::default();
+    let mut schedule = ScheduleTicks::default();
     let steps: [(&str, &str, &[&str]); 10] = [
         ("the first tick only records its time", "10:00:00", &[]),
         (
@@ -116,7 +117,7 @@ async fn each_border_passed_since_the_tick_before_is_one_change()
 fn a_tick_with_nobody_listening_tells_nothing() -> Result<(), Box<dyn std::error::Error>> {
     let (registry, _feed, lane) = rig()?;
     drop(lane);
-    let mut schedule = Schedule::default();
+    let mut schedule = ScheduleTicks::default();
     schedule.tick(&registry, at("10:00:00")?);
     assert_eq!(schedule.tick(&registry, at("14:00:00")?), 0);
     Ok(())
@@ -208,7 +209,7 @@ async fn every_flag_set_with_a_due_date_gets_one_change() -> Result<(), Box<dyn 
         while lane.waiting() > 0 {
             lane.next().await;
         }
-        let mut schedule = Schedule::default();
+        let mut schedule = ScheduleTicks::default();
         schedule.tick(&registry, at("11:59:00")?);
         assert_eq!(
             schedule.tick(&registry, at("12:00:00")?),
@@ -231,7 +232,7 @@ async fn every_flag_set_with_a_due_date_gets_one_change() -> Result<(), Box<dyn 
 async fn a_swap_and_a_step_in_one_window_are_one_change() -> Result<(), Box<dyn std::error::Error>>
 {
     let (registry, _feed, mut lane) = rig()?;
-    let mut schedule = Schedule::default();
+    let mut schedule = ScheduleTicks::default();
     schedule.tick(&registry, at("11:59:00")?);
     let mut next = set()?;
     let mut flags = FlagMap::clone(&next.flags);
@@ -257,7 +258,7 @@ async fn ticks_that_waited_are_one_update_although_the_flag_is_as_before()
         ("one tick", &["10:00:00", "14:00:00"][..], false),
         ("two", &["10:00:00", "11:00:00", "14:00:00"], true),
     ] {
-        let mut schedule = Schedule::default();
+        let mut schedule = ScheduleTicks::default();
         for now in ticks {
             schedule.tick(&registry, at(now)?);
         }
@@ -358,11 +359,11 @@ async fn flag_sets_that_step_at_once_are_told_once_each() -> Result<(), Box<dyn 
         (
             "a public one is told by its name and as public",
             vec![("pub", None)],
-            named(&["pub", semaffore_core::state::PUBLIC_NAME]),
+            named(&["pub", semaffore_core::PUBLIC_NAME]),
         ),
     ] {
         let (registry, _feed, mut lane) = serve(&flags, &sets)?;
-        let mut schedule = Schedule::default();
+        let mut schedule = ScheduleTicks::default();
         for (name, now, told) in [
             ("the first tick", "11:59:00", &[][..]),
             ("the date", "12:00:00", &want[..]),
@@ -388,12 +389,12 @@ async fn flag_sets_that_step_at_once_are_told_once_each() -> Result<(), Box<dyn 
 async fn a_step_of_a_segment_flag_is_shown_as_stored() -> Result<(), Box<dyn std::error::Error>> {
     const SEGMENT: &str = "seg:\n  variations: {a: 1, b: 2}\n  targeting:\n    - {name: members, query: 'targetingKey in segment(\"crowd\")', variation: a}\n  defaultRule: {variation: a}\n  version: stored\n  metadata: {origin: stored}\n  trackEvents: true\n  scheduledRollout:\n    - date: 2030-01-01T12:00:00Z\n      defaultRule: {variation: b}\n      version: stepped\n      metadata: {origin: stepped}\n      trackEvents: false\n";
     let (registry, _feed, mut lane) = serve(SEGMENT, &[("a", Some("a"))])?;
-    let mut schedule = Schedule::default();
+    let mut schedule = ScheduleTicks::default();
     assert_eq!(schedule.tick(&registry, at("10:00:00")?), 0);
     assert_eq!(schedule.tick(&registry, at("12:00:00")?), 1);
     let change = lane.next().await.ok_or("closed")?;
     let update = change.difference.updated.get("seg").ok_or("no update")?;
-    let shown = semaffore_core::inprocess::InProcess::default();
+    let shown = semaffore_core::InProcess::default();
     for (side, told) in [("before", &update.before), ("after", &update.after)] {
         let text = String::from_utf8(told.definition("seg", &shown)?)?;
         for wanted in [
@@ -416,9 +417,7 @@ fn utc(text: &str) -> Result<Timestamp, jiff::Error> {
 }
 
 /// The one change that waits, with no other behind it.
-async fn the_change(
-    lane: &mut ChangeLane,
-) -> Result<semaffore_core::changes::Change, &'static str> {
+async fn the_change(lane: &mut ChangeLane) -> Result<semaffore_core::Change, &'static str> {
     assert_eq!(lane.waiting(), 1, "one change, not several");
     lane.next().await.ok_or("closed")
 }
@@ -434,7 +433,7 @@ async fn two_ticks_keep_the_later_stamp() -> Result<(), Box<dyn std::error::Erro
         let extra =
             format!("{flags}extra:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n");
         let (registry, _feed, mut lane) = serve(&flags, &[("a", Some("a"))])?;
-        let mut schedule = Schedule::default();
+        let mut schedule = ScheduleTicks::default();
         let day = |time: &str| utc(&format!("{year}-01-{time}Z"));
         assert_eq!(schedule.tick(&registry, day("01T11:00:00")?), 0);
         assert_eq!(schedule.tick(&registry, day("01T12:30:00")?), 1, "{year}");
@@ -458,7 +457,7 @@ async fn two_ticks_keep_the_later_stamp() -> Result<(), Box<dyn std::error::Erro
 async fn a_first_tick_after_elapsed_dates_tells_nothing() -> Result<(), Box<dyn std::error::Error>>
 {
     let (registry, _feed, mut lane) = rig()?;
-    let mut schedule = Schedule::default();
+    let mut schedule = ScheduleTicks::default();
     assert_eq!(schedule.tick(&registry, at("12:30:00")?), 0);
     assert_eq!(lane.waiting(), 0);
     assert_eq!(schedule.tick(&registry, at("13:00:00.000000001")?), 1);
@@ -479,7 +478,7 @@ async fn a_new_definition_of_the_stepped_flag_is_one_change_with_the_step()
             )
         };
         let (registry, _feed, mut lane) = serve(&flags("a"), &[("a", Some("a"))])?;
-        let mut schedule = Schedule::default();
+        let mut schedule = ScheduleTicks::default();
         let day = |time: &str| utc(&format!("{year}-01-01T{time}Z"));
         assert_eq!(schedule.tick(&registry, day("11:59:00")?), 0);
         assert_eq!(schedule.tick(&registry, day("12:30:00")?), 1, "{year}");
@@ -489,7 +488,7 @@ async fn a_new_definition_of_the_stepped_flag_is_one_change_with_the_step()
         let updated = &change.difference.updated;
         assert_eq!(updated.keys().collect::<Vec<_>>(), ["s"], "{year}");
         let before = updated.get("s").ok_or("no update")?;
-        let shown = semaffore_core::inprocess::InProcess::default();
+        let shown = semaffore_core::InProcess::default();
         let before = String::from_utf8(before.before.definition("s", &shown)?)?;
         assert!(
             before.contains(r#""defaultRule":{"variation":"a"}"#),

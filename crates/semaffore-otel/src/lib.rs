@@ -249,7 +249,7 @@ pub type SignalShutdown = Option<Result<(), ShutdownError>>;
 ///
 /// ```
 /// use std::time::Duration;
-/// use semaffore_core::ratelimit::Monotonic;
+/// use semaffore_core::Monotonic;
 /// use semaffore_otel::shutdown_pair;
 ///
 /// let clock = Monotonic::start();
@@ -267,7 +267,7 @@ pub fn shutdown_pair<T, M>(
     traces: Option<T>,
     metrics: Option<M>,
     bound: std::time::Duration,
-    clock: &dyn semaffore_core::ratelimit::Elapsed,
+    clock: &dyn semaffore_core::Elapsed,
 ) -> (SignalShutdown, SignalShutdown)
 where
     T: FnOnce(std::time::Duration) -> Result<(), ShutdownError>,
@@ -290,8 +290,8 @@ where
 /// # rt.block_on(async {
 /// use std::sync::Arc;
 /// use std::time::Duration;
-/// use semaffore_core::poll::TimerWaiter;
-/// use semaffore_core::ratelimit::Monotonic;
+/// use semaffore_core::TimerWaiter;
+/// use semaffore_core::Monotonic;
 /// use semaffore_otel::{ShutdownOutcome, shutdown_bounded};
 ///
 /// let outcome = shutdown_bounded(
@@ -315,8 +315,8 @@ pub async fn shutdown_bounded(
     traces: Option<std::sync::Arc<OtelTracer>>,
     metrics: Option<RuntimeMetrics>,
     bound: std::time::Duration,
-    clock: std::sync::Arc<dyn semaffore_core::ratelimit::Elapsed>,
-    waiter: &dyn semaffore_core::poll::Waiter,
+    clock: std::sync::Arc<dyn semaffore_core::Elapsed>,
+    waiter: &dyn semaffore_core::Waiter,
 ) -> ShutdownOutcome {
     let (done, ended) = tokio::sync::oneshot::channel();
     let spawned = std::thread::Builder::new()

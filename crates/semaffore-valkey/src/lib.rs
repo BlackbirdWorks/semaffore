@@ -28,9 +28,7 @@ use arc_swap::{ArcSwap, ArcSwapOption};
 pub use glide::ValkeyValue;
 pub use glide::{BackoffStrategy, GlideError, ReadFrom};
 use glide::{GlideClient, GlideClusterClient, ServerCredentials, pipe};
-use semaffore_core::poll::{Class, Waiter};
-use semaffore_core::segments::StoreError;
-use semaffore_core::trace::PassTrace;
+use semaffore_core::{Class, PassTrace, StoreError, Waiter};
 use tokio::time::Instant;
 
 mod connect;
@@ -47,8 +45,7 @@ mod write;
 pub use connect::{DialTracer, GlideOptions, RetryWaiter, ValkeyBuildError};
 pub use dial::{Dial, Roots, SystemRoots};
 pub use errors::{
-    NO_PRIMARY, WriteError, classify, classify_check, classify_write, is_denied, is_malformed,
-    is_no_primary, is_transaction_denied, reply_code,
+    NO_PRIMARY, WriteError, classify, classify_check, classify_write, is_no_primary, reply_code,
 };
 pub use reply::{
     MAX_SCAN_PAGES, META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version,
@@ -163,7 +160,7 @@ pub struct ValkeyStore {
     /// The first address, dialled by the relay itself to tell why a connection cannot be made.
     dial: Option<Dial>,
     /// The commands the segments of the connection need, told by the loader; `None` until a segment uses it.
-    plan: ArcSwapOption<semaffore_core::segments::ProbePlan>,
+    plan: ArcSwapOption<semaffore_core::ProbePlan>,
     /// The connection writes `startup`: its start check ends with the dial.
     eager: bool,
     /// The start check was refused the metadata read; the first read of the metadata takes it (see `take_meta_denial`).
@@ -193,7 +190,7 @@ pub struct ValkeyStore {
     /// Waits between the tries of a reconnect.
     waiter: Arc<dyn Waiter>,
     /// What the connection is, for the text of a failed start.
-    target: semaffore_core::poll::Target,
+    target: semaffore_core::Target,
     up: AtomicBool,
     refused_logged: AtomicBool,
     read_only_refusals: AtomicU64,
@@ -479,10 +476,10 @@ enum Via<'a> {
 /// The commands of the check for a plan, as words, each with the name an error gives it (`probeCommands`). In a
 /// transaction (`lookups_only`) the snapshot reads are left out: they never run in one.
 fn probe_commands(
-    plan: &semaffore_core::segments::ProbePlan,
+    plan: &semaffore_core::ProbePlan,
     lookups_only: bool,
 ) -> Vec<(&'static str, Vec<String>)> {
-    use semaffore_core::segments::{PROBE_ID, SnapshotProbe};
+    use semaffore_core::{PROBE_ID, SnapshotProbe};
     let words = |parts: &[&str]| parts.iter().map(|p| (*p).to_owned()).collect::<Vec<_>>();
     let mut out = Vec::new();
     for (key, checked) in &plan.sets {

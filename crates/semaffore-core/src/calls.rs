@@ -9,13 +9,13 @@ use std::time::Duration;
 /// One call that has ended. Its text is of the configuration or a fixed name, never a key, an id or a path.
 ///
 /// ```
-/// use semaffore_core::calls::Call;
+/// use semaffore_core::TimedCall;
 ///
-/// let call = Call::Command { failed: false };
-/// assert_eq!(call, Call::Command { failed: false });
+/// let call = TimedCall::Command { failed: false };
+/// assert_eq!(call, TimedCall::Command { failed: false });
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Call<'a> {
+pub enum TimedCall<'a> {
     /// One HTTP exchange.
     Http {
         /// The method.
@@ -41,7 +41,7 @@ pub enum Call<'a> {
 /// ```
 /// use std::time::Duration;
 ///
-/// use semaffore_core::calls::{Call, CallTimer, Calls};
+/// use semaffore_core::{TimedCall, CallTimer, Calls};
 ///
 /// #[derive(Debug)]
 /// struct Still;
@@ -51,7 +51,7 @@ pub enum Call<'a> {
 ///         Duration::ZERO
 ///     }
 ///
-///     fn ran(&self, _: &Call<'_>, _: Duration) {}
+///     fn ran(&self, _: &TimedCall<'_>, _: Duration) {}
 /// }
 ///
 /// let calls = Calls::default();
@@ -63,7 +63,7 @@ pub trait CallTimer: Send + Sync + std::fmt::Debug {
     fn now(&self) -> Duration;
 
     /// `call` ended after `took`.
-    fn ran(&self, call: &Call<'_>, took: Duration);
+    fn ran(&self, call: &TimedCall<'_>, took: Duration);
 }
 
 /// The [`CallTimer`] of the relay, once there is one: the adapters are made before the exporters are wired to them.
@@ -79,7 +79,7 @@ impl Calls {
     /// The timer, when there is one: an adapter reads no clock without it.
     ///
     /// ```
-    /// use semaffore_core::calls::Calls;
+    /// use semaffore_core::Calls;
     ///
     /// assert!(Calls::default().timer().is_none());
     /// ```

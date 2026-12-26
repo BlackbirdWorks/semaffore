@@ -7,12 +7,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::ratelimit::Elapsed;
-use semaffore_core::source::{
-    BoxFuture, FolderPage, Object, ObjectInfo, Source, SourceError, Version,
+use semaffore_core::{
+    BoxFuture, Elapsed, FolderPage, Loader, LoaderConfig, Object, ObjectInfo, Registry, SetSource,
+    Source, SourceError, Status, Version,
 };
-use semaffore_core::state::{Registry, Status};
 
 const FLAG: &str = "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
 

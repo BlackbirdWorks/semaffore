@@ -18,7 +18,7 @@ use std::time::Duration;
 use base64::Engine as _;
 
 use from_bootstrap::from_bootstrap;
-use semaffore_core::poll::{Check, Class};
+use semaffore_core::{Check, Class};
 use semaffore_testhelpers::{LogCapture, capture_logs, wait_until};
 
 // valkey 9.1

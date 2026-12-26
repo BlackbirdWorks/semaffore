@@ -4,8 +4,7 @@
 //! This is a wrapper that the wiring puts around the main service only when a tracer is configured: with no tracer the
 //! relay serves the bare service and no code of this module runs.
 
-use crate::server::AppState;
-use crate::{BodyRead, OverTls, Panicked};
+use crate::{BodyRead, OverTls, Panicked, server::AppState};
 use std::borrow::Cow;
 use std::convert::Infallible;
 use std::future::Future;
@@ -15,15 +14,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
-use crate::cleanpath;
-use crate::server::route_template;
+use crate::{cleanpath, server::route_template};
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{Version, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use percent_encoding::percent_decode_str;
-use semaffore_core::trace::{ServerStart, SharedTracer, Span, SpanEnd};
+use semaffore_core::{ServerStart, SharedTracer, Span, SpanEnd};
 use tower_service::Service;
 
 /// The most bytes of a path or a host that a span carries (Go `requestlog.MaxFieldBytes`).

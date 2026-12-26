@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use semaffore_core::segments::{CallBound, ConnStates, Normalize, SegmentSetup};
+use semaffore_core::{CallBound, ConnStates, Normalize, SegmentSetup};
 use semaffore_testhelpers::ManualTicker;
 
 use super::{Rig, TENANT, decode};

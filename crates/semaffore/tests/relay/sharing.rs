@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use semaffore_core::state::{FlagSetState, Readiness};
+use semaffore_core::{FlagSetState, Readiness};
 
 use crate::{Prepared, Rig, decode};
 

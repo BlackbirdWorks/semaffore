@@ -7,12 +7,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use semaffore_core::inprocess::InProcess;
-use semaffore_core::lanes::LaneKey;
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::state::{Registry, Status};
-use semaffore_core::trace::{Attr, Component, ServerStart, Span, SpanEnd, SpanLink, Trace, Tracer};
+use semaffore_core::{
+    Attr, BoxFuture, Component, InProcess, LaneKey, Loader, LoaderConfig, Object, ObjectInfo,
+    Registry, ServerStart, SetSource, Source, SourceError, Span, SpanEnd, SpanLink, Status, Trace,
+    Tracer, Version,
+};
 use semaffore_testhelpers::{FixedClock, Steps, capture_logs};
 
 const FLAG: &str = "on:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
@@ -117,8 +116,8 @@ impl Span for Root {
     fn ok(&mut self) {}
 }
 
-impl semaffore_core::trace::Parent for Root {
-    fn child(&self, _: &str, _: semaffore_core::trace::SpanKind) -> Box<dyn Span> {
+impl semaffore_core::Parent for Root {
+    fn child(&self, _: &str, _: semaffore_core::SpanKind) -> Box<dyn Span> {
         Box::new(Self)
     }
 

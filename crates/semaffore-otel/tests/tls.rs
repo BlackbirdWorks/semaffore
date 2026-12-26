@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use semaffore_core::trace::{ServerStart, SpanEnd, Tracer};
+use semaffore_core::{ServerStart, SpanEnd, Tracer};
 use semaffore_otel::{OtelTracer, Settings};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener};

@@ -5,12 +5,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use semaffore_config::LruSettings;
-use semaffore_core::poll::TimerWaiter;
-use semaffore_core::segments::{
-    CallBound, Command, ConnStates, Reply, SegmentSetup, Store, StoreError,
+use semaffore_core::{
+    BoxFuture, CallBound, Command, ConnStates, Reply, SegmentSetup, Store, StoreError, TimerWaiter,
+    Trace,
 };
-use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::Member;
 use semaffore_testhelpers::ManualTicker;
@@ -109,7 +107,7 @@ async fn a_huge_cache_setting_is_not_allocated_up_front() {
                 serde_json::from_value::<LruSettings>(settings).unwrap()
             }),
             max_id: 0,
-            normalize: semaffore_core::segments::Normalize::None,
+            normalize: semaffore_core::Normalize::None,
             states: ConnStates::default(),
             call: CallBound::new(None, Arc::new(TimerWaiter)),
         };

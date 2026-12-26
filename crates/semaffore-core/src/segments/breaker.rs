@@ -53,7 +53,7 @@ pub enum BreakerState {
 
 /// How a call to the store went for a segment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
+pub enum CallOutcome {
     /// The store answered.
     Success,
     /// The call failed and left a lookup of the segment unanswered.
@@ -69,12 +69,12 @@ pub enum Outcome {
 ///
 /// ```
 /// use std::time::Duration;
-/// use semaffore_core::segments::{Breaker, BreakerState, BreakerTuning, Outcome};
+/// use semaffore_core::{Breaker, BreakerState, BreakerTuning, CallOutcome};
 ///
 /// let breaker = Breaker::new(BreakerTuning::new(Some(1), None));
 /// let generation = breaker.allow(Duration::ZERO);
 /// if let Some(generation) = generation {
-///     breaker.record(generation, Outcome::Failure, Duration::ZERO);
+///     breaker.record(generation, CallOutcome::Failure, Duration::ZERO);
 /// }
 /// assert_eq!(breaker.state(), BreakerState::Open);
 /// assert_eq!(breaker.allow(Duration::from_secs(9)), None);
@@ -124,12 +124,6 @@ impl Breaker {
         self.machine.load().state
     }
 
-    /// The consecutive failures that a closed breaker has counted.
-    #[must_use]
-    pub fn failures(&self) -> u32 {
-        self.machine.load().failures
-    }
-
     // one step of the machine; a step that changes nothing writes nothing
     fn change<R>(&self, step: impl Fn(&mut Machine) -> R) -> R {
         let mut current = self.machine.load_full();
@@ -165,7 +159,7 @@ impl Breaker {
     }
 
     /// Report the result of a call that [`Breaker::allow`] let through.
-    pub fn record(&self, generation: u64, outcome: Outcome, now: Duration) {
+    pub fn record(&self, generation: u64, outcome: CallOutcome, now: Duration) {
         self.change(|machine| machine.record(generation, outcome, now, self.tuning));
     }
 }
@@ -201,7 +195,7 @@ impl Machine {
     const fn record(
         &mut self,
         generation: u64,
-        outcome: Outcome,
+        outcome: CallOutcome,
         now: Duration,
         tuning: BreakerTuning,
     ) {
@@ -209,26 +203,26 @@ impl Machine {
             return;
         }
         match (self.state, outcome) {
-            (BreakerState::Closed, Outcome::Success) => self.failures = 0,
-            (BreakerState::Closed, Outcome::Failure) => {
+            (BreakerState::Closed, CallOutcome::Success) => self.failures = 0,
+            (BreakerState::Closed, CallOutcome::Failure) => {
                 self.failures = self.failures.saturating_add(1);
                 if self.failures >= tuning.failures {
                     self.open(now);
                 }
             }
-            (BreakerState::HalfOpen, Outcome::Success) => {
+            (BreakerState::HalfOpen, CallOutcome::Success) => {
                 self.state = BreakerState::Closed;
                 self.failures = 0;
                 self.probing = false;
                 self.next_generation();
             }
-            (BreakerState::HalfOpen, Outcome::Failure) => self.open(now),
+            (BreakerState::HalfOpen, CallOutcome::Failure) => self.open(now),
             // the probe learned nothing: the next call may probe again
-            (BreakerState::HalfOpen, Outcome::Neutral) => {
+            (BreakerState::HalfOpen, CallOutcome::Neutral) => {
                 self.probing = false;
                 self.next_generation();
             }
-            (BreakerState::Closed, Outcome::Neutral) | (BreakerState::Open, _) => {}
+            (BreakerState::Closed, CallOutcome::Neutral) | (BreakerState::Open, _) => {}
         }
     }
 

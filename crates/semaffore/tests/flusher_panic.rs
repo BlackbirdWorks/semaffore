@@ -8,12 +8,10 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use semaffore::app::spawn_flusher;
-use semaffore_core::flush::{FlushSettings, Flusher};
-use semaffore_core::poll::Waiter;
-use semaffore_core::segments::Stores;
-use semaffore_core::source::BoxFuture;
-use semaffore_core::state::{Registry, Status};
-use semaffore_core::usage::{UsageError, UsageLedger, UsageRecord, UsageSink};
+use semaffore_core::{
+    BoxFuture, FlushSettings, Flusher, Registry, Status, Stores, UsageError, UsageLedger,
+    UsageRecord, UsageSink, Waiter,
+};
 use semaffore_http::config_info;
 use semaffore_testhelpers::{ManualWaiter, capture_logs, scaled};
 use tokio::sync::watch;

@@ -5,9 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-use semaffore_core::source::{BoxFuture, Object, ObjectInfo, Source, SourceError, Version};
-use semaffore_core::state::{Registry, Status};
+use semaffore_core::{
+    BoxFuture, Loader, LoaderConfig, Object, ObjectInfo, Registry, SetSource, Source, SourceError,
+    Status, Version,
+};
 
 struct Counted {
     files: BTreeMap<&'static str, &'static str>,

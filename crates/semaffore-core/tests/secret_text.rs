@@ -1,7 +1,7 @@
 //! The reading of a secret: semaphore `decodeBase64` and the trim of `fromFile` (only trailing CR and LF).
 
 use semaffore_config::Secret;
-use semaffore_core::secret::{Unresolved, decode_base64, resolve_secret_with};
+use semaffore_core::{Unresolved, decode_base64, resolve_secret_with};
 
 #[test]
 fn a_base64_value_is_read_as_semaphore_reads_it() {

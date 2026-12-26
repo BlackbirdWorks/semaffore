@@ -1,10 +1,7 @@
 //! The client spans of the store calls of segment lookups and reads.
 
 use super::Command;
-use crate::trace::Attr;
-use crate::trace::Child;
-use crate::trace::SpanKind;
-use crate::trace::Trace;
+use crate::{trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
 
 /// The Valkey client library caps a span name at this many commands.
 pub(super) const OPERATION_NAME_LIMIT: usize = 5;
@@ -38,8 +35,8 @@ pub struct SpanNames {
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::segments::{SpanNames, client_span};
-/// use semaffore_core::trace::Trace;
+/// use semaffore_core::{SpanNames, client_span};
+/// use semaffore_core::Trace;
 ///
 /// let names = SpanNames { system: "mine", members: "Query", exists: "GetItem", wrapper: None };
 /// // a trace that is off records nothing
@@ -94,8 +91,8 @@ pub fn client_span(trace: &Trace, names: Option<SpanNames>, commands: &[&Command
 /// the size are those of the request path ([`client_span`]).
 ///
 /// ```
-/// use semaffore_core::segments::{SpanNames, sent_span};
-/// use semaffore_core::trace::Trace;
+/// use semaffore_core::{SpanNames, sent_span};
+/// use semaffore_core::Trace;
 ///
 /// let names = SpanNames { system: "mine", members: "Query", exists: "GetItem", wrapper: None };
 /// let span = sent_span(&Trace::off(), Some(names), &[vec!["GetItem", "key"]]);

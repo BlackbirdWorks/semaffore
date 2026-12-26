@@ -8,10 +8,9 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use semaffore_config::{Layout, MissingKey, SegmentOnError};
-use semaffore_core::evaluation::evaluate_many_in;
-use semaffore_core::segments::{LookupSpec, Normalize, Segments, default_key};
-use semaffore_core::state::{SegmentsHandle, Snapshot};
-use semaffore_core::trace::Child;
+use semaffore_core::{
+    Child, LookupSpec, Normalize, Segments, SegmentsHandle, Snapshot, default_key, evaluate_many_in,
+};
 use semaffore_eval::{Clock, Context, Queries};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
@@ -61,7 +60,7 @@ fn published() -> (Snapshot, Arc<Segments>) {
                 hold: false,
                 meta_key: None,
                 version_key: None,
-                interval: semaffore_core::segments::DEFAULT_VERSION_INTERVAL,
+                interval: semaffore_core::DEFAULT_VERSION_INTERVAL,
             },
         );
         let _ = writeln!(

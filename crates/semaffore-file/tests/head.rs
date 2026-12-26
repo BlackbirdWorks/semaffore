@@ -3,7 +3,7 @@
 
 use std::os::unix::fs::PermissionsExt as _;
 
-use semaffore_core::source::{Source as _, SourceError};
+use semaffore_core::{Source as _, SourceError};
 use semaffore_file::FileSource;
 
 struct Case {

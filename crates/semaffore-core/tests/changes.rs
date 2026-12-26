@@ -8,10 +8,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use proptest::prelude::*;
 use semaffore_config::ApiKey;
-use semaffore_core::changes::{Change, ChangeFeed, ChangeLane, Transport};
-use semaffore_core::inprocess::InProcess;
-use semaffore_core::rulefail::RuleFailureLog;
-use semaffore_core::state::{FlagMap, FlagSetState, PUBLIC_NAME, Registry, Snapshot};
+use semaffore_core::{
+    Change, ChangeFeed, ChangeLane, FlagMap, FlagSetState, InProcess, PUBLIC_NAME, Registry,
+    RuleFailureLog, Snapshot, Transport,
+};
 use semaffore_eval::{PreparedFlag, Queries};
 use semaffore_testhelpers::proptest_config;
 

@@ -1,16 +1,14 @@
 //! The waits for the connection and the start check.
 
 use glide::{GlideError, ValkeyValue, pipe};
-use semaffore_core::poll::{Check, Class};
-use semaffore_core::segments::InitError;
-use semaffore_core::source::BoxFuture;
+use semaffore_core::{BoxFuture, Check, Class, InitError};
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::ServerReply;
-use super::errors::{is_denied, is_transaction_denied};
-use super::slots::slot_groups;
-use super::{Client, TRANSACTION_REFUSED, ValkeyStore, Via, class_of, pipeline_of, probe_commands};
+use super::{
+    Client, Failure, ServerReply, TRANSACTION_REFUSED, ValkeyStore, Via, class_of, pipeline_of,
+    probe_commands, slots::slot_groups,
+};
 use crate::connector;
 
 impl ValkeyStore {
@@ -95,7 +93,7 @@ impl ValkeyStore {
     /// `Init` for the plan of one flag set, `None` while the connection is not made.
     pub(super) async fn init_plan(
         &self,
-        plan: &semaffore_core::segments::ProbePlan,
+        plan: &semaffore_core::ProbePlan,
     ) -> Option<Result<(), InitError>> {
         if self.phases.settled(Duration::ZERO).await != connector::Phase::Up {
             return None;
@@ -136,7 +134,7 @@ impl ValkeyStore {
                 self.note(true);
                 Check::Passed
             }
-            Ok(Err(err)) if is_denied(&err) => {
+            Ok(Err(err)) if Failure::is_denied(&err) => {
                 self.note(true);
                 Check::Passed
             }
@@ -154,7 +152,7 @@ impl ValkeyStore {
     /// The `HMGET` of the first segment that follows the metadata (`probeMeta`), sent after the other probes passed: a
     /// refusal turns the following off (the first read of the connection starts from it, with the one warning and the
     /// retry schedule) and the check goes on; a key of another kind is an answer; any other failure fails the check.
-    async fn probe_meta(&self, plan: Option<&semaffore_core::segments::ProbePlan>) -> Check {
+    async fn probe_meta(&self, plan: Option<&semaffore_core::ProbePlan>) -> Check {
         let Some(key) = plan.and_then(|plan| plan.meta_key.clone()) else {
             return Check::Passed;
         };
@@ -201,10 +199,7 @@ impl ValkeyStore {
         Check::Passed
     }
 
-    async fn probe_commands_check(
-        &self,
-        plan: Option<&semaffore_core::segments::ProbePlan>,
-    ) -> Check {
+    async fn probe_commands_check(&self, plan: Option<&semaffore_core::ProbePlan>) -> Check {
         let Some(plan) = plan else {
             return Check::Failed(Class::NotUsed, "");
         };
@@ -214,7 +209,9 @@ impl ValkeyStore {
             let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
             match self.reported(&listed, false, send).await {
                 Ok(Ok(_)) => {}
-                Ok(Err(err)) if is_denied(&err) => return Check::Failed(Class::Permission, name),
+                Ok(Err(err)) if Failure::is_denied(&err) => {
+                    return Check::Failed(Class::Permission, name);
+                }
                 Ok(Err(err)) => return Check::Failed(self.failed_class(&err).await, ""),
                 Err(_) => return Check::Failed(self.unreached().await, ""),
             }
@@ -247,7 +244,7 @@ impl ValkeyStore {
         for answer in futures::future::join_all(calls).await {
             match answer {
                 Ok(Ok(_)) => {}
-                Ok(Err(err)) if is_transaction_denied(&err) => denied = true,
+                Ok(Err(err)) if Failure::is_transaction_denied(&err) => denied = true,
                 Ok(Err(err)) => return Check::Failed(self.failed_class(&err).await, ""),
                 Err(_) => return Check::Failed(self.unreached().await, ""),
             }
@@ -268,7 +265,7 @@ impl ValkeyStore {
     }
 }
 
-impl semaffore_core::poll::Awaited for ValkeyStore {
+impl semaffore_core::Awaited for ValkeyStore {
     fn check(&self) -> BoxFuture<'_, Check> {
         Box::pin(async move {
             // semaphore dials a connection that writes `startup` at once, before any flag set binds to it: the dial
@@ -281,7 +278,7 @@ impl semaffore_core::poll::Awaited for ValkeyStore {
         })
     }
 
-    fn target(&self) -> semaffore_core::poll::Target {
+    fn target(&self) -> semaffore_core::Target {
         self.target.clone()
     }
 

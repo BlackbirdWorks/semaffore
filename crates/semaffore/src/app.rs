@@ -7,20 +7,16 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use crate::logs;
-use crate::wire::{Parts, WireError, check_roots, from_bootstrap, offline_rules, with_cache};
+use crate::{
+    logs,
+    wire::{Parts, WireError, check_roots, from_bootstrap, offline_rules, with_cache},
+};
 use semaffore_config::{Bootstrap, ConfigError, Overrides};
-use semaffore_core::inprocess::Builds;
-use semaffore_core::loader::{Loader, LoaderConfig, ReloadedPlaces};
-use semaffore_core::poll::{Awaited, StartFailed, StartGate, Tally, TimerWaiter, Waiter};
-use semaffore_core::ratelimit::{Elapsed, Monotonic};
-use semaffore_core::refresh::{BoundedCheck, Places, WAIT};
-use semaffore_core::secret::Lookup;
-use semaffore_core::segments::SegmentSetup;
-use semaffore_core::segments::Stores;
-use semaffore_core::source::Source;
-use semaffore_core::state::{Registry, Status};
-use semaffore_core::trace::{PassTrace, SharedTracer};
+use semaffore_core::{
+    Awaited, BoundedCheck, Builds, CheckTally, Elapsed, Loader, LoaderConfig, Lookup, Monotonic,
+    PassTrace, Places, Registry, ReloadedPlaces, SegmentSetup, SharedTracer, Source, StartFailed,
+    StartGate, Status, Stores, TimerWaiter, WAIT, Waiter,
+};
 use semaffore_eval::Clock;
 use semaffore_http::AppState;
 use semaffore_http::Identity;
@@ -531,8 +527,8 @@ fn start_gate(
     checks: usize,
     limit: Duration,
     status: Arc<Status>,
-) -> (StartGate, Arc<Tally>) {
-    let tally = Arc::new(Tally::new(
+) -> (StartGate, Arc<CheckTally>) {
+    let tally = Arc::new(CheckTally::new(
         u32::try_from(waits.len().saturating_add(checks)).unwrap_or(u32::MAX),
     ));
     let gate = StartGate {

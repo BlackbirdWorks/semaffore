@@ -2,7 +2,6 @@
 
 use super::CachedFlags;
 use super::Copied;
-use super::DatedBody;
 use super::EntryIdentity;
 use super::FlagFile;
 use super::Good;
@@ -22,7 +21,10 @@ use super::segments_key;
 use super::served::FileKey;
 use super::served::Served;
 use super::under_keys;
-use crate::cache::BOOTSTRAP_CONNECTION;
+use crate::BOOTSTRAP_CONNECTION;
+use crate::ContentDigest;
+use crate::Rebuilt;
+use crate::Segments;
 use crate::cache::SetRecord;
 use crate::cache::set_id;
 use crate::lanes::Coverage;
@@ -34,10 +36,8 @@ use crate::lanes::Listed;
 use crate::lanes::Listing;
 use crate::lanes::Missed;
 use crate::lanes::RestoredLane;
-use crate::report::ContentDigest;
 use crate::report::PlaceReport;
 use crate::report::ServedObject;
-use crate::segments::effective;
 use crate::source::ObjectInfo;
 use crate::source::Version;
 use crate::state::FlagMap;
@@ -45,23 +45,12 @@ use crate::state::FlagSetState;
 use crate::state::SegmentsHandle;
 use semaffore_config::ApiKey;
 use semaffore_config::SegmentDefinition;
-use semaffore_config::SegmentsDocument;
 use semaffore_config::semaphore_serves;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::watch;
-
-/// A saved flag set as built, with the files it was built from.
-#[derive(Clone)]
-pub(super) struct Rebuilt {
-    pub(super) state: FlagSetState,
-    pub(super) flag_files: Vec<(ObjectId, CachedFlags)>,
-    pub(super) segment_files: Vec<(ObjectId, DatedBody, Arc<SegmentsDocument>)>,
-    pub(super) segment_keys: String,
-    pub(super) segment_ids: BTreeSet<ObjectId>,
-}
 
 /// A saved flag set of a flag set file, until a listing shows the file: it defines nothing by itself.
 #[derive(Debug, Clone)]
@@ -447,7 +436,7 @@ impl Loader {
         record: &SetRecord,
         definitions: &[SegmentDefinition],
     ) -> bool {
-        let effective = effective(definitions);
+        let effective = Segments::effective(definitions);
         let files = record.objects.iter().map(|o| &o.connection);
         let dynamic = effective
             .values()

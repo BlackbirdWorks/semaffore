@@ -1,31 +1,16 @@
 //! The builds that are not served yet, and what becomes served: commit, lane answer and `/info` objects.
 
-use super::Built;
-use super::Copied;
-use super::FileCopy;
-use super::Good;
-use super::Loader;
-use super::Made;
-use super::ObjectId;
-use super::PassReport;
-use super::SetDef;
-use super::Standing;
-use super::build::BuildState;
-use super::build::segment_objects_of;
-use super::build::serve_state;
-use super::rekeyed;
+use super::{
+    Built, Copied, FileCopy, Good, Loader, Made, PassReport, SetDef, Standing, build::BuildState,
+    build::segment_objects_of, build::serve_state,
+};
+use crate::ObjectId;
+
 use super::served::FileKey;
-use crate::lanes::Coverage;
-use crate::lanes::Gather;
-use crate::lanes::LaneEntry;
-use crate::lanes::LaneLink;
-use crate::lanes::LaneOut;
-use crate::lanes::Listing;
-use crate::lanes::Missed;
-use crate::lanes::Unkept;
-use crate::report::InvalidFile;
-use crate::report::ServedObject;
-use crate::state::FlagSetState;
+use crate::{
+    LaneLink, lanes::Coverage, lanes::Gather, lanes::LaneEntry, lanes::LaneOut, lanes::Listing,
+    lanes::Missed, lanes::Unkept, report::InvalidFile, report::ServedObject, state::FlagSetState,
+};
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -144,8 +129,8 @@ impl Loader {
     /// use std::sync::Arc;
     /// use std::sync::atomic::AtomicBool;
     ///
-    /// use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
-    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_core::{Loader, LoaderConfig, SetSource};
+    /// use semaffore_core::{Registry, Status};
     ///
     /// let cfg = LoaderConfig {
     ///     unusable: BTreeMap::new(),
@@ -276,8 +261,8 @@ impl Loader {
     /// use std::collections::BTreeMap;
     /// use std::sync::Arc;
     ///
-    /// use semaffore_core::loader::{Loader, LoaderConfig};
-    /// use semaffore_core::state::{Registry, Status};
+    /// use semaffore_core::{Loader, LoaderConfig};
+    /// use semaffore_core::{Registry, Status};
     ///
     /// let cfg = LoaderConfig {
     ///     unusable: BTreeMap::default(),
@@ -396,7 +381,7 @@ impl Loader {
         let mut before = Vec::new();
         if let Some(held) = self
             .held_of(def)
-            .and_then(|held| rekeyed(held, &def.api_keys))
+            .and_then(|held| Self::rekeyed(held, &def.api_keys))
         {
             self.sets.stand(&def.name, def.file.as_ref());
             serve_state(def, held, &mut before);
@@ -502,7 +487,7 @@ impl Loader {
         // now (or a segments file never loaded): it serves its last good version, else nothing
         if let Some(held) = self
             .held_of(def)
-            .and_then(|held| rekeyed(held, &def.api_keys))
+            .and_then(|held| Self::rekeyed(held, &def.api_keys))
         {
             self.sets.stand(&def.name, def.file.as_ref());
             if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) {

@@ -1,42 +1,13 @@
 //! The sets of the snapshot segments that one answer is made of, so that its flags, its tag and its hashes tell of the
 //! same members (port of semaphore `captureSnapshots` and `snapshotsMoved`).
 
+use crate::{Group, Held, HeldBy, HeldMemberSet, Seen};
 use std::collections::BTreeMap;
 use std::hash::{BuildHasher as _, RandomState};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 
-use super::inline::InlineLimits;
-use super::{FNV_OFFSET, count, mix_text};
-use crate::segments::{HeldMembers, Segments};
-use crate::state::FlagSetState;
-
-/// The sets of the snapshot segments that the flags of a flag set use, as they were at one time. `M` holds a set:
-/// [`Held`] keeps it alive, [`Seen`] does not.
-pub(super) struct HeldBy<M> {
-    /// None while in-process evaluation is off: then no set is looked at.
-    limits: Option<InlineLimits>,
-    groups: Vec<Group<M>>,
-}
-
-/// The sets as an answer is made of them.
-pub(super) type Held = HeldBy<Arc<HeldMembers>>;
-
-/// The sets that something was made of, without keeping one that a newer one replaced. A weak pointer keeps its
-/// address taken, so no newer set is ever found at it.
-pub(super) type Seen = HeldBy<Weak<HeldMembers>>;
-
-struct Group<M> {
-    segments: Arc<Segments>,
-    sets: BTreeMap<String, HeldSet<M>>,
-}
-
-struct HeldSet<M> {
-    members: M,
-    /// What the answers tell of the members.
-    hash: u64,
-    /// A second hash of them under the key of their table, which tells the same members without keeping the old set.
-    identity: u64,
-}
+use super::{FNV_OFFSET, count, inline::InlineLimits, mix_text};
+use crate::{HeldMembers, segments::Segments, state::FlagSetState};
 
 impl<M> std::fmt::Debug for HeldBy<M> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -67,7 +38,7 @@ impl Held {
                 };
                 let hash = members_hash(&members, limits.segment_ids);
                 let identity = identity(&segments.identity, &members, limits.segment_ids);
-                let set = HeldSet {
+                let set = HeldMemberSet {
                     members,
                     hash,
                     identity,
@@ -102,7 +73,7 @@ impl Held {
                         .sets
                         .iter()
                         .map(|(name, set)| {
-                            let set = HeldSet {
+                            let set = HeldMemberSet {
                                 members: Arc::downgrade(&set.members),
                                 hash: set.hash,
                                 identity: set.identity,
@@ -115,7 +86,11 @@ impl Held {
         }
     }
 
-    fn find(&self, segments: &Arc<Segments>, name: &str) -> Option<&HeldSet<Arc<HeldMembers>>> {
+    fn find(
+        &self,
+        segments: &Arc<Segments>,
+        name: &str,
+    ) -> Option<&HeldMemberSet<Arc<HeldMembers>>> {
         self.groups
             .iter()
             .find(|group| Arc::ptr_eq(&group.segments, segments))?
@@ -161,7 +136,7 @@ fn members_hash(members: &HeldMembers, bound: usize) -> u64 {
         .fold(size, |sum, id| sum.wrapping_add(mix_text(FNV_OFFSET, id)))
 }
 
-/// The [`HeldSet::identity`] of a set, in no order; 0 for a set over the bound, of which only the size is told.
+/// The [`HeldMemberSet::identity`] of a set, in no order; 0 for a set over the bound, of which only the size is told.
 fn identity(keyed: &RandomState, members: &HeldMembers, bound: usize) -> u64 {
     let Some(members) = members.as_ref().filter(|members| members.len() <= bound) else {
         return 0;
@@ -191,7 +166,7 @@ impl Seen {
         for group in &self.groups {
             let mut sets = BTreeMap::new();
             for (name, set) in &group.sets {
-                let set = HeldSet {
+                let set = HeldMemberSet {
                     members: set.members.upgrade()?,
                     hash: set.hash,
                     identity: set.identity,

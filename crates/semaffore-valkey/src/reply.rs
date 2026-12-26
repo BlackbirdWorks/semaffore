@@ -5,7 +5,7 @@
 
 use std::collections::HashSet;
 
-use semaffore_core::segments::{Command, MetaRead, Reply, SdkMeta, StoreError, WriterHints};
+use semaffore_core::{Command, MetaRead, Reply, SdkMeta, StoreError, WriterHints};
 
 use crate::ServerReply;
 use crate::{ValkeyValue, reply_error};
@@ -146,7 +146,7 @@ fn cursor_of(value: &ValkeyValue) -> Option<u64> {
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::segments::{Command, Reply};
+/// use semaffore_core::{Command, Reply};
 /// use semaffore_valkey::ValkeyValue;
 /// use semaffore_valkey::decode_replies;
 ///
@@ -270,7 +270,7 @@ fn is_rfc3339(text: &str) -> bool {
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::segments::MetaRead;
+/// use semaffore_core::MetaRead;
 /// use semaffore_valkey::ValkeyValue;
 /// use semaffore_valkey::{META_FIELDS, decode_meta};
 ///

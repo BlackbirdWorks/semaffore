@@ -5,6 +5,7 @@
 //! are listed) and stores the result. The merge never depends on which lane finished first: the first definition of a
 //! flag set name wins, and an API key belongs to the first flag set that names it.
 
+use crate::{Claimed, LaneLink, Loader};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -14,21 +15,18 @@ use semaffore_config::ApiKey;
 use semaffore_eval::Clock;
 use tokio::sync::Notify;
 
-use crate::cache::set_id;
-use crate::inprocess::InProcess;
-use crate::loader::FileCopy;
-use crate::loader::{
-    DefaultSet, MAX_PROBLEMS, SetSource, ToldUnknown, UnknownFields, rekeyed, sum_unknown,
-    tell_unknown,
+use crate::{
+    ToldUnknown, cache::set_id, inprocess::InProcess, loader::DefaultSet, loader::FileCopy,
+    loader::MAX_PROBLEMS, loader::SetSource, loader::UnknownFields, refresh::PlaceMap,
 };
-use crate::refresh::PlaceMap;
 mod applied;
 
-use crate::report::{
-    Counter, IncompleteSource, InvalidFile, LoadReport, PlaceReport, ServedObject, SourceReport,
+use crate::{
+    Counter, Followed, report::IncompleteSource, report::InvalidFile, report::LoadReport,
+    report::PlaceReport, report::ServedObject, report::SourceReport, source::SourceError,
+    state::FlagSetState, state::Registry, state::Snapshot, state::StartCause, state::StartPlaces,
+    state::Status,
 };
-use crate::source::SourceError;
-use crate::state::{FlagSetState, Followed, Registry, Snapshot, StartCause, StartPlaces, Status};
 
 /// One flag set definition of a lane, in the order the lane found it.
 #[derive(Debug, Clone)]
@@ -62,7 +60,7 @@ pub struct LaneEntry {
 /// A build that no merge has served yet.
 ///
 /// ```
-/// use semaffore_core::lanes::{LaneEntry, Unkept};
+/// use semaffore_core::{LaneEntry, Unkept};
 ///
 /// let mut entry = LaneEntry::claim("checkout", &[]);
 /// entry.unkept = Some(Unkept { token: 1, kept: None });
@@ -105,13 +103,20 @@ impl LaneEntry {
 
     /// The entry under the API keys of a definition that changed, what it hands on included.
     pub(crate) fn rekey(&mut self, keys: &[ApiKey]) {
-        self.state = self.state.take().and_then(|state| rekeyed(&state, keys));
+        self.state = self
+            .state
+            .take()
+            .and_then(|state| Loader::rekeyed(&state, keys));
         if self.state.is_none() {
             self.claim = keys.to_vec();
         }
         let kept = self.unkept.as_mut().and_then(|unkept| unkept.kept.as_mut());
         if let Some(kept) = kept {
-            kept.0.state = kept.0.state.take().and_then(|state| rekeyed(&state, keys));
+            kept.0.state = kept
+                .0
+                .state
+                .take()
+                .and_then(|state| Loader::rekeyed(&state, keys));
         }
     }
 
@@ -188,7 +193,7 @@ impl LaneOut {
 /// How much of what a pass looked for it read.
 ///
 /// ```
-/// use semaffore_core::lanes::Coverage;
+/// use semaffore_core::Coverage;
 ///
 /// assert_ne!(Coverage::All, Coverage::Part);
 /// ```
@@ -205,7 +210,7 @@ pub enum Coverage {
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::lanes::Missed;
+/// use semaffore_core::Missed;
 ///
 /// assert_eq!(Missed::default(), Missed::Place);
 /// ```
@@ -222,7 +227,7 @@ pub enum Missed {
 /// Whether a pass listed a place that a flag set names.
 ///
 /// ```
-/// use semaffore_core::lanes::Listed;
+/// use semaffore_core::Listed;
 ///
 /// assert_eq!(Listed::default(), Listed::Nothing);
 /// ```
@@ -294,41 +299,35 @@ struct Claims<'a> {
     public_flags: BTreeMap<&'a str, usize>,
 }
 
-/// What a flag set file lost to another one.
-#[derive(Clone, Copy)]
-pub(crate) enum Claimed<'a> {
-    Name(&'a str),
-    ApiKey,
-    PublicFlag,
-}
-
 type File = (String, String);
 
-/// A flag set file that lost a claim as `/info` lists it (semaphore `lostReason`). `earlier`: the winner is in an earlier source.
-pub(crate) fn lost_file(
-    claimed: Claimed<'_>,
-    loser: &File,
-    winner: Option<&File>,
-    earlier: bool,
-) -> InvalidFile {
-    let what = match claimed {
-        Claimed::Name(name) => format!("the flag set name {name:?}"),
-        Claimed::ApiKey => "an API key".to_owned(),
-        Claimed::PublicFlag => "a flag key of the public flag sets".to_owned(),
-    };
-    let winner = winner.map_or_else(
-        || "the flags section of the bootstrap file".to_owned(),
-        |(connection, key)| format!("{connection}/{key}"),
-    );
-    let why = if earlier {
-        " in an earlier source"
-    } else {
-        ", which comes first by its object key"
-    };
-    InvalidFile {
-        file: format!("{}/{}", loser.0, loser.1),
-        reason: format!("{what} is claimed by {winner}{why}"),
-        kept_previous: false,
+impl LaneKey {
+    /// A flag set file that lost a claim as `/info` lists it (semaphore `lostReason`). `earlier`: the winner is in an earlier source.
+    pub(crate) fn lost_file(
+        claimed: Claimed<'_>,
+        loser: &File,
+        winner: Option<&File>,
+        earlier: bool,
+    ) -> InvalidFile {
+        let what = match claimed {
+            Claimed::Name(name) => format!("the flag set name {name:?}"),
+            Claimed::ApiKey => "an API key".to_owned(),
+            Claimed::PublicFlag => "a flag key of the public flag sets".to_owned(),
+        };
+        let winner = winner.map_or_else(
+            || "the flags section of the bootstrap file".to_owned(),
+            |(connection, key)| format!("{connection}/{key}"),
+        );
+        let why = if earlier {
+            " in an earlier source"
+        } else {
+            ", which comes first by its object key"
+        };
+        InvalidFile {
+            file: format!("{}/{}", loser.0, loser.1),
+            reason: format!("{what} is claimed by {winner}{why}"),
+            kept_previous: false,
+        }
     }
 }
 
@@ -428,7 +427,7 @@ fn resolve<'a, T>(
                 && let Some((_, first, at)) = entries.get(winner)
             {
                 let earlier = place(at) != place(with);
-                let file = lost_file(claimed, loser, first.file.as_ref(), earlier);
+                let file = LaneKey::lost_file(claimed, loser, first.file.as_ref(), earlier);
                 losers.push((entry.name.clone(), file));
             }
         }
@@ -794,29 +793,22 @@ impl std::fmt::Debug for Gather {
     }
 }
 
-/// The link of a lane loader to its place.
-#[derive(Debug, Clone)]
-pub struct LaneLink {
-    key: LaneKey,
-    place: usize,
-}
-
 impl LaneLink {
     /// A link for the lane that looks at `key`, the place at index `place`.
     #[must_use]
-    pub const fn new(key: LaneKey, place: usize) -> Self {
+    pub(crate) const fn new(key: LaneKey, place: usize) -> Self {
         Self { key, place }
     }
 
     /// The place the lane looks at.
     #[must_use]
-    pub const fn place(&self) -> usize {
+    pub(crate) const fn place(&self) -> usize {
         self.place
     }
 
     /// The identity of the place.
     #[must_use]
-    pub const fn key(&self) -> &LaneKey {
+    pub(crate) const fn key(&self) -> &LaneKey {
         &self.key
     }
 }
@@ -998,7 +990,10 @@ impl Gather {
             // the content goes back, under the keys and in the turn that the pass found
             entry.yields = yields;
             entry.unreadable = unreadable;
-            entry.state = entry.state.take().and_then(|state| rekeyed(&state, &keys));
+            entry.state = entry
+                .state
+                .take()
+                .and_then(|state| Loader::rekeyed(&state, &keys));
             match before.modified.get(name) {
                 Some(date) => out.modified.insert(name.clone(), *date),
                 None => out.modified.remove(name),
@@ -1728,7 +1723,7 @@ impl Gather {
                 })
             })
             .collect();
-        report.unknown = sum_unknown(&Self::unknown_objects(slots));
+        report.unknown = Loader::sum_unknown(&Self::unknown_objects(slots));
         let generation = report.tally.generation;
         self.status.publish_report(report);
         generation
@@ -1753,7 +1748,7 @@ impl Gather {
 
     fn tell_unknown(slots: &mut Slots) {
         let mut told = std::mem::take(&mut slots.told_unknown);
-        tell_unknown(&Self::unknown_objects(slots), &mut told);
+        Loader::tell_unknown(&Self::unknown_objects(slots), &mut told);
         slots.told_unknown = told;
     }
 

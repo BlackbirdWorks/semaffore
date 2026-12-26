@@ -9,7 +9,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use semaffore::app::{RunError, start_watchdog};
-use semaffore_core::state::Status;
+use semaffore_core::Status;
 use semaffore_testhelpers::ManualWaiter;
 use tokio::sync::watch;
 

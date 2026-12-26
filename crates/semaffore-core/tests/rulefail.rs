@@ -9,11 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use jiff::Timestamp;
-use semaffore_core::evaluation::{evaluate_many_in, evaluate_one_in};
-use semaffore_core::ratelimit::Elapsed;
-use semaffore_core::rulefail::RuleFailureLog;
-use semaffore_core::state::FlagSetState;
-use semaffore_core::trace::Child;
+use semaffore_core::{
+    Child, Elapsed, FlagSetState, RuleFailureLog, evaluate_many_in, evaluate_one_in,
+};
 use semaffore_eval::{Clock, Context, PreparedFlag, Queries, Reason, RuleCost, RuleKind};
 use semaffore_testhelpers::capture_logs;
 
@@ -291,7 +289,7 @@ fn a_costly_rule_is_told_at_most_once_in_a_second() {
 }
 
 /// The numbers kept from one evaluation of a flag whose rules are given.
-async fn numbers_of(rules: &[String]) -> semaffore_core::rulefail::RuleStats {
+async fn numbers_of(rules: &[String]) -> semaffore_core::RuleStats {
     let failures = relay_log(&Arc::default());
     let targeting = rules.iter().fold(String::new(), |lines, rule| {
         lines + "    - {query: '" + rule + "', variation: off}\n"

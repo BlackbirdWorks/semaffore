@@ -13,8 +13,9 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use http_body_util::BodyExt;
-use semaffore_core::state::{Registry, Status};
-use semaffore_core::trace::{Attr, Component, ServerStart, Span, SpanEnd, Trace, Tracer};
+use semaffore_core::{
+    Attr, Component, Registry, ServerStart, Span, SpanEnd, Status, Trace, Tracer,
+};
 use semaffore_http::Traced;
 use semaffore_http::{AppState, MainService, Settings, ops_service};
 use semaffore_testhelpers::FixedClock;

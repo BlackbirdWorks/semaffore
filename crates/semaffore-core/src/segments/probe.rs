@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, HashSet};
 use semaffore_config::{Layout, MissingKey};
 
 /// The most namespaces that the check probes, the set and the keys layouts together (`MaxInitProbes`).
-pub const MAX_INIT_PROBES: usize = 16;
+const MAX_INIT_PROBES: usize = 16;
 
 /// The id that the probes look up (`ProbeID`).
 pub const PROBE_ID: &str = "init-probe";
@@ -54,13 +54,13 @@ pub struct ProbePlan {
 
 impl ProbePlan {
     /// The plan of the segments of one connection: the probes of the namespaces, then the snapshot reads, within
-    /// [`MAX_INIT_PROBES`] (`PlanProbes`).
+    /// 16 (`PlanProbes`).
     ///
     /// # Examples
     ///
     /// ```
     /// use semaffore_config::{Layout, MissingKey};
-    /// use semaffore_core::segments::{ProbePlan, ProbeSegment};
+    /// use semaffore_core::{ProbePlan, ProbeSegment};
     ///
     /// let plan = ProbePlan::of(&[ProbeSegment {
     ///     name: "vip".to_owned(),

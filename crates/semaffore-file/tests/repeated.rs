@@ -4,8 +4,7 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use semaffore_core::cache::Clock;
-use semaffore_core::cache::{ObjectRecord, SetRecord, SnapshotCache, set_id};
+use semaffore_core::{Clock, ObjectRecord, SetRecord, SnapshotCache, set_id};
 use semaffore_file::StateDir;
 
 /// A clock that stands still.

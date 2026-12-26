@@ -5,9 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 
-use super::ObjectId;
-use crate::source::SourceError;
-use crate::state::Status;
+use crate::{ObjectId, source::SourceError, state::Status};
 
 /// What the start bound did to the pass that runs.
 #[derive(Default)]

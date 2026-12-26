@@ -9,11 +9,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use semaffore_core::segments::{
-    Bindings, Command, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store, StoreError,
+use semaffore_core::{
+    Bindings, BoxFuture, Command, MetaRead, Reply, SdkMeta, SegmentSetup, Segments, Store,
+    StoreError, Trace,
 };
-use semaffore_core::source::BoxFuture;
-use semaffore_core::trace::Trace;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 use tokio::sync::Notify;
@@ -88,7 +87,7 @@ fn announced(version: i64) -> MetaRead {
         updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
         members: Some(1),
         pending: false,
-        writer: semaffore_core::segments::WriterHints::default(),
+        writer: semaffore_core::WriterHints::default(),
     })
 }
 
@@ -111,14 +110,14 @@ fn rig_on(yaml: &str, clock: &Arc<ManualTicker>) -> (Arc<Segments>, Arc<MemorySt
     });
     let shared: Arc<dyn Store> = Arc::<Gated>::clone(&gated);
     let setup = SegmentSetup {
-        states: semaffore_core::segments::ConnStates::default(),
-        call: semaffore_core::segments::CallBound::default(),
+        states: semaffore_core::ConnStates::default(),
+        call: semaffore_core::CallBound::default(),
         stores: BTreeMap::from([("v".to_owned(), shared)]),
         prefixes: BTreeMap::new(),
         clock: Arc::<ManualTicker>::clone(clock),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let doc = semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(yaml))
         .unwrap();
@@ -249,13 +248,7 @@ async fn pass(segments: &Segments) -> usize {
     let mut unread = 0_usize;
     for connection in segments.meta_connections() {
         unread = unread.saturating_add(
-            watch_pass(
-                segments,
-                &connection,
-                semaffore_core::segments::Due::ALL,
-                None,
-            )
-            .await,
+            watch_pass(segments, &connection, semaffore_core::Due::ALL, None).await,
         );
     }
     unread.saturating_add(segments.refresh().await)

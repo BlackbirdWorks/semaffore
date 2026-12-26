@@ -7,10 +7,10 @@ use std::sync::Arc;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use semaffore_config::Layout;
-use semaffore_core::evaluation::{evaluate_many_in, evaluate_one_in};
-use semaffore_core::segments::{SegmentSetup, Store, default_key};
-use semaffore_core::state::{FlagSetState, SegmentsHandle};
-use semaffore_core::trace::Child;
+use semaffore_core::{
+    Child, FlagSetState, SegmentSetup, SegmentsHandle, Store, default_key, evaluate_many_in,
+    evaluate_one_in,
+};
 use semaffore_eval::{Context, Queries};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore, segments_file};
 use tokio::runtime::Runtime;
@@ -58,14 +58,14 @@ fn flag_set(flags_yaml: &str) -> FlagSetState {
     memory.put_set(&default_key("", "beta", Layout::Set), &members);
     let store: Arc<dyn Store> = Arc::new(memory);
     let setup = SegmentSetup {
-        call: semaffore_core::segments::CallBound::default(),
-        states: semaffore_core::segments::ConnStates::default(),
+        call: semaffore_core::CallBound::default(),
+        states: semaffore_core::ConnStates::default(),
         stores: BTreeMap::from([("v".to_owned(), store)]),
         prefixes: BTreeMap::new(),
         clock: Arc::new(ManualTicker::default()),
         lru: None,
         max_id: 0,
-        normalize: semaffore_core::segments::Normalize::None,
+        normalize: semaffore_core::Normalize::None,
     };
     let document = must(semaffore_testhelpers::segments_document(&segments_file(
         "segments:\n  - {name: beta, connection: v, mode: lookup}\n",

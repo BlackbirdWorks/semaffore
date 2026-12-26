@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use jiff::Timestamp;
 use semaffore_config::parse_current_date_time;
-use semaffore_core::state::{FlagSetState, Snapshot};
+use semaffore_core::{FlagSetState, Snapshot};
 
 const QUERY_ETAG: &str = "flagConfigEtag";
 const QUERY_LAST_MODIFIED: &str = "flagConfigLastModified";

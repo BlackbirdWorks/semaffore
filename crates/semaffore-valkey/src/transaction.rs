@@ -1,12 +1,13 @@
 //! Whether the lookups run in `MULTI`/`EXEC`, and the schedule on which a refused transaction is tried again.
 
-use semaffore_core::trace::Component;
+use semaffore_core::Component;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use super::errors::reply_code;
-use super::{TX_RECHECK_MAX, Transaction, ValkeyStore, pipeline_of, probe_commands};
+use super::{
+    TX_RECHECK_MAX, Transaction, ValkeyStore, errors::reply_code, pipeline_of, probe_commands,
+};
 
 impl Transaction {
     fn now_ms(&self) -> u64 {
@@ -79,7 +80,7 @@ impl Drop for Claim {
 }
 
 impl ValkeyStore {
-    /// Do the lookups run in a transaction now? Off when the user may not run `MULTI` or `EXEC` (see [`is_transaction_denied`](super::is_transaction_denied)).
+    /// Do the lookups run in a transaction now? Off when the user may not run `MULTI` or `EXEC` (see `Failure::is_transaction_denied`).
     #[must_use]
     pub fn transaction_enabled(&self) -> bool {
         self.tx.on.load(Ordering::Relaxed)

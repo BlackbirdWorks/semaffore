@@ -84,7 +84,7 @@ pub struct RuleFailureLog {
 /// # Examples
 ///
 /// ```
-/// use semaffore_core::rulefail::RuleStats;
+/// use semaffore_core::RuleStats;
 ///
 /// assert_eq!(RuleStats::default().failures, 0);
 /// ```
@@ -118,7 +118,7 @@ impl RuleFailureLog {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::rulefail::RuleFailureLog;
+    /// use semaffore_core::RuleFailureLog;
     ///
     /// let log = RuleFailureLog::new(Default::default());
     /// log.note("main", "flag", &[]);
@@ -178,7 +178,7 @@ impl RuleFailureLog {
     /// The failures of each flag since the start.
     ///
     /// ```
-    /// use semaffore_core::rulefail::RuleFailureLog;
+    /// use semaffore_core::RuleFailureLog;
     ///
     /// assert!(RuleFailureLog::default().by_flag().flags.is_empty());
     /// ```
@@ -239,7 +239,7 @@ impl RuleFailureLog {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::rulefail::RuleFailureLog;
+    /// use semaffore_core::RuleFailureLog;
     /// use semaffore_eval::{RuleCost, RuleKind};
     ///
     /// let log = RuleFailureLog::default();
@@ -280,7 +280,7 @@ impl RuleFailureLog {
     /// # Examples
     ///
     /// ```
-    /// use semaffore_core::rulefail::{RuleFailureLog, RuleStats};
+    /// use semaffore_core::{RuleFailureLog, RuleStats};
     ///
     /// assert_eq!(RuleFailureLog::default().stats(), RuleStats::default());
     /// ```

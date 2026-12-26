@@ -4,8 +4,7 @@
 use std::sync::Arc;
 
 use jiff::Timestamp;
-use semaffore_core::changes::{ChangeFeed, Transport};
-use semaffore_core::state::{FlagSetState, Registry, Snapshot};
+use semaffore_core::{ChangeFeed, FlagSetState, Registry, Snapshot, Transport};
 use semaffore_stream::hub::{
     Config, Hub, Message, Subscription, config_of, config_of_change, publish_changes,
 };

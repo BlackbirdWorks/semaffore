@@ -6,9 +6,9 @@
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::Path;
 
-use semaffore_core::cache::SnapshotCache as _;
-use semaffore_core::cache::{Clock, ObjectRecord, SetRecord};
-use semaffore_core::source::{Source as _, SourceError};
+use semaffore_core::{
+    Clock, ObjectRecord, SetRecord, SnapshotCache as _, Source as _, SourceError,
+};
 use semaffore_file::{FileSource, StateDir};
 use std::sync::Arc;
 

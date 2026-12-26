@@ -8,11 +8,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use semaffore_core::poll::{
-    Awaited, CHECK_BOUND, CHECK_RETRY_EVERY, Check, Checked, Class, Tally, Verdict, Waiter,
-    run_bounded, run_check,
+use semaffore_core::{
+    Awaited, BoxFuture, CHECK_BOUND, CHECK_RETRY_EVERY, Check, CheckTally, Checked, Class, Verdict,
+    Waiter, run_bounded, run_check,
 };
-use semaffore_core::source::BoxFuture;
 use semaffore_testhelpers::capture_logs;
 use tokio::sync::watch;
 
@@ -47,8 +46,8 @@ impl Awaited for Scripted {
         Box::pin(async move { answer })
     }
 
-    fn target(&self) -> semaffore_core::poll::Target {
-        semaffore_core::poll::Target {
+    fn target(&self) -> semaffore_core::Target {
+        semaffore_core::Target {
             kind: "valkey",
             endpoint: "db:6379".to_owned(),
             dial_bound: Duration::from_secs(5),
@@ -98,7 +97,7 @@ async fn check_one(
     stop: watch::Receiver<bool>,
 ) {
     let checked = Checked { name, store, bound };
-    run_check(checked, waiter, stop, &Tally::new(1)).await;
+    run_check(checked, waiter, stop, &CheckTally::new(1)).await;
 }
 
 #[tokio::test]
@@ -251,7 +250,7 @@ fn the_error_of_the_start_is_the_text_of_gate_record() {
             "connection \"store\" (valkey at db:6379) did not connect, error=auth: the start-up check did not pass: the credentials were refused: check the user, the password or the key",
         ),
     ] {
-        let failed = semaffore_core::poll::StartFailed {
+        let failed = semaffore_core::StartFailed {
             name: "store".to_owned(),
             target: target.clone(),
             class,
@@ -318,13 +317,13 @@ async fn a_check_tells_one_line_with_the_connection_kind_and_endpoint_and_one_su
 /// The summary counts every connection of the start and comes once, after the last one.
 #[test]
 fn the_summary_comes_once_after_the_last_connection_with_the_counts() {
-    use semaffore_core::poll::{Outcome, Tally};
+    use semaffore_core::{CheckOutcome, CheckTally};
     let log = capture_logs();
-    let tally = Tally::new(3);
-    tally.record(Outcome::Passed);
-    tally.record(Outcome::Skipped);
+    let tally = CheckTally::new(3);
+    tally.record(CheckOutcome::Passed);
+    tally.record(CheckOutcome::Skipped);
     assert_eq!(log.lines_with("connections checked"), 0);
-    tally.record(Outcome::Failed);
+    tally.record(CheckOutcome::Failed);
     assert_eq!(log.lines_with("connections checked"), 1);
     assert_eq!(log.lines_with("passed=1 failed=1 skipped=1"), 1);
 }
