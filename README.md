@@ -81,9 +81,10 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
 
 The segment writer of semaphore's Go SDK keeps a metadata hash beside each set: `version`, `updatedAt`, `members`,
 `pending`, `format`, and the settings it wrote under (`layout`, `mode`, `normalize`, `maxIdBytes`). There is nothing to
-turn on: it is read for a segment that declares no version.
+turn on: it is read for every segment, so the Valkey user needs `HMGET` on the `:meta` keys.
 
-- A new `version` reads a snapshot again, and drops the cached answers of a lookup segment.
+- For a segment that declares no version, a new `version` reads a snapshot again, and drops the cached answers of a
+  lookup segment. A declared version is followed instead, whatever the hash says.
 - A setting that differs from the relay's is warned of once. Answers do not change.
 
 This relay reads format `1`, also when `format` is not written. Another format is not guessed at:
