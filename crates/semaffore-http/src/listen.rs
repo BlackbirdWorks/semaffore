@@ -28,7 +28,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::{Builder, Connection, UpgradeableConnection};
 use semaffore_core::Waiter;
 use socket2::SockRef;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot, watch};
 use tokio::task::JoinSet;
@@ -454,16 +454,38 @@ impl AsyncRead for Wire {
             Self::Owned(stream) => return Pin::new(stream).poll_read(cx, buf),
             Self::Shared(socket) => socket,
         };
+        let before = buf.filled().len();
         loop {
             ready!(socket.poll_read_ready(cx))?;
-            match socket.try_read(buf.initialize_unfilled()) {
-                Ok(count) => {
-                    buf.advance(count);
-                    return Poll::Ready(Ok(()));
+            // A short read has emptied the socket, so the readiness is cleared with it, as `TcpStream::poll_read` does:
+            // without that each request costs a second read that finds nothing. `try_io` clears it on `WouldBlock`, and
+            // only for the event it saw before the read, so bytes that arrive meanwhile still wake the task.
+            // This goes against the documented use of `try_io`: its closure should not call a `TcpStream` method, and
+            // should answer `WouldBlock` only for an operation that failed with it. tokio has no documented read of a
+            // shared socket that clears the readiness after a short read (`AsyncRead` is not implemented for
+            // `&TcpStream`), and a system call of our own would have to zero the buffer first or use `unsafe`. So it
+            // relies on tokio 1.54 internals: `try_read_buf` clears the readiness only on a real `WouldBlock`, and
+            // both clears are bound to the event seen before them and keep a closed read side.
+            // Guards in `tests/stream_listener.rs`, for two behaviours only: a read of zero bytes is passed on as the end
+            // of the client (`a_half_closed_request_closes_the_connection` and
+            // `the_body_of_a_stream_ends_with_its_client`), and a read that fills the buffer keeps the readiness, so
+            // what still waits in the socket is read (`a_request_larger_than_the_read_buffer_is_answered`).
+            let read = socket.try_io(Interest::READABLE, || {
+                let room = buf.remaining();
+                match socket.try_read_buf(buf)? {
+                    count if 0 < count && count < room => {
+                        Err(std::io::ErrorKind::WouldBlock.into())
+                    }
+                    _ => Ok(()),
                 }
-                // the readiness was stale; it is cleared now
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
-                Err(error) => return Poll::Ready(Err(error)),
+            });
+            match read {
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    if buf.filled().len() > before {
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+                done => return Poll::Ready(done),
             }
         }
     }

@@ -368,6 +368,36 @@ the system allocator are measured: see the pull request that added it). The star
 Its `secure` mode (guard pages, randomised and encoded free lists against heap exploits, at some cost in speed that was
 not measured here) is off. A build under Miri or a sanitizer keeps the system allocator. The libraries choose none.
 
+On Linux the allocator asks for transparent huge pages. With them off the relay held 17.5 to 32.6 MiB less resident
+memory at rest (1 to 400 flag sets). They buy CPU on large configurations: with 1000 flag sets of 30 flags, a single
+evaluation took 2.3 % more CPU and a bulk evaluation 3.7 % more with huge pages off (an 8-core Linux machine with
+transparent huge pages in `madvise` mode). Where memory matters more, set `MIMALLOC_ALLOW_THP=0` in the environment of
+the relay to turn them off.
+
+## CPU of a single evaluation
+
+A single evaluation takes about 0.8 to 2.1 µs more CPU than on v0.2.0, by kind of rule (a plain flag: 24.1 against
+22.2 µs). A bulk of 20 flags and a refused key take no more than on v0.2.0. These are
+measurements of plain release builds (no profile-guided optimisation) on an 8-core Linux machine, with OpenTelemetry
+off. Where the difference comes from, as far as it could be traced to one change (the prices are from separate runs and
+do not add up exactly):
+
+| Feature | CPU per single evaluation | How to switch it off |
+|---|---|---|
+| Change streams: bookkeeping of the listener | +0.41 to +0.49 µs | no switch: measured with the streams off |
+| Access log, and the metrics of the relay's state (one change) | +0.9 µs | no switch |
+| Paths answered as semaphore answers them | +0.34 to +0.40 µs | no switch |
+| The data collector route | +0.15 to +0.21 µs | no switch |
+| Smaller changes right after v0.2.0 (bounds and refusals as semaphore), none measurable alone | +0.4 to +0.8 µs together | no switch |
+
+About the second row, with the default configuration: a line of the [access log](#access-log) is written for a 5xx
+answer and for a 4xx other than a 401, a 404 of a path with no route and a client that went away (499), not for those
+nor for a success or a monitoring path, and the metrics of the relay's state are recorded only with OpenTelemetry metrics on,
+which they are not unless an endpoint or an exporter is set. The cost is paid all the same. `observability.logging.level:
+error` showed no clear difference. `server.streams.sse: false` with `server.streams.websocket: false` removes the stream
+routes and tasks; this version reads a socket once for each request with streams on or off, and no CPU gain from switching
+them off was measured.
+
 ## Which build, and what it needs from the CPU
 
 There is one build for each Linux platform of a release (`x86_64` and `aarch64`, archive and image), so there is nothing

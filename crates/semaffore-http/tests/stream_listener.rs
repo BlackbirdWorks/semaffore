@@ -134,6 +134,10 @@ mod rows {
         Router::new()
             .route("/held", get(move || async move { held.held() }))
             .route("/ok", get(|| async { "ok" }))
+            .route(
+                "/length",
+                axum::routing::post(|body: Bytes| async move { body.len().to_string() }),
+            )
             .route("/stuck", get(std::future::pending::<&'static str>))
             .route(
                 "/events",
@@ -312,6 +316,110 @@ mod rows {
             let ended = tokio::time::timeout(Duration::from_secs(120), gone).await;
             assert!(ended.is_ok(), "h2 {h2}: the stream was not cut");
             drop(clients);
+            server.end().await;
+        }
+    }
+
+    /// Limits that no row reaches, so that only the bytes and the end of the client move the connection.
+    fn patient_limits(streams: bool) -> ListenLimits {
+        let hour = Duration::from_secs(3600);
+        let limits = ListenLimits {
+            read_header: hour,
+            read: hour,
+            idle: hour,
+            ..ListenLimits::api(false, DEFAULT_DRAIN)
+        };
+        if streams {
+            limits.with_streams()
+        } else {
+            limits
+        }
+    }
+
+    /// The answer to the first request shows that the listener has read what came with it, the start of the second one,
+    /// and waits for more: what arrives after that has to wake the read. A listener with streams reads a shared socket.
+    #[tokio::test]
+    async fn a_request_that_arrives_in_two_parts_is_answered() {
+        for streams in [true, false] {
+            let server = start(&Ends::default(), patient_limits(streams)).await;
+            let mut client = TcpStream::connect(server.address).await.expect("connect");
+            client
+                .write_all(b"GET /ok HTTP/1.1\r\nHost: x\r\n\r\nGET /ok HT")
+                .await
+                .expect("write");
+            // a guard against a hang only: a first request that is not read fails here
+            tokio::time::timeout(
+                Duration::from_secs(60),
+                read_until(&mut client, "\r\n\r\nok"),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("streams {streams}: the first request was not answered"));
+            client
+                .write_all(b"TP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write");
+            let mut rest = String::new();
+            // a guard against a hang only: a lost wakeup fails here
+            tokio::time::timeout(Duration::from_secs(60), client.read_to_string(&mut rest))
+                .await
+                .unwrap_or_else(|_| panic!("streams {streams}: the second request was not read"))
+                .expect("read");
+            assert!(
+                rest.starts_with("HTTP/1.1 200 OK"),
+                "streams {streams}: {rest}"
+            );
+            server.end().await;
+        }
+    }
+
+    /// The end of the client may arrive with the last bytes of a short read; the next read has to see it all the same.
+    #[tokio::test]
+    async fn a_half_closed_request_closes_the_connection() {
+        for streams in [true, false] {
+            let server = start(&Ends::default(), patient_limits(streams)).await;
+            let mut client = TcpStream::connect(server.address).await.expect("connect");
+            client.write_all(b"GET /ok HT").await.expect("write");
+            client.shutdown().await.expect("shutdown");
+            let mut rest = Vec::new();
+            // a guard against a hang only: an end that is not seen fails here
+            tokio::time::timeout(Duration::from_secs(60), client.read_to_end(&mut rest))
+                .await
+                .unwrap_or_else(|_| panic!("streams {streams}: the end was not seen"))
+                .expect("read");
+            server.end().await;
+        }
+    }
+
+    /// The request fills the read buffer of the server many times over, and the client sends nothing after it: the reads
+    /// after a full one have to take what already waits in the socket, as no new bytes wake them.
+    #[tokio::test]
+    async fn a_request_larger_than_the_read_buffer_is_answered() {
+        const LENGTH: usize = 64 * 1024;
+        for streams in [true, false] {
+            let server = start(&Ends::default(), patient_limits(streams)).await;
+            let mut client = TcpStream::connect(server.address).await.expect("connect");
+            let mut request = format!(
+                "POST /length HTTP/1.1\r\nHost: x\r\nContent-Length: {LENGTH}\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes();
+            request.resize(request.len() + LENGTH, b'x');
+            // one write on the runtime of the server: the request waits in the socket before the server reads it
+            // a guard against a hang only: a write that the server never makes room for fails here
+            tokio::time::timeout(Duration::from_secs(60), client.write_all(&request))
+                .await
+                .unwrap_or_else(|_| panic!("streams {streams}: the request was not taken"))
+                .expect("write");
+            let mut answer = String::new();
+            // a guard against a hang only: bytes left in the socket fail here
+            tokio::time::timeout(Duration::from_secs(60), client.read_to_string(&mut answer))
+                .await
+                .unwrap_or_else(|_| panic!("streams {streams}: the request was not read"))
+                .expect("read");
+            assert!(
+                answer.starts_with("HTTP/1.1 200 OK")
+                    && answer.ends_with(&format!("\r\n\r\n{LENGTH}")),
+                "streams {streams}: {answer}"
+            );
             server.end().await;
         }
     }
