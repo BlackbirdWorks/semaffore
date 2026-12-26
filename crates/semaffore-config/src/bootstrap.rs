@@ -15,7 +15,7 @@ use crate::connection::Connection;
 use crate::error::ConfigError;
 use crate::ignored::{IgnoredKey, Unread};
 use crate::overrides::Overrides;
-use crate::rules::{SourceEntry, Tolerant, written_places};
+use crate::rules::{SourceEntry, Tolerant, serve_layout, written_places};
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
 use crate::spanattr::{check_header_name, check_span_header};
 use crate::streaming::{Collector, EventStream, InProcess, Streams};
@@ -1271,8 +1271,8 @@ impl Bootstrap {
         let (overridden, sources) = overrides.apply(&mut parsed);
         errs.extend(overridden);
         let (refused, rules) = parsed.validate_all(true, &declared);
-        errs.extend(refused);
-        errs.extend(rules);
+        errs.extend(refused.into_iter().chain(rules));
+        parsed.layout_without_refused_roles(&lost, &places, &mut errs);
         // the rule reads the two lists of sources: it says nothing of a list that is written and not read
         let sources_lost = lost.iter().any(|path| {
             ["flagSets", "flags"]
@@ -1336,6 +1336,33 @@ impl Bootstrap {
             lost,
             places,
         }
+    }
+
+    /// A listener whose role is refused stands as `api`, so two of one role among the others would be told of it
+    /// alone, which is not told: they are judged once more without it.
+    fn layout_without_refused_roles(
+        &self,
+        lost: &[String],
+        places: &BTreeMap<String, Vec<usize>>,
+        errs: &mut Vec<ConfigError>,
+    ) {
+        let mut others = self.clone();
+        let mut refused = false;
+        for (at, listener) in others.server.listeners.iter_mut().enumerate() {
+            let role = written_places(&format!("server.listeners[{at}].role"), places);
+            if lost.contains(&role) {
+                // a listener without an address takes no part
+                listener.address = None;
+                refused = true;
+            }
+        }
+        if !refused {
+            return;
+        }
+        let mut found = Vec::new();
+        serve_layout(&others, &mut found);
+        let told: BTreeSet<String> = errs.iter().map(ToString::to_string).collect();
+        errs.extend(found.into_iter().filter(|e| !told.contains(&e.to_string())));
     }
 
     /// Every connection and exporter name, and every reference to one, as a finding may tell it: a refused file can

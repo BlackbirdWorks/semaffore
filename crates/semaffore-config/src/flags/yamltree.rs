@@ -95,7 +95,7 @@ pub(super) enum ReadError {
 }
 
 /// One step of a path that is told: a key and a list index stay apart however the key is spelled.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum PathStep {
     Key(String),
     Index(usize),
@@ -2014,39 +2014,46 @@ pub(super) fn whole_fault(text: &str, error: &ConfigError) -> String {
 /// so the ones past them are only counted.
 const KEPT_REPEATS: usize = 10_000;
 
-/// The repeated keys of a file: a line for each of the first ones, and how many are past them.
+/// The repeated keys of a file: the first ones, where they stand, and how many are past them.
 pub(super) struct Repeats {
-    lines: Vec<String>,
+    found: Vec<(Option<usize>, Id)>,
+    /// Each step once, with the one above it: a long name is not copied for everything below it.
+    steps: Vec<(Option<usize>, Step)>,
     past: usize,
+    hidden: bool,
+    schema: Option<&'static schema::Node>,
 }
+
+/// The paths of the keys that no typed reader has, step by step: a dot in a name is not a step.
+#[derive(Default)]
+pub(super) struct Ignored(HashSet<Vec<PathStep>>);
 
 /// The repeated keys that are not below an `ignored` key, [`MAX_FAULTS`] at most and then how many more, before the
 /// other `faults` of the file. Those past [`KEPT_REPEATS`] count as more: where they stand is not looked at.
 pub(super) fn after_repeats(
-    Repeats {
-        lines: mut repeats,
-        past,
-    }: Repeats,
-    ignored: &HashSet<String>,
+    tree: &mut Tree,
+    mut repeats: Repeats,
+    ignored: &Ignored,
     faults: Vec<String>,
 ) -> Vec<String> {
-    const CUT_AT_KEY: &str = ": a key there is not allowed";
-    repeats.retain(|fault| {
-        // a path that was cut at the ignored key is of a key below it
-        let below = fault
-            .match_indices(['.', '['])
-            .chain(fault.match_indices(CUT_AT_KEY))
-            .filter_map(|(end, _)| fault.get(..end));
-        !{ below }.any(|path| ignored.contains(path))
+    repeats.found.retain(|(above, _)| {
+        let mut path = tree.steps_above(&repeats.steps, *above, repeats.hidden);
+        path.reverse();
+        !(1..=path.len()).any(|end| {
+            path.get(..end)
+                .is_some_and(|above| ignored.0.contains(above))
+        })
     });
     let more = repeats
+        .found
         .len()
         .saturating_sub(MAX_FAULTS)
-        .saturating_add(past);
-    repeats.truncate(MAX_FAULTS);
-    repeats.extend((more > 0).then(|| format!("{more} more faults are not told")));
-    repeats.extend(faults);
-    repeats
+        .saturating_add(repeats.past);
+    repeats.found.truncate(MAX_FAULTS);
+    let mut lines = tree.repeat_lines(&repeats);
+    lines.extend((more > 0).then(|| format!("{more} more faults are not told")));
+    lines.extend(faults);
+    lines
 }
 
 /// How the fault of a repeated key ends, before its line. Of a repeated key the first is read.
@@ -2061,31 +2068,29 @@ impl Tree {
 
     /// Keep in `ignored` the paths of the keys of `part`, just judged, that no typed reader has: a value that is not
     /// read refuses nothing.
-    pub(super) fn note_ignored(&self, part: &Part, ignored: &mut HashSet<String>) {
-        let above = path_text(&part.path);
-        let dot = if above.is_empty() { "" } else { "." };
+    pub(super) fn note_ignored(&self, part: &Part, ignored: &mut Ignored) {
         let notes = self.notes.borrow();
-        ignored.extend(
-            notes
-                .all
-                .iter()
-                .map(|path| format!("{above}{dot}{}", self.path_text(path))),
-        );
+        ignored.0.extend(notes.all.iter().map(|below| {
+            let above = part.path.iter().rev().cloned();
+            above
+                .chain(below.iter().map(|step| self.step_name(*step, false)))
+                .collect()
+        }));
     }
 
     /// As [`Tree::take_repeated`], with one line for those past `cap`.
     fn drop_repeated_hiding(&mut self, hidden: bool, cap: usize) -> Vec<String> {
-        let Repeats { mut lines, past } = self.take_repeated(hidden, cap);
-        lines.extend((past > 0).then(|| "more faults are not told".to_owned()));
+        let repeats = self.take_repeated(hidden, cap);
+        let mut lines = self.repeat_lines(&repeats);
+        lines.extend((repeats.past > 0).then(|| "more faults are not told".to_owned()));
         lines
     }
 
     /// As [`Tree::drop_repeated`]; with `hidden` a name of the path is shown only as [`shown_key`] allows, for a file
     /// that can hold a secret where a key name stands.
     fn take_repeated(&mut self, hidden: bool, cap: usize) -> Repeats {
-        let mut told = Vec::new();
+        let mut found = Vec::new();
         let mut past = 0_usize;
-        // each step once, with the one above it: a long name is not copied for everything below it
         let mut steps: Vec<(Option<usize>, Step)> = Vec::new();
         let mut open: Vec<(Id, Option<usize>)> =
             self.root.map(|id| (id, None)).into_iter().collect();
@@ -2111,18 +2116,10 @@ impl Tree {
                             kept.push((*key, *value));
                             inner.push((*value, Some(steps.len())));
                             steps.push((above, Step::Key(*key)));
-                        } else if told.len() == cap {
+                        } else if found.len() == cap {
                             past = past.saturating_add(1);
                         } else {
-                            let line = self.place(*key).0;
-                            let path = self.path_of(&steps, above, (*key, hidden));
-                            let fault = if path.1 {
-                                format!("a key there is not allowed: it {WRITTEN_TWICE}")
-                            } else {
-                                format!("the key {WRITTEN_TWICE}")
-                            };
-                            let path = path.0;
-                            told.push(format!("{path}: {fault} at line {line}"));
+                            found.push((above, *key));
                         }
                     }
                     if let Some(Node::Map(pairs, _)) = self.nodes.get_mut(id) {
@@ -2133,8 +2130,36 @@ impl Tree {
             }
             open.extend(inner.into_iter().rev());
         }
-        self.repeats = !told.is_empty();
-        Repeats { lines: told, past }
+        self.repeats = !found.is_empty();
+        Repeats {
+            found,
+            steps,
+            past,
+            hidden,
+            schema: self.schema,
+        }
+    }
+
+    /// A line for each repeated key of `repeats`.
+    fn repeat_lines(&mut self, repeats: &Repeats) -> Vec<String> {
+        // the paths are cut by the schema the keys were found under
+        let before = std::mem::replace(&mut self.schema, repeats.schema);
+        let lines = repeats
+            .found
+            .iter()
+            .map(|(above, key)| {
+                let line = self.place(*key).0;
+                let (path, cut) = self.path_of(&repeats.steps, *above, (*key, repeats.hidden));
+                let fault = if cut {
+                    format!("a key there is not allowed: it {WRITTEN_TWICE}")
+                } else {
+                    format!("the key {WRITTEN_TWICE}")
+                };
+                format!("{path}: {fault} at line {line}")
+            })
+            .collect();
+        self.schema = before;
+        lines
     }
 
     /// As [`Tree::drop_repeated`] for a file that is read without a schema: `schema` only says which keys may be
@@ -2147,15 +2172,9 @@ impl Tree {
         told
     }
 
-    /// The path of the key `key` below the steps that end at `above`, cut as every told path is: before the first key
-    /// that the schema of the document does not let be told, and whether one was cut.
-    fn path_of(
-        &self,
-        steps: &[(Option<usize>, Step)],
-        above: Option<usize>,
-        (key, hidden): (Id, bool),
-    ) -> (String, bool) {
-        let name = |step: Step| match step {
+    /// A step of a path as it may be told.
+    fn step_name(&self, step: Step, hidden: bool) -> PathStep {
+        match step {
             Step::Index(at) => PathStep::Index(at),
             Step::Key(key) => {
                 let Some(Node::Scalar(scalar)) = self.nodes.get(self.target(key)) else {
@@ -2167,13 +2186,34 @@ impl Tree {
                     scalar.text.chars().take(MAX_UNKNOWN_PATH_BYTES).collect()
                 })
             }
-        };
-        let mut path = vec![name(Step::Key(key))];
-        let mut at = above;
-        while let Some(&(parent, step)) = at.and_then(|at| steps.get(at)) {
-            path.push(name(step));
-            at = parent;
         }
+    }
+
+    /// The steps that end at `above`, innermost first.
+    fn steps_above(
+        &self,
+        steps: &[(Option<usize>, Step)],
+        mut above: Option<usize>,
+        hidden: bool,
+    ) -> Vec<PathStep> {
+        let mut path = Vec::new();
+        while let Some(&(parent, step)) = above.and_then(|at| steps.get(at)) {
+            path.push(self.step_name(step, hidden));
+            above = parent;
+        }
+        path
+    }
+
+    /// The path of the key `key` below the steps that end at `above`, cut as every told path is: before the first key
+    /// that the schema of the document does not let be told, and whether one was cut.
+    fn path_of(
+        &self,
+        steps: &[(Option<usize>, Step)],
+        above: Option<usize>,
+        (key, hidden): (Id, bool),
+    ) -> (String, bool) {
+        let mut path = vec![self.step_name(Step::Key(key), hidden)];
+        path.extend(self.steps_above(steps, above, hidden));
         let kept = self.schema.map_or(path.len(), |root| {
             root.told(path.iter().rev().map(PathStep::step))
         });

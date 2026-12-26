@@ -908,16 +908,17 @@ fn told_once(found: &mut BTreeSet<Finding>) {
             });
         // the pass names the list alone, the audit the entry of it and its line
         let again = again
-            || finding.text.split_once(": ").is_some_and(|(list, what)| {
-                let entry = format!(": {list}[");
-                located.iter().any(|(file, text)| {
-                    *file == finding.file
-                        && text.contains(&entry)
-                        && text
-                            .strip_suffix(what)
-                            .is_some_and(|above| above.ends_with("]: "))
-                })
-            });
+            || !finding.text.starts_with("line ")
+                && finding.text.split_once(": ").is_some_and(|(list, what)| {
+                    let entry = format!(": {list}[");
+                    located.iter().any(|(file, text)| {
+                        *file == finding.file
+                            && text.contains(&entry)
+                            && text
+                                .strip_suffix(what)
+                                .is_some_and(|above| above.ends_with("]: "))
+                    })
+                });
         if again {
             return false;
         }

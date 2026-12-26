@@ -1,7 +1,7 @@
 //! The flag file (port of `flagspec.Flags` and `flagspec.Flag`). The reader is forward compatible: keys it does not
 //! know are ignored, as semaphore reports them without failing.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use yaml_serde::Value;
@@ -586,7 +586,7 @@ impl Flags {
             Err(error) => return none(yamltree::whole_fault(text, &error)),
         };
         let repeats = tree.drop_repeated_under(schema::FLAG_FILE);
-        let mut ignored = HashSet::new();
+        let mut ignored = yamltree::Ignored::default();
         let mut faults = Vec::new();
         if let Some(parts) = tree.root_parts(false) {
             for (name, part) in parts {
@@ -617,7 +617,7 @@ impl Flags {
             let judged = yamltree::judge::<Self>(&mut tree, &whole);
             faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
         }
-        let faults = yamltree::after_repeats(repeats, &ignored, faults);
+        let faults = yamltree::after_repeats(&mut tree, repeats, &ignored, faults);
         (Self(flags), faults, lost)
     }
 }
@@ -752,13 +752,13 @@ impl SegmentsDocument {
             Err(error) => return vec![yamltree::whole_fault(text, &error)],
         };
         let repeats = tree.drop_repeated_under(schema::SEGMENTS_FILE);
-        let mut ignored = HashSet::new();
+        let mut ignored = yamltree::Ignored::default();
         let faults = Self::value_faults(&mut tree, &mut ignored);
-        yamltree::after_repeats(repeats, &ignored, faults)
+        yamltree::after_repeats(&mut tree, repeats, &ignored, faults)
     }
 
     /// The faults of [`Self::read_faults`] beside the repeated keys, and the paths of the keys that are ignored.
-    fn value_faults(tree: &mut yamltree::Tree, ignored: &mut HashSet<String>) -> Vec<String> {
+    fn value_faults(tree: &mut yamltree::Tree, ignored: &mut yamltree::Ignored) -> Vec<String> {
         let mut faults = Vec::new();
         let root = tree.root_parts(true);
         if root.is_none()

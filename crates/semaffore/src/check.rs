@@ -293,8 +293,11 @@ fn unread_listener_role(lost: &[String]) -> bool {
 /// Is `told` the line of an ignored key whose value a problem of `found` refuses?
 fn refused_and_ignored(told: &Finding, found: &[Finding]) -> bool {
     told.text.strip_prefix("ignored: ").is_some_and(|key| {
-        let of_key = format!(" {key}: ");
-        found.iter().any(|problem| problem.text.contains(&of_key))
+        // the value of the key, or of a key below it
+        let of_key = [format!(" {key}: "), format!(" {key}.")];
+        found
+            .iter()
+            .any(|problem| of_key.iter().any(|at| problem.text.contains(at)))
     })
 }
 
@@ -328,6 +331,12 @@ async fn refused_findings(
         return found;
     };
     let mut beside = warnings(&file, part, &checked.lost, telemetry).await;
+    // what is not checked names the entry of the file, not the one of what is left of a list
+    for told in &mut beside {
+        if told.text.starts_with("not checked: ") {
+            told.text = checked.written(&told.text);
+        }
+    }
     // a key that is refused is not told as ignored too
     beside.retain(|told| !refused_and_ignored(told, &found));
     found.extend(beside);
@@ -615,7 +624,7 @@ fn folders(
         arguments.connection_folders.iter().cloned().collect();
     // a folder of a connection that is declared and not read is told with the connection
     given.retain(|name, _| !unread_connection(lost, name));
-    // one that was given for a connection that is not read is told with the connection
+    // flag sources and not one folder for any of them: nothing of the flag files is looked at, which a check says
     if arguments.connection_folders.is_empty() && !flag_connections.is_empty() {
         return Err((
             Severity::Warning,

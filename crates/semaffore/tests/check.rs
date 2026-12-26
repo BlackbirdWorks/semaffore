@@ -3683,6 +3683,47 @@ fn check_warns_of_nothing_that_a_refused_value_decides() {
     }
 }
 
+/// What a check says of a refused file, or of two entries named alike, names the right place and says it once.
+#[test]
+fn check_names_the_place_the_file_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    let text = format!(
+        "{connections}  v: {{type: valkey, addresses: [\"a:1\"], client: {{Dialer: {{Timeout: 5s}}}}}}\nflagSets:{sets}server:\n  listeners:\n    - ops\n    - {{name: api, address: \":1031\"}}\n"
+    );
+    write(dir.path(), "bootstrap.yaml", &text);
+    let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+    let got = [
+        "server.listeners[1].address: the address is not bound",
+        "ignored: connections.v.client.Dialer",
+        "connections.v.client.Dialer.Timeout",
+    ]
+    .map(|words| ran.err.contains(words));
+    assert_eq!(got, [true, false, true], "{}", ran.err);
+}
+
+/// A flag whose name reads like a place of another finding keeps its own fault.
+#[test]
+fn check_keeps_the_fault_of_a_flag_named_like_a_place() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let flags = "'line 2[0]: foo': {variations: {a: 1}}\nfoo: {variations: {a: 1}}\n";
+    write(dir.path(), "flags/a.yaml", flags);
+    write(
+        dir.path(),
+        "flagsets/a.yaml",
+        "public: true\nflags:\n  - key: flags/a.yaml\n",
+    );
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let told = ran
+        .err
+        .lines()
+        .filter(|line| line.contains("foo.defaultRule: missing default rule"))
+        .count();
+    assert_eq!(told, 2, "{}", ran.err);
+}
+
 /// A check binds no address and, without a folder, reads no flag file: it says both.
 #[test]
 fn check_says_what_it_neither_binds_nor_reads() {

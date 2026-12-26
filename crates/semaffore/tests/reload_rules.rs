@@ -1,4 +1,4 @@
-//! A reload refuses what the next start would refuse.
+//! A reload applies the file-only rules of the start: what they refuse, the next start refuses.
 
 use semaffore::app::RunError;
 use semaffore::reload::read_again;

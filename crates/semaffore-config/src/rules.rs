@@ -587,7 +587,7 @@ fn host_and_port(address: &str) -> Option<(&str, &str)> {
 }
 
 /// `serveLayout`: a port 0, a second listener of one role, and an api and ops listener that cannot both bind.
-fn serve_layout(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
+pub(crate) fn serve_layout(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
     let mut roles: HashMap<Role, (usize, &str)> = HashMap::new();
     for (index, listener) in boot.server.listeners.iter().enumerate() {
         let base = format!("server.listeners[{index}]");

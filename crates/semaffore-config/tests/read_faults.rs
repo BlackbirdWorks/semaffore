@@ -85,6 +85,41 @@ fn the_repeated_keys_past_the_kept_ones_are_only_counted() {
     }
 }
 
+/// A flag whose name has a dot is not taken for the ignored key that would be written the same.
+#[test]
+fn a_dotted_flag_name_is_not_an_ignored_key() {
+    let text = format!(
+        "a:\n  extra:\n{}a.extra:\n  disable: true\n  disable: true\n",
+        "    x: 1\n".repeat(21)
+    );
+    let line = "a.extra.disable: the key is written twice at line 26";
+    assert_eq!(Flags::read_each(&text).1, [line]);
+}
+
+/// A refused role does not hide two readable listeners of one role.
+#[test]
+fn a_refused_role_leaves_the_layout_of_the_other_listeners_judged() {
+    let listeners = |rest: &str| {
+        let text = format!(
+            "version: 2\nserver:\n  listeners:\n    - {{role: x, address: \":1\"}}\n{rest}"
+        );
+        let rules = Bootstrap::check_rules(&text, &Overrides::default()).rules;
+        rules
+            .into_iter()
+            .filter(|rule| rule.contains("the relay serves one"))
+            .collect::<Vec<_>>()
+    };
+    let one = "    - {role: api, address: \":2\"}\n";
+    assert_eq!(listeners(one), Vec::<String>::new());
+    let two = format!("{one}    - {{role: api, address: \":3\"}}\n");
+    assert_eq!(
+        listeners(&two),
+        [
+            "server.listeners[2].role: invalid value: the relay serves one api listener, server.listeners[1] is one"
+        ]
+    );
+}
+
 /// A value that does not decode hides only the rules that depend on it, not every rule of the mapping it is in.
 #[test]
 fn a_refused_value_hides_only_the_rules_that_depend_on_it() {
