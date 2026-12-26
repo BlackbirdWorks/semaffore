@@ -43,6 +43,7 @@ use semaffore_eval::Queries;
 use semaffore_rules::SegmentTerm;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// What the gather is to know of the definition of the entry that `def` just pushed, if it pushed one.
@@ -289,6 +290,10 @@ impl Loader {
     /// is its own.
     pub(super) fn forget_keyed(&mut self, defs: &[SetDef]) {
         self.claim_restored(defs);
+        let mut files: HashMap<&str, BTreeSet<&ObjectId>> = HashMap::new();
+        for def in defs {
+            files.entry(&def.name).or_default().extend(&def.file);
+        }
         let mut seen = BTreeSet::new();
         for def in defs {
             if def.reads_under_keys() {
@@ -302,19 +307,21 @@ impl Loader {
             let first = seen.insert(&def.name);
             // what another file read is that file's, the name alone gives no right to it: a file of this pass, or one
             // whose key settings were revoked, which has no definition
-            let others: BTreeSet<ObjectId> = defs
-                .iter()
-                .filter(|other| other.name == def.name)
-                .filter_map(|other| other.file.clone())
-                .chain(self.revoked_names.keys().cloned())
-                .filter(|id| def.file.as_ref() != Some(id))
+            let of_pass = files.get(def.name.as_str()).into_iter().flatten().copied();
+            let others: BTreeSet<ObjectId> = of_pass
+                .chain(self.revoked_names.keys())
+                .filter(|id| def.file.as_ref() != Some(*id))
+                .cloned()
                 .collect();
             let of_name = first && self.holds_keyed(&def.name, &others);
             if !(own_keyed || of_name) {
                 continue;
             }
             self.forget_content(def, of_name, &others);
-            tracing::warn!(flag_set = %def.name, "a flag set is public now: what was read under its API keys is not served, its files are read again");
+            // a file that lost its name forgets only its own: the flag set is not public for that
+            if of_name {
+                tracing::warn!(flag_set = %def.name, "a flag set is public now: what was read under its API keys is not served, its files are read again");
+            }
         }
     }
 
@@ -358,6 +365,16 @@ impl Loader {
             Self::empty(entry, &mut ids);
         }
         if !of_name {
+            // the segments kept of this file at a revocation were read under its keys too
+            if let Some(file) = &def.file
+                && let Some(kept) = self
+                    .revoked_names
+                    .get_mut(file)
+                    .and_then(|sets| sets.get_mut(name))
+                && kept.as_ref().is_some_and(|kept| kept.provider.keyed)
+            {
+                *kept = None;
+            }
             // the file that has the name keeps what it holds, saved copy and waiting build included
             self.pending
                 .retain(|_, pending| pending.name != *name || pending.file != def.file);

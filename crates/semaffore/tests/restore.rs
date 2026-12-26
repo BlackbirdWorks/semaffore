@@ -3316,3 +3316,49 @@ async fn revoking_a_file_that_lost_its_name_leaves_the_winner() {
         assert_eq!(flags_behind(&registry, Some(&key)), NONE, "{pass}");
     }
 }
+
+/// A file that has lost its name, has its key settings revoked and is made public forgets the segments that were kept
+/// of it: with its key back and its segments not listed, they do not serve.
+#[tokio::test]
+async fn a_losing_file_made_public_forgets_the_segments_kept_at_its_revocation() {
+    let (winner_key, key) = (set_key(), loser_key());
+    let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
+    put(&files, "lo.yaml", &flag_named("lo-flag"));
+    put(&files, "hi.yaml", &flag_named("hi-flag"));
+    put(
+        &files,
+        "seg/s.yaml",
+        "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, members: [u1]}\n",
+    );
+    let segments = "segments:\n  - key: seg/s.yaml\n";
+    let keyed = file_of_x(Some(&key), "lo.yaml") + segments;
+    put(&files, "one/b.yaml", &keyed);
+    let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    let (relay, _) = loader(&files, &cache, "", &registry, &status);
+    let mut steps = semaffore_testhelpers::Steps::new(relay);
+    steps.pass().await;
+    assert_eq!(flags_behind(&registry, Some(&key)), ["lo-flag"]);
+    put(
+        &files,
+        "one/a.yaml",
+        &file_of_x(Some(&winner_key), "hi.yaml"),
+    );
+    steps.pass().await;
+    let invalid = "name: x\napiKeys: []\nflags:\n  - key: lo.yaml\n";
+    put(&files, "one/b.yaml", invalid);
+    steps.pass().await;
+    put(
+        &files,
+        "one/b.yaml",
+        &(file_of_x(None, "lo.yaml") + segments),
+    );
+    steps.pass().await;
+    lock(&files.down).push("seg/");
+    put(&files, "one/b.yaml", &keyed);
+    steps.pass().await;
+    lock(&files.files).remove("one/a.yaml");
+    for pass in ["first", "second"] {
+        steps.pass().await;
+        assert_eq!(flags_behind(&registry, Some(&key)), NONE, "{pass}");
+    }
+}

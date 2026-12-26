@@ -22,6 +22,7 @@ use crate::source::Version;
 use semaffore_config::Entry;
 use semaffore_config::require_yaml;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::sync::PoisonError;
 
 /// What the flag sets without API keys of one pass name. semaphore `keyedOnlyOf`: an object is read under keys only when
@@ -534,6 +535,7 @@ impl Loader {
                     let mut found = Vec::new();
                     let mut any = false;
                     let mut any_read = false;
+                    let mut names_read: HashMap<ObjectId, String> = HashMap::new();
                     self.set_failure = None;
                     for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
                         any = true;
@@ -544,12 +546,7 @@ impl Loader {
                             let read = (spec.connection.clone(), info.key.clone());
                             let named = file.name.clone().filter(|n| !n.is_empty());
                             let named = named.unwrap_or_else(|| stem(&info.key));
-                            // the file defines another flag set now: what was taken over for it stands in for nothing
-                            for (name, of, entry) in self.sets.each_mut() {
-                                if of.as_ref() == Some(&read) && name != named {
-                                    entry.taken = None;
-                                }
-                            }
+                            names_read.insert(read.clone(), named.clone());
                             let (object_version, modified) = self.stamp_of_set(&read, info);
                             found.push(SetDef {
                                 name: named,
@@ -565,6 +562,15 @@ impl Loader {
                                 place: index,
                                 cached: false,
                             });
+                        }
+                    }
+                    // a file that defines another flag set now: what was taken over for it stands in for nothing
+                    if !names_read.is_empty() {
+                        for (name, of, entry) in self.sets.each_mut() {
+                            let now = of.as_ref().and_then(|of| names_read.get(of));
+                            if now.is_some_and(|now| now != name) {
+                                entry.taken = None;
+                            }
                         }
                     }
                     if any && !any_read {
