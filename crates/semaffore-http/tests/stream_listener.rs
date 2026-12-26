@@ -316,6 +316,70 @@ mod rows {
         }
     }
 
+    /// Limits that no row reaches, so that only the bytes and the end of the client move the connection.
+    fn patient_limits(streams: bool) -> ListenLimits {
+        let hour = Duration::from_secs(3600);
+        let limits = ListenLimits {
+            read_header: hour,
+            read: hour,
+            idle: hour,
+            ..ListenLimits::api(false, DEFAULT_DRAIN)
+        };
+        if streams {
+            limits.with_streams()
+        } else {
+            limits
+        }
+    }
+
+    /// The answer to the first request shows that the listener has read what came with it, the start of the second one,
+    /// and waits for more: what arrives after that has to wake the read. A listener with streams reads a shared socket.
+    #[tokio::test]
+    async fn a_request_that_arrives_in_two_parts_is_answered() {
+        for streams in [true, false] {
+            let server = start(&Ends::default(), patient_limits(streams)).await;
+            let mut client = TcpStream::connect(server.address).await.expect("connect");
+            client
+                .write_all(b"GET /ok HTTP/1.1\r\nHost: x\r\n\r\nGET /ok HT")
+                .await
+                .expect("write");
+            read_until(&mut client, "\r\n\r\nok").await;
+            client
+                .write_all(b"TP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+                .await
+                .expect("write");
+            let mut rest = String::new();
+            // a guard against a hang only: a lost wakeup fails here
+            tokio::time::timeout(Duration::from_secs(60), client.read_to_string(&mut rest))
+                .await
+                .unwrap_or_else(|_| panic!("streams {streams}: the second request was not read"))
+                .expect("read");
+            assert!(
+                rest.starts_with("HTTP/1.1 200 OK"),
+                "streams {streams}: {rest}"
+            );
+            server.end().await;
+        }
+    }
+
+    /// The end of the client may arrive with the last bytes of a short read; the next read has to see it all the same.
+    #[tokio::test]
+    async fn a_half_closed_request_closes_the_connection() {
+        for streams in [true, false] {
+            let server = start(&Ends::default(), patient_limits(streams)).await;
+            let mut client = TcpStream::connect(server.address).await.expect("connect");
+            client.write_all(b"GET /ok HT").await.expect("write");
+            client.shutdown().await.expect("shutdown");
+            let mut rest = Vec::new();
+            // a guard against a hang only: an end that is not seen fails here
+            tokio::time::timeout(Duration::from_secs(60), client.read_to_end(&mut rest))
+                .await
+                .unwrap_or_else(|_| panic!("streams {streams}: the end was not seen"))
+                .expect("read");
+            server.end().await;
+        }
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_stream_outlives_the_write_and_idle_limits_over_http1() {
         let (events, received) = mpsc::channel(1);

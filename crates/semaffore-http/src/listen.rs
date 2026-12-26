@@ -460,6 +460,13 @@ impl AsyncRead for Wire {
             // A short read has emptied the socket, so the readiness is cleared with it, as `TcpStream::poll_read` does:
             // without that each request costs a second read that finds nothing. `try_io` clears it on `WouldBlock`, and
             // only for the event it saw before the read, so bytes that arrive meanwhile still wake the task.
+            // This goes against the documented use of `try_io`: its closure should not call a `TcpStream` method, and
+            // should answer `WouldBlock` only for an operation that failed with it. tokio has no documented read of a
+            // shared socket that clears the readiness after a short read (`AsyncRead` is not implemented for
+            // `&TcpStream`), and a system call of our own would have to zero the buffer first or use `unsafe`. So it
+            // relies on tokio 1.54 internals: `try_read_buf` clears the readiness only on a real `WouldBlock`, and
+            // both clears are bound to the event seen before them and keep a closed read side. Rows with a request in
+            // two parts and a half-closed one in `tests/stream_listener.rs` guard it across upgrades.
             let read = socket.try_io(Interest::READABLE, || {
                 let room = buf.remaining();
                 match socket.try_read_buf(buf)? {
