@@ -374,6 +374,11 @@ took 2.3 % more CPU and a bulk evaluation 3.7 % more with huge pages off (an 8-c
 pages in `madvise` mode). Where memory matters more, set `MIMALLOC_ALLOW_THP=0` in the environment of the relay to turn
 them off.
 
+A single evaluation takes about 1.6 µs more CPU than on v0.2.0 (23.8 against 22.2 µs; a bulk of 20 flags and a refused
+key take no more: plain release builds on an 8-core Linux machine). Part of it buys behaviour that is on by default and
+has no switch: about 0.9 µs came with the access log and the OpenTelemetry metrics of the relay's state, and about
+0.5 µs with the bookkeeping of the change streams, which is paid with the streams off too.
+
 ## Which build, and what it needs from the CPU
 
 There is one build for each Linux platform of a release (`x86_64` and `aarch64`, archive and image), so there is nothing
