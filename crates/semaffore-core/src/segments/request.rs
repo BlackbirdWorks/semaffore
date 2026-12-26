@@ -2,7 +2,7 @@
 
 use super::{
     Answers, BreakerState, CallOutcome, Command, LookupSegment, MAX_IDS_PER_COMMAND, Normalize,
-    Permit, Prefetched, Reply, Segments, SnapshotSegment, StoreError, Tally, bump, ended,
+    Permit, Prefetched, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, bump, ended,
     flight::Lead, flight::Part, flight::Told, normalize_id, set, spans::count, spans::count_u64,
 };
 use crate::{poll, trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
@@ -110,7 +110,7 @@ impl Answers {
     }
 }
 
-impl Tally {
+impl SegmentTally {
     /// Add the tally of another prefetch.
     pub const fn add(&mut self, other: Self) {
         self.hits = self.hits.saturating_add(other.hits);
@@ -137,7 +137,7 @@ impl Tally {
 impl Prefetched {
     /// What the prefetch did.
     #[must_use]
-    pub const fn tally(&self) -> Tally {
+    pub const fn tally(&self) -> SegmentTally {
         self.tally
     }
 }
@@ -329,7 +329,7 @@ impl Segments {
 
     // Go `describeSpan`: the connections (names of the bootstrap file) and counts, never a segment, an identifier or
     // the text of an error.
-    pub(super) fn describe(&self, span: &mut Child, tally: &Tally, lookups: usize) {
+    pub(super) fn describe(&self, span: &mut Child, tally: &SegmentTally, lookups: usize) {
         let result = if tally.timed_out {
             span.fail("timeout");
             "timeout"
@@ -597,7 +597,7 @@ impl Segments {
         &self,
         seg: &LookupSegment,
         commands: &[Command],
-        tally: &mut Tally,
+        tally: &mut SegmentTally,
         trace: &Trace,
     ) -> Option<Vec<Result<Reply, StoreError>>> {
         let connection = seg.spec.connection.as_str();
@@ -652,7 +652,7 @@ impl Segments {
         let mut out = Prefetched::default();
         let misses = misses.as_slice();
         let (commands, slots) = self.plan(misses);
-        let mut call = Tally::default();
+        let mut call = SegmentTally::default();
         // the misses are of one connection: the state of any of their segments is its state
         let asked = misses
             .first()

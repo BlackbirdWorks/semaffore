@@ -679,7 +679,7 @@ pub struct MetaStatus {
 #[derive(Debug, Default)]
 pub struct Prefetched {
     answers: Answers,
-    tally: Tally,
+    tally: SegmentTally,
 }
 
 /// The answers of one prefetch. A list while they are few; above [`SMALL_BATCH`] by id, then by segment name, so a
@@ -692,7 +692,7 @@ enum Answers {
 
 /// What one prefetch did, for the span of the evaluation (Go `resolver.Tally`): no id, key or segment name.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Tally {
+pub struct SegmentTally {
     /// Lookups answered from the cache.
     pub hits: u64,
     /// Lookups the cache could not answer: asked of the store.

@@ -91,13 +91,12 @@ pub use segments::{
     ConnStates, ConnectionCounts, DEFAULT_CALL_TIMEOUT, DEFAULT_VERSION_INTERVAL, DialState, Due,
     FileId, HeldSets, InitError, LookupEntries, LookupSpec, Lru, MetaRead, MetaStatus, Normalize,
     PROBE_ID, PassLines, Plan, Prefetched, ProbePlan, ProbeSegment, Reply, SdkMeta,
-    SegmentConflict, SegmentSetup, SegmentStates, Segments, SettingMismatch, SnapshotProbe,
-    SnapshotSpec, SnapshotState, SnapshotVersion, SpanNames, StatsView, Store, StoreCheck,
-    StoreError, Stores, SystemTicker, Ticker, TooLong, VersionSource, WatchRead, WriterHints,
-    client_span, connection_counts, default_key, meta_key, normalize_id, segment_id, sent_span,
+    SegmentConflict, SegmentSetup, SegmentStates, SegmentTally, Segments, SettingMismatch,
+    SnapshotProbe, SnapshotSpec, SnapshotState, SnapshotVersion, SpanNames, StatsView, Store,
+    StoreCheck, StoreError, Stores, SystemTicker, Ticker, TooLong, VersionSource, WatchRead,
+    WriterHints, client_span, connection_counts, default_key, meta_key, normalize_id, segment_id,
+    sent_span,
 };
-// beside the tally of a load report, so it is named after what it counts
-pub use segments::Tally as SegmentTally;
 pub use source::{
     BoxFuture, FolderPage, MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source,
     SourceError, Version,

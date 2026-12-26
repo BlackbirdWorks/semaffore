@@ -17,7 +17,7 @@ use semaffore_rules::{
 };
 
 use crate::{
-    segments::{Prefetched, Segments, Tally, segment_id},
+    segments::{Prefetched, SegmentTally, Segments, segment_id},
     state::{FlagEntry, FlagSetState, SegmentsHandle},
     trace::{Attr, Child, Trace},
 };
@@ -105,7 +105,7 @@ struct Batches {
 
 /// Tell on the span of the evaluation whether the store was asked (Go `describeStore`): the lookups answered from the
 /// cache and asked of the store, and the calls to the store. No call means no client span below it.
-fn describe_store(span: &mut Child, tally: Tally) {
+fn describe_store(span: &mut Child, tally: SegmentTally) {
     if tally.hits == 0 && tally.misses == 0 && tally.coalesced == 0 && tally.error_class.is_none() {
         return;
     }
@@ -220,7 +220,7 @@ impl Batches {
             fetch(whole, &eval_ctx, trace).await
         };
         if span.is_on() {
-            let mut total = Tally::default();
+            let mut total = SegmentTally::default();
             for (_, fetched) in groups.list() {
                 total.add(fetched.tally());
             }
