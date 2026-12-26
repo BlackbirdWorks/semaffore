@@ -97,12 +97,15 @@ pub(super) fn entry_rules<'a>(
     let over = (prefixes > MAX_PREFIX_ENTRIES)
         .then(|| format!("the file has more than {MAX_PREFIX_ENTRIES} prefix entries"));
     let bounds = many.into_iter().chain(over).map(|reason| (None, reason));
-    bounds.chain(entries.filter_map(|(at, entry)| {
-        let problem = match (&entry.key, &entry.prefix) {
-            (Some(text), None) | (None, Some(text)) => key_problem(text)?,
-            (Some(_), Some(_)) | (None, None) => "each entry sets exactly one of key and prefix",
-        };
-        Some((Some(at), format!("{}: {problem}", at.0)))
+    // a load takes the first; a check tells all, so that no problem shows only after another is mended
+    bounds.chain(entries.flat_map(|(at, entry)| {
+        let one = entry.key.is_some() != entry.prefix.is_some();
+        let count = (!one).then_some("each entry sets exactly one of key and prefix");
+        let texts = [&entry.key, &entry.prefix].into_iter().flatten();
+        count
+            .into_iter()
+            .chain(texts.filter_map(|text| key_problem(text)))
+            .map(move |problem| (Some(at), format!("{}: {problem}", at.0)))
     }))
 }
 

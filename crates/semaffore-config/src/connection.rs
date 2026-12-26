@@ -129,15 +129,16 @@ impl Connection {
         }
     }
 
-    /// The checks of the connections block: an error return stops the validation.
+    /// The checks of the connections block; `refused` takes what the relay cannot run without.
     pub(crate) fn check_declared(
         &self,
         name: &str,
         errs: &mut Vec<ConfigError>,
-    ) -> Result<(), ConfigError> {
+        refused: &mut Vec<ConfigError>,
+    ) {
         match self {
-            Self::Valkey(valkey) => valkey.check_declared(name, errs),
-            Self::File(_) | Self::S3(_) | Self::Unsupported => Ok(()),
+            Self::Valkey(valkey) => valkey.check_declared(name, errs, refused),
+            Self::File(_) | Self::S3(_) | Self::Unsupported => {}
         }
     }
 

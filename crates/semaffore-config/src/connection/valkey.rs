@@ -142,14 +142,15 @@ impl ValkeyConnection {
         &self,
         name: &str,
         errs: &mut Vec<ConfigError>,
-    ) -> Result<(), ConfigError> {
+        refused: &mut Vec<ConfigError>,
+    ) {
         if self.sentinel.is_some() {
-            return Err(ConfigError::not_supported(format!(
+            refused.push(ConfigError::not_supported(format!(
                 "connections.{name}.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses)"
             )));
         }
-        if let Some(key) = self.client.keys().find(|key| topology_key(key)) {
-            return Err(ConfigError::not_supported(format!(
+        for key in self.client.keys().filter(|key| topology_key(key)) {
+            refused.push(ConfigError::not_supported(format!(
                 "connections.{name}.client.{key} (the GLIDE client finds and follows the topology itself)"
             )));
         }
@@ -164,7 +165,6 @@ impl ValkeyConnection {
         {
             errs.push(err);
         }
-        Ok(())
     }
 
     pub(super) fn check(&self, name: &str, errs: &mut Vec<ConfigError>) {

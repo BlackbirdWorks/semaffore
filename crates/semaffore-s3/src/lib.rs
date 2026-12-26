@@ -331,43 +331,55 @@ impl S3Source {
         Self::settings(name, connection).map(|_| ())
     }
 
-    /// The bucket and the attempts of a connection whose settings can be used.
-    fn settings(name: &str, connection: &S3Connection) -> Result<(String, u32), S3BuildError> {
-        let bucket = connection
-            .bucket
-            .clone()
-            .filter(|b| !b.is_empty())
-            .ok_or_else(|| S3BuildError::NoBucket(name.to_owned()))?;
+    /// Every refusal of [`S3Source::rules`], whose answer is the first: a check tells them all.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Connection};
+    /// use semaffore_s3::S3Source;
+    ///
+    /// let bootstrap = Bootstrap::from_yaml_with(
+    ///     "version: 2\nconnections:\n  one: {type: s3, region: r, bucket: b, caBundleFile: c, client: {retryMode: legacy}}\nflags: {sources: [{connection: one, key: a.yaml}]}\n",
+    ///     &Default::default(),
+    /// )?;
+    /// let Some(Connection::S3(connection)) = bootstrap.connections.get("one") else {
+    ///     return Err("no s3 connection".into());
+    /// };
+    /// assert_eq!(S3Source::faults("one", connection).len(), 2);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn faults(name: &str, connection: &S3Connection) -> Vec<S3BuildError> {
+        let mut faults = Vec::new();
+        if connection.bucket.as_deref().is_none_or(str::is_empty) {
+            faults.push(S3BuildError::NoBucket(name.to_owned()));
+        }
         if connection.ca_bundle_file.is_some() {
-            return Err(S3BuildError::CaBundle(name.to_owned()));
+            faults.push(S3BuildError::CaBundle(name.to_owned()));
         }
         // as `clientsection.go`: unset, null and the empty text are the default
         if let Some(mode) = connection.client.get("retryMode")
             && !mode.is_null()
             && !matches!(mode.as_str(), Some("" | "standard" | "adaptive"))
         {
-            return Err(S3BuildError::RetryMode(name.to_owned()));
+            faults.push(S3BuildError::RetryMode(name.to_owned()));
         }
-        let attempts = connection
-            .retry
-            .and_then(|r| r.max_attempts)
-            .map_or(Ok(MAX_ATTEMPTS), |n| {
-                u32::try_from(n).map_err(|_| S3BuildError::Attempts(name.to_owned()))
-            })?;
+        if Self::attempts(name, connection).is_err() {
+            faults.push(S3BuildError::Attempts(name.to_owned()));
+        }
         if let Some(block) = connection.credentials.as_ref() {
             match block.kind.unwrap_or(CredentialsKind::Chain) {
                 CredentialsKind::Static
                     if block.access_key_id.is_none() || block.secret_access_key.is_none() =>
                 {
-                    return Err(S3BuildError::Secret(name.to_owned()));
+                    faults.push(S3BuildError::Secret(name.to_owned()));
                 }
                 CredentialsKind::WebIdentity
                     if block.role_arn.is_none() || block.token_file.is_none() =>
                 {
-                    return Err(S3BuildError::Credentials(name.to_owned()));
+                    faults.push(S3BuildError::Credentials(name.to_owned()));
                 }
                 CredentialsKind::AssumeRole if block.role_arn.is_none() => {
-                    return Err(S3BuildError::Credentials(name.to_owned()));
+                    faults.push(S3BuildError::Credentials(name.to_owned()));
                 }
                 CredentialsKind::Chain
                 | CredentialsKind::Static
@@ -375,7 +387,28 @@ impl S3Source {
                 | CredentialsKind::AssumeRole => {}
             }
         }
-        Ok((bucket, attempts))
+        faults
+    }
+
+    fn attempts(name: &str, connection: &S3Connection) -> Result<u32, S3BuildError> {
+        connection
+            .retry
+            .and_then(|r| r.max_attempts)
+            .map_or(Ok(MAX_ATTEMPTS), |n| {
+                u32::try_from(n).map_err(|_| S3BuildError::Attempts(name.to_owned()))
+            })
+    }
+
+    /// The bucket and the attempts of a connection whose settings can be used.
+    fn settings(name: &str, connection: &S3Connection) -> Result<(String, u32), S3BuildError> {
+        if let Some(fault) = Self::faults(name, connection).into_iter().next() {
+            return Err(fault);
+        }
+        let bucket = connection
+            .bucket
+            .clone()
+            .ok_or_else(|| S3BuildError::NoBucket(name.to_owned()))?;
+        Ok((bucket, Self::attempts(name, connection)?))
     }
 
     /// A source from a bootstrap S3 connection (`name` is the connection name, for errors).

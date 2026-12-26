@@ -79,6 +79,7 @@ use objects::ObjectCache;
 use offload::Offload;
 use parsing::NOT_UTF8;
 use parsing::read_flags;
+use parsing::repeated_keys;
 use parsing::set_file_rules;
 use passes::PassState;
 use passes::UnreadConnections;

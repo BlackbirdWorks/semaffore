@@ -17,4 +17,4 @@ pub use engine::{
 pub use prepared::PreparedFlag;
 pub use queries::Queries;
 pub use semaffore_rules::{Folds, SegmentStatus};
-pub use validate::{FindingKind, FlagFinding, validate_flag_file};
+pub use validate::{FindingKind, FlagFinding, every_flag_fault, validate_flag_file};

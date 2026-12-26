@@ -2,19 +2,20 @@
 //! use case. Keys that semaphore knows and semaffore does not implement are ignored and listed in
 //! [`Bootstrap::ignored`]; one the relay cannot run without is refused.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 
 use serde::Deserialize;
 use serde::de::{MapAccess, Visitor};
 use yaml_serde::Value;
 
+use crate::UNWRITTEN;
 use crate::apikey::ApiKey;
 use crate::connection::Connection;
 use crate::error::ConfigError;
 use crate::ignored::{IgnoredKey, Unread};
 use crate::overrides::Overrides;
-use crate::rules::SourceEntry;
+use crate::rules::{SourceEntry, Tolerant, written_places};
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
 use crate::spanattr::{check_header_name, check_span_header};
 use crate::streaming::{Collector, EventStream, InProcess, Streams};
@@ -756,10 +757,13 @@ impl std::fmt::Debug for Tracing {
 impl Tracing {
     // Go `validator.observability`: skipPaths entries start with `/`; `otlpEndpoint` is an `http` or `https` URL with a
     // host, no user name or password (the text of the error never quotes it).
-    fn validate(&self) -> Result<(), ConfigError> {
+    // the faults of each of its three settings
+    fn faults(&self) -> [Vec<ConfigError>; 3] {
+        let mut paths = Vec::new();
+        let mut endpoint_faults = Vec::new();
         for (index, entry) in self.skip_paths.iter().enumerate() {
             if !entry.starts_with('/') {
-                return Err(ConfigError::invalid(
+                paths.push(ConfigError::invalid(
                     format!("observability.tracing.skipPaths[{index}]"),
                     "expected a path that starts with /, an entry ending in * is a prefix",
                 ));
@@ -768,15 +772,17 @@ impl Tracing {
         if let Some(endpoint) = self.otlp_endpoint.as_deref().filter(|e| !e.is_empty())
             && let Some(reason) = otlp_endpoint_problem(endpoint)
         {
-            return Err(ConfigError::invalid(
+            endpoint_faults.push(ConfigError::invalid(
                 "observability.tracing.otlpEndpoint",
                 reason,
             ));
         }
-        if let Some(attributes) = &self.span_attributes {
-            attributes.validate()?;
-        }
-        Ok(())
+        let attributes = match self.span_attributes.as_ref().map(SpanAttributes::validate) {
+            None | Some(Ok(())) => Vec::new(),
+            Some(Err(ConfigError::Many(many))) => many,
+            Some(Err(one)) => vec![one],
+        };
+        [paths, endpoint_faults, attributes]
     }
 }
 
@@ -1174,10 +1180,11 @@ impl Bootstrap {
         let mut parsed: Self = ConfigError::read_bootstrap(text)?.ok_or_else(empty)?;
         let AnyKeys(tree) = tree?.ok_or_else(empty)?;
         let (mut errs, sources) = overrides.apply(&mut parsed);
-        match parsed.validate() {
-            Ok(()) => {}
-            Err(ConfigError::Many(many)) => errs.extend(many),
-            Err(one) => errs.push(one),
+        // a load takes the first of what the relay cannot run without
+        let (refused, rules) = parsed.validate_all(false, &BTreeSet::new());
+        match refused.into_iter().next() {
+            Some(one) => errs.push(one),
+            None => errs.extend(rules),
         }
         let errs = errs
             .into_iter()
@@ -1190,19 +1197,201 @@ impl Bootstrap {
                 "the bootstrap file has neither flagSets.sources nor flags.sources",
             ));
         }
-        parsed.written = Written {
-            connections: parsed.connections.clone(),
-            allowed_origins: parsed.server.streams.allowed_origins().to_vec(),
-            base_url: parsed
-                .server
-                .ofrep_event_stream
-                .base_url()
-                .map(str::to_owned),
-        };
-        parsed.urls_as_read();
-        parsed.ignored = IgnoredKey::collect(&tree, &parsed);
-        parsed.unusable_connections = Connection::unusable(&tree);
+        parsed.finish(&tree);
         Ok(parsed)
+    }
+
+    /// What a checked file also holds.
+    fn finish(&mut self, tree: &Value) {
+        self.written = Written {
+            connections: self.connections.clone(),
+            allowed_origins: self.server.streams.allowed_origins().to_vec(),
+            base_url: self.server.ofrep_event_stream.base_url().map(str::to_owned),
+        };
+        self.urls_as_read();
+        self.ignored = IgnoredKey::collect(tree, self);
+        self.unusable_connections = Connection::unusable(tree);
+    }
+
+    /// For `semaffore check`: every fault of a file that is refused. It is read field by field, so that a refused
+    /// value, an unknown key or a repeated key costs only its own field, and every rule of what is left is told (names,
+    /// connection types and the rules of the values, the functions [`Bootstrap::from_yaml_with`] takes its first fault
+    /// from). A rule about a value that does not decode is left out.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Overrides};
+    ///
+    /// let text = "version: 2\nflagSets:\n  jitter: 7\n  maxObjects: x\n";
+    /// let checked = Bootstrap::check_rules(text, &Overrides::default());
+    /// assert_eq!(checked.faults.len(), 1);
+    /// assert!(checked.rules.iter().any(|rule| rule.starts_with("flagSets.jitter: ")));
+    /// ```
+    #[must_use]
+    pub fn check_rules(text: &str, overrides: &Overrides) -> Checked {
+        let (read, raw) = ConfigError::read_tolerant::<Self, AnyKeys>(text, false);
+        let Tolerant {
+            value,
+            faults,
+            mut lost,
+            places,
+            cut,
+        } = read;
+        // the rules are judged on a reading where what is refused still counts as written
+        let standing = ConfigError::read_tolerant::<Self, AnyKeys>(text, true).0;
+        let (standing, rule_places) = (standing.value, standing.places);
+        lost.extend(refused_paths(&faults));
+        let tree = raw.map(|AnyKeys(tree)| tree);
+        let mut errs: Vec<ConfigError> = Vec::new();
+        if let Some(tree) = &tree {
+            errs.extend(bad_names(tree));
+            errs.extend(unusable_used(tree));
+        }
+        let Some(mut parsed) = value else {
+            return Checked {
+                faults,
+                rules: errs.iter().map(ToString::to_string).collect(),
+                part: None,
+                lost,
+                places,
+            };
+        };
+        // a connection whose settings are refused is still one the file declares
+        let declared: BTreeSet<&str> = tree
+            .as_ref()
+            .and_then(|tree| IgnoredKey::get(tree, "connections"))
+            .and_then(Value::as_mapping)
+            .into_iter()
+            .flatten()
+            .filter_map(|(name, _)| name.as_str())
+            .collect();
+        let written = standing.unwrap_or_else(|| parsed.clone());
+        let together = written.together(overrides, &declared, &rule_places);
+        let (overridden, sources) = overrides.apply(&mut parsed);
+        errs.extend(overridden);
+        let (refused, rules) = parsed.validate_all(true, &declared);
+        errs.extend(refused);
+        errs.extend(rules);
+        // the rule reads the two lists of sources: it says nothing of a list that is written and not read
+        let sources_lost = lost.iter().any(|path| {
+            ["flagSets", "flags"]
+                .iter()
+                .any(|block| path == block || within(path, &format!("{block}.sources")))
+        });
+        if !parsed.has_flag_sources() && !sources_lost && !cut {
+            errs.push(ConfigError::invalid(
+                "flagSets",
+                "the bootstrap file has neither flagSets.sources nor flags.sources",
+            ));
+        }
+        // the reader names no path for a connection that is not declared
+        let unknown: Vec<String> = parsed
+            .connection_refs()
+            .filter(|(_, name)| !parsed.connections.contains_key(*name) && !declared.contains(name))
+            .filter(|(_, name)| *name != UNWRITTEN)
+            .map(|(path, _)| written_places(&path, &places))
+            .collect();
+        let lines = ConfigError::lines_of_paths(text, unknown.iter().map(String::as_str));
+        let mut unknown = unknown.into_iter().zip(lines);
+        // a rule that reads the credential type is not one of the file when the type is refused
+        let mut together = together;
+        together.retain(|line| !reads_refused_type(line, &lost));
+        let no_connections = lost.iter().any(|path| path == "connections");
+        let mut rules: Vec<String> = errs
+            .into_iter()
+            .map(|error| error.naming(&sources).to_string())
+            .map(|line| written_places(&line, &places))
+            .filter(|line| {
+                !line.contains(UNWRITTEN)
+                    && if of_presence(line) {
+                        together.contains(line)
+                    } else {
+                        !unjudged(line, &lost)
+                    }
+            })
+            .filter_map(|line| {
+                if !line.starts_with("connection: ") {
+                    return Some(line);
+                }
+                match unknown.next() {
+                    _ if no_connections => None,
+                    Some((path, Some(at))) => Some(format!("{line} ({path}, line {at})")),
+                    Some((_, None)) | None => Some(line),
+                }
+            })
+            .collect();
+        // one that only the stand-ins show
+        let shown: BTreeSet<String> = rules.iter().cloned().collect();
+        rules.extend(together.into_iter().filter(|line| !shown.contains(line)));
+        if let Some(tree) = &tree {
+            parsed.finish(tree);
+        }
+        parsed.names_as_told();
+        Checked {
+            faults,
+            rules,
+            part: Some(parsed),
+            lost,
+            places,
+        }
+    }
+
+    /// Every connection and exporter name, and every reference to one, as a finding may tell it: a refused file can
+    /// hold `password:value` as a name, and what a check says of the rest of such a file names its connections.
+    fn names_as_told(&mut self) {
+        fn renamed<T>(map: &mut BTreeMap<String, T>, told: &BTreeMap<String, String>) {
+            *map = std::mem::take(map)
+                .into_iter()
+                .map(|(name, value)| (told.get(&name).cloned().unwrap_or(name), value))
+                .collect();
+        }
+        let flags = self.flags.iter_mut();
+        let entries = flags.flat_map(|flags| flags.sources.iter_mut().chain(&mut flags.segments));
+        let sets = self.flag_sets.iter_mut();
+        let sources = sets.flat_map(|sets| sets.sources.iter_mut());
+        let exporters = self.exporters.values_mut();
+        let used =
+            exporters.flat_map(|one| one.connection.iter_mut().chain(&mut one.read_connection));
+        let mut references: Vec<&mut String> = entries
+            .map(|entry| &mut entry.connection)
+            .chain(sources.map(|source| &mut source.connection))
+            .chain(used)
+            .collect();
+        let told = told_apart(
+            self.connections
+                .keys()
+                .chain(self.unusable_connections.keys())
+                .chain(references.iter().map(|name| &**name)),
+        );
+        renamed(&mut self.connections, &told);
+        renamed(&mut self.unusable_connections, &told);
+        for name in &mut references {
+            if let Some(shown) = told.get(name.as_str()) {
+                name.clone_from(shown);
+            }
+        }
+        let told = told_apart(self.exporters.keys());
+        renamed(&mut self.exporters, &told);
+    }
+
+    /// The broken rules of what is written together, of a reading where every refused value has a stand-in: the other
+    /// rules of such a reading would judge the stand-ins.
+    fn together(
+        mut self,
+        overrides: &Overrides,
+        declared: &BTreeSet<&str>,
+        places: &BTreeMap<String, Vec<usize>>,
+    ) -> Vec<String> {
+        let (_, sources) = overrides.apply(&mut self);
+        let (refused, rules) = self.validate_all(true, declared);
+        refused
+            .into_iter()
+            .chain(rules)
+            .map(|error| error.naming(&sources).to_string())
+            .map(|line| written_places(&line, places))
+            .filter(|line| of_presence(line) && !line.contains(UNWRITTEN))
+            .collect()
     }
 
     /// Every value of a bootstrap file that does not decode, with its key path and line, never a value; empty for a
@@ -1217,7 +1406,9 @@ impl Bootstrap {
     /// ```
     #[must_use]
     pub fn read_faults(text: &str) -> Vec<String> {
-        ConfigError::bootstrap_faults::<Self>(text)
+        ConfigError::read_tolerant::<Self, AnyKeys>(text, false)
+            .0
+            .faults
     }
 
     /// The line of the deepest part of each path (`server.listeners[0].name`) that the text writes; the text is
@@ -1295,41 +1486,22 @@ impl Bootstrap {
         block.chain(sets).chain(exporters)
     }
 
-    /// The places of a file that name a connection the file does not declare, each with its line, in the order in which
-    /// the reader of the file tells them.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use semaffore_config::Bootstrap;
-    ///
-    /// let text = "version: 2\nflagSets:\n  sources:\n    - {connection: nowhere, prefix: a/}\n";
-    /// let places = Bootstrap::unknown_connections(text);
-    /// assert_eq!(places, [("flagSets.sources[0].connection".to_owned(), Some(4))]);
-    /// ```
-    #[must_use]
-    pub fn unknown_connections(text: &str) -> Vec<(String, Option<usize>)> {
-        let Some(file) = ConfigError::partial::<Self>(text, true) else {
-            return Vec::new();
-        };
-        let unknown: Vec<String> = file
-            .connection_refs()
-            .filter(|(_, name)| !file.connections.contains_key(*name))
-            .map(|(path, _)| path)
-            .collect();
-        let lines = ConfigError::lines_of_paths(text, unknown.iter().map(String::as_str));
-        unknown.into_iter().zip(lines).collect()
-    }
-
-    /// Every failure, in the order of the checks, as semaphore's `validate` collects them (`v.failf`).
-    fn validate(&self) -> Result<(), ConfigError> {
+    /// Every failure, in the order of the checks, as semaphore's `validate` collects them (`v.failf`): first what the
+    /// relay cannot run without, then the broken rules. With `every`, the blocks that a load stops at the first fault
+    /// of are told whole.
+    fn validate_all(
+        &self,
+        every: bool,
+        declared: &BTreeSet<&str>,
+    ) -> (Vec<ConfigError>, Vec<ConfigError>) {
+        let mut refused: Vec<ConfigError> = Vec::new();
         let mut errs: Vec<ConfigError> = Vec::new();
         if self.version != VERSION {
             errs.push(ConfigError::invalid("version", "version 2 required"));
         }
-        let known = |name: &str| self.connections.contains_key(name);
+        let known = |name: &str| self.connections.contains_key(name) || declared.contains(name);
         for (name, connection) in &self.connections {
-            connection.check_declared(&shown_key(name), &mut errs)?;
+            connection.check_declared(&shown_key(name), &mut errs, &mut refused);
         }
         for (_, connection) in self.connection_refs() {
             if !known(connection) {
@@ -1360,7 +1532,7 @@ impl Bootstrap {
                 ));
             }
         }
-        self.validate_served_keys(&mut errs);
+        self.validate_served_keys(&mut errs, every);
         for (index, key) in self.auth.admin_keys.iter().enumerate() {
             match key {
                 AdminKey::Plain(key) if key.expose().is_empty() => {
@@ -1377,7 +1549,7 @@ impl Bootstrap {
                 AdminKey::Plain(_) => {}
             }
         }
-        ConfigError::collect(errs)
+        (refused, errs)
     }
 
     /// `flagSets`: the polling bounds and the sources (`validate_refs.go`: `pollingBounds`, `flagSets`, `sourceKey`).
@@ -1451,22 +1623,32 @@ impl Bootstrap {
     }
 
     /// The tracing section and the server keys that this relay does not serve.
-    fn validate_served_keys(&self, errs: &mut Vec<ConfigError>) {
-        if let Some(tracing) = &self.observability.tracing
-            && let Err(err) = tracing.validate()
-        {
-            match err {
-                ConfigError::Many(many) => errs.extend(many),
-                one @ (ConfigError::Yaml(_)
-                | ConfigError::Read(_)
-                | ConfigError::NotSupported { .. }
-                | ConfigError::SetFileKeys { .. }
-                | ConfigError::Invalid { .. }) => errs.push(one),
+    fn validate_served_keys(&self, errs: &mut Vec<ConfigError>, every: bool) {
+        let load_takes = if every { usize::MAX } else { 1 };
+        if let Some(tracing) = &self.observability.tracing {
+            let [paths, endpoint, attributes] = tracing.faults();
+            if every {
+                errs.extend(paths.into_iter().chain(endpoint).chain(attributes));
+            } else if let Some(first) = paths.into_iter().chain(endpoint).next() {
+                errs.push(first);
+            } else {
+                errs.extend(attributes);
             }
         }
-        if let Err(err) = self.refuse_unserved_server_keys() {
-            errs.push(err);
-        }
+        let server = &self.server;
+        let sockets = [
+            (server.unix_socket_path.is_some(), "server.unixSocketPath"),
+            (server.unix_socket_mode.is_some(), "server.unixSocketMode"),
+        ]
+        .into_iter()
+        .filter(|(set, _)| *set)
+        .map(|(_, key)| ConfigError::not_supported(key));
+        let listeners = server
+            .listeners
+            .iter()
+            .enumerate()
+            .flat_map(|(at, listener)| listener.tls_faults(&format!("server.listeners[{at}]")));
+        errs.extend(sockets.chain(listeners).take(load_takes));
     }
 
     /// `server.configSync.minInterval` (`server_settings.go`: `configSync`): from 1s, at most the wait of a request,
@@ -1544,26 +1726,6 @@ fn trim_fraction(value: u128, unit: u128) -> String {
     format!("{whole}.{}", fraction.trim_end_matches('0'))
 }
 
-impl Bootstrap {
-    /// A `server` key that semaphore serves and semaffore does not is refused by its path, never ignored: an operator who
-    /// asked for a unix socket must not get a plain TCP listener. The text holds the path, never a value.
-    fn refuse_unserved_server_keys(&self) -> Result<(), ConfigError> {
-        let server = &self.server;
-        for (set, key) in [
-            (server.unix_socket_path.is_some(), "server.unixSocketPath"),
-            (server.unix_socket_mode.is_some(), "server.unixSocketMode"),
-        ] {
-            if set {
-                return Err(ConfigError::not_supported(key));
-            }
-        }
-        for (index, listener) in server.listeners.iter().enumerate() {
-            listener.validate_tls(&format!("server.listeners[{index}]"))?;
-        }
-        Ok(())
-    }
-}
-
 /// The most hosts of `tls.selfSigned.hosts` (`maxSelfSignedHosts`).
 const MAX_SELF_SIGNED_HOSTS: usize = 32;
 
@@ -1604,40 +1766,42 @@ impl Listener {
     }
 
     /// The protocols and the `tls` block (`validate_listener_tls.go`): `h2` is TLS (with a generated certificate when the
-    /// listener gives none), `h2c` is cleartext and refuses both. The first failure is returned, never a value.
-    fn validate_tls(&self, base: &str) -> Result<(), ConfigError> {
+    /// listener gives none), `h2c` is cleartext and refuses both. Every failure, a load takes the first; never a value.
+    fn tls_faults(&self, base: &str) -> Vec<ConfigError> {
+        let mut found = Vec::new();
         let with_h2 = self.protocols.contains(&Protocol::H2);
         for (index, proto) in self.protocols.iter().enumerate() {
             let path = format!("{base}.protocols[{index}]");
             if let Some(first) = self.protocols.iter().position(|p| p == proto)
                 && first != index
             {
-                return Err(ConfigError::invalid(
-                    path,
+                found.push(ConfigError::invalid(
+                    path.clone(),
                     format!("same protocol as protocols[{first}]"),
                 ));
             }
             if *proto == Protocol::H2c && (self.tls.is_some() || with_h2) {
-                return Err(ConfigError::invalid(
+                found.push(ConfigError::invalid(
                     path,
                     "h2c is HTTP/2 over cleartext: not with tls or h2 (use h2)",
                 ));
             }
         }
-        self.tls
-            .as_ref()
-            .map_or(Ok(()), |tls| tls.validate(&format!("{base}.tls")))
+        if let Some(tls) = &self.tls {
+            tls.faults(&format!("{base}.tls"), &mut found);
+        }
+        found
     }
 }
 
 impl Tls {
-    fn validate(&self, base: &str) -> Result<(), ConfigError> {
+    fn faults(&self, base: &str, found: &mut Vec<ConfigError>) {
         let files = self.cert_file.as_deref().is_some_and(|f| !f.is_empty())
             || self.key_file.as_deref().is_some_and(|f| !f.is_empty());
         let refs = self.cert.as_ref().is_some_and(Secret::is_set)
             || self.key.as_ref().is_some_and(Secret::is_set);
         if files && refs {
-            return Err(ConfigError::invalid(
+            found.push(ConfigError::invalid(
                 base,
                 "one source only: certFile and keyFile, or cert and key, or none for a self-signed certificate",
             ));
@@ -1646,7 +1810,7 @@ impl Tls {
         let key_file = self.key_file.as_deref().is_some_and(|f| !f.is_empty());
         if cert_file != key_file {
             let missing = if cert_file { "keyFile" } else { "certFile" };
-            return Err(ConfigError::invalid(
+            found.push(ConfigError::invalid(
                 format!("{base}.{missing}"),
                 "certFile and keyFile go together",
             ));
@@ -1655,7 +1819,7 @@ impl Tls {
         let key = self.key.as_ref().is_some_and(Secret::is_set);
         if cert != key {
             let missing = if cert { "key" } else { "cert" };
-            return Err(ConfigError::invalid(
+            found.push(ConfigError::invalid(
                 format!("{base}.{missing}"),
                 "cert and key go together",
             ));
@@ -1663,9 +1827,9 @@ impl Tls {
         for (name, secret) in [("cert", &self.cert), ("key", &self.key)] {
             if let Some(secret) = secret {
                 let path = format!("{base}.{name}");
-                secret.check(&path)?;
+                found.extend(secret.check(&path).err());
                 if secret.from_file.as_deref().is_some_and(|f| !f.is_empty()) {
-                    return Err(ConfigError::invalid(
+                    found.push(ConfigError::invalid(
                         path,
                         "fromFile is not accepted here: use certFile and keyFile, which are read again when the files change",
                     ));
@@ -1674,43 +1838,41 @@ impl Tls {
         }
         if let Some(self_signed) = &self.self_signed {
             if files || refs {
-                return Err(ConfigError::invalid(
+                found.push(ConfigError::invalid(
                     format!("{base}.selfSigned"),
                     "only without certFile, keyFile, cert and key",
                 ));
             }
-            self_signed.validate(&format!("{base}.selfSigned.hosts"))?;
+            self_signed.faults(&format!("{base}.selfSigned.hosts"), found);
         }
         // `applyDefaults` (`defaults.go`) turns an empty minVersion into 1.2 before the check
         if let Some(version) = self.min_version.as_deref().filter(|v| !v.is_empty())
             && !matches!(version, "1.2" | "1.3")
         {
-            return Err(ConfigError::invalid(
+            found.push(ConfigError::invalid(
                 format!("{base}.minVersion"),
                 "expected one of: 1.2, 1.3",
             ));
         }
-        Ok(())
     }
 }
 
 impl SelfSigned {
-    fn validate(&self, path: &str) -> Result<(), ConfigError> {
+    fn faults(&self, path: &str, found: &mut Vec<ConfigError>) {
         if self.hosts.len() > MAX_SELF_SIGNED_HOSTS {
-            return Err(ConfigError::invalid(
+            found.push(ConfigError::invalid(
                 path,
                 format!("expected at most {MAX_SELF_SIGNED_HOSTS} hosts"),
             ));
         }
         for (index, host) in self.hosts.iter().enumerate() {
             if host.parse::<std::net::IpAddr>().is_err() && !valid_host_name(host) {
-                return Err(ConfigError::invalid(
+                found.push(ConfigError::invalid(
                     format!("{path}[{index}]"),
                     "expected a DNS name or an IP address",
                 ));
             }
         }
-        Ok(())
     }
 }
 
@@ -1753,6 +1915,10 @@ fn used_connections(root: &Value) -> Vec<&str> {
 /// `validator.name` (`validate.go`): the one rule for the name of a connection and of an exporter, of any type or kind.
 /// A secret written where a name belongs (`password:value`) breaks it, and is told up to its `:`.
 fn refuse_bad_names(root: &Value) -> Result<(), ConfigError> {
+    ConfigError::collect(bad_names(root))
+}
+
+fn bad_names(root: &Value) -> Vec<ConfigError> {
     let mut errs = Vec::new();
     for block in ["connections", "exporters"] {
         let mut names: Vec<&str> = IgnoredKey::get(root, block)
@@ -1776,19 +1942,198 @@ fn refuse_bad_names(root: &Value) -> Result<(), ConfigError> {
             ));
         }
     }
-    ConfigError::collect(errs)
+    errs
 }
 
 // A connection of a type with no adapter cannot be ignored when flags or usage counts need it: the relay would serve
 // without those flags, or lose the counts, while it reports ready.
 fn refuse_unusable(root: &Value) -> Result<(), ConfigError> {
+    unusable_used(root).into_iter().next().map_or(Ok(()), Err)
+}
+
+fn unusable_used(root: &Value) -> Vec<ConfigError> {
     let used = used_connections(root);
-    for (name, kind) in Connection::unusable(root) {
-        if used.contains(&name.as_str()) {
-            return Err(ConfigError::not_supported(format!(
-                "connections.{name}.type: {kind}"
-            )));
-        }
+    Connection::unusable(root)
+        .into_iter()
+        .filter(|(name, _)| used.contains(&name.as_str()))
+        .map(|(name, kind)| {
+            ConfigError::not_supported(format!("connections.{}.type: {kind}", shown_key(&name)))
+        })
+        .collect()
+}
+
+/// What [`Bootstrap::check_rules`] tells of a refused file.
+#[derive(Debug)]
+pub struct Checked {
+    /// Every value that does not decode and every key that is refused, with its key path and line, never a value.
+    pub faults: Vec<String>,
+    /// Every broken rule of what decodes.
+    pub rules: Vec<String>,
+    /// What of the file decodes; none for a file with no readable mapping.
+    pub part: Option<Bootstrap>,
+    /// The key paths of what is not read.
+    pub lost: Vec<String>,
+    /// For each list an element was taken out of, the place in the file of each element that is left.
+    places: BTreeMap<String, Vec<usize>>,
+}
+
+impl Checked {
+    /// A key path of [`Checked::part`] as the file has it: a list there may lack elements that are not read.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Overrides};
+    ///
+    /// let text = "version: 2\nflagSets:\n  sources: [x, {connection: nowhere, prefix: a/}]\n";
+    /// let checked = Bootstrap::check_rules(text, &Overrides::default());
+    /// assert_eq!(checked.written("flagSets.sources[0]"), "flagSets.sources[1]");
+    /// ```
+    #[must_use]
+    pub fn written(&self, path: &str) -> String {
+        written_places(path, &self.places)
     }
-    Ok(())
+}
+
+/// Each of `names` as it may be told ([`shown_key`]), two of them never alike: they are the keys of the checked
+/// part. A name that is told whole keeps itself, another one that is cut to the same text gets a number.
+fn told_apart<'a>(names: impl Iterator<Item = &'a String>) -> BTreeMap<String, String> {
+    let names: BTreeSet<&String> = names.collect();
+    let mut taken: BTreeSet<String> = names
+        .iter()
+        .filter(|name| shown_key(name) == ***name)
+        .map(|name| (*name).clone())
+        .collect();
+    names
+        .into_iter()
+        .map(|name| {
+            let shown = shown_key(name);
+            if shown == *name {
+                return (name.clone(), shown);
+            }
+            let mut told = shown.clone();
+            let mut number = 1_usize;
+            while !taken.insert(told.clone()) {
+                number = number.saturating_add(1);
+                told = format!("{shown} ({number})");
+            }
+            (name.clone(), told)
+        })
+        .collect()
+}
+
+/// The key paths of the fields that `faults` tell as missing.
+fn refused_paths(faults: &[String]) -> Vec<String> {
+    faults
+        .iter()
+        .filter_map(|fault| {
+            let fault = fault.strip_prefix("yaml: ").unwrap_or(fault);
+            let (path, what) = fault.split_once(": ")?;
+            if path.contains(' ') {
+                return None;
+            }
+            let (field, _) = what
+                .strip_prefix("missing field `")
+                .and_then(|rest| rest.split_once('`'))?;
+            // the reader places the list of a `sentinel` block at its connection, whose own list is written
+            (field != "addresses").then(|| format!("{path}.{field}"))
+        })
+        .collect()
+}
+
+/// Is `path` the key path `part` or below it?
+fn within(path: &str, part: &str) -> bool {
+    path.strip_prefix(part)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+/// Does `line` judge credentials by their type, of a connection whose `credentials.type` is refused?
+fn reads_refused_type(line: &str, lost: &[String]) -> bool {
+    line.contains("Type ")
+        && lost.iter().any(|at| {
+            at.strip_suffix(".type").is_some_and(|credentials| {
+                credentials.ends_with(".credentials") && line.starts_with(credentials)
+            })
+        })
+}
+
+/// Is `line` of a rule that reads only which values are written together, so that it holds whatever they are?
+fn of_presence(line: &str) -> bool {
+    [
+        "a secret takes exactly one",
+        "one source only",
+        "go together",
+        "only without",
+        "key not allowed here",
+        "exactly one of key and prefix",
+    ]
+    .iter()
+    .any(|words| line.contains(words))
+}
+
+/// Is the rule of `line` about something that is not read?
+fn unjudged(line: &str, lost: &[String]) -> bool {
+    let (path, what) = line.split_once(": ").unwrap_or((line, ""));
+    if lost.iter().any(|at| within(path, at)) {
+        return true;
+    }
+    let any = |part: &str| lost.iter().any(|at| within(at, part));
+    let field = |name: &str| any(&format!("{path}.{name}"));
+    // an element of the list itself
+    let element = |list: &str| {
+        lost.iter().any(|at| {
+            at.strip_prefix(list)
+                .and_then(|rest| rest.strip_prefix('['))
+                .and_then(|rest| rest.split_once(']'))
+                .is_some_and(|(_, tail)| tail.is_empty() || tail == ".role")
+        })
+    };
+    let connection = path
+        .strip_prefix("connections.")
+        .map(|rest| format!("connections.{}", rest.split('.').next().unwrap_or(rest)));
+    let of_connection = |name: &str| {
+        connection
+            .as_ref()
+            .is_some_and(|c| any(&format!("{c}.{name}")))
+    };
+    if what.starts_with("the bootstrap file has neither") {
+        return ["flags", "flagSets"]
+            .iter()
+            .any(|block| lost.iter().any(|at| at == block))
+            || element("flags.sources")
+            || element("flagSets.sources");
+    }
+    if what.starts_with("name at least one") || what.contains("name at least one flag file") {
+        return element(path);
+    }
+    if what.contains("at least one listener has role api") {
+        return element(path);
+    }
+    if what.contains("needs addresses or sentinel") {
+        return field("addresses") || field("sentinel");
+    }
+    if what.contains("exactly one of key and prefix") || what.contains("without a leading slash") {
+        return field("key") || field("prefix");
+    }
+    if what.starts_with("same connection and prefix") {
+        return field("connection") || field("key") || field("prefix");
+    }
+    if what.contains("lookupTimeout") && of_connection("lookupTimeout") {
+        return true;
+    }
+    if path.contains(".credentials.") && of_connection("credentials.type") {
+        return true;
+    }
+    if let Some(name) = what
+        .strip_prefix("connection \"")
+        .and_then(|rest| rest.split_once('"'))
+        .map(|(name, _)| name)
+        && what.ends_with("sets no bucket")
+    {
+        return any(&format!("connections.{name}.bucket"));
+    }
+    if what.contains("flagFiles") {
+        return of_connection("flagFiles");
+    }
+    what.starts_with("required value missing") && any(path)
 }

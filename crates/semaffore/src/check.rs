@@ -9,7 +9,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::Parser;
-use semaffore_config::{AdminKey, ApiKey, Bootstrap, ConfigError, Connection, Overrides, Startup};
+use semaffore_config::{
+    AdminKey, ApiKey, Bootstrap, Checked, ConfigError, Connection, FlagEntry, Overrides, Startup,
+};
 use semaffore_core::loader::Loader;
 use semaffore_core::loader::check::{Finding, Severity};
 use semaffore_core::segments::{Command, Reply, Store, StoreError};
@@ -17,6 +19,8 @@ use semaffore_core::source::{BoxFuture, Source};
 use semaffore_core::state::{Registry, Status};
 use semaffore_file::FileSource;
 use semaffore_otel::Variables;
+use semaffore_s3::S3BuildError;
+use semaffore_valkey::ValkeyBuildError;
 
 use crate::app::{RunError, WallClock, bounded};
 use crate::describe;
@@ -177,16 +181,14 @@ async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Vari
         Ok(text) => text,
         Err(error) => return refused(error.into()),
     };
-    let told = |faults: Vec<String>| Told {
-        findings: faults
-            .into_iter()
-            .map(|fault| finding(Severity::Problem, &file, fault))
-            .collect(),
-        wrong_arguments: false,
-    };
     let bootstrap = match Bootstrap::from_yaml_with(&text, overrides) {
         Ok(bootstrap) => bootstrap,
-        Err(error) => return told(bootstrap_faults(&text, error)),
+        Err(error) => {
+            return Told {
+                findings: refused_findings(&text, error, arguments, overrides, telemetry).await,
+                wrong_arguments: false,
+            };
+        }
     };
     // a rule of the wiring does not stop the check of the files
     let broken = wire::offline_faults(&bootstrap).await.into_iter();
@@ -194,28 +196,11 @@ async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Vari
         .flat_map(|error| lines_told(&text, &RunError::from(error).report()))
         .map(|fault| finding(Severity::Problem, &file, fault))
         .collect();
-    let ignored = bootstrap.ignored.iter();
-    found.extend(ignored.map(|key| finding(Severity::Warning, &file, format!("ignored: {key}"))));
-    found.extend(
-        telemetry_warnings(&bootstrap, telemetry)
-            .into_iter()
-            .map(|text| finding(Severity::Warning, &file, text)),
-    );
-    found.extend(
-        not_checked(&bootstrap)
-            .await
-            .into_iter()
-            .map(|text| finding(Severity::Warning, &file, text)),
-    );
+    found.extend(warnings(&file, &bootstrap, telemetry).await);
     // both keys are in this file, so no folder is needed to tell it
-    if bootstrap.flags.as_ref().is_some_and(|flags| {
-        let admin = plain_admin_keys(&bootstrap);
-        flags.api_keys.iter().any(|key| admin.contains(key))
-    }) {
-        found.push(admin_key_of(&file, "default"));
-    }
+    found.extend(default_admin_key(&file, &bootstrap));
     let mut wrong_arguments = false;
-    match folders(&bootstrap, arguments) {
+    match folders(&bootstrap, arguments, &[]) {
         Ok(folders) if folders.is_empty() => {}
         Ok(folders) => {
             for told in folder_findings(&file, &bootstrap, &folders).await {
@@ -253,29 +238,295 @@ fn lines_told(text: &str, report: &str) -> Vec<String> {
         .collect()
 }
 
-/// Every fault of a bootstrap file the start refuses: each value that does not decode, and each broken rule.
-fn bootstrap_faults(text: &str, error: ConfigError) -> Vec<String> {
-    let mut faults: Vec<String> = Bootstrap::read_faults(text)
+/// What the start warns about and what a check does not look at: told beside the faults, if there are any.
+async fn warnings(file: &str, bootstrap: &Bootstrap, telemetry: &Variables) -> Vec<Finding> {
+    let ignored = bootstrap
+        .ignored
+        .iter()
+        .map(|key| format!("ignored: {key}"));
+    ignored
+        .chain(telemetry_warnings(bootstrap, telemetry))
+        .chain(not_checked(bootstrap).await)
+        .map(|text| finding(Severity::Warning, file, text))
+        .collect()
+}
+
+/// Is `told` the line of an ignored key whose value a problem of `found` refuses?
+fn refused_and_ignored(told: &Finding, found: &[Finding]) -> bool {
+    told.text.strip_prefix("ignored: ").is_some_and(|key| {
+        let of_key = format!(" {key}: ");
+        found.iter().any(|problem| problem.text.contains(&of_key))
+    })
+}
+
+/// The default flag set has a key that is an admin key too.
+fn default_admin_key(file: &str, bootstrap: &Bootstrap) -> Option<Finding> {
+    let admin = plain_admin_keys(bootstrap);
+    let flags = bootstrap.flags.as_ref()?;
+    flags
+        .api_keys
+        .iter()
+        .any(|key| admin.contains(key))
+        .then(|| admin_key_of(file, "default"))
+}
+
+/// Everything to tell of a bootstrap file that the start refuses: its faults, and what of the file and of the folders
+/// can still be checked.
+async fn refused_findings(
+    text: &str,
+    error: ConfigError,
+    arguments: &Arguments,
+    overrides: &Overrides,
+    telemetry: &Variables,
+) -> Vec<Finding> {
+    let file = arguments.bootstrap.display().to_string();
+    let (faults, checked) = bootstrap_faults(text, error, overrides).await;
+    let mut found: Vec<Finding> = faults
         .into_iter()
+        .map(|fault| finding(Severity::Problem, &file, fault))
+        .collect();
+    let Some(part) = &checked.part else {
+        return found;
+    };
+    let mut beside = warnings(&file, part, telemetry).await;
+    // a key that is refused is not told as ignored too
+    beside.retain(|told| !refused_and_ignored(told, &found));
+    found.extend(beside);
+    found.extend(default_admin_key(&file, part));
+    let folder_given = arguments.folder.is_some() || !arguments.connection_folders.is_empty();
+    let (part, skipped, keyed) = readable(&checked, part);
+    for text in unchecked(&checked.lost, skipped, folder_given) {
+        found.push(finding(Severity::Warning, &file, text));
+    }
+    for place in keyed {
+        let text = format!("not checked: {place}: it has a key, so no files are read for it");
+        found.push(finding(Severity::Warning, &file, text));
+    }
+    // the files of the folders are judged by what reads of the bootstrap file
+    match folders(&part, arguments, &checked.lost) {
+        Ok(folders) if folders.is_empty() => {}
+        Ok(folders) => {
+            for told in folder_findings(&file, &part, &folders).await {
+                if !found.contains(&told) {
+                    found.push(told);
+                }
+            }
+        }
+        Err((severity, text)) => found.push(finding(severity, &file, text)),
+    }
+    found
+}
+
+/// Is the settings of the connection `name` not read, for a fault of its own?
+fn unread_connection(lost: &[String], name: &str) -> bool {
+    let path = format!("connections.{name}");
+    lost.iter().any(|at| at == "connections" || *at == path)
+}
+
+/// Is `connections`, or an entry of it, not read? A value that is lost below an entry that reads is none.
+fn unread_entry(lost: &[String], bootstrap: &Bootstrap) -> bool {
+    let field_of_one_that_reads = |entry: &str| {
+        bootstrap.connections.keys().any(|name| {
+            entry
+                .strip_prefix(name.as_str())
+                .is_some_and(|rest| rest.starts_with('.'))
+        })
+    };
+    lost.iter().any(|at| {
+        at == "connections"
+            || at
+                .strip_prefix("connections.")
+                .is_some_and(|entry| !field_of_one_that_reads(entry))
+    })
+}
+
+/// What of a refused bootstrap file files can be read by: the sources on a declared connection, with a usable prefix;
+/// the places of those whose connection is not read, and of the set sources with a `key`.
+fn readable(checked: &Checked, part: &Bootstrap) -> (Bootstrap, Vec<String>, Vec<String>) {
+    let mut part = part.clone();
+    // a `flags` block without its sources serves nothing to read
+    if checked.lost.iter().any(|at| at == "flags.sources") {
+        part.flags = None;
+    }
+    let mut skipped = Vec::new();
+    // the start refuses a `key` here, so the wiring never has one: without its prefix such a source would name the
+    // whole connection
+    let mut keyed = Vec::new();
+    let mut usable = |list: &str, at: usize, connection: &str, prefix: Option<&str>| {
+        let place = checked.written(&format!("{list}[{at}]"));
+        let unread = checked.lost.iter().any(|lost| {
+            ["key", "prefix"]
+                .iter()
+                .any(|field| *lost == format!("{place}.{field}"))
+        });
+        let clean = prefix.is_none_or(|prefix| !prefix.starts_with('/') && !prefix.contains(".."));
+        if unread_connection(&checked.lost, connection) {
+            skipped.push(place);
+        }
+        !unread && clean && part.connections.contains_key(connection)
+    };
+    if let Some(sets) = &mut part.flag_sets {
+        let mut at = 0_usize;
+        sets.sources.retain(|source| {
+            let kept = usable(
+                "flagSets.sources",
+                at,
+                &source.connection,
+                source.prefix.as_deref(),
+            );
+            let key = source.key.as_deref().is_some_and(|key| !key.is_empty());
+            if key {
+                keyed.push(checked.written(&format!("flagSets.sources[{at}]")));
+            }
+            at = at.saturating_add(1);
+            kept && !key
+        });
+    }
+    if let Some(flags) = &mut part.flags {
+        for (list, entries) in [
+            ("flags.sources", &mut flags.sources),
+            ("flags.segments", &mut flags.segments),
+        ] {
+            let mut at = 0_usize;
+            entries.retain(|entry: &FlagEntry| {
+                let kept = usable(list, at, &entry.connection, entry.prefix.as_deref());
+                at = at.saturating_add(1);
+                kept
+            });
+        }
+    }
+    (part, skipped, keyed)
+}
+
+/// A line for each connection that is not read, and with a folder for each source that names one.
+fn unchecked(lost: &[String], skipped: Vec<String>, folder_given: bool) -> Vec<String> {
+    let connections = lost.iter().filter(|path| {
+        *path == "connections"
+            || path
+                .strip_prefix("connections.")
+                .is_some_and(|name| !name.contains('.'))
+    });
+    let mut found: Vec<String> = connections
+        .map(|path| {
+            format!(
+                "not checked: {path}: it is not read, so nothing that goes through it is checked"
+            )
+        })
+        .collect();
+    if folder_given {
+        found.extend(skipped.into_iter().map(|place| {
+            format!("not checked: {place}: the files it names are not read, for its connection is not read")
+        }));
+    }
+    found
+}
+
+/// Every fault of a bootstrap file the start refuses: each value that does not decode, then, of what does, each broken
+/// rule of the file and of the wiring.
+async fn bootstrap_faults(
+    text: &str,
+    error: ConfigError,
+    overrides: &Overrides,
+) -> (Vec<String>, Checked) {
+    let checked = Bootstrap::check_rules(text, overrides);
+    let mut faults: Vec<String> = checked
+        .faults
+        .iter()
         .map(|fault| format!("bootstrap file: {fault}"))
         .collect();
-    if matches!(error, ConfigError::Yaml(_) | ConfigError::Read(_)) && !faults.is_empty() {
-        return faults;
+    // a refusal that is no rule of what decodes, such as of a block read key by key, is told as the start tells it
+    if faults.is_empty() && checked.rules.is_empty() {
+        faults.extend(lines_told(text, &RunError::from(error).report()));
     }
-    let report = RunError::from(error).report();
-    let mut unknown = Bootstrap::unknown_connections(text).into_iter();
-    let rules = lines_told(text, &report).into_iter().map(|fault| {
-        // the reader names no path for a connection that is not declared
-        if fault.starts_with("connection: ")
-            && let Some((path, Some(line))) = unknown.next()
-        {
-            format!("{fault} ({path}, line {line})")
-        } else {
-            fault
+    let report = checked.rules.join("\n");
+    let located = lines_told(text, &report)
+        .into_iter()
+        .filter(|fault| !fault.is_empty())
+        .enumerate()
+        // as the start writes the first
+        .map(|(at, fault)| {
+            if at == 0 {
+                format!("bootstrap file: {fault}")
+            } else {
+                fault
+            }
+        });
+    faults.extend(located);
+    if let Some(part) = &checked.part {
+        let wired = wire::offline_faults(part).await;
+        let wired: Vec<String> = wired
+            .into_iter()
+            .filter(|fault| !repeats(fault, &faults, &checked.lost))
+            .filter(|fault| !on_unread_connection(fault, part, &checked.lost))
+            .flat_map(|fault| {
+                let report = checked.written(&RunError::from(fault).report());
+                lines_told(text, &report)
+            })
+            .collect();
+        for line in wired {
+            if !faults.contains(&line) {
+                faults.push(line);
+            }
         }
-    });
-    faults.extend(rules);
-    faults
+    }
+    (faults, checked)
+}
+
+/// Is `fault` of an exporter whose connection the file declares and whose settings are not read?
+fn on_unread_connection(fault: &wire::WireError, part: &Bootstrap, lost: &[String]) -> bool {
+    let wire::WireError::Exporter(name, _) = fault else {
+        return false;
+    };
+    let exporter = part.exporters.get(name.as_str());
+    let connection = exporter.and_then(|one| one.connection.as_deref());
+    connection.is_some_and(|connection| unread_connection(lost, connection))
+}
+
+/// Is a refusal of the wiring already told by a rule of the file, or of a value that does not decode? Only the field it
+/// is about counts: another fault of the same connection is no reason to leave it out.
+fn repeats(fault: &wire::WireError, told: &[String], lost: &[String]) -> bool {
+    let named = |place: String| told.iter().any(|line| line.contains(&place));
+    let of = |name: &str, field: &str| {
+        let path = format!("connections.{name}.{field}");
+        lost.iter().any(|at| at.starts_with(&path)) || named(path)
+    };
+    match fault {
+        wire::WireError::NoPath(name) => of(name, "path"),
+        wire::WireError::S3(S3BuildError::NoBucket(name)) => {
+            of(name, "bucket") || named(format!("connection \"{name}\""))
+        }
+        wire::WireError::S3(S3BuildError::Attempts(name)) => of(name, "retry"),
+        wire::WireError::S3(S3BuildError::Secret(name) | S3BuildError::Credentials(name)) => {
+            of(name, "credentials")
+        }
+        wire::WireError::Valkey(ValkeyBuildError::NoAddress(name)) => {
+            // of a `sentinel` block the block is told: it asks for the addresses itself
+            of(name, "addresses")
+                || of(name, "sentinel")
+                || named(format!("connections.{name}: a valkey"))
+        }
+        wire::WireError::Valkey(ValkeyBuildError::Address(name)) => of(name, "addresses"),
+        wire::WireError::Valkey(ValkeyBuildError::NotSupported(name, "sentinel")) => {
+            of(name, "sentinel")
+        }
+        // each text of the wiring starts with the field it is about
+        wire::WireError::Exporter(name, what) => {
+            let field = what.split_whitespace().next().unwrap_or_default();
+            let path = format!("exporters.{name}.{field}");
+            lost.iter().any(|at| at.starts_with(&path)) || named(path)
+        }
+        wire::WireError::Listeners(_) | wire::WireError::Tls(_) | wire::WireError::Key(_) => {
+            named("server.listeners".to_owned())
+        }
+        // the build errors of S3 and Valkey are open to new variants in their own crates
+        wire::WireError::S3(_)
+        | wire::WireError::Valkey(_)
+        | wire::WireError::SourceNotBuilt(_)
+        | wire::WireError::NoRoot(_)
+        | wire::WireError::AdminKey(_)
+        | wire::WireError::Enrichment
+        | wire::WireError::TlsSecret { .. } => false,
+    }
 }
 
 /// The folder of each flag connection, none when no folder was given. This alone says which connection a folder stands
@@ -284,6 +535,7 @@ fn bootstrap_faults(text: &str, error: ConfigError) -> Vec<String> {
 fn folders(
     bootstrap: &Bootstrap,
     arguments: &Arguments,
+    lost: &[String],
 ) -> Result<BTreeMap<String, PathBuf>, (Severity, String)> {
     let flag_connections: Vec<&String> = bootstrap
         .connections
@@ -292,6 +544,15 @@ fn folders(
         .map(|(name, _)| name)
         .collect();
     if let Some(folder) = &arguments.folder {
+        // a connection that does not read is missing here, so the one that is left is not known to be the only one
+        if unread_entry(lost, bootstrap) {
+            return Err((
+                Severity::Warning,
+                "not checked: the files of the folder: not every entry of connections is read; give each flag \
+                 connection its folder with --connection-folder NAME=FOLDER"
+                    .to_owned(),
+            ));
+        }
         return match flag_connections.as_slice() {
             [] => Ok(BTreeMap::new()),
             [only] => Ok(BTreeMap::from([((*only).clone(), folder.clone())])),
@@ -311,7 +572,10 @@ fn folders(
             }
         };
     }
-    let given: BTreeMap<String, PathBuf> = arguments.connection_folders.iter().cloned().collect();
+    let mut given: BTreeMap<String, PathBuf> =
+        arguments.connection_folders.iter().cloned().collect();
+    // a folder of a connection that is declared and not read is told with the connection
+    given.retain(|name, _| !unread_connection(lost, name));
     if given.is_empty() {
         return Ok(given);
     }

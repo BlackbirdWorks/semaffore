@@ -12,6 +12,7 @@ use super::stem;
 use crate::source::Object;
 use crate::state::FlagMap;
 use crate::state::Parsed;
+use semaffore_config::ApiKey;
 use semaffore_config::ConfigError;
 use semaffore_config::Flags;
 use semaffore_config::SegmentsDocument;
@@ -192,19 +193,33 @@ pub(super) fn set_file_rules(file: &SetFile, key: &str) -> Vec<(String, SetFault
     // semaphore `validateSetKeys`: a flag set file is public only when it says so
     let settings = file.key_settings_faults().into_iter();
     faults.extend(settings.map(|(path, reason)| (path, SetFault::Settings(reason))));
+    let repeated = repeated_keys(file.api_keys.iter().enumerate());
+    faults.extend(
+        repeated
+            .into_iter()
+            .map(|(path, problem)| (path, SetFault::Keys(problem))),
+    );
+    faults
+}
+
+/// The keys listed twice, each with its key path and what is told of it.
+pub(super) fn repeated_keys<'a>(
+    keys: impl Iterator<Item = (usize, &'a ApiKey)>,
+) -> Vec<(String, String)> {
     let mut first_at: BTreeMap<&str, usize> = BTreeMap::new();
-    for (at, api_key) in file.api_keys.iter().enumerate() {
+    let mut repeated = Vec::new();
+    for (at, api_key) in keys {
         let text = api_key.expose();
         if let Some(first) = first_at.get(text) {
             let problem = format!(
                 "documents[0].flagSets[0].apiKeys[{at}]: duplicate of documents[0].flagSets[0].apiKeys[{first}]"
             );
-            faults.push((format!("apiKeys[{at}]"), SetFault::Keys(problem)));
+            repeated.push((format!("apiKeys[{at}]"), problem));
         } else {
             first_at.insert(text, at);
         }
     }
-    faults
+    repeated
 }
 
 /// The first of [`set_file_rules`]; the repeated keys are told in one text.

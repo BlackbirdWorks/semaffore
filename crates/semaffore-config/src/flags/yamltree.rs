@@ -20,11 +20,14 @@ use serde::de::{self, IntoDeserializer, Visitor};
 use yaml_serde::{Number, Value};
 
 mod blocks;
+mod tolerant;
+
+pub(super) use tolerant::fields_of;
 mod json;
 
 use super::events::{Event, Events, Fault, ScalarStyle, read_ahead};
 use crate::error::{ConfigError, ReadFault, YamlError};
-use crate::{ANY_KEYS, ENRICHMENT, MEMBER, shown_key};
+use crate::{ANY_KEYS, ENRICHMENT, MEMBER, UNWRITTEN, schema, shown_key};
 pub(super) use json::is_json;
 
 /// The alias ratio of `yaml.v3` (`allowedAliasRatio`): up to this many decodes a document may take 99% of them from alias
@@ -90,12 +93,32 @@ pub(super) enum ReadError {
     Marked(Box<Marked>),
 }
 
+/// One step of a path that is told: a key and a list index stay apart however the key is spelled.
+#[derive(Debug, Clone)]
+enum PathStep {
+    Key(String),
+    Index(usize),
+}
+
+impl PathStep {
+    fn step(&self) -> schema::Step<'_> {
+        match self {
+            Self::Key(key) => schema::Step::Key(key),
+            Self::Index(_) => schema::Step::Item,
+        }
+    }
+
+    fn is_key(&self, name: &str) -> bool {
+        matches!(self, Self::Key(key) if key == name)
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Marked {
     error: ReadError,
     at: Option<(usize, usize)>,
     /// The steps of the path, innermost first.
-    path: Vec<String>,
+    path: Vec<PathStep>,
     flag: Option<String>,
     /// The innermost value the error came through.
     node: Option<Id>,
@@ -109,10 +132,10 @@ impl Marked {
         let mut outward = self.path.iter().rev().skip(1).step_by(2);
         outward
             .next()
-            .is_some_and(|step| step == "scheduledRollout")
+            .is_some_and(|step| step.is_key("scheduledRollout"))
             && outward
                 .next()
-                .is_some_and(|step| step == "scheduledRollout")
+                .is_some_and(|step| step.is_key("scheduledRollout"))
     }
 }
 
@@ -153,7 +176,7 @@ impl ReadError {
     }
 
     /// The error one step further out: the key or index that led to the node.
-    fn through(self, step: String) -> Self {
+    fn through(self, step: PathStep) -> Self {
         let mut marked = self.marked();
         marked.path.push(step);
         Self::Marked(Box::new(marked))
@@ -188,13 +211,22 @@ impl de::Error for ReadError {
 }
 
 /// The path of a marked error as `semaphore` writes it: keys joined by a dot, an index in brackets.
-fn path_text(steps: &[String]) -> String {
+fn path_text(steps: &[PathStep]) -> String {
     let mut text = String::new();
     for step in steps.iter().rev() {
-        if !text.is_empty() && !step.starts_with('[') {
-            text.push('.');
+        match step {
+            PathStep::Index(index) => {
+                text.push('[');
+                text.push_str(&index.to_string());
+                text.push(']');
+            }
+            PathStep::Key(key) => {
+                if !text.is_empty() {
+                    text.push('.');
+                }
+                text.push_str(key);
+            }
         }
-        text.push_str(step);
     }
     text
 }
@@ -228,7 +260,7 @@ impl From<ReadError> for ConfigError {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 struct Scalar {
     text: String,
     style: ScalarStyle,
@@ -242,7 +274,7 @@ type Id = usize;
 /// A key's text, its value node, whether the value is read through an alias, and the key node (for the path).
 type Entry<'a> = (&'a str, Id, bool, Id);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum Node {
     /// A collection that is still open: only an alias inside it can name it.
     Open,
@@ -305,8 +337,12 @@ pub(super) struct Tree {
     /// The bootstrap file is stricter than `yaml.v3`: semaphore's loader takes no merge key, no empty list entry and no
     /// fraction for an integer, and a null is not the zero of a number or a flag.
     bootstrap: bool,
+    /// What the settings of the document are, where a finding may name only those (see [`crate::schema`]).
+    schema: Option<&'static schema::Node>,
     /// Values already told as faulty, read as if they were not written (see [`faults`]).
     skipped: BTreeSet<Id>,
+    /// A repeated key was told: the path of every unknown key is kept, to take back what stands below one.
+    repeats: bool,
 }
 
 /// One step of the path from the root to the node being read.
@@ -322,6 +358,8 @@ struct Notes {
     stack: Vec<Step>,
     /// The first paths in the order of the walker, [`MAX_UNKNOWN_PATHS`] at most.
     first: Vec<Vec<Step>>,
+    /// Every such path, kept only when something is told that may stand below one of them.
+    all: Vec<Vec<Step>>,
     count: usize,
 }
 
@@ -336,6 +374,8 @@ enum Named<'a> {
 /// How many paths of unknown keys one document keeps, and how long a path is (semaphore:
 /// `flagruntime.MaxUnknownFieldPaths`, `MaxUnknownFieldPathBytes`).
 const MAX_UNKNOWN_PATHS: usize = 10;
+/// How many of them a check is told: the bound of its other lists.
+const MAX_CHECKED_PATHS: usize = 2 * MAX_UNKNOWN_PATHS;
 const MAX_UNKNOWN_PATH_BYTES: usize = 128;
 
 /// The keys of a document that no field knows: how many, and the first paths of them. Never a value.
@@ -358,6 +398,13 @@ impl UnknownKeys {
     /// a list in order). A path is at most 128 bytes, and its control characters are spaces.
     #[must_use]
     pub fn paths(&self) -> &[String] {
+        let logged = self.paths.len().min(MAX_UNKNOWN_PATHS);
+        self.paths.get(..logged).unwrap_or_default()
+    }
+
+    /// The first twenty such paths, for a check.
+    #[must_use]
+    pub fn checked_paths(&self) -> &[String] {
         &self.paths
     }
 }
@@ -579,7 +626,9 @@ impl Tree {
             notes: RefCell::default(),
             tagged_null_collections_kept: false,
             bootstrap: false,
+            schema: None,
             skipped: BTreeSet::new(),
+            repeats: false,
         }
     }
 
@@ -597,12 +646,16 @@ impl Tree {
         let Notes {
             stack,
             first,
+            all,
             count,
         } = &mut *notes;
         *count = count.saturating_add(1);
+        if self.repeats {
+            all.push(stack.clone());
+        }
         let at = first.partition_point(|kept| self.path_order(kept, stack).is_le());
-        if at < MAX_UNKNOWN_PATHS {
-            first.truncate(MAX_UNKNOWN_PATHS - 1);
+        if at < MAX_CHECKED_PATHS {
+            first.truncate(MAX_CHECKED_PATHS - 1);
             first.insert(at, stack.clone());
         }
     }
@@ -1329,7 +1382,7 @@ impl<'de> de::SeqAccess<'de> for Items<'de> {
         if self.parent.tree.bootstrap && self.parent.tree.is_null(self.parent.tree.target(*id)) {
             return Err(ReadError::Decode("empty list entry".to_owned())
                 .at(self.parent.tree.place(*id))
-                .through(format!("[{index}]")));
+                .through(PathStep::Index(index)));
         }
         self.parent.tree.enter(Step::Index(index));
         let read = seed.deserialize(self.parent.child(*id, Values::Plain));
@@ -1338,7 +1391,7 @@ impl<'de> de::SeqAccess<'de> for Items<'de> {
             error
                 .in_node(*id)
                 .at(self.parent.tree.place(*id))
-                .through(format!("[{index}]"))
+                .through(PathStep::Index(index))
         })
     }
 
@@ -1395,7 +1448,7 @@ impl<'de> de::MapAccess<'de> for Entries<'de> {
             let error = error
                 .in_node(id)
                 .at(self.parent.tree.place(id))
-                .through(key.to_owned());
+                .through(PathStep::Key(key.to_owned()));
             if self.parent.depth == 0 {
                 error.in_flag(key)
             } else {
@@ -1443,14 +1496,16 @@ pub(super) struct Part {
     depth: usize,
     aliased: bool,
     /// The steps to it, innermost first.
-    path: Vec<String>,
+    path: Vec<PathStep>,
 }
 
 impl Part {
     /// Its place in the list it is an item of.
     fn index(&self) -> usize {
-        let step = self.path.first().map(|step| step.trim_matches(['[', ']']));
-        step.and_then(|step| step.parse().ok()).unwrap_or_default()
+        match self.path.first() {
+            Some(PathStep::Index(index)) => *index,
+            Some(PathStep::Key(_)) | None => 0,
+        }
     }
 }
 
@@ -1499,7 +1554,8 @@ pub(super) fn judge<T: de::DeserializeOwned>(tree: &mut Tree, part: &Part) -> Ju
         judged.stop = matches!(marked.error, ReadError::Reason(TOO_BIG | CONTAINS_ITSELF));
         // a field that is missing only because its refused value was left out is no fault of the file
         let lacking = node.unwrap_or(part.id);
-        if !tree.left_out(lacking, &marked.error.to_string()) {
+        let message = marked.error.to_string();
+        if !tree.left_out(lacking, &message) {
             if judged.faults.len() == MAX_FAULTS {
                 judged.more = true;
                 return judged;
@@ -1513,7 +1569,86 @@ pub(super) fn judge<T: de::DeserializeOwned>(tree: &mut Tree, part: &Part) -> Ju
     }
 }
 
+/// The required fields of the bootstrap file, each with a value that decodes.
+const REQUIRED: [(&str, Supplied); 8] = [
+    ("name", Supplied::Text(UNWRITTEN)),
+    ("sources", Supplied::List),
+    ("connection", Supplied::Text(UNWRITTEN)),
+    ("region", Supplied::Text(UNWRITTEN)),
+    ("key", Supplied::Text(UNWRITTEN)),
+    ("masterName", Supplied::Text(UNWRITTEN)),
+    ("addresses", Supplied::List),
+    ("version", Supplied::Text("2")),
+];
+
+/// The value written for a required field.
+#[derive(Debug, Clone, Copy)]
+enum Supplied {
+    Text(&'static str),
+    /// An empty list.
+    List,
+}
+
 impl Tree {
+    /// The value the mapping `id` writes for `name`.
+    fn value_of(&self, id: Id, name: &str) -> Option<Id> {
+        let Some(Node::Map(pairs, _)) = self.nodes.get(id) else {
+            return None;
+        };
+        pairs
+            .iter()
+            .find(|(key, _)| {
+                matches!(self.nodes.get(self.target(*key)), Some(Node::Scalar(key)) if key.text == name)
+            })
+            .map(|(_, value)| self.target(*value))
+    }
+
+    /// Write the field that `message` says the mapping `id` lacks; `false` when there is none to write.
+    fn supply(&mut self, id: Id, message: &str) -> bool {
+        let field = message.strip_prefix("missing field `");
+        let Some((field, _)) = field.and_then(|rest| rest.split_once('`')) else {
+            return false;
+        };
+        let Some(&(name, value)) = REQUIRED.iter().find(|(name, _)| *name == field) else {
+            return false;
+        };
+        // the reader of a connection names no path below it, so what a `sentinel` block requires is looked for there
+        // first: the connection takes `addresses` of its own, and no `masterName`
+        let sentinel = self
+            .value_of(id, "sentinel")
+            .filter(|_| matches!(name, "masterName" | "addresses"))
+            .filter(|block| matches!(self.nodes.get(*block), Some(Node::Map(..))));
+        let id = sentinel.unwrap_or(id);
+        if self.value_of(id, name).is_some() {
+            return false;
+        }
+        if !matches!(self.nodes.get(id), Some(Node::Map(..))) {
+            return false;
+        }
+        let at = self.places.get(id).copied().unwrap_or_default();
+        let scalar = |text: &str| {
+            Node::Scalar(Scalar {
+                text: text.to_owned(),
+                style: ScalarStyle::Plain,
+                tag: None,
+            })
+        };
+        let value = match value {
+            Supplied::Text(text) => scalar(text),
+            Supplied::List => Node::Seq(Vec::new(), None),
+        };
+        let mut add = |node| {
+            self.nodes.push(node);
+            self.places.push(at);
+            self.nodes.len().saturating_sub(1)
+        };
+        let (key, value) = (add(scalar(name)), add(value));
+        if let Some(Node::Map(pairs, _)) = self.nodes.get_mut(id) {
+            pairs.push((key, value));
+        }
+        true
+    }
+
     /// Whether `message` is of a missing field that the mapping `id` writes, with a value that was left out as
     /// refused.
     fn left_out(&mut self, id: Id, message: &str) -> bool {
@@ -1536,11 +1671,11 @@ impl Tree {
 }
 
 /// The line for the faults of one part that are not told.
-pub(super) fn more_faults(part: &Part) -> String {
+pub(super) fn more_faults(part: &Part, count: usize) -> String {
     let mut path = String::new();
     push_capped(&mut path, &path_text(&part.path));
     let lead = if path.is_empty() { "" } else { ": " };
-    format!("{path}{lead}more faults are not told")
+    format!("{path}{lead}{count} more faults are not told")
 }
 
 /// One fault of a flag or segments file: the path of keys and the line, never a value.
@@ -1597,7 +1732,7 @@ impl Tree {
                         id,
                         depth: 1,
                         aliased,
-                        path: vec![name.to_owned()],
+                        path: vec![PathStep::Key(name.to_owned())],
                     };
                     (name.to_owned(), part)
                 })
@@ -1618,7 +1753,7 @@ impl Tree {
                 .enumerate()
                 .filter(|(_, id)| !self.is_null(self.target(**id)))
                 .map(|(index, id)| {
-                    let mut path = vec![format!("[{index}]")];
+                    let mut path = vec![PathStep::Index(index)];
                     path.extend(list.path.iter().cloned());
                     Part {
                         id: *id,
@@ -1644,16 +1779,45 @@ impl Tree {
     }
 }
 
-/// A fault of a file that is read with its reason told: the path, the reason without the value, and the place.
-fn told_fault(mut marked: Marked, bootstrap: bool) -> ConfigError {
-    // names of the bootstrap file can hold a secret (`password:value`); flag keys keep their `:`
-    if bootstrap {
-        for step in &mut marked.path {
-            *step = shown_key(step);
+/// Each key of `path` as [`shown_key`] allows.
+fn shown_keys(path: &mut [PathStep]) {
+    for step in path {
+        if let PathStep::Key(key) = step {
+            *key = shown_key(key);
         }
     }
+}
+
+/// A fault of a file that is read with its reason told: the path, the reason without the value, and the place.
+fn told_fault(
+    mut marked: Marked,
+    bootstrap: bool,
+    schema: Option<&'static schema::Node>,
+) -> ConfigError {
+    // names of the bootstrap file can hold a secret (`password:value`); flag keys keep their `:`
+    if bootstrap {
+        shown_keys(&mut marked.path);
+    }
     let mut message = path_text(&marked.path);
-    let told = YamlError::told(&message, &marked.error.to_string());
+    let mut told = YamlError::told(&message, &marked.error.to_string());
+    let kept = schema.map_or(marked.path.len(), |root| {
+        root.told(marked.path.iter().rev().map(PathStep::step))
+    });
+    if kept < marked.path.len() {
+        // innermost first: what is kept is the tail
+        message = path_text(
+            &marked
+                .path
+                .split_off(marked.path.len().saturating_sub(kept)),
+        );
+        // the reason holds no value; one that names a key would name the owner's data here
+        if ["unknown field", "duplicate field"]
+            .iter()
+            .any(|names| told.contains(names))
+        {
+            YamlError::KEY_NOT_ALLOWED.clone_into(&mut told);
+        }
+    }
     if !message.is_empty() {
         message.push_str(": ");
     }
@@ -1684,6 +1848,68 @@ impl Tree {
             .collect()
     }
 
+    /// The values of the root mapping by their keys, read once for many paths.
+    pub(super) fn root_values(&self) -> BTreeMap<&str, Id> {
+        self.root
+            .and_then(|root| self.entries(root, Keys::Scalars, 0, false).ok())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(name, value, ..)| (name, value))
+            .collect()
+    }
+
+    /// `path` of a value below a flag, its place in a list counted as the findings of the flag check count it: without
+    /// the null items before it.
+    pub(super) fn without_null_items(&self, path: &str, flags: &BTreeMap<&str, Id>) -> String {
+        // a flag name may hold dots: the longest one that starts the path is its flag
+        let dots = path.rmatch_indices('.').map(|(at, _)| path.split_at(at));
+        let found = dots
+            .filter_map(|(name, below)| Some((name, *flags.get(name)?, below.get(1..)?)))
+            .take(1)
+            .find_map(|(name, flag, below)| {
+                let (list, rest) = below.split_once('[')?;
+                if list != RULES {
+                    return None;
+                }
+                let (at, tail) = rest.split_once(']')?;
+                let at: usize = at.parse().ok()?;
+                let entries = self.entries(flag, Keys::Scalars, 0, false).ok()?;
+                let (_, value, ..) = entries.into_iter().find(|entry| entry.0 == list)?;
+                let Some(Node::Seq(items, _)) = self.nodes.get(self.target(value)) else {
+                    return None;
+                };
+                let nulls = items
+                    .iter()
+                    .take(at)
+                    .filter(|item| self.is_null(self.target(**item)))
+                    .count();
+                Some(format!("{name}.{list}[{}]{tail}", at.saturating_sub(nulls)))
+            });
+        found.unwrap_or_else(|| path.to_owned())
+    }
+
+    /// `path` of a finding below the flag `name`, whose place in a list leaves the null items out, with the place the
+    /// file has.
+    pub(super) fn with_null_items(&self, path: &str, flag: Id) -> Option<String> {
+        let (list, rest) = path.split_once('[')?;
+        if list != RULES {
+            return None;
+        }
+        let (at, tail) = rest.split_once(']')?;
+        let at: usize = at.parse().ok()?;
+        let entries = self.entries(flag, Keys::Scalars, 0, false).ok()?;
+        let (_, value, ..) = entries.into_iter().find(|entry| entry.0 == list)?;
+        let Some(Node::Seq(items, _)) = self.nodes.get(self.target(value)) else {
+            return None;
+        };
+        let mut written = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| !self.is_null(self.target(**item)));
+        let (written, _) = written.nth(at)?;
+        Some(format!("{list}[{written}]{tail}"))
+    }
+
     fn line_below(&self, mut at: Id, mut line: usize, path: &str, nulls_left_out: bool) -> usize {
         for part in path.split('.') {
             let (name, index) = part.split_once('[').map_or((part, None), |(name, rest)| {
@@ -1704,7 +1930,9 @@ impl Tree {
             };
             let Some(item) = items
                 .iter()
-                .filter(|item| !(nulls_left_out && self.is_null(self.target(**item))))
+                .filter(|item| {
+                    !(nulls_left_out && name == RULES && self.is_null(self.target(**item)))
+                })
                 .nth(index)
             else {
                 break;
@@ -1714,6 +1942,9 @@ impl Tree {
         line
     }
 }
+
+/// The one list whose null items are no rules: a null step of `scheduledRollout` is a step that changes nothing.
+const RULES: &str = "targeting";
 
 const STRAY_ALIAS: &str = "an alias names no anchor";
 
@@ -1760,6 +1991,9 @@ pub(super) fn whole_fault(text: &str, error: &ConfigError) -> String {
     line.map_or_else(|| told.clone(), |line| format!("line {line}: {told}"))
 }
 
+/// How the fault of a repeated key ends, before its line. Of a repeated key the first is read.
+pub const WRITTEN_TWICE: &str = "is written twice";
+
 impl Tree {
     /// Take out every key a mapping writes again, and tell each: a reader refuses the whole document for one, and a
     /// check still judges the rest.
@@ -1771,13 +2005,16 @@ impl Tree {
     /// first ten): a value that is not read refuses nothing.
     pub(super) fn forget_ignored(&self, part: &Part, faults: &mut Vec<String>) {
         let above = path_text(&part.path);
-        for path in self.unknown_keys().paths() {
+        let notes = self.notes.borrow();
+        for path in notes.all.iter().map(|path| self.path_text(path)) {
             let dot = if above.is_empty() { "" } else { "." };
             let ignored = format!("{above}{dot}{path}");
             faults.retain(|fault| {
-                fault
-                    .strip_prefix(ignored.as_str())
-                    .is_none_or(|rest| !rest.starts_with(['.', '[']))
+                // a path that was cut at the ignored key is of a key below it
+                fault.strip_prefix(ignored.as_str()).is_none_or(|rest| {
+                    !rest.starts_with(['.', '['])
+                        && !rest.starts_with(": a key there is not allowed")
+                })
             });
         }
     }
@@ -1818,7 +2055,13 @@ impl Tree {
                         } else {
                             let line = self.place(*key).0;
                             let path = self.path_of(&steps, above, (*key, hidden));
-                            told.push(format!("{path}: the key is written twice at line {line}"));
+                            let fault = if path.1 {
+                                format!("a key there is not allowed: it {WRITTEN_TWICE}")
+                            } else {
+                                format!("the key {WRITTEN_TWICE}")
+                            };
+                            let path = path.0;
+                            told.push(format!("{path}: {fault} at line {line}"));
                         }
                     }
                     if let Some(Node::Map(pairs, _)) = self.nodes.get_mut(id) {
@@ -1830,27 +2073,38 @@ impl Tree {
             open.extend(inner.into_iter().rev());
         }
         told.extend(more.then(|| "more faults are not told".to_owned()));
+        self.repeats = !told.is_empty();
         told
     }
 
-    /// The path of the key `key` below the steps that end at `above`, cut as every told path is.
+    /// As [`Tree::drop_repeated`] for a file that is read without a schema: `schema` only says which keys may be
+    /// named, since a key below data can be a member id.
+    pub(super) fn drop_repeated_under(&mut self, schema: &'static schema::Node) -> Vec<String> {
+        let before = self.schema.replace(schema);
+        let told = self.drop_repeated();
+        self.schema = before;
+        told
+    }
+
+    /// The path of the key `key` below the steps that end at `above`, cut as every told path is: before the first key
+    /// that the schema of the document does not let be told, and whether one was cut.
     fn path_of(
         &self,
         steps: &[(Option<usize>, Step)],
         above: Option<usize>,
         (key, hidden): (Id, bool),
-    ) -> String {
+    ) -> (String, bool) {
         let name = |step: Step| match step {
-            Step::Index(at) => format!("[{at}]"),
+            Step::Index(at) => PathStep::Index(at),
             Step::Key(key) => {
                 let Some(Node::Scalar(scalar)) = self.nodes.get(self.target(key)) else {
-                    return String::new();
+                    return PathStep::Key(String::new());
                 };
-                if hidden {
+                PathStep::Key(if hidden {
                     shown_key(&scalar.text)
                 } else {
                     scalar.text.chars().take(MAX_UNKNOWN_PATH_BYTES).collect()
-                }
+                })
             }
         };
         let mut path = vec![name(Step::Key(key))];
@@ -1859,34 +2113,40 @@ impl Tree {
             path.push(name(step));
             at = parent;
         }
+        let kept = self.schema.map_or(path.len(), |root| {
+            root.told(path.iter().rev().map(PathStep::step))
+        });
+        let cut = kept < path.len();
+        let kept = path.split_off(path.len().saturating_sub(kept));
         let mut shown = String::new();
-        push_capped(&mut shown, &path_text(&path));
-        shown
+        push_capped(&mut shown, &path_text(&kept));
+        (shown, cut)
     }
 }
 
 impl ConfigError {
     /// Read `T` from the bootstrap file through the same tree, with the loader's extra rules.
     pub(crate) fn read_bootstrap<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
-        Self::read_config(text, true, false)
+        Self::read_config(text, schema::BOOTSTRAP, false, true)
     }
 
     /// Read `T` from a flag set file or document; `None` for a text without a document.
     pub(crate) fn read_yaml<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
-        Self::read_config(text, false, false)
+        Self::read_config(text, schema::FLAG_SET_DOCUMENT, false, false)
     }
 
     /// As [`ConfigError::read_yaml`] for a flag set file, which semaphore reads one document of.
     pub(crate) fn read_set_file<T: de::DeserializeOwned>(text: &str) -> Result<Option<T>, Self> {
-        Self::read_config(text, false, true)
+        Self::read_config(text, schema::SET_FILE, true, false)
     }
 
     /// Every refusal is a reading error with its reason, the path to the node and its
     /// place, never a value.
     fn read_config<T: de::DeserializeOwned>(
         text: &str,
-        bootstrap: bool,
+        schema: &'static schema::Node,
         loose_tail: bool,
+        bootstrap: bool,
     ) -> Result<Option<T>, Self> {
         let mut tree = Tree::parse_as(text, loose_tail).map_err(|error| match error {
             // the reasons of the tree are no fault of a flag variation here
@@ -1898,53 +2158,45 @@ impl ConfigError {
             | Self::Many(_)) => other,
         })?;
         tree.bootstrap = bootstrap;
+        tree.schema = Some(schema);
         tree.deserializer()
             .map(|reader| {
                 let at = tree.place(reader.id);
-                T::deserialize(reader).map_err(|error| told_fault(error.at(at).marked(), bootstrap))
+                T::deserialize(reader)
+                    .map_err(|error| told_fault(error.at(at).marked(), bootstrap, tree.schema))
             })
             .transpose()
     }
 
     /// Every fault of a flag set file that does not decode, as [`ConfigError::read_set_file`] words them.
     pub(crate) fn set_file_faults<T: de::DeserializeOwned>(text: &str) -> Vec<String> {
-        Self::config_faults::<T>(text, false, true)
-    }
-
-    /// As [`ConfigError::set_file_faults`], for the bootstrap file.
-    pub(crate) fn bootstrap_faults<T: de::DeserializeOwned>(text: &str) -> Vec<String> {
-        Self::config_faults::<T>(text, true, false)
-    }
-
-    fn config_faults<T: de::DeserializeOwned>(
-        text: &str,
-        bootstrap: bool,
-        loose_tail: bool,
-    ) -> Vec<String> {
-        let mut tree = match Tree::parse_as(text, loose_tail) {
+        let mut tree = match Tree::parse_as(text, true) {
             Ok(tree) => tree,
             Err(error) => return vec![whole_fault(text, &error)],
         };
-        tree.bootstrap = bootstrap;
+        tree.schema = Some(schema::SET_FILE);
         // a bootstrap file and a flag set file hold secrets
         let mut faults = tree.drop_repeated_hiding(true);
         let Some(whole) = tree.whole() else {
             return faults;
         };
         let judged = judge::<T>(&mut tree, &whole);
-        let more = judged.more.then(|| more_faults(&whole));
+        let more = judged.more.then(|| {
+            let untold = fields_of::<T>(&mut tree, &whole).lost.len();
+            more_faults(&whole, untold.saturating_sub(judged.faults.len()).max(1))
+        });
         let told = judged.faults.into_iter();
-        faults.extend(told.map(|marked| told_fault(marked, bootstrap).to_string()));
+        faults.extend(told.map(|marked| told_fault(marked, false, tree.schema).to_string()));
         faults.extend(more);
         faults
     }
 
-    /// The items of the lists `lists` of a flag set file that decode on their own, list by list, each with its place in
-    /// the list.
+    /// The items of the lists `lists` of a flag set file, list by list, each decoded on its own and without the values
+    /// it refuses: with its place in the list and the keys of those values.
     pub(crate) fn set_file_items<T: de::DeserializeOwned, const N: usize>(
         text: &str,
         lists: [&str; N],
-    ) -> [Vec<(usize, T)>; N] {
+    ) -> [Vec<(usize, T, Vec<String>)>; N] {
         let Ok(mut tree) = Tree::parse_as(text, true) else {
             return lists.map(|_| Vec::new());
         };
@@ -1959,9 +2211,18 @@ impl ConfigError {
             let mut read = Vec::new();
             for item in items {
                 let judged = judge::<T>(&mut tree, &item);
-                if judged.faults.is_empty() {
-                    read.extend(judged.value.map(|value| (item.index(), value)));
-                }
+                // a key that no field has leaves the rest of the entry to be read
+                let unknown = judged
+                    .faults
+                    .iter()
+                    .all(|fault| fault.error.is_unknown_field());
+                let (value, lost) = if unknown || judged.stop {
+                    (judged.value.filter(|_| unknown), Vec::new())
+                } else {
+                    let fields = fields_of::<T>(&mut tree, &item);
+                    (fields.value, fields.lost)
+                };
+                read.extend(value.map(|value| (item.index(), value, lost)));
                 if judged.stop {
                     break;
                 }
@@ -1970,13 +2231,17 @@ impl ConfigError {
         })
     }
 
-    /// What `T` reads of a flag set file or bootstrap file without the values it refuses.
-    pub(crate) fn partial<T: de::DeserializeOwned>(text: &str, bootstrap: bool) -> Option<T> {
-        let mut tree = Tree::parse_as(text, !bootstrap).ok()?;
-        tree.bootstrap = bootstrap;
+    /// What `T` reads of a flag set file without the values it refuses.
+    pub(crate) fn partial<T: de::DeserializeOwned>(text: &str) -> Option<T> {
+        let mut tree = Tree::parse_as(text, true).ok()?;
         tree.drop_repeated();
         let whole = tree.whole()?;
-        judge::<T>(&mut tree, &whole).value
+        let judged = judge::<T>(&mut tree, &whole);
+        // past the cut of the faults the values are still read
+        if judged.value.is_none() && !judged.stop {
+            return fields_of::<T>(&mut tree, &whole).value;
+        }
+        judged.value
     }
 
     /// The line of the deepest part of each path (`flags[2].connection`) that a file writes, from one reading of it.

@@ -1,7 +1,7 @@
 //! A secret written into the bootstrap file, in its place or in a wrong shape, shows in nothing the reading tells: no
 //! error, no `Debug` of an accepted document, no name of an ignored key.
 
-use semaffore_config::{Flags, SegmentsDocument};
+use semaffore_config::{Bootstrap, Flags, Overrides, SegmentsDocument, SetFile};
 
 /// A plain word that stands for a secret.
 const MARKER: &str = "zqmarkerqz";
@@ -250,11 +250,82 @@ fn a_secret_is_told_nowhere() {
             }
             Err(error) => format!("{error} {error:?}"),
         };
+        let told = format!("{told} {}", checked(&yaml));
         if told.contains(MARKER) {
             shown.push(format!("{}: {told}", case.name));
         }
     }
     assert!(shown.is_empty(), "{shown:#?}");
+}
+
+/// Everything a check reads of a bootstrap file.
+fn checked(yaml: &str) -> String {
+    let checked = Bootstrap::check_rules(yaml, &Overrides::default());
+    format!(
+        "{:?} {:?} {:?}",
+        checked.faults,
+        checked.rules,
+        Bootstrap::read_faults(yaml)
+    )
+}
+
+/// A key of a mapping written where a secret or an address belongs, `{M}`.
+const KEYS: &[&str] = &[
+    "{'{M}': x}",
+    "{'{M}': null}",
+    "{'{M}': x, '{M}': y}",
+    "[{'{M}': null}]",
+    "[{'{M}': x, '{M}': y}]",
+    "{a: {'{M}': x, '{M}': y}}",
+    "{fromEnv: {'{M}': x}}",
+    "{fromEnv: A, 'fromEnv.{M}': x}",
+    "[x, {'{M}': {'{M}': x}}]",
+];
+
+/// Every secret setting of a bootstrap file, with `{K}` in its place.
+const SETTINGS: &[&str] = &[
+    "auth: {K}",
+    "auth: {adminKeys: {K}}",
+    "flags: {sources: [{connection: fs, key: a.yaml}], apiKeys: {K}}",
+    "connections: {v: {type: valkey, addresses: ['h:1'], password: {K}}}",
+    "connections: {v: {type: valkey, addresses: {K}}}",
+    "connections: {s: {type: s3, bucket: b, endpoint: {K}}}",
+    "connections: {s: {type: s3, bucket: b, credentials: {type: static, accessKeyId: {K}, secretAccessKey: {fromEnv: B}}}}",
+    "connections: {s: {type: s3, bucket: b, credentials: {type: static, accessKeyId: {fromEnv: A}, secretAccessKey: {K}}}}",
+    "connections: {s: {type: s3, bucket: b, credentials: {type: static, accessKeyId: {fromEnv: A}, secretAccessKey: {fromEnv: B}, sessionToken: {K}}}}",
+    "connections: {s: {type: s3, bucket: b, credentials: {type: assumeRole, roleArn: r, externalId: {K}}}}",
+    "connections: {s: {type: s3, bucket: b, credentials: {type: assumeRole, roleArn: r, stsEndpoint: {K}}}}",
+    "server: {listeners: [{name: api, address: ':1', tls: {certFile: c, key: {K}}}]}",
+    "observability: {tracing: {otlpEndpoint: {K}}}",
+];
+
+#[test]
+fn a_key_below_a_secret_setting_is_never_told() {
+    let mut shown = Vec::new();
+    for setting in SETTINGS {
+        for key in KEYS {
+            let yaml =
+                format!("version: 2\n{}\n", setting.replace("{K}", key)).replace("{M}", MARKER);
+            let load = match semaffore_testhelpers::bootstrap(&yaml) {
+                Ok(read) => format!("{read:?} {:?}", read.ignored),
+                Err(error) => format!("{error} {error:?}"),
+            };
+            let told = format!("{load} {}", checked(&yaml));
+            if told.contains(MARKER) {
+                shown.push(format!("{setting} {key}: {told}"));
+            }
+        }
+    }
+    for key in KEYS {
+        let yaml = format!("apiKeys: {key}\nflags: [{{connection: v, key: f.yaml}}]\n")
+            .replace("{M}", MARKER);
+        let load = SetFile::from_yaml(&yaml).map_err(|e| format!("{e} {e:?}"));
+        let told = format!("{load:?} {:?}", SetFile::read_faults(&yaml));
+        if told.contains(MARKER) {
+            shown.push(format!("a set file {key}: {told}"));
+        }
+    }
+    assert!(shown.is_empty(), "{} {shown:#?}", shown.len());
 }
 
 /// One entry with a name to judge.

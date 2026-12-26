@@ -12,6 +12,7 @@ mod ignored;
 mod overrides;
 pub mod rules;
 mod scalar;
+pub mod schema;
 mod segments;
 mod setfile;
 mod spanattr;
@@ -19,6 +20,10 @@ mod streaming;
 
 /// The newtype a segment member is read as: the tree reader takes only a string for it.
 const MEMBER: &str = "$member";
+/// Stands for a required field of the bootstrap file that is not written, so that the rest of its mapping is read. A
+/// fault that names it is not told.
+// with a character that no name takes and nobody writes, so no text of a file reads as the stand-in
+const UNWRITTEN: &str = "unwritten\u{b7}field";
 /// The newtype name under which every scalar is a key of the tree reader.
 const ANY_KEYS: &str = "$anyKeys";
 /// The struct name of the context enrichment, whose map takes a null key in the tree reader.
@@ -29,7 +34,7 @@ type Header = [Option<String>; 2];
 
 pub use apikey::{ApiKey, constant_time_eq};
 pub use bootstrap::{
-    AdminKey, Auth, Bootstrap, CONFIG_SYNC_WAIT, ChecksumMode, ConfigSync, Credentials,
+    AdminKey, Auth, Bootstrap, CONFIG_SYNC_WAIT, Checked, ChecksumMode, ConfigSync, Credentials,
     CredentialsKind, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, DefaultFlagSet, Evaluation,
     EvaluationEndpoints, Exporter, ExporterKind, ExporterRetry, FlagEntry, FlagSetSource, FlagSets,
     Listener, LogFormat, LogLevel, Logging, LruSettings, MIN_POLL_INTERVAL, Metrics, Normalize,
@@ -46,7 +51,7 @@ pub use date::{UtcTime, parse_current_date_time};
 pub use error::{ConfigError, Location, ReadFault, YamlError};
 pub use flags::{
     Experimentation, Flag, Flags, MAX_FAULTS, OnError, ProgressiveRollout, ProgressiveRolloutStep,
-    Rule, ScheduledStep, UnknownKeys, Variations,
+    Rule, ScheduledStep, UnknownKeys, Variations, WRITTEN_TWICE,
 };
 pub use ignored::{IgnoredKey, Unread};
 pub use overrides::{DEFAULT_API_ADDRESS, Given, Overrides};
@@ -55,7 +60,7 @@ pub use segments::{
     Layout, MissingKey, Mode, SegmentDefinition, SegmentLru, SegmentOnError, SegmentVersion,
     SegmentsDocument,
 };
-pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile, as_folder};
+pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile, SoundEntry, UnreadEntry, as_folder};
 pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 pub use streaming::{Collector, EventStream, InProcess, Streams, normal_origin};
 
