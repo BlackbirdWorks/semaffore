@@ -11,7 +11,7 @@ use semaffore_core::MAX_SET_FILE_BYTES;
 
 fuzz_target!(|data: &[u8]| {
     // the relay refuses a set file over this size before it reads it
-    if data.len() as u64 > MAX_SET_FILE_BYTES {
+    if u64::try_from(data.len()).map_or(true, |len| len > MAX_SET_FILE_BYTES) {
         return;
     }
     let Ok(text) = std::str::from_utf8(data) else {

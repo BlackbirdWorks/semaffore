@@ -29,6 +29,7 @@ recorded crates/semaffore-rules/tests/rule_text_rows.json text/main.go
 recorded crates/semaffore-rules/tests/go_corpus_rows.json rows/main.go
 recorded crates/semaffore-eval/tests/golden/validation_rows.json validate/main.go
 recorded crates/semaffore-config/tests/golden/segments_reader.jsonl segments_reader/main.go
+recorded crates/semaffore-config/tests/golden/valkey_client.jsonl valkey_client/main.go
 recorded crates/semaffore-core/tests/golden_segments/contexts.jsonl segments/main.go
 recorded crates/semaffore-core/tests/golden_segments/eval.jsonl segments/main.go
 recorded crates/semaffore-eval/tests/golden/contexts.jsonl main.go
