@@ -4003,7 +4003,7 @@ async fn both_relays_take_a_prefix_for_a_folder() {
 
 /// Two files of one source name one flag set. The one that lost the name served before; when the winner goes while the
 /// flag file of the other does not parse, both relays serve what the other served (semaphore keeps the last good content
-/// of each file): a public loser without a key, a keyed loser under its key, also when the winner was public.
+/// of each file): a public loser without a key, a keyed loser under its key, whether the winner was public or keyed.
 #[tokio::test]
 async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
     if without_go_image() {
@@ -4022,10 +4022,18 @@ async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
     let mut behind = Behind::start().await;
     put(&behind.admin, "f/hi.yaml", &flag("hi")).await;
     let loser_key = lookup_set_key();
+    let winner_key = decode(SECOND_B64);
     let mut answers = Vec::new();
-    for (loser, go) in [None, Some(loser_key.as_str())]
+    let (public, keyed) = (None, Some(loser_key.as_str()));
+    let rows = [
+        (public, None),
+        (keyed, None),
+        (public, Some(winner_key.as_str())),
+        (keyed, Some(winner_key.as_str())),
+    ];
+    for (loser, winner, go) in rows
         .into_iter()
-        .flat_map(|loser| [(loser, true), (loser, false)])
+        .flat_map(|(loser, winner)| [(loser, winner, true), (loser, winner, false)])
     {
         put(&behind.admin, "f/lo.yaml", &flag("lo")).await;
         put(&behind.admin, "sets/b.yaml", &set("lo", loser)).await;
@@ -4033,8 +4041,8 @@ async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
         let side = behind.side(dir.path(), go, ONE_SOURCE_POLLED);
         behind.run(&side);
         behind.serves(&side, "the only file", loser, "lo").await;
-        put(&behind.admin, "sets/a.yaml", &set("hi", None)).await;
-        behind.serves(&side, "the winner", None, "hi").await;
+        put(&behind.admin, "sets/a.yaml", &set("hi", winner)).await;
+        behind.serves(&side, "the winner", winner, "hi").await;
         put(&behind.admin, "f/lo.yaml", "f: [").await;
         let passes = behind.sources(&side).await["passes"]
             .as_u64()
@@ -4060,7 +4068,12 @@ async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
             Some(_) => Some(behind.flag_f(&side, None).await),
             None => None,
         };
-        answers.push((gone, open));
+        // the key of the file that went opens nothing of the one that is left, when that one has a key of its own
+        let went = match winner {
+            Some(key) => Some(behind.flag_f(&side, Some(key)).await),
+            None => None,
+        };
+        answers.push((gone, open, went));
         behind.halt(&side);
     }
     for pair in answers.chunks(2) {
