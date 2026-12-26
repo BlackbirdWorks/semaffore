@@ -48,6 +48,16 @@ fn an_exporter_value_outside_its_bound_is_refused_at_its_key() {
             want: &["exporters.u.maxEventInMemory"],
         },
         Case {
+            name: "maxBytes in petabytes",
+            extra: "    maxBytes: 1PiB\n",
+            want: &["yaml"],
+        },
+        Case {
+            name: "maxBytes in exabytes",
+            extra: "    maxBytes: 1 EB\n",
+            want: &["yaml"],
+        },
+        Case {
             name: "maxAttempts 0",
             extra: "    retry: {maxAttempts: 0}\n",
             want: &["exporters.u.retry.maxAttempts"],
