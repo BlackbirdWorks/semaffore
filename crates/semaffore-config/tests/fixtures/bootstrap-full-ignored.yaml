@@ -131,4 +131,4 @@ segments:
     shutdownGrace: 5s
     maxOverdue: 8
     maxIdBytes: 512
-    default: {normalize: trimLower, breakerFailures: 5, breakerCooldown: 10s}
+    default: {normalize: trimLower, breaker: {enabled: true, failures: 5, cooldown: 10s}}

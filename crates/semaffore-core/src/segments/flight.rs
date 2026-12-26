@@ -8,6 +8,7 @@ use dashmap::mapref::entry::Entry;
 use semaffore_rules::SegmentState;
 use tokio::sync::watch;
 
+use super::meta::UnknownReason;
 use crate::poll;
 
 /// What the call of a flight told of one lookup, before the segment's `onError`.
@@ -17,6 +18,7 @@ pub(super) struct Told {
     pub(super) failed: bool,
     pub(super) timed_out: bool,
     pub(super) class: Option<poll::Class>,
+    pub(super) reason: Option<UnknownReason>,
 }
 
 impl Told {
@@ -27,6 +29,7 @@ impl Told {
             failed: false,
             timed_out: false,
             class: None,
+            reason: None,
         }
     }
 }

@@ -5,13 +5,13 @@
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::{Pin, pin};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore_core::{
-    BoxFuture, CallBound, Command, ConnStates, Prefetched, Reply, SegmentSetup, Segments, Store,
-    StoreError, TimerWaiter, Trace,
+    BoxFuture, CallBound, Command, ConnStates, LookupOutcome, LookupTimer, Prefetched, Reply,
+    SegmentSetup, Segments, Store, StoreError, TimerWaiter, Trace, connection_counts,
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
@@ -31,7 +31,22 @@ struct Gated {
     open: AtomicBool,
     panics: AtomicBool,
     calls: AtomicUsize,
+    began: Semaphore,
     ended: Semaphore,
+}
+
+/// The store calls that were timed.
+#[derive(Debug, Default)]
+struct Timed(Mutex<Vec<(String, Duration, LookupOutcome)>>);
+
+impl LookupTimer for Timed {
+    fn ran(&self, connection: &Arc<str>, took: Duration, outcome: LookupOutcome) {
+        let ran = (connection.to_string(), took, outcome);
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(ran);
+    }
 }
 
 struct Ended<'a>(&'a Semaphore);
@@ -64,6 +79,7 @@ impl Store for Gated {
         commands: &'a [Command],
     ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.began.add_permits(1);
         let ended = Ended(&self.ended);
         Box::pin(async move {
             let _ended = ended;
@@ -106,6 +122,7 @@ struct Rig {
     store: Arc<Gated>,
     clock: Arc<ManualTicker>,
     segments: Segments,
+    timed: Arc<Timed>,
 }
 
 #[cfg(test)]
@@ -115,10 +132,14 @@ fn rig() -> Rig {
         open: AtomicBool::new(false),
         panics: AtomicBool::new(false),
         calls: AtomicUsize::new(0),
+        began: Semaphore::new(0),
         ended: Semaphore::new(0),
     });
     let dynamic: Arc<dyn Store> = Arc::<Gated>::clone(&store);
     let clock = Arc::new(ManualTicker::default());
+    let states = ConnStates::default();
+    let timed = Arc::new(Timed::default());
+    states.time_lookups(Arc::<Timed>::clone(&timed));
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
         prefixes: BTreeMap::new(),
@@ -126,7 +147,7 @@ fn rig() -> Rig {
         lru: None,
         max_id: 0,
         normalize: semaffore_core::Normalize::None,
-        states: ConnStates::default(),
+        states,
         call: CallBound::new(None, Arc::new(TimerWaiter)),
     };
     let definitions =
@@ -138,6 +159,7 @@ fn rig() -> Rig {
         store,
         clock,
         segments,
+        timed,
     }
 }
 
@@ -322,4 +344,68 @@ async fn a_call_that_panics_fails_its_waiters() {
         (rig.store.calls(), got),
         (1, [(Member, 1, 0, false), (Member, 0, 1, false)])
     );
+}
+
+/// A call whose request left is timed and counted as any other, once.
+#[tokio::test(start_paused = true)]
+async fn an_abandoned_call_is_timed_and_counted() {
+    struct Case {
+        name: &'static str,
+        answers: bool,
+        outcome: LookupOutcome,
+        unknown: u64,
+        opened: u64,
+    }
+    let cases = [
+        Case {
+            name: "an answer",
+            answers: true,
+            outcome: LookupOutcome::Ok,
+            unknown: 0,
+            opened: 0,
+        },
+        Case {
+            name: "a call over its bound",
+            answers: false,
+            outcome: LookupOutcome::Timeout,
+            unknown: 5,
+            opened: 1,
+        },
+    ];
+    let took = Duration::from_millis(7);
+    for case in cases {
+        let rig = rig();
+        for id in ["a", "b", "c", "d", "e"] {
+            leave(&rig.segments, id).await;
+            let began = rig.store.began.acquire().await.map(SemaphorePermit::forget);
+            assert!(began.is_ok(), "{}: the call began", case.name);
+            rig.clock.advance(took);
+            if case.answers {
+                rig.store.gate.add_permits(1);
+            }
+            rig.store.ended(1).await;
+        }
+        let timed = rig
+            .timed
+            .0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let ran = ("c".to_owned(), took, case.outcome);
+        assert_eq!(timed, vec![ran; 5], "{}", case.name);
+        let counts = connection_counts([&Arc::new(rig.segments)]);
+        let got = counts.get("c").map(|counts| {
+            (
+                counts.unknown().map(|(_, n)| n).sum::<u64>(),
+                counts.unknown().find(|(why, _)| *why == "timeout"),
+                counts.transitions().find(|(to, _)| *to == "open"),
+            )
+        });
+        let want = (
+            case.unknown,
+            Some(("timeout", case.unknown)),
+            Some(("open", case.opened)),
+        );
+        assert_eq!(got, Some(want), "{}", case.name);
+    }
 }

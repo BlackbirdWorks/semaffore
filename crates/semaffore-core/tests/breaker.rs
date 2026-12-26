@@ -279,7 +279,7 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
             ],
         },
         Case {
-            name: "noBreaker sends every call",
+            name: "a disabled breaker sends every call",
             tuning: None,
             steps: vec![
                 step(true, 0, Member, 1),
