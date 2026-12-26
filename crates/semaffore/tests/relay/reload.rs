@@ -1374,6 +1374,30 @@ async fn a_new_segments_prefix_that_cannot_be_listed_keeps_the_last_good_version
     assert_eq!(value(&rig, "f").await, Some(2), "listed");
 }
 
+/// A problem of a flag set file says that the previous version is kept only when one is served (semaphore
+/// `servingOf`), not because an earlier version of the file parsed.
+#[tokio::test]
+async fn a_flag_set_that_was_never_served_keeps_no_previous_version() {
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", &format!("{ENTRY_SET}gone/\n"));
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    mem.put(
+        "sets/s.yaml",
+        "name: s\napiKeys: [reload-key]\nflags: [not a list",
+    );
+    rig.loader.pass().await;
+    let report = rig.status.report();
+    let kept: Vec<bool> = report
+        .place
+        .invalid
+        .iter()
+        .filter(|file| file.file.ends_with("sets/s.yaml"))
+        .map(|file| file.kept_previous)
+        .collect();
+    assert_eq!(kept, [false]);
+}
+
 /// The version of a flag set follows the content it serves (`Consumer.add`: the object name of a served file carries
 /// the checksum of its served content): while a changed file is unreadable and its last good content stands in, the
 /// set is not versioned by the new object, so the pass that reads it gives another version.
