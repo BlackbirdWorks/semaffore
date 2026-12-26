@@ -1607,7 +1607,15 @@ impl Body for Sent {
     }
 
     fn size_hint(&self) -> hyper::body::SizeHint {
-        self.inner.size_hint()
+        let inner = self.inner.size_hint();
+        let held = self.last.as_ref().map_or(0, Bytes::len);
+        let held = u64::try_from(held).unwrap_or(u64::MAX);
+        let mut hint = hyper::body::SizeHint::new();
+        hint.set_lower(inner.lower().saturating_add(held));
+        if let Some(upper) = inner.upper() {
+            hint.set_upper(upper.saturating_add(held));
+        }
+        hint
     }
 }
 
@@ -1745,7 +1753,7 @@ impl<S: Socket> Guarded<S> {
     }
 
     /// Fails when the write limit of the request being answered has passed; HTTP/2 holds its limit per stream, in the
-    /// response body.
+    /// response body and in the task of the stream.
     fn check_write(&mut self) -> std::io::Result<()> {
         if self.h2 == Some(true) {
             return Ok(());
