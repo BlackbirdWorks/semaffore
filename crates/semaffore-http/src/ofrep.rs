@@ -14,7 +14,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use http_body_util::LengthLimitError;
 use percent_encoding::percent_decode_str;
-use semaffore_eval::{Context, ErrorCode, Outcome, Reason};
+use semaffore_eval::{Context, ErrorCode, NoKey, Outcome, Reason};
 use semaffore_rules::num::{float_to_int, is_integral};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
@@ -424,7 +424,7 @@ fn describe_evaluation(span: &mut Child, flag_key: &str, outcome: &Outcome<'_>) 
 
 /// semaphore `EvaluationErrorDetails`.
 fn details(outcome: &Outcome<'_>, key: &str) -> String {
-    if outcome.empty_bucketing_value {
+    if outcome.no_key == Some(NoKey::EmptyValue) {
         "Error: Empty bucketing key".to_owned()
     } else if outcome.error_code == Some(ErrorCode::TargetingKeyMissing) {
         "Error: Empty targeting key".to_owned()

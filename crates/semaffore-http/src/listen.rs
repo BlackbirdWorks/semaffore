@@ -2212,6 +2212,14 @@ fn may_leave_body(declared: Option<u64>, status: StatusCode, read: Option<&BodyR
             || read.is_some_and(|BodyRead(done)| !done.load(Ordering::Acquire)))
 }
 
+/// Keep a weak handle of a shared socket, for the listener to close a connection that was handed over.
+fn remember_socket(requests: &Requests, stream: &impl Socket) {
+    if let Some(socket) = stream.shared() {
+        // nothing else sets it
+        let _ = requests.socket.set(Arc::downgrade(socket));
+    }
+}
+
 async fn run<I, S>(speaks: Speaks, conn: Conn<I>, service: S, served: Served)
 where
     I: AsyncRead + AsyncWrite + Socket + Unpin + Send + 'static,
@@ -2231,10 +2239,7 @@ where
     } = served;
     // `h2` is settled only by a TLS handshake
     let tls = h2.is_some();
-    if let Some(socket) = stream.shared() {
-        // nothing else sets it
-        let _ = active.socket.set(Arc::downgrade(socket));
-    }
+    remember_socket(&active, &stream);
     let io = TokioIo::new(Guarded::new(stream, Arc::clone(&active), limits, h2));
     let requests = Arc::clone(&active);
     let hyper_service = service_fn(move |request: hyper::Request<Incoming>| {

@@ -381,7 +381,7 @@ async fn a_flag_with_a_dynamic_segment_is_never_cacheable() {
 #[tokio::test]
 async fn a_segment_term_behind_a_value_that_is_not_an_object_is_not_a_member() {
     let segments = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: staff, members: [carol]}\n  - {name: beta, connection: mem, mode: lookup}\n  - {name: snap, connection: mem}\n";
-    let flags: String = ["staff", "beta", "snap"]
+    let flags = ["staff", "beta", "snap"]
         .into_iter()
         .map(|name| {
             format!(
@@ -398,7 +398,8 @@ async fn a_segment_term_behind_a_value_that_is_not_an_object_is_not_a_member() {
 "
             )
         })
-        .collect();
+        .collect::<Vec<_>>()
+        .concat();
     let store = Arc::new(MemoryStore::new());
     store.put_set(
         &default_key("", "snap", semaffore_config::Layout::Set),

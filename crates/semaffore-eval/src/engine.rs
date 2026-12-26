@@ -187,6 +187,24 @@ impl ErrorCode {
     }
 }
 
+/// Why a flag has no key to bucket with. Both are [`ErrorCode::TargetingKeyMissing`]; semaphore words the second as a
+/// text of its own.
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_eval::NoKey;
+///
+/// assert_ne!(NoKey::Missing, NoKey::EmptyValue);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoKey {
+    /// The targeting key is empty, or the attribute of the `bucketingKey` is not there or not a text.
+    Missing,
+    /// The attribute of the `bucketingKey` is an empty text.
+    EmptyValue,
+}
+
 /// A rule that could not be evaluated: it did not match.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RuleFailure {
@@ -282,9 +300,8 @@ pub struct Outcome<'a> {
     pub reason: Reason,
     /// Error code, with [`Reason::Error`].
     pub error_code: Option<ErrorCode>,
-    /// With [`ErrorCode::TargetingKeyMissing`]: the attribute of the `bucketingKey` is there and empty, which semaphore
-    /// words as a text of its own.
-    pub empty_bucketing_value: bool,
+    /// With [`ErrorCode::TargetingKeyMissing`]: why there was no key.
+    pub no_key: Option<NoKey>,
     /// A client may cache the answer.
     pub cacheable: bool,
     /// The flag uses a segment whose members live in a store, so whoever writes the answer drops the cacheable keys
@@ -321,7 +338,7 @@ impl Outcome<'_> {
             value: self.value.map(|value| Cow::Owned(value.into_owned())),
             reason: self.reason,
             error_code: self.error_code,
-            empty_bucketing_value: self.empty_bucketing_value,
+            no_key: self.no_key,
             cacheable: self.cacheable,
             dynamic_segment: self.dynamic_segment,
             rule_name: self.rule_name.map(owned),
@@ -443,7 +460,7 @@ fn unserved(stage: &Stage, reason: Reason) -> Outcome<'_> {
         value: None,
         reason,
         error_code: None,
-        empty_bucketing_value: false,
+        no_key: None,
         cacheable: false,
         dynamic_segment: false,
         rule_name: None,
@@ -477,15 +494,6 @@ fn current_date(ctx: &Context, clock: &dyn Clock) -> i128 {
     read("semaphore")
         .or_else(|| read("gofeatureflag"))
         .unwrap_or_else(|| clock.now().as_nanosecond())
-}
-
-/// Why a flag has no key to bucket with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NoKey {
-    /// The targeting key is empty, or the attribute of the `bucketingKey` is not there or not a text.
-    Missing,
-    /// The attribute of the `bucketingKey` is an empty text.
-    EmptyValue,
 }
 
 fn bucketing_key<'a>(flag: &PreparedFlag, ctx: &'a Context) -> Result<&'a str, NoKey> {
@@ -854,6 +862,18 @@ pub fn evaluate_folding<'a, 'c>(
     .into_owned(original.metadata())
 }
 
+fn unkeyed(stage: &Stage, why: NoKey) -> Outcome<'_> {
+    Outcome {
+        no_key: Some(why),
+        ..failed(stage, ErrorCode::TargetingKeyMissing, Tally::default())
+    }
+}
+
+/// Whether no date changes what the flag answers.
+fn never_changes(flag: &PreparedFlag) -> bool {
+    flag.experimentation.is_none() && flag.scheduled_rollout.as_ref().is_none_or(Vec::is_empty)
+}
+
 /// The answer of the flag as `stage` has it, at the date `now`; no date for a flag that compares none.
 fn on_stage<'a, 'c>(
     original: &PreparedFlag,
@@ -865,22 +885,13 @@ fn on_stage<'a, 'c>(
     let flag = &stage.flag;
     let key = match bucketing_key(original, ctx) {
         Ok(key) => key,
-        Err(why) => {
-            return Outcome {
-                empty_bucketing_value: why == NoKey::EmptyValue,
-                ..failed(stage, ErrorCode::TargetingKeyMissing, Tally::default())
-            };
-        }
+        Err(why) => return unkeyed(stage, why),
     };
     let experiment_over = flag.experimentation.zip(now).is_some_and(|(e, now)| {
         e.start.is_some_and(|s| now < s.unix_nanos())
             || e.end.is_some_and(|end| now > end.unix_nanos())
     });
-    let static_flag = original.experimentation.is_none()
-        && original
-            .scheduled_rollout
-            .as_ref()
-            .is_none_or(Vec::is_empty);
+    let static_flag = never_changes(original);
     if flag.disable.unwrap_or(false) || experiment_over {
         return Outcome {
             cacheable: static_flag,
@@ -958,7 +969,7 @@ fn on_stage<'a, 'c>(
         variation: Cow::Borrowed(variation),
         reason,
         error_code: None,
-        empty_bucketing_value: false,
+        no_key: None,
         cacheable: cacheable && tally.status == SegmentStatus::None,
         dynamic_segment: false,
         metadata: stage.metadata(),
