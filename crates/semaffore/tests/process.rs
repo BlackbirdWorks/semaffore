@@ -353,6 +353,15 @@ fn the_span_of_an_ipv4_client_names_its_ipv4_address() {
     assert!(missing.is_empty(), "no export held {missing:?}");
 }
 
+/// The counter of the lookups that the segment stores refused while their connections were being dialled.
+const REFUSED_LOOKUPS: &str = "semaffore.segment.refused_while_dialing";
+
+/// The bootstrap file with a segment store that nothing serves: its counter is in the export from the start.
+fn with_segment_store(bootstrap: &str) -> String {
+    let store = "  audiences: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n";
+    bootstrap.replace("connections:\n", &format!("connections:\n{store}"))
+}
+
 /// The running relay joins its tracer and its meter provider: a request is in the exported
 /// `http.server.request.duration`, with the attributes of the HTTP server metrics of the Go relay.
 #[test]
@@ -399,7 +408,7 @@ fn request_duration_over(tls: bool) {
             "address: \"127.0.0.1:{port}\"{api}}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
         ),
     );
-    site.write(&(listeners + &tracing));
+    site.write(&(with_segment_store(&listeners) + &tracing));
     let config = site.config();
     let env = [("SEMAPHORE_CONFIG", config.to_str().unwrap())];
     let mut relay = Relay::start(site.dir.path(), &[], &env);
@@ -430,10 +439,9 @@ fn request_duration_over(tls: bool) {
             }
         }
     }
-    assert!(
-        holds(&metrics, b"http.server.request.duration"),
-        "{case}: no metrics export held the request duration"
-    );
+    for name in ["http.server.request.duration", REFUSED_LOOKUPS] {
+        assert!(holds(&metrics, name.as_bytes()), "{case}: no {name}");
+    }
     let want: [(&str, &str); 5] = [
         ("http.request.method", "POST"),
         ("url.scheme", if tls { "https" } else { "http" }),

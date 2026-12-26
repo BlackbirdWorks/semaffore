@@ -27,7 +27,7 @@ use opentelemetry_sdk::Resource;
 use thiserror::Error;
 
 /// Why the OpenTelemetry setup failed.
-#[derive(Debug, Error)]
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Error)]
 #[non_exhaustive]
 pub enum OtelError {
     /// The OTLP exporter could not be built.

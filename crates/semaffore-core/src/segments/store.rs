@@ -141,6 +141,10 @@ pub enum StoreError {
     /// [`StoreError::Protocol`] does.
     #[error("the segment store sent a malformed reply")]
     WrongType,
+    /// A scan was told to go on from a place it had been at before, so it would never end (semaphore
+    /// `ErrCursorLoop`).
+    #[error("the segment store returned a scan cursor that it had returned before")]
+    CursorLoop,
 }
 
 impl StoreError {
@@ -151,7 +155,11 @@ impl StoreError {
         match self {
             Self::Timeout => Class::Timeout,
             Self::Unreached(class) => *class,
-            Self::Unavailable | Self::ReadOnly | Self::Protocol | Self::WrongType => Class::Other,
+            Self::Unavailable
+            | Self::ReadOnly
+            | Self::Protocol
+            | Self::WrongType
+            | Self::CursorLoop => Class::Other,
         }
     }
 }
@@ -269,6 +277,15 @@ pub trait Store: Send + Sync {
 
     /// How many lookup calls this store refused at once, with no wait, because its connection was not made yet while the
     /// dial of it went on. A count for the operator: no key, id or address. A store that does not tell keeps it at zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::Store;
+    /// use semaffore_testhelpers::MemoryStore;
+    ///
+    /// assert_eq!(MemoryStore::new().refused_while_dialing(), 0);
+    /// ```
     fn refused_while_dialing(&self) -> u64 {
         0
     }

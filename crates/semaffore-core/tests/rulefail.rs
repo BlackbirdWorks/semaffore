@@ -10,9 +10,12 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use semaffore_core::{
-    Child, Elapsed, FlagSetState, RuleFailureLog, evaluate_many_in, evaluate_one_in,
+    Child, Elapsed, FlagSetState, MAX_FLAG_SERIES, Registry, RuleFailureLog, Snapshot,
+    evaluate_many_in, evaluate_one_in,
 };
-use semaffore_eval::{Clock, Context, PreparedFlag, Queries, Reason, RuleCost, RuleKind};
+use semaffore_eval::{
+    Clock, Context, PreparedFlag, Queries, Reason, RuleCost, RuleFailure, RuleKind,
+};
 use semaffore_testhelpers::capture_logs;
 
 struct Fixed;
@@ -404,4 +407,27 @@ async fn a_flag_list_answers_the_named_flags_that_exist_in_key_order() {
                 .collect();
         assert_eq!(got, want, "{name}");
     }
+}
+
+/// A publication without a flag gives back its series once all of them are taken.
+#[test]
+fn a_removed_flag_gives_back_its_series() {
+    let registry = Registry::new();
+    let log = registry.rule_failure_log();
+    let failure = [RuleFailure {
+        rule_index: 0,
+        limit: false,
+    }];
+    for gone in 0..MAX_FLAG_SERIES {
+        log.note("main", &format!("gone{gone}"), &failure);
+    }
+    let yaml = "kept:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+    registry.store(Snapshot::new(vec![load("main", yaml, &log)]));
+    log.note("main", "kept", &failure);
+
+    let counted = log.by_flag();
+    assert_eq!(
+        (counted.flags, counted.other),
+        (vec![("main".to_owned(), "kept".to_owned(), 1)], 0)
+    );
 }

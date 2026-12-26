@@ -345,7 +345,10 @@ impl std::fmt::Debug for ValkeyStore {
 const fn unanswered(error: &StoreError) -> bool {
     match error {
         StoreError::Unavailable | StoreError::Timeout | StoreError::Unreached(_) => true,
-        StoreError::ReadOnly | StoreError::Protocol | StoreError::WrongType => false,
+        StoreError::ReadOnly
+        | StoreError::Protocol
+        | StoreError::WrongType
+        | StoreError::CursorLoop => false,
     }
 }
 

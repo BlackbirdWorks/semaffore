@@ -153,7 +153,11 @@ fn keys_below_a_value_are_never_told() {
                 continue;
             }
             walked += 1;
-            for shape in &shapes {
+            // a key directly in the `client` block of a valkey connection is an option name: an unknown one is told,
+            // as semaphore tells it, so only what stands below such a key is looked for
+            let options = matches!(place.steps.last(), Some(Step::Key("client")))
+                && place.kinds.iter().any(|(_, _, kind)| *kind == "valkey");
+            for shape in shapes.iter().skip(if options { 2 } else { 0 }) {
                 let document = place.document(shape, root);
                 let told = told(&document, root);
                 assert!(!told.contains(MARK), "{document}\n{told}");
@@ -185,8 +189,14 @@ fn keys_below_a_mistyped_setting_and_under_schema_words_are_never_told() {
         "a[0]",
     ] {
         for setting in ["password", "endpoint", "addresses", "client"] {
+            // the keys directly in a `client` block are option names, which are told
+            let below = if setting == "client" {
+                format!("{{maxFlushDelay: {twice}}}")
+            } else {
+                twice.clone()
+            };
             documents.push(format!(
-                "{{version: 2, connections: {{\"{name}\": {{type: valkey, {setting}: {twice}}}}}}}"
+                "{{version: 2, connections: {{\"{name}\": {{type: valkey, {setting}: {below}}}}}}}"
             ));
             documents.push(format!(
                 "{{version: 2, server: {{collector: {{connections: {{\"{name}\": {{{setting}: {twice}}}}}}}}}}}"

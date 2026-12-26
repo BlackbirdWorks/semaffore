@@ -349,6 +349,111 @@ fn explicit_rows() -> Vec<Row> {
     ]
 }
 
+/// The rows that ask the token service of the region, as the connection names no `stsEndpoint`, while the environment
+/// names one: nothing reaches the scripted server.
+fn region_token_service_rows() -> Vec<Row> {
+    let row = |name, credentials: String, environment: Vec<(&'static str, String)>| Row {
+        name,
+        credentials: format!("{credentials}    retry: {{maxAttempts: 1}}\n"),
+        environment: [
+            environment,
+            vec![
+                ("AWS_ENDPOINT_URL_STS", SCRIPTED.to_owned()),
+                ("AWS_ENDPOINT_URL", SCRIPTED.to_owned()),
+                ("HTTPS_PROXY", DEAD.to_owned()),
+            ],
+        ]
+        .concat(),
+        region_only: Some(NO_REGION),
+        answers: vec![object()],
+        read: Err(SourceError::failed("connect")),
+        want: Vec::new(),
+    };
+    vec![
+        row(
+            "no stsEndpoint, an assumed role does not read the endpoint variables",
+            format!("    credentials:\n      type: assumeRole\n      roleArn: {ROLE}\n"),
+            chain(),
+        ),
+        row(
+            "no stsEndpoint, web identity does not read the endpoint variables",
+            format!(
+                "    credentials:\n      type: webIdentity\n      roleArn: {ROLE}\n      tokenFile: {TOKEN_FILE}\n"
+            ),
+            Vec::new(),
+        ),
+    ]
+}
+
+/// The rows of a named endpoint while the environment asks for a variant of the AWS endpoints.
+// semaphore builds its clients by hand and takes the variants from the client block alone
+fn endpoint_variant_rows() -> Vec<Row> {
+    let row = |name, variable| Row {
+        name,
+        credentials: format!(
+            "    credentials:\n      type: assumeRole\n      roleArn: {ROLE}\n      stsEndpoint: {SCRIPTED}\n    retry: {{maxAttempts: 1}}\n"
+        ),
+        environment: [chain(), vec![(variable, "true".to_owned())]].concat(),
+        region_only: None,
+        answers: vec![issued("AssumeRole"), object()],
+        read: Ok(()),
+        want: vec![
+            call(
+                Some(CHAIN_ID),
+                &[
+                    "Action=AssumeRole".to_owned(),
+                    "RoleSessionName=semaffore".to_owned(),
+                ],
+            ),
+            signed(ISSUED_ID, true),
+        ],
+    };
+    vec![
+        row("the FIPS variable is not read", "AWS_USE_FIPS_ENDPOINT"),
+        row(
+            "the dual stack variable is not read",
+            "AWS_USE_DUALSTACK_ENDPOINT",
+        ),
+    ]
+}
+
+/// The refusal of a web identity token that the token service gives while the key of the issuer is not yet known.
+const UNKNOWN_TOKEN: &str = "<ErrorResponse><Error><Type>Sender</Type><Code>InvalidIdentityToken</Code></Error></ErrorResponse>";
+
+// semaphore's provider asks again after this code (`stscreds.WebIdentityRoleProvider`)
+fn retried_identity_rows() -> Vec<Row> {
+    vec![Row {
+        name: "web identity asks again after InvalidIdentityToken",
+        credentials: format!(
+            "    credentials:\n      type: webIdentity\n      roleArn: {ROLE}\n      tokenFile: {TOKEN_FILE}\n      stsEndpoint: {SCRIPTED}\n"
+        ),
+        environment: Vec::new(),
+        region_only: None,
+        answers: vec![
+            answer(400, "Content-Type: text/xml\r\n", UNKNOWN_TOKEN),
+            issued("AssumeRoleWithWebIdentity"),
+            object(),
+        ],
+        read: Ok(()),
+        want: vec![
+            web_identity_call("semaffore"),
+            web_identity_call("semaffore"),
+            signed(ISSUED_ID, true),
+        ],
+    }]
+}
+
+/// The rows, each run in a process of its own.
+fn all_rows() -> impl Iterator<Item = Row> {
+    key_rows()
+        .into_iter()
+        .chain(token_service_rows())
+        .chain(no_endpoint_rows())
+        .chain(region_token_service_rows())
+        .chain(endpoint_variant_rows())
+        .chain(retried_identity_rows())
+}
+
 /// The child process of one row: its environment is the one of the row, which the AWS SDK reads by itself.
 async fn read_as(row: Row, endpoint: &str) {
     let mut settings = connection(endpoint, &row.credentials.replace(SCRIPTED, endpoint));
@@ -365,21 +470,12 @@ async fn read_as(row: Row, endpoint: &str) {
 #[tokio::test]
 async fn the_credentials_block_decides_who_signs() {
     if let Ok(name) = std::env::var(ROW) {
-        let row = key_rows()
-            .into_iter()
-            .chain(token_service_rows())
-            .chain(no_endpoint_rows())
-            .find(|row| row.name == name)
-            .unwrap();
+        let row = all_rows().find(|row| row.name == name).unwrap();
         read_as(row, &std::env::var(ENDPOINT).unwrap()).await;
         return;
     }
     std::fs::write(TOKEN_FILE, decoded(IDENTITY)).unwrap();
-    let rows = key_rows()
-        .into_iter()
-        .chain(token_service_rows())
-        .chain(no_endpoint_rows());
-    for row in rows {
+    for row in all_rows() {
         let (endpoint, requests) = server(row.answers).await;
         let mut child = Command::new(std::env::current_exe().unwrap());
         child.args(["--exact", "the_credentials_block_decides_who_signs"]);

@@ -38,6 +38,8 @@ const BYTES_PREFIX: &str = "b:";
 pub struct Scan {
     cursor: u64,
     pages: usize,
+    // a set, not the last one alone: a loop may be longer than one page
+    returned: HashSet<u64>,
     // a member that is not kept still shows that the set is there
     seen: bool,
     members: HashSet<String>,
@@ -66,8 +68,8 @@ impl Scan {
     /// The scan is taken by value, so a refused page leaves nothing behind.
     ///
     /// # Errors
-    /// [`StoreError::Protocol`] for a reply of another shape, a cursor that comes back, or a scan of more than
-    /// [`MAX_SCAN_PAGES`] pages.
+    /// [`StoreError::Protocol`] for a reply of another shape or a scan of more than [`MAX_SCAN_PAGES`] pages, and
+    /// [`StoreError::CursorLoop`] for a cursor that the scan has returned before.
     ///
     /// # Examples
     ///
@@ -112,7 +114,10 @@ impl Scan {
             return Ok(Step::Done(self.seen.then_some(self.members)));
         }
         self.pages = self.pages.saturating_add(1);
-        if next == self.cursor || self.pages >= MAX_SCAN_PAGES {
+        if !self.returned.insert(next) {
+            return Err(StoreError::CursorLoop);
+        }
+        if self.pages >= MAX_SCAN_PAGES {
             return Err(StoreError::Protocol);
         }
         self.cursor = next;

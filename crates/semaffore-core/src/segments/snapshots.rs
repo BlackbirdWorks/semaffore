@@ -42,7 +42,7 @@ impl Segments {
     }
 
     /// The metadata of a segment as the last pass read it (`STALE` while the read of the last pass failed); `None`
-    /// for a segment with no metadata (written by hand, a declared version, or the read is denied).
+    /// for a segment with no metadata (written by hand, or the read is denied).
     #[must_use]
     pub fn meta_of(&self, name: &str) -> Option<MetaStatus> {
         self.of_binding(name, |unit| unit.own_meta_of(name))

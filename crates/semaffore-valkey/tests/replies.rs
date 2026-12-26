@@ -470,6 +470,44 @@ fn a_command_is_whole_only_with_its_last_terminator() {
     }
 }
 
+/// Go `isDenied`: a server that does not know a command or a subcommand refuses it as much as an ACL does, so the
+/// check of the store fails for good; another error reply is no refusal.
+#[tokio::test]
+async fn the_check_reads_an_unknown_command_or_subcommand_as_denied() {
+    let denied = semaffore_core::Check::Failed(semaffore_core::Class::Permission, "SMISMEMBER");
+    let rows = [
+        (
+            "-ERR unknown subcommand 'SMISMEMBER'. Try HELP.\r\n",
+            denied,
+        ),
+        ("-ERR unknown command 'SMISMEMBER'\r\n", denied),
+        (
+            "-ERR something broke\r\n",
+            semaffore_core::Check::Failed(semaffore_core::Class::Other, ""),
+        ),
+    ];
+    for (reply, want) in rows {
+        let fake = Fake::start().await;
+        let store = connected(store(fake.port, ", atomic: false").await).await;
+        store.declare(&semaffore_core::ProbePlan::of(&[
+            semaffore_core::ProbeSegment {
+                name: "beta".to_owned(),
+                snapshot: false,
+                layout: semaffore_config::Layout::Set,
+                missing: semaffore_config::MissingKey::NotMember,
+                key: "seg:beta".to_owned(),
+                version_key: None,
+                meta_key: None,
+            },
+        ]));
+        fake.set(Script {
+            raw: Some(("SMISMEMBER", reply.as_bytes().to_vec())),
+            ..Script::default()
+        });
+        assert_eq!(store.probe().await, want, "{reply}");
+    }
+}
+
 #[tokio::test]
 async fn an_error_reply_is_never_an_answer() {
     let replies = [
@@ -1222,19 +1260,28 @@ async fn a_metadata_time_is_read_as_go_reads_it() {
     struct Row {
         name: &'static str,
         time: &'static str,
-        bad: bool,
+        /// The time as it is read; `None` for a hash that is bad.
+        read: Option<&'static str>,
     }
-    let row = |name, time, bad| Row { name, time, bad };
+    let row = |name, time, read| Row { name, time, read };
     let rows = [
-        row("second 59", "2026-12-31T23:59:59Z", false),
-        row("a comma fraction", "2026-12-31T23:59:59,5Z", false),
-        row("second 60", "2026-12-31T23:59:60Z", true),
+        row(
+            "second 59",
+            "2026-12-31T23:59:59Z",
+            Some("2026-12-31T23:59:59Z"),
+        ),
+        row(
+            "a comma fraction",
+            "2026-12-31T23:59:59,5Z",
+            Some("2026-12-31T23:59:59.5Z"),
+        ),
+        row("second 60", "2026-12-31T23:59:60Z", None),
         row(
             "second 60 with an offset",
             "2026-12-31T23:59:60.5+01:00",
-            true,
+            None,
         ),
-        row("no colons", "2026-12-31T235959+00:00", true),
+        row("no colons", "2026-12-31T235959+00:00", None),
     ];
     let fake = Fake::start().await;
     let client = connected(store(fake.port, "").await).await;
@@ -1252,12 +1299,20 @@ async fn a_metadata_time_is_read_as_go_reads_it() {
             ..Script::default()
         });
         let got = client.metadata(&keys).await.unwrap();
-        assert_eq!(
-            matches!(got.as_slice(), [MetaRead::Bad]),
-            row.bad,
-            "{}: {got:?}",
-            row.name
-        );
+        let want = row.read.map_or(MetaRead::Bad, |time| {
+            MetaRead::Found(semaffore_core::SdkMeta {
+                version: Some(3),
+                updated_at: Some(time.to_owned()),
+                members: None,
+                pending: false,
+                writer: semaffore_core::WriterHints {
+                    layout: Some("set".to_owned()),
+                    mode: Some("snapshot".to_owned()),
+                    ..Default::default()
+                },
+            })
+        });
+        assert_eq!(got, vec![want], "{}", row.name);
     }
 }
 
@@ -1284,6 +1339,30 @@ fn a_scan_stops_at_the_page_limit() {
         (MAX_SCAN_PAGES, Err(StoreError::Protocol)),
         "cursors that never repeat"
     );
+}
+
+/// A scan that comes back to a cursor it has returned before never ends, so it fails there and not at the page limit
+/// (semaphore stops the shortest such loop, `ErrCursorLoop`).
+#[test]
+fn a_longer_cursor_loop_fails_at_the_first_cursor_that_returns() {
+    let page = |cursor: u64| {
+        ValkeyValue::Array(vec![
+            ValkeyValue::SimpleString(cursor.to_string()),
+            ValkeyValue::Array(Vec::new()),
+        ])
+    };
+    let mut scan = Scan::default();
+    let mut ends = Vec::new();
+    for cursor in [7, 8, 9, 7] {
+        match std::mem::take(&mut scan).page(page(cursor)) {
+            Ok(Step::More(next)) => scan = next,
+            end => {
+                ends.push((cursor, end));
+                break;
+            }
+        }
+    }
+    assert_eq!(ends, vec![(7, Err(StoreError::CursorLoop))]);
 }
 
 /// The calls told to the relay's timer.
