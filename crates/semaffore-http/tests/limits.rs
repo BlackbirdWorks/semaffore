@@ -1133,8 +1133,10 @@ mod rows {
         };
         let too_large = || async { (axum::http::StatusCode::PAYLOAD_TOO_LARGE, "refused") };
         let ignored = || async { "not read" };
+        let read = |_: axum::body::Bytes| async { (axum::http::StatusCode::NOT_FOUND, "refused") };
         Router::new()
             .route("/200", post(ignored))
+            .route("/read", post(read))
             .route("/401", post(refused))
             .route("/413", post(too_large))
     }
@@ -1181,13 +1183,17 @@ mod rows {
         const WAIT: Duration = Duration::from_millis(500);
         struct Case {
             name: &'static str,
+            request: &'static str,
             /// Bytes of the body the client sends after the answer, before it closes; `None`: it sends and closes
             /// nothing.
             sends: Option<usize>,
             ends_after: Duration,
         }
+        // most of the body is still to come, and the handler does not read it
+        let unread = "POST /401 HTTP/1.1\r\nHost: x\r\nContent-Length: 20000000\r\n\r\n";
         let case = |name, sends, ends_after| Case {
             name,
+            request: unread,
             sends,
             ends_after,
         };
@@ -1197,13 +1203,21 @@ mod rows {
             // the end of this client is behind more bytes than the relay takes, so only the timer ends the connection
             case("sends more than is taken", Some(1 << 20), WAIT),
             case("neither sends nor closes", None, WAIT),
+            // a refusal given after the whole body was read leaves nothing to take
+            Case {
+                name: "the body was read",
+                request: "POST /read HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+                          Content-Length: 2\r\n\r\nab",
+                sends: None,
+                ends_after: Duration::ZERO,
+            },
         ];
         for case in cases {
             let server = start_with(refusals(), ListenLimits::api(false, DEFAULT_DRAIN)).await;
             let mut client = connect(server.address).await;
             let began = tokio::time::Instant::now();
             client
-                .write_all(b"POST /401 HTTP/1.1\r\nHost: x\r\nContent-Length: 20000000\r\n\r\n")
+                .write_all(case.request.as_bytes())
                 .await
                 .expect("write");
             let answer = until_closed(&mut client).await;

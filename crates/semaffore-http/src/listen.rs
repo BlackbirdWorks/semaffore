@@ -2140,15 +2140,12 @@ fn limit_of(
     BodyLimit::EachOverH1
 }
 
-/// Whether an answer may leave some of the request body unread. A refusal does not read it, what is left of a large one
-/// is not taken either, and no other answer need have read it.
+/// Whether an answer may leave some of the request body unread: the body was not read to its end, or it was refused for
+/// its size.
 fn may_leave_body(declared: Option<u64>, status: StatusCode, read: Option<&BodyRead>) -> bool {
     declared != Some(0)
-        && (!status.is_success()
-            || read.is_some_and(|BodyRead(done)| !done.load(Ordering::Acquire))
-            || declared.is_none_or(|length| {
-                usize::try_from(length).map_or(true, |length| length > UNREAD_BODY_TAKEN)
-            }))
+        && (status == StatusCode::PAYLOAD_TOO_LARGE
+            || read.is_some_and(|BodyRead(done)| !done.load(Ordering::Acquire)))
 }
 
 async fn run<I, S>(speaks: Speaks, conn: Conn<I>, service: S, served: Served)

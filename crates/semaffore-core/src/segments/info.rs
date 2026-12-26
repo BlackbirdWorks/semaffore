@@ -264,7 +264,7 @@ impl Segments {
         lookups.chain(snapshots).map(String::as_str)
     }
 
-    /// semaphore `lookupVersions`: a lookup segment is listed when its metadata says something (`hasSDKMeta`).
+    /// semaphore `lookupVersions`: a lookup segment is listed when the writer's metadata of it is held.
     fn lookup_state(&self, name: &str) -> Option<SnapshotState> {
         let seg = self.lookups.get(name)?;
         let meta = self.meta_of(name);
