@@ -178,6 +178,7 @@ async fn the_state_of_the_relay_is_exported() {
         ("semaffore.flagsets.served ", 0),
         ("semaffore.reloads.rejected ", 0),
         ("semaffore.usage.dropped usage,valkey", 0),
+        ("semaffore.usage.flush_failures usage,valkey", 0),
         ("semaffore.usage.lost usage,valkey", 0),
         ("semaffore.usage.queued usage,valkey", 0),
     ];
@@ -218,6 +219,7 @@ async fn the_state_of_the_relay_is_exported() {
         ("semaffore.reloads.rejected ", 1),
         ("semaffore.rules.failures banner,main", 2),
         ("semaffore.usage.dropped usage,valkey", 1),
+        ("semaffore.usage.flush_failures usage,valkey", 1),
         ("semaffore.usage.lost usage,valkey", 0),
         ("semaffore.usage.queued usage,valkey", 1),
     ];
@@ -231,6 +233,7 @@ async fn the_state_of_the_relay_is_exported() {
         "semaffore.reloads.rejected ",
         "semaffore.rules.failures semaphore.flag.name,semaphore.flagset.name",
         "semaffore.usage.dropped semaphore.exporter.kind,semaphore.exporter.name",
+        "semaffore.usage.flush_failures semaphore.exporter.kind,semaphore.exporter.name",
         "semaffore.usage.lost semaphore.exporter.kind,semaphore.exporter.name",
         "semaffore.usage.queued semaphore.exporter.kind,semaphore.exporter.name",
     ];

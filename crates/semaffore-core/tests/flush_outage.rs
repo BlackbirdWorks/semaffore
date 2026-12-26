@@ -17,6 +17,10 @@ use tokio::time::Instant;
 /// The io timeout of the client of the store (`EXPORTER_TIMEOUT`).
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
+fn later(by: Duration) -> Instant {
+    Instant::now().checked_add(by).unwrap()
+}
+
 /// A store that can fall silent. A call to a silent store ends after the io timeout of its client, or at the deadline
 /// of the flush when that comes first; the answer of a write is then lost. It applies nothing while silent.
 #[derive(Default)]
@@ -64,7 +68,7 @@ impl UsageSink for Store {
         records: &'a [UsageRecord],
         _index: usize,
     ) -> BoxFuture<'a, Result<(), UsageError>> {
-        let deadline = Instant::now() + IO_TIMEOUT;
+        let deadline = later(IO_TIMEOUT);
         Box::pin(self.write(records, deadline))
     }
 
@@ -74,14 +78,14 @@ impl UsageSink for Store {
         _index: usize,
         deadline: Instant,
     ) -> BoxFuture<'a, Result<(), UsageError>> {
-        let deadline = deadline.min(Instant::now() + IO_TIMEOUT);
+        let deadline = deadline.min(later(IO_TIMEOUT));
         Box::pin(self.write(records, deadline))
     }
 
     fn settle(&self, _attempt: AttemptId) -> BoxFuture<'_, Settlement> {
         Box::pin(async {
             if self.silent.load(Ordering::SeqCst) {
-                Self::unanswered(Instant::now() + IO_TIMEOUT).await;
+                Self::unanswered(later(IO_TIMEOUT)).await;
                 return Settlement::Unknown;
             }
             Settlement::NotApplied
@@ -158,7 +162,7 @@ impl UsageSink for Slow {
     ) -> BoxFuture<'a, Result<(), UsageError>> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
-            Store::unanswered(Instant::now() + Duration::from_secs(8)).await;
+            Store::unanswered(later(Duration::from_secs(8))).await;
             Err(UsageError::Unavailable)
         })
     }
@@ -187,4 +191,47 @@ async fn max_elapsed_counts_the_time_of_the_attempts() {
     // 8 s, 0.2 s, 8 s, 0.4 s, 8 s: the third attempt ends past the 20 s
     assert_eq!(sink.0.load(Ordering::SeqCst), 3);
     assert_eq!(flusher.state().last_error, "other");
+}
+
+/// Every write takes twenty seconds: one fits in a flush, the next is cut by its deadline.
+#[derive(Default)]
+struct OneInTime(Mutex<Vec<String>>);
+
+impl UsageSink for OneInTime {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(async {
+            Store::unanswered(later(Duration::from_secs(20))).await;
+            let set = records.first().map(|r| r.flag_set.clone());
+            self.0.lock().unwrap().extend(set);
+            Ok(())
+        })
+    }
+}
+
+/// Go `sendOrder`: a store too slow for all flag sets in one flush does not leave the same ones out every time.
+#[tokio::test(start_paused = true)]
+async fn a_flag_set_the_last_flush_did_not_reach_is_sent_first() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(OneInTime::default());
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<OneInTime>::clone(&sink),
+        FlushSettings::default(),
+    );
+    for round in 0..3 {
+        for set in ["a", "b", "c"] {
+            count(&ledger, set, round);
+        }
+        flusher.flush(&TimerWaiter).await;
+    }
+    assert_eq!(*sink.0.lock().unwrap(), ["a", "c", "b"]);
 }

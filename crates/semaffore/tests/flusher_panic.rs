@@ -47,7 +47,10 @@ impl UsageSink for PanickingSink {
 fn info(status: &Status) -> serde_json::Value {
     let snapshot = Registry::new().load();
     let info = serde_json::to_value(config_info(status, &snapshot, Timestamp::UNIX_EPOCH)).unwrap();
-    info["exporters"].clone()
+    let mut exporters = info["exporters"].clone();
+    let at = exporters[0].as_object_mut().unwrap().remove("lastErrorAt");
+    assert_eq!(at.is_some(), exporters[0]["lastError"] != "none", "{info}");
+    exporters
 }
 
 fn exporter(last_error: &str) -> serde_json::Value {
@@ -56,6 +59,7 @@ fn exporter(last_error: &str) -> serde_json::Value {
         "kind": "valkey",
         "state": "running",
         "lastError": last_error,
+        "flushFailures": 1,
         "queued": 0,
         "usageLost": 1,
         "usageDropped": 1,

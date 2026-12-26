@@ -293,6 +293,8 @@ pub struct Flusher {
     timed_out: AtomicBool,
     last_error_at: Mutex<Option<Timestamp>>,
     outage: Mutex<Option<Outage>>,
+    /// The first flag set the last flush did not get to: the next one starts there (Go `sendOrder`).
+    resume: Mutex<Option<String>>,
     panicked: AtomicBool,
     stopped: AtomicBool,
     tracer: OnceLock<SharedTracer>,
@@ -339,6 +341,7 @@ impl Flusher {
             timed_out: AtomicBool::new(false),
             last_error_at: Mutex::new(None),
             outage: Mutex::new(None),
+            resume: Mutex::new(None),
             panicked: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             tracer: OnceLock::new(),
@@ -709,7 +712,8 @@ impl Flusher {
         span.set_with("semaphore.exporter.events", || {
             trace::Attr::Int(event_count)
         });
-        let chunks = cut(owed);
+        let mut chunks = cut(owed);
+        self.start_where_cut(&mut chunks);
         let asked = unreached || !chunks.is_empty();
         let mut stopped_at = chunks.len();
         for (position, chunk) in chunks.iter().enumerate() {
@@ -745,6 +749,7 @@ impl Flusher {
                 }
             }
         }
+        self.remember_cut(chunks.get(stopped_at));
         for rest in chunks.iter().skip(stopped_at) {
             self.hand_back(&rest.records);
         }
@@ -759,6 +764,29 @@ impl Flusher {
         failed
     }
 
+    /// Put the flag set the last flush did not get to first, so that a store too slow for all of them in one flush
+    /// does not leave the same ones out every time.
+    fn start_where_cut(&self, chunks: &mut [Chunk]) {
+        let resume = self
+            .resume
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(from) = resume else {
+            return;
+        };
+        // the chunks are in the order of their flag sets
+        let at = chunks
+            .partition_point(|chunk| chunk.records.first().is_some_and(|r| r.flag_set < from));
+        chunks.rotate_left(at);
+    }
+
+    fn remember_cut(&self, unsent: Option<&Chunk>) {
+        let set = unsent.and_then(|chunk| chunk.records.first());
+        *self.resume.lock().unwrap_or_else(PoisonError::into_inner) =
+            set.map(|r| r.flag_set.clone());
+    }
+
     /// Keep what `/info` says of a flush, and tell the operator when the exporter starts to fail and when it works
     /// again (Go `logFailure`, `failures.end`): one line for each change, not one for each failure.
     fn note(&self, failed: bool, unreached: bool, timed_out: bool) {
@@ -768,10 +796,14 @@ impl Flusher {
             self.stats.failed.fetch_add(1, Ordering::Relaxed);
             self.failed_now();
         }
-        let mut outage = self.outage.lock().unwrap_or_else(PoisonError::into_inner);
         if !unreached {
             // refused counts alone fail a flush but the store answers: they have their own lines
-            if let Some(ended) = outage.take().filter(|ended| ended.told) {
+            let ended = self
+                .outage
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(ended) = ended.filter(|ended| ended.told) {
                 tracing::info!(
                     exporter = %self.name,
                     failed_flushes = ended.flushes,
@@ -781,17 +813,10 @@ impl Flusher {
             }
             return;
         }
-        let outage = outage.get_or_insert_with(|| Outage {
-            since: Instant::now(),
-            flushes: 0,
-            told: false,
-        });
-        outage.flushes = outage.flushes.saturating_add(1);
         // a read-only endpoint has its own warning
-        if outage.told || self.read_only.load(Ordering::Relaxed) {
+        if !self.first_to_tell(self.read_only.load(Ordering::Relaxed)) {
             return;
         }
-        outage.told = true;
         let class = if timed_out { "timeout" } else { "other" };
         match self.settings.retry.on_exhausted {
             OnExhausted::Keep => tracing::warn!(
@@ -805,6 +830,21 @@ impl Flusher {
                 "a batch is dropped: the export failed through every attempt"
             ),
         }
+    }
+
+    /// Count one more failed flush of the failure that goes on; true when its warning is to be told now.
+    fn first_to_tell(&self, told_elsewhere: bool) -> bool {
+        let mut held = self.outage.lock().unwrap_or_else(PoisonError::into_inner);
+        let outage = held.get_or_insert_with(|| Outage {
+            since: Instant::now(),
+            flushes: 0,
+            told: false,
+        });
+        outage.flushes = outage.flushes.saturating_add(1);
+        let tell = !outage.told && !told_elsewhere;
+        outage.told |= tell;
+        drop(held);
+        tell
     }
 
     /// The retries of a chunk are over: keep it owed (a chunk whose answer was lost is parked, never resent before the
