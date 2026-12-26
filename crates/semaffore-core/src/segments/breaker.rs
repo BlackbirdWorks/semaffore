@@ -12,7 +12,7 @@ const DEFAULT_FAILURES: u32 = 5;
 /// How long a breaker stays open by default (semaphore `DefaultBreakerCooldown`).
 const DEFAULT_COOLDOWN: Duration = Duration::from_secs(10);
 
-/// The settings of the breakers (`segments.resolver.default.breakerFailures` and `breakerCooldown`).
+/// The settings of the breakers (`failures` and `cooldown` of `segments.resolver.default.breaker`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BreakerTuning {
     failures: u32,
@@ -125,17 +125,18 @@ impl Breaker {
     }
 
     // one step of the machine; a step that changes nothing writes nothing
-    fn change<R>(&self, step: impl Fn(&mut Machine) -> R) -> R {
+    fn change<R>(&self, step: impl Fn(&mut Machine) -> R) -> (R, Option<BreakerState>) {
         let mut current = self.machine.load_full();
         loop {
             let mut next = *current;
             let out = step(&mut next);
             if next == *current {
-                return out;
+                return (out, None);
             }
             let found = self.machine.compare_and_swap(&current, Arc::new(next));
             if Arc::ptr_eq(&found, &current) {
-                return out;
+                let entered = (next.state != current.state).then_some(next.state);
+                return (out, entered);
             }
             current = Arc::clone(&found);
         }
@@ -144,6 +145,11 @@ impl Breaker {
     /// May a call go to the store at `now`? `Some` holds the generation to report the result with. An open breaker
     /// whose cool-down has passed lets exactly one call through, the probe.
     pub fn allow(&self, now: Duration) -> Option<u64> {
+        self.admit(now).0
+    }
+
+    /// [`Breaker::allow`], with the state this call made the breaker enter.
+    pub(super) fn admit(&self, now: Duration) -> (Option<u64>, Option<BreakerState>) {
         self.change(|machine| machine.allow(now, self.tuning))
     }
 
@@ -158,9 +164,16 @@ impl Breaker {
         });
     }
 
-    /// Report the result of a call that [`Breaker::allow`] let through.
-    pub fn record(&self, generation: u64, outcome: CallOutcome, now: Duration) {
-        self.change(|machine| machine.record(generation, outcome, now, self.tuning));
+    /// Report the result of a call that [`Breaker::allow`] let through. Returns the state the result made the breaker
+    /// enter, if it changed.
+    pub fn record(
+        &self,
+        generation: u64,
+        outcome: CallOutcome,
+        now: Duration,
+    ) -> Option<BreakerState> {
+        self.change(|machine| machine.record(generation, outcome, now, self.tuning))
+            .1
     }
 }
 

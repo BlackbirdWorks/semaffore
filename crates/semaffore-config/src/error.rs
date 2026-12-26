@@ -178,6 +178,10 @@ impl YamlError {
             return message.to_owned();
         };
         let (path, tail) = message.split_at(start);
+        // a fixed text of this crate that holds no value; a quoting message of the reader begins with another marker
+        if tail == crate::rules::STARTUP_FAIL {
+            return message.to_owned();
+        }
         // the last one: the value stands before what was expected and may hold the same words
         let parts = tail.rsplit_once(", expected ");
         if tail.starts_with(UNKNOWN_FIELD) {

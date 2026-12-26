@@ -6,7 +6,9 @@
 //! [`ConnState`] to every flag set that uses the connection. One read per connection covers the segments of one
 //! segments file, whichever flag sets list it ([`Segments::watch_pass_lines`]); the metadata table is the file's too.
 
+use super::BreakerState;
 use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
@@ -71,7 +73,63 @@ pub struct ConnState {
     lookups: AtomicU64,
     cache_hits: AtomicU64,
     store_errors: AtomicU64,
+    /// Lookups left unknown, by [`UnknownReason`].
+    unknown: [AtomicU64; 5],
+    /// Changes of the breakers into the closed, open and half open state.
+    transitions: [AtomicU64; 3],
+    /// The name of the connection, for [`LookupTimer`]: copied without an allocation.
+    name: Arc<str>,
+    /// See [`ConnStates::time_lookups`].
+    timer: Arc<OnceLock<Arc<dyn LookupTimer>>>,
 }
+
+/// How one store call of the lookups ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LookupOutcome {
+    /// Every command was answered.
+    Ok,
+    /// The call, or one of its commands, failed.
+    Error,
+    /// The call ran over its bound.
+    Timeout,
+}
+
+impl LookupOutcome {
+    /// The word of the metric attribute.
+    #[must_use]
+    pub const fn word(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Error => "error",
+            Self::Timeout => "timeout",
+        }
+    }
+}
+
+/// Is told of each store call of the lookups, never of an answer from memory.
+pub trait LookupTimer: std::fmt::Debug + Send + Sync {
+    /// The call to the store of `connection` ended after `took`.
+    fn ran(&self, connection: &Arc<str>, took: Duration, outcome: LookupOutcome);
+}
+
+/// Why a lookup stayed unknown (the reasons of semaphore `resolver.Reason` that the relay can meet).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum UnknownReason {
+    Store,
+    CircuitOpen,
+    Timeout,
+    UnsupportedFormat,
+    Unanswered,
+}
+
+/// The words of the reasons, in the order of [`UnknownReason`].
+pub(super) const UNKNOWN_REASONS: [&str; 5] = [
+    "store",
+    "circuit_open",
+    "timeout",
+    "unsupported_format",
+    "unanswered",
+];
 
 impl ConnState {
     pub(crate) fn count_lookup(&self, hit: bool) {
@@ -88,6 +146,44 @@ impl ConnState {
 
     pub(crate) fn count_store_error(&self) {
         self.store_errors.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn count_unknown(&self, reason: UnknownReason) {
+        let [store, circuit_open, timeout, unsupported_format, unanswered] = &self.unknown;
+        match reason {
+            UnknownReason::Store => store,
+            UnknownReason::CircuitOpen => circuit_open,
+            UnknownReason::Timeout => timeout,
+            UnknownReason::UnsupportedFormat => unsupported_format,
+            UnknownReason::Unanswered => unanswered,
+        }
+        .fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(super) fn count_transition(&self, entered: BreakerState) {
+        let [closed, open, half_open] = &self.transitions;
+        match entered {
+            BreakerState::Closed => closed,
+            BreakerState::Open => open,
+            BreakerState::HalfOpen => half_open,
+        }
+        .fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Lookups left unknown by reason, and breaker changes by the state entered.
+    pub(super) fn event_counts(&self) -> ([u64; 5], [u64; 3]) {
+        (
+            self.unknown.each_ref().map(|c| c.load(Ordering::Relaxed)),
+            self.transitions
+                .each_ref()
+                .map(|c| c.load(Ordering::Relaxed)),
+        )
+    }
+
+    pub(super) fn time_lookup(&self, took: Duration, outcome: LookupOutcome) {
+        if let Some(timer) = self.timer.get() {
+            timer.ran(&self.name, took, outcome);
+        }
     }
 
     /// Lookups, cache hits and store errors.
@@ -258,6 +354,8 @@ pub struct ConnStates {
     holders: Arc<Mutex<()>>,
     /// See [`ConnStates::members_installed`].
     installed: Arc<tokio::sync::Notify>,
+    /// Shared with every [`ConnState`].
+    timer: Arc<OnceLock<Arc<dyn LookupTimer>>>,
 }
 
 impl ConnStates {
@@ -310,7 +408,33 @@ impl ConnStates {
         if let Some(state) = conns.get(connection) {
             return Arc::clone(state);
         }
-        Arc::clone(conns.entry(connection.to_owned()).or_default())
+        let made = Arc::new(ConnState {
+            name: Arc::from(connection),
+            timer: Arc::clone(&self.timer),
+            ..ConnState::default()
+        });
+        conns.insert(connection.to_owned(), Arc::clone(&made));
+        drop(conns);
+        made
+    }
+
+    /// From now on `timer` is told of every store call of the lookups of these connections. The first one stands.
+    ///
+    /// ```
+    /// use semaffore_core::{ConnStates, LookupOutcome, LookupTimer};
+    ///
+    /// #[derive(Debug)]
+    /// struct Silent;
+    ///
+    /// impl LookupTimer for Silent {
+    ///     fn ran(&self, _: &std::sync::Arc<str>, _: std::time::Duration, _: LookupOutcome) {}
+    /// }
+    ///
+    /// ConnStates::default().time_lookups(std::sync::Arc::new(Silent));
+    /// ```
+    pub fn time_lookups(&self, timer: Arc<dyn LookupTimer>) {
+        // a second one is not taken: a relay has one set of instruments
+        drop(self.timer.set(timer));
     }
 }
 

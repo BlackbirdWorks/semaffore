@@ -34,14 +34,14 @@ type Header = [Option<String>; 2];
 
 pub use apikey::{ApiKey, constant_time_eq};
 pub use bootstrap::{
-    AdminKey, Auth, Bootstrap, CONFIG_SYNC_WAIT, Checked, ChecksumMode, ConfigSync, Credentials,
-    CredentialsKind, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, DefaultFlagSet, Evaluation,
-    EvaluationEndpoints, Exporter, ExporterKind, ExporterRetry, FlagEntry, FlagSetSource, FlagSets,
-    Listener, LogFormat, LogLevel, Logging, LruSettings, MIN_POLL_INTERVAL, Metrics, Normalize,
-    Observability, OnExhausted, Ops, OverflowPolicy, Pipelining, Pprof, Protocol, RedisFlagFile,
-    Retry, Role, Sampler, Secret, SegmentResolver, SegmentTuning, Segments, SelfSigned, Server,
-    Shutdown, SpanAttributes, Startup, StoreRetry, StoreSentinel, StoreTls, Timeouts, Tls, Tracing,
-    VERSION, ValkeyTimeouts, Written, valid_name,
+    AdminKey, Auth, Bootstrap, BreakerSettings, CONFIG_SYNC_WAIT, Checked, ChecksumMode,
+    ConfigSync, Credentials, CredentialsKind, DEFAULT_CONFIG_SYNC_MIN_INTERVAL, DefaultFlagSet,
+    Evaluation, EvaluationEndpoints, Exporter, ExporterKind, ExporterRetry, FlagEntry,
+    FlagSetSource, FlagSets, Listener, LogFormat, LogLevel, Logging, LruSettings,
+    MIN_POLL_INTERVAL, Metrics, Normalize, Observability, OnExhausted, Ops, OverflowPolicy,
+    Pipelining, Pprof, Protocol, RedisFlagFile, Retry, Role, Sampler, Secret, SegmentResolver,
+    SegmentTuning, Segments, SelfSigned, Server, Shutdown, SpanAttributes, Startup, StoreRetry,
+    StoreSentinel, StoreTls, Timeouts, Tls, Tracing, VERSION, ValkeyTimeouts, Written, valid_name,
 };
 pub use connection::{
     ClientBlock, Connection, FileConnection, S3Connection, Serves, ValkeyConnection,

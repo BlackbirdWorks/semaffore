@@ -240,6 +240,14 @@ const SEGMENTS: Node = open(&[
             (
                 "default",
                 &open(&[
+                    (
+                        "breaker",
+                        &open(&[
+                            ("enabled", &VALUE),
+                            ("failures", &VALUE),
+                            ("cooldown", &VALUE),
+                        ]),
+                    ),
                     ("breakerCooldown", &VALUE),
                     ("breakerFailures", &VALUE),
                     ("noBreaker", &VALUE),

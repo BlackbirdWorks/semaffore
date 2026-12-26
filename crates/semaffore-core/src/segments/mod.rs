@@ -56,7 +56,7 @@ pub use info::{
     VersionSource, connection_counts,
 };
 pub use lru::Lru;
-pub use meta::{ConnState, ConnStates, Due, Plan};
+pub use meta::{ConnState, ConnStates, Due, LookupOutcome, LookupTimer, Plan};
 pub use probe::{PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
 pub use store::{
     Command, DialState, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead,
@@ -294,7 +294,7 @@ struct LookupSegment {
     /// bumped before the shards of `cache` are cleared and read under the lock of the shard that is written, so an answer that was asked in an older generation is told to its
     /// evaluation and never cached (the newest change wins).
     epoch: AtomicU64,
-    /// `None` with `noBreaker`.
+    /// `None` with `breaker.enabled: false`.
     breaker: Option<Breaker>,
     /// The reconnects of the store when the breaker last looked while open.
     recovered: AtomicU64,
@@ -312,6 +312,7 @@ struct LookupSegment {
 /// probe is free again.
 struct Permit<'a> {
     name: &'a str,
+    state: &'a ConnState,
     breaker: Option<&'a Breaker>,
     /// `None`: refused.
     generation: Option<u64>,
@@ -320,8 +321,10 @@ struct Permit<'a> {
 
 impl Permit<'_> {
     fn record(&mut self, outcome: CallOutcome) {
-        if let (Some(breaker), Some(generation)) = (self.breaker, self.generation.take()) {
-            breaker.record(generation, outcome, self.clock.elapsed());
+        if let (Some(breaker), Some(generation)) = (self.breaker, self.generation.take())
+            && let Some(entered) = breaker.record(generation, outcome, self.clock.elapsed())
+        {
+            self.state.count_transition(entered);
         }
     }
 }

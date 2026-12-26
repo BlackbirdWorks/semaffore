@@ -57,6 +57,10 @@ fn exported(metrics: &RuntimeMetrics, exporter: &InMemoryMetricExporter) -> BTre
                         (text, 0)
                     })
                     .collect(),
+                AggregatedMetrics::F64(MetricData::Histogram(histogram)) => histogram
+                    .data_points()
+                    .map(|point| (labels(point.attributes()), point.count()))
+                    .collect(),
                 _ => continue,
             };
             for (labels, value) in points {
@@ -88,6 +92,10 @@ fn names(exporter: &InMemoryMetricExporter) -> BTreeSet<String> {
                     .map(|point| joined(&mut point.attributes()))
                     .collect(),
                 AggregatedMetrics::F64(MetricData::Gauge(gauge)) => gauge
+                    .data_points()
+                    .map(|point| joined(&mut point.attributes()))
+                    .collect(),
+                AggregatedMetrics::F64(MetricData::Histogram(histogram)) => histogram
                     .data_points()
                     .map(|point| joined(&mut point.attributes()))
                     .collect(),
@@ -415,7 +423,12 @@ async fn the_segment_counts_are_exported_by_connection() {
             .prefetch_traced(&[("held", id)], &Trace::off())
             .await;
     }
-    assert_eq!(of_segments(), rows(8, 2, 5, 0, 1));
+    let mut after = rows(8, 2, 5, 0, 1);
+    after.extend(want(&[
+        ("semaffore.segment.breaker.transitions main-valkey,open", 1),
+        ("semaffore.segment.unknown main-valkey,store", 5),
+    ]));
+    assert_eq!(of_segments(), after);
 }
 
 /// semaphore `semaphore_segment_unsupported_format`: the segments of each connection whose metadata format is not read,
@@ -490,4 +503,180 @@ async fn the_segments_in_an_unsupported_format_are_counted_by_connection() {
             .copied();
         assert_eq!(got, Some(count), "{round}");
     }
+}
+
+/// A lookup segment `look` of a memory store, observed by the instruments.
+struct Rig {
+    metrics: RuntimeMetrics,
+    exporter: InMemoryMetricExporter,
+    store: Arc<MemoryStore>,
+    clock: Arc<ManualTicker>,
+    segments: Arc<Segments>,
+}
+
+fn rig() -> Rig {
+    let settings = Settings {
+        endpoint: None,
+        service_name: None,
+        sampler: None,
+        skip_paths: Vec::new(),
+        trusted_caller: false,
+        version: "test".to_owned(),
+        ca_pem: None,
+        variables: Variables::default(),
+    };
+    let exporter = InMemoryMetricExporter::default();
+    let metrics = RuntimeMetrics::with_exporter(
+        &settings,
+        exporter.clone(),
+        None,
+        &tokio::runtime::Handle::current(),
+    )
+    .unwrap();
+    let store = Arc::new(MemoryStore::new());
+    store.put_set("k", &["a"]);
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
+    let clock = Arc::new(ManualTicker::default());
+    let states = ConnStates::default();
+    let setup = SegmentSetup {
+        states: states.clone(),
+        call: CallBound::default(),
+        stores: BTreeMap::from([("v".to_owned(), shared)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::<ManualTicker>::clone(&clock),
+        lru: None,
+        max_id: 0,
+        normalize: Normalize::None,
+    };
+    metrics.observe_lookups(&states);
+    let body = semaffore_testhelpers::segments_file(
+        "segments:\n  - {name: look, connection: v, mode: lookup}\n  - {name: gone, connection: v, mode: lookup, missingKey: unknown}\n  - {name: snap, connection: v, mode: snapshot}\n",
+    );
+    let doc = semaffore_testhelpers::segments_document(&body).unwrap();
+    let segments = Arc::new(setup.build(&doc.segments));
+    let registry = Arc::new(Registry::new());
+    let flag_set = FlagSetState::shared(
+        "one".to_owned(),
+        Vec::new(),
+        (Arc::default(), Arc::default()),
+        String::new(),
+        registry.rule_failure_log(),
+    )
+    .with_segments(BTreeMap::new(), Some(SegmentsHandle(Arc::clone(&segments))));
+    registry.store(Snapshot::new(vec![flag_set]));
+    metrics.observe_relay(&registry, &Arc::new(Status::new()), Arc::new(Epoch));
+    Rig {
+        metrics,
+        exporter,
+        store,
+        clock,
+        segments,
+    }
+}
+
+/// semaphore `semaphore_segment_lookup_duration_seconds`, `semaphore_segment_unknown_total` and
+/// `semaphore_segment_breaker_transitions_total`: each series is absent until its first event, and an answer from
+/// memory is not timed.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_events_of_the_lookups_are_counted_and_timed() {
+    let Rig {
+        metrics,
+        exporter,
+        store,
+        clock,
+        segments,
+    } = rig();
+    let ask = |id: &'static str| {
+        let segments = Arc::clone(&segments);
+        async move {
+            segments
+                .prefetch_traced(&[("look", id)], &Trace::off())
+                .await;
+        }
+    };
+    let events = || {
+        let mut found = exported(&metrics, &exporter);
+        found.retain(|name, _| {
+            [
+                "semaffore.segment.lookup.duration ",
+                "semaffore.segment.unknown ",
+                "semaffore.segment.breaker.transitions ",
+            ]
+            .iter()
+            .any(|metric| name.starts_with(metric))
+        });
+        found
+    };
+    let mut rows: BTreeMap<String, u64> = BTreeMap::new();
+    let mut expect = |changed: &[(&str, u64)]| {
+        rows.extend(want(changed));
+        rows.clone()
+    };
+
+    assert_eq!(events(), expect(&[]), "before any lookup");
+    ask("a").await;
+    ask("a").await;
+    let ok = "semaffore.segment.lookup.duration ok,v";
+    assert_eq!(events(), expect(&[(ok, 1)]), "one call, one hit");
+    // semaphore counts neither as unknown: a set that is missing under missingKey unknown, and a snapshot segment that
+    // was never loaded
+    segments
+        .prefetch_traced(&[("gone", "a"), ("snap", "a")], &Trace::off())
+        .await;
+    assert_eq!(events(), expect(&[(ok, 2)]), "missing and never loaded");
+    store.set_slow(true);
+    ask("b").await;
+    let want_timeout = [
+        ("semaffore.segment.lookup.duration timeout,v", 1),
+        ("semaffore.segment.unknown timeout,v", 1),
+    ];
+    assert_eq!(events(), expect(&want_timeout), "a slow store");
+    store.set_slow(false);
+    store.set_down(true);
+    for id in ["c", "d", "e", "f"] {
+        ask(id).await;
+    }
+    let want_open = [
+        ("semaffore.segment.lookup.duration error,v", 4),
+        ("semaffore.segment.unknown store,v", 4),
+        ("semaffore.segment.breaker.transitions open,v", 1),
+    ];
+    assert_eq!(events(), expect(&want_open), "the fifth failure opens");
+    ask("g").await;
+    let refused = [("semaffore.segment.unknown circuit_open,v", 1)];
+    assert_eq!(events(), expect(&refused), "no call while open");
+    store.set_down(false);
+    clock.advance(Duration::from_secs(10));
+    ask("h").await;
+    let closed = [
+        (ok, 3),
+        ("semaffore.segment.breaker.transitions half_open,v", 1),
+        ("semaffore.segment.breaker.transitions closed,v", 1),
+    ];
+    assert_eq!(events(), expect(&closed), "the probe closes");
+    let key = semaffore_core::meta_key("", "look");
+    store.put_meta(&key, MetaRead::Unsupported(Some(2)));
+    let mut lines = PassLines::default();
+    segments
+        .watch_pass_lines("v", Due::ALL, None, &mut lines)
+        .await;
+    ask("i").await;
+    let unsupported = [("semaffore.segment.unknown unsupported_format,v", 1)];
+    assert_eq!(events(), expect(&unsupported), "a format not read");
+    assert_event_names(&exporter);
+}
+
+fn assert_event_names(exporter: &InMemoryMetricExporter) {
+    let mut found = names(exporter);
+    found.retain(|name| {
+        name.contains(".lookup.duration ")
+            || name.contains(".unknown ")
+            || name.contains(".transitions ")
+    });
+    let named = [
+        "semaffore.segment.breaker.transitions semaphore.segment.breaker.state,semaphore.segment.connection",
+        "semaffore.segment.lookup.duration semaphore.segment.connection,semaphore.segment.lookup.outcome",
+        "semaffore.segment.unknown semaphore.segment.connection,semaphore.segment.reason",
+    ];
+    assert_eq!(found, named.map(str::to_owned).into());
 }
