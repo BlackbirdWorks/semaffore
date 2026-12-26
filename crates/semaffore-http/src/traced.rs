@@ -11,7 +11,7 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
 use crate::server::MainRoute;
@@ -118,10 +118,7 @@ impl Drop for Unanswered {
     /// writer starts with is 200, whether or not the client gets it (Go `tracing.Handler`).
     fn drop(&mut self) {
         if let Some(mut span) = self.span.take() {
-            let whole = self
-                .body_read
-                .as_ref()
-                .is_none_or(|BodyRead(done): &BodyRead| AtomicBool::load(done, Ordering::Acquire));
+            let whole = self.body_read.as_ref().is_none_or(BodyRead::done);
             span.finish(SpanEnd {
                 status: Some(if whole { 200 } else { 400 }),
                 failed: false,

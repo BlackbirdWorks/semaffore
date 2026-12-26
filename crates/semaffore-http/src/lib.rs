@@ -5,7 +5,9 @@
 //! protected responses, probes) -> `server`, `auth`; its `stream_authorizer.go` and `stream_limiter.go` ->
 //! `streams`.
 
+use hyper::body::Incoming;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
 use axum::body::Body;
@@ -99,9 +101,22 @@ struct Admitted {
     set: Option<Arc<FlagSetState>>,
 }
 
-/// In the extensions of each request: whether its body was read to the end.
+/// In the extensions of each request: whether its body was read to the end, and what is left of one that was not.
 #[derive(Clone)]
-struct BodyRead(Arc<AtomicBool>);
+struct BodyRead(Arc<Unread>);
+
+/// The state of a request body that its handler and its connection share.
+struct Unread {
+    done: AtomicBool,
+    /// Put here when the body is dropped before its end.
+    left: Mutex<Option<Incoming>>,
+}
+
+/// In the extensions of an answer that refuses a body for its size, or a request before its body is looked at: over
+/// HTTP/1.1 the connection closes with it and says so, instead of taking what is left of the body (semaphore
+/// `CloseUnreadBody`, and `http.MaxBytesReader` past its limit).
+#[derive(Debug, Clone, Copy)]
+struct CloseUnread;
 
 /// In the extensions of each request that came over TLS.
 #[derive(Debug, Clone, Copy)]
