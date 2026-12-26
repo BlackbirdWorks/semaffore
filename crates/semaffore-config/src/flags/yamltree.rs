@@ -2721,7 +2721,8 @@ impl Cursor<'_> {
                 write!(text, "T{clock}{zone}").ok()?;
             }
             Some(b' ') => {
-                self.bump();
+                // Go's `time.Parse` takes a run of spaces for the one space of the layout
+                while self.eat(b' ') {}
                 let clock = self.clock()?;
                 self.peek().is_none().then_some(())?;
                 write!(text, "T{clock}Z").ok()?;
