@@ -284,6 +284,9 @@ pub struct Outcome<'a> {
     pub error_code: Option<ErrorCode>,
     /// A client may cache the answer.
     pub cacheable: bool,
+    /// The flag uses a segment whose members live in a store, so whoever writes the answer drops the cacheable keys
+    /// of the flag's own metadata. The engine does not know the segments: whoever does sets it.
+    pub dynamic_segment: bool,
     /// Name of the rule that gave the answer.
     pub rule_name: Option<Cow<'a, str>>,
     /// Whether events of the flag are exported.
@@ -316,6 +319,7 @@ impl Outcome<'_> {
             reason: self.reason,
             error_code: self.error_code,
             cacheable: self.cacheable,
+            dynamic_segment: self.dynamic_segment,
             rule_name: self.rule_name.map(owned),
             track_events: self.track_events,
             version: self.version.map(owned),
@@ -436,6 +440,7 @@ fn unserved(stage: &Stage, reason: Reason) -> Outcome<'_> {
         reason,
         error_code: None,
         cacheable: false,
+        dynamic_segment: false,
         rule_name: None,
         track_events: stage.flag.track_events.unwrap_or(true),
         version: stage.flag.version.as_deref().map(Cow::Borrowed),
@@ -928,6 +933,7 @@ fn on_stage<'a, 'c>(
         reason,
         error_code: None,
         cacheable: cacheable && tally.status == SegmentStatus::None,
+        dynamic_segment: false,
         metadata: stage.metadata(),
         rule_name: rule_index
             .and_then(|at| rules.get(at))

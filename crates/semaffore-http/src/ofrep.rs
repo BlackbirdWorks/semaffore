@@ -98,6 +98,9 @@ struct Metadata<'a> {
     held: Option<&'a Map<String, Value>>,
     /// The entries of the relay, by the place of their name in [`ADDED`].
     added: [Option<Added<'a>>; 5],
+    /// The flag uses a dynamic segment: the cacheable keys it wrote itself are dropped (semaphore
+    /// `dropCacheableKeys`).
+    drop_cacheable: bool,
 }
 
 impl Metadata<'_> {
@@ -107,6 +110,9 @@ impl Metadata<'_> {
             .flatten()
             .filter(|(_, v)| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)))
             .map(|(name, value)| (name.as_str(), value))
+            .filter(|(name, _)| {
+                !(self.drop_cacheable && [CACHEABLE, LEGACY_CACHEABLE].contains(name))
+            })
     }
 
     fn is_empty(&self) -> bool {
@@ -551,6 +557,7 @@ pub async fn evaluate_one(
             state.settings.disable_semaphore_metadata,
             outcome.cacheable,
         ),
+        drop_cacheable: outcome.dynamic_segment,
     };
     let value = if outcome.reason == Reason::Disabled {
         None
@@ -622,11 +629,13 @@ fn item<'a>(key: &'a str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Item<'
         Metadata {
             held: None,
             added: [None; 5],
+            drop_cacheable: false,
         }
     } else {
         Metadata {
             held: Some(outcome.metadata),
             added: added(outcome, legacy_only, false),
+            drop_cacheable: outcome.dynamic_segment,
         }
     };
     Item {

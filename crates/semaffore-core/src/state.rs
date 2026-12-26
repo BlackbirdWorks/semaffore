@@ -117,7 +117,8 @@ pub struct FlagSetState {
     pub(crate) forms: InProcessForms,
     /// Set when the flag set is published by a registry that counts usage.
     counters: Counted,
-    /// What a bulk over the whole set asks the segments, made when the flag set goes into a snapshot.
+    /// What a bulk over the whole set asks the segments, and which flags use a dynamic one, made when the flag set
+    /// goes into a snapshot.
     whole_terms: WholeTerms,
     /// What the readiness looks at with in-process evaluation on, made when the flag set goes into a snapshot.
     pub(crate) awaited: AwaitedSegments,
@@ -130,9 +131,16 @@ pub struct FlagSetState {
 /// The distinct `segment()` terms of the flags that each [`Segments`] serves.
 type Grouped = Box<[(SegmentsHandle, Box<[SegmentTerm]>)]>;
 
+#[derive(Debug)]
+struct Gathered {
+    grouped: Grouped,
+    /// The flags with a rule that uses a segment whose members live in a store.
+    dynamic: HashSet<String>,
+}
+
 /// Made from `terms` and `segments`, so a copy of a flag set, which may change them, has none.
 #[derive(Debug, Default)]
-struct WholeTerms(OnceLock<Grouped>);
+struct WholeTerms(OnceLock<Gathered>);
 
 impl Clone for WholeTerms {
     fn clone(&self) -> Self {
@@ -246,18 +254,32 @@ impl FlagSetState {
 
     /// What a bulk over every flag asks: collected once at load, not walked flag by flag on each request.
     pub(crate) fn whole_terms(&self) -> &[(SegmentsHandle, Box<[SegmentTerm]>)] {
+        &self.gathered().grouped
+    }
+
+    /// Whether a rule of the flag, scheduled steps included, uses a segment whose members live in a store (semaphore
+    /// `usesDynamicSegment`).
+    pub(crate) fn uses_dynamic_segment(&self, flag: &str) -> bool {
+        self.gathered().dynamic.contains(flag)
+    }
+
+    fn gathered(&self) -> &Gathered {
         self.whole_terms.0.get_or_init(|| {
             type Distinct<'a> = (Vec<&'a SegmentTerm>, HashSet<&'a SegmentTerm>);
             let mut groups: Groups<Distinct<'_>> = Groups::default();
+            let mut dynamic = HashSet::new();
             for (flag, terms) in self.terms.iter() {
                 let Some(segments) = self.segments_of(flag) else {
                     continue;
                 };
+                if terms.iter().any(|term| segments.is_dynamic(&term.name)) {
+                    dynamic.insert(flag.clone());
+                }
                 if let Some((list, seen)) = groups.entry(segments) {
                     list.extend(terms.iter().filter(|term| seen.insert(*term)));
                 }
             }
-            groups
+            let grouped = groups
                 .into_list()
                 .into_iter()
                 .map(|(segments, (list, _))| {
@@ -266,7 +288,8 @@ impl FlagSetState {
                         list.into_iter().cloned().collect(),
                     )
                 })
-                .collect()
+                .collect();
+            Gathered { grouped, dynamic }
         })
     }
 
