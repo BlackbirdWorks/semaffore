@@ -50,9 +50,61 @@ fn mutate(doc: &mut Value, op: &str, path: &[Value], value: &Value) {
     }
 }
 
+/// semaphore's flat breaker keys and the keys of the `breaker` object that stand for them here: the one difference in
+/// key names between the two. A document of the corpus is rewritten with it before it is read, and the paths of a
+/// refusal are mapped back.
+const BREAKER_KEYS: [(&str, &str); 3] = [
+    ("breakerFailures", "failures"),
+    ("breakerCooldown", "cooldown"),
+    ("noBreaker", "enabled"),
+];
+
+/// Is anything rewritten?
+fn renamed(doc: &mut Value) -> bool {
+    let path = ["segments", "resolver", "default"];
+    let Some(tuning) = path
+        .iter()
+        .try_fold(doc, |node, key| step(node, &Value::from(*key)))
+        .and_then(Value::as_mapping_mut)
+    else {
+        return false;
+    };
+    let mut breaker = yaml_serde::Mapping::new();
+    for (old, new) in BREAKER_KEYS {
+        let Some(value) = tuning.remove(old) else {
+            continue;
+        };
+        // `noBreaker` says the opposite of `enabled`; a value of another type stays and is refused as it was
+        let value = match value {
+            Value::Bool(off) if new == "enabled" => Value::Bool(!off),
+            value => value,
+        };
+        breaker.insert(Value::from(new), value);
+    }
+    if breaker.is_empty() {
+        return false;
+    }
+    tuning.insert(Value::from("breaker"), Value::Mapping(breaker));
+    true
+}
+
+fn go_key(path: String) -> String {
+    for (old, new) in BREAKER_KEYS {
+        if path == format!("segments.resolver.default.breaker.{new}") {
+            return format!("segments.resolver.default.{old}");
+        }
+    }
+    path
+}
+
 fn document(base: &Value, row: &Value) -> Option<String> {
-    if let Some(doc) = row.get("doc").and_then(Value::as_str) {
-        return Some(doc.to_owned());
+    if let Some(text) = row.get("doc").and_then(Value::as_str) {
+        if let Ok(mut doc) = yaml_serde::from_str::<Value>(text)
+            && renamed(&mut doc)
+        {
+            return yaml_serde::to_string(&doc).ok();
+        }
+        return Some(text.to_owned());
     }
     let mut doc = base.clone();
     let op = row.get("op").and_then(Value::as_str).unwrap_or("");
@@ -73,6 +125,7 @@ fn document(base: &Value, row: &Value) -> Option<String> {
         }
         _ => {}
     }
+    renamed(&mut doc);
     yaml_serde::to_string(&doc).ok()
 }
 
@@ -167,6 +220,7 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
                 Ok(_) => (true, false),
                 Err(e) => (false, class(&e, &mut keys)),
             };
+            keys = keys.into_iter().map(go_key).collect();
             if out_of_scope {
                 continue;
             }

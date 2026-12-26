@@ -401,20 +401,42 @@ pub enum Normalize {
     TrimLower,
 }
 
-/// Circuit breaker tuning of the segment resolver.
+/// The circuit breaker of the lookup segments (`breaker`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct BreakerSettings {
+    /// `false` turns the breaker off; on when unset.
+    pub enabled: Option<bool>,
+    /// Consecutive failed lookups that open it, 1 or more.
+    pub failures: Option<i64>,
+    /// How long it stays open before one probe.
+    pub cooldown: Option<Duration>,
+}
+
+/// Tuning of the segment resolver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct SegmentTuning {
-    /// Cooldown.
-    pub breaker_cooldown: Option<Duration>,
-    /// Failures that open it, 1 or more.
-    pub breaker_failures: Option<i64>,
-    /// No breaker.
-    #[serde(default, deserialize_with = "crate::rules::null_default")]
-    pub no_breaker: bool,
+    /// The circuit breaker.
+    pub breaker: Option<BreakerSettings>,
+    /// Is semaphore's `breakerCooldown` written? It is removed, and refused.
+    #[serde(default, deserialize_with = "written")]
+    pub(crate) breaker_cooldown: bool,
+    /// Is semaphore's `breakerFailures` written? Removed as well.
+    #[serde(default, deserialize_with = "written")]
+    pub(crate) breaker_failures: bool,
+    /// Is semaphore's `noBreaker` written? Removed as well.
+    #[serde(default, deserialize_with = "written")]
+    pub(crate) no_breaker: bool,
     /// Normalisation.
     pub normalize: Option<Normalize>,
+}
+
+// a key that is written, whatever its value, `null` too
+fn written<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    Unread::deserialize(deserializer).map(|Unread| true)
 }
 
 /// The segment resolver.

@@ -798,12 +798,38 @@ fn segments(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
     let Some(resolver) = &section.resolver else {
         return;
     };
+    let tuning = resolver.default;
+    let removed = [
+        (
+            "breakerFailures",
+            "breaker.failures",
+            tuning.is_some_and(|d| d.breaker_failures),
+        ),
+        (
+            "breakerCooldown",
+            "breaker.cooldown",
+            tuning.is_some_and(|d| d.breaker_cooldown),
+        ),
+        (
+            "noBreaker",
+            "breaker.enabled: false",
+            tuning.is_some_and(|d| d.no_breaker),
+        ),
+    ];
+    for (key, new, written) in removed {
+        if written {
+            errs.push(invalid(
+                format!("segments.resolver.default.{key}"),
+                format!("this key is removed: write segments.resolver.default.{new}"),
+            ));
+        }
+    }
     let counts = [
         ("maxOverdue", resolver.max_overdue),
         ("maxIdBytes", resolver.max_id_bytes),
         (
-            "default.breakerFailures",
-            resolver.default.and_then(|d| d.breaker_failures),
+            "default.breaker.failures",
+            tuning.and_then(|d| d.breaker).and_then(|b| b.failures),
         ),
     ];
     for (key, value) in counts {
