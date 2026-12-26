@@ -90,6 +90,9 @@ struct Double {
     headed: Mutex<Vec<String>>,
     /// How many keys were asked for a description.
     heads: watch::Sender<u64>,
+    /// The reads that wait at `slow_prefix` now, and the most that did at once.
+    held_reads: std::sync::atomic::AtomicU64,
+    most_held: std::sync::atomic::AtomicU64,
     /// Every read of a key with this prefix waits for `slow_gate`.
     slow_prefix: Mutex<Option<&'static str>>,
     /// The listing of this prefix is refused by the request limit, of 7 a second.
@@ -146,6 +149,8 @@ impl Double {
             headed: Mutex::new(Vec::new()),
             heads: watch::channel(0).0,
             slow_prefix: Mutex::new(None),
+            held_reads: std::sync::atomic::AtomicU64::new(0),
+            most_held: std::sync::atomic::AtomicU64::new(0),
             throttled: Mutex::new(None),
             panic_read: Mutex::new(None),
             unseen_heads: AtomicBool::new(false),
@@ -389,10 +394,14 @@ impl Source for Double {
                 .unwrap_or_else(PoisonError::into_inner)
                 .is_some_and(|prefix| key.starts_with(prefix));
             if in_slow_prefix {
+                let held = self.held_reads.fetch_add(1, Ordering::SeqCst);
+                self.most_held
+                    .fetch_max(held.saturating_add(1), Ordering::SeqCst);
                 self.parked.send_modify(|n| *n = n.saturating_add(1));
                 if let Ok(permit) = self.slow_gate.acquire().await {
                     permit.forget();
                 }
+                self.held_reads.fetch_sub(1, Ordering::SeqCst);
             }
             let panics = self
                 .panic_read
@@ -9115,6 +9124,182 @@ async fn a_file_refused_for_its_key_does_not_block_its_name() {
             case.name
         );
         assert_eq!(invalid(&rig), ["c0/sets/y2.yaml"], "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// Twenty flag sets `s10` to `s29`, each a flag set file with its own key and its own flag file.
+fn twenty_sets() -> Arc<Double> {
+    let double = Double::new("name: s00\npublic: true\nflags:\n  - key: f.yaml\n", ONE);
+    double.files().remove("sets/x.yaml");
+    for n in 10..30 {
+        let set = format!("name: s{n}\napiKeys: [k{n}]\nflags:\n  - key: flags/{n}.yaml\n");
+        double.put(&format!("sets/{n}.yaml"), &set);
+        double.put(&format!("flags/{n}.yaml"), ONE);
+    }
+    double
+}
+
+/// The files of one pass are read with up to 8 readers, as semaphore reads them (`polling.DefaultConcurrency`): all 8
+/// are in flight together and never more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_reads_up_to_eight_files_at_once() {
+    struct Case {
+        name: &'static str,
+        /// The reads under this prefix are held.
+        held: &'static str,
+        /// The files are held on a pass after the start and not on the first.
+        later: bool,
+    }
+    let cases = [
+        Case {
+            name: "flag set files at the start",
+            held: "sets/",
+            later: false,
+        },
+        Case {
+            name: "flag files at the start",
+            held: "flags/",
+            later: false,
+        },
+        Case {
+            name: "flag set files of a later pass",
+            held: "sets/",
+            later: true,
+        },
+        Case {
+            name: "flag files of a later pass",
+            held: "flags/",
+            later: true,
+        },
+    ];
+    for case in cases {
+        let double = twenty_sets();
+        let hold = || {
+            *double
+                .slow_prefix
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(case.held);
+        };
+        if !case.later {
+            hold();
+        }
+        let reads = Arc::new(ManualWaiter::new());
+        let doubles = [Arc::clone(&double)];
+        let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
+        if case.later {
+            rig.passes(1).await;
+            hold();
+            // another length of each file is another version of it
+            for n in 10..30 {
+                let keys = [format!("sets/{n}.yaml"), format!("flags/{n}.yaml")];
+                for key in keys {
+                    let text = double.files().get(&key).cloned().unwrap_or_default();
+                    double.put(&key, &format!("{text}#\n"));
+                }
+            }
+            rig.schedule.tick();
+        }
+        let mut parked = double.parked.subscribe();
+        let all = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= 8))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(all, "{}: 8 reads are in flight together", case.name);
+        // one read ends at a time, each making room for one more
+        for released in 1..=12_u64 {
+            double.slow_gate.add_permits(1);
+            let next = released.saturating_add(8);
+            let more = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= next))
+                .await
+                .is_ok_and(|waited| waited.is_ok());
+            assert!(more, "{}: read {next}", case.name);
+        }
+        double.slow_gate.add_permits(8);
+        rig.passes(if case.later { 2 } else { 1 }).await;
+        assert_eq!(double.most_held.load(Ordering::SeqCst), 8, "{}", case.name);
+        assert_eq!(rig.registry.load().sets().count(), 20, "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// What a pass serves and tells does not depend on the order in which the reads of its files end.
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_at_once_give_the_results_of_one_at_a_time() {
+    struct Case {
+        name: &'static str,
+        /// The reads under this prefix end only after the others.
+        last: Option<&'static str>,
+    }
+    let cases = [
+        Case {
+            name: "as they come",
+            last: None,
+        },
+        Case {
+            name: "the winner of the key is read last",
+            last: Some("sets/10"),
+        },
+    ];
+    for case in cases {
+        let double = twenty_sets();
+        // 11 claims the key of 10, and 12 cannot be read
+        double.put(
+            "sets/11.yaml",
+            "name: s11\napiKeys: [k10]\nflags:\n  - key: flags/11.yaml\n",
+        );
+        double
+            .unreadable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push("sets/12.yaml");
+        *double
+            .slow_prefix
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = case.last;
+        let reads = Arc::new(ManualWaiter::new());
+        let doubles = [Arc::clone(&double)];
+        let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
+        if case.last.is_some() {
+            let mut parked = double.parked.subscribe();
+            let held = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= 1))
+                .await
+                .is_ok_and(|waited| waited.is_ok());
+            assert!(held, "{}: held", case.name);
+            double.slow_gate.add_permits(1);
+        }
+        rig.passes(1).await;
+        let report = rig.status.report();
+        let invalid: Vec<(String, String)> = report
+            .place
+            .invalid
+            .iter()
+            .map(|f| (f.file.clone(), f.reason.clone()))
+            .collect();
+        let served: Vec<String> = (10..30)
+            .map(|n| format!("s{n}"))
+            .filter(|name| rig.serves(name).is_some())
+            .collect();
+        let want: Vec<String> = (10..30)
+            .filter(|n| ![11, 12].contains(n))
+            .map(|n| format!("s{n}"))
+            .collect();
+        assert_eq!(served, want, "{}", case.name);
+        assert_eq!(
+            invalid,
+            [
+                (
+                    "c0/sets/11.yaml".to_owned(),
+                    "an API key is claimed by c0/sets/10.yaml, which comes first by its object key"
+                        .to_owned()
+                ),
+                (
+                    "c0/sets/12.yaml".to_owned(),
+                    "source failed: down".to_owned()
+                ),
+            ],
+            "{}",
+            case.name
+        );
         rig.stopped().await;
     }
 }

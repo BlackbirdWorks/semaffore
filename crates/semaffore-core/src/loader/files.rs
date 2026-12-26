@@ -103,12 +103,22 @@ impl Loader {
             keyed,
             under_keys,
         };
+        self.reads.asking(&ask.id, &self.status);
         let (outcome, read_under_keys) = if self.starting.on {
-            let request = fetch(source.as_ref(), info, limit);
-            (cut::until_bound(&self.status, request).await, under_keys)
+            match self.reads.take_ahead_at_start(&ask, &self.status).await {
+                Some(answer) => answer,
+                None => {
+                    let request = fetch(source.as_ref(), info, limit);
+                    (cut::until_bound(&self.status, request).await, under_keys)
+                }
+            }
         } else {
             self.reads.read(ask, source, &self.status).await
         };
+        // the source refused: nothing more is asked of it ahead of the pass
+        if matches!(outcome, Err(SourceError::Throttled)) {
+            self.reads.drop_ahead();
+        }
         match &outcome {
             Ok(_) => self.starting.read_answered(connection),
             Err(SourceError::StartCut) => self.starting.was_cut(ask_id),

@@ -565,6 +565,7 @@ impl Loader {
         self.public_names = self.public_names_of(&defs).await;
         self.forget_places(self.places_of(&defs));
         Box::pin(self.prefetch(&defs)).await;
+        self.queue_named(&defs);
         let live_sets = self.note_live(&defs);
         let mut names: BTreeMap<String, Option<ObjectId>> = BTreeMap::new();
         let mut twice: Vec<(String, InvalidFile)> = Vec::new();

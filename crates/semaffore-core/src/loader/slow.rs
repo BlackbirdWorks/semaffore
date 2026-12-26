@@ -1,6 +1,7 @@
 //! The bound of the wait of a pass for one object (semaphore `polling/bound.go`): a read that takes longer is left
 //! running, the pass goes on without the file and the next pass takes the answer, with no new request.
 
+use super::ahead::Ahead;
 use crate::{PassTrace, PollSettings};
 use std::collections::{BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
@@ -10,7 +11,7 @@ use std::time::Duration;
 
 use futures_util::FutureExt as _;
 use tokio::sync::Notify;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinError, JoinHandle};
 use tracing::Instrument as _;
 use tracing::instrument::WithSubscriber as _;
 
@@ -25,7 +26,8 @@ use crate::{
 /// The bounds of the wait (semaphore `minReadBound`, `maxReadBound`): the interval, kept between them.
 const MIN_BOUND: Duration = Duration::from_secs(5);
 const MAX_BOUND: Duration = Duration::from_secs(30);
-/// The reads of one loader that may run at once after their pass left them (semaphore `DefaultConcurrency`).
+/// The reads of one loader that may run at once (semaphore `DefaultConcurrency`, per source as its lane): the reads
+/// that a pass starts ahead and the ones that a pass left.
 const MAX_RUNNING: usize = 8;
 /// How many passes keep an answer that no pass asked for (semaphore `latePasses`).
 const LATE_PASSES: u8 = 4;
@@ -35,12 +37,14 @@ const ABANDONED: u8 = 1;
 const DONE: u8 = 2;
 
 type Outcome = Result<Object, SourceError>;
+type Joined = Result<Outcome, JoinError>;
 
 /// Held by the task of a read: it ends the count of a slow read also when the task is aborted or panics.
 struct Ending {
     state: Arc<AtomicU8>,
     status: Arc<Status>,
     woken: Arc<Notify>,
+    freed: Arc<Notify>,
     // the read answered with content
     good: Arc<AtomicBool>,
     starved: Arc<AtomicBool>,
@@ -48,7 +52,9 @@ struct Ending {
 
 impl Drop for Ending {
     fn drop(&mut self) {
-        if self.state.swap(DONE, Ordering::AcqRel) == ABANDONED {
+        let before = self.state.swap(DONE, Ordering::AcqRel);
+        self.freed.notify_one();
+        if before == ABANDONED {
             self.status.slow_read_ended();
             // semaphore `settle`: a failure wakes no pass, unless the last one left a read unstarted
             if self.good.load(Ordering::Acquire) || self.starved.load(Ordering::Acquire) {
@@ -59,6 +65,8 @@ impl Drop for Ending {
 }
 
 struct Flight {
+    /// Started ahead of the pass asking for it, and not asked for yet: it is waited for as a read that starts then.
+    ahead: bool,
     task: JoinHandle<Outcome>,
     state: Arc<AtomicU8>,
     good: Arc<AtomicBool>,
@@ -99,6 +107,10 @@ pub(super) struct Reads {
     limit: Duration,
     flights: HashMap<ObjectId, Flight>,
     woken: Arc<Notify>,
+    /// What the pass is going to ask for, read while a reader is free.
+    pub(super) ahead: Ahead,
+    // told when a read ends, so that the next in turn starts while the pass waits for another
+    freed: Arc<Notify>,
     // the pass left a read unstarted: every reader was busy
     starved: Arc<AtomicBool>,
     // the objects that were told to be slow
@@ -129,7 +141,8 @@ impl Reads {
 
     /// Whether a read of `id` that an earlier pass left still runs.
     pub(super) fn running(&self, id: &ObjectId) -> bool {
-        self.flights.get(id).is_some_and(|flight| !flight.ended())
+        let left = self.flights.get(id).filter(|flight| !flight.ahead);
+        left.is_some_and(|flight| !flight.ended())
     }
 
     /// The same bound for another loader.
@@ -149,7 +162,7 @@ impl Reads {
     pub(super) fn answered(&self, id: &ObjectId) -> bool {
         self.flights
             .get(id)
-            .is_some_and(|flight| flight.ended() && flight.good.load(Ordering::Acquire))
+            .is_some_and(|f| !f.ahead && f.ended() && f.good.load(Ordering::Acquire))
     }
 
     /// Asked by a pass for an object that it would answer from what it holds: whether a slow read of it has answered,
@@ -159,7 +172,7 @@ impl Reads {
         let Some(flight) = self.flights.get(id) else {
             return false;
         };
-        if !flight.ended() {
+        if flight.ahead || !flight.ended() {
             return false;
         }
         if flight.good.load(Ordering::Acquire) && (keyed || !flight.keyed) {
@@ -170,7 +183,8 @@ impl Reads {
     }
 
     /// The start of a pass.
-    pub(super) fn pass_began(&self) {
+    pub(super) fn pass_began(&mut self) {
+        self.drop_ahead();
         self.starved.store(false, Ordering::Release);
     }
 
@@ -184,45 +198,16 @@ impl Reads {
         });
     }
 
-    pub(super) async fn read(
-        &mut self,
-        ask: Ask<'_>,
-        source: Arc<dyn Source>,
-        status: &Arc<Status>,
-    ) -> (Outcome, bool) {
-        let under_keys = ask.under_keys;
-        let Some((waiter, bound)) = self.bound.clone() else {
-            return (
-                fetch(source.as_ref(), ask.info, ask.limit).await,
-                under_keys,
-            );
-        };
-        if let Some(flight) = self.flights.get(&ask.id) {
-            if !flight.ended() && flight.abandon(status) {
-                return (Err(SourceError::StillRunning(bound)), under_keys);
-            }
-            if let Some(mut flight) = self.flights.remove(&ask.id) {
-                let answer = (&mut flight.task).await;
-                // a failure that came late is not kept: the object is read again
-                if let Ok(Ok(object)) = answer
-                    && (ask.keyed || !flight.keyed)
-                {
-                    // the listing names another content than the late one: the next pass reads it at once
-                    let listed = &ask.info.version;
-                    if !listed.as_str().is_empty() && object.version != *listed {
-                        self.woken.notify_one();
-                    }
-                    self.tell_back(&ask.id);
-                    // marked by what it was read under, not by who names the object now
-                    return (Ok(object), flight.keyed);
-                }
-            }
-        }
-        let running = self.flights.values().filter(|f| !f.ended());
-        if running.count() >= MAX_RUNNING {
-            self.starved.store(true, Ordering::Release);
-            return (Err(SourceError::NotStarted), under_keys);
-        }
+    fn running_count(&self, ahead_too: bool) -> usize {
+        let running = self
+            .flights
+            .values()
+            .filter(|f| (ahead_too || !f.ahead) && !f.ended());
+        running.count()
+    }
+
+    /// Run one read on a task of its own.
+    fn start(&mut self, ask: &Ask<'_>, source: Arc<dyn Source>, status: &Arc<Status>) {
         let state = Arc::new(AtomicU8::new(RUNNING));
         let good = Arc::new(AtomicBool::new(false));
         let ending = Ending {
@@ -231,6 +216,7 @@ impl Reads {
             state: Arc::clone(&state),
             status: Arc::clone(status),
             woken: Arc::clone(&self.woken),
+            freed: Arc::clone(&self.freed),
         };
         let (info, limit, time_limit) = (ask.info.clone(), ask.limit, self.limit);
         let name = label(&ask.id);
@@ -255,23 +241,160 @@ impl Reads {
             .in_current_span()
             .with_current_subscriber(),
         );
-        // kept before the wait, so that a pass that is dropped here leaves it for the next one
-        let flight = self.flights.entry(ask.id.clone()).or_insert(Flight {
+        // kept before any wait, so that a pass that is dropped leaves it for the next one
+        let flight = Flight {
+            ahead: false,
             task,
             state,
             good,
-            keyed: under_keys,
+            keyed: ask.under_keys,
             unasked: 0,
-        });
+        };
+        self.flights.insert(ask.id.clone(), flight);
+    }
+
+    /// Nothing more is started ahead of the pass.
+    pub(super) fn drop_ahead(&mut self) {
+        self.ahead = Ahead::default();
+    }
+
+    /// The pass asks for `id` now.
+    pub(super) fn asking(&mut self, id: &ObjectId, status: &Arc<Status>) {
+        self.fill(status);
+        self.ahead.asked(id);
+    }
+
+    /// Start the reads in turn while a reader is free. Without a time bound per read nothing is read ahead.
+    fn fill(&mut self, status: &Arc<Status>) {
+        if self.bound.is_none() {
+            return;
+        }
+        while let Some((id, want)) = self.ahead.next() {
+            if self.flights.contains_key(&id) {
+                continue;
+            }
+            if self.running_count(true) >= MAX_RUNNING {
+                self.ahead.put_back(id, want);
+                return;
+            }
+            let ask = Ask {
+                id: id.clone(),
+                info: &want.info,
+                limit: want.limit,
+                keyed: want.keyed,
+                under_keys: want.under_keys,
+            };
+            self.start(&ask, Arc::clone(&want.source), status);
+            if let Some(flight) = self.flights.get_mut(&id) {
+                flight.ahead = true;
+            }
+        }
+    }
+
+    /// Wait for the read of `id`, and start the next in turn each time a read ends. None when there is no such read.
+    async fn wait_for(&mut self, id: &ObjectId, status: &Arc<Status>) -> Option<Joined> {
+        let freed = Arc::clone(&self.freed);
+        loop {
+            let flight = self.flights.get_mut(id)?;
+            tokio::select! {
+                biased;
+                answer = &mut flight.task => return Some(answer),
+                () = freed.notified() => {}
+            }
+            self.fill(status);
+        }
+    }
+
+    /// The answer of a read that was started ahead, for a pass of the start: it waits to the start deadline and not to
+    /// the bound of one read. None when `ask` has no such read that it may take.
+    pub(super) async fn take_ahead_at_start(
+        &mut self,
+        ask: &Ask<'_>,
+        status: &Arc<Status>,
+    ) -> Option<(Outcome, bool)> {
+        let flight = self.flights.get(&ask.id).filter(|f| f.ahead)?;
+        let under_keys = flight.keyed;
+        let answer = if under_keys && !ask.keyed {
+            None
+        } else {
+            let waited = async {
+                let joined = self.wait_for(&ask.id, status).await;
+                joined
+                    .and_then(Result::ok)
+                    .unwrap_or_else(|| Err(SourceError::failed("the read panicked")))
+            };
+            Some(super::cut::until_bound(status, waited).await)
+        };
+        if let Some(flight) = self.flights.remove(&ask.id) {
+            flight.task.abort();
+        }
+        answer.map(|answer| (answer, under_keys))
+    }
+
+    pub(super) async fn read(
+        &mut self,
+        ask: Ask<'_>,
+        source: Arc<dyn Source>,
+        status: &Arc<Status>,
+    ) -> (Outcome, bool) {
+        let under_keys = ask.under_keys;
+        let Some((waiter, bound)) = self.bound.clone() else {
+            return (
+                fetch(source.as_ref(), ask.info, ask.limit).await,
+                under_keys,
+            );
+        };
+        // a read that was started ahead under keys is not for an asker without: it is made again
+        if let Some(flight) = self.flights.get(&ask.id)
+            && flight.ahead
+            && flight.keyed
+            && !ask.keyed
+            && let Some(flight) = self.flights.remove(&ask.id)
+        {
+            flight.task.abort();
+        }
+        if let Some(flight) = self.flights.get(&ask.id).filter(|f| !f.ahead) {
+            if !flight.ended() && flight.abandon(status) {
+                return (Err(SourceError::StillRunning(bound)), under_keys);
+            }
+            if let Some(mut flight) = self.flights.remove(&ask.id) {
+                let answer = (&mut flight.task).await;
+                // a failure that came late is not kept: the object is read again
+                if let Ok(Ok(object)) = answer
+                    && (ask.keyed || !flight.keyed)
+                {
+                    // the listing names another content than the late one: the next pass reads it at once
+                    let listed = &ask.info.version;
+                    if !listed.as_str().is_empty() && object.version != *listed {
+                        self.woken.notify_one();
+                    }
+                    self.tell_back(&ask.id);
+                    // marked by what it was read under, not by who names the object now
+                    return (Ok(object), flight.keyed);
+                }
+            }
+        }
+        if !self.flights.contains_key(&ask.id) {
+            // the reads started ahead do not count here: the one that is asked for is the next of them in turn
+            if self.running_count(false) >= MAX_RUNNING {
+                self.starved.store(true, Ordering::Release);
+                return (Err(SourceError::NotStarted), under_keys);
+            }
+            self.start(&ask, source, status);
+        }
+        let Some(flight) = self.flights.get_mut(&ask.id) else {
+            return (Err(SourceError::NotStarted), under_keys);
+        };
+        flight.ahead = false;
         let read_under_keys = flight.keyed;
         let answer = tokio::select! {
             biased;
-            answer = &mut flight.task => Some(answer),
+            answer = self.wait_for(&ask.id, status) => answer,
             () = waiter.wait(bound) => None,
         };
         let answer = match answer {
-            Some(answer) => answer,
-            None if flight.abandon(status) => {
+            Some(answer) => Some(answer),
+            None if self.flights.get(&ask.id).is_some_and(|f| f.abandon(status)) => {
                 if self.told.insert(ask.id.clone()) {
                     tracing::warn!(
                         object = %label(&ask.id),
@@ -281,11 +404,13 @@ impl Reads {
                 }
                 return (Err(SourceError::StillRunning(bound)), under_keys);
             }
-            None => (&mut flight.task).await,
+            None => self.wait_for(&ask.id, status).await,
         };
         self.flights.remove(&ask.id);
         self.tell_back(&ask.id);
-        let answer = answer.unwrap_or_else(|_| Err(SourceError::failed("the read panicked")));
+        let answer = answer
+            .and_then(Result::ok)
+            .unwrap_or_else(|| Err(SourceError::failed("the read panicked")));
         (answer, read_under_keys)
     }
 

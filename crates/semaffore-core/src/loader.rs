@@ -16,6 +16,7 @@
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
 use crate::{CachedFlags, DatedBody, ObjectId, RebuiltSets, Refusal, ToldUnknown};
+mod ahead;
 mod build;
 mod check;
 pub use check::{Finding, Severity};
