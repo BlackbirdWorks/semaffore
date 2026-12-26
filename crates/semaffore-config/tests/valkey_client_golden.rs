@@ -1,0 +1,86 @@
+//! Replays what semaphore says of the `client` block of a Valkey connection (`tools/golden/valkey_client`): every name,
+//! spelling and shape of value that it accepts is accepted here, and every one that it refuses is refused.
+
+use semaffore_config::{Bootstrap, Overrides};
+use serde_json::Value;
+
+// used by the library and the other tests of this package
+use base64 as _;
+use jiff as _;
+use proptest as _;
+use serde as _;
+use thiserror as _;
+use url as _;
+use yaml_serde as _;
+
+const ROWS: &str = include_str!("golden/valkey_client.jsonl");
+
+/// Is the line of semaphore's refusal said here? The whole line without its class, or, when an option of the block is
+/// refused by name, the key and the hint, since the reason here may name the client library.
+fn said(told: &str, line: &str, by_name: bool) -> bool {
+    let line = line.strip_prefix("valkey client: ").unwrap_or(line);
+    let Some((path, reason)) = line.split_once(": invalid client setting: ") else {
+        return false;
+    };
+    let path = format!("connections.v.{path}");
+    let not_supported = told.contains(&format!("{path} ("));
+    match reason.strip_prefix("refused: ") {
+        Some(hint) => not_supported || told.contains(&format!("{path}: {hint}")),
+        // the second spelling of an option that is refused by name: the first line holds the refusal
+        None if by_name && reason.starts_with("names the same field as") => true,
+        None => told.contains(&format!("{path}: {reason}")),
+    }
+}
+
+fn agrees(told: Option<&str>, go: &str) -> bool {
+    let Some(told) = told else {
+        return go.is_empty();
+    };
+    if go.is_empty() {
+        return false;
+    }
+    // these two are refused in any block of YAML before the block is looked at
+    if told.contains("empty list entry") || told.contains("a key is not a string") {
+        return true;
+    }
+    // semaphore's loader refuses it before the block is read, in other words than these
+    if go.starts_with("bootstrap: ") {
+        return told.contains("connections.v.client");
+    }
+    let by_name = go.contains(": refused: ");
+    (by_name || told.matches("connections.v.client.").count() == go.lines().count())
+        && go.lines().all(|line| said(told, line, by_name))
+}
+
+#[test]
+fn the_client_block_is_read_as_semaphore_reads_it() {
+    let rows: Vec<Value> = ROWS
+        .lines()
+        .skip(1)
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    assert_eq!(rows.len(), ROWS.lines().count().saturating_sub(1));
+    assert!(rows.len() > 1000, "{}", rows.len());
+    let differences: Vec<String> = rows
+        .iter()
+        .filter_map(|row| {
+            let client = row.get("client")?.as_str()?;
+            let go = row.get("go")?.as_str()?;
+            let text = format!(
+                "version: 2\nconnections:\n  v: {{type: valkey, addresses: ['h:1'], client: {client}}}\n  f: {{type: file, path: .}}\nflagSets:\n  sources:\n    - {{connection: f, prefix: src/}}\n"
+            );
+            let told = Bootstrap::from_yaml_with(&text, &Overrides::default())
+                .err()
+                .map(|error| error.to_string());
+            (!agrees(told.as_deref(), go))
+                .then(|| format!("{client}\n    go:   {go:?}\n    here: {told:?}"))
+        })
+        .collect();
+    assert!(
+        differences.is_empty(),
+        "{} of {} rows differ:\n{}",
+        differences.len(),
+        rows.len(),
+        differences.join("\n")
+    );
+}

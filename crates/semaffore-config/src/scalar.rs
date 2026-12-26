@@ -35,7 +35,7 @@ const UNITS: [(&str, u128); 8] = [
 ];
 
 /// Parse a Go duration string (`1m30s`, `.5s`, `+2h`) to nanoseconds.
-fn parse_nanos(text: &str) -> Result<u64, ScalarError> {
+pub fn parse_nanos(text: &str) -> Result<u64, ScalarError> {
     let mut rest = text.strip_prefix('+').unwrap_or(text);
     if rest == "0" {
         return Ok(0);

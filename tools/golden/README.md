@@ -249,3 +249,12 @@ vector fails the `vectors` job, except in what the recorders keep as recorded:
 
 The inputs of a row that a recorder reads from the recorded file (flag texts, request states) are cases, not answers: an
 edited one is recorded as a new case and fails only if its answer differs.
+
+## Valkey client block
+
+`valkey_client/main.go` walks the fields of `valkey.ClientOption` and records, for each spelling and each shape of value,
+what semaphore says of a connection with that `client` block (`bootstrap.Parse`, then `valkeydial.CheckClient`).
+`cargo test -p semaffore-config --test valkey_client_golden` replays the rows. Usage, inside a semaphore tree with the
+tool copied to `zz_golden/valkey_client`:
+
+    GOWORK=off go run ./zz_golden/valkey_client <commit of the tree> > <semaffore>/crates/semaffore-config/tests/golden/valkey_client.jsonl
