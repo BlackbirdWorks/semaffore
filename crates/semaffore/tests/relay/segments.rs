@@ -31,10 +31,18 @@ staff-only:
 ";
 
 async fn rig(store: &Arc<MemoryStore>) -> Rig {
+    rig_with(store, FLAGS).await
+}
+
+async fn rig_with(store: &Arc<MemoryStore>, flags: &str) -> Rig {
+    rig_of(store, flags, SEGMENTS).await
+}
+
+async fn rig_of(store: &Arc<MemoryStore>, flags: &str, segments: &str) -> Rig {
     let files = [
         ("flagsets/s.yaml", SET.to_owned()),
-        ("flags.yaml", FLAGS.to_owned()),
-        ("segs.yaml", SEGMENTS.to_owned()),
+        ("flags.yaml", flags.to_owned()),
+        ("segs.yaml", segments.to_owned()),
     ];
     let mut prepared = Rig::prepare(&files, "").await;
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
@@ -277,4 +285,136 @@ async fn a_rejected_dynamic_definition_is_told_without_its_name() {
         .collect();
     assert_eq!(lines.len(), 1, "{text}");
     assert!(!lines[0].contains("beta"), "{}", lines[0]);
+}
+
+const HOLD_FLAGS: &str = "
+short-and:
+  variations: {old: false, new: true}
+  targeting:
+    - {query: 'plan eq \"pro\" and targetingKey in segment(\"beta\")', variation: new}
+  defaultRule: {variation: old}
+  metadata: {owner: growth, semaphore_cacheable: true, gofeatureflag_cacheable: true}
+matched-or:
+  variations: {old: false, new: true}
+  targeting:
+    - {query: 'plan eq \"free\" or targetingKey in segment(\"beta\")', variation: new}
+  defaultRule: {variation: old}
+earlier-rule:
+  variations: {old: false, new: true}
+  targeting:
+    - {query: 'plan eq \"free\"', variation: new}
+    - {query: 'targetingKey in segment(\"beta\")', variation: old}
+  defaultRule: {variation: old}
+switched-off:
+  variations: {old: false, new: true}
+  disable: true
+  targeting:
+    - {query: 'targetingKey in segment(\"beta\")', variation: new}
+  defaultRule: {variation: old}
+static-not-reached:
+  variations: {old: false, new: true}
+  targeting:
+    - {query: 'plan eq \"pro\" and targetingKey in segment(\"staff\")', variation: new}
+  defaultRule: {variation: old}
+  metadata: {semaphore_cacheable: mine}
+";
+
+/// A flag that uses a segment whose members live in a store is never told to be cacheable, whether or not the
+/// evaluation reaches the segment, and the two keys that the flag wrote itself are dropped. A static segment follows
+/// the evaluation.
+#[tokio::test]
+async fn a_flag_with_a_dynamic_segment_is_never_cacheable() {
+    let store = Arc::new(MemoryStore::new());
+    let rig = Box::pin(rig_with(&store, HOLD_FLAGS)).await;
+    let context = json!({"targetingKey": "u1", "plan": "free"});
+    let cases = [
+        (
+            "short-and",
+            json!({"owner": "growth", "semaphore_defaultRule": true}),
+        ),
+        ("matched-or", Value::Null),
+        ("earlier-rule", Value::Null),
+        ("switched-off", Value::Null),
+        (
+            "static-not-reached",
+            json!({
+                "gofeatureflag_cacheable": true,
+                "semaphore_cacheable": true,
+                "semaphore_defaultRule": true,
+            }),
+        ),
+    ];
+    let bulk: Value = rig
+        .client
+        .post(rig.url("/ofrep/v1/evaluate/flags"))
+        .header("Content-Type", "application/json")
+        .body(json!({ "context": context }).to_string())
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .map(|text| serde_json::from_str(&text).unwrap())
+        .unwrap();
+    for (flag, want) in cases {
+        let got = single(&rig, flag, context.clone()).await;
+        assert_eq!(got["metadata"], want, "{flag}: {got}");
+        let item = bulk["flags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["key"] == flag)
+            .unwrap();
+        assert_eq!(
+            item["metadata"].get("gofeatureflag_cacheable"),
+            None,
+            "{flag}"
+        );
+        if flag == "short-and" {
+            assert_eq!(item["metadata"], want, "{flag}: {item}");
+        }
+    }
+}
+
+/// `company.id` behind a plain `company` is a missing subject for a static, a lookup and a snapshot segment: the rest
+/// of the rule decides (semaphore `rules/parser/compiled.go`).
+#[tokio::test]
+async fn a_segment_term_behind_a_value_that_is_not_an_object_is_not_a_member() {
+    let segments = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: staff, members: [carol]}\n  - {name: beta, connection: mem, mode: lookup}\n  - {name: snap, connection: mem}\n";
+    let flags = ["staff", "beta", "snap"]
+        .into_iter()
+        .map(|name| {
+            format!(
+                "{name}-or:
+  variations: {{a: A, b: B}}
+  targeting:
+    - {{query: 'company.id in segment(\"{name}\") or plan eq \"pro\"', variation: a}}
+  defaultRule: {{variation: b}}
+{name}-not:
+  variations: {{a: A, b: B}}
+  targeting:
+    - {{query: '{{\"!\":[{{\"inSegment\":[{{\"var\":\"company.id\"}},\"{name}\"]}}]}}', variation: a}}
+  defaultRule: {{variation: b}}
+"
+            )
+        })
+        .collect::<Vec<_>>()
+        .concat();
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(
+        &default_key("", "snap", semaffore_config::Layout::Set),
+        &["acme"],
+    );
+    let rig = Box::pin(rig_of(&store, &flags, segments)).await;
+    for name in ["staff", "beta", "snap"] {
+        for flag in [format!("{name}-or"), format!("{name}-not")] {
+            let got = single(
+                &rig,
+                &flag,
+                json!({"targetingKey": "u", "plan": "pro", "company": "acme"}),
+            )
+            .await;
+            assert_eq!(got["variant"], "a", "{flag}: {got}");
+        }
+    }
 }

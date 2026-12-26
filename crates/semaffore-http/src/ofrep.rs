@@ -17,7 +17,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::Response;
 use http_body_util::LengthLimitError;
 use percent_encoding::percent_decode_str;
-use semaffore_eval::{Context, ErrorCode, Outcome, Reason};
+use semaffore_eval::{Context, ErrorCode, NoKey, Outcome, Reason};
 use semaffore_rules::num::{float_to_int, is_integral};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
@@ -97,19 +97,24 @@ impl Serialize for Added<'_> {
 /// The `metadata` object of an answer: the scalar entries of the flag, borrowed, and the entries of the relay, which
 /// replace a flag entry of the same name. Both are written in the order of the names, as one map would hold them.
 struct Metadata<'a> {
-    /// `None` for a failed evaluation.
-    held: Option<&'a Map<String, Value>>,
+    /// The metadata of the flag.
+    held: &'a Map<String, Value>,
     /// The entries of the relay, by the place of their name in [`ADDED`].
     added: [Option<Added<'a>>; 5],
+    /// The flag uses a dynamic segment: the cacheable keys it wrote itself are dropped (semaphore
+    /// `dropCacheableKeys`).
+    drop_cacheable: bool,
 }
 
 impl Metadata<'_> {
     fn held(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.held
-            .into_iter()
-            .flatten()
+            .iter()
             .filter(|(_, v)| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)))
             .map(|(name, value)| (name.as_str(), value))
+            .filter(|(name, _)| {
+                !(self.drop_cacheable && [CACHEABLE, LEGACY_CACHEABLE].contains(name))
+            })
     }
 
     fn is_empty(&self) -> bool {
@@ -428,8 +433,11 @@ fn describe_evaluation(span: &mut Child, flag_key: &str, outcome: &Outcome<'_>) 
     span.set("flagEvaluation.cacheable", Attr::Bool(outcome.cacheable));
 }
 
-fn details(code: Option<ErrorCode>, key: &str) -> String {
-    if code == Some(ErrorCode::TargetingKeyMissing) {
+/// semaphore `EvaluationErrorDetails`.
+fn details(outcome: &Outcome<'_>, key: &str) -> String {
+    if outcome.no_key == Some(NoKey::EmptyValue) {
+        "Error: Empty bucketing key".to_owned()
+    } else if outcome.error_code == Some(ErrorCode::TargetingKeyMissing) {
         "Error: Empty targeting key".to_owned()
     } else {
         format!("Error while evaluating the flag: {key}")
@@ -556,12 +564,13 @@ pub async fn evaluate_one(
         );
     }
     let metadata = Metadata {
-        held: Some(outcome.metadata),
+        held: outcome.metadata,
         added: added(
             &outcome,
             state.settings.disable_semaphore_metadata,
             outcome.cacheable,
         ),
+        drop_cacheable: outcome.dynamic_segment,
     };
     let value = if outcome.reason == Reason::Disabled {
         None
@@ -628,17 +637,12 @@ fn config_target(state: &AppState, uri: &axum::http::Uri) -> Option<configsync::
 /// One flag of a bulk answer.
 fn item<'a>(key: &'a str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Item<'a> {
     let failed = outcome.reason == Reason::Error;
-    // a bulk item does not say that it may be cached; a failed one has no metadata at all
-    let metadata = if failed {
-        Metadata {
-            held: None,
-            added: [None; 5],
-        }
-    } else {
-        Metadata {
-            held: Some(outcome.metadata),
-            added: added(outcome, legacy_only, false),
-        }
+    // a bulk item does not say that it may be cached. A failed one keeps the metadata of its flag (semaphore
+    // `failedAnswer`); `added` has nothing to add to it: no rule name, reason or segment status
+    let metadata = Metadata {
+        held: outcome.metadata,
+        added: added(outcome, legacy_only, false),
+        drop_cacheable: outcome.dynamic_segment,
     };
     Item {
         key,
@@ -655,7 +659,7 @@ fn item<'a>(key: &'a str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Item<'
         variant: if failed { "" } else { &outcome.variation },
         metadata,
         error_code: failed.then(|| error_code(outcome)),
-        error_details: failed.then(|| details(outcome.error_code, key)),
+        error_details: failed.then(|| details(outcome, key)),
     }
 }
 

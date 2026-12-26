@@ -532,6 +532,44 @@ impl AsyncWrite for Wire {
     }
 }
 
+/// The age, from its accept, at which a connection that has sent no request no longer holds a stop: `net/http`
+/// `Shutdown` closes such a connection as idle (`closeIdleConns`, Go issue 22682), a silent one and one in its
+/// handshake alike.
+const UNASKED_AT_STOP: Duration = Duration::from_secs(5);
+
+/// Resolves once the connection accepted at `since` is [`UNASKED_AT_STOP`] old.
+async fn unasked_too_long(since: tokio::time::Instant) {
+    if let Some(due) = since.checked_add(UNASKED_AT_STOP) {
+        tokio::time::sleep_until(due).await;
+    }
+}
+
+/// Resolves once the listener stops; one that is gone has stopped too.
+async fn stopped(drained: &mut watch::Receiver<bool>) {
+    let _ = drained.wait_for(|done| *done).await;
+}
+
+/// Resolves at once for a connection that is closed as soon as the listener stops (`since` is `None`). Else it waits
+/// for the first request of the connection, or until it has had [`UNASKED_AT_STOP`] to send one.
+async fn may_close(requests: &Requests, since: Option<tokio::time::Instant>) {
+    let Some(since) = since else {
+        return;
+    };
+    let asked = async {
+        loop {
+            let changed = requests.changed.notified();
+            if requests.begun.load(Ordering::Acquire) > 0 {
+                return;
+            }
+            changed.await;
+        }
+    };
+    tokio::select! {
+        () = asked => {}
+        () = unasked_too_long(since) => {}
+    }
+}
+
 /// The handshake, with the configuration that the `ClientHello` picks.
 async fn secure(negotiation: &Negotiation, io: Prefixed<Wire>) -> std::io::Result<Secured> {
     let hello = LazyConfigAcceptor::new(Acceptor::default(), io).await?;
@@ -545,7 +583,13 @@ enum Handshake {
 }
 
 impl Entry {
-    async fn accept(&self, mut stream: TcpStream, slot: Slot, shared: bool) -> Handshake {
+    async fn accept(
+        &self,
+        mut stream: TcpStream,
+        slot: Slot,
+        shared: bool,
+        (mut drained, since): (watch::Receiver<bool>, tokio::time::Instant),
+    ) -> Handshake {
         let Slot { _place, evicted } = slot;
         let handshake = tokio::time::timeout(self.timeout, async {
             let Ok((http, seen)) = speaks_http(&mut stream).await else {
@@ -566,6 +610,11 @@ impl Entry {
             // the listener that stops drops the senders, which is no eviction
             Ok(()) = evicted => None,
             outcome = handshake => outcome.ok(),
+            // nothing failed: the relay stops
+            () = async {
+                stopped(&mut drained).await;
+                unasked_too_long(since).await;
+            } => return Handshake::Failed,
         };
         match outcome {
             Some(Handshake::Done(tls)) => Handshake::Done(tls),
@@ -982,11 +1031,14 @@ async fn connection<S>(
                 stream: Wire::new(stream, shared),
                 peer,
                 h2: None,
+                unasked_since: None,
             };
             run(speaks, conn, service, served).await;
         }
         Some((entry, slot)) => {
-            let handshake = entry.accept(stream, slot, shared).await;
+            let since = tokio::time::Instant::now();
+            let stop = (served.drained.clone(), since);
+            let handshake = entry.accept(stream, slot, shared, stop).await;
             let Handshake::Done(tls) = handshake else {
                 return;
             };
@@ -996,6 +1048,8 @@ async fn connection<S>(
                 stream: *tls,
                 peer,
                 h2: Some(h2),
+                // `net/http` hands an HTTP/2 connection to a server that says GOAWAY at once
+                unasked_since: (!h2).then_some(since),
             };
             run(speaks, conn, service, served).await;
         }
@@ -2125,6 +2179,8 @@ struct Conn<I> {
     stream: I,
     peer: SocketAddr,
     h2: Option<bool>,
+    /// The accept of a connection that a stop gives time to send its first request (TLS over HTTP/1.1).
+    unasked_since: Option<tokio::time::Instant>,
 }
 
 /// What every accepted connection of a listener shares.
@@ -2226,13 +2282,26 @@ async fn close_or_take(
     unread
 }
 
+/// Keep a weak handle of a shared socket, for the listener to close a connection that was handed over.
+fn remember_socket(requests: &Requests, stream: &impl Socket) {
+    if let Some(socket) = stream.shared() {
+        // nothing else sets it
+        let _ = requests.socket.set(Arc::downgrade(socket));
+    }
+}
+
 async fn run<I, S>(speaks: Speaks, conn: Conn<I>, service: S, served: Served)
 where
     I: AsyncRead + AsyncWrite + Socket + Unpin + Send + 'static,
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
-    let Conn { stream, peer, h2 } = conn;
+    let Conn {
+        stream,
+        peer,
+        h2,
+        unasked_since,
+    } = conn;
     let Served {
         requests: active,
         limits,
@@ -2240,10 +2309,7 @@ where
     } = served;
     // `h2` is settled only by a TLS handshake
     let tls = h2.is_some();
-    if let Some(socket) = stream.shared() {
-        // nothing else sets it
-        let _ = active.socket.set(Arc::downgrade(socket));
-    }
+    remember_socket(&active, &stream);
     let io = TokioIo::new(Guarded::new(stream, Arc::clone(&active), limits, h2));
     let requests = Arc::clone(&active);
     let hyper_service = service_fn(move |request: hyper::Request<Incoming>| {
@@ -2304,6 +2370,7 @@ where
         requests: &requests,
         drained,
         idle: limits.idle,
+        unasked_since,
     };
     match (speaks, limits.stream_write.is_some()) {
         (Speaks::Http1, true) => {
@@ -2339,6 +2406,7 @@ struct Ends<'a> {
     requests: &'a Requests,
     drained: watch::Receiver<bool>,
     idle: Duration,
+    unasked_since: Option<tokio::time::Instant>,
 }
 
 /// Run `connection` to its end; `stop` asks it to finish the requests in flight and take no more.
@@ -2351,12 +2419,19 @@ where
         requests,
         mut drained,
         idle,
+        unasked_since,
     } = ends;
     tokio::select! {
         ended = connection.as_mut() => log_end(ended),
-        () = async { let _ = drained.wait_for(|done| *done).await; } => {
-            stop(connection.as_mut());
-            log_end(connection.as_mut().await);
+        () = stopped(&mut drained) => {
+            tokio::select! {
+                biased;
+                () = may_close(requests, unasked_since) => {
+                    stop(connection.as_mut());
+                    log_end(connection.as_mut().await);
+                }
+                ended = connection.as_mut() => log_end(ended),
+            }
         }
         () = idle_h2(requests, idle) => {
             // the GOAWAY first, so a request sent at this moment is not lost; then a client that does not leave

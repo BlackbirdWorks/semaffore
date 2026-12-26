@@ -3830,3 +3830,20 @@ fn check_names_no_key_below_a_value_of_a_json_flag_file() {
         ran.err
     );
 }
+
+#[test]
+fn check_reports_a_broken_segment_query_of_a_scheduled_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let flag = "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n  scheduledRollout:\n    - date: 2030-01-01T00:00:00Z\n      targeting:\n        - {name: vip, query: 'plan eqq \"pro\" and targetingKey in segment(\"beta\")', variation: b}\n";
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write(dir.path(), "flagsets/a.yaml", &set(PUBLIC, "flags/a.yaml"));
+    write(dir.path(), "flags/a.yaml", flag);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    assert_eq!(ran.code, Some(1), "{}", ran.err);
+    assert!(
+        ran.err.contains("f.scheduledRollout[0]: invalid query"),
+        "{}",
+        ran.err
+    );
+}
