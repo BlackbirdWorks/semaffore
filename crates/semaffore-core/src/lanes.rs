@@ -606,13 +606,18 @@ fn holders<'a>(served: impl Iterator<Item = &'a LaneEntry>) -> BTreeMap<Claim, H
 /// semaphore `maxWaiting`.
 const MAX_WAITING: usize = 10;
 
-/// The claim of a `flags` block that has not answered: its keys are its own already. A read that the start bound cut
-/// claims nothing, as semaphore, whose claims come with what a lane offers.
+/// The claim of a `flags` block that has not answered: its keys are its own already. A first pass that panicked or was
+/// abandoned offered nothing, so it has not answered either. A read that the start bound cut claims nothing, as
+/// semaphore, whose claims come with what a lane offers.
 fn unanswered_block(slots: &Slots) -> Option<LaneEntry> {
     let mut places = slots.order.iter().zip(&slots.outs);
     places.find_map(|((key, _), out)| match key {
         LaneKey::Default(block)
-            if out.is_none() && slots.cut.is_none() && !block.api_keys.is_empty() =>
+            if out
+                .as_ref()
+                .is_none_or(|out| out.unread && out.entries.is_empty())
+                && slots.cut.is_none()
+                && !block.api_keys.is_empty() =>
         {
             Some(LaneEntry::claim("default", &block.api_keys))
         }
@@ -1378,18 +1383,14 @@ impl Gather {
                     }
                 }
                 (Some(_), None) => {}
-                // no key is left for what is held: it goes, and the keys of the block stay its own until the lane
-                // that replaces this one answers
-                (None, Some(out)) => {
+                // no key is left for what is held: it goes, and the block has not answered. Its keys stay its own
+                // until the lane that replaces this one answers; a removed block's place goes with the reshape
+                (None, _) => {
                     if let Some(block) = default.filter(|block| !block.api_keys.is_empty()) {
-                        out.entries = vec![Arc::new(LaneEntry::claim("default", &block.api_keys))];
                         *key = LaneKey::Default(block.clone());
-                    } else {
-                        *slot = None;
                     }
+                    *slot = None;
                 }
-                // the place itself goes with the reshape that follows
-                (None, _) => *slot = None,
             }
         }
         self.store(slots, None);

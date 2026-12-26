@@ -5390,23 +5390,77 @@ async fn a_key_that_waits_for_the_block_is_answered_by_no_flag_set_file() {
     }
 }
 
+/// A reload that replaces every key of the `flags` block leaves the block unanswered until its new read ends: `/readyz`
+/// does not report it as read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_that_lost_every_key_has_not_answered() {
+    let double = Double::new(SET, ONE);
+    double.put("d/old.yaml", TWO);
+    let block = |key: &str, file: &str| one_place(&[key], Some(file), None).default_set;
+    let first = block(SERVED_KEY, "d/old.yaml");
+    let rig = Rig::start_from(&[Arc::clone(&double)], &[], None, first);
+    let flags = || {
+        let snapshot = rig.registry.load();
+        snapshot
+            .resolve(&decoded(SERVED_KEY))
+            .map(|set| set.flags.len())
+    };
+    rig.tick_until("start", || flags() == Some(2)).await;
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+
+    *double
+        .slow_prefix
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("d/");
+    double.put("d/new.yaml", TWO);
+    rig.sources.0.send_replace(ReloadedPlaces {
+        set_sources: Vec::new(),
+        default_set: block(OTHER_KEY, "d/new.yaml"),
+    });
+    double.parked().await;
+    assert_eq!(flags(), None, "the removed key");
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+
+    double.slow_gate.add_permits(8);
+    rig.tick_until("read", || {
+        rig.status.readiness() == Readiness::Ready("serving")
+    })
+    .await;
+    rig.stopped().await;
+}
+
 /// The keys of a `flags` block that a reload added and that has not answered yet are its own already: a flag set file
-/// that names one of them does not answer it while the first read of the block hangs.
+/// that names one of them does not answer it while the first read of the block hangs, nor after that pass was abandoned
+/// or panicked.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_key_of_a_block_that_has_not_answered_is_answered_by_no_flag_set_file() {
     struct Case {
         name: &'static str,
         /// The keys of the block of each reload, in turn; the last names the key of the flag set file.
         reloads: &'static [&'static [&'static str]],
+        /// How the first pass of the last definition fails; none while it still reads.
+        fault: Option<Fault>,
     }
     let cases = [
         Case {
             name: "a reload adds the block",
             reloads: &[&[SERVED_KEY, OTHER_KEY]],
+            fault: None,
         },
         Case {
             name: "the block is defined again before it answered",
             reloads: &[&[SERVED_KEY], &[SERVED_KEY, OTHER_KEY]],
+            fault: None,
+        },
+        Case {
+            name: "the first pass of the added block panics",
+            reloads: &[&[SERVED_KEY, OTHER_KEY]],
+            fault: Some(Fault::Panic),
+        },
+        Case {
+            name: "the first pass of the added block is abandoned",
+            reloads: &[&[SERVED_KEY, OTHER_KEY]],
+            fault: Some(Fault::Bound),
         },
     ];
     for case in cases {
@@ -5432,6 +5486,12 @@ async fn a_key_of_a_block_that_has_not_answered_is_answered_by_no_flag_set_file(
         for (turn, keys) in case.reloads.iter().enumerate() {
             let file = format!("d/{turn}.yaml");
             double.put(&file, TWO);
+            if matches!(case.fault, Some(Fault::Panic)) {
+                *double
+                    .panic_read
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some("d/0.yaml");
+            }
             rig.sources.0.send_replace(ReloadedPlaces {
                 set_sources: vec![source_of(0)],
                 default_set: one_place(keys, Some(&file), None).default_set,
@@ -5449,6 +5509,23 @@ async fn a_key_of_a_block_that_has_not_answered_is_answered_by_no_flag_set_file(
             })
             .await;
             assert!(reads, "{}: {file} was not read", case.name);
+        }
+        if let Some(fault) = case.fault {
+            // the first permit ends the slow read, the second the one that panics
+            if matches!(fault, Fault::Panic) {
+                double.slow_gate.add_permits(2);
+            }
+            // the lane reads the file again only once its failed pass was merged
+            let again = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+                if matches!(fault, Fault::Bound) {
+                    rig.bound.tick();
+                }
+                rig.schedule.tick();
+                let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
+                asked.iter().filter(|key| *key == "d/0.yaml").count() > 1
+            })
+            .await;
+            assert!(again, "{}: no second pass", case.name);
         }
         assert_eq!(
             flags(),
