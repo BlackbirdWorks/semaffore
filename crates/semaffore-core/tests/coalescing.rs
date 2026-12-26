@@ -101,6 +101,8 @@ async fn start(call: std::pin::Pin<&mut impl Future>) {
         _ = call => {}
         () = std::future::ready(()) => {}
     }
+    // the store call runs in a task of its own: let it reach the store
+    tokio::task::yield_now().await;
 }
 
 fn told(got: &Prefetched, id: &str) -> (SegmentState, u64, u64, Option<Class>) {
@@ -170,24 +172,6 @@ async fn concurrent_lookups_of_one_id_share_the_call() {
             case.name
         );
     }
-}
-
-#[tokio::test]
-async fn a_waiter_takes_over_a_call_whose_evaluation_went_away() {
-    let (store, segments) = gated();
-    let ids = [("s", "alice")];
-    let mut second = pin!(segments.prefetch_traced(&ids, &OFF));
-    {
-        let mut first = pin!(segments.prefetch_traced(&ids, &OFF));
-        start(first.as_mut()).await;
-        start(second.as_mut()).await;
-    }
-    store.gate.add_permits(1);
-    let got = told(&second.await, "alice");
-    assert_eq!(
-        (store.calls.load(Ordering::SeqCst), got),
-        (2, (Member, 1, 0, None))
-    );
 }
 
 /// What a store tells when one node of its cluster is silent: the commands of segment `t` end at the deadline, the

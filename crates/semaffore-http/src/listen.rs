@@ -3,7 +3,7 @@
 //! Go to Rust map: `Server.serve` / `Server.ServeTLS` of `net/http` as `internal/relay/api` `serve` sets them up.
 
 use crate::tls::Negotiation;
-use crate::{BodyRead, OverTls};
+use crate::{BodyRead, CloseUnread, OverTls, Unread};
 use std::cell::Cell;
 use std::collections::VecDeque;
 use std::convert::Infallible;
@@ -1254,8 +1254,11 @@ struct Cut;
 /// Past the limit a read fails and the handler answers for it, as in semaphore, where `ReadTimeout` of `net/http` fails
 /// the read of the handler and leaves the answer to it. A handler that reads nothing is not touched by the limit.
 struct Watched {
-    inner: Incoming,
-    done: Arc<AtomicBool>,
+    /// `None` only once dropped.
+    inner: Option<Incoming>,
+    body: BodyRead,
+    /// Takes what is left of a body dropped before its end back to its connection.
+    back: Option<oneshot::Sender<Incoming>>,
     until: Deadline,
     /// A read failed at the limit.
     late: Arc<AtomicBool>,
@@ -1277,14 +1280,17 @@ impl Body for Watched {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
-        let late = !self.inner.is_end_stream() && self.until.passed();
-        let polled = if late {
-            Poll::Pending
-        } else {
-            Pin::new(&mut self.inner).poll_frame(cx)
+        let ended = self.is_end_stream();
+        let late = !ended && self.until.passed();
+        if !late {
+            self.body.0.polled.store(true, Ordering::Release);
+        }
+        let polled = match self.inner.as_mut() {
+            Some(inner) if !late => Pin::new(inner).poll_frame(cx),
+            _ => Poll::Pending,
         };
-        if matches!(polled, Poll::Ready(None)) || self.inner.is_end_stream() {
-            self.done.store(true, Ordering::Release);
+        if matches!(polled, Poll::Ready(None)) || self.is_end_stream() {
+            self.body.0.done.store(true, Ordering::Release);
         }
         if polled.is_pending() && (late || self.until.poll_passed(cx)) {
             self.late.store(true, Ordering::Release);
@@ -1294,32 +1300,57 @@ impl Body for Watched {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.inner.is_end_stream()
+        self.inner.as_ref().is_none_or(Body::is_end_stream)
     }
 
     fn size_hint(&self) -> hyper::body::SizeHint {
-        self.inner.size_hint()
+        self.inner
+            .as_ref()
+            .map_or_else(Default::default, Body::size_hint)
+    }
+}
+
+impl Drop for Watched {
+    fn drop(&mut self) {
+        if !self.body.done()
+            && let (Some(back), Some(inner)) = (self.back.take(), self.inner.take())
+        {
+            // no one waits for it when the request was dropped with its connection
+            let _ = back.send(inner);
+        }
     }
 }
 
 /// The request with its body under the read limit that ends at `until`, [`BodyRead`] in its extensions, and the flag
-/// that a read failed at the limit.
+/// that a read failed at the limit. Over HTTP/1.1, whose answers take what is left of a body, one dropped before its
+/// end comes back through the receiver; a request without a body makes no channel.
 fn watched(
     request: hyper::Request<Incoming>,
     until: tokio::time::Instant,
-) -> (Request, Arc<AtomicBool>) {
-    let done = Arc::new(AtomicBool::new(request.body().is_end_stream()));
+) -> (
+    Request,
+    Arc<AtomicBool>,
+    Option<oneshot::Receiver<Incoming>>,
+) {
+    let (back, left) = (request.version() != Version::HTTP_2 && !request.body().is_end_stream())
+        .then(oneshot::channel)
+        .unzip();
+    let read = BodyRead(Arc::new(Unread {
+        done: AtomicBool::new(request.body().is_end_stream()),
+        polled: AtomicBool::new(false),
+    }));
     let late = Arc::new(AtomicBool::new(false));
     let mut request = request.map(|body| {
         axum::body::Body::new(Watched {
-            inner: body,
-            done: Arc::clone(&done),
+            inner: Some(body),
+            body: read.clone(),
+            back,
             until: Deadline::new(until),
             late: Arc::clone(&late),
         })
     });
-    request.extensions_mut().insert(BodyRead(done));
-    (request, late)
+    request.extensions_mut().insert(read);
+    (request, late, left)
 }
 
 /// `Requests::write_until` of an answer that is [`Streamed`]: each write has its own limit.
@@ -1373,6 +1404,10 @@ struct Requests {
 }
 
 impl Requests {
+    fn left_unread(&self, unread: bool) {
+        self.unread_body.store(unread, Ordering::Release);
+    }
+
     fn new() -> Self {
         Self {
             active: AtomicUsize::new(0),
@@ -2208,8 +2243,80 @@ fn limit_of(
 /// its size.
 fn may_leave_body(declared: Option<u64>, status: StatusCode, read: Option<&BodyRead>) -> bool {
     declared != Some(0)
-        && (status == StatusCode::PAYLOAD_TOO_LARGE
-            || read.is_some_and(|BodyRead(done)| !done.load(Ordering::Acquire)))
+        && (status == StatusCode::PAYLOAD_TOO_LARGE || read.is_some_and(|read| !read.done()))
+}
+
+/// What `net/http` does before it sends an answer over HTTP/1.1 whose handler left some of the body
+/// (`chunkWriter.writeHeader`): takes up to [`UNREAD_BODY_TAKEN`] of it, so that the connection stays. `false`: the
+/// connection closes, and the answer says so.
+async fn taken(
+    declared: Option<u64>,
+    mut left: oneshot::Receiver<Incoming>,
+    until: tokio::time::Instant,
+) -> bool {
+    if declared.is_some_and(|bytes| usize::try_from(bytes).map_or(true, |b| b > UNREAD_BODY_TAKEN))
+    {
+        return false;
+    }
+    // nothing there: the handler kept the body
+    let Ok(mut left) = left.try_recv() else {
+        return false;
+    };
+    let rest = async {
+        let mut room = UNREAD_BODY_TAKEN;
+        while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut left).poll_frame(cx)).await
+        {
+            let Ok(frame) = frame else { return false };
+            let Some(less) = room.checked_sub(frame.data_ref().map_or(0, Bytes::len)) else {
+                return false;
+            };
+            room = less;
+        }
+        true
+    };
+    tokio::time::timeout_at(until, rest).await.unwrap_or(false)
+}
+
+/// Whether the client waits for `100 Continue` before it sends the body.
+fn expects_continue(headers: &axum::http::HeaderMap) -> bool {
+    headers
+        .get_all(header::EXPECT)
+        .iter()
+        .any(|value| value.as_bytes().eq_ignore_ascii_case(b"100-continue"))
+}
+
+/// Over HTTP/1.1, an answer to a request whose body is not read to its end either has the rest taken first or says
+/// `Connection: close`. Returns whether the connection may close with some of the body unread.
+async fn close_or_take(
+    response: &mut Response,
+    (declared, expects_continue, until): (Option<u64>, bool, tokio::time::Instant),
+    read: Option<&BodyRead>,
+    left: Option<oneshot::Receiver<Incoming>>,
+) -> bool {
+    let unread = may_leave_body(declared, response.status(), read);
+    let Some(read) = read else {
+        return unread;
+    };
+    // semaphore `CloseUnreadBody`
+    let refused = response.extensions().get::<CloseUnread>().is_some();
+    if declared == Some(0)
+        || response.headers().contains_key(header::CONNECTION)
+        || (read.done() && !refused)
+    {
+        return unread;
+    }
+    // a client that waits for `100 Continue` and whose body was never asked for was never told to send
+    if !refused
+        && (!expects_continue || read.polled())
+        && let Some(left) = left
+        && taken(declared, left, until).await
+    {
+        return false;
+    }
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    unread
 }
 
 /// Keep a weak handle of a shared socket, for the listener to close a connection that was handed over.
@@ -2257,7 +2364,8 @@ where
             let read_until = started.checked_add(read_left).unwrap_or(started);
             // `None` for a chunked body
             let declared = request.body().size_hint().exact();
-            let (mut request, late) = watched(request, read_until);
+            let expects_continue = expects_continue(request.headers());
+            let (mut request, late, left) = watched(request, read_until);
             let body_read = request.extensions().get::<BodyRead>().cloned();
             request.extensions_mut().insert(ConnectInfo(peer));
             if tls {
@@ -2284,11 +2392,9 @@ where
                     .insert(header::CONNECTION, HeaderValue::from_static("close"));
             }
             if !h2 {
-                let unread = may_leave_body(declared, response.status(), body_read.as_ref());
-                entered
-                    .connection
-                    .unread_body
-                    .store(unread, Ordering::Release);
+                let request = (declared, expects_continue, read_until);
+                let unread = close_or_take(&mut response, request, body_read.as_ref(), left).await;
+                entered.connection.left_unread(unread);
             }
             let limit = limit_of(&response, &entered.connection, &limits, until, h2);
             Ok::<_, Cut>(response.map(|body| Sent::new(body, entered, limit, h2)))
@@ -2379,6 +2485,15 @@ fn log_end<E: std::fmt::Display>(ended: Result<(), E>) {
 }
 
 impl BodyRead {
+    fn polled(&self) -> bool {
+        self.0.polled.load(Ordering::Acquire)
+    }
+
+    /// Whether the body was read to its end.
+    pub(crate) fn done(&self) -> bool {
+        self.0.done.load(Ordering::Acquire)
+    }
+
     /// Whether the read of a request body failed because its time was over.
     pub(crate) fn is_late(error: &(dyn std::error::Error + 'static)) -> bool {
         std::iter::successors(Some(error), |inner| inner.source())

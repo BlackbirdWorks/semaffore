@@ -1,5 +1,6 @@
 //! The store seen by the segment lookups: one round trip carries every command of an evaluation.
 
+use crate::trace::Attr;
 use std::collections::HashSet;
 
 use thiserror::Error;
@@ -164,6 +165,19 @@ impl StoreError {
     }
 }
 
+/// The client span of a call, which its caller may drop at the lookup bound: that is a timeout.
+struct Cut(crate::trace::Child, bool);
+
+impl Drop for Cut {
+    fn drop(&mut self) {
+        if !self.1 {
+            self.0
+                .set_with("error.type", || Attr::Str("timeout".to_owned()));
+            self.0.fail("the call timed out");
+        }
+    }
+}
+
 /// Why the check of one flag set's segments on a store did not pass (semaphore `Provider.Init`). It names a command,
 /// never a key, id or credential; [`InitError::log_text`] is the text of the log line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
@@ -305,11 +319,20 @@ pub trait Store: Send + Sync {
     ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
         Box::pin(async move {
             let refs: Vec<&Command> = commands.iter().collect();
-            let mut client = super::client_span(trace, self.span_names(), &refs);
+            let mut client = Cut(super::client_span(trace, self.span_names(), &refs), false);
             let reply = self.round_trip(commands).await;
+            client.1 = true;
             match &reply {
-                Ok(_) => client.ok(),
-                Err(error) if client.is_on() => client.fail(&error.to_string()),
+                Ok(_) => client.0.ok(),
+                Err(error) if client.0.is_on() => {
+                    let class = if error.class() == Class::Timeout {
+                        "timeout"
+                    } else {
+                        "store"
+                    };
+                    client.0.set("error.type", Attr::Str(class.to_owned()));
+                    client.0.fail(&error.to_string());
+                }
                 Err(_) => {}
             }
             reply
