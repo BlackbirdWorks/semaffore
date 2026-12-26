@@ -2204,7 +2204,10 @@ where
                 // a refusal does not read the body, and what is left of a large one is not taken either
                 let unread = declared != Some(0)
                     && (!response.status().is_success()
-                        || declared.is_none_or(|length| length > UNREAD_BODY_TAKEN as u64));
+                        || declared.is_none_or(|length| {
+                            usize::try_from(length)
+                                .map_or(true, |length| length > UNREAD_BODY_TAKEN)
+                        }));
                 entered
                     .connection
                     .unread_body
