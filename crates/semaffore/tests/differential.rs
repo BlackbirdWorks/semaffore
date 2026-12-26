@@ -30,6 +30,7 @@ const WRONG_B64: &str = "d3Jvbmcta2V5LWRpZmY=";
 const SECOND_B64: &str = "c2Vjb25kLWtleS1kaWZm";
 const THIRD_B64: &str = "dGhpcmQta2V5LWRpZmY=";
 const WORD_B64: &str = "dGVzdA==";
+const ADMIN_B64: &str = "YWRtaW4ta2V5LWRpZmY=";
 
 /// Headers that are not compared, one reason each. Everything else a client sees is compared.
 const IGNORED_HEADERS: &[(&str, &str)] = &[
@@ -402,7 +403,8 @@ fn lookup_set_key() -> String {
 // them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
     format!(
-        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  inProcessEvaluation: true\n  collector: {{maxBodySize: 4KiB, maxEvents: 3}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
+        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  inProcessEvaluation: true\n  collector: {{maxBodySize: 4KiB, maxEvents: 3}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\nauth: {{adminKeys: [{admin}]}}\n",
+        admin = decode(ADMIN_B64)
     )
 }
 
@@ -507,6 +509,13 @@ fn corpus() -> Vec<Case> {
     };
     let mut v =
         vec![
+        // an admin key is no key of a flag set (Go `wire_test.go`, "admin key")
+        case("auth/single-with-the-admin-key", "POST", &format!("{one}bool-flag"))
+            .key(&decode(ADMIN_B64))
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("auth/bulk-with-the-admin-key", "POST", bulk)
+            .key(&decode(ADMIN_B64))
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
         ev(
             "bool/match",
             "bool-flag",
@@ -1303,7 +1312,9 @@ async fn send(http: &reqwest::Client, base: &str, c: &Case, inm: Option<&str>) -
     if let Some(body) = &c.body {
         req = req.body(body.clone());
     }
-    let resp = req.send().await.unwrap();
+    // a request with no answer names itself: the address tells the relay, the error what became of the connection
+    let lost = |error: reqwest::Error| -> ! { panic!("{} at {base}: {error:?}", c.name) };
+    let resp = req.send().await.unwrap_or_else(|error| lost(error));
     let status = resp.status().as_u16();
     let mut headers: BTreeMap<String, String> = BTreeMap::new();
     for (name, value) in resp.headers() {
@@ -1320,7 +1331,11 @@ async fn send(http: &reqwest::Client, base: &str, c: &Case, inm: Option<&str>) -
             })
             .or_insert(value);
     }
-    let body = resp.bytes().await.unwrap().to_vec();
+    let body = resp
+        .bytes()
+        .await
+        .unwrap_or_else(|error| lost(error))
+        .to_vec();
     Reply {
         status,
         headers,
