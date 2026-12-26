@@ -41,6 +41,21 @@ pub struct Context {
 
 impl Context {
     /// The value of the attribute `name`: that of the enrichment when it holds the name, else that of the request.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::sync::Arc;
+    /// use semaffore_eval::Context;
+    /// use serde_json::{Map, Value};
+    ///
+    /// let ctx = Context {
+    ///     attributes: Map::from_iter([("plan".to_owned(), Value::from("free"))]),
+    ///     enrichment: Arc::new(Map::from_iter([("plan".to_owned(), Value::from("paid"))])),
+    ///     ..Context::default()
+    /// };
+    /// assert_eq!(ctx.attribute("plan"), Some(&Value::from("paid")));
+    /// ```
     #[must_use]
     pub fn attribute(&self, name: &str) -> Option<&Value> {
         self.enrichment
@@ -49,6 +64,19 @@ impl Context {
     }
 
     /// The context as a query reads it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_eval::Context;
+    ///
+    /// let ctx = Context {
+    ///     key: "u1".to_owned(),
+    ///     anonymous: true,
+    ///     ..Context::default()
+    /// };
+    /// assert!(ctx.eval_context().anonymous);
+    /// ```
     #[must_use]
     pub fn eval_context(&self) -> EvalContext<'_> {
         EvalContext::new(&self.attributes, &self.key, self.anonymous)

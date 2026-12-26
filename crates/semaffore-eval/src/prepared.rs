@@ -158,6 +158,19 @@ impl PreparedFlag {
     }
 
     /// The `segment()` terms of the flag, without repeats.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_eval::{PreparedFlag, Queries};
+    ///
+    /// let flags = semaffore_testhelpers::flags(
+    ///     r#"f: {variations: {a: 1}, targeting: [{query: 'user in segment("s")', variation: a}], defaultRule: {variation: a}}"#,
+    /// )?.0;
+    /// let flag = PreparedFlag::new(flags["f"].clone(), &Queries::for_flags(flags.values()));
+    /// assert_eq!(flag.segment_terms().len(), 1);
+    /// # Ok::<(), semaffore_config::ConfigError>(())
+    /// ```
     #[must_use]
     pub fn segment_terms(&self) -> &[SegmentTerm] {
         &self.segment_terms

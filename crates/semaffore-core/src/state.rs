@@ -45,6 +45,20 @@ pub type FlagMap = BTreeMap<String, FlagEntry>;
 ///
 /// The prepared flag holds the definition, rules, percentages, scheduled stages, metadata and `segment()` terms; the
 /// merged public flag set adds the segments the flag is answered from.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use semaffore_core::state::FlagEntry;
+/// use semaffore_eval::{PreparedFlag, Queries};
+///
+/// let flags = semaffore_testhelpers::flags("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
+/// let queries = Queries::for_flags(flags.values());
+/// let entry = FlagEntry::from(Arc::new(PreparedFlag::new(flags["f"].clone(), &queries)));
+/// assert!(entry.segments.is_none());
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlagEntry {
     /// The flag made ready at load.

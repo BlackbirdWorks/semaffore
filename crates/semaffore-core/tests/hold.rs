@@ -253,8 +253,12 @@ async fn a_store_that_never_answers_delays_no_other_connection_and_stop_ends_the
     })
     .await;
     clock.advance(Duration::from_secs(5));
-    waiter.tick();
-    until("the healthy set is read again", || healthy.set_reads() == 2).await;
+    // ticked until it is read: a tick that finds the last round of `b` still running starts none
+    until("the healthy set is read again", || {
+        waiter.tick();
+        healthy.set_reads() == 2
+    })
+    .await;
     assert_eq!(silent.set_reads(), 1, "one round of a connection at a time");
     stop.send_replace(true);
     until("stop ends the holder", || task.is_finished()).await;
@@ -355,9 +359,10 @@ async fn the_holder_tells_a_failure_once_until_it_reads_again() {
             clock.advance(Duration::from_secs(5));
         }
         // ticked until it is read: a tick that finds the last round still running starts none
+        // the round must be answered in full before the store is changed again
         until("the round reads both sets", || {
             waiter.tick();
-            store.set_reads() == reads
+            store.set_answers() == reads
         })
         .await;
     }

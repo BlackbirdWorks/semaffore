@@ -258,6 +258,36 @@ pub async fn evaluate_one_in<'a>(
 }
 
 /// [`evaluate_one_in`] for a flag that the caller has found: `entry` is the entry of `key` in `set`.
+///
+/// # Examples
+///
+/// ```
+/// use std::sync::Arc;
+/// use std::sync::atomic::AtomicU64;
+/// use semaffore_core::evaluation::evaluate_entry_in;
+/// use semaffore_core::trace::{SpanKind, Trace};
+/// use semaffore_eval::{Context, Queries};
+/// use semaffore_testhelpers::FixedClock;
+///
+/// let flags = semaffore_testhelpers::flags("f: {variations: {a: 1}, defaultRule: {variation: a}}")?.0;
+/// let queries = Queries::for_flags(flags.values());
+/// let set = semaffore_testhelpers::flag_set(
+///     "set".to_owned(),
+///     Vec::new(),
+///     (flags, queries),
+///     "v1".to_owned(),
+///     Arc::new(AtomicU64::new(0)),
+/// );
+/// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+/// let entry = &set.flags["f"];
+/// let mut span = Trace::off().child("flagEvaluation", SpanKind::Internal);
+/// let clock = FixedClock::epoch();
+/// let outcome =
+///     evaluate_entry_in(&set, ("f", entry), &Context::default(), &clock, &mut span).await;
+/// assert_eq!(outcome.variation, "a");
+/// # });
+/// # Ok::<(), semaffore_config::ConfigError>(())
+/// ```
 pub async fn evaluate_entry_in<'a>(
     set: &'a FlagSetState,
     (key, entry): (&str, &'a FlagEntry),
