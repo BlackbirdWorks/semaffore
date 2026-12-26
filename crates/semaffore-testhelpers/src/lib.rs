@@ -22,6 +22,7 @@ pub use body::read_json;
 pub use delay_proxy::DelayProxy;
 pub use environment::clear_environment;
 pub use environment::clear_environment_from;
+pub use environment::{expected_allocator, expected_allocator_from};
 pub use logs::{LogCapture, capture_all_logs, capture_logs, install_logs};
 pub use port::free_port;
 pub use sample::sample;

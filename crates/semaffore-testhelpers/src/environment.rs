@@ -29,3 +29,30 @@ pub fn clear_environment_from(
     let coverage = var(COVERAGE_FILE).map(|file| (COVERAGE_FILE, file));
     command.env_clear().envs(coverage)
 }
+
+/// The variable a sanitizer job sets to say which allocator its build runs on.
+const ALLOCATOR: &str = "SEMAFFORE_TEST_ALLOCATOR";
+
+/// The allocator a test expects the relay to name: what the caller's `SEMAFFORE_TEST_ALLOCATOR` says, and without it
+/// the one of the build, `system` when `system_build`.
+#[must_use]
+pub fn expected_allocator(system_build: bool) -> String {
+    // read here for the reason given in `clear_environment`
+    expected_allocator_from(system_build, |name| std::env::var(name).ok())
+}
+
+/// [`expected_allocator`] with `var` giving the value of a variable of the caller.
+///
+/// ```
+/// assert_eq!(semaffore_testhelpers::expected_allocator_from(false, |_| None), "mimalloc");
+/// ```
+#[must_use]
+pub fn expected_allocator_from(
+    system_build: bool,
+    var: impl FnOnce(&str) -> Option<String>,
+) -> String {
+    var(ALLOCATOR).unwrap_or_else(|| {
+        let built = if system_build { "system" } else { "mimalloc" };
+        built.to_owned()
+    })
+}

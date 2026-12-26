@@ -1583,13 +1583,7 @@ fn the_start_log_names_the_allocator() {
     assert!(ready(&mut relay, port), "{}", relay.output());
     // The sanitizer jobs say what they expect from outside: a build script that missed the sanitizer would name the
     // allocator of a plain build here too, and agree with itself.
-    let name = std::env::var("SEMAFFORE_TEST_ALLOCATOR").unwrap_or_else(|_| {
-        if cfg!(any(miri, system_allocator)) {
-            "system".to_owned()
-        } else {
-            "mimalloc".to_owned()
-        }
-    });
+    let name = semaffore_testhelpers::expected_allocator(cfg!(any(miri, system_allocator)));
     let want = format!("\"allocator\":\"{name}\"");
     // the log is written by a thread of its own: wait for the line
     assert!(relay.has_logged(&want), "{want} in {}", relay.output());

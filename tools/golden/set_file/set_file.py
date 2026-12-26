@@ -59,7 +59,7 @@ def cases():
         "unknown field": '{"apiKeys":["@key"],"zz":null,%s}' % FLAGS,
         "whole null": "null",
     }.items():
-        out.append((name, text, "a/b" if "a\\" in text  else REAL))
+        out.append((name, text, "a/b" if "a\\" in text else REAL))
     out.append(("key tag with a nul", '{"apiKeys":[!!null%%00x k],%s}' % FLAGS, "k"))
     # `public` and who may be served without a key
     for name, head in {

@@ -4068,11 +4068,17 @@ async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
             Some(_) => Some(behind.flag_f(&side, None).await),
             None => None,
         };
-        // the key of the file that went opens nothing of the one that is left, when that one has a key of its own
+        // the key of the file that went is asked again; it does not open a keyed loser (a public loser is open anyway)
         let went = match winner {
             Some(key) => Some(behind.flag_f(&side, Some(key)).await),
             None => None,
         };
+        if let (Some(_), Some(went)) = (loser, &went) {
+            assert_ne!(
+                went.1, "lo",
+                "go {go}: the key of the file that went: {went:?}"
+            );
+        }
         answers.push((gone, open, went));
         behind.halt(&side);
     }
