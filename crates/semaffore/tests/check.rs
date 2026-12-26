@@ -3446,3 +3446,61 @@ fn check_tells_a_scheduled_percentage_rule_only_where_no_refused_share_makes_it(
         .map(|flag| count(&format!("{flag}.scheduledRollout[0]: invalid percentages")));
     assert_eq!(got, [0, 0, 1, 1], "{}", ran.err);
 }
+
+/// A refused value is told once; no rule judges the value that stands in for it while the file is read on.
+#[test]
+fn check_tells_nothing_of_the_value_that_stands_for_a_refused_one() {
+    struct Case {
+        name: &'static str,
+        added: &'static str,
+        refused: &'static str,
+        absent: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "a database number that does not read, on a cluster",
+            added: "  cache: {type: valkey, addresses: [\"a:1\", \"b:2\"], db: x}\n",
+            refused: "connections.cache.db",
+            absent: "a cluster has no database number",
+        },
+        Case {
+            name: "a tls.enable that does not read, beside a bundle",
+            added: "  cache: {type: valkey, addresses: [\"a:1\"], tls: {enable: x, caBundleFile: ca.pem}}\n",
+            refused: "connections.cache.tls.enable",
+            absent: "tls.enable is false",
+        },
+        Case {
+            name: "a role that does not read, before the api listener",
+            added: "server:\n  listeners:\n    - {name: one, role: x, address: \":1031\"}\n    - {name: two, role: api, address: \":1032\"}\n",
+            refused: "server.listeners[0].role",
+            absent: "api listener",
+        },
+        Case {
+            name: "a role that does not read, before the listener without one",
+            added: "server:\n  listeners:\n    - {name: one, role: x, address: \":1031\"}\n    - {name: two, address: \":1032\"}\n",
+            refused: "server.listeners[0].role",
+            absent: "api listener",
+        },
+    ];
+    for case in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+        let text = if case.added.starts_with("server:") {
+            format!("{BOOTSTRAP}{}", case.added)
+        } else {
+            format!("{connections}{}flagSets:{sets}", case.added)
+        };
+        write(dir.path(), "bootstrap.yaml", &text);
+        let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+        assert_eq!(
+            (
+                ran.err.contains(case.refused),
+                ran.err.contains(case.absent)
+            ),
+            (true, false),
+            "{}: {}",
+            case.name,
+            ran.err
+        );
+    }
+}

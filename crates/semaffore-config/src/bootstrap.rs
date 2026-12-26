@@ -1296,7 +1296,8 @@ impl Bootstrap {
         let mut unknown = unknown.into_iter().zip(lines);
         // a rule that reads the credential type is not one of the file when the type is refused
         let mut together = together;
-        together.retain(|line| !reads_refused_type(line, &lost));
+        together
+            .retain(|line| !reads_refused_type(line, &lost) && !reads_refused_value(line, &lost));
         let no_connections = lost.iter().any(|path| path == "connections");
         let mut rules: Vec<String> = errs
             .into_iter()
@@ -2057,6 +2058,18 @@ fn reads_refused_type(line: &str, lost: &[String]) -> bool {
         })
 }
 
+/// Does `line` judge a value, not only that it is written, of a setting that is refused and has a stand-in?
+fn reads_refused_value(line: &str, lost: &[String]) -> bool {
+    let path = line.split_once(": ").map_or(line, |(path, _)| path);
+    lost.iter().any(|at| {
+        (at == path && line.contains("a cluster has no database number"))
+            || (line.contains("tls.enable is false")
+                && at
+                    .strip_suffix(".enable")
+                    .is_some_and(|tls| path.strip_prefix(tls) == Some(".caBundleFile")))
+    })
+}
+
 /// Is `line` of a rule that reads only which values are written together, so that it holds whatever they are?
 fn of_presence(line: &str) -> bool {
     [
@@ -2108,6 +2121,15 @@ fn unjudged(line: &str, lost: &[String]) -> bool {
     }
     if what.contains("at least one listener has role api") {
         return element(path);
+    }
+    // the layout rules name the other listener, whose refused role stands as `api`
+    if let Some(other) = ["listener, ", "also bound by "]
+        .iter()
+        .find_map(|words| what.split_once(words))
+        .and_then(|(_, rest)| rest.split_once(']'))
+        && lost.iter().any(|at| *at == format!("{}].role", other.0))
+    {
+        return true;
     }
     if what.contains("needs addresses or sentinel") {
         return field("addresses") || field("sentinel");
