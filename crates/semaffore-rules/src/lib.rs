@@ -29,5 +29,5 @@ pub use inline::{InlineError, MemberList, NotWritable, inline_segments, is_writa
 pub use jsonlogic::{JsonLogic, JsonLogicError};
 pub use limits::{Limit, LimitError};
 pub use numbers::number_literals;
-pub use parse::ParseError;
+pub use parse::{ParseError, has_segment_call};
 pub use trim::str_trim;

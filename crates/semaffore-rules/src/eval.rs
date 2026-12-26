@@ -768,7 +768,9 @@ impl Query {
                 let Some(term) = self.terms.get(*index) else {
                     return Ok(Match::Unknown);
                 };
-                let subject = resolve(ctx, &term.path)?.json();
+                // a path that cannot be read is a missing subject, never a failed rule (semaphore `compiled.go`:
+                // a segment term takes the state of the lookup and resolves nothing)
+                let subject = resolve(ctx, &term.path).ok().and_then(Resolved::json);
                 let state = notes.ask(segments, (*index, &term.name), subject.as_deref());
                 Ok(match state {
                     SegmentState::Member => Match::Yes,

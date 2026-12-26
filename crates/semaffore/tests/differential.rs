@@ -211,6 +211,54 @@ const SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  -
 const LOOKUP_SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: vip, connection: audiences, mode: lookup, version: {value: \"7\"}, lru: {maxEntries: 100, shards: 4, ttl: 90s, negativeTtl: 1500ms, enabled: true, hold: false}}\n";
 const LOOKUP_FLAGS: &str = "vip-flag:\n  variations: {in: true, out: false}\n  targeting:\n    - {name: vip, query: 'targetingKey in segment(\"vip\")', variation: in}\n  defaultRule: {name: default, variation: out}\n";
 
+/// A flag set of a lookup segment with what a rule, the cacheable keys and a failed bulk item turn on: a segment term
+/// that is not reached, one behind a text in place of an object, and a bucketing key that the context does not hold.
+const HUNT_SEGMENTS: &str = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: staff, connection: audiences, mode: lookup, layout: set, key: \"semaphore:segment:{staff}\"}\n";
+const HUNT_FLAGS: &str = r#"not-reached:
+  variations: {old: false, new: true}
+  targeting:
+    - {query: 'plan eq "pro" and targetingKey in segment("staff")', variation: new}
+  defaultRule: {variation: old}
+  metadata: {owner: growth, semaphore_cacheable: true, gofeatureflag_cacheable: true}
+behind-text:
+  variations: {"no": false, "yes": true}
+  targeting:
+    - {query: 'company.id in segment("staff") or plan eq "free"', variation: "yes"}
+  defaultRule: {variation: "no"}
+outside:
+  variations: {"no": false, "yes": true}
+  targeting:
+    - {query: '{"!":[{"inSegment":[{"var":"company.id"},"staff"]}]}', variation: "yes"}
+  defaultRule: {variation: "no"}
+bucketed:
+  variations: {a: 1, b: 2}
+  bucketingKey: companyId
+  defaultRule: {percentage: {a: 50, b: 50}}
+  metadata: {owner: growth, ticket: 42}
+"#;
+
+fn hunt_key() -> String {
+    format!("{}-hunt", decode(TENANT_B64))
+}
+
+/// The rows over [`HUNT_FLAGS`].
+fn hunt_cases(one: &str, bulk: &str) -> Vec<Case> {
+    const CTX: &str = r#"{"context":{"targetingKey":"u1","plan":"free","company":"acme"}}"#;
+    let single = |name: &str, flag: &str| {
+        case(name, "POST", &format!("{one}{flag}"))
+            .key(&hunt_key())
+            .json(CTX)
+    };
+    vec![
+        single("hunt/dynamic-segment-not-reached", "not-reached"),
+        single("hunt/segment-behind-a-text", "behind-text"),
+        single("hunt/segment-behind-a-text-jsonlogic", "outside"),
+        case("hunt/bulk-failed-flag-with-metadata", "POST", bulk)
+            .key(&hunt_key())
+            .json(CTX),
+    ]
+}
+
 /// Flag files with one invalid flag each: semaphore refuses the whole file, so the flag set that names only it is
 /// absent and its key answers 401 (`flagcheck.Error`). The last row is not a finding (`onError` is no key of a flag)
 /// and is served.
@@ -1012,6 +1060,7 @@ fn corpus() -> Vec<Case> {
         );
     }
     v.extend(wire_cases(&k, one, bulk));
+    v.extend(hunt_cases(one, bulk));
     v.extend(collector_cases(&k, &wrong));
     v.extend(in_process_cases(&k));
     // a flag key that is not UTF-8: authentication first, then one U+FFFD per bad byte
@@ -1641,6 +1690,15 @@ async fn the_go_relay_and_semaffore_answer_alike() {
         ),
         ("lookup/flags.yaml".to_owned(), LOOKUP_FLAGS.to_owned()),
         ("lookup/segments.yaml".to_owned(), LOOKUP_SEGMENTS.to_owned()),
+        (
+            "sets/hunt.yaml".to_owned(),
+            format!(
+                "name: hunt\napiKeys: [{}]\nflags:\n  - key: hunt/flags.yaml\nsegments:\n  - key: hunt/segments.yaml\n",
+                hunt_key()
+            ),
+        ),
+        ("hunt/flags.yaml".to_owned(), HUNT_FLAGS.to_owned()),
+        ("hunt/segments.yaml".to_owned(), HUNT_SEGMENTS.to_owned()),
     ]);
     for (index, (name, body)) in SINGLE_FILE_SETS.iter().enumerate() {
         objects.push((

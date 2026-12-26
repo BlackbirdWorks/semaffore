@@ -107,6 +107,30 @@ impl Query {
     }
 }
 
+/// The strings of a rule, which are stepped over, and its words, each with the parenthesis that may call it.
+const CALLS: &str = r#""(?:\\(?s:.)|[^"\\])*"?|([A-Za-z0-9_:.\-]+)(?:[ \t\r\n]*(\())?"#;
+
+/// Whether a rules-format text calls `segment(`, outside its strings, whether or not the rule or the call is valid
+/// (semaphore `parser.HasSegmentCall`).
+///
+/// # Examples
+///
+/// ```
+/// use semaffore_rules::has_segment_call;
+///
+/// assert!(has_segment_call(r#"a eqq 1 and key in segment("s")"#));
+/// assert!(!has_segment_call(r#"segment eq "in segment(x)""#));
+/// ```
+#[must_use]
+pub fn has_segment_call(rule: &str) -> bool {
+    // the pattern is a constant that compiles; a rule that it could not read would be judged as one with a call
+    regex_lite::Regex::new(CALLS).map_or(true, |calls| {
+        calls.captures_iter(rule).any(|found| {
+            found.get(2).is_some() && found.get(1).is_some_and(|word| word.as_str() == "segment")
+        })
+    })
+}
+
 /// A rule as the parser read it.
 pub(crate) struct ReadRule {
     /// The text the parser read: the line ends and the blanks are normalised.
