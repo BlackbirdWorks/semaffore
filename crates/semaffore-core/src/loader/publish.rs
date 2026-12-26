@@ -488,6 +488,14 @@ impl Loader {
         }
         // the segments files of what stays served stay known: this build may not have named them
         self.touch_held(&def.name);
+        // the flag set file alone held back by the request limit cuts the pass as a held back flag file does, also
+        // when the build refused no read of its own
+        if def.standing == (Standing::Unread { throttled: true })
+            && let Some(entry) = self.last_read(def)
+        {
+            entries.push(entry);
+            return;
+        }
         // semaphore, `Consumer.variantOf`: the flag set fails as a whole when none of its files is readable and valid
         // now (or a segments file never loaded): it serves its last good version, else nothing
         if let Some(held) = self

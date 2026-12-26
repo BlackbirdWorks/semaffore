@@ -5849,6 +5849,50 @@ async fn a_whole_read_that_overlaps_a_release_is_served() {
     assert_eq!(hand.serves("z"), Some(1), "kept");
 }
 
+/// A pass in which only the read of the flag set file is refused by the request limit, the flag files coming from the
+/// cache, keeps the last full read of a losing flag set too.
+#[tokio::test]
+async fn a_throttled_set_file_alone_keeps_the_last_full_read_of_a_losing_set() {
+    struct Case {
+        name: &'static str,
+        /// Whether the losing flag set was served before it lost.
+        served: bool,
+    }
+    let cases = [
+        Case {
+            name: "a set that was served",
+            served: true,
+        },
+        Case {
+            name: "a set that was never served",
+            served: false,
+        },
+    ];
+    for case in cases {
+        let doubles = winner_and_loser(case.served, &looked_up("first"));
+        let mut hand = Hand::new(&doubles);
+        hand.read(0).await;
+        hand.read(1).await;
+        if case.served {
+            claim_the_key_of_x(&doubles[1], "f.yaml", "seg/s.yaml");
+        }
+        doubles[1].put("f.yaml", TWO);
+        hand.read(1).await;
+        assert_eq!(hand.serves("z"), None, "{}: it loses", case.name);
+        *doubles[1]
+            .set_fails
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
+        let file = doubles[1].files().get("sets/x.yaml").cloned();
+        doubles[1].put("sets/x.yaml", &format!("{}#\n", file.unwrap_or_default()));
+        hand.read(1).await;
+        doubles[0].files().remove("sets/x.yaml");
+        hand.read(0).await;
+        hand.keep(1);
+        assert_eq!(hand.serves("z"), Some(2), "{}: released", case.name);
+    }
+}
+
 /// A served flag set that loses, with changed segments files, makes its segment provider once and not on every pass:
 /// each provider that is made reads the metadata of its snapshot segment once.
 #[tokio::test]
