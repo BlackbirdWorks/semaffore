@@ -1581,15 +1581,20 @@ fn the_start_log_names_the_allocator() {
     let config = site.config().display().to_string();
     let mut relay = Relay::start(site.dir.path(), &[], &[("SEMAPHORE_CONFIG", &config)]);
     assert!(ready(&mut relay, port), "{}", relay.output());
-    let want = if cfg!(any(miri, system_allocator)) {
-        "\"allocator\":\"system\""
-    } else {
-        "\"allocator\":\"mimalloc\""
-    };
+    // The sanitizer jobs say what they expect from outside: a build script that missed the sanitizer would name the
+    // allocator of a plain build here too, and agree with itself.
+    let name = std::env::var("SEMAFFORE_TEST_ALLOCATOR").unwrap_or_else(|_| {
+        if cfg!(any(miri, system_allocator)) {
+            "system".to_owned()
+        } else {
+            "mimalloc".to_owned()
+        }
+    });
+    let want = format!("\"allocator\":\"{name}\"");
     // the log is written by a thread of its own: wait for the line
-    assert!(relay.has_logged(want), "{want} in {}", relay.output());
+    assert!(relay.has_logged(&want), "{want} in {}", relay.output());
     let output = relay.output();
-    assert!(output.contains(want), "{want} in {output}");
+    assert!(output.contains(&want), "{want} in {output}");
 }
 
 #[test]
