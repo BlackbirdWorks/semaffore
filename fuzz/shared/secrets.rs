@@ -3,15 +3,12 @@
 use semaffore_config::schema::{BOOTSTRAP, Node, Step};
 use yaml_serde::{Mapping, Value};
 
-use crate::marker::{MARKER, Marked};
+use crate::marker::{MARKER, Marked, document};
 
 /// `text`, a bootstrap file, with the marker written where one of its secret-bearing settings stands: in its place,
 /// in a wrong shape, as a map key, or as the user information of an address. `None` without such a setting.
 pub fn secret_setting(text: &str) -> Option<Marked> {
-    if text.contains('*') && text.contains('&') {
-        return None;
-    }
-    let mut document: Value = yaml_serde::from_str(text).ok()?;
+    let mut document = document(text)?;
     let count = settings(&mut document, "", &mut |_| {});
     let sum: usize = text.bytes().map(usize::from).sum();
     let wanted = sum.checked_rem(count)?;
@@ -30,10 +27,7 @@ pub fn secret_setting(text: &str) -> Option<Marked> {
 /// `text`, a bootstrap file, with the marker written as a key below one of its settings that takes no mapping of
 /// settings, at some depth. No line about the file may name it. `None` without such a setting.
 pub fn nested_key(text: &str) -> Option<Marked> {
-    if text.contains('*') && text.contains('&') {
-        return None;
-    }
-    let mut document: Value = yaml_serde::from_str(text).ok()?;
+    let mut document = document(text)?;
     let count = values(&mut document, BOOTSTRAP, &mut |_| {});
     let sum: usize = text.bytes().map(usize::from).sum();
     let wanted = sum.checked_rem(count)?;

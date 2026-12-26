@@ -7,6 +7,19 @@ pub const MARKER: &str = "zqmarkerqz";
 /// Lists whose items are secrets: nothing the relay prints may hold one, a refusal by the validation included.
 const SECRETS: [&str; 2] = ["apiKeys", "adminKeys"];
 
+/// `text` as one YAML document to write the marker into. `None` for a text that is not one, for one with aliases
+/// (copying what they stand for can be very large), and for one that holds the marker already, in any spelling: a line
+/// that names it then names a word of the document, not what was put in. libFuzzer learns the marker from the
+/// comparisons of the checks, so its inputs do hold it.
+pub fn document(text: &str) -> Option<Value> {
+    if text.contains('*') && text.contains('&') {
+        return None;
+    }
+    let document: Value = yaml_serde::from_str(text).ok()?;
+    let written = yaml_serde::to_string(&document).ok()?;
+    (!written.contains(MARKER)).then_some(document)
+}
+
 /// A document with the marker in the place of one of its values.
 pub struct Marked {
     /// The YAML text.
@@ -16,13 +29,10 @@ pub struct Marked {
 }
 
 impl Marked {
-    /// `text` with one scalar value, chosen by the bytes of the text, replaced. `None` for a text that is not one YAML
-    /// document with a value in it. A text with aliases is left alone: copying what they stand for can be very large.
+    /// `text` with one scalar value, chosen by the bytes of the text, replaced. `None` for a text without a
+    /// [`document`] with a value in it.
     pub fn of(text: &str) -> Option<Self> {
-        if text.contains('*') && text.contains('&') {
-            return None;
-        }
-        let mut document: Value = yaml_serde::from_str(text).ok()?;
+        let mut document = document(text)?;
         let count = values(&mut document, false, &mut |_, _| {});
         let sum: usize = text.bytes().map(usize::from).sum();
         let wanted = sum.checked_rem(count)?;

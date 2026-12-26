@@ -16,7 +16,11 @@ const NESTING_BYTES: usize = 64 * 1024;
 const OPENERS: [&str; 4] = ["[", "{a: ", "- ", "? "];
 
 /// Documents that crashed or hung a run, by name.
-const REGRESSIONS: &[(&str, &str)] = &[];
+const REGRESSIONS: &[(&str, &str)] = &[(
+    // the reader refuses it and names the key; the fuzz target took that name for a secret it had written
+    "the_marker_word_is_a_key_of_the_file",
+    include_str!("../../../fuzz/corpus/bootstrap_yaml/the_marker_word_is_a_key_of_the_file"),
+)];
 
 /// Read `text`; true when it was accepted. A document read twice gives the same answer.
 fn read(text: String) -> bool {

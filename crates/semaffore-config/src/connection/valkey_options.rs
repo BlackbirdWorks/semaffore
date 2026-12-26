@@ -1,10 +1,12 @@
 //! The keys that a Valkey `client` block may name: the fields of valkey-go's `ClientOption` (v1.0.81) under the two
-//! spellings that semaphore takes (`optyaml.Decode`). None of them is applied here, but a name that is none of them is
-//! a mistake, and semaphore refuses it at the start.
+//! spellings that semaphore takes (`optyaml.Decode`). None of them is applied here, but a name that is none of them or
+//! a value of another kind is a mistake, and semaphore refuses it at the start. `tests/golden/valkey_client.jsonl` holds
+//! what semaphore says of every one of them.
 
 use yaml_serde::{Mapping, Value};
 
 use crate::error::ConfigError;
+use crate::scalar::Duration;
 use crate::shown_key;
 
 /// The number of names that an unknown key is offered (`maxSuggestions`).
@@ -14,7 +16,14 @@ const SUGGESTIONS: usize = 3;
 struct Field(&'static str, &'static str, Kind);
 
 enum Kind {
-    Set,
+    Bool,
+    Text,
+    /// A list of strings.
+    Texts,
+    /// An integer in semaphore's range for the field (`ClientPolicy().Bounds`).
+    Int(i64, i64),
+    /// A duration string in semaphore's range for the field: the ends in seconds, then their words.
+    Period(u64, u64, &'static str),
     Nested(&'static [Field]),
     /// Refused by a check of its own, with its own reason.
     Elsewhere,
@@ -22,56 +31,91 @@ enum Kind {
     Unsettable(&'static str),
 }
 
-use Kind::{Elsewhere, Nested, Set, Unsettable};
+use Kind::{Bool, Elsewhere, Int, Nested, Period, Text, Texts, Unsettable};
+
+const DAY: u64 = 86_400;
+const HOUR: u64 = 3_600;
 
 const CLIENT: &[Field] = &[
-    Field("AZFromInfo", "azFromInfo", Set),
+    Field("AZFromInfo", "azFromInfo", Bool),
     Field("AlwaysPipelining", "alwaysPipelining", Elsewhere),
-    Field("AlwaysRESP2", "alwaysRESP2", Set),
+    Field("AlwaysRESP2", "alwaysRESP2", Bool),
     Field("AuthCredentialsFn", "authCredentialsFn", Elsewhere),
     Field("BlockingPipeline", "blockingPipeline", Elsewhere),
-    Field("BlockingPoolCleanup", "blockingPoolCleanup", Set),
-    Field("BlockingPoolMinSize", "blockingPoolMinSize", Set),
-    Field("BlockingPoolSize", "blockingPoolSize", Set),
-    Field("CacheSizeEachConn", "cacheSizeEachConn", Set),
-    Field("ClientName", "clientName", Set),
-    Field("ClientNoEvict", "clientNoEvict", Set),
-    Field("ClientNoTouch", "clientNoTouch", Set),
-    Field("ClientSetInfo", "clientSetInfo", Set),
-    Field("ClientTrackingOptions", "clientTrackingOptions", Set),
-    Field("ClusterOption", "clusterOption", Elsewhere),
-    Field("ConnLifetime", "connLifetime", Set),
+    Field(
+        "BlockingPoolCleanup",
+        "blockingPoolCleanup",
+        Period(1, DAY, "1s to 24h0m0s"),
+    ),
+    Field("BlockingPoolMinSize", "blockingPoolMinSize", Int(0, 256)),
+    Field("BlockingPoolSize", "blockingPoolSize", Int(1, 256)),
+    Field(
+        "CacheSizeEachConn",
+        "cacheSizeEachConn",
+        Int(1024, 1_073_741_824),
+    ),
+    Field("ClientName", "clientName", Text),
+    Field("ClientNoEvict", "clientNoEvict", Bool),
+    Field("ClientNoTouch", "clientNoTouch", Bool),
+    Field("ClientSetInfo", "clientSetInfo", Texts),
+    Field("ClientTrackingOptions", "clientTrackingOptions", Texts),
+    Field("ClusterOption", "clusterOption", Nested(CLUSTER)),
+    Field(
+        "ConnLifetime",
+        "connLifetime",
+        Period(1, DAY, "1s to 24h0m0s"),
+    ),
     Field("ConnWriteTimeout", "connWriteTimeout", Elsewhere),
     Field("DialCtxFn", "dialCtxFn", Unsettable("func")),
     Field("DialFn", "dialFn", Unsettable("func")),
     Field("Dialer", "dialer", Nested(DIALER)),
-    Field("DisableAutoPipelining", "disableAutoPipelining", Set),
+    Field("DisableAutoPipelining", "disableAutoPipelining", Bool),
     Field("DisableCache", "disableCache", Elsewhere),
     Field("DisableRetry", "disableRetry", Elsewhere),
-    Field("DisableTCPNoDelay", "disableTCPNoDelay", Set),
-    Field("EnableReplicaAZInfo", "enableReplicaAZInfo", Set),
+    Field("DisableTCPNoDelay", "disableTCPNoDelay", Bool),
+    Field("EnableReplicaAZInfo", "enableReplicaAZInfo", Bool),
     Field("ForceSingleClient", "forceSingleClient", Elsewhere),
     Field("InitAddress", "initAddress", Elsewhere),
-    Field("MaxFlushDelay", "maxFlushDelay", Set),
+    Field("MaxFlushDelay", "maxFlushDelay", Period(0, 1, "0s to 1s")),
     Field("NewCacheStoreFn", "newCacheStoreFn", Unsettable("func")),
     Field("OnInvalidations", "onInvalidations", Unsettable("func")),
     Field("Password", "password", Elsewhere),
-    Field("PipelineMultiplex", "pipelineMultiplex", Set),
-    Field("ReadBufferEachConn", "readBufferEachConn", Set),
+    Field("PipelineMultiplex", "pipelineMultiplex", Int(0, 4)),
+    Field(
+        "ReadBufferEachConn",
+        "readBufferEachConn",
+        Int(1024, 1_048_576),
+    ),
     Field("ReadNodeSelector", "readNodeSelector", Elsewhere),
     Field("ReplicaOnly", "replicaOnly", Elsewhere),
     Field("ReplicaSelector", "replicaSelector", Elsewhere),
     Field("RetryDelay", "retryDelay", Elsewhere),
-    Field("RingScaleEachConn", "ringScaleEachConn", Set),
+    Field("RingScaleEachConn", "ringScaleEachConn", Int(8, 14)),
     Field("SelectDB", "selectDB", Elsewhere),
     Field("SendToReplicas", "sendToReplicas", Elsewhere),
     Field("Sentinel", "sentinel", Elsewhere),
-    Field("ShuffleInit", "shuffleInit", Elsewhere),
+    Field("ShuffleInit", "shuffleInit", Bool),
     Field("Standalone", "standalone", Elsewhere),
     Field("TLSConfig", "tlsConfig", Elsewhere),
     Field("Username", "username", Elsewhere),
-    Field("WriteBufferEachConn", "writeBufferEachConn", Set),
-    Field("YieldBeforeFlush", "yieldBeforeFlush", Set),
+    Field(
+        "WriteBufferEachConn",
+        "writeBufferEachConn",
+        Int(1024, 1_048_576),
+    ),
+    Field("YieldBeforeFlush", "yieldBeforeFlush", Bool),
+];
+
+/// `valkey.ClusterOption`.
+const CLUSTER: &[Field] = &[
+    Field("MaxMovedRedirections", "maxMovedRedirections", Int(0, 100)),
+    Field("PreferClusterShards", "preferClusterShards", Bool),
+    Field("PreferInitAddressRefresh", "preferInitAddressRefresh", Bool),
+    Field(
+        "ShardsRefreshInterval",
+        "shardsRefreshInterval",
+        Period(1, DAY, "1s to 24h0m0s"),
+    ),
 ];
 
 /// `net.Dialer`.
@@ -80,9 +124,13 @@ const DIALER: &[Field] = &[
     Field("Control", "control", Unsettable("func")),
     Field("ControlContext", "controlContext", Unsettable("func")),
     Field("Deadline", "deadline", Unsettable("a point in time")),
-    Field("DualStack", "dualStack", Set),
-    Field("FallbackDelay", "fallbackDelay", Set),
-    Field("KeepAlive", "keepAlive", Set),
+    Field("DualStack", "dualStack", Bool),
+    Field(
+        "FallbackDelay",
+        "fallbackDelay",
+        Period(0, 60, "0s to 1m0s"),
+    ),
+    Field("KeepAlive", "keepAlive", Period(1, HOUR, "1s to 1h0m0s")),
     Field("KeepAliveConfig", "keepAliveConfig", Nested(KEEP_ALIVE)),
     Field("LocalAddr", "localAddr", Unsettable("interface")),
     Field("Resolver", "resolver", Nested(RESOLVER)),
@@ -92,16 +140,16 @@ const DIALER: &[Field] = &[
 /// `net.Resolver`.
 const RESOLVER: &[Field] = &[
     Field("Dial", "dial", Unsettable("func")),
-    Field("PreferGo", "preferGo", Set),
-    Field("StrictErrors", "strictErrors", Set),
+    Field("PreferGo", "preferGo", Bool),
+    Field("StrictErrors", "strictErrors", Bool),
 ];
 
 /// `net.KeepAliveConfig`.
 const KEEP_ALIVE: &[Field] = &[
-    Field("Count", "count", Set),
-    Field("Enable", "enable", Set),
-    Field("Idle", "idle", Set),
-    Field("Interval", "interval", Set),
+    Field("Count", "count", Int(1, 100)),
+    Field("Enable", "enable", Bool),
+    Field("Idle", "idle", Period(1, HOUR, "1s to 1h0m0s")),
+    Field("Interval", "interval", Period(1, HOUR, "1s to 1h0m0s")),
 ];
 
 /// Refuses each key of the block at `path` that names no field.
@@ -119,20 +167,26 @@ fn walk<'a>(
     fields: &[Field],
     errs: &mut Vec<ConfigError>,
 ) {
+    let mut block: Vec<(&str, &Value)> = block.collect();
+    block.sort_unstable_by_key(|(key, _)| *key);
+    let mut named: Vec<(&str, &str)> = Vec::new();
     for (key, value) in block {
         let shown = shown_key(key);
         let at = format!("{path}.{shown}");
         // `name:value` written without the blank is one name, which is none of the fields
         let found = fields.iter().find(|field| field.0 == key || field.1 == key);
-        match found.map(|field| &field.2) {
-            Some(Set | Elsewhere) => {}
-            Some(Unsettable(why)) => errs.push(ConfigError::invalid(
-                at,
-                format!("cannot be set from YAML ({why})"),
-            )),
-            Some(Nested(inner)) => {
-                if let Some(mapping) = value.as_mapping() {
-                    walk(&at, entries(mapping), inner, errs);
+        match found {
+            // refused by their own check, under each spelling that is written
+            Some(Field(_, _, Elsewhere)) => {}
+            Some(field) => {
+                if let Some((_, first)) = named.iter().find(|(name, _)| *name == field.0) {
+                    errs.push(ConfigError::invalid(
+                        at,
+                        format!("names the same field as \"{first}\""),
+                    ));
+                } else {
+                    named.push((field.0, key));
+                    check_value(at, value, &field.2, errs);
                 }
             }
             // the names that are refused by a check of their own are refused there in any case of the letters
@@ -151,6 +205,75 @@ fn walk<'a>(
     }
 }
 
+/// Refuses a value of another kind than the field takes, in semaphore's words. The value is never quoted.
+fn check_value(at: String, value: &Value, kind: &Kind, errs: &mut Vec<ConfigError>) {
+    let reason = match *kind {
+        Elsewhere => None,
+        Unsettable(why) => Some(format!("cannot be set from YAML ({why})")),
+        Bool => wrong(value, value.is_bool(), "a boolean"),
+        Text => wrong(value, value.is_string(), "a string"),
+        Int(min, max) => value.as_i64().map_or_else(
+            || wrong(value, false, "an integer"),
+            |n| {
+                (!(min..=max).contains(&n))
+                    .then(|| format!("expected an integer from {min} to {max}"))
+            },
+        ),
+        Period(min, max, range) => period(value, min, max, range),
+        Texts => match value.as_sequence() {
+            None if value.is_null() => Some("expected slice, got null".to_owned()),
+            None => Some("expected a list".to_owned()),
+            Some(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    check_value(format!("{at}[{index}]"), item, &Text, errs);
+                }
+                None
+            }
+        },
+        Nested(inner) => match value.as_mapping() {
+            Some(mapping) => {
+                walk(&at, entries(mapping), inner, errs);
+                None
+            }
+            None if value.is_null() => Some("expected struct, got null".to_owned()),
+            None => Some("expected a mapping".to_owned()),
+        },
+    };
+    if let Some(reason) = reason {
+        errs.push(ConfigError::invalid(at, reason));
+    }
+}
+
+/// `expected <what>`, and for a null also that it is one.
+fn wrong(value: &Value, right: bool, what: &str) -> Option<String> {
+    let null = if value.is_null() { ", got null" } else { "" };
+    (!right).then(|| format!("expected {what}{null}"))
+}
+
+fn period(value: &Value, min: u64, max: u64, range: &str) -> Option<String> {
+    // Go's duration is an integer, and a null is told as one
+    if value.is_null() {
+        return wrong(value, false, "an integer");
+    }
+    let Some(text) = value.as_str() else {
+        return Some("expected a duration written as a string such as 5s".to_owned());
+    };
+    let (negative, rest) = text
+        .strip_prefix('-')
+        .map_or((false, text), |rest| (true, rest));
+    let parsed = Duration::parse_length(rest)
+        .ok()
+        .filter(|_| !(negative && rest.starts_with('+')));
+    let Some(length) = parsed else {
+        return Some("expected a duration such as 5s or 1m30s".to_owned());
+    };
+    // a negative duration is below every range, and `-0s` is nothing
+    let below = negative && !length.is_zero();
+    let ends = std::time::Duration::from_secs(min)..=std::time::Duration::from_secs(max);
+    let within = !below && ends.contains(&length);
+    (!within).then(|| format!("expected a duration from {range}"))
+}
+
 fn entries(mapping: &Mapping) -> impl Iterator<Item = (&str, &Value)> {
     mapping
         .iter()
@@ -162,11 +285,49 @@ fn nearest(key: &str, fields: &[Field]) -> String {
     let want = key.to_lowercase();
     let mut names: Vec<&str> = fields
         .iter()
-        .filter(|field| matches!(field.2, Set | Nested(_)))
+        .filter(|field| !matches!(field.2, Elsewhere | Unsettable(_)))
         .map(|field| field.1)
         .collect();
     names.sort_unstable();
     names.sort_by_cached_key(|name| strsim::levenshtein(&want, &name.to_lowercase()));
     names.truncate(SUGGESTIONS);
     names.join(", ")
+}
+
+// here because the replay through the public API cannot list the table, and an entry that semaphore does not have
+// would be accepted unseen
+#[cfg(test)]
+mod tests {
+    use super::{CLIENT, Field, Kind};
+
+    const ROWS: &str = include_str!("../../tests/golden/valkey_client.jsonl");
+
+    /// The names of `fields` that semaphore's struct was not recorded with, in either spelling.
+    fn extra(fields: &[Field], open: &str, shut: &str, out: &mut Vec<String>) {
+        for Field(name, camel, kind) in fields {
+            for block in [
+                format!("{open}{camel}: null{shut}"),
+                format!("{open}{name}: word{shut}"),
+            ] {
+                if !ROWS.contains(&format!("{{\"client\":\"{block}\",")) {
+                    out.push(block);
+                }
+            }
+            if let Kind::Nested(inner) = kind {
+                extra(
+                    inner,
+                    &format!("{open}{camel}: {{"),
+                    &format!("}}{shut}"),
+                    out,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_table_holds_no_name_that_semaphore_lacks() {
+        let mut out = Vec::new();
+        extra(CLIENT, "{", "}", &mut out);
+        assert_eq!(out, Vec::<String>::new());
+    }
 }

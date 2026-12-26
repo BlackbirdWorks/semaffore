@@ -130,7 +130,7 @@ fn an_unknown_key_of_the_client_block_is_refused() {
             name: "a value written into the name",
             block: "maxFlushDelay:MARKER",
             want: Some(
-                "client.maxFlushDelay: unknown key; the nearest names are maxFlushDelay, alwaysRESP2, cacheSizeEachConn",
+                "client.maxFlushDelay: unknown key; the nearest names are maxFlushDelay, alwaysRESP2, clusterOption",
             ),
         },
         Case {
