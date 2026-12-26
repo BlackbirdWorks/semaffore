@@ -654,7 +654,7 @@ Every change is a pull request; the CI check `ci-ok` must be green. Each CI job 
 | `task deny` | deny (needs cargo-deny) |
 | `task secrets-check` | secrets (needs gitleaks) |
 | `task build-release` | build |
-| `task coverage` | the tests instrumented, and coverage (needs cargo-llvm-cov, [toolkit](https://github.com/BlackbirdWorks/toolkit) v0.2.3 and Docker) |
+| `task coverage` | the tests instrumented, and coverage (needs cargo-llvm-cov, [toolkit](https://github.com/BlackbirdWorks/toolkit) v0.2.4 and Docker) |
 | `task workflows-check` | actionlint, zizmor |
 | `task release-check` | none (configuration check) |
 | `task release-snapshot` | none (the release workflow's dry run; needs the release tools) |
