@@ -14,8 +14,8 @@ concurrency:
 env:
   # The toolkit release every toolkit action downloads, and the SHA-256 of its checksums.txt.
   # To update both: docs/releasing.md, "The toolkit pin".
-  TOOLKIT_VERSION: v0.2.3
-  TOOLKIT_CHECKSUMS_SHA256: 10e940430dc0e1607bbb3018ae203d669c42d8823b97fdbd4e1c0d2ba69384d6
+  TOOLKIT_VERSION: v0.2.4
+  TOOLKIT_CHECKSUMS_SHA256: 497e8715b25b86ed061c344569c91953f29cc6a2477b484dc51e1ad83aeca4fd
   CARGO_TERM_COLOR: always
 
 jobs:
@@ -60,6 +60,8 @@ jobs:
       ASAN_OPTIONS: "detect_leaks=1"
       # The tests that start the relay binary multiply their time bounds by this (the instrumented binary is slower)
       SEMAFFORE_TEST_SLOW: "5"
+      # a sanitizer build keeps the system allocator: said from outside, so a missed detection fails the test
+      SEMAFFORE_TEST_ALLOCATOR: "system"
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -78,7 +80,7 @@ jobs:
       - name: Test under AddressSanitizer
         run: cargo +nightly test --locked --workspace --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -109,6 +111,8 @@ jobs:
       RUSTDOCFLAGS: "-Zsanitizer=thread"
       # The tests that start the relay binary multiply their time bounds by this (the instrumented binary is slower)
       SEMAFFORE_TEST_SLOW: "10"
+      # a sanitizer build keeps the system allocator: said from outside, so a missed detection fails the test
+      SEMAFFORE_TEST_ALLOCATOR: "system"
       # The one suppression is explained in the file
       TSAN_OPTIONS: "halt_on_error=1 suppressions=${{ github.workspace }}/.github/tsan.supp"
     steps:
@@ -129,7 +133,7 @@ jobs:
       - name: Test under ThreadSanitizer
         run: cargo +nightly test --locked --workspace --no-fail-fast -Zbuild-std --target x86_64-unknown-linux-gnu
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -168,7 +172,7 @@ jobs:
           go-version-file: tools/sdkwriter/go.mod
           cache-dependency-path: tools/sdkwriter/go.sum
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}
@@ -224,7 +228,7 @@ jobs:
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Install toolkit
-        uses: BlackbirdWorks/toolkit/actions/setup@527c09e39f6c0ec9591c461ef939ebe2767ec43e945a584be9c5f8eca1e457a8 # v0.2.3
+        uses: BlackbirdWorks/toolkit/actions/setup@8c6349c636b1f73b2ceb50a779798b39d3964c02ec4e0f7b0622d7bd00c65eb4 # v0.2.4
         with:
           version: ${{ env.TOOLKIT_VERSION }}
           checksums-sha256: ${{ env.TOOLKIT_CHECKSUMS_SHA256 }}

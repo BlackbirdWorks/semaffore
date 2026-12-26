@@ -1353,16 +1353,17 @@ fn a_longer_cursor_loop_fails_at_the_first_cursor_that_returns() {
     };
     let mut scan = Scan::default();
     let mut ends = Vec::new();
-    for cursor in [7, 8, 9, 7] {
+    for (at, cursor) in [7, 8, 9, 7].into_iter().enumerate() {
         match std::mem::take(&mut scan).page(page(cursor)) {
             Ok(Step::More(next)) => scan = next,
             end => {
-                ends.push((cursor, end));
+                // the page tells the second 7 from the first
+                ends.push((at, end));
                 break;
             }
         }
     }
-    assert_eq!(ends, vec![(7, Err(StoreError::CursorLoop))]);
+    assert_eq!(ends, vec![(3, Err(StoreError::CursorLoop))]);
 }
 
 /// The calls told to the relay's timer.

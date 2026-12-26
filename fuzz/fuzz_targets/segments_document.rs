@@ -181,7 +181,7 @@ fn builds_and_answers(definitions: &[SegmentDefinition]) {
 
 fuzz_target!(|data: &[u8]| {
     // the relay refuses a segments document over this size before it reads it
-    if data.len() as u64 > MAX_OBJECT_BYTES {
+    if u64::try_from(data.len()).map_or(true, |len| len > MAX_OBJECT_BYTES) {
         return;
     }
     let Ok(text) = std::str::from_utf8(data) else {

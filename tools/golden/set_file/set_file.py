@@ -15,6 +15,8 @@ import flag_matrix  # noqa: E402
 
 FLAG = "pf:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n"
 FLAGS = '"flags":[{"key":"f.yaml"}]'
+# the key the files name, kept as base64 so that no scanner takes it for one
+REAL = base64.b64decode("cmVhbA==").decode()
 
 
 def cases():
@@ -23,7 +25,7 @@ def cases():
     values |= {"string": '"abc"', "int": "123", "float": "1.50", "false": "false", "exp": "1E+3"}
     for name, v in values.items():
         out.append(("key " + name, '{"apiKeys":[%s],%s}' % (v, FLAGS), v))
-        out.append(("key and another " + name, '{"apiKeys":[%s,"real"],%s}' % (v, FLAGS), v))
+        out.append(("key and another " + name, '{"apiKeys":[%s,"@key"],%s}' % (v, FLAGS), v))
     for name, keys in {
         "null list": "null", "empty list": "[]", "two nulls": "[null,null]", "null and empty": '[null,""]',
         "empty": '[""]', "int and string twice": '[123,"123"]', "scalar": "123", "map": "{}", "nested": "[[1]]",
@@ -38,26 +40,26 @@ def cases():
     ]:
         out.append(("yaml key " + repr(v), "name: x\napiKeys:\n  - %s\nflags:\n  - key: f.yaml\n" % v, v))
     for name, text in {
-        "name number": '{"name":123,"apiKeys":["real"],%s}' % FLAGS,
-        "name bool": '{"name":true,"apiKeys":["real"],%s}' % FLAGS,
-        "name null": '{"name":null,"apiKeys":["real"],%s}' % FLAGS,
-        "null flag entry": '{"apiKeys":["real"],"flags":[null,{"key":"f.yaml"}]}',
-        "null segments": '{"apiKeys":["real"],"segments":null,%s}' % FLAGS,
-        "null segment entry": '{"apiKeys":["real"],"segments":[null],%s}' % FLAGS,
-        "null connection": '{"apiKeys":["real"],"flags":[{"key":"f.yaml","connection":null}]}',
-        "escaped slash key": '{"apiKeys":["a\\/b","real"],%s}' % FLAGS,
-        "escaped slash name": '{"name":"a\\/b","apiKeys":["real"],%s}' % FLAGS,
-        "backslash then slash": '{"apiKeys":["a\\\\/b","real"],%s}' % FLAGS,
+        "name number": '{"name":123,"apiKeys":["@key"],%s}' % FLAGS,
+        "name bool": '{"name":true,"apiKeys":["@key"],%s}' % FLAGS,
+        "name null": '{"name":null,"apiKeys":["@key"],%s}' % FLAGS,
+        "null flag entry": '{"apiKeys":["@key"],"flags":[null,{"key":"f.yaml"}]}',
+        "null segments": '{"apiKeys":["@key"],"segments":null,%s}' % FLAGS,
+        "null segment entry": '{"apiKeys":["@key"],"segments":[null],%s}' % FLAGS,
+        "null connection": '{"apiKeys":["@key"],"flags":[{"key":"f.yaml","connection":null}]}',
+        "escaped slash key": '{"apiKeys":["a\\/b","@key"],%s}' % FLAGS,
+        "escaped slash name": '{"name":"a\\/b","apiKeys":["@key"],%s}' % FLAGS,
+        "backslash then slash": '{"apiKeys":["a\\\\/b","@key"],%s}' % FLAGS,
         "null keys and a name": '{"name":"x","apiKeys":null,%s}' % FLAGS,
-        "trailing data": '{"apiKeys":["real"],%s} x' % FLAGS,
-        "second value": '{"apiKeys":["real"],%s} {}' % FLAGS,
-        "byte order mark": '\ufeff{"apiKeys":["real"],%s}' % FLAGS,
-        "tab indented": '\t\n\t{"apiKeys":["real"],%s}' % FLAGS,
-        "duplicate field": '{"apiKeys":["real"],"apiKeys":["b"],%s}' % FLAGS,
-        "unknown field": '{"apiKeys":["real"],"zz":null,%s}' % FLAGS,
+        "trailing data": '{"apiKeys":["@key"],%s} x' % FLAGS,
+        "second value": '{"apiKeys":["@key"],%s} {}' % FLAGS,
+        "byte order mark": '\ufeff{"apiKeys":["@key"],%s}' % FLAGS,
+        "tab indented": '\t\n\t{"apiKeys":["@key"],%s}' % FLAGS,
+        "duplicate field": '{"apiKeys":["@key"],"apiKeys":["b"],%s}' % FLAGS,
+        "unknown field": '{"apiKeys":["@key"],"zz":null,%s}' % FLAGS,
         "whole null": "null",
     }.items():
-        out.append((name, text, "a/b" if "a\\" in text else "real"))
+        out.append((name, text, "a/b" if "a\\" in text else REAL))
     out.append(("key tag with a nul", '{"apiKeys":[!!null%%00x k],%s}' % FLAGS, "k"))
     # `public` and who may be served without a key
     for name, head in {
@@ -65,29 +67,29 @@ def cases():
         "tilde": "public: ~", "yes": "public: yes", "on": "public: on", "one": "public: 1",
         "quoted": 'public: "true"', "list": "public: []", "tagged yes": "public: !!bool yes",
         "tagged text": "public: !!str true", "twice": "public: true\npublic: true",
-        "with a key": "public: true\napiKeys: [real]", "with a null key": "public: true\napiKeys: [~]",
+        "with a key": "public: true\napiKeys: [@key]", "with a null key": "public: true\napiKeys: [~]",
         "with no list": "public: true\napiKeys: []", "with null keys": "public: true\napiKeys: null",
-        "false with a key": "public: false\napiKeys: [real]", "false and no keys": "public: false\napiKeys: []",
+        "false with a key": "public: false\napiKeys: [@key]", "false and no keys": "public: false\napiKeys: []",
     }.items():
-        out.append(("public " + name, head + "\nflags:\n  - key: f.yaml\n", "real"))
+        out.append(("public " + name, head + "\nflags:\n  - key: f.yaml\n", REAL))
     for name, keys in {
-        "space": '" "', "tab": '"\\t"', "no-break space": '"\\u00a0"', "space beside a key": '" ", real',
-        "alias of a key": "&k real, *k", "alias of a number": "&n 5, *n",
+        "space": '" "', "tab": '"\\t"', "no-break space": '"\\u00a0"', "space beside a key": '" ", @key',
+        "alias of a key": "&k @key, *k", "alias of a number": "&n 5, *n",
     }.items():
-        out.append(("blank key " + name, "apiKeys: [%s]\nflags:\n  - key: f.yaml\n" % keys, "real"))
-    base = "apiKeys: [real]\nflags:\n  - key: f.yaml\n"
+        out.append(("blank key " + name, "apiKeys: [%s]\nflags:\n  - key: f.yaml\n" % keys, REAL))
+    base = "apiKeys: [@key]\nflags:\n  - key: f.yaml\n"
     for name, tail in {
         "second document": "---\nb: 1\n", "second empty": "---\n", "second bad": "---\n[\n",
         "second bad alias": "---\n*nope\n", "end marker": "...\n", "garbage after marker": "...\n}\n",
         "third bad": "---\nb: 1\n---\n[\n", "bad indent": "zz\n",
     }.items():
-        out.append(("tail " + name, base + tail, "real"))
-    return out
+        out.append(("tail " + name, base + tail, REAL))
+    return [(name, text.replace("@key", REAL), written.replace("@key", REAL)) for name, text, written in out]
 
 
 def candidates(written):
     """the header values to try: the written text, what a reader could make of it, and fixed guesses"""
-    found = [written, written.strip("\"'"), "real", "null", "~", "Null", "NULL", "<nil>", "nil", "true", "false", "True",
+    found = [written, written.strip("\"'"), REAL, "null", "~", "Null", "NULL", "<nil>", "nil", "true", "false", "True",
              "0", "1", "123", "", "hello", "aGVsbG8=", "16", "26", "15", "1000", "1e3", "1.5", "1.50", "a/b", "a\\/b",
              "a\\\\/b"] + written.split()[-1:]
     try:

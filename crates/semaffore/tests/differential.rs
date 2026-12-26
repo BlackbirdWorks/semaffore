@@ -30,6 +30,7 @@ const WRONG_B64: &str = "d3Jvbmcta2V5LWRpZmY=";
 const SECOND_B64: &str = "c2Vjb25kLWtleS1kaWZm";
 const THIRD_B64: &str = "dGhpcmQta2V5LWRpZmY=";
 const WORD_B64: &str = "dGVzdA==";
+const ADMIN_B64: &str = "YWRtaW4ta2V5LWRpZmY=";
 
 /// Headers that are not compared, one reason each. Everything else a client sees is compared.
 const IGNORED_HEADERS: &[(&str, &str)] = &[
@@ -402,7 +403,8 @@ fn lookup_set_key() -> String {
 // them anyway is a difference.
 fn bootstrap(s3_port: u16, valkey_port: u16, api_port: u16) -> String {
     format!(
-        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  inProcessEvaluation: true\n  collector: {{maxBodySize: 4KiB, maxEvents: 3}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\n"
+        "version: 2\nstartTimeout: 60s\nconnections:\n  s3: {{type: s3, region: us-east-1, endpoint: \"http://127.0.0.1:{s3_port}\", pathStyle: true, bucket: diff, credentials: {{type: static, accessKeyId: {{fromEnvB64: DIFF_AK}}, secretAccessKey: {{fromEnvB64: DIFF_SK}}}}}}\n  audiences: {{type: valkey, addresses: [\"127.0.0.1:{valkey_port}\"]}}\nflagSets:\n  jitter: 0\n  sources: [{{connection: s3, prefix: sets/}}]\nserver:\n  versionHeader: false\n  inProcessEvaluation: true\n  collector: {{maxBodySize: 4KiB, maxEvents: 3}}\n  listeners:\n    - {{name: api, address: \"127.0.0.1:{api_port}\"}}\nauth: {{adminKeys: [{admin}]}}\n",
+        admin = decode(ADMIN_B64)
     )
 }
 
@@ -507,6 +509,13 @@ fn corpus() -> Vec<Case> {
     };
     let mut v =
         vec![
+        // an admin key is no key of a flag set (Go `wire_test.go`, "admin key")
+        case("auth/single-with-the-admin-key", "POST", &format!("{one}bool-flag"))
+            .key(&decode(ADMIN_B64))
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
+        case("auth/bulk-with-the-admin-key", "POST", bulk)
+            .key(&decode(ADMIN_B64))
+            .json(r#"{"context":{"targetingKey":"u1"}}"#),
         ev(
             "bool/match",
             "bool-flag",
@@ -1303,7 +1312,9 @@ async fn send(http: &reqwest::Client, base: &str, c: &Case, inm: Option<&str>) -
     if let Some(body) = &c.body {
         req = req.body(body.clone());
     }
-    let resp = req.send().await.unwrap();
+    // a request with no answer names itself: the address tells the relay, the error what became of the connection
+    let lost = |error: reqwest::Error| -> ! { panic!("{} at {base}: {error:?}", c.name) };
+    let resp = req.send().await.unwrap_or_else(|error| lost(error));
     let status = resp.status().as_u16();
     let mut headers: BTreeMap<String, String> = BTreeMap::new();
     for (name, value) in resp.headers() {
@@ -1320,7 +1331,11 @@ async fn send(http: &reqwest::Client, base: &str, c: &Case, inm: Option<&str>) -
             })
             .or_insert(value);
     }
-    let body = resp.bytes().await.unwrap().to_vec();
+    let body = resp
+        .bytes()
+        .await
+        .unwrap_or_else(|error| lost(error))
+        .to_vec();
     Reply {
         status,
         headers,
@@ -3988,7 +4003,7 @@ async fn both_relays_take_a_prefix_for_a_folder() {
 
 /// Two files of one source name one flag set. The one that lost the name served before; when the winner goes while the
 /// flag file of the other does not parse, both relays serve what the other served (semaphore keeps the last good content
-/// of each file): a public loser without a key, a keyed loser under its key, also when the winner was public.
+/// of each file): a public loser without a key, a keyed loser under its key, whether the winner was public or keyed.
 #[tokio::test]
 async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
     if without_go_image() {
@@ -4007,10 +4022,18 @@ async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
     let mut behind = Behind::start().await;
     put(&behind.admin, "f/hi.yaml", &flag("hi")).await;
     let loser_key = lookup_set_key();
+    let winner_key = decode(SECOND_B64);
     let mut answers = Vec::new();
-    for (loser, go) in [None, Some(loser_key.as_str())]
+    let (public, keyed) = (None, Some(loser_key.as_str()));
+    let rows = [
+        (public, None),
+        (keyed, None),
+        (public, Some(winner_key.as_str())),
+        (keyed, Some(winner_key.as_str())),
+    ];
+    for (loser, winner, go) in rows
         .into_iter()
-        .flat_map(|loser| [(loser, true), (loser, false)])
+        .flat_map(|(loser, winner)| [(loser, winner, true), (loser, winner, false)])
     {
         put(&behind.admin, "f/lo.yaml", &flag("lo")).await;
         put(&behind.admin, "sets/b.yaml", &set("lo", loser)).await;
@@ -4018,8 +4041,8 @@ async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
         let side = behind.side(dir.path(), go, ONE_SOURCE_POLLED);
         behind.run(&side);
         behind.serves(&side, "the only file", loser, "lo").await;
-        put(&behind.admin, "sets/a.yaml", &set("hi", None)).await;
-        behind.serves(&side, "the winner", None, "hi").await;
+        put(&behind.admin, "sets/a.yaml", &set("hi", winner)).await;
+        behind.serves(&side, "the winner", winner, "hi").await;
         put(&behind.admin, "f/lo.yaml", "f: [").await;
         let passes = behind.sources(&side).await["passes"]
             .as_u64()
@@ -4045,7 +4068,18 @@ async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
             Some(_) => Some(behind.flag_f(&side, None).await),
             None => None,
         };
-        answers.push((gone, open));
+        // the key of the file that went is asked again; it does not open a keyed loser (a public loser is open anyway)
+        let went = match winner {
+            Some(key) => Some(behind.flag_f(&side, Some(key)).await),
+            None => None,
+        };
+        if let (Some(_), Some(went)) = (loser, &went) {
+            assert_ne!(
+                went.1, "lo",
+                "go {go}: the key of the file that went: {went:?}"
+            );
+        }
+        answers.push((gone, open, went));
         behind.halt(&side);
     }
     for pair in answers.chunks(2) {
