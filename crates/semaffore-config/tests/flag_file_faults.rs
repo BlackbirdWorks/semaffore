@@ -73,3 +73,32 @@ fn a_binary_name_and_an_inline_merge_are_read_as_the_go_relay_reads_them() {
     let read = semaffore_testhelpers::flags(&merged);
     assert!(read.is_ok(), "{read:?}");
 }
+
+/// `yaml.v3` follows an alias to the node it names and tells a type error at that node (`decoder.alias`).
+#[test]
+fn a_type_error_through_an_alias_names_the_line_of_the_anchored_node() {
+    const FLAG: &str = "  variations: {a: 1}\n  defaultRule: {variation: a}\n";
+    for (name, input, line) in [
+        (
+            "a value",
+            format!("f:\n  metadata: {{x: &s abc}}\n{FLAG}  disable: *s\n"),
+            2,
+        ),
+        (
+            "a list entry",
+            format!("f:\n  metadata: {{x: &s abc}}\n{FLAG}  targeting:\n    - *s\n"),
+            2,
+        ),
+    ] {
+        match semaffore_testhelpers::flags(&input) {
+            Err(ConfigError::Read(fault)) => {
+                assert_eq!(
+                    told(&fault),
+                    format!("decode error at line {line}"),
+                    "{name}"
+                );
+            }
+            other => panic!("{name}: {other:?}"),
+        }
+    }
+}
