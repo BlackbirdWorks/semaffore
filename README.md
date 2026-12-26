@@ -104,7 +104,8 @@ WARN a segment uses an unsupported metadata format   connection=main segment=sta
 INFO a segment metadata format is supported again      connection=main segment=staff supportedFormat=1
 ```
 
-`/info` on the ops port shows it under `config.flagSets[].segments.dynamicStates`, in `snapshots` or `lookups`:
+`/info` on the ops port shows it under `config.flagSets[].segments.dynamicStates`, in `snapshots` or `lookups`. A
+`lookups` entry:
 
 ```json
 {"name": "staff", "versionSource": "sdk", "sdk": {"format": "2", "formatUnsupported": true, "version": 0, "pending": false, "stale": false}}

@@ -2176,6 +2176,7 @@ where
             // `None` for a chunked body
             let declared = request.body().size_hint().exact();
             let (mut request, late) = watched(request, read_until);
+            let body_read = request.extensions().get::<BodyRead>().cloned();
             request.extensions_mut().insert(ConnectInfo(peer));
             if tls {
                 request.extensions_mut().insert(OverTls);
@@ -2201,9 +2202,11 @@ where
                     .insert(header::CONNECTION, HeaderValue::from_static("close"));
             }
             if !h2 {
-                // a refusal does not read the body, and what is left of a large one is not taken either
+                // a refusal does not read the body, what is left of a large one is not taken either, and no other answer
+                // need have read it
                 let unread = declared != Some(0)
                     && (!response.status().is_success()
+                        || body_read.is_some_and(|BodyRead(done)| !done.load(Ordering::Acquire))
                         || declared.is_none_or(|length| {
                             usize::try_from(length)
                                 .map_or(true, |length| length > UNREAD_BODY_TAKEN)

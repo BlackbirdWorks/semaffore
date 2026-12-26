@@ -1132,7 +1132,9 @@ mod rows {
             )
         };
         let too_large = || async { (axum::http::StatusCode::PAYLOAD_TOO_LARGE, "refused") };
+        let ignored = || async { "not read" };
         Router::new()
+            .route("/200", post(ignored))
             .route("/401", post(refused))
             .route("/413", post(too_large))
     }
@@ -1149,6 +1151,9 @@ mod rows {
             ("/401", "Transfer-Encoding: chunked", "401"),
             ("/404", "Content-Length: 20000000", "404"),
             ("/413", "Content-Length: 20000000", "413"),
+            // a success that left a small body unread closes too, here
+            ("/200", "Content-Length: 200", "200"),
+            ("/200", "Connection: close\r\nContent-Length: 200", "200"),
         ];
         for (path, framing, status) in rows {
             let mut client = TcpStream::connect(server.address).await.expect("connect");
@@ -1166,6 +1171,66 @@ mod rows {
                 assert!(sent.is_ok(), "{path} {framing}: {sent:?}");
                 tokio::task::yield_now().await;
             }
+        }
+    }
+
+    /// How long a connection stays after its answer, told by when the drain of the listener ends: the clock is paused, so
+    /// it moves only when every task waits, and an end that an event causes takes no time of it.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_connection_ends_with_its_client_at_the_cap_or_after_the_wait() {
+        const WAIT: Duration = Duration::from_millis(500);
+        struct Case {
+            name: &'static str,
+            /// Bytes of the body the client sends after the answer, before it closes; `None`: it sends and closes
+            /// nothing.
+            sends: Option<usize>,
+            ends_after: Duration,
+        }
+        let case = |name, sends, ends_after| Case {
+            name,
+            sends,
+            ends_after,
+        };
+        let cases = [
+            case("closes at once", Some(0), Duration::ZERO),
+            case("sends less than is taken", Some(200 << 10), Duration::ZERO),
+            // the end of this client is behind more bytes than the relay takes, so only the timer ends the connection
+            case("sends more than is taken", Some(1 << 20), WAIT),
+            case("neither sends nor closes", None, WAIT),
+        ];
+        for case in cases {
+            let server = start_with(refusals(), ListenLimits::api(false, DEFAULT_DRAIN)).await;
+            let mut client = connect(server.address).await;
+            let began = tokio::time::Instant::now();
+            client
+                .write_all(b"POST /401 HTTP/1.1\r\nHost: x\r\nContent-Length: 20000000\r\n\r\n")
+                .await
+                .expect("write");
+            let answer = until_closed(&mut client).await;
+            assert!(answer.ends_with(b"refused"), "{}: {answer:?}", case.name);
+            let (held, sender) = match case.sends {
+                Some(length) => (
+                    None,
+                    Some(tokio::spawn(async move {
+                        // past the cap the relay may close before all of it is written
+                        let _ = client.write_all(&vec![b'a'; length]).await;
+                    })),
+                ),
+                None => (Some(client), None),
+            };
+            drop(server.stop);
+            server.task.await.expect("ends");
+            let after = began.elapsed();
+            // the timer of the runtime counts whole milliseconds, rounded up
+            assert!(
+                after >= case.ends_after && after <= case.ends_after + Duration::from_millis(1),
+                "{}: {after:?}",
+                case.name
+            );
+            if let Some(sender) = sender {
+                sender.await.expect("the client ends");
+            }
+            drop(held);
         }
     }
 
