@@ -134,6 +134,10 @@ mod rows {
         Router::new()
             .route("/held", get(move || async move { held.held() }))
             .route("/ok", get(|| async { "ok" }))
+            .route(
+                "/length",
+                axum::routing::post(|body: Bytes| async move { body.len().to_string() }),
+            )
             .route("/stuck", get(std::future::pending::<&'static str>))
             .route(
                 "/events",
@@ -376,6 +380,36 @@ mod rows {
                 .await
                 .unwrap_or_else(|_| panic!("streams {streams}: the end was not seen"))
                 .expect("read");
+            server.end().await;
+        }
+    }
+
+    /// The request fills the read buffer of the server many times over, and the client sends nothing after it: the reads
+    /// after a full one have to take what already waits in the socket, as no new bytes wake them.
+    #[tokio::test]
+    async fn a_request_larger_than_the_read_buffer_is_answered() {
+        const LENGTH: usize = 64 * 1024;
+        for streams in [true, false] {
+            let server = start(&Ends::default(), patient_limits(streams)).await;
+            let mut client = TcpStream::connect(server.address).await.expect("connect");
+            let mut request = format!(
+                "POST /length HTTP/1.1\r\nHost: x\r\nContent-Length: {LENGTH}\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes();
+            request.resize(request.len() + LENGTH, b'x');
+            // one write on the runtime of the server: the request waits in the socket before the server reads it
+            client.write_all(&request).await.expect("write");
+            let mut answer = String::new();
+            // a guard against a hang only: bytes left in the socket fail here
+            tokio::time::timeout(Duration::from_secs(60), client.read_to_string(&mut answer))
+                .await
+                .unwrap_or_else(|_| panic!("streams {streams}: the request was not read"))
+                .expect("read");
+            assert!(
+                answer.starts_with("HTTP/1.1 200 OK")
+                    && answer.ends_with(&format!("\r\n\r\n{LENGTH}")),
+                "streams {streams}: {answer}"
+            );
             server.end().await;
         }
     }

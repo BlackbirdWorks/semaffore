@@ -390,8 +390,9 @@ do not add up exactly):
 | The data collector route | +0.15 to +0.21 µs | no switch |
 | Smaller changes right after v0.2.0 (bounds and refusals as semaphore), none measurable alone | +0.4 to +0.8 µs together | no switch |
 
-About the second row, with the default configuration: a line of the [access log](#access-log) is written for a failed
-request only, not for a success, and the metrics of the relay's state are recorded only with OpenTelemetry metrics on,
+About the second row, with the default configuration: a line of the [access log](#access-log) is written for a 5xx
+answer and for a 4xx other than a 401, a 404 of a path with no route and a client that went away (499), not for those
+nor for a success or a monitoring path, and the metrics of the relay's state are recorded only with OpenTelemetry metrics on,
 which they are not unless an endpoint or an exporter is set. The cost is paid all the same. `observability.logging.level:
 error` showed no clear difference. `server.streams.sse: false` with `server.streams.websocket: false` removes the stream
 routes and tasks; this version reads a socket once for each request with streams on or off, and no CPU gain from switching

@@ -465,8 +465,11 @@ impl AsyncRead for Wire {
             // shared socket that clears the readiness after a short read (`AsyncRead` is not implemented for
             // `&TcpStream`), and a system call of our own would have to zero the buffer first or use `unsafe`. So it
             // relies on tokio 1.54 internals: `try_read_buf` clears the readiness only on a real `WouldBlock`, and
-            // both clears are bound to the event seen before them and keep a closed read side. Rows with a request in
-            // two parts and a half-closed one in `tests/stream_listener.rs` guard it across upgrades.
+            // both clears are bound to the event seen before them and keep a closed read side.
+            // Guards in `tests/stream_listener.rs`, for two behaviours only: a read of zero bytes is passed on as the end
+            // of the client (`a_half_closed_request_closes_the_connection` and
+            // `the_body_of_a_stream_ends_with_its_client`), and a read that fills the buffer keeps the readiness, so
+            // what still waits in the socket is read (`a_request_larger_than_the_read_buffer_is_answered`).
             let read = socket.try_io(Interest::READABLE, || {
                 let room = buf.remaining();
                 match socket.try_read_buf(buf)? {
