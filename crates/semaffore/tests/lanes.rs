@@ -5318,6 +5318,102 @@ async fn a_cut_pass_does_not_serve_what_a_dropped_pass_read() {
     rig.stopped().await;
 }
 
+/// A key that waits for the new `flags` block to be read is the block's: a flag set file that names it too does not
+/// answer it meanwhile (semaphore: the definition claims its keys before any of its files is read).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_waits_for_the_block_is_answered_by_no_flag_set_file() {
+    struct Case {
+        name: &'static str,
+        now: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            name: "one key stays",
+            now: &[SERVED_KEY, OTHER_KEY],
+        },
+        Case {
+            name: "no key stays",
+            now: &[OTHER_KEY],
+        },
+    ];
+    for case in cases {
+        let double = Double::new(SET, ONE);
+        let other = decoded(OTHER_KEY);
+        double.put(
+            "sets/y.yaml",
+            &format!("name: y\napiKeys: [{other}]\nflags:\n  - key: f.yaml\n"),
+        );
+        double.put("d/old.yaml", TWO);
+        let block = |keys: &[&str], file: &str| one_place(keys, Some(file), None).default_set;
+        let first = block(&[SERVED_KEY], "d/old.yaml");
+        let rig = Rig::start_from(&[Arc::clone(&double)], &[0], None, first);
+        let flags = |key| {
+            let snapshot = rig.registry.load();
+            snapshot.resolve(&decoded(key)).map(|set| set.flags.len())
+        };
+        rig.tick_until(case.name, || {
+            (flags(SERVED_KEY), flags(OTHER_KEY)) == (Some(2), Some(1))
+        })
+        .await;
+
+        rig.sources.0.send_replace(ReloadedPlaces {
+            set_sources: vec![source_of(0)],
+            default_set: block(case.now, "d/new.yaml"),
+        });
+        // the reload is followed once the key of the old block is gone or the new one moved
+        let moved = || flags(OTHER_KEY) != Some(1);
+        let kept = case.now.contains(&SERVED_KEY);
+        rig.tick_until(case.name, || {
+            moved() || (!kept && flags(SERVED_KEY).is_none())
+        })
+        .await;
+        let before = rig.status.passes();
+        rig.schedule.tick();
+        rig.passes(before.saturating_add(1)).await;
+        assert_eq!(flags(OTHER_KEY), None, "{}: waiting", case.name);
+
+        double.put("d/new.yaml", TWO);
+        rig.tick_until(case.name, || flags(OTHER_KEY) == Some(2))
+            .await;
+        rig.stopped().await;
+    }
+}
+
+/// semaphore `onUnreadable`: after a version that was refused for its API keys, a read of the next version that fails
+/// serves nothing: the version before the refused one does not come back with its keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_read_after_a_key_refusal_serves_no_older_keys() {
+    let key = decoded(SERVED_KEY);
+    let keyed = format!("name: x\napiKeys: [{key}]\nflags:\n  - key: f.yaml\n");
+    let cases = [
+        ("public beside keys", format!("public: true\n{keyed}")),
+        ("an empty key", "name: x\napiKeys: ['']\nflags: []\n".to_owned()),
+    ];
+    for (name, refused) in cases {
+        let double = Double::new(&keyed, ONE);
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        let reached = || rig.registry.load().resolve(&key).is_some();
+        rig.tick_until(name, reached).await;
+        double.put("sets/x.yaml", &refused);
+        rig.respell();
+        rig.tick_until(name, || !reached()).await;
+
+        *double
+            .set_fails
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::failed("down"));
+        double.put("sets/x.yaml", &format!("{keyed}# next\n"));
+        rig.respell();
+        for _ in 0..3 {
+            let next = rig.status.passes().saturating_add(1);
+            rig.schedule.tick();
+            rig.passes(next).await;
+            assert!(!reached(), "{name}: the older keys");
+        }
+        rig.stopped().await;
+    }
+}
+
 /// A public flag set file beside a `flags` block whose keys and files change: with no key of the old block left, nothing
 /// of the block is served, not without a key either; the public flag set file still is, and a file without `public: true`
 /// and without keys stays refused.

@@ -172,13 +172,15 @@ pub struct LaneOut {
 impl LaneOut {
     /// What is served goes under `keys`, before the files are read again. An entry that only claims keys serves nothing
     /// and is left to the caller.
-    fn rekey_served(&mut self, keys: &[ApiKey]) {
+    fn rekey_served(&mut self, keys: &[ApiKey], block: &[ApiKey]) {
         for entry in self
             .entries
             .iter_mut()
             .filter(|entry| entry.state.is_some())
         {
-            Arc::make_mut(entry).rekey(keys);
+            let entry = Arc::make_mut(entry);
+            entry.rekey(keys);
+            entry.claim = block.to_vec();
         }
     }
 
@@ -336,23 +338,24 @@ impl<'a> Claims<'a> {
     /// no keys) a public flag key, of an earlier flag set is not served at all and claims none; the error says which
     /// claim and whose it is. `by` is the flag set that asks.
     fn take(&mut self, entry: &'a LaneEntry, by: usize) -> Result<(), (Claimed<'a>, usize)> {
-        let keys = entry
-            .state
-            .as_ref()
-            .map_or(&entry.claim, |state| &state.api_keys);
+        let keys = keys_of(entry);
+        // a served entry claims beside its keys the ones that wait for a block that is not read yet
+        let waiting: &[ApiKey] = entry.state.as_ref().map_or(&[], |_| &entry.claim);
         let public: Vec<&str> = entry
             .state
             .iter()
             .filter(|_| keys.is_empty())
             .flat_map(|state| state.flags.keys().map(String::as_str))
             .collect();
-        if let Some(winner) = keys.iter().find_map(|key| self.keys.get(key)) {
+        let mut reserved = keys.iter().chain(waiting);
+        if let Some(winner) = reserved.find_map(|key| self.keys.get(key)) {
             return Err((Claimed::ApiKey, *winner));
         }
         if let Some(winner) = public.iter().find_map(|flag| self.public_flags.get(flag)) {
             return Err((Claimed::PublicFlag, *winner));
         }
-        self.keys.extend(keys.iter().map(|key| (key, by)));
+        let reserved = keys.iter().chain(waiting);
+        self.keys.extend(reserved.map(|key| (key, by)));
         self.public_flags
             .extend(public.into_iter().map(|flag| (flag, by)));
         Ok(())
@@ -1101,8 +1104,10 @@ impl Gather {
             // built from a part of the block, keeps its readers
             if built {
                 slots.readers = None;
-            } else if let Some(readers) = &slots.readers {
-                out.rekey_served(readers);
+            } else if let Some(readers) = &slots.readers
+                && let LaneKey::Default(block) = &key
+            {
+                out.rekey_served(readers, &block.api_keys);
             }
         }
         let started = out.report.started;
@@ -1343,12 +1348,27 @@ impl Gather {
             match (kept, slot.as_mut()) {
                 (Some(default), Some(out)) => {
                     let keys = slots.readers.as_ref().unwrap_or(&default.api_keys);
+                    let waits = slots.readers.is_some();
                     for entry in &mut out.entries {
                         let served = entry.state.is_some();
-                        Arc::make_mut(entry).rekey(if served { keys } else { &default.api_keys });
+                        let entry = Arc::make_mut(entry);
+                        entry.rekey(if served { keys } else { &default.api_keys });
+                        if served && waits {
+                            entry.claim.clone_from(&default.api_keys);
+                        }
                     }
                 }
                 (Some(_), None) => {}
+                // no key is left for what is held: it goes, and the keys of the block stay its own until the lane
+                // that replaces this one answers
+                (None, Some(out)) => {
+                    if let Some(block) = default.filter(|block| !block.api_keys.is_empty()) {
+                        out.entries = vec![Arc::new(LaneEntry::claim("default", &block.api_keys))];
+                        *key = LaneKey::Default(block.clone());
+                    } else {
+                        *slot = None;
+                    }
+                }
                 // the place itself goes with the reshape that follows
                 (None, _) => *slot = None,
             }
