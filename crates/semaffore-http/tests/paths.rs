@@ -105,6 +105,14 @@ async fn the_main_listener_routes_the_cleaned_path() {
         ("GET", "/a/../readyz", 503, 503, 503),
         ("GET", "//startupz", 200, 200, 200),
         ("GET", "/health/", 404, 404, 404),
+        // the Go router compares the decoded segments of a route
+        ("GET", "/%68ealth", 200, 200, 200),
+        ("GET", "/st%61rtupz", 200, 200, 200),
+        ("POST", "/ofrep/v1/%65valuate/fl%61gs", 200, 401, 401),
+        ("POST", "/%6Ffrep/v1/evaluate/flags/%61", 200, 401, 401),
+        // decoded once: what is left is no name of a route
+        ("GET", "/%2568ealth", 404, 404, 404),
+        ("GET", "/%%368ealth", 404, 404, 404),
     ] {
         let app: semaffore_http::MainService<Router> = router(state());
         for (key, want) in [(Some(KEY), accepted), (Some(WRONG), wrong), (None, none)] {

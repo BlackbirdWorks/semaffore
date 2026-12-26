@@ -3,7 +3,9 @@
 mod cors;
 
 use crate::{
-    Admitted, Message, Panicked, StreamInfo, StreamRefusal, cleanpath::clean_path, json_body,
+    Admitted, Message, Panicked, StreamInfo, StreamRefusal,
+    cleanpath::{clean_path, plain_segments},
+    json_body,
 };
 use axum::http::Uri;
 use axum::http::uri::PathAndQuery;
@@ -1263,9 +1265,14 @@ fn rewrite(request: &mut Request) {
     if request.method() == Method::CONNECT {
         return;
     }
-    let Cow::Owned(mut target) = clean_path(request.uri().path()) else {
+    let path = request.uri().path();
+    let cleaned = clean_path(path);
+    let plain = plain_segments(&cleaned);
+    // nearly every request: nothing is built
+    if plain == path {
         return;
-    };
+    }
+    let mut target = plain.into_owned();
     if let Some(query) = request.uri().query() {
         target.push('?');
         target.push_str(query);
