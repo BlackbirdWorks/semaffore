@@ -3596,6 +3596,93 @@ fn check_tells_each_rule_of_an_exporter_and_of_a_slash_once() {
     assert_eq!(got, [1, 1, 1], "{}", ran.err);
 }
 
+/// A file that loads has its findings told as they come, so each fault of an exporter is noted once at its source.
+#[test]
+fn check_tells_each_fault_of_an_exporter_of_a_loaded_file_once() {
+    let cases = [
+        ("a bad prefix alone", "keyPrefix: \"a{\"", [0, 1]),
+        (
+            "both buckets off",
+            "hourlyBuckets: false, dailyBuckets: false",
+            [1, 0],
+        ),
+        (
+            "both faults",
+            "hourlyBuckets: false, dailyBuckets: false, keyPrefix: \"a{\"",
+            [1, 1],
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    for (name, settings, want) in cases {
+        let text = format!(
+            "{connections}  c: {{type: valkey, addresses: [\"a:1\"]}}\nflagSets:{sets}exporters:\n  u: {{kind: valkey, eventType: usage, connection: c, {settings}}}\n"
+        );
+        write(dir.path(), "bootstrap.yaml", &text);
+        let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+        let count = |words: &str| ran.err.lines().filter(|line| line.contains(words)).count();
+        let got = [
+            "hourlyBuckets and dailyBuckets cannot both be false",
+            "keyPrefix must not hold a brace",
+        ]
+        .map(count);
+        assert_eq!((ran.code, got), (Some(1), want), "{name}: {}", ran.err);
+    }
+}
+
+/// A warning of the start is not told from the value that stands in for a refused one.
+#[test]
+fn check_warns_of_nothing_that_a_refused_value_decides() {
+    const VALKEY: &str = "cache: {type: valkey, addresses: [\"a:1\"], password: {fromEnv: PW}";
+    let cases = [
+        (
+            "a refused tls.enable",
+            format!("{VALKEY}, tls: {{enable: x}}}}"),
+            "{name: api, address: \":1031\"}",
+            [false, false],
+        ),
+        (
+            "a refused tls block",
+            format!("{VALKEY}, tls: 5}}"),
+            "{name: api, address: \":1031\"}",
+            [false, false],
+        ),
+        (
+            "a refused role of the other listener",
+            format!("{VALKEY}}}"),
+            "{name: api, address: \":1031\", maxConnections: 5}\n    - {name: ops, role: opps, address: \":1032\"}",
+            [true, false],
+        ),
+        (
+            "a listener that is not read",
+            format!("{VALKEY}, tls: {{enable: true}}}}"),
+            "{name: api, address: \":1031\", maxConnections: 5}\n    - ops",
+            [false, false],
+        ),
+        (
+            "a refused value elsewhere",
+            format!("{VALKEY}, database: x}}"),
+            "{name: api, address: \":1031\", maxConnections: 5}",
+            [true, true],
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    for (name, connection, listeners, want) in cases {
+        let text = format!(
+            "{connections}  {connection}\nflagSets:{sets}server:\n  listeners:\n    - {listeners}\n"
+        );
+        write(dir.path(), "bootstrap.yaml", &text);
+        let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+        let told = [
+            "valkey password is sent without TLS",
+            "maxConnections is set on the only listener",
+        ]
+        .map(|words| ran.err.contains(words));
+        assert_eq!((ran.code, told), (Some(1), want), "{name}: {}", ran.err);
+    }
+}
+
 /// A check binds no address and, without a folder, reads no flag file: it says both.
 #[test]
 fn check_says_what_it_neither_binds_nor_reads() {

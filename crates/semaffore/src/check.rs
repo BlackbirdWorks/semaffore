@@ -185,7 +185,7 @@ async fn findings(arguments: &Arguments, overrides: &Overrides, telemetry: &Vari
         .flat_map(|error| lines_told(&text, &RunError::from(error).report()))
         .map(|fault| finding(Severity::Problem, &file, fault))
         .collect();
-    found.extend(warnings(&file, &bootstrap, telemetry).await);
+    found.extend(warnings(&file, &bootstrap, &[], telemetry).await);
     // both keys are in this file, so no folder is needed to tell it
     found.extend(default_admin_key(&file, &bootstrap));
     let mut wrong_arguments = false;
@@ -228,32 +228,40 @@ fn lines_told(text: &str, report: &str) -> Vec<String> {
 }
 
 /// What the start warns about and what a check does not look at: told beside the faults, if there are any.
-async fn warnings(file: &str, bootstrap: &Bootstrap, telemetry: &Variables) -> Vec<Finding> {
+async fn warnings(
+    file: &str,
+    bootstrap: &Bootstrap,
+    lost: &[String],
+    telemetry: &Variables,
+) -> Vec<Finding> {
     let ignored = bootstrap
         .ignored
         .iter()
         .map(|key| format!("ignored: {key}"));
     ignored
-        .chain(wiring_warnings(bootstrap))
+        .chain(wiring_warnings(bootstrap, lost))
         .chain(telemetry_warnings(bootstrap, telemetry))
         .chain(not_checked(bootstrap).await)
         .map(|text| finding(Severity::Warning, file, text))
         .collect()
 }
 
-/// The warnings of the start that the file alone decides.
-fn wiring_warnings(bootstrap: &Bootstrap) -> Vec<String> {
+/// The warnings of the start that the file alone decides. One that reads a setting that is not read (`lost`) is not
+/// told: what stands in for a refused value is not what the file says.
+fn wiring_warnings(bootstrap: &Bootstrap, lost: &[String]) -> Vec<String> {
     let mut found: Vec<String> = bootstrap
         .connections
         .iter()
-        .filter(|(_, connection)| {
+        .filter(|(name, connection)| {
             matches!(connection, Connection::Valkey(valkey)
                 if valkey.password.is_some() && !valkey.tls.as_ref().is_some_and(|tls| tls.enable))
+                && !unread_tls(lost, name)
         })
         .map(|(name, _)| format!("connections.{name}: valkey password is sent without TLS"))
         .collect();
     let listeners = &bootstrap.server.listeners;
-    if !listeners.iter().any(|one| one.role == Some(Role::Ops))
+    if !unread_listener_role(lost)
+        && !listeners.iter().any(|one| one.role == Some(Role::Ops))
         && listeners
             .iter()
             .any(|one| one.max_connections.is_some_and(|max| max > 0))
@@ -264,6 +272,22 @@ fn wiring_warnings(bootstrap: &Bootstrap) -> Vec<String> {
         );
     }
     found
+}
+
+/// Is `tls.enable` of the connection `name` not read?
+fn unread_tls(lost: &[String], name: &str) -> bool {
+    let tls = format!("connections.{name}.tls");
+    lost.iter()
+        .any(|at| *at == tls || at.strip_prefix(&tls) == Some(".enable"))
+}
+
+/// Is a listener, or the role of one, not read? It may be the ops listener.
+fn unread_listener_role(lost: &[String]) -> bool {
+    lost.iter().any(|at| {
+        at.strip_prefix("server.listeners[")
+            .and_then(|rest| rest.split_once(']'))
+            .is_some_and(|(_, field)| field.is_empty() || field == ".role")
+    })
 }
 
 /// Is `told` the line of an ignored key whose value a problem of `found` refuses?
@@ -303,7 +327,7 @@ async fn refused_findings(
     let Some(part) = &checked.part else {
         return found;
     };
-    let mut beside = warnings(&file, part, telemetry).await;
+    let mut beside = warnings(&file, part, &checked.lost, telemetry).await;
     // a key that is refused is not told as ignored too
     beside.retain(|told| !refused_and_ignored(told, &found));
     found.extend(beside);
