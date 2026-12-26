@@ -52,6 +52,39 @@ fn the_repeated_keys_of_a_file_are_cut_at_twenty() {
     assert_eq!(faults, want);
 }
 
+/// A check keeps the lines of so many repeated keys and only counts the rest, so a repeat past them is counted and
+/// not told by its line, whatever stands above it.
+#[test]
+fn the_repeated_keys_past_the_kept_ones_are_only_counted() {
+    const KEPT: usize = 10_000;
+    let cases = [
+        Case {
+            name: "every repeat is counted",
+            told: Flags::read_each(&format!("a:\n{}", "  disable: true\n".repeat(KEPT + 31))).1,
+            last: "10010 more faults are not told",
+        },
+        Case {
+            name: "a repeat past the kept ones has no line",
+            told: Flags::read_each(&format!(
+                "a:\n  extra:\n{}c:\n{}",
+                "    x: 1\n".repeat(KEPT + 1),
+                "  disable: true\n".repeat(3),
+            ))
+            .1,
+            last: "2 more faults are not told",
+        },
+    ];
+    for case in cases {
+        assert_eq!(
+            case.told.last().map(String::as_str),
+            Some(case.last),
+            "{}: {} lines",
+            case.name,
+            case.told.len()
+        );
+    }
+}
+
 /// A value that does not decode hides only the rules that depend on it, not every rule of the mapping it is in.
 #[test]
 fn a_refused_value_hides_only_the_rules_that_depend_on_it() {

@@ -2010,10 +2010,23 @@ pub(super) fn whole_fault(text: &str, error: &ConfigError) -> String {
     line.map_or_else(|| told.clone(), |line| format!("line {line}: {told}"))
 }
 
+/// The most repeated keys of a file that are told apart before the ignored ones are known. A path is walked for each,
+/// so the ones past them are only counted.
+const KEPT_REPEATS: usize = 10_000;
+
+/// The repeated keys of a file: a line for each of the first ones, and how many are past them.
+pub(super) struct Repeats {
+    lines: Vec<String>,
+    past: usize,
+}
+
 /// The repeated keys that are not below an `ignored` key, [`MAX_FAULTS`] at most and then how many more, before the
-/// other `faults` of the file.
+/// other `faults` of the file. Those past [`KEPT_REPEATS`] count as more: where they stand is not looked at.
 pub(super) fn after_repeats(
-    mut repeats: Vec<String>,
+    Repeats {
+        lines: mut repeats,
+        past,
+    }: Repeats,
     ignored: &HashSet<String>,
     faults: Vec<String>,
 ) -> Vec<String> {
@@ -2026,7 +2039,10 @@ pub(super) fn after_repeats(
             .filter_map(|(end, _)| fault.get(..end));
         !{ below }.any(|path| ignored.contains(path))
     });
-    let more = repeats.len().saturating_sub(MAX_FAULTS);
+    let more = repeats
+        .len()
+        .saturating_sub(MAX_FAULTS)
+        .saturating_add(past);
     repeats.truncate(MAX_FAULTS);
     repeats.extend((more > 0).then(|| format!("{more} more faults are not told")));
     repeats.extend(faults);
@@ -2057,11 +2073,18 @@ impl Tree {
         );
     }
 
+    /// As [`Tree::take_repeated`], with one line for those past `cap`.
+    fn drop_repeated_hiding(&mut self, hidden: bool, cap: usize) -> Vec<String> {
+        let Repeats { mut lines, past } = self.take_repeated(hidden, cap);
+        lines.extend((past > 0).then(|| "more faults are not told".to_owned()));
+        lines
+    }
+
     /// As [`Tree::drop_repeated`]; with `hidden` a name of the path is shown only as [`shown_key`] allows, for a file
     /// that can hold a secret where a key name stands.
-    fn drop_repeated_hiding(&mut self, hidden: bool, cap: usize) -> Vec<String> {
+    fn take_repeated(&mut self, hidden: bool, cap: usize) -> Repeats {
         let mut told = Vec::new();
-        let mut more = false;
+        let mut past = 0_usize;
         // each step once, with the one above it: a long name is not copied for everything below it
         let mut steps: Vec<(Option<usize>, Step)> = Vec::new();
         let mut open: Vec<(Id, Option<usize>)> =
@@ -2089,7 +2112,7 @@ impl Tree {
                             inner.push((*value, Some(steps.len())));
                             steps.push((above, Step::Key(*key)));
                         } else if told.len() == cap {
-                            more = true;
+                            past = past.saturating_add(1);
                         } else {
                             let line = self.place(*key).0;
                             let path = self.path_of(&steps, above, (*key, hidden));
@@ -2110,17 +2133,16 @@ impl Tree {
             }
             open.extend(inner.into_iter().rev());
         }
-        told.extend(more.then(|| "more faults are not told".to_owned()));
         self.repeats = !told.is_empty();
-        told
+        Repeats { lines: told, past }
     }
 
     /// As [`Tree::drop_repeated`] for a file that is read without a schema: `schema` only says which keys may be
     /// named, since a key below data can be a member id.
-    pub(super) fn drop_repeated_under(&mut self, schema: &'static schema::Node) -> Vec<String> {
+    pub(super) fn drop_repeated_under(&mut self, schema: &'static schema::Node) -> Repeats {
         let before = self.schema.replace(schema);
-        // every one of them: which lie below an ignored key is known later, and the cut is [`after_repeats`]'s
-        let told = self.drop_repeated_hiding(self.bootstrap, usize::MAX);
+        // many more than are told: which lie below an ignored key is known later, and the cut is [`after_repeats`]'s
+        let told = self.take_repeated(self.bootstrap, KEPT_REPEATS);
         self.schema = before;
         told
     }

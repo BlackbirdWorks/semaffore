@@ -1,6 +1,6 @@
 //! A name of the file that holds a character that does not print is told with it escaped.
 
-use semaffore_config::{Bootstrap, Overrides, shown_name};
+use semaffore_config::{Bootstrap, Overrides, printable, shown_name};
 
 // used by the library of this package
 use jiff as _;
@@ -39,9 +39,54 @@ fn a_shown_name_escapes_what_does_not_print() {
             input: "a\"b'c\\d é",
             want: "a\"b'c\\d é",
         },
+        Case {
+            name: "a Thai name stays readable",
+            input: "ชื่อ",
+            want: "ชื่อ",
+        },
+        Case {
+            name: "a Hindi name stays readable",
+            input: "हिन्दी",
+            want: "हिन्दी",
+        },
+        Case {
+            name: "a decomposed accent stays",
+            input: "cafe\u{301}",
+            want: "cafe\u{301}",
+        },
+        Case {
+            name: "a no-break space stays",
+            input: "a\u{a0}b",
+            want: "a\u{a0}b",
+        },
+        Case {
+            name: "a soft hyphen is a format character",
+            input: "a\u{ad}b",
+            want: "a\\u{ad}b",
+        },
+        Case {
+            name: "an escape sequence loses its escape character",
+            input: "a\u{1b}[31mb",
+            want: "a[31mb",
+        },
     ];
     for case in cases {
         assert_eq!(shown_name(case.input), case.want, "{}", case.name);
+    }
+}
+
+#[test]
+fn a_printed_line_escapes_control_and_format_characters_only() {
+    let cases = [
+        ("an escape sequence", "a\u{1b}[31mb", "a\\u{1b}[31mb"),
+        ("a line break", "a\nb", "a\\nb"),
+        ("a bidirectional isolate", "a\u{2066}b", "a\\u{2066}b"),
+        ("a paragraph separator", "a\u{2029}b", "a\\u{2029}b"),
+        ("a combining mark at the start", "\u{301}a", "\u{301}a"),
+        ("Thai and no-break space", "ชื่อ\u{a0}x", "ชื่อ\u{a0}x"),
+    ];
+    for (name, input, want) in cases {
+        assert_eq!(printable(input), want, "{name}");
     }
 }
 

@@ -63,6 +63,7 @@ pub use segments::{
 pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile, SoundEntry, UnreadEntry, as_folder};
 pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 pub use streaming::{Collector, EventStream, InProcess, Streams, normal_origin};
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.
 ///
@@ -86,8 +87,9 @@ const SHOWN: usize = 64;
 
 /// Text as a terminal may take it.
 ///
-/// Every character that does not print (a control character, a line break, a direction mark) is shown escaped. Quotes
-/// and backslashes stay, so text that is escaped already stays as it is.
+/// A control character, a format character (a direction mark, a zero width joiner) and a line or paragraph separator
+/// are shown escaped. Every other character stays, a combining mark or a no-break space too, so that a name in any
+/// script reads as written; quotes and backslashes stay, so text that is escaped already stays as it is.
 ///
 /// ```
 /// assert_eq!(semaffore_config::printable("a\u{202e}\nb"), "a\\u{202e}\\nb");
@@ -98,13 +100,23 @@ pub fn printable(text: &str) -> String {
 }
 
 fn escaped(c: char) -> impl Iterator<Item = char> {
-    let plain = matches!(c, '"' | '\'' | '\\').then_some(c);
-    let escaped = plain.is_none().then(|| c.escape_debug());
-    plain.into_iter().chain(escaped.into_iter().flatten())
+    let control = c.is_control().then(|| c.escape_debug());
+    let unseen = matches!(
+        get_general_category(c),
+        GeneralCategory::Format
+            | GeneralCategory::LineSeparator
+            | GeneralCategory::ParagraphSeparator
+    )
+    .then(|| c.escape_unicode());
+    let plain = (control.is_none() && unseen.is_none()).then_some(c);
+    plain
+        .into_iter()
+        .chain(control.into_iter().flatten())
+        .chain(unseen.into_iter().flatten())
 }
 
 /// A name the author of a document wrote, as it may be told: its first 64 characters, control characters left out
-/// and the other characters that do not print escaped, as [`printable`] writes them.
+/// and format characters and separators escaped, as [`printable`] writes them.
 ///
 /// ```
 /// assert_eq!(semaffore_config::shown_name("A\tB"), "AB");
