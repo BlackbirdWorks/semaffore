@@ -492,7 +492,7 @@ impl Loader {
                 .collect(),
         );
         for (_, file, entry) in self.sets.each_mut() {
-            if let Some((of, key)) = file
+            if let Some((of, key)) = file.object()
                 && !(of == connection && listed.iter().any(|info| info.key == *key))
             {
                 entry.taken = None;
@@ -567,7 +567,7 @@ impl Loader {
                     // a file that defines another flag set now: what was taken over for it stands in for nothing
                     if !names_read.is_empty() {
                         for (name, of, entry) in self.sets.each_mut() {
-                            let now = of.as_ref().and_then(|of| names_read.get(of));
+                            let now = of.object().and_then(|of| names_read.get(of));
                             if now.is_some_and(|now| now != name) {
                                 entry.taken = None;
                             }

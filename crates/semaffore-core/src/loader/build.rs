@@ -24,7 +24,6 @@ use super::parsing::terms_of;
 use super::problems::ProblemKind;
 use super::problems::REJECTED_DEFINITIONS;
 use super::rekeyed;
-use super::served::FileKey;
 use super::served::Served;
 use super::version_of;
 use crate::cache::BOOTSTRAP_CONNECTION;
@@ -169,7 +168,7 @@ impl Loader {
         let unkept = self.unkept(&def.name).map(|pending| &pending.state);
         self.sets
             .of(&def.name, &def.file)
-            .and_then(|(_, entry)| entry.state.as_ref())
+            .and_then(|entry| entry.state.as_ref())
             .into_iter()
             .chain(unkept)
             .find(|held| {
@@ -230,8 +229,8 @@ impl Loader {
 
     /// What was taken over for the flag set file that `def` comes from: no other definition of the name gets it.
     pub(super) fn taken_of(&self, def: &SetDef) -> Option<&[FileCopy]> {
-        let (file, entry) = self.sets.of(&def.name, &def.file)?;
-        (file.is_some() && def.file == *file).then_some(entry.taken.as_deref()?)
+        def.file.as_ref()?;
+        self.sets.of(&def.name, &def.file)?.taken.as_deref()
     }
 
     /// A build that the request limit did not cut and whose listings all worked says which files the flag set file
@@ -247,15 +246,10 @@ impl Loader {
             return;
         }
         let held = self.held_of(def).is_some();
-        let Some(file) = self.sets.of(&def.name, &def.file).map(|(f, _)| f.clone()) else {
-            return;
-        };
         let Some(entry) = self.sets.of_mut(&def.name, &def.file) else {
             return;
         };
-        if let Some(copies) = &mut entry.taken
-            && def.file == file
-        {
+        if let Some(copies) = &mut entry.taken {
             copies.retain(|copy| files.contains(&copy.id));
         }
         // semaphore `forgetUnnamed`: the content of a flag file that left the definition never serves again
@@ -272,12 +266,8 @@ impl Loader {
     /// entry, and no other file of the name reads, replaces or forgets it.
     fn claim_restored(&mut self, defs: &[SetDef]) {
         for def in defs {
-            let Some((connection, key)) = &def.file else {
-                continue;
-            };
-            let record = self.restored_records.get(&def.name);
-            if record.is_some_and(|record| record.id == set_id(Some((connection, key)))) {
-                self.sets.claim(&def.name, &def.file);
+            if let Some(file) = &def.file {
+                self.sets.claim(&def.name, file);
             }
         }
     }
@@ -302,7 +292,7 @@ impl Loader {
             }
             // each file answers for what it read itself, also while another has the name (semaphore `forgetKeyed`)
             let own = self.sets.of(&def.name, &def.file);
-            let own_keyed = own.is_some_and(|(_, entry)| entry.keyed());
+            let own_keyed = own.is_some_and(Served::keyed);
             // the first definition of a name wins
             let first = seen.insert(&def.name);
             // what another file read is that file's, the name alone gives no right to it: a file of this pass, or one
@@ -327,8 +317,11 @@ impl Loader {
 
     /// Is anything read under API keys held for the flag set, that is not of one of the files in `others`?
     pub(super) fn holds_keyed(&self, name: &str, others: &BTreeSet<ObjectId>) -> bool {
-        let foreign = |file: &FileKey| file.as_ref().is_some_and(|id| others.contains(id));
-        let held = self.sets.get(name).filter(|(file, _)| !foreign(file));
+        let foreign = |file: Option<&ObjectId>| file.is_some_and(|id| others.contains(id));
+        let held = self
+            .sets
+            .get(name)
+            .filter(|(file, _)| !foreign(file.object()));
         let held = held.map(|(_, entry)| entry);
         let served = held.and_then(|entry| entry.state.as_ref());
         let taken = held.and_then(|entry| entry.taken.as_ref());
@@ -341,10 +334,9 @@ impl Loader {
             || held.is_some_and(|entry| entry.good.as_ref().is_some_and(Good::keyed))
             || held.is_some_and(|entry| entry.segments.as_ref().is_some_and(|p| p.keyed))
             || taken.is_some_and(|copies| copies.iter().any(|copy| copy.content.keyed()))
-            || self
-                .pending
-                .of(name)
-                .any(|pending| !foreign(&pending.file) && !pending.state.api_keys.is_empty())
+            || self.pending.of(name).any(|pending| {
+                !foreign(pending.file.as_ref()) && !pending.state.api_keys.is_empty()
+            })
             || revoked.into_iter().any(|kept| kept.provider.keyed)
     }
 
@@ -356,7 +348,7 @@ impl Loader {
         of_name: bool,
         others: &BTreeSet<ObjectId>,
     ) {
-        let foreign = |file: &FileKey| file.as_ref().is_some_and(|id| others.contains(id));
+        let foreign = |file: Option<&ObjectId>| file.is_some_and(|id| others.contains(id));
         let name = &def.name;
         let mut ids = BTreeSet::new();
         if let Some(entry) = self.sets.of_mut(name, &def.file)
@@ -383,7 +375,10 @@ impl Loader {
             }
             return;
         }
-        if self.sets.get(name).is_some_and(|(file, _)| !foreign(file))
+        if self
+            .sets
+            .get(name)
+            .is_some_and(|(file, _)| !foreign(file.object()))
             && let Some(entry) = self.sets.held_mut(name)
         {
             Self::empty(entry, &mut ids);
@@ -391,7 +386,7 @@ impl Loader {
         // a build that waits for the gather was made from the same content
         self.pending.retain(|_, pending| {
             let made = &pending.made.content;
-            if pending.name != *name || foreign(&pending.file) {
+            if pending.name != *name || foreign(pending.file.as_ref()) {
                 return true;
             }
             ids.extend(made.flags.keys().chain(made.segments.keys()).cloned());
@@ -769,8 +764,9 @@ impl Loader {
     }
 
     /// A restored flag set serves what was restored.
-    pub(super) fn serve_cached(&self, def: &SetDef, entries: &mut Vec<LaneEntry>) {
+    pub(super) fn serve_cached(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) {
         if let Some(state) = self.held_of(def).cloned() {
+            self.sets.stand(&def.name, &def.file);
             serve_state(def, state, entries);
         }
     }

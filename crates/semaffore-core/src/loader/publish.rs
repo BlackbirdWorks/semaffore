@@ -240,7 +240,7 @@ impl Loader {
     /// Cache the segment provider of a flag set that was never served, and the names of its files, so that the
     /// provider is not made again on every pass. The build keeps its own: should it be served after a later build
     /// was cached here, it is kept with the provider it was made with.
-    pub(super) fn cache_segments(&mut self, set: &str, file: &FileKey, made: &Made) {
+    pub(super) fn cache_segments(&mut self, set: &str, file: &Option<ObjectId>, made: &Made) {
         if made.segments.is_none() && made.segment_ids.is_none() {
             return;
         }
@@ -359,7 +359,7 @@ impl Loader {
         } = pending;
         let without_segments = state.segments.is_none();
         let public = state.api_keys.is_empty();
-        let entry = self.sets.hold(&name, &file);
+        let entry = self.sets.hold(&name, FileKey::of(&file));
         let was_served = entry.state.replace(state).is_some();
         entry.place = Some(place);
         entry.modified = date;
@@ -402,14 +402,14 @@ impl Loader {
             serve_state(def, held, &mut before);
             self.attach_objects(&mut before);
             let own = self.sets.of(&def.name, &def.file);
-            let good = own.and_then(|(_, held)| held.good.as_ref());
+            let good = own.and_then(|held| held.good.as_ref());
             if let (Some(entry), Some(good)) = (before.last_mut(), good) {
                 entry.unknown = good.unknown();
             }
         }
         let kept = before.pop().map(|entry| {
             let own = self.sets.of(&def.name, &def.file);
-            let date = own.and_then(|(_, e)| e.modified);
+            let date = own.and_then(|e| e.modified);
             Box::new((entry, date))
         });
         let BuildState {
@@ -469,7 +469,7 @@ impl Loader {
             build,
         } = built;
         let own = self.sets.of(&def.name, &def.file);
-        if own.is_none_or(|(_, entry)| entry.state.is_none()) {
+        if own.is_none_or(|entry| entry.state.is_none()) {
             self.cache_segments(&def.name, &def.file, &build.made);
         }
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;

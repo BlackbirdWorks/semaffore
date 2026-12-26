@@ -14,7 +14,6 @@ use super::RefusedSet;
 use super::SetDef;
 use super::SetRead;
 use super::SetSource;
-use super::Standing;
 use super::UnknownFields;
 use super::cut;
 use super::date_of;
@@ -410,8 +409,14 @@ impl Loader {
         let of = set_id(Some((&id.0, &id.1)));
         self.restored.remove(&of);
         self.unclaimed.remove(&of);
+        let restored = &self.restored_records;
+        let saved = restored.iter().filter(|(_, record)| record.id == of);
+        // the copy that was saved from this file is its entry: what is revoked of the file is revoked of the copy
+        for name in saved.map(|(name, _)| name) {
+            self.sets.claim(name, id);
+        }
         for (_, file, entry) in self.sets.each_mut() {
-            if file.as_ref() == Some(id) {
+            if file.object() == Some(id) {
                 entry.taken = None;
             }
         }
@@ -421,7 +426,7 @@ impl Loader {
         restored.retain(|_, record| record.id != of);
         // a file that lost its name has an entry too
         for (name, file, entry) in self.sets.each_mut() {
-            if entry.place.is_some() && file.as_ref() == Some(id) {
+            if entry.place.is_some() && file.object() == Some(id) {
                 names.push(name.to_owned());
             }
         }
@@ -435,7 +440,7 @@ impl Loader {
         }
         let revoked = self.revoked_names.entry(id.clone()).or_default();
         for name in names {
-            let kept = self.sets.of(&name, &key).and_then(|(_, entry)| {
+            let kept = self.sets.of(&name, &key).and_then(|entry| {
                 let files = entry
                     .good
                     .as_ref()
@@ -639,15 +644,12 @@ impl Loader {
         let file = (connection.to_owned(), key.to_owned());
         let restored = self.restored.get(&set_id(Some((connection, key)))).cloned();
         let mut held = self.sets.holders();
-        let taken = held.any(|(_, of, entry)| entry.taken.is_some() && of.as_ref() == Some(&file));
+        let taken = held.any(|(_, of, entry)| entry.taken.is_some() && of.object() == Some(&file));
         if (restored.is_some() || taken)
             && let Some(problem) = self.pass.problems.get_mut(&label(&file))
         {
             problem.kept = true;
         }
-        let mut def = restored?;
-        // semaphore `assignClaims`, phase two: a file that is not readable now yields to a readable one
-        def.standing = Standing::Unreadable;
-        Some(def)
+        Some(restored?.unread(file))
     }
 }

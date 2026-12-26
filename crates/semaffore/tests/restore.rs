@@ -10,7 +10,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use semaffore_config::{ApiKey, Entry};
-use semaffore_core::cache::{Clock, SetRecord, SnapshotCache};
+use semaffore_core::cache::{Clock, SetRecord, SnapshotCache, set_id};
 use semaffore_core::evaluation::evaluate_one_in;
 use semaffore_core::loader::{DefaultSet, Loader, LoaderConfig, SetSource};
 use semaffore_core::poll::{PollSettings, Schedule, Spread, Waiter, run_lanes};
@@ -3361,4 +3361,272 @@ async fn a_losing_file_made_public_forgets_the_segments_kept_at_its_revocation()
         steps.pass().await;
         assert_eq!(flags_behind(&registry, Some(&key)), NONE, "{pass}");
     }
+}
+
+const SECOND_KEY: &str = "c2Vjb25kLWtleQ==";
+const THIRD_KEY: &str = "dGhpcmQta2V5";
+
+fn key_of(encoded: &str) -> String {
+    let key = String::from_utf8(BASE64.decode(encoded).unwrap_or_default()).unwrap_or_default();
+    assert!(!key.is_empty(), "the key decodes");
+    key
+}
+
+/// Three files of one name, in the order of their claims: the flag file and the flag of each, and its key.
+const OF_X: [(&str, &str, &str, &str); 3] = [
+    ("one/a.yaml", "hi.yaml", "hi-flag", LOSER_KEY),
+    ("one/b.yaml", "lo.yaml", "lo-flag", SECOND_KEY),
+    ("one/c.yaml", "mid.yaml", "mid-flag", THIRD_KEY),
+];
+
+/// A restart where the saved file cannot be read, beside other files of its name.
+struct Unread {
+    name: &'static str,
+    /// The files at the first run: whether each is public. None: not there yet.
+    first: [Option<bool>; 3],
+    /// The same at the restart, for the files after the first.
+    then: [Option<bool>; 2],
+    /// How the first file stops to read.
+    broken: fn(&Bucket),
+    /// What cannot be read at the restart besides it.
+    fails: &'static [&'static str],
+    /// The flags behind the three keys and without a key after the restart.
+    want: [&'static [&'static str]; 4],
+}
+
+fn not_read(files: &Bucket) {
+    lock(&files.fails).insert("one/a.yaml", || SourceError::failed("down"));
+}
+
+fn not_parsed(files: &Bucket) {
+    put(files, "one/a.yaml", "name: x\napiKeys: [");
+}
+
+fn seen_behind(registry: &Registry) -> [Vec<String>; 4] {
+    let keys = OF_X.map(|(.., key)| key_of(key));
+    let [a, b, c] = keys.each_ref().map(|key| flags_behind(registry, Some(key)));
+    [a, b, c, flags_behind(registry, None)]
+}
+
+fn put_of_x(files: &Bucket, access: [Option<bool>; 3]) {
+    for ((set_file, flags, _, key), public) in OF_X.into_iter().zip(access) {
+        if let Some(public) = public {
+            let key = key_of(key);
+            put(
+                files,
+                set_file,
+                &file_of_x((!public).then_some(key.as_str()), flags),
+            );
+        }
+    }
+}
+
+/// What is restored of a file is its own: a file of the same name that cannot serve takes nothing of it, and the file
+/// serves it again, under its key, once it is the only one left (semaphore `restoredVariants` and `touch`: last good
+/// content is kept by flag set file).
+#[tokio::test]
+async fn a_restored_flag_set_that_cannot_be_read_is_never_claimed_by_another_file_of_its_name() {
+    const NOTHING: [&[&str]; 4] = [&[], &[], &[], &[]];
+    const KEYED: Option<bool> = Some(false);
+    const PUBLIC: Option<bool> = Some(true);
+    let both = |name, b, broken: fn(&Bucket)| Unread {
+        name,
+        first: [KEYED, b, None],
+        then: [b, None],
+        broken,
+        fails: &["lo.yaml"],
+        want: NOTHING,
+    };
+    let added = |name, b| Unread {
+        first: [KEYED, None, None],
+        ..both(name, b, not_read)
+    };
+    let three = |name, b, c| Unread {
+        name,
+        first: [KEYED, b, c],
+        then: [b, c],
+        broken: not_read,
+        fails: &["lo.yaml", "mid.yaml"],
+        want: NOTHING,
+    };
+    let cases = [
+        both("keyed beside it", KEYED, not_read),
+        both("keyed beside an unparsable one", KEYED, not_parsed),
+        added("keyed added while down", KEYED),
+        both("public beside it", PUBLIC, not_read),
+        both("public beside an unparsable one", PUBLIC, not_parsed),
+        added("public added while down", PUBLIC),
+        three("three keyed", KEYED, KEYED),
+        three("a public one of three", KEYED, PUBLIC),
+        Unread {
+            fails: &["absent.yaml"],
+            want: [&[], &["lo-flag"], &[], &[]],
+            ..both("a keyed one that reads", KEYED, not_read)
+        },
+        Unread {
+            fails: &["absent.yaml"],
+            want: [&[], &[], &[], &["lo-flag"]],
+            ..both("a public one that reads", PUBLIC, not_read)
+        },
+    ];
+    let mut wrong = Vec::new();
+    for case in cases {
+        let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
+        for (_, flags, flag, _) in OF_X {
+            put(&files, flags, &flag_named(flag));
+        }
+        put_of_x(&files, case.first);
+        look(&files, &cache, "").await;
+        let [b, c] = case.then;
+        put_of_x(&files, [None, b, c]);
+        (case.broken)(&files);
+        for name in case.fails {
+            lock(&files.fails).insert(name, || SourceError::failed("down"));
+        }
+        let relay = Restarted::start(&files, &cache).await;
+        for round in ["first", "second"] {
+            relay.rounds().await;
+            let got = seen_behind(&relay.registry);
+            if got != case.want {
+                wrong.push(format!("{}, {round}: {got:?}", case.name));
+            }
+        }
+        for (set_file, ..) in OF_X.into_iter().skip(1) {
+            lock(&files.files).remove(set_file);
+        }
+        relay.rounds().await;
+        relay.rounds().await;
+        let got = seen_behind(&relay.registry);
+        let alone: [&[&str]; 4] = [&["hi-flag"], &[], &[], &[]];
+        if got != alone {
+            wrong.push(format!("{}, alone: {got:?}", case.name));
+        }
+        relay.stopped().await;
+        let saved = saved_of(&cache);
+        if saved != [("one/a.yaml".to_owned(), vec!["hi.yaml".to_owned()])] {
+            wrong.push(format!("{}, the copy: {saved:?}", case.name));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+}
+
+/// The saved flag sets: the flag set file of each, with the flag files saved for it.
+fn saved_of(cache: &Cache) -> Vec<(String, Vec<String>)> {
+    lock(&cache.0)
+        .iter()
+        .map(|record| {
+            let file = OF_X
+                .iter()
+                .find(|(file, ..)| record.id == set_id(Some(("c", file))))
+                .map_or_else(|| record.id.clone(), |(file, ..)| (*file).to_owned());
+            let objects = record.objects.iter().map(|o| o.key.clone()).collect();
+            (file, objects)
+        })
+        .collect()
+}
+
+/// One of two files of a name at a restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AtRestart {
+    KeyedRead,
+    KeyedUnread,
+    KeyedGone,
+    PublicRead,
+    PublicUnread,
+}
+
+/// Every state of two files of one name, and of their flag files, across a restart: what a key, or no key, gets is only
+/// of a file that has that key, or of a file that is public and was read as public.
+#[tokio::test]
+async fn no_state_of_two_files_of_one_name_gives_restored_content_to_another_key() {
+    use AtRestart::{KeyedGone, KeyedRead, KeyedUnread, PublicRead, PublicUnread};
+    let states = [KeyedRead, KeyedUnread, KeyedGone, PublicRead, PublicUnread]
+        .into_iter()
+        .flat_map(|state| [(state, true), (state, false)])
+        .collect::<Vec<_>>();
+    // which of the two files were there at the first run, so which one was saved
+    let firsts = [[true, true], [true, false], [false, true]];
+    let mut leaks = Vec::new();
+    let mut rows = 0_usize;
+    for first in firsts {
+        for a in &states {
+            for b in &states {
+                rows = rows.saturating_add(1);
+                leaks.extend(leaks_of(first, [*a, *b]).await);
+            }
+        }
+    }
+    assert_eq!((rows, leaks), (300, Vec::<String>::new()));
+}
+
+async fn leaks_of(first: [bool; 2], then: [(AtRestart, bool); 2]) -> Vec<String> {
+    use AtRestart::{KeyedGone, KeyedUnread, PublicRead, PublicUnread};
+    let (files, cache) = (Arc::new(Bucket::default()), Cache::default());
+    let public = then.map(|(state, _)| matches!(state, PublicRead | PublicUnread));
+    let access = |there: [bool; 2]| {
+        let [a, b] = [0, 1]
+            .map(|at: usize| (there.get(at) == Some(&true)).then(|| public.get(at) == Some(&true)));
+        [a, b, None]
+    };
+    for (_, flags, flag, _) in OF_X {
+        put(&files, flags, &flag_named(flag));
+    }
+    put_of_x(&files, access(first));
+    look(&files, &cache, "").await;
+    put_of_x(&files, access([true, true]));
+    for ((set_file, flags, ..), (state, readable)) in OF_X.into_iter().zip(then) {
+        if state == KeyedGone {
+            lock(&files.files).remove(set_file);
+        }
+        if matches!(state, KeyedUnread | PublicUnread) {
+            lock(&files.fails).insert(set_file, || SourceError::failed("down"));
+        }
+        if !readable {
+            lock(&files.fails).insert(flags, || SourceError::failed("down"));
+        }
+    }
+    let mut leaks = Vec::new();
+    for restart in ["first", "second"] {
+        // a file that nothing was saved for and that cannot be read leaves its place unread: passes are waited for
+        let relay = Restarted::start(&files, &cache).await;
+        let [a, b, _, none] = seen_behind(&relay.registry);
+        relay.stopped().await;
+        for (who, got) in [(Some(0), a), (Some(1), b), (None, none)] {
+            let may: Vec<&str> = OF_X
+                .iter()
+                .zip(public)
+                .enumerate()
+                .filter(|(at, (_, public))| match who {
+                    Some(who) => who == *at && !public,
+                    None => *public,
+                })
+                .map(|(_, ((_, _, flag, _), _))| *flag)
+                .collect();
+            if got.iter().any(|flag| !may.contains(&flag.as_str())) {
+                leaks.push(format!(
+                    "{first:?} {then:?} {restart}: {who:?} gets {got:?}"
+                ));
+            }
+        }
+        // a saved copy is of one file, with that file's keys and content
+        for record in lock(&cache.0).iter() {
+            let owned = OF_X
+                .iter()
+                .zip(public)
+                .any(|((file, flags, _, key), public)| {
+                    let keys = (!public).then(|| key_of(key));
+                    record.id == set_id(Some(("c", file)))
+                        && record.objects.iter().all(|o| o.key == *flags)
+                        && record
+                            .api_keys
+                            .iter()
+                            .map(ApiKey::expose)
+                            .eq(keys.as_deref())
+                });
+            if !owned {
+                leaks.push(format!("{first:?} {then:?} {restart}: a copy of another"));
+            }
+        }
+    }
+    leaks
 }

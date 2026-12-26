@@ -850,7 +850,7 @@ pub struct Loader {
     // the flag sets of each revoked flag set file that has served nothing again yet, with the segments they had
     revoked_names: BTreeMap<ObjectId, BTreeMap<String, Option<KeptSegments>>>,
     // the flag sets restored from the cache directory, by the identity of their flag set file
-    restored: HashMap<String, SetDef>,
+    restored: HashMap<String, restore::RestoredDef>,
     // undefined segments that a warning was logged for: (flag set, flag, segment)
     warned_undefined: BTreeMap<String, BTreeSet<(String, String)>>,
     // the flag sets that were last told to have rejected definitions, with how many

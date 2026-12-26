@@ -12,6 +12,7 @@ use super::offload;
 use super::parsing::advanced_flags;
 use super::problems::Problem;
 use super::problems::note_twice;
+use super::served::FileKey;
 use super::span_place;
 use crate::lanes::LaneEntry;
 use crate::lanes::Listed;
@@ -182,7 +183,7 @@ impl Loader {
         self.revoked_names.retain(|id, _| {
             let repaired = || {
                 sets.holders().any(|(_, from, entry)| {
-                    entry.place.is_some() && from.as_ref() == Some(id) && entry.state.is_some()
+                    entry.place.is_some() && from.object() == Some(id) && entry.state.is_some()
                 })
             };
             files
@@ -219,14 +220,14 @@ impl Loader {
 
     /// A flag set file that no definition names any more, and was not revoked, keeps nothing.
     fn forget_files(&mut self, defs: &[SetDef]) {
-        let defined: BTreeSet<(&str, &Option<ObjectId>)> = defs
+        let defined: BTreeSet<(&str, FileKey)> = defs
             .iter()
-            .map(|def| (def.name.as_str(), &def.file))
+            .map(|def| (def.name.as_str(), FileKey::of(&def.file)))
             .collect();
         let revoked = &self.revoked_names;
         self.sets.retain_files(|name, file| {
-            let kept = || file.as_ref().is_some_and(|id| revoked.contains_key(id));
-            defined.contains(&(name, file)) || kept()
+            let kept = || file.object().is_some_and(|id| revoked.contains_key(id));
+            defined.contains(&(name, file.clone())) || kept()
         });
     }
 
@@ -294,12 +295,10 @@ impl Loader {
         if def.standing == Standing::BadKeys {
             return None;
         }
-        let (from, entry) = self.sets.of(&def.name, &def.file)?;
+        // what is held stands in only for the flag set file it came from (semaphore keeps `lastGood` by file)
+        let entry = self.sets.of(&def.name, &def.file)?;
         match entry.place {
-            // what is held stands in only for the flag set file it came from (semaphore keeps `lastGood` by file)
-            Some(place) if place == def.place && (from.is_none() || *from == def.file) => {
-                entry.state.as_ref()
-            }
+            Some(place) if place == def.place => entry.state.as_ref(),
             _ => None,
         }
     }

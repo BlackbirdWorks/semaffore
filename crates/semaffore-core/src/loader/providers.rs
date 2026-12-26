@@ -150,12 +150,7 @@ impl Loader {
     /// The served content of the flag set of `owner`, unless it was built from another flag set file.
     pub(super) fn good_of(&self, owner: &Owner<'_>) -> Option<&Good> {
         let key = owner.file.cloned();
-        let (file, entry) = self.sets.of(owner.set_name, &key)?;
-        let from = entry.place.and(file.as_ref());
-        if from.is_some_and(|file| Some(file) != owner.file) {
-            return None;
-        }
-        entry.good.as_ref()
+        self.sets.of(owner.set_name, &key)?.good.as_ref()
     }
 
     pub(super) fn good_flags(&self, owner: &Owner<'_>, id: &ObjectId) -> Option<CachedFlags> {
@@ -233,7 +228,7 @@ impl Loader {
         let key = owner.file.cloned();
         self.sets
             .of(set, &key)
-            .and_then(|(_, entry)| entry.segments.as_ref())
+            .and_then(|entry| entry.segments.as_ref())
             .into_iter()
             .chain(unkept)
             .find(|built| built.files == files && owner.may_take(built.keyed))
@@ -262,7 +257,7 @@ impl Loader {
         };
         let provider = match &own {
             Some(own) => own.provider.clone(),
-            None => self.sets.of(&def.name, &def.file)?.1.segments.clone()?,
+            None => self.sets.of(&def.name, &def.file)?.segments.clone()?,
         };
         // the name may have passed to this definition from a keyed flag set file
         if !def.may_take(provider.keyed) {
@@ -270,7 +265,7 @@ impl Loader {
         }
         // a listing that failed shows nothing about its files: their documents stay known
         let ids = own.as_ref().map(|own| &own.ids);
-        let mine = self.sets.of(&def.name, &def.file).map(|(_, entry)| entry);
+        let mine = self.sets.of(&def.name, &def.file);
         let listed = mine.and_then(|e| e.segment_ids.as_ref());
         if let Some(ids) = ids.or(listed) {
             self.touched.extend(ids.iter().cloned());
@@ -340,7 +335,7 @@ impl Loader {
             own.files
         } else {
             let mine = self.sets.of(&def.name, &def.file);
-            let good = mine.and_then(|(_, entry)| entry.good.as_ref());
+            let good = mine.and_then(|entry| entry.good.as_ref());
             good.map_or_else(BTreeMap::new, |good| good.segments.clone())
         };
         files.retain(|_, copy| def.may_take(copy.keyed));
@@ -352,7 +347,7 @@ impl Loader {
     /// content made with the key had it read.
     pub(super) fn read_for(&self, def: &SetDef, id: &ObjectId) -> Option<ObjectInfo> {
         self.held_of(def)?;
-        let (_, mine) = self.sets.of(&def.name, &def.file)?;
+        let mine = self.sets.of(&def.name, &def.file)?;
         mine.segment_ids.as_ref()?.get(id)?;
         let (version, ..) = self.objects.segments(id)?;
         Some(ObjectInfo {
