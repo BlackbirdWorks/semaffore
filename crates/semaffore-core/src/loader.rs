@@ -130,14 +130,17 @@ impl DefaultSet {
         <dyn SnapshotCache>::definition_id(&self.sources, &self.segments, &self.connection)
     }
 
-    /// The saved copies of the flag set `default` that are refused for their definition only, under the keys of the
-    /// block now.
+    /// The saved copies of the flag set `default` that are refused for their definition, or are public while the block
+    /// has keys, under the keys of the block now.
     pub(crate) fn refused_copies(&self, records: &[Arc<SetRecord>]) -> Vec<Arc<SetRecord>> {
         let id = self.definition_id();
         let refused = records
             .iter()
             .filter(|record| record.connection == BOOTSTRAP_CONNECTION)
-            .filter(|record| record.definition.as_deref() != Some(id.as_str()));
+            .filter(|record| {
+                let closed = !self.api_keys.is_empty() && record.api_keys.is_empty();
+                closed || record.definition.as_deref() != Some(id.as_str())
+            });
         self.under_block_keys(refused)
     }
 
@@ -1294,9 +1297,10 @@ impl Loader {
 }
 
 /// A saved record as the lane of `key` restores it, none when it is not to be served. The bootstrap file is read
-/// before the copy: the keys of its `flags` block replace the saved ones before anything is served, and what was saved
-/// for key holders is not served without a key, only a pass may make the set public. A copy read under other `sources`
-/// or `segments` is not restored: a key added with that change must not read the old files.
+/// before the copy: the keys of its `flags` block replace the saved ones before anything is served. What was saved
+/// for key holders is not served without a key, and what was saved public is not served under keys: only a pass may
+/// change which of the two a set is. A copy read under other `sources` or `segments` is not restored: a key added with
+/// that change must not read the old files.
 fn under_keys(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> {
     let mut record = Arc::clone(record);
     if let LaneKey::Default(default) = key
@@ -1310,7 +1314,7 @@ fn under_keys(key: &LaneKey, record: &Arc<SetRecord>) -> Option<Arc<SetRecord>> 
     if let LaneKey::Default(default) = key
         && record.api_keys != default.api_keys
     {
-        if default.api_keys.is_empty() {
+        if default.api_keys.is_empty() || record.api_keys.is_empty() {
             return None;
         }
         Arc::make_mut(&mut record)

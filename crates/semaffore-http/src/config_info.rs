@@ -269,6 +269,8 @@ struct Exporter {
     last_error: &'static str,
     queued: u64,
     usage_lost: i64,
+    /// Uses given up for any reason; an addition of this relay.
+    usage_dropped: i64,
     read_only: bool,
 }
 
@@ -585,8 +587,16 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
         invalid.insert(at, cut);
         invalid.truncate(MAX_PROBLEMS);
     }
-    let trouble = first
-        .map(|place| format!("cannot list {}: {}", place.source, place.code))
+    // a merged report names the place that failed last; one of a single loader has the parts only
+    let trouble = report
+        .place
+        .latest_trouble
+        .clone()
+        .or_else(|| first.map(|place| format!("cannot list {}: {}", place.source, place.code)))
+        .or_else(|| {
+            let unread = &report.place.unread_connections;
+            (!unread.is_empty()).then(|| unread.join("; "))
+        })
         .or_else(|| {
             let (connection, count) = report.place.start_cut.as_ref()?.first()?;
             Some(format!(
@@ -735,6 +745,7 @@ fn exporters(status: &Status) -> Vec<Exporter> {
                 last_error: state.last_error,
                 queued: state.queued,
                 usage_lost: state.usage_lost,
+                usage_dropped: state.usage_dropped,
                 read_only: state.read_only,
             }
         })

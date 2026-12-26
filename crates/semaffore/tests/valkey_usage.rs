@@ -1057,14 +1057,15 @@ async fn info_tells_of_segments_exporters_and_unknown_fields_as_semaphore_does()
         std::fs::write(&config, yaml).unwrap();
         let mut running = Running(relay_process(&config));
         let want: serde_json::Value = serde_json::from_str(case.want).unwrap();
-        // `heldMembers` and `lookups` are this relay's own: semaphore's `segmentBindings` has no such keys, so the
-        // recording is compared without them and they are asserted beside: the members of both snapshots, the shared
-        // sets counted once, and the cache of the lookup segment, which nothing has asked
+        // `heldMembers`, `lookups` and `usageDropped` are this relay's own: semaphore's `/info` has no such keys, so
+        // the recording is made without them and they are asserted beside: the members of both snapshots, the shared
+        // sets counted once, the cache of the lookup segment, which nothing has asked, and no dropped usage count
         let held = want["segmentBindings"]["snapshots"][0]["members"].clone();
         let mut with_held = want.clone();
         with_held["segmentBindings"]["heldMembers"] = held;
         with_held["segmentBindings"]["lookups"] =
             serde_json::json!([{"connection": "v", "name": "look", "entries": 0}]);
+        with_held["exporters"][0]["usageDropped"] = serde_json::json!(0);
         let got = info_when(ops, segment_fields, &with_held).await;
         assert_eq!(got, with_held, "{}", case.name);
         // the background work of the segments is traced by the running relay, not only by its parts

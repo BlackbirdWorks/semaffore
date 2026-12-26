@@ -58,6 +58,7 @@ fn exporter(last_error: &str) -> serde_json::Value {
         "lastError": last_error,
         "queued": 0,
         "usageLost": 1,
+        "usageDropped": 1,
         "readOnly": false,
     }])
 }

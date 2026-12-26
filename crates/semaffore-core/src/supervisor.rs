@@ -186,6 +186,11 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
             ..held
         },
     );
+    // a pass of this definition ended: what is held takes its added keys (the merge still keeps them from content that
+    // was read from the files of an earlier one)
+    if let LaneKey::Default(block) = &key {
+        out.rekey_served(&block.api_keys, None);
+    }
     // what was kept since it was delivered is what the place served, not a build that waits for a merge
     lane.forget_committed(&mut out);
     !matches!(send_out(key, out, true, tools).await, Merge::Stopped)

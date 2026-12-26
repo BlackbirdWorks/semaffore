@@ -637,6 +637,7 @@ impl Loader {
             .clone_from(&self.pass.unlisted_entries);
         out.report.start_cut = self.starting.any().then(|| self.starting.silent());
         out.report.listing_error = self.listing_failure();
+        out.report.unread_connections = self.unread.trouble().collect();
         out.report.started = self.started;
         let states = out.entries.iter().filter_map(|entry| entry.state.as_ref());
         // the segments do not come from the source that cannot be listed
