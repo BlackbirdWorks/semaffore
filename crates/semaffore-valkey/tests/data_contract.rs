@@ -298,13 +298,20 @@ async fn a_segment_is_read_with_the_keys_and_commands_of_semaphore() {
         lookup.prefetch_traced(&wanted, &Trace::off()).await;
         assert_eq!(server.take(), row.lookup, "{row_name}: lookup");
 
-        if let (Some(snapshot), Some(metadata)) = (&row.snapshot, &row.metadata) {
-            let held = segment(row, "snapshot", &store);
-            server.take();
-            held.follow_meta().await;
-            assert_eq!(&server.take(), metadata, "{row_name}: metadata");
-            assert_eq!(held.refresh().await, 0, "{row_name}");
-            assert_eq!(&server.take(), snapshot, "{row_name}: snapshot");
+        // a row without both halves must not pass by leaving a check out
+        match (row.layout, &row.snapshot, &row.metadata) {
+            (SegmentLayout::Set, Some(snapshot), Some(metadata)) => {
+                let held = segment(row, "snapshot", &store);
+                server.take();
+                held.follow_meta().await;
+                assert_eq!(&server.take(), metadata, "{row_name}: metadata");
+                assert_eq!(held.refresh().await, 0, "{row_name}");
+                assert_eq!(&server.take(), snapshot, "{row_name}: snapshot");
+            }
+            (SegmentLayout::Keys, None, None) => {}
+            (SegmentLayout::Set, ..) | (SegmentLayout::Keys, ..) => {
+                panic!("{row_name}: a set row has a snapshot and metadata, a keys row neither")
+            }
         }
     }
 }
