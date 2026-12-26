@@ -315,6 +315,35 @@ async fn static_snapshot_normalisation_and_undefined() {
     assert_eq!(ask(&segments, "snap", "dora").await, Member);
 }
 
+/// Two raw ids of one evaluation that normalise to one key: the second waits on the lookup that its own evaluation
+/// started, so both are answered by one call and nothing waits on itself.
+#[tokio::test]
+async fn two_raw_ids_of_one_evaluation_with_one_key_share_one_lookup() {
+    let store = populated();
+    let mut segments = Segments::new(Arc::new(ManualTicker::default()), 8);
+    segments.add_store("v", Arc::<MemoryStore>::clone(&store));
+    let mut norm = spec(
+        Layout::Set,
+        "s",
+        MissingKey::NotMember,
+        SegmentOnError::Unknown,
+    );
+    norm.normalize = Normalize::TrimLower;
+    norm.key = "semaphore:segment:{s}".to_owned();
+    segments.add_lookup("s", norm);
+    let got = segments
+        .prefetch_traced(&[("s", "Alice"), ("s", "alice")], &Trace::off())
+        .await;
+    let states = ["Alice", "alice"].map(|id| {
+        semaffore_rules::SegmentLookup::state(
+            &got,
+            "s",
+            Some(&serde_json::Value::String(id.to_owned())),
+        )
+    });
+    assert_eq!((states, store.calls()), ([Member, Member], 1));
+}
+
 /// An id over the limit is answered as not a member without a call: it is neither a cache hit nor a miss, in the
 /// counters and in the tally of the span (Go `normalized.oversized`, which counts it apart).
 #[tokio::test]
