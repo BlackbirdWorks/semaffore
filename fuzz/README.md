@@ -102,5 +102,7 @@ A failed weekly run opens or updates the issue "Weekly fuzzing failed".
    is `REGRESSIONS` in `crates/semaffore-config/tests/fuzz_*.rs`: a name that says what the input does, and the text.
 5. Fix the cause.
 6. Commit the input as a seed, `fuzz/corpus/<target>/<the same name>`, so that every later run starts from it.
+   A new `rule_expression` seed also needs the seed count of `crates/semaffore-rules/tests/fuzz_props.rs` updated, and
+   the seed named there if the parser refuses it.
 
 An input must not hold anything that looks like a secret; replace such a value with a plain word.
