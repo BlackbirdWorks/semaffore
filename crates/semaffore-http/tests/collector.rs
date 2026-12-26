@@ -1850,6 +1850,52 @@ async fn a_small_request_given_up_takes_no_more_events() {
     }
 }
 
+/// Lets the worker go also when the test fails.
+struct ReleaseOnDrop(Arc<Stopper>);
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// Tells when the server drops the future of a request: after it, the request knows that its client has left.
+#[derive(Clone)]
+struct TellsGone {
+    inner: MainService<Router>,
+    gone: Arc<tokio::sync::Notify>,
+}
+
+struct NotifyOnDrop(Arc<tokio::sync::Notify>);
+
+impl Drop for NotifyOnDrop {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
+}
+
+impl tower_service::Service<Request> for TellsGone {
+    type Response = axum::response::Response;
+    type Error = std::convert::Infallible;
+    type Future = std::pin::Pin<
+        Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>,
+    >;
+
+    fn poll_ready(&mut self, _: &mut std::task::Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: Request) -> Self::Future {
+        let call = self.inner.clone().oneshot(request);
+        let told = NotifyOnDrop(Arc::clone(&self.gone));
+        Box::pin(async move {
+            // declared before the await, so dropped after the request's own future
+            let _told = told;
+            call.await
+        })
+    }
+}
+
 /// The same over HTTP/2, where the client leaves by resetting its stream and keeps the connection.
 #[tokio::test]
 async fn a_client_that_resets_its_h2_stream_stops_the_hand_over() {
@@ -1863,20 +1909,26 @@ async fn a_client_that_resets_its_h2_stream_stops_the_hand_over() {
     });
     let shared: Arc<dyn EventSink> = Arc::<Stopper>::clone(&sink);
     let relay = relay_over(shared);
+    // a failure below must not leave the worker waiting: the runtime waits for it at shutdown
+    let _release = ReleaseOnDrop(Arc::clone(&sink));
+    let gone = Arc::new(tokio::sync::Notify::new());
+    let app = TellsGone {
+        inner: relay.app.clone(),
+        gone: Arc::clone(&gone),
+    };
     let whole = CollectLimits::default().body_bytes;
     let free = relay.budget.free(whole);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let server = tokio::spawn(serve_any(
         listener,
-        relay.app.clone(),
+        app,
         None,
         ListenLimits::api(true, Duration::from_secs(1)),
         std::future::pending::<()>(),
     ));
     let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
-    let (send, mut connection) = h2::client::handshake::<_>(tcp).await.unwrap();
-    let mut ping = connection.ping_pong().unwrap();
+    let (send, connection) = h2::client::handshake::<_>(tcp).await.unwrap();
     let client = tokio::spawn(connection);
     let request = Request::post(format!("http://relay{COLLECT}"))
         .header(header::CONTENT_TYPE, "application/json")
@@ -1887,8 +1939,10 @@ async fn a_client_that_resets_its_h2_stream_stops_the_hand_over() {
     stream.send_data(Bytes::from(body), true).unwrap();
     sink.reached.notified().await;
     stream.send_reset(h2::Reason::CANCEL);
-    // frames are read in order: the answer to the ping says that the relay has read the reset
-    ping.ping(h2::Ping::opaque()).await.unwrap();
+    // the connection reads the reset and the task of the stream drops the request later: wait for the drop itself
+    tokio::time::timeout(Duration::from_secs(10), gone.notified())
+        .await
+        .expect("the reset request is not dropped");
     sink.release();
     let every = Duration::from_millis(5);
     let bound = Duration::from_secs(10);
