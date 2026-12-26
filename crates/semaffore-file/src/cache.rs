@@ -351,6 +351,35 @@ fn seal(sets: &[Arc<SetRecord>], last: Generation, clock: &dyn Clock) -> io::Res
     })
 }
 
+/// The objects that are not there yet, each name noted in `added`, then the snapshot that names them.
+async fn publish<'a>(
+    dir: &Path,
+    envelope: &Envelope,
+    bodies: &'a BTreeMap<String, Arc<[u8]>>,
+    added: &mut Vec<&'a str>,
+) -> io::Result<()> {
+    let objects = dir.join(OBJECTS_DIR);
+    for (sum, body) in bodies {
+        let path = objects.join(sum);
+        // an object of the right name and content is left as it is
+        if read_regular(&path, MAX_OBJECT)
+            .await
+            .is_ok_and(|found| found == body.as_ref())
+        {
+            continue;
+        }
+        if tokio::fs::symlink_metadata(&path).await.is_err() {
+            added.push(sum);
+        }
+        unblock(&path).await?;
+        write_atomic(&objects, sum, body).await?;
+    }
+    sync_dir(&objects).await?;
+    let raw = serde_json::to_vec(envelope).map_err(io::Error::other)?;
+    unblock(&dir.join(SNAPSHOT_FILE)).await?;
+    write_atomic(dir, SNAPSHOT_FILE, &raw).await
+}
+
 /// Objects first and the snapshot last, so the snapshot on disk never names an object that is not there; what it
 /// does not name goes afterwards.
 async fn write(
@@ -374,21 +403,14 @@ async fn write(
     if !tokio::fs::symlink_metadata(&objects).await?.is_dir() {
         return Err(io::Error::new(ErrorKind::PermissionDenied, UNSAFE));
     }
-    for (sum, body) in bodies {
-        // an object of the right name and content is left as it is
-        if read_regular(&objects.join(sum), MAX_OBJECT)
-            .await
-            .is_ok_and(|found| found == body.as_ref())
-        {
-            continue;
+    let mut added = Vec::new();
+    if let Err(err) = publish(dir, envelope, bodies, &mut added).await {
+        // no snapshot names what this save added: it goes, so a save that keeps failing does not fill the disk
+        for name in added {
+            let _ = tokio::fs::remove_file(objects.join(name)).await;
         }
-        unblock(&objects.join(sum)).await?;
-        write_atomic(&objects, sum, body).await?;
+        return Err(err);
     }
-    sync_dir(&objects).await?;
-    let raw = serde_json::to_vec(envelope).map_err(io::Error::other)?;
-    unblock(&dir.join(SNAPSHOT_FILE)).await?;
-    write_atomic(dir, SNAPSHOT_FILE, &raw).await?;
     sync_dir(dir).await?;
     // a failure here costs disk space until the next save, never consistency
     let wanted: BTreeSet<&str> = bodies.keys().map(String::as_str).collect();
