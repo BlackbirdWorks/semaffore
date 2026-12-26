@@ -33,7 +33,10 @@ use crate::{
 pub struct LaneEntry {
     /// The name of the flag set.
     pub name: String,
-    /// The keys that stay claimed when nothing is served (the flag set must not turn public).
+    /// While nothing is served, the API keys of the definition, which stay claimed (the flag set must not turn public).
+    /// Of a served flag set it is empty, except for the flag set `default` while its `flags` block is changed and no
+    /// pass that read all of it has built: then it holds the keys of the new definition once a pass of it has ended
+    /// (one that panicked or was abandoned offers nothing), and they are claimed beside those it is served under.
     pub claim: Vec<ApiKey>,
     /// What the flag set serves, none when it serves nothing yet.
     pub state: Option<FlagSetState>,
