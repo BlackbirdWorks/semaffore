@@ -8837,6 +8837,40 @@ async fn a_full_outage_of_the_files_named_by_key_is_a_failed_pass() {
     }
 }
 
+/// semaphore `polling`: a pass that cannot list reads no file, so its error does not repeat the connection that an
+/// earlier pass could not read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_listing_does_not_repeat_the_read_error_of_an_earlier_pass() {
+    let a = Double::new(SET, ONE);
+    let rig = Rig::start(&[Arc::clone(&a)]);
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+
+    a.unseen_heads.store(true, Ordering::SeqCst);
+    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(|| SourceError::failed("down"));
+    rig.ticks_until("the read fails", || {
+        !rig.status.report().place.unread_connections.is_empty()
+    })
+    .await;
+
+    *a.list_fails.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(|| SourceError::failed("gone"));
+    rig.ticks_until("the listing fails", || {
+        !rig.status.report().place.incomplete.is_empty()
+    })
+    .await;
+    let place = rig.status.report().place.clone();
+    assert_eq!(place.unread_connections, Vec::<String>::new());
+    let trouble = place.latest_trouble.unwrap_or_default();
+    assert!(
+        trouble.starts_with("cannot list ") && !trouble.contains("down"),
+        "{trouble}"
+    );
+    assert_eq!(rig.serves("x"), Some(1));
+    rig.stopped().await;
+}
+
 /// semaphore `KeptPrevious: chosen != nil`: after a restart, a flag set file whose first read fails says that the
 /// restored copy of it is kept.
 #[tokio::test(flavor = "multi_thread")]

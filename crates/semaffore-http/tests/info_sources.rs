@@ -532,7 +532,7 @@ async fn the_last_error_of_the_flag_sources_is_all_that_the_last_failed_place_la
     }
     let cases = [
         Case {
-            name: "two places name one connection: told once",
+            name: "two places name one connection: the line of the one that failed last",
             passes: &[("a/", false, Some("down")), ("b/", false, Some("reset"))],
             want: "cannot read the connection \"s\": the store could not be read now (reset)",
         },
