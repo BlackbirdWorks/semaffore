@@ -349,7 +349,13 @@ pub(crate) async fn offline_faults(bootstrap: &Bootstrap) -> Vec<WireError> {
         Ok(None) => {}
         Ok(Some(target)) => {
             let layout = usage_layout(target.name, target.exporter).map(drop);
+            // the start stops at the buckets; the prefix is judged all the same, so that a check tells both
+            let prefix = usage_prefix(target.name, target.exporter).map(drop);
+            let both = layout.is_err() && prefix.is_err();
             note(&mut faults, layout);
+            if both {
+                note(&mut faults, prefix);
+            }
             let options = GlideOptions::default();
             let store = ValkeyStore::faults(target.connection, target.valkey, &options);
             faults.extend(store.into_iter().map(WireError::from));
@@ -849,9 +855,13 @@ fn usage_layout(
             "hourlyBuckets and dailyBuckets cannot both be false",
         ));
     }
-    let layout = Layout::new(exporter.key_prefix.as_deref().unwrap_or_default())
-        .map_err(|_| WireError::Exporter(name.to_owned(), "keyPrefix must not hold a brace"))?;
-    Ok((retention, layout))
+    Ok((retention, usage_prefix(name, exporter)?))
+}
+
+/// The keys of a usage exporter, under its `keyPrefix`.
+fn usage_prefix(name: &str, exporter: &semaffore_config::Exporter) -> Result<Layout, WireError> {
+    Layout::new(exporter.key_prefix.as_deref().unwrap_or_default())
+        .map_err(|_| WireError::Exporter(name.to_owned(), "keyPrefix must not hold a brace"))
 }
 
 /// The sink of a `valkey` exporter, on its own client.

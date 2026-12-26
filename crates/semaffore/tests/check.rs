@@ -2922,7 +2922,6 @@ const WHOLE_CASES: &[Whole] = &[
             ),
         ],
         want: &[
-            "error: control/flagsets/a.yaml: flags: each entry sets exactly one of key and prefix",
             "error: control/flagsets/a.yaml: line 3: flags[0]: a key or prefix must not hold a . or .. element",
             "error: control/flagsets/a.yaml: line 3: flags[0]: a key or prefix must not start with a slash",
             "error: control/flagsets/a.yaml: line 3: flags[0]: each entry sets exactly one of key and prefix",
@@ -3567,4 +3566,27 @@ fn check_warns_of_what_the_start_warns_of() {
     ]
     .map(|words| ran.err.contains(words));
     assert_eq!((ran.code, told), (Some(0), [true, true]), "{}", ran.err);
+}
+
+/// A check tells each of these once, and tells all of them.
+#[test]
+fn check_tells_each_rule_of_an_exporter_and_of_a_slash_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    let text = format!(
+        "{connections}  c: {{type: valkey, addresses: [\"a:1\"]}}\nflagSets:{sets}exporters:\n  u: {{kind: valkey, eventType: usage, connection: c, hourlyBuckets: false, dailyBuckets: false, keyPrefix: \"a{{\"}}\n"
+    );
+    write(dir.path(), "bootstrap.yaml", &text);
+    let file = "public: true\nflags:\n  - key: /flags/a.yaml\n";
+    write(dir.path(), "flagsets/a.yaml", file);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let count = |words: &str| ran.err.lines().filter(|line| line.contains(words)).count();
+    let got = [
+        "hourlyBuckets and dailyBuckets cannot both be false",
+        "keyPrefix must not hold a brace",
+        "must not start with a slash",
+    ]
+    .map(count);
+    assert_eq!(got, [1, 1, 1], "{}", ran.err);
 }
