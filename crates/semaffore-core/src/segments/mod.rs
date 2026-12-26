@@ -52,11 +52,11 @@ use std::time::Duration;
 pub use breaker::{Breaker, BreakerState, BreakerTuning, CallOutcome};
 pub use build::{CallBound, DEFAULT_CALL_TIMEOUT, SegmentSetup, SystemTicker};
 pub use info::{
-    Bindings, ConnectionCounts, LookupEntries, SegmentStates, SnapshotState, Stores, VersionSource,
-    connection_counts,
+    Bindings, ConnectionCounts, HeldSets, LookupEntries, SegmentStates, SnapshotState, Stores,
+    VersionSource, connection_counts,
 };
 pub use lru::Lru;
-pub use meta::{ConnState, ConnStates, Due};
+pub use meta::{ConnState, ConnStates, Due, Plan};
 pub use probe::{PROBE_ID, ProbePlan, ProbeSegment, SnapshotProbe};
 pub use store::{
     Command, DialState, InitError, MetaRead, Reply, SdkMeta, Store, StoreError, WatchRead,

@@ -16,9 +16,6 @@ use semaffore_config::{ApiKey, SegmentsDocument, UnknownKeys};
 use semaffore_eval::Queries;
 use tokio::sync::watch;
 
-use inprocess::FlagChange;
-use loader::UnknownFields;
-
 mod cache;
 mod calls;
 mod changes;
@@ -49,23 +46,28 @@ mod usage;
 pub use cache::{Clock, ObjectRecord, SetRecord, SnapshotCache, set_id};
 pub use calls::{CallTimer, Calls, TimedCall};
 pub use changes::{
-    Change, ChangeFeed, ChangeLane, ConfigIdentity, Difference, ToldFlag, Transport,
+    Change, ChangeFeed, ChangeLane, ChangeSink, ConfigIdentity, ContentTag, Difference, ToldFlag,
+    Transport, Update,
 };
 pub use evaluation::{evaluate_entry_in, evaluate_many_in, evaluate_one_in};
 pub use events::{
     ClientEvent, ENTRY_BYTES, EventCounts, EventIntake, EventKind, EventSink, FeatureEvent, Handed,
     MAX_ENTRIES, MAX_STRING_BYTES, MAX_VALUE_BYTES, MAX_VALUE_DEPTH, TrackingEvent,
 };
-pub use flush::{FLAGS_PER_CHUNK, FlushSettings, Flusher, OnExhausted, RetrySettings};
+pub use flush::{
+    ExporterState, FLAGS_PER_CHUNK, FlushSettings, FlushStats, Flusher, OnExhausted, RetrySettings,
+};
 pub use guard::{guarded, guarded_call, pause};
-pub use inprocess::{Builds, Configuration, EncodeError, InProcess, InlineLimits, ShownEnrichment};
+pub use inprocess::{
+    Builds, Configuration, EncodeError, FlagChange, InProcess, InlineLimits, ShownEnrichment,
+};
 pub use lanes::{
     Coverage, Gather, Ghost, LaneEntry, LaneKey, LaneOut, Listed, Listing, Missed, RestoredLane,
     Unkept,
 };
 pub use loader::{
-    DefaultSet, Loader, LoaderConfig, LoaderStats, MAX_PROBLEMS, PassReport, ReloadedPlaces,
-    SetSource,
+    DefaultSet, FileCopy, Loader, LoaderConfig, LoaderStats, MAX_PROBLEMS, PassReport,
+    ReloadedPlaces, SetSource, UnknownFields,
 };
 pub use loader::{Finding, Severity};
 pub use poll::{
@@ -75,33 +77,35 @@ pub use poll::{
     run_meta_watch, run_refreshable,
 };
 pub use ratelimit::{Elapsed, Limit, Limited, Monotonic};
-pub use refresh::{BoundedCheck, ConfigCheck, Places, RefreshError, Refresher, WAIT};
+pub use refresh::{BoundedCheck, ConfigCheck, PlaceMap, Places, RefreshError, Refresher, WAIT};
 pub use report::{
     FileStates, IncompleteSource, InvalidFile, LoadReport, ObjectKind, PlaceReport, RequestLimit,
-    SegmentCounts, ServedObject, SetReport, SourceReport, Tally, UnreadFiles,
+    SegmentCounts, ServedObject, SetReport, SourceReport, Tally, UnknownSummary, UnreadFiles,
 };
-pub use round::Round;
-pub use rulefail::{MAX_FLAG_SERIES, RuleFailureLog, RuleStats};
+pub use round::{Long, Round};
+pub use rulefail::{FlagFailures, MAX_FLAG_SERIES, RuleFailureLog, RuleStats};
 pub use scheduled::{SCHEDULE_TICK, ScheduleTicks, stamp_of};
 pub use secret::{Lookup, Unresolved, decode_base64, resolve_secret_with};
 pub use segments::{
-    Bindings, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Command, ConnStates,
-    ConnectionCounts, DEFAULT_CALL_TIMEOUT, DEFAULT_VERSION_INTERVAL, DialState, Due, FileId,
-    InitError, LookupEntries, LookupSpec, Lru, MetaRead, Normalize, PROBE_ID, PassLines,
-    Prefetched, ProbePlan, ProbeSegment, Reply, SdkMeta, SegmentConflict, SegmentSetup,
-    SegmentStates, Segments, SnapshotProbe, SnapshotSpec, SnapshotState, SnapshotVersion,
-    SpanNames, Store, StoreError, Stores, SystemTicker, Ticker, TooLong, VersionSource, WatchRead,
-    WriterHints, client_span, connection_counts, default_key, meta_key, normalize_id, segment_id,
-    sent_span,
+    Bindings, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Command, ConnState,
+    ConnStates, ConnectionCounts, DEFAULT_CALL_TIMEOUT, DEFAULT_VERSION_INTERVAL, DialState, Due,
+    FileId, HeldSets, InitError, LookupEntries, LookupSpec, Lru, MetaRead, MetaStatus, Normalize,
+    PROBE_ID, PassLines, Plan, Prefetched, ProbePlan, ProbeSegment, Reply, SdkMeta,
+    SegmentConflict, SegmentSetup, SegmentStates, Segments, SettingMismatch, SnapshotProbe,
+    SnapshotSpec, SnapshotState, SnapshotVersion, SpanNames, StatsView, Store, StoreCheck,
+    StoreError, Stores, SystemTicker, Ticker, TooLong, VersionSource, WatchRead, WriterHints,
+    client_span, connection_counts, default_key, meta_key, normalize_id, segment_id, sent_span,
 };
+// beside the tally of a load report, so it is named after what it counts
+pub use segments::Tally as SegmentTally;
 pub use source::{
     BoxFuture, FolderPage, MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, Object, ObjectInfo, Source,
     SourceError, Version,
 };
 pub use state::{
-    Collisions, FlagEntry, FlagMap, FlagSetState, IgnoredReloads, KeyId, LineDrops, PUBLIC_NAME,
-    Readiness, Registry, RejectedReloads, START_CUT, SegmentsHandle, Snapshot, StartCause,
-    StartPlaces, Status,
+    CacheState, Collisions, FlagEntry, FlagMap, FlagSetState, IgnoredReloads, KeyId, LineDrops,
+    PUBLIC_NAME, Publications, Readiness, Registry, RejectedReloads, START_CUT, SegmentsHandle,
+    Snapshot, StartCause, StartPlaces, Status,
 };
 pub use supervisor::{JOIN_BOUND, LaneCount, Schedule, run_lanes};
 pub use text::{document, hex};
@@ -109,7 +113,9 @@ pub use trace::{
     Attr, BackgroundSpan, Child, Component, Parent, PassTrace, ServerStart, SharedTracer, Span,
     SpanEnd, SpanKind, SpanLink, Trace, Tracer, ids_span,
 };
-pub use usage::{AttemptId, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink};
+pub use usage::{
+    AttemptId, SetCounters, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
+};
 
 /// The sum of a flag set, made once. A copy of a flag set, which may be changed, has none.
 #[derive(Debug, Default)]
@@ -342,7 +348,7 @@ enum NoList {
     Member(semaffore_rules::NotWritable),
 }
 
-/// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.ReadClass`).
+/// The class of the failure of the refresh of one snapshot segment (semaphore `snapshot.Class`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ReadClass {
     /// The store answered about this one set: its key holds a value of another type (semaphore `ClassSet`).
