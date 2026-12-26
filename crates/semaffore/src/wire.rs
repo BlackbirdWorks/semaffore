@@ -1,6 +1,7 @@
 //! From the bootstrap file to the parts of a running relay.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -277,6 +278,22 @@ async fn build_s3(
     })
 }
 
+/// The warning of a Valkey connection whose password travels in the clear; the start and `check` give it.
+pub(crate) fn password_warning(valkey: &ValkeyConnection) -> Option<&'static str> {
+    (valkey.password.is_some() && !valkey.tls.as_ref().is_some_and(|tls| tls.enable))
+        .then_some("valkey password is sent without TLS")
+}
+
+/// The warning of a connection cap on the only listener; the start and `check` give it.
+pub(crate) fn lone_cap_warning(
+    has_ops: bool,
+    api_cap: Option<NonZeroUsize>,
+) -> Option<&'static str> {
+    (!has_ops && api_cap.is_some()).then_some(
+        "maxConnections is set on the only listener: at the limit the health probes wait too; add a listener with the role ops",
+    )
+}
+
 /// A `valkey` connection: a segment store.
 async fn build_valkey(
     (name, valkey): (&str, &ValkeyConnection),
@@ -284,8 +301,8 @@ async fn build_valkey(
     options: &GlideOptions,
     var: &Lookup,
 ) -> Result<Built, WireError> {
-    if valkey.password.is_some() && !valkey.tls.as_ref().is_some_and(|tls| tls.enable) {
-        tracing::warn!(connection = %name, "valkey password is sent without TLS");
+    if let Some(warning) = password_warning(valkey) {
+        tracing::warn!(connection = %name, "{warning}");
     }
     let store = Arc::new(
         Box::pin(ValkeyStore::connect_with(name, valkey, options, var))
@@ -1108,8 +1125,12 @@ fn speaks_h2c(bootstrap: &Bootstrap, role: Role) -> bool {
 
 /// The connections of the listener of `role`, none open yet, with its `maxConnections`.
 fn connections_of(bootstrap: &Bootstrap, role: Role) -> Arc<Connections> {
-    let cap = listener_of(bootstrap, role).and_then(|(_, listener)| listener.connection_cap());
-    Arc::new(Connections::new(cap))
+    Arc::new(Connections::new(cap_of(bootstrap, role)))
+}
+
+/// The connection cap of the listener of a role.
+pub(crate) fn cap_of(bootstrap: &Bootstrap, role: Role) -> Option<NonZeroUsize> {
+    listener_of(bootstrap, role).and_then(|(_, listener)| listener.connection_cap())
 }
 
 /// The listener of a role, with its position in the file: the api listener is the one without the role `ops`.

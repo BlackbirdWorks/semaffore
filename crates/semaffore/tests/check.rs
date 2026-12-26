@@ -3657,6 +3657,12 @@ fn check_warns_of_nothing_that_a_refused_value_decides() {
             [false, false],
         ),
         (
+            "a limit on a second api listener, which the start never serves",
+            format!("{VALKEY}, tls: {{enable: true}}}}"),
+            "{name: api, address: \":1031\"}\n    - {name: two, address: \":1032\", maxConnections: 5}",
+            [false, false],
+        ),
+        (
             "a refused value elsewhere",
             format!("{VALKEY}, database: x}}"),
             "{name: api, address: \":1031\", maxConnections: 5}",
