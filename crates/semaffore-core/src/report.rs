@@ -272,6 +272,8 @@ pub struct PlaceReport {
     pub cut_told: bool,
     /// Set when the place listed its flag set files and the source gave none of them.
     pub unread_files: Option<UnreadFiles>,
+    /// The connections that the pass could not read, one line each; such a pass is a failed one.
+    pub unread_connections: Vec<String>,
     /// The places whose first look has not ended, at most ten and then how many more (semaphore `waitingOf`).
     pub waiting_for: Vec<String>,
     /// The restored flag sets that no place has confirmed yet.

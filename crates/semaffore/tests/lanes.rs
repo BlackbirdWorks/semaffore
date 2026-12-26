@@ -8734,3 +8734,43 @@ async fn a_revoked_file_of_a_taken_over_flag_set_is_not_reported_as_kept() {
     assert_eq!((rig.serves("x"), kept), (None, vec![false]), "{invalid:?}");
     rig.stopped().await;
 }
+
+/// semaphore `readLoop`: a read that the store fails fails the pass (`ErrPass`), so a full outage of the files that the
+/// entries name by their keys is no success: the pass is counted failed, the readiness says so and the last good
+/// version stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_outage_of_the_files_named_by_key_is_a_failed_pass() {
+    type Start = fn(&Arc<Double>) -> (Rig, &'static str);
+    let cases: [(&str, Start); 2] = [
+        ("a flag set file", |a| (Rig::start(&[Arc::clone(a)]), "x")),
+        ("the flags block", |a| {
+            let block = Some(block_of_one_key());
+            (
+                Rig::start_from(&[Arc::clone(a)], &[], None, block),
+                "default",
+            )
+        }),
+    ];
+    for (name, start) in cases {
+        let a = Double::new(SET, ONE);
+        a.put(&format!("{BLOCK_PLACE}f.yaml"), ONE);
+        let (rig, set) = start(&a);
+        rig.status.bootstrapped();
+        rig.passes(1).await;
+        assert_eq!(rig.serves(set), Some(1), "{name}: before");
+        assert_eq!(rig.status.report().tally.failures, 0, "{name}: before");
+
+        a.unseen_heads.store(true, Ordering::SeqCst);
+        *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(|| SourceError::failed("down"));
+        rig.ticks_until(name, || rig.status.report().tally.failures > 0)
+            .await;
+        assert_eq!(rig.serves(set), Some(1), "{name}: during");
+        assert_eq!(
+            rig.status.readiness(),
+            Readiness::Ready("degraded"),
+            "{name}: during"
+        );
+        rig.stopped().await;
+    }
+}

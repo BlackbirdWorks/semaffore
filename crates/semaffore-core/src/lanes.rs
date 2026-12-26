@@ -741,6 +741,7 @@ fn error_of(report: &PlaceReport) -> String {
             place.map(|place| format!("cannot list {}: {}", place.source, place.code))
         })
         .or_else(|| report.unread_files.as_ref().map(|u| u.reason.clone()))
+        .or_else(|| report.unread_connections.first().cloned())
         .or_else(|| {
             let file = report.invalid.first();
             file.map(|file| format!("{}: {}", file.file, file.reason))
@@ -1108,8 +1109,10 @@ impl Gather {
             });
         }
         // judged by what the pass itself read: a block that stays cut because an entry is still not listed is not
-        // a failed pass (semaphore `troubleOf` holds places and connections only)
-        let complete = (!out.incomplete || out.missed == Missed::Entries) && !out.unread;
+        // a failed pass, one that could not read a connection is (semaphore `troubleOf` holds places and connections)
+        let complete = (!out.incomplete || out.missed == Missed::Entries)
+            && !out.unread
+            && out.report.unread_connections.is_empty();
         if matches!(key, LaneKey::Default(_)) {
             // the block's lane has no source of its own, so it never calls itself unread: it was read when its places
             // were all listed, or when the pass listed one of them
