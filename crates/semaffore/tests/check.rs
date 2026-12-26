@@ -3525,3 +3525,27 @@ fn check_tells_a_set_file_without_keys_once() {
         .count();
     assert_eq!((ran.code, told), (Some(1), 1), "{}", ran.err);
 }
+
+/// One folder of several that cannot be read leaves the others unread, and the check says so for each.
+#[test]
+fn check_names_the_folders_it_does_not_read_beside_a_missing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "version: 2\nconnections:\n  one: {type: file, path: .}\n  two: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: src/}\n    - {connection: two, prefix: src/}\n";
+    write(dir.path(), "bootstrap.yaml", text);
+    write(dir.path(), "there/src/a.yaml", PUBLIC);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[
+        &format!("{root}/bootstrap.yaml"),
+        "--connection-folder",
+        &format!("one={root}/missing"),
+        "--connection-folder",
+        &format!("two={root}/there"),
+    ]);
+    let want = "not checked: the files of the folder of two: another folder cannot be read";
+    assert_eq!(
+        (ran.code, ran.err.contains(want)),
+        (Some(1), true),
+        "{}",
+        ran.err
+    );
+}

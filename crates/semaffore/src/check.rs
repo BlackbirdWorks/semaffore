@@ -698,6 +698,7 @@ async fn folder_findings(
     folders: &BTreeMap<String, PathBuf>,
 ) -> Vec<Finding> {
     let mut sources = BTreeMap::new();
+    let (mut unrooted, mut skipped) = (Vec::new(), Vec::new());
     for (name, folder) in folders {
         let mut source = FileSource::new(folder);
         if matches!(bootstrap.connections.get(name), Some(Connection::S3(_))) {
@@ -705,10 +706,22 @@ async fn folder_findings(
         }
         if let Err(error) = source.check_root().await {
             let shown = folder.display().to_string();
-            return vec![finding(Severity::Problem, &shown, error.to_string())];
+            unrooted.push(finding(Severity::Problem, &shown, error.to_string()));
+            continue;
         }
+        skipped.push(name);
         let source: Arc<dyn Source> = Arc::new(source);
         sources.insert(name.clone(), source);
+    }
+    // the files of one connection are judged together with those of the others, so none is read
+    if !unrooted.is_empty() {
+        unrooted.extend(skipped.into_iter().map(|name| {
+            let text = format!(
+                "not checked: the files of the folder of {name}: another folder cannot be read"
+            );
+            finding(Severity::Warning, file, text)
+        }));
+        return unrooted;
     }
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::new();
     for (name, connection) in &bootstrap.connections {
