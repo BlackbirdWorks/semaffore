@@ -6205,7 +6205,8 @@ async fn next_read(rig: &Rig, a: &Double, then: AfterCut) {
 
 /// semaphore with a restored copy of the `flags` block whose read hangs: the copy is served until the start bound and
 /// counts as `restoredUnconfirmed`; at the bound it is served no more and the block is listed as not usable, until a
-/// read of the block answers. Run against semaphore `main`.
+/// read of the block answers. Run against semaphore `main`. semaphore does this when its timer of the bound is handled
+/// before the end of the cut pass, the usual order; in the other order it keeps the copy, which this relay never does.
 #[tokio::test(flavor = "multi_thread")]
 async fn info_of_a_restored_block_that_never_answers_before_and_after_the_start_bound() {
     let cut = "flags c0/setblock/: the read took longer than the start deadline allowed";

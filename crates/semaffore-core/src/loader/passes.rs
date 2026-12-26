@@ -1,0 +1,548 @@
+//! One pass over the places: its steps, its span, and what it forgets at its end.
+
+use super::ListingFailure;
+use super::Loader;
+use super::ObjectId;
+use super::PassReport;
+use super::SetDef;
+use super::Standing;
+use super::UnknownFields;
+use super::build::mark_standing;
+use super::offload;
+use super::parsing::advanced_flags;
+use super::problems::Problem;
+use super::problems::note_twice;
+use super::span_place;
+use crate::lanes::LaneEntry;
+use crate::lanes::Listed;
+use crate::lanes::Listing;
+use crate::lanes::Missed;
+use crate::report::IncompleteSource;
+use crate::report::InvalidFile;
+use crate::source::SourceError;
+use crate::state::FlagMap;
+use crate::state::FlagSetState;
+use crate::trace::Attr;
+use crate::trace::BackgroundSpan;
+use crate::trace::Component;
+use crate::trace::SpanLink;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use tracing::Instrument as _;
+
+/// The span of a pass while the pass runs. A pass that is dropped before its end was abandoned at its bound when
+/// `abandoned` is set, which is an error (semaphore `resultFailed`), and else cut by the stop of the relay, which is
+/// none (`resultCancelled`).
+pub(super) struct OpenPass<'a> {
+    pub(super) span: Option<BackgroundSpan>,
+    pub(super) abandoned: &'a AtomicBool,
+}
+
+impl Drop for OpenPass<'_> {
+    fn drop(&mut self) {
+        if let Some(mut span) = self.span.take()
+            && !std::thread::panicking()
+        {
+            let abandoned = self.abandoned.load(Ordering::SeqCst);
+            let result = if abandoned { "failed" } else { "cancelled" };
+            span.set("semaphore.flagsource.result", Attr::Str(result.to_owned()));
+            if abandoned {
+                span.finish_failed("failed");
+            } else {
+                span.finish(false);
+            }
+        }
+    }
+}
+
+/// The reads of one pass that say something of a connection (semaphore `polling`: `loadRun.down` and `tally`). A
+/// problem of an object (not found, refused, over its size) and the request limit say nothing of it.
+#[derive(Debug, Default)]
+pub(super) struct UnreadConnections {
+    pub(super) down: BTreeMap<String, String>,
+    pub(super) deadlined: BTreeMap<String, usize>,
+    pub(super) answered: BTreeSet<String>,
+    /// A read the request limit refused or no worker started: the pass did not ask all, so it shows no recovery.
+    pub(super) held_back: bool,
+    /// What the last line of a failed pass said: it is told again only when that changes.
+    pub(super) told: Option<String>,
+}
+
+impl UnreadConnections {
+    /// A new pass: nothing is read yet. What was told stays.
+    pub(super) fn begin(&mut self) {
+        self.down.clear();
+        self.deadlined.clear();
+        self.answered.clear();
+        self.held_back = false;
+    }
+
+    pub(super) fn note(&mut self, connection: &str, error: Option<&SourceError>) {
+        match error {
+            Some(SourceError::Failed { detail }) => {
+                self.down
+                    .entry(connection.to_owned())
+                    .or_insert_with(|| format!("the store could not be read now ({detail})"));
+            }
+            Some(SourceError::StillRunning(_) | SourceError::StartCut) => {
+                let count = self.deadlined.entry(connection.to_owned()).or_default();
+                *count = count.saturating_add(1);
+            }
+            // the store answered for the object: a problem of the file, not silence (semaphore `tally.answer`)
+            None
+            | Some(
+                SourceError::NotFound
+                | SourceError::BadKey
+                | SourceError::TooLarge
+                | SourceError::Empty
+                | SourceError::Denied,
+            ) => {
+                self.answered.insert(connection.to_owned());
+            }
+            Some(SourceError::Throttled | SourceError::NotStarted) => self.held_back = true,
+            Some(SourceError::RootUnavailable | SourceError::Unseen { .. }) => {}
+        }
+    }
+
+    /// One line for each connection that could not be read, a silent one only when no read of it answered.
+    pub(super) fn trouble(&self) -> impl Iterator<Item = String> {
+        let down = self.down.iter().map(|(connection, detail)| {
+            format!("cannot read the connection {connection}: {detail}")
+        });
+        let silent = self
+            .deadlined
+            .iter()
+            .filter(|(c, _)| !self.answered.contains(*c) && !self.down.contains_key(*c))
+            .map(|(connection, count)| {
+                format!(
+                    "cannot read the connection {connection}: no read answered before its deadline ({count} objects took too long)"
+                )
+            });
+        down.chain(silent)
+    }
+}
+
+/// What lives for one pass: made anew by `Loader::begin_pass`, read by `/info` and the lane until the next one.
+#[derive(Default)]
+pub(super) struct PassState {
+    /// The problems of the pass by the name of the file.
+    pub(super) problems: BTreeMap<String, Problem>,
+    /// The ones about an entry that cannot be listed: told also by a partial pass.
+    pub(super) unlisted_problems: BTreeSet<String>,
+    pub(super) listing_failures: Vec<ListingFailure>,
+    /// The pass could not read everything (a listing failed, the request limit stopped it).
+    pub(super) incomplete: bool,
+    /// The keys the listings held, for the span of the pass (`semaphore.flagsource.listed`).
+    pub(super) listed_keys: usize,
+    /// The places that could not be listed, for `/info`.
+    pub(super) unlisted: Vec<IncompleteSource>,
+    /// The ones of `unlisted` that are entries of flag sets.
+    pub(super) unlisted_entries: Vec<IncompleteSource>,
+}
+
+impl Loader {
+    /// Remember that a flag set changed, and when (`/info`).
+    pub(super) fn note_change(&mut self, state: &FlagSetState) {
+        self.announced
+            .insert(state.name.clone(), state.version.clone());
+    }
+
+    /// Tell the readiness how the pass went.
+    pub(super) fn health(&self, failures: usize) -> (bool, bool) {
+        let unread = self.spec_read.iter().any(|read| !read);
+        // semaphore, `Readiness.state`: here only a source that could not be read or listed counts; an invalid flag set
+        // file is added by the caller
+        // the lane of the `flags` block has no source, so it has no listing to fail
+        // nor for a request that only the request limit refused: semaphore says it of a refused listing, never of a
+        // refused read
+        let limit_only =
+            self.round.refused() > 0 && !self.round.hard() && !self.round.listing_failed();
+        let degraded = !self.cfg.set_sources.is_empty()
+            && (self.listing == Listing::Failed || failures > self.refusal_failures && !limit_only);
+        (unread, degraded)
+    }
+
+    /// A flag set that left is forgotten.
+    pub(super) fn forget_sets(&mut self, names: &BTreeMap<String, Option<ObjectId>>) {
+        self.announced.retain(|name, _| names.contains_key(name));
+        let taken = &self.taken;
+        let files = &self.set_files;
+        // until the file reads well and serves again: a version refused for something else does not undo the
+        // revocation, and a repaired set may not be served at once
+        let (served, served_place) = (&self.served, &self.served_place);
+        self.revoked_names.retain(|id, _| {
+            let repaired = || {
+                served_place
+                    .iter()
+                    .any(|(name, (_, from))| from.as_ref() == Some(id) && served.contains_key(name))
+            };
+            files
+                .get(id)
+                .is_some_and(|c| c.refused.is_some() || !repaired())
+        });
+        let revoked: BTreeSet<&String> = self
+            .revoked_names
+            .values()
+            .flat_map(BTreeMap::keys)
+            .collect();
+        self.modified
+            .retain(|name, _| names.contains_key(name) || taken.contains_key(name));
+        // a restored flag set that no listing has denied keeps its state, to stand in for its file
+        let restored = &self.restored_records;
+        let stays = |name: &String| {
+            names.contains_key(name)
+                || restored.contains_key(name)
+                || taken.contains_key(name)
+                || revoked.contains(name)
+        };
+        self.served.retain(|name, _| stays(name));
+        self.served_place.retain(|name, _| stays(name));
+        self.served_objects.retain(|name, _| stays(name));
+        self.served_files.retain(|name, _| stays(name));
+        self.good.retain(|name, _| stays(name));
+        self.declared.retain(|name, _| stays(name));
+        self.segment_ids
+            .retain(|name, _| names.contains_key(name) || revoked.contains(name));
+        self.built_segments.retain(|name, _| stays(name));
+        self.entry_objects.retain(|name, _| stays(name));
+        self.warned_undefined.retain(|name, _| stays(name));
+        self.told_rejected.retain(|name, _| stays(name));
+        self.told_unusable.retain(|(name, _)| stays(name));
+    }
+
+    /// Tell of the flag sets whose version changed.
+    pub(super) fn announce(&mut self, states: &[FlagSetState]) -> usize {
+        let mut count = 0_usize;
+        for state in states {
+            let changed = self.announced.get(&state.name) != Some(&state.version);
+            if changed {
+                tracing::info!(flag_set = %state.name, flags = state.flags.len(), "flag set loaded");
+                self.note_change(state);
+                count = count.saturating_add(1);
+            }
+        }
+        count
+    }
+
+    /// The unknown fields of the files that the build of one flag set looked at; `seen_before` joins them again.
+    pub(super) fn note_touched(
+        &mut self,
+        mut seen_before: BTreeSet<ObjectId>,
+    ) -> Vec<UnknownFields> {
+        let unknown = self
+            .touched
+            .iter()
+            .filter_map(|id| self.unknown_fields.get(id).cloned())
+            .collect();
+        seen_before.append(&mut self.touched);
+        self.touched = seen_before;
+        unknown
+    }
+
+    /// What the files of a pass that read everything did not name is forgotten: a file that leaves the flag sets leaves.
+    pub(super) fn forget_untouched(&mut self) {
+        let mut touched = std::mem::take(&mut self.touched);
+        touched.extend(
+            self.restored_records
+                .values()
+                .flat_map(|record| &record.objects)
+                .map(|o| (o.connection.clone(), o.key.clone())),
+        );
+        touched.extend(
+            self.taken
+                .values()
+                .flat_map(|(_, copies)| copies)
+                .map(|copy| copy.id.clone()),
+        );
+        self.flag_files.retain(|id, _| touched.contains(id));
+        self.segment_files.retain(|id, _| touched.contains(id));
+        self.segment_digests.retain(|id, _| touched.contains(id));
+        self.segment_bodies.retain(|id, _| touched.contains(id));
+        self.unknown_fields.retain(|id, _| touched.contains(id));
+        self.segment_refused.retain(|id, _| touched.contains(id));
+        self.refusals
+            .retain(|id, _| touched.contains(id) || self.set_files.contains_key(id));
+    }
+
+    /// Read the snapshot segment sets of the flag sets again.
+    pub(super) async fn refresh_segments<'a>(states: impl Iterator<Item = &'a FlagSetState>) {
+        for state in states {
+            if let Some(handle) = &state.segments {
+                let failed = handle.0.refresh().await;
+                if failed > 0 {
+                    tracing::debug!(flag_set = %state.name, failed, "segments could not be refreshed (snapshot sets, or the metadata of lookup segments), keeping the last good state");
+                }
+            }
+        }
+    }
+
+    /// What this flag set served last, when it came from the place of the definition now: another place that defines
+    /// the same name never receives the flags of this one.
+    pub(super) fn held_of(&self, def: &SetDef) -> Option<&FlagSetState> {
+        // a definition with keys that are not valid serves nothing, held content included
+        if def.standing == Standing::BadKeys {
+            return None;
+        }
+        match self.served_place.get(&def.name) {
+            // what is held stands in only for the flag set file it came from (semaphore keeps `lastGood` by file)
+            Some((place, from)) if *place == def.place && (from.is_none() || *from == def.file) => {
+                self.served.get(&def.name)
+            }
+            _ => None,
+        }
+    }
+
+    /// The checks that asked for the pass that runs next; its span links to them.
+    pub(crate) fn link_next_pass(&mut self, causes: Vec<SpanLink>) {
+        self.causes = causes;
+    }
+
+    /// The next pass asks for the missing files again, whatever their wait says: a caller asked for it (semaphore
+    /// `clearMisses` of a nudge).
+    pub(crate) fn forget_missing(&mut self) {
+        self.folders.forget_missing();
+    }
+
+    /// One pass of a lane: discover the flag sets and load what changed. What it serves is ready for the [`Gather`](crate::lanes::Gather)
+    /// ([`Loader::take_out`]), which decides the claims, publishes and tells the readiness. Whoever drops the pass at a
+    /// bound sets `abandoned` first, for the span.
+    ///
+    /// Call it on the lanes of [`Loader::into_lanes`]. A loader that is not a lane has no [`Loader::lane_key`] to
+    /// publish under: it reads nothing, holds nothing and returns an empty report.
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use std::sync::Arc;
+    /// use std::sync::atomic::AtomicBool;
+    ///
+    /// use semaffore_core::loader::{Loader, LoaderConfig, SetSource};
+    /// use semaffore_core::state::{Readiness, Registry, Status};
+    ///
+    /// // a connection that does not exist: the pass of its lane fails and the relay is not ready
+    /// let cfg = LoaderConfig {
+    ///     unusable: BTreeMap::new(),
+    ///     set_sources: vec![SetSource {
+    ///         connection: "mem".to_owned(),
+    ///         prefix: "sets/".to_owned(),
+    ///     }],
+    ///     default_set: None,
+    /// };
+    /// let status = Arc::new(Status::new());
+    /// let loader = Loader::new(cfg, BTreeMap::new(), Arc::new(Registry::new()), Arc::clone(&status));
+    /// let (gather, mut lanes) = loader.into_lanes();
+    /// let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    /// for lane in &mut lanes {
+    ///     lane.keep(&gather);
+    ///     let report = runtime.block_on(lane.marked_pass(&AtomicBool::new(false)));
+    ///     assert_eq!(report.failures, 1);
+    ///     let key = lane.lane_key().cloned().unwrap();
+    ///     if let Some(merged) = lane.take_out().and_then(|out| gather.publish(&key, out)) {
+    ///         lane.answered(&merged);
+    ///     }
+    ///     lane.keep(&gather);
+    /// }
+    /// assert_eq!(status.readiness(), Readiness::NotReady("flag-source-unread"));
+    /// ```
+    pub async fn marked_pass(&mut self, abandoned: &AtomicBool) -> PassReport {
+        // a build is held until the lane keeps it: without a lane it would be held for good
+        if self.lane.is_none() {
+            return PassReport::default();
+        }
+        let causes = std::mem::take(&mut self.causes);
+        let mut span = BackgroundSpan::start_linked(
+            self.tracer.as_ref(),
+            Component::FlagSource,
+            "poll",
+            &causes,
+            "incomplete",
+        );
+        self.changed_sets = 0;
+        if span.is_recording() {
+            self.describe_places(&mut span);
+        }
+        let mut open = OpenPass {
+            span: Some(span),
+            abandoned,
+        };
+        // the lines of the pass carry the ids of its own root span
+        let ids = crate::trace::ids_span(open.span.as_ref().and_then(|s| s.trace().link()));
+        let report = Box::pin(self.pass_once().instrument(ids)).await;
+        if let Some(mut span) = open.span.take() {
+            if span.is_recording() {
+                self.describe_pass(&mut span, report.failures > 0);
+            }
+            span.finish(report.failures > 0);
+        }
+        report
+    }
+
+    /// The configured places that a pass looks at, on its span before it starts: a pass that is cut has them too.
+    pub(super) fn describe_places(&self, span: &mut BackgroundSpan) {
+        let mut connections: Vec<String> = Vec::new();
+        let mut prefixes: Vec<String> = Vec::new();
+        for spec in &self.cfg.set_sources {
+            if !connections.contains(&spec.connection) {
+                connections.push(spec.connection.clone());
+            }
+            prefixes.push(span_place(spec));
+        }
+        span.set("semaphore.flagsource.connections", Attr::Strs(connections));
+        span.set("semaphore.flagsource.prefixes", Attr::Strs(prefixes));
+    }
+
+    /// What semaphore puts on the span of a pass that ended (`lane.endPass`): the result, how many places it could not
+    /// list and what it counted.
+    pub(super) fn describe_pass(&self, span: &mut BackgroundSpan, failed: bool) {
+        let result = if failed { "incomplete" } else { "ok" };
+        span.set("semaphore.flagsource.result", Attr::Str(result.to_owned()));
+        let unlisted = i64::try_from(self.pass.unlisted.len()).unwrap_or(i64::MAX);
+        span.set("semaphore.flagsource.incomplete", Attr::Int(unlisted));
+        let count = |n: usize| Attr::Int(i64::try_from(n).unwrap_or(i64::MAX));
+        span.set("semaphore.flagsource.listed", count(self.pass.listed_keys));
+        span.set("semaphore.flagsource.changed", count(self.changed_sets));
+    }
+
+    /// The names of the flag set files of a pass; the ones held whole are remembered.
+    pub(super) fn note_live(&mut self, defs: &[SetDef]) -> BTreeSet<String> {
+        self.telling.held_sets = defs
+            .iter()
+            .filter(|d| d.standing != Standing::Current)
+            .map(|d| d.label.clone())
+            .collect();
+        defs.iter().map(|d| d.label.clone()).collect()
+    }
+
+    /// The time flags are made ready from; without a clock, from their first scheduled date.
+    pub(super) fn prepare_from(&self) -> i128 {
+        self.clock
+            .as_ref()
+            .map_or(i128::MIN, |clock| clock.now().as_nanosecond())
+    }
+
+    /// Prepare the next scheduled dates of the files this loader holds, so that no request has to.
+    pub(super) async fn advance_schedules(&mut self) {
+        // one reading of the clock for the pass: its start, and the time flags are made ready from
+        self.started = self.clock.as_ref().map(|clock| clock.now());
+        let now = self
+            .started
+            .map_or(i128::MIN, jiff::Timestamp::as_nanosecond);
+        let served = self
+            .good
+            .values_mut()
+            .flat_map(|good| good.flags.values_mut());
+        // one file is held by the read cache and by each flag set that served it: each content is advanced once and
+        // its holders go on sharing it. The old content is kept, so that its address names no other one meanwhile
+        let mut advanced: HashMap<usize, (Arc<FlagMap>, Arc<FlagMap>)> = HashMap::new();
+        for cached in self.flag_files.values_mut().chain(served) {
+            let address = Arc::as_ptr(&cached.flags).addr();
+            if let Some((_, ready)) = advanced.get(&address) {
+                cached.flags = Arc::clone(ready);
+                continue;
+            }
+            if !cached.flags.values().any(|flag| flag.is_behind(now)) {
+                continue;
+            }
+            let held = Arc::clone(&cached.flags);
+            let ready = offload::run_blocking(move || Arc::new(advanced_flags(&held, now))).await;
+            let old = std::mem::replace(&mut cached.flags, Arc::clone(&ready));
+            advanced.insert(address, (old, ready));
+        }
+    }
+
+    pub(super) async fn pass_once(&mut self) -> PassReport {
+        let report = Box::pin(self.pass_body()).await;
+        self.reads.pass_ended();
+        report
+    }
+
+    /// Start a pass with nothing of the last one.
+    fn begin_pass(&mut self) {
+        self.pass = PassState::default();
+    }
+
+    pub(super) async fn pass_body(&mut self) -> PassReport {
+        self.advance_schedules().await;
+        let mut failures = 0_usize;
+        self.refusal_failures = 0;
+        self.begin_pass();
+        self.touched.clear();
+        self.listing = Listing::Read;
+        // a pass that was abandoned or panicked never handed this on
+        self.listed_entry = Listed::Nothing;
+        self.found_set_files = None;
+        self.forget_cut_copy();
+        self.missed = Missed::Entries;
+        self.round.begin();
+        self.starting.begin(&self.status);
+        self.reads.pass_began();
+        self.reached.clear();
+        self.unconfirmed.clear();
+        self.unread.begin();
+        self.collapsed.clear();
+        let defs = Box::pin(self.discover(&mut failures)).await;
+        let unlisted = self.nothing_listed();
+        if let Some(report) = self.keep_published(failures).await {
+            return report;
+        }
+        self.narrow_restored(&defs).await;
+        self.forget_keyed(&defs);
+        self.public_names = self.public_names_of(&defs).await;
+        self.forget_places(self.places_of(&defs));
+        Box::pin(self.prefetch(&defs)).await;
+        let live_sets = self.note_live(&defs);
+        let mut names: BTreeMap<String, Option<ObjectId>> = BTreeMap::new();
+        let mut twice: Vec<(String, InvalidFile)> = Vec::new();
+        let mut entries: Vec<LaneEntry> = Vec::new();
+        let mut skipped: BTreeSet<ObjectId> = BTreeSet::new();
+        for def in &defs {
+            if let Some(first) = names.get(&def.name) {
+                // semaphore `claims.go` `lose`: another file that names the set is an invalid one; the same file
+                // again, or a restored copy, loses nothing
+                if *first != def.file && !def.cached {
+                    note_twice(def, first.as_ref(), &mut twice);
+                }
+                // the file was read, or it stands in with what it said before
+                if def.standing == Standing::Current || def.standing == Standing::BadKeys {
+                    skipped.extend(def.file.clone());
+                }
+                continue;
+            }
+            names.insert(def.name.clone(), def.file.clone());
+            if !self.served_without_reading(def, &mut entries).await {
+                Box::pin(self.load_set(def, &mut failures, &mut entries)).await;
+            }
+            mark_standing(def, &mut entries);
+        }
+        let revoked_names = std::mem::take(&mut self.revoked_names);
+        for name in revoked_names.values().flat_map(BTreeMap::keys) {
+            self.touch_held(name);
+        }
+        self.revoked_names = revoked_names;
+        self.end_round();
+        // as asked after discovery: an entry that fails later is no place of the pass
+        self.tell_pass(unlisted);
+        // a revoked file was read and has no flag set: what another owner holds for it goes too
+        let revoked = self.set_files.iter().filter(|(_, c)| c.revoked);
+        skipped.extend(revoked.map(|(id, _)| id.clone()));
+        self.attach_objects(&mut entries);
+        // a lane serves all it has: the gather decides the claims, over all the places
+        let states: Vec<FlagSetState> = entries.iter().filter_map(|e| e.state.clone()).collect();
+        self.changed_sets = self.announce(&states);
+        self.forget_sets(&names);
+        self.forget_untouched();
+        Self::refresh_segments(states.iter()).await;
+        let flags = states.iter().map(|s| s.flags.len()).sum();
+        let sets = states.len();
+        let failed = self.failed(failures, unlisted);
+        self.publish_lane(entries, (skipped, twice), &live_sets, failures);
+        PassReport {
+            sets,
+            flags,
+            failures: failed,
+        }
+    }
+}
