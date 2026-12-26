@@ -482,22 +482,27 @@ async fn the_check_reads_an_unknown_command_or_subcommand_as_denied() {
     for (reply, denied) in rows {
         let fake = Fake::start().await;
         let store = connected(store(fake.port, ", atomic: false").await).await;
-        store.declare(&semaffore_core::ProbePlan::of(&[semaffore_core::ProbeSegment {
-            name: "beta".to_owned(),
-            snapshot: false,
-            layout: semaffore_config::Layout::Set,
-            missing: semaffore_config::MissingKey::NotMember,
-            key: "seg:beta".to_owned(),
-            version_key: None,
-            meta_key: None,
-        }]));
+        store.declare(&semaffore_core::ProbePlan::of(&[
+            semaffore_core::ProbeSegment {
+                name: "beta".to_owned(),
+                snapshot: false,
+                layout: semaffore_config::Layout::Set,
+                missing: semaffore_config::MissingKey::NotMember,
+                key: "seg:beta".to_owned(),
+                version_key: None,
+                meta_key: None,
+            },
+        ]));
         fake.set(Script {
             raw: Some(("SMISMEMBER", reply.as_bytes().to_vec())),
             ..Script::default()
         });
         let got = store.probe().await;
         assert_eq!(
-            matches!(got, semaffore_core::Check::Failed(semaffore_core::Class::Permission, _)),
+            matches!(
+                got,
+                semaffore_core::Check::Failed(semaffore_core::Class::Permission, _)
+            ),
             denied,
             "{reply}: {got:?}"
         );
@@ -1256,19 +1261,28 @@ async fn a_metadata_time_is_read_as_go_reads_it() {
     struct Row {
         name: &'static str,
         time: &'static str,
-        bad: bool,
+        /// The time as it is read; `None` for a hash that is bad.
+        read: Option<&'static str>,
     }
-    let row = |name, time, bad| Row { name, time, bad };
+    let row = |name, time, read| Row { name, time, read };
     let rows = [
-        row("second 59", "2026-12-31T23:59:59Z", false),
-        row("a comma fraction", "2026-12-31T23:59:59,5Z", false),
-        row("second 60", "2026-12-31T23:59:60Z", true),
+        row(
+            "second 59",
+            "2026-12-31T23:59:59Z",
+            Some("2026-12-31T23:59:59Z"),
+        ),
+        row(
+            "a comma fraction",
+            "2026-12-31T23:59:59,5Z",
+            Some("2026-12-31T23:59:59.5Z"),
+        ),
+        row("second 60", "2026-12-31T23:59:60Z", None),
         row(
             "second 60 with an offset",
             "2026-12-31T23:59:60.5+01:00",
-            true,
+            None,
         ),
-        row("no colons", "2026-12-31T235959+00:00", true),
+        row("no colons", "2026-12-31T235959+00:00", None),
     ];
     let fake = Fake::start().await;
     let client = connected(store(fake.port, "").await).await;
@@ -1286,12 +1300,20 @@ async fn a_metadata_time_is_read_as_go_reads_it() {
             ..Script::default()
         });
         let got = client.metadata(&keys).await.unwrap();
-        assert_eq!(
-            matches!(got.as_slice(), [MetaRead::Bad]),
-            row.bad,
-            "{}: {got:?}",
-            row.name
-        );
+        let want = row.read.map_or(MetaRead::Bad, |time| {
+            MetaRead::Found(semaffore_core::SdkMeta {
+                version: Some(3),
+                updated_at: Some(time.to_owned()),
+                members: None,
+                pending: false,
+                writer: semaffore_core::WriterHints {
+                    layout: Some("set".to_owned()),
+                    mode: Some("snapshot".to_owned()),
+                    ..Default::default()
+                },
+            })
+        });
+        assert_eq!(got, vec![want], "{}", row.name);
     }
 }
 
