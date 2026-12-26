@@ -422,8 +422,11 @@ fn describe_evaluation(span: &mut Child, flag_key: &str, outcome: &Outcome<'_>) 
     span.set("flagEvaluation.cacheable", Attr::Bool(outcome.cacheable));
 }
 
-fn details(code: Option<ErrorCode>, key: &str) -> String {
-    if code == Some(ErrorCode::TargetingKeyMissing) {
+/// semaphore `EvaluationErrorDetails`.
+fn details(outcome: &Outcome<'_>, key: &str) -> String {
+    if outcome.empty_bucketing_value {
+        "Error: Empty bucketing key".to_owned()
+    } else if outcome.error_code == Some(ErrorCode::TargetingKeyMissing) {
         "Error: Empty targeting key".to_owned()
     } else {
         format!("Error while evaluating the flag: {key}")
@@ -645,7 +648,7 @@ fn item<'a>(key: &'a str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Item<'
         variant: if failed { "" } else { &outcome.variation },
         metadata,
         error_code: failed.then(|| error_code(outcome)),
-        error_details: failed.then(|| details(outcome.error_code, key)),
+        error_details: failed.then(|| details(outcome, key)),
     }
 }
 
