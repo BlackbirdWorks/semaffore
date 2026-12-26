@@ -8824,7 +8824,7 @@ async fn a_full_outage_of_the_files_named_by_key_is_a_failed_pass() {
         let unread = rig.status.report().place.unread_connections.clone();
         assert_eq!(
             unread,
-            ["cannot read the connection a: the store could not be read now (down)"],
+            ["cannot read the connection c0: the store could not be read now (down)"],
             "{name}: the error of /info"
         );
         assert_eq!(rig.serves(set), Some(1), "{name}: during");
