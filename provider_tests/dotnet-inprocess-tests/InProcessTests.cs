@@ -16,6 +16,9 @@ namespace InProcessTests;
 /// gives the same list: in remote mode an answer of another type has no error type (or General), and a disabled flag
 /// gives 0 or nothing where in process it gives the default of the caller or a TypeMismatch. A difference that is not
 /// listed fails the test, and so does a listed one that no longer shows.
+///
+/// One difference is not of those kinds: object_key asked as an object, its own type, is answered in remote mode with
+/// the default and a General error, and in process with the object.
 /// </summary>
 [TestFixture]
 public class EvaluationModesTests
