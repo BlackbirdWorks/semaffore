@@ -1,6 +1,6 @@
 //! Shutdown: the bounds, the join of the tasks and the hard stop.
 
-use semaffore_core::{Awaited, Builds, Flusher, START_CUT, Status, Waiter};
+use semaffore_core::{Awaited, Builds, ConnStates, Flusher, START_CUT, Status, Waiter};
 use semaffore_http::VERSION;
 use semaffore_stream::limiter::Limiter;
 use std::sync::{Arc, OnceLock};
@@ -201,6 +201,14 @@ impl Drop for AbortOnDrop {
     }
 }
 
+/// What the run keeps of the stores until its end.
+pub(super) struct Held {
+    /// The stores whose own tasks end here (a Valkey connection's dial task).
+    pub(super) stores: Vec<Arc<dyn Awaited>>,
+    /// The owner of the store calls of lookups, which may outlive their requests.
+    pub(super) lookups: ConnStates,
+}
+
 /// The background tasks that end after the listeners.
 pub(super) struct Ended {
     pub(super) poller: JoinHandle<()>,
@@ -208,8 +216,7 @@ pub(super) struct Ended {
     pub(super) watchers: Vec<JoinHandle<()>>,
     pub(super) checkers: Vec<JoinHandle<()>>,
     pub(super) flusher: Option<Flushing>,
-    /// The stores whose own tasks end here (a Valkey connection's dial task).
-    pub(super) held: Vec<Arc<dyn Awaited>>,
+    pub(super) held: Held,
     /// The builds of in-process answers that requests started, which may outlive them.
     pub(super) builds: Builds,
 }
@@ -220,7 +227,10 @@ impl Ended {
         let builds = self.builds;
         // the listeners are down, so no build is started any more
         let built = tokio::spawn(async move { builds.ended().await });
-        let tasks = [self.poller, self.holder, built]
+        let Held { stores, lookups } = self.held;
+        // joined before the stores close; each call ends at `lookupTimeout`
+        let called = tokio::spawn(async move { lookups.calls_ended().await });
+        let tasks = [self.poller, self.holder, built, called]
             .into_iter()
             .chain(self.watchers)
             .chain(self.checkers)
@@ -228,7 +238,7 @@ impl Ended {
         let flushing = self
             .flusher
             .map(|flushing| (flushing.task, flushing.flusher));
-        stop_tasks(flushing, tasks, self.held, remaining)
+        stop_tasks(flushing, tasks, stores, remaining)
     }
 }
 

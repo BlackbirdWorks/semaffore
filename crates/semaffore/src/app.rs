@@ -40,7 +40,7 @@ pub use shutdown::{
     Bounds, RUNTIME_SHUTDOWN, TELEMETRY_BOUND, cut_by_hard_stop, drain_delay, end_run,
     join_bounded, start_watchdog, stop_tasks, tell_bounds,
 };
-use shutdown::{Ended, Shutdown, bounds_of, finish};
+use shutdown::{Ended, Held, Shutdown, bounds_of, finish};
 pub use tasks::spawn_flusher;
 use tasks::{
     Pass, spawn_checkers, spawn_poller, spawn_reload, spawn_segment_work, spawn_signal,
@@ -481,13 +481,17 @@ fn segment_followers(parts: &Parts) -> (Vec<String>, crate::streaming::Members) 
 }
 
 /// The stores with a start-up check: the shutdown closes the tasks they own.
-fn held_stores(parts: &Parts) -> Vec<Arc<dyn Awaited>> {
-    parts
+fn held_stores(parts: &Parts) -> Held {
+    let stores = parts
         .waits
         .iter()
         .chain(&parts.checks)
         .map(|(_, store)| Arc::clone(store))
-        .collect()
+        .collect();
+    Held {
+        stores,
+        lookups: parts.segment_setup.states.clone(),
+    }
 }
 
 /// The check that a client's newer configuration asks for, on the real timer.

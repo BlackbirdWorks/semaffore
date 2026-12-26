@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
+use tokio_util::task::TaskTracker;
 
 use super::{
     DEFAULT_VERSION_INTERVAL, FileId, HeldSet, MetaRead, PassLines, SdkMeta, Segments,
@@ -356,9 +357,29 @@ pub struct ConnStates {
     installed: Arc<tokio::sync::Notify>,
     /// Shared with every [`ConnState`].
     timer: Arc<OnceLock<Arc<dyn LookupTimer>>>,
+    /// The owner of the store calls of lookups, which may outlive their requests. Lock-free, as a request spawns here
+    /// (`AGENTS.md`, rule 6).
+    pub(super) calls: TaskTracker,
 }
 
 impl ConnStates {
+    /// Waits until no store call of a lookup runs. A call outlives its request, so a stop waits here once nothing
+    /// asks any more; each call ends at its bound (`lookupTimeout`).
+    ///
+    /// ```
+    /// use semaffore_core::ConnStates;
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// ConnStates::default().calls_ended().await;
+    /// # }
+    /// ```
+    pub async fn calls_ended(&self) {
+        // a closed tracker still takes tasks; closed only says that the wait may end once none runs
+        self.calls.close();
+        self.calls.wait().await;
+    }
+
     /// Waits until a snapshot segment of one of these connections gets the members of a load (semaphore
     /// `Engine.SnapshotChanged`). A load that ends while nothing waits is kept for the next wait, several as one. For
     /// one reader.

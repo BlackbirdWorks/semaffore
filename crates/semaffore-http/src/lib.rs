@@ -5,9 +5,7 @@
 //! protected responses, probes) -> `server`, `auth`; its `stream_authorizer.go` and `stream_limiter.go` ->
 //! `streams`.
 
-use hyper::body::Incoming;
 use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
 use axum::body::Body;
@@ -101,15 +99,15 @@ struct Admitted {
     set: Option<Arc<FlagSetState>>,
 }
 
-/// In the extensions of each request: whether its body was read to the end, and what is left of one that was not.
+/// In the extensions of each request: how far its body was read.
 #[derive(Clone)]
 struct BodyRead(Arc<Unread>);
 
 /// The state of a request body that its handler and its connection share.
 struct Unread {
     done: AtomicBool,
-    /// Put here when the body is dropped before its end.
-    left: Mutex<Option<Incoming>>,
+    /// Whether the body was asked for, which is when a client that expects `100 Continue` is told to send.
+    polled: AtomicBool,
 }
 
 /// In the extensions of an answer that refuses a body for its size, or a request before its body is looked at: over

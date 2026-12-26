@@ -9,8 +9,13 @@ mod rows {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+    use axum::Router;
+    use axum::body::Body;
+    use axum::http::StatusCode;
+    use axum::routing;
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
+    use futures_util::StreamExt as _;
     use semaffore_config::ApiKey;
     use semaffore_core::{
         BoxFuture, CallBound, Command, ConnStates, InProcess, Registry, Reply, SegmentSetup,
@@ -225,7 +230,9 @@ mod rows {
         let (mut close, mut length) = (false, 0);
         loop {
             line.clear();
-            from.read_line(&mut line).await.unwrap();
+            if from.read_line(&mut line).await.unwrap() == 0 {
+                return None;
+            }
             if line == "\r\n" {
                 break;
             }
@@ -411,5 +418,84 @@ mod rows {
             (got, store.calls.load(Ordering::SeqCst)),
             (Some((200, false)), 1)
         );
+    }
+
+    /// Reads the first piece of the body and refuses the request, as a handler does that runs out of room.
+    async fn reads_a_piece(body: Body) -> StatusCode {
+        let _ = body.into_data_stream().next().await;
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+
+    /// Refuses the request with its body not looked at.
+    async fn reads_nothing(_: Body) -> StatusCode {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+
+    /// Only a client that was never told to send is not waited for: one that asked for `100 Continue` and got it
+    /// keeps its connection, and so does one whose `Expect` asks for something else.
+    #[tokio::test]
+    async fn the_body_is_taken_unless_the_client_still_waits_for_100_continue() {
+        struct Case {
+            name: &'static str,
+            path: &'static str,
+            expect: &'static str,
+            told: bool,
+            closes: bool,
+        }
+        let case = |name, path, expect, told, closes| Case {
+            name,
+            path,
+            expect,
+            told,
+            closes,
+        };
+        let cases = [
+            case("told to send", "/piece", "100-continue", true, false),
+            case(
+                "told to send, any case",
+                "/piece",
+                "100-Continue",
+                true,
+                false,
+            ),
+            case("never told", "/nothing", "100-continue", false, true),
+            case("another expectation", "/nothing", "other", false, false),
+        ];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = Router::new()
+            .route("/piece", routing::post(reads_a_piece))
+            .route("/nothing", routing::post(reads_nothing));
+        tokio::spawn(serve_any(
+            listener,
+            app,
+            None,
+            ListenLimits::api(false, DEFAULT_DRAIN),
+            std::future::pending::<()>(),
+        ));
+        let mut failures = Vec::new();
+        for case in cases {
+            let stream = TcpStream::connect(address).await.unwrap();
+            let mut stream = BufReader::new(stream);
+            let head = format!(
+                "POST {} HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nExpect: {}\r\n\r\n",
+                case.path, case.expect
+            );
+            let body = b"1\r\na\r\n1\r\nb\r\n0\r\n\r\n";
+            stream.write_all(head.as_bytes()).await.unwrap();
+            if case.told {
+                let told = answer(&mut stream).await;
+                assert_eq!(told, Some((100, false)), "{}", case.name);
+                stream.write_all(body).await.unwrap();
+            } else if !case.closes {
+                stream.write_all(body).await.unwrap();
+            }
+            let got = answer(&mut stream).await;
+            let want = Some((503, case.closes));
+            if got != want {
+                failures.push(format!("{}: want {want:?}, got {got:?}", case.name));
+            }
+        }
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

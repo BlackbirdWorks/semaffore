@@ -123,6 +123,7 @@ struct Rig {
     clock: Arc<ManualTicker>,
     segments: Segments,
     timed: Arc<Timed>,
+    states: ConnStates,
 }
 
 #[cfg(test)]
@@ -147,7 +148,7 @@ fn rig() -> Rig {
         lru: None,
         max_id: 0,
         normalize: semaffore_core::Normalize::None,
-        states,
+        states: states.clone(),
         call: CallBound::new(None, Arc::new(TimerWaiter)),
     };
     let definitions =
@@ -160,6 +161,7 @@ fn rig() -> Rig {
         clock,
         segments,
         timed,
+        states,
     }
 }
 
@@ -177,6 +179,15 @@ async fn leave(segments: &Segments, id: &str) {
     let ids = [("s", id)];
     let asked = pin!(segments.prefetch_traced(&ids, &OFF));
     start(asked).await;
+}
+
+/// Poll `wait` once: whether it is over.
+async fn over(wait: Pin<&mut impl Future>) -> bool {
+    tokio::select! {
+        biased;
+        _ = wait => true,
+        () = std::future::ready(()) => false,
+    }
 }
 
 /// State, own store calls, coalesced lookups and timeout of an evaluation.
@@ -407,5 +418,37 @@ async fn an_abandoned_call_is_timed_and_counted() {
             Some(("open", case.opened)),
         );
         assert_eq!(got, Some(want), "{}", case.name);
+    }
+}
+
+/// A stop waits for the calls of requests that left: an owner sees each one to its answer or its bound.
+#[tokio::test(start_paused = true)]
+async fn a_stop_waits_for_the_calls_of_requests_that_left() {
+    struct Case {
+        name: &'static str,
+        answers: bool,
+    }
+    let cases = [
+        Case {
+            name: "the call answers",
+            answers: true,
+        },
+        Case {
+            name: "the call runs over its bound",
+            answers: false,
+        },
+    ];
+    for case in cases {
+        let rig = rig();
+        leave(&rig.segments, "bob").await;
+        let mut stop = pin!(rig.states.calls_ended());
+        assert!(!over(stop.as_mut()).await, "{}: a call is out", case.name);
+        if case.answers {
+            rig.store.gate.add_permits(1);
+        }
+        stop.await;
+        // gone before the stop went on, not merely abandoned
+        let gone = rig.store.ended.available_permits();
+        assert_eq!((rig.store.calls(), gone), (1, 1), "{}", case.name);
     }
 }

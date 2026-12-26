@@ -2,6 +2,10 @@
 //! its bound whether or not the request that started it still waits (semaphore `resolver.go` `newCall`,
 //! `context.WithoutCancel`, and `settle.go` `run`): the breaker is settled, the cache written and the waiters told.
 //! One task for each store call, at most one for a `(segment, id)` of one generation, and none for a cache hit.
+//!
+//! [`ConnStates`](super::ConnStates) owns the tasks, so that a stop waits for them. Each ends at the call bound, so the
+//! calls in flight are at most the distinct `(segment, id)` asked within one `lookupTimeout`. There is no count limit,
+//! as in semaphore (its `maxOverdue` counts calls that ran past the bound, and none does here: the bound drops them).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -93,7 +97,10 @@ impl Segments {
             trace: trace.clone(),
         };
         // a panic is logged and leaves the lookups without an answer
-        let task = tokio::spawn(guarded("segment lookup", call.run()).in_current_span());
+        let task = self
+            .states
+            .calls
+            .spawn(guarded("segment lookup", call.run()).in_current_span());
         async move {
             let (tally, states) = task.await.ok().flatten().unwrap_or_else(|| {
                 let tally = SegmentTally {
