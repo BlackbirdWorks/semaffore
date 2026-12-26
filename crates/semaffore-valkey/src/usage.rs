@@ -159,6 +159,8 @@ pub struct ValkeyUsageSink {
     markers: Mutex<MarkerState>,
     /// True until the retentions note is written (Go `Engine.announce`).
     announce: AtomicBool,
+    /// The deadline of the last flush that tried the note: all chunks of one flush have the same one.
+    announced_by: Mutex<Option<tokio::time::Instant>>,
 }
 
 /// One transaction whose answer was lost: the key and id of its marker and when it was sent (Go `attempt`).
@@ -257,6 +259,7 @@ impl ValkeyUsageSink {
             attempts: Mutex::new(HashMap::new()),
             markers: Mutex::new(MarkerState::default()),
             announce: AtomicBool::new(true),
+            announced_by: Mutex::new(None),
         }
     }
 
@@ -402,6 +405,30 @@ impl ValkeyUsageSink {
             Err(WriteError::ReadOnly | WriteError::Refused { .. }) => tracing::warn!(
                 "the usage exporter cannot write its retentions note: readers use their own defaults"
             ),
+        }
+    }
+
+    /// [`Self::announce`] inside a flush that ends at `deadline`: once in that flush, and for no more than half of the
+    /// time it has left, so that a note that gets no answer leaves the chunks the rest. Dropped at that point the note
+    /// stays due: the flag is not left cleared by a write that never ended.
+    async fn announce_by(&self, deadline: tokio::time::Instant, now: i64) {
+        let tried = self
+            .announced_by
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .replace(deadline);
+        if tried == Some(deadline) {
+            return;
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let share = deadline
+            .checked_sub(left.checked_div(2).unwrap_or_default())
+            .unwrap_or(deadline);
+        if tokio::time::timeout_at(share, self.announce(now))
+            .await
+            .is_err()
+        {
+            self.announce.store(true, Ordering::Relaxed);
         }
     }
 
@@ -572,15 +599,7 @@ impl ValkeyUsageSink {
         };
         let now = (self.now)();
         match deadline {
-            // dropped at the deadline, the note stays due: the flag is not left cleared by a write that never ended
-            Some(at) => {
-                if tokio::time::timeout_at(at, self.announce(now))
-                    .await
-                    .is_err()
-                {
-                    self.announce.store(true, Ordering::Relaxed);
-                }
-            }
+            Some(at) => self.announce_by(at, now).await,
             None => self.announce(now).await,
         }
         let mut marker = self

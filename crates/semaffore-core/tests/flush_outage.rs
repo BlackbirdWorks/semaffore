@@ -400,3 +400,305 @@ async fn a_recovery_that_only_settles_a_lost_answer_is_told_and_clears_the_error
     assert_eq!((state.usage_dropped, flusher.owed_count()), (0, 0));
     assert_eq!(log.lines_with("the exporter exports again"), 1);
 }
+
+/// A store that refuses the first write as read-only and then stops answering.
+#[derive(Default)]
+struct ReadOnlyThenSilent(AtomicU32);
+
+impl UsageSink for ReadOnlyThenSilent {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        _records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        let first = self.0.fetch_add(1, Ordering::SeqCst) == 0;
+        Box::pin(async move {
+            if first {
+                return Err(UsageError::ReadOnly);
+            }
+            Store::unanswered(later(IO_TIMEOUT)).await;
+            Err(UsageError::Unavailable)
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_silent_store_after_a_read_only_refusal_is_told_and_named_a_timeout() {
+    let log = capture_logs();
+    let ledger = Arc::new(UsageLedger::new());
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::new(ReadOnlyThenSilent::default()),
+        FlushSettings::default(),
+    );
+    count(&ledger, "a", 100);
+    flusher.flush(&TimerWaiter).await;
+    assert_eq!(flusher.state().last_error, "readOnly");
+    assert_eq!(log.lines_with("the export failed"), 0, "has its own line");
+    for round in 1..=3 {
+        flusher.flush(&TimerWaiter).await;
+        assert_eq!(flusher.state().last_error, "timeout", "flush {round}");
+        assert_eq!(log.lines_with("the export failed"), 1, "flush {round}");
+    }
+    assert_eq!((flusher.owed_count(), flusher.stats().dropped()), (1, 0));
+}
+
+/// Every write takes the given time; a write that ends is applied.
+struct Steady {
+    takes: Duration,
+    applied: Mutex<Vec<UsageRecord>>,
+}
+
+impl Steady {
+    fn new(takes: u64) -> Arc<Self> {
+        Arc::new(Self {
+            takes: Duration::from_secs(takes),
+            applied: Mutex::default(),
+        })
+    }
+
+    /// The uses applied to flags `from..to` of flag set `s`.
+    fn uses(&self, from: usize, to: usize) -> i64 {
+        let names: Vec<String> = (from..to).map(|n| format!("f{n:04}")).collect();
+        self.applied
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r.flag_set == "s" && names.contains(&r.flag))
+            .map(|r| r.count)
+            .sum()
+    }
+}
+
+impl UsageSink for Steady {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(async {
+            Store::unanswered(later(self.takes)).await;
+            self.applied.lock().unwrap().extend_from_slice(records);
+            Ok(())
+        })
+    }
+}
+
+fn count_many(ledger: &UsageLedger, flag_set: &str, flags: usize, now: i64) {
+    let names: Vec<String> = (0..flags).map(|n| format!("f{n:04}")).collect();
+    let held = ledger.retain(flag_set, names.iter().map(String::as_str));
+    for name in &names {
+        held.count(name, now);
+    }
+}
+
+/// Four chunks of which three fit into one flush, all used again in each interval: the fourth is where the next
+/// flush of its set starts.
+#[tokio::test(start_paused = true)]
+async fn the_last_chunk_of_a_large_flag_set_is_written_by_the_second_flush() {
+    struct Case {
+        name: &'static str,
+        other: bool,
+    }
+    let cases = [
+        Case {
+            name: "alone",
+            other: false,
+        },
+        Case {
+            name: "beside another set",
+            other: true,
+        },
+    ];
+    for case in cases {
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Steady::new(8);
+        let flusher = Flusher::new(
+            "usage",
+            Arc::clone(&ledger),
+            Arc::<Steady>::clone(&sink),
+            FlushSettings::default(),
+        );
+        for round in 1..=2 {
+            count_many(&ledger, "s", 2_000, round);
+            if case.other {
+                count(&ledger, "t", round);
+            }
+            flusher.flush(&TimerWaiter).await;
+        }
+        // both uses of each of the last 500 flags, each once
+        assert_eq!(sink.uses(1_500, 2_000), 1_000, "{}", case.name);
+        assert_eq!(flusher.stats().dropped(), 0, "{}", case.name);
+    }
+}
+
+/// `onExhausted: drop` drops when the retries of the entry are over, not because the flush ran out of time (Go
+/// `exportBatch`: a retry that the end of the flush stops keeps the batch).
+#[tokio::test(start_paused = true)]
+async fn a_chunk_cut_by_the_end_of_the_flush_is_dropped_only_when_the_retries_are_over() {
+    struct Case {
+        name: &'static str,
+        max_elapsed: u64,
+        dropped: i64,
+    }
+    let cases = [
+        Case {
+            name: "budget left",
+            max_elapsed: 300,
+            dropped: 0,
+        },
+        Case {
+            name: "maxElapsed spent by the cut attempt",
+            max_elapsed: 30,
+            dropped: 1,
+        },
+    ];
+    for case in cases {
+        let ledger = Arc::new(UsageLedger::new());
+        let settings = FlushSettings {
+            retry: RetrySettings {
+                max_elapsed: Duration::from_secs(case.max_elapsed),
+                on_exhausted: OnExhausted::Drop,
+                ..RetrySettings::default()
+            },
+            ..FlushSettings::default()
+        };
+        let sink = Steady::new(20);
+        let flusher = Flusher::new(
+            "usage",
+            Arc::clone(&ledger),
+            Arc::<Steady>::clone(&sink),
+            settings,
+        );
+        count(&ledger, "a", 100);
+        count(&ledger, "b", 100);
+        flusher.flush(&TimerWaiter).await;
+        assert_eq!(flusher.stats().dropped(), case.dropped, "{}", case.name);
+        flusher.flush(&TimerWaiter).await;
+        let written = i64::try_from(sink.applied.lock().unwrap().len()).unwrap();
+        assert_eq!(written, 2 - case.dropped, "{}", case.name);
+        assert_eq!(flusher.owed_count(), 0, "{}", case.name);
+    }
+}
+
+/// The last flush at shutdown is over when the drain window is: a question that gets no answer takes a share of the
+/// window, not of the longer bound of a flush.
+#[tokio::test(start_paused = true)]
+async fn a_hung_question_at_shutdown_leaves_the_healthy_flag_sets_the_drain_window() {
+    let ledger = Arc::new(UsageLedger::new());
+    let sink = Arc::new(OneHung::default());
+    sink.silent.store(true, Ordering::SeqCst);
+    let flusher = Flusher::new(
+        "usage",
+        Arc::clone(&ledger),
+        Arc::<OneHung>::clone(&sink),
+        FlushSettings::default(),
+    );
+    count(&ledger, "a", 1);
+    flusher.flush(&TimerWaiter).await;
+    count(&ledger, "b", 2);
+    let (_stop, stopped) = tokio::sync::watch::channel(true);
+    flusher.run(&TimerWaiter, stopped).await;
+    assert_eq!(*sink.applied.lock().unwrap(), vec!["b"]);
+    assert_eq!((flusher.owed_count(), flusher.stats().dropped()), (1, 0));
+}
+
+/// The writes of flag set `a` get no answer until it is healed; with `marked` their outcome can be asked about.
+struct HungSet {
+    marked: bool,
+    healed: AtomicBool,
+    applied: Mutex<Vec<(String, i64)>>,
+}
+
+impl UsageSink for HungSet {
+    fn kind(&self) -> &'static str {
+        "valkey"
+    }
+
+    fn export<'a>(
+        &'a self,
+        records: &'a [UsageRecord],
+        _index: usize,
+    ) -> BoxFuture<'a, Result<(), UsageError>> {
+        Box::pin(async {
+            let first = records.first().unwrap();
+            if first.flag_set == "a" && !self.healed.load(Ordering::SeqCst) {
+                Store::unanswered(later(IO_TIMEOUT)).await;
+                return Err(if self.marked {
+                    UsageError::Lost(AttemptId(1))
+                } else {
+                    UsageError::Unavailable
+                });
+            }
+            let uses = records.iter().map(|r| (r.flag_set.clone(), r.last_used));
+            self.applied.lock().unwrap().extend(uses);
+            Ok(())
+        })
+    }
+
+    fn settle(&self, _attempt: AttemptId) -> BoxFuture<'_, Settlement> {
+        Box::pin(async {
+            if self.healed.load(Ordering::SeqCst) {
+                return Settlement::NotApplied;
+            }
+            Store::unanswered(later(IO_TIMEOUT)).await;
+            Settlement::Unknown
+        })
+    }
+}
+
+/// One flag set that the store never answers: the others are written within two flushes, nothing is dropped, every
+/// count lands once, and the failure and its end are told once each.
+#[tokio::test(start_paused = true)]
+async fn one_unanswered_flag_set_leaves_the_others_written_within_two_flushes() {
+    for marked in [false, true] {
+        let log = capture_logs();
+        let ledger = Arc::new(UsageLedger::new());
+        let sink = Arc::new(HungSet {
+            marked,
+            healed: AtomicBool::new(false),
+            applied: Mutex::default(),
+        });
+        let flusher = Flusher::new(
+            "usage",
+            Arc::clone(&ledger),
+            Arc::<HungSet>::clone(&sink),
+            FlushSettings::default(),
+        );
+        for round in 1..=4 {
+            for set in ["a", "b", "c"] {
+                count(&ledger, set, round);
+            }
+            flusher.flush(&TimerWaiter).await;
+            let healthy = sink.applied.lock().unwrap().len();
+            let due = usize::try_from(round - 1).unwrap() * 2;
+            assert!(healthy >= due, "marked {marked}, flush {round}: {healthy}");
+        }
+        sink.healed.store(true, Ordering::SeqCst);
+        flusher.flush(&TimerWaiter).await;
+        flusher.flush(&TimerWaiter).await;
+        let mut got = sink.applied.lock().unwrap().clone();
+        got.sort_unstable();
+        let want: Vec<(String, i64)> = ["a", "b", "c"]
+            .iter()
+            .flat_map(|set| [1, 2, 3, 4].map(|hour| ((*set).to_owned(), hour)))
+            .collect();
+        assert_eq!(got, want, "marked {marked}");
+        assert_eq!((flusher.owed_count(), flusher.stats().dropped()), (0, 0));
+        assert_eq!(log.lines_with("the export failed"), 1, "marked {marked}");
+        assert_eq!(
+            log.lines_with("the exporter exports again"),
+            1,
+            "marked {marked}"
+        );
+    }
+}

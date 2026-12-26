@@ -144,7 +144,7 @@ fn usual(words: &[String]) -> String {
     }
 }
 
-/// A lookup command arrives in `MULTI`: queued, or refused with `refusal` (the server then aborts at `EXEC`).
+/// A command arrives in `MULTI`: queued, or refused with `refusal` (the server then aborts at `EXEC`).
 fn queue(
     items: &mut Vec<Vec<String>>,
     words: Vec<String>,
@@ -326,8 +326,9 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
                     }
                 }
                 _ => match (&mut queued, is_lookup(&words)) {
-                    (Some(items), true) => {
-                        queue(items, words, script.queued.as_ref(), &mut aborted)
+                    (Some(items), lookup) => {
+                        let refusal = script.queued.as_ref().filter(|_| lookup);
+                        queue(items, words, refusal, &mut aborted)
                     }
                     (None, true) if scripted(&script, &words) => {
                         script.element.unwrap_or_else(|| usual(&words))
@@ -859,6 +860,62 @@ async fn a_retentions_note_not_written_by_the_deadline_stays_due() {
         let ended = tokio::time::timeout_at(guard, sink.export_by(&records, 0, deadline)).await;
         assert!(ended.is_ok(), "write {write} ends by its deadline");
         assert_eq!(script.notes.load(Ordering::SeqCst), write);
+    }
+}
+
+/// The node of the retentions note never answers it, the node of the flag set is healthy: the chunks land in the same
+/// flush, and the note is tried once in a flush, however many chunks it has.
+#[tokio::test]
+async fn an_unanswered_retentions_note_leaves_the_chunks_of_its_flush_the_time() {
+    let note = slot_of("semaphore:usage:v1:retention");
+    let end = 8191;
+    let set = (0..1000)
+        .map(|n| format!("set-{n}"))
+        .find(|set| (slot_of(set) <= end) != (note <= end))
+        .unwrap();
+    let (first, second) = (Fake::start_as(true).await, Fake::start_as(true).await);
+    let (holds_note, healthy) = if note <= end {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    let ports = if note <= end {
+        (holds_note.port, healthy.port)
+    } else {
+        (healthy.port, holds_note.port)
+    };
+    let slots = Some(split_slots(ports.0, ports.1, end));
+    let script = Script {
+        slots: slots.clone(),
+        mute_note: true,
+        ..Script::default()
+    };
+    holds_note.set(script.clone());
+    healthy.set(Script {
+        slots,
+        ..Script::default()
+    });
+    let store = connected(store_in_cluster(healthy.port, "").await).await;
+    let sink = ValkeyUsageSink::new(
+        Arc::try_unwrap(store).ok().unwrap(),
+        Layout::new("").unwrap(),
+        Retention::default(),
+        Box::new(|| USAGE_NOW),
+        "row",
+    );
+    let records = [UsageRecord {
+        flag_set: set,
+        ..one_use()[0].clone()
+    }];
+    for flush in 1..=2 {
+        let deadline = tokio::time::Instant::now()
+            .checked_add(Duration::from_secs(6))
+            .unwrap();
+        for index in 0..3 {
+            let got = sink.export_by(&records, index, deadline).await;
+            assert_eq!(got, Ok(()), "flush {flush}, chunk {index}");
+        }
+        assert_eq!(script.notes.load(Ordering::SeqCst), flush, "once a flush");
     }
 }
 
