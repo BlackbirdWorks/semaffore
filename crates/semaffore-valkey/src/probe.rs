@@ -6,10 +6,8 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use super::{
-    Client, ServerReply, TRANSACTION_REFUSED, ValkeyStore, Via, class_of,
-    errors::{is_denied, is_transaction_denied},
-    pipeline_of, probe_commands,
-    slots::slot_groups,
+    Client, Failure, ServerReply, TRANSACTION_REFUSED, ValkeyStore, Via, class_of, pipeline_of,
+    probe_commands, slots::slot_groups,
 };
 use crate::connector;
 
@@ -136,7 +134,7 @@ impl ValkeyStore {
                 self.note(true);
                 Check::Passed
             }
-            Ok(Err(err)) if is_denied(&err) => {
+            Ok(Err(err)) if Failure::is_denied(&err) => {
                 self.note(true);
                 Check::Passed
             }
@@ -211,7 +209,9 @@ impl ValkeyStore {
             let send = tokio::time::timeout(self.io_timeout, self.run(&pipeline));
             match self.reported(&listed, false, send).await {
                 Ok(Ok(_)) => {}
-                Ok(Err(err)) if is_denied(&err) => return Check::Failed(Class::Permission, name),
+                Ok(Err(err)) if Failure::is_denied(&err) => {
+                    return Check::Failed(Class::Permission, name);
+                }
                 Ok(Err(err)) => return Check::Failed(self.failed_class(&err).await, ""),
                 Err(_) => return Check::Failed(self.unreached().await, ""),
             }
@@ -244,7 +244,7 @@ impl ValkeyStore {
         for answer in futures::future::join_all(calls).await {
             match answer {
                 Ok(Ok(_)) => {}
-                Ok(Err(err)) if is_transaction_denied(&err) => denied = true,
+                Ok(Err(err)) if Failure::is_transaction_denied(&err) => denied = true,
                 Ok(Err(err)) => return Check::Failed(self.failed_class(&err).await, ""),
                 Err(_) => return Check::Failed(self.unreached().await, ""),
             }

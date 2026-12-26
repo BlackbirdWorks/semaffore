@@ -80,7 +80,7 @@ impl Drop for Claim {
 }
 
 impl ValkeyStore {
-    /// Do the lookups run in a transaction now? Off when the user may not run `MULTI` or `EXEC` (see [`is_transaction_denied`](super::is_transaction_denied)).
+    /// Do the lookups run in a transaction now? Off when the user may not run `MULTI` or `EXEC` (see `Failure::is_transaction_denied`).
     #[must_use]
     pub fn transaction_enabled(&self) -> bool {
         self.tx.on.load(Ordering::Relaxed)

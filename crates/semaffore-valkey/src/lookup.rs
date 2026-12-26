@@ -16,7 +16,7 @@ use tokio::time::error::Elapsed;
 use super::{
     Client, FAILED, Failure, GlideNode, MAX_CLUSTER_CONCURRENCY, REVIVE_AFTER_FAILURES, REVIVE_GAP,
     Reviving, SCAN_COUNT, Sent, Shard, Shards, TIMED_OUT, ValkeyStore, Via, backoff,
-    errors::{classify, is_no_primary, is_transaction_denied},
+    errors::{classify, is_no_primary},
     slots::slot_of,
     unanswered,
 };
@@ -233,7 +233,9 @@ impl ValkeyStore {
             }
             // a user that may not run MULTI or EXEC, when `atomic` was not set: the call runs again without a
             // transaction (this once; the next calls go out plain), so that no evaluation fails for it
-            Ok(Err(err)) if transaction && !self.tx.explicit && is_transaction_denied(&err) => {
+            Ok(Err(err))
+                if transaction && !self.tx.explicit && Failure::is_transaction_denied(&err) =>
+            {
                 call.failed(FAILED, "the transaction commands are not allowed");
                 drop(call);
                 self.tx.disable(&self.name);

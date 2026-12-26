@@ -45,8 +45,7 @@ mod write;
 pub use connect::{DialTracer, GlideOptions, RetryWaiter, ValkeyBuildError};
 pub use dial::{Dial, Roots, SystemRoots};
 pub use errors::{
-    NO_PRIMARY, WriteError, classify, classify_check, classify_write, is_denied, is_malformed,
-    is_no_primary, is_transaction_denied, reply_code,
+    NO_PRIMARY, WriteError, classify, classify_check, classify_write, is_no_primary, reply_code,
 };
 pub use reply::{
     MAX_SCAN_PAGES, META_FIELDS, Scan, Step, decode_meta, decode_replies, decode_version,

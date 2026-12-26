@@ -78,11 +78,10 @@ fn breaker_cases() -> Vec<(&'static str, Vec<Row>)> {
             after(&[
                 &first,
                 &opens,
-                &[
-                    probe,
-                    (Record(11_000, Success), Closed),
-                    (Allow(11_000, true), Closed),
-                ],
+                &[probe, (Record(11_000, Success), Closed)],
+                // counted from nothing again: one failure stays closed, the second opens
+                &first,
+                &opens,
             ]),
         ),
         (
