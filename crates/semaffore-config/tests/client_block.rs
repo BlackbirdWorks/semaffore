@@ -102,28 +102,28 @@ fn an_unknown_key_of_the_client_block_is_refused() {
     let cases = [
         Case {
             name: "a misspelt option",
-            block: "maxFlushDeley: '{marker}'",
+            block: "maxFlushDeley: 'MARKER'",
             want: Some(
                 "client.maxFlushDeley: unknown key; the nearest names are maxFlushDelay, alwaysRESP2, azFromInfo",
             ),
         },
         Case {
             name: "a misspelt option of the dialer",
-            block: "Dialer: {KeepAlve: '{marker}'}",
+            block: "Dialer: {KeepAlve: 'MARKER'}",
             want: Some(
                 "client.Dialer.KeepAlve: unknown key; the nearest names are keepAlive, resolver, keepAliveConfig",
             ),
         },
         Case {
             name: "a value written into the name",
-            block: "maxFlushDelay:{marker}",
+            block: "maxFlushDelay:MARKER",
             want: Some(
                 "client.maxFlushDelay: unknown key; the nearest names are maxFlushDelay, alwaysRESP2, cacheSizeEachConn",
             ),
         },
         Case {
             name: "an option that YAML cannot carry",
-            block: "dialFn: '{marker}'",
+            block: "dialFn: 'MARKER'",
             want: Some("client.dialFn: cannot be set from YAML (func)"),
         },
         Case {
@@ -138,7 +138,7 @@ fn an_unknown_key_of_the_client_block_is_refused() {
         .and_then(|bytes| String::from_utf8(bytes).ok())
         .unwrap_or_default();
     for case in cases {
-        let block = case.block.replace("{marker}", &marker);
+        let block = case.block.replace("MARKER", &marker);
         let text = format!(
             "version: 2\nconnections:\n  v: {{type: valkey, addresses: ['h:1'], client: {{{block}}}}}\n  f: {{type: file, path: .}}\nflagSets:\n  sources:\n    - {{connection: f, prefix: src/}}\n"
         );
