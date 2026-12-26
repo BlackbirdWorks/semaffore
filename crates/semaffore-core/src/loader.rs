@@ -853,6 +853,8 @@ pub struct Loader {
     set_failure: Option<UnreadFiles>,
     /// The flag set files that a flag set was served from when this discovery began.
     served_from: BTreeSet<ObjectId>,
+    /// The flag set files that lost a claim at the last merge, from any place: nothing is served from them.
+    lost_files: Arc<BTreeSet<String>>,
     /// `set_failure` of a place whose flag set files the source could give none of.
     unread_files: Option<UnreadFiles>,
     // the entry of each flag set file: what was served of it and what stays known
@@ -999,6 +1001,7 @@ impl Loader {
             set_read: SetRead::Fine,
             set_failure: None,
             served_from: BTreeSet::new(),
+            lost_files: Arc::default(),
             unread_files: None,
             sets: Sets::default(),
             pending: Builds::default(),

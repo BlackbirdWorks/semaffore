@@ -539,6 +539,8 @@ struct Slots {
     told_restored: BTreeSet<String>,
     /// The builds that a merge served and their lanes are to keep, as place, token and flag set name.
     stood: Vec<(usize, u64, String)>,
+    /// The flag set files that lost a claim at the last merge, as `/info` names them.
+    lost_files: Arc<BTreeSet<String>>,
     /// Wakes the lane of a place that has a build to keep.
     notices: BTreeMap<usize, Arc<Notify>>,
     /// Who serves each claim while the first pull is open, and how many claims changed hands.
@@ -900,6 +902,7 @@ impl Gather {
                 told_public: None,
                 told_restored: BTreeSet::new(),
                 stood: Vec::new(),
+                lost_files: Arc::default(),
                 notices: BTreeMap::new(),
                 claimed: BTreeMap::new(),
                 claim_moves: 0,
@@ -917,6 +920,12 @@ impl Gather {
         let notice = Arc::clone(slots.notices.entry(place).or_default());
         drop(slots);
         notice
+    }
+
+    /// The flag set files that are not served because they lost a claim (see [`Slots::lost_files`]).
+    pub(crate) fn lost_labels(&self) -> Arc<BTreeSet<String>> {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(&slots.lost_files)
     }
 
     /// The builds of the lane of `place` that a merge served since the last call.
@@ -1478,6 +1487,7 @@ impl Gather {
         let told_lost = std::mem::take(&mut slots.told_lost);
         let told_public = slots.told_public;
         let told_restored = std::mem::take(&mut slots.told_restored);
+        let lost_files = std::mem::take(&mut slots.lost_files);
         let mut stood = std::mem::take(&mut slots.stood);
         // a place that is gone takes nothing any more
         stood.retain(|(place, ..)| order.iter().any(|(_, of)| of == place));
@@ -1501,6 +1511,7 @@ impl Gather {
             told_public,
             told_restored,
             stood,
+            lost_files,
             notices,
             claimed,
             claim_moves,
@@ -1554,7 +1565,8 @@ impl Gather {
                 .any(|out| !out.report.invalid.is_empty());
         let snapshot = followed.next.as_ref().unwrap_or(&previous);
         let kept = followed.next.is_none();
-        let listed = losers.iter().map(|(_, file)| file.clone()).collect();
+        let listed: Vec<InvalidFile> = losers.iter().map(|(_, file)| file.clone()).collect();
+        slots.lost_files = Arc::new(listed.iter().map(|file| file.file.clone()).collect());
         let before = slots.counter.generation();
         let generation = self.report(slots, (snapshot, kept), (served, files), listed);
         if generation != before {

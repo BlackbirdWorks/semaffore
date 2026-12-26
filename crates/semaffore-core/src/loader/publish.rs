@@ -278,6 +278,7 @@ impl Loader {
     /// }
     /// ```
     pub fn keep(&mut self, gather: &Gather) {
+        self.lost_files = gather.lost_labels();
         if let Some(place) = self.lane_place() {
             self.commit_stood(gather.take_stood(place));
         }

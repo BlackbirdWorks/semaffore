@@ -230,9 +230,10 @@ impl Loader {
     }
 
     /// Whether a flag set is served from the file `id`: what a problem of the file says is kept (semaphore
-    /// `KeptPrevious: chosen != nil`). A definition that only ever parsed keeps nothing.
+    /// `KeptPrevious: chosen != nil`). A definition that only ever parsed keeps nothing, and a file that lost a claim
+    /// serves nothing.
     pub(super) fn serves_from(&self, id: &ObjectId) -> bool {
-        self.served_from.contains(id)
+        self.served_from.contains(id) && !self.lost_files.contains(&format!("{}/{}", id.0, id.1))
     }
 
     pub(super) async fn set_file(

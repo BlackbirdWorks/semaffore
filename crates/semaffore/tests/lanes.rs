@@ -6131,6 +6131,31 @@ async fn a_set_that_only_ever_lost_keeps_no_previous_version() {
     }
 }
 
+/// A file whose flag set was served and then lost its key to an earlier file is not served: a problem of it keeps no
+/// previous version (semaphore `KeptPrevious: chosen != nil`).
+#[tokio::test]
+async fn a_served_set_that_lost_its_key_keeps_no_previous_version() {
+    let doubles = winner_and_loser(true, &looked_up("first"));
+    let mut hand = Hand::new(&doubles);
+    hand.read(0).await;
+    hand.read(1).await;
+    claim_the_key_of_x(&doubles[1], "f.yaml", "seg/s.yaml");
+    hand.read(1).await;
+    doubles[1].put("sets/x.yaml", "name: z\nflags: [not a list");
+    // the second pass finds the refused file unchanged
+    for pass in 1..=2 {
+        hand.read(1).await;
+        let report = hand.status.report();
+        let kept: Vec<bool> = report
+            .place
+            .invalid
+            .iter()
+            .map(|file| file.kept_previous)
+            .collect();
+        assert_eq!(kept, [false], "pass {pass}");
+    }
+}
+
 /// A served flag set that loses, with changed segments files, makes its segment provider once and not on every pass:
 /// each provider that is made reads the metadata of its snapshot segment once.
 #[tokio::test]
