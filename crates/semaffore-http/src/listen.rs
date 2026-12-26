@@ -74,6 +74,9 @@ const H2_PING_INTERVAL: Duration = Duration::from_secs(60);
 const H2_PING_TIMEOUT: Duration = Duration::from_secs(20);
 /// `goAwayTimeout` of the Go `http2` server: how long an idle connection stays after its GOAWAY.
 const H2_GOAWAY_TIMEOUT: Duration = Duration::from_secs(1);
+/// `rstAvoidanceDelay` of `net/http`: how long a connection with a body refused for its size stays after the end of its
+/// answer. Closing with unread bytes resets it, and a client that is still writing then fails without reading the status.
+const REFUSED_BODY_LINGER: Duration = Duration::from_millis(500);
 
 /// How long one write to a change stream may take (`defaultWriteTimeout` of semaphore `internal/relay/service/stream`).
 pub const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1294,6 +1297,8 @@ struct Requests {
     cut_write: ArcSwapOption<CutWrite>,
     /// The socket is closed.
     closed: AtomicBool,
+    /// HTTP/1.1: a request was refused for the size of its body, see [`REFUSED_BODY_LINGER`].
+    refused_body: AtomicBool,
     /// The socket of a listener that serves streams, so it can close a connection that was handed over whatever its
     /// handler does.
     socket: OnceLock<Weak<TcpStream>>,
@@ -1318,6 +1323,7 @@ impl Requests {
             cut: AtomicBool::new(false),
             cut_write: ArcSwapOption::empty(),
             closed: AtomicBool::new(false),
+            refused_body: AtomicBool::new(false),
             socket: OnceLock::new(),
         }
     }
@@ -1652,6 +1658,8 @@ struct Guarded<S> {
     revoked: bool,
     /// HTTP/2 over TLS: what the socket had taken at the last look.
     taken: usize,
+    /// The wait before a close that would reset the client, once the write side is shut down.
+    linger: Option<Pin<Box<Sleep>>>,
 }
 
 /// The HTTP/2 connection preface: what `hyper` asks for before it speaks HTTP/2 over cleartext.
@@ -1682,6 +1690,7 @@ impl<S: Socket> Guarded<S> {
             cut_write: None,
             revoked: false,
             taken: 0,
+            linger: None,
         }
     }
 
@@ -1972,7 +1981,17 @@ impl<S: AsyncWrite + Socket + Unpin> AsyncWrite for Guarded<S> {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
+        if self.linger.is_none() {
+            ready!(Pin::new(&mut self.inner).poll_shutdown(cx))?;
+            if !self.requests.refused_body.load(Ordering::Acquire) {
+                return Poll::Ready(Ok(()));
+            }
+        }
+        self.linger
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(REFUSED_BODY_LINGER)))
+            .as_mut()
+            .poll(cx)
+            .map(Ok)
     }
 }
 
@@ -2128,6 +2147,12 @@ where
                 response
                     .headers_mut()
                     .insert(header::CONNECTION, HeaderValue::from_static("close"));
+            }
+            if !h2 && response.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                entered
+                    .connection
+                    .refused_body
+                    .store(true, Ordering::Release);
             }
             let limit = limit_of(&response, &entered.connection, &limits, until, h2);
             Ok::<_, Cut>(response.map(|body| Sent::new(body, entered, limit, h2)))

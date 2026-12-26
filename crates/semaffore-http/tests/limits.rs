@@ -1121,4 +1121,29 @@ mod rows {
             logs.text()
         );
     }
+
+    /// `closeWriteAndWait` of `net/http`: a body refused for its size is left unread, and closing at once would reset
+    /// the connection under a client that is still writing it. The answer and its end come first, and what the client
+    /// sends after them is still taken for a while.
+    #[tokio::test(start_paused = true)]
+    async fn a_client_still_writing_a_refused_body_gets_the_answer_before_the_close() {
+        let refuse = post(|| async { axum::http::StatusCode::PAYLOAD_TOO_LARGE });
+        let server = start_with(
+            Router::new().route("/refuse", refuse),
+            ListenLimits::api(false, DEFAULT_DRAIN),
+        )
+        .await;
+        let mut client = TcpStream::connect(server.address).await.expect("connect");
+        client
+            .write_all(b"POST /refuse HTTP/1.1\r\nHost: x\r\nContent-Length: 20000000\r\n\r\nstart")
+            .await
+            .expect("write");
+        let mut answer = Vec::new();
+        client.read_to_end(&mut answer).await.expect("no reset");
+        assert!(answer.starts_with(b"HTTP/1.1 413 "), "{answer:?}");
+        for part in ["more", "and more"] {
+            client.write_all(part.as_bytes()).await.expect(part);
+            tokio::task::yield_now().await;
+        }
+    }
 }
