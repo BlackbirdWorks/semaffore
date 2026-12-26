@@ -347,7 +347,13 @@ mod rows {
                 .write_all(b"GET /ok HTTP/1.1\r\nHost: x\r\n\r\nGET /ok HT")
                 .await
                 .expect("write");
-            read_until(&mut client, "\r\n\r\nok").await;
+            // a guard against a hang only: a first request that is not read fails here
+            tokio::time::timeout(
+                Duration::from_secs(60),
+                read_until(&mut client, "\r\n\r\nok"),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("streams {streams}: the first request was not answered"));
             client
                 .write_all(b"TP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
                 .await
@@ -398,7 +404,11 @@ mod rows {
             .into_bytes();
             request.resize(request.len() + LENGTH, b'x');
             // one write on the runtime of the server: the request waits in the socket before the server reads it
-            client.write_all(&request).await.expect("write");
+            // a guard against a hang only: a write that the server never makes room for fails here
+            tokio::time::timeout(Duration::from_secs(60), client.write_all(&request))
+                .await
+                .unwrap_or_else(|_| panic!("streams {streams}: the request was not taken"))
+                .expect("write");
             let mut answer = String::new();
             // a guard against a hang only: bytes left in the socket fail here
             tokio::time::timeout(Duration::from_secs(60), client.read_to_string(&mut answer))
