@@ -94,8 +94,8 @@ impl Serialize for Added<'_> {
 /// The `metadata` object of an answer: the scalar entries of the flag, borrowed, and the entries of the relay, which
 /// replace a flag entry of the same name. Both are written in the order of the names, as one map would hold them.
 struct Metadata<'a> {
-    /// `None` for a failed evaluation.
-    held: Option<&'a Map<String, Value>>,
+    /// The metadata of the flag.
+    held: &'a Map<String, Value>,
     /// The entries of the relay, by the place of their name in [`ADDED`].
     added: [Option<Added<'a>>; 5],
     /// The flag uses a dynamic segment: the cacheable keys it wrote itself are dropped (semaphore
@@ -106,8 +106,7 @@ struct Metadata<'a> {
 impl Metadata<'_> {
     fn held(&self) -> impl Iterator<Item = (&str, &Value)> {
         self.held
-            .into_iter()
-            .flatten()
+            .iter()
             .filter(|(_, v)| matches!(v, Value::Bool(_) | Value::String(_) | Value::Number(_)))
             .map(|(name, value)| (name.as_str(), value))
             .filter(|(name, _)| {
@@ -551,7 +550,7 @@ pub async fn evaluate_one(
         );
     }
     let metadata = Metadata {
-        held: Some(outcome.metadata),
+        held: outcome.metadata,
         added: added(
             &outcome,
             state.settings.disable_semaphore_metadata,
@@ -624,19 +623,12 @@ fn config_target(state: &AppState, uri: &axum::http::Uri) -> Option<configsync::
 /// One flag of a bulk answer.
 fn item<'a>(key: &'a str, outcome: &'a Outcome<'_>, legacy_only: bool) -> Item<'a> {
     let failed = outcome.reason == Reason::Error;
-    // a bulk item does not say that it may be cached; a failed one has no metadata at all
-    let metadata = if failed {
-        Metadata {
-            held: None,
-            added: [None; 5],
-            drop_cacheable: false,
-        }
-    } else {
-        Metadata {
-            held: Some(outcome.metadata),
-            added: added(outcome, legacy_only, false),
-            drop_cacheable: outcome.dynamic_segment,
-        }
+    // a bulk item does not say that it may be cached. A failed one keeps the metadata of its flag (semaphore
+    // `failedAnswer`); `added` has nothing to add to it: no rule name, reason or segment status
+    let metadata = Metadata {
+        held: outcome.metadata,
+        added: added(outcome, legacy_only, false),
+        drop_cacheable: outcome.dynamic_segment,
     };
     Item {
         key,

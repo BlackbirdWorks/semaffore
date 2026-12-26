@@ -62,3 +62,41 @@ async fn the_metadata_of_the_flag_and_of_the_relay_are_one_object() {
     }
     rig.stop().await;
 }
+
+const FAILING: &str = "\
+bucketed:
+  variations: {a: 1, b: 2}
+  bucketingKey: companyId
+  defaultRule: {percentage: {a: 50, b: 50}}
+  metadata: {owner: growth, ticket: 42}
+misconfigured:
+  variations: {a: 1, b: 2}
+  bucketingKey: \"\"
+  defaultRule: {percentage: {a: 50, b: 50}}
+  metadata: {owner: core}
+";
+
+/// A failed bulk item carries the metadata of its flag and nothing of the relay (semaphore `failedAnswer`).
+#[tokio::test]
+async fn a_failed_bulk_item_keeps_the_metadata_of_its_flag() {
+    let files = vec![
+        ("flagsets/tenant.yaml", super::tenant_set()),
+        ("flags-a.yaml", FAILING.to_owned()),
+    ];
+    let rig = Box::pin(Rig::start(&files, "")).await;
+    let response = rig
+        .client
+        .post(rig.url("/ofrep/v1/evaluate/flags"))
+        .header("X-API-Key", decode(TENANT))
+        .header("Content-Type", "application/json")
+        .body(r#"{"context":{"targetingKey":""}}"#)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        response.text().await.unwrap(),
+        r#"{"flags":[{"key":"bucketed","reason":"ERROR","variant":"","metadata":{"owner":"growth","ticket":42},"errorCode":"TARGETING_KEY_MISSING","errorDetails":"Error: Empty targeting key"},{"key":"misconfigured","reason":"ERROR","variant":"","metadata":{"owner":"core"},"errorCode":"FLAG_CONFIG","errorDetails":"Error while evaluating the flag: misconfigured"}]}
+"#,
+    );
+    rig.stop().await;
+}
