@@ -167,6 +167,8 @@ into "$new/validation_rows.json" tree_tool validate "$eval_rows/validation_rows.
 compare "$eval_rows/validation_rows.json" "$new/validation_rows.json"
 into "$new/segments_reader.jsonl" tree_tool segments_reader
 compare "$config/segments_reader.jsonl" "$new/segments_reader.jsonl"
+into "$new/valkey_client.jsonl" tree_tool valkey_client "$resolved"
+compare "$config/valkey_client.jsonl" "$new/valkey_client.jsonl"
 into "$new/segment_eval.jsonl" tree_tool segments "$segment_rows/flags.yaml" "$segment_rows/members.json" \
   "$new/segment_contexts.jsonl" || rm -f "$new/segment_contexts.jsonl"
 compare "$segment_rows/contexts.jsonl" "$new/segment_contexts.jsonl"

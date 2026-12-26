@@ -76,9 +76,11 @@ const H2_PING_INTERVAL: Duration = Duration::from_secs(60);
 const H2_PING_TIMEOUT: Duration = Duration::from_secs(20);
 /// `goAwayTimeout` of the Go `http2` server: how long an idle connection stays after its GOAWAY.
 const H2_GOAWAY_TIMEOUT: Duration = Duration::from_secs(1);
-/// `rstAvoidanceDelay` of `net/http`: how long a connection with a body refused for its size stays after the end of its
-/// answer. Closing with unread bytes resets it, and a client that is still writing then fails without reading the status.
-const REFUSED_BODY_LINGER: Duration = Duration::from_millis(500);
+/// `rstAvoidanceDelay` of `net/http`: how long a connection that may close with a body unread stays after the end of
+/// its answer. Closing with unread bytes resets it, and a client that is still writing then fails.
+const UNREAD_BODY_LINGER: Duration = Duration::from_millis(500);
+/// `maxPostHandlerReadBytes` of `net/http`: how much of such a body is taken while the connection stays.
+const UNREAD_BODY_TAKEN: usize = 256 << 10;
 
 /// How long one write to a change stream may take (`defaultWriteTimeout` of semaphore `internal/relay/service/stream`).
 pub const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -1309,8 +1311,8 @@ struct Requests {
     cut_write: ArcSwapOption<CutWrite>,
     /// The socket is closed.
     closed: AtomicBool,
-    /// HTTP/1.1: a request was refused for the size of its body, see [`REFUSED_BODY_LINGER`].
-    refused_body: AtomicBool,
+    /// HTTP/1.1: the body of the last request may be unread, see [`UNREAD_BODY_LINGER`].
+    unread_body: AtomicBool,
     /// The socket of a listener that serves streams, so it can close a connection that was handed over whatever its
     /// handler does.
     socket: OnceLock<Weak<TcpStream>>,
@@ -1336,7 +1338,7 @@ impl Requests {
             cut: AtomicBool::new(false),
             cut_write: ArcSwapOption::empty(),
             closed: AtomicBool::new(false),
-            refused_body: AtomicBool::new(false),
+            unread_body: AtomicBool::new(false),
             socket: OnceLock::new(),
         }
     }
@@ -1684,6 +1686,8 @@ struct Guarded<S> {
     taken: usize,
     /// The wait before a close that would reset the client, once the write side is shut down.
     linger: Option<Pin<Box<Sleep>>>,
+    /// Bytes taken and dropped during that wait.
+    taken_after_end: usize,
 }
 
 /// The HTTP/2 connection preface: what `hyper` asks for before it speaks HTTP/2 over cleartext.
@@ -1716,6 +1720,7 @@ impl<S: Socket> Guarded<S> {
             revoked: false,
             taken: 0,
             linger: None,
+            taken_after_end: 0,
         }
     }
 
@@ -1975,7 +1980,7 @@ impl Socket for Secured {
     }
 }
 
-impl<S: AsyncWrite + Socket + Unpin> AsyncWrite for Guarded<S> {
+impl<S: AsyncRead + AsyncWrite + Socket + Unpin> AsyncWrite for Guarded<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -2022,15 +2027,29 @@ impl<S: AsyncWrite + Socket + Unpin> AsyncWrite for Guarded<S> {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         if self.linger.is_none() {
             ready!(Pin::new(&mut self.inner).poll_shutdown(cx))?;
-            if !self.requests.refused_body.load(Ordering::Acquire) {
+            if !self.requests.unread_body.load(Ordering::Acquire) {
                 return Poll::Ready(Ok(()));
             }
         }
-        self.linger
-            .get_or_insert_with(|| Box::pin(tokio::time::sleep(REFUSED_BODY_LINGER)))
-            .as_mut()
-            .poll(cx)
-            .map(Ok)
+        let timer = self
+            .linger
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(UNREAD_BODY_LINGER)));
+        if timer.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Ok(()));
+        }
+        // a client that has closed ends the wait at once; one that sends a small body is read to its end first
+        let mut space = [0_u8; 4096];
+        while self.taken_after_end <= UNREAD_BODY_TAKEN {
+            let mut buf = ReadBuf::new(&mut space);
+            match Pin::new(&mut self.inner).poll_read(cx, &mut buf) {
+                Poll::Ready(Ok(())) if !buf.filled().is_empty() => {
+                    self.taken_after_end = self.taken_after_end.saturating_add(buf.filled().len());
+                }
+                Poll::Ready(_) => return Poll::Ready(Ok(())),
+                Poll::Pending => break,
+            }
+        }
+        Poll::Pending
     }
 }
 
@@ -2129,6 +2148,14 @@ fn limit_of(
     BodyLimit::EachOverH1
 }
 
+/// Whether an answer may leave some of the request body unread: the body was not read to its end, or it was refused for
+/// its size.
+fn may_leave_body(declared: Option<u64>, status: StatusCode, read: Option<&BodyRead>) -> bool {
+    declared != Some(0)
+        && (status == StatusCode::PAYLOAD_TOO_LARGE
+            || read.is_some_and(|BodyRead(done)| !done.load(Ordering::Acquire)))
+}
+
 async fn run<I, S>(speaks: Speaks, conn: Conn<I>, service: S, served: Served)
 where
     I: AsyncRead + AsyncWrite + Socket + Unpin + Send + 'static,
@@ -2162,7 +2189,10 @@ where
                     .map(|body| Sent::new(body, entered, BodyLimit::Whole(until), h2)));
             }
             let read_until = started.checked_add(read_left).unwrap_or(started);
+            // `None` for a chunked body
+            let declared = request.body().size_hint().exact();
             let (mut request, late) = watched(request, read_until);
+            let body_read = request.extensions().get::<BodyRead>().cloned();
             request.extensions_mut().insert(ConnectInfo(peer));
             if tls {
                 request.extensions_mut().insert(OverTls);
@@ -2187,11 +2217,12 @@ where
                     .headers_mut()
                     .insert(header::CONNECTION, HeaderValue::from_static("close"));
             }
-            if !h2 && response.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            if !h2 {
+                let unread = may_leave_body(declared, response.status(), body_read.as_ref());
                 entered
                     .connection
-                    .refused_body
-                    .store(true, Ordering::Release);
+                    .unread_body
+                    .store(unread, Ordering::Release);
             }
             let limit = limit_of(&response, &entered.connection, &limits, until, h2);
             Ok::<_, Cut>(response.map(|body| Sent::new(body, entered, limit, h2)))

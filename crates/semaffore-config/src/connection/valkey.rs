@@ -96,13 +96,10 @@ const OWN_SETTINGS: [(&str, &str); 10] = [
 
 const SECRET_INLINE: &str = "a secret is never written inline: use password (a secret reference)";
 
-/// Is the key of a Valkey `client` block one about the topology: the cluster options of valkey-go, and the options that
-/// semaphore refuses there because they change which node is asked? valkey-go takes each under its name or the name
-/// with a small first letter.
+/// Is the key of a Valkey `client` block one about the topology: an option that semaphore refuses there because it
+/// changes which node is asked? valkey-go takes each under its name or the name with a small first letter.
 fn topology_key(key: &str) -> bool {
     [
-        "ClusterOption",
-        "ShuffleInit",
         "Standalone",
         "ReplicaOnly",
         "SendToReplicas",

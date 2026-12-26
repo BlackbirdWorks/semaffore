@@ -104,10 +104,11 @@ WARN a segment uses an unsupported metadata format   connection=main segment=sta
 INFO a segment metadata format is supported again      connection=main segment=staff supportedFormat=1
 ```
 
-`/info` on the ops port shows it under `config.flagSets[].segments.dynamicStates`, in `snapshots` or `lookups`:
+`/info` on the ops port shows it under `config.flagSets[].segments.dynamicStates`, in `snapshots` or `lookups`. A
+`lookups` entry:
 
 ```json
-{"name": "staff", "sdk": {"format": "2", "formatUnsupported": true, "version": 0, "pending": false, "stale": false}}
+{"name": "staff", "versionSource": "sdk", "sdk": {"format": "2", "formatUnsupported": true, "version": 0, "pending": false, "stale": false}}
 ```
 
 To recover, upgrade the relay, or have the writer write format `1` again.
@@ -654,7 +655,7 @@ Every change is a pull request; the CI check `ci-ok` must be green. Each CI job 
 | `task deny` | deny (needs cargo-deny) |
 | `task secrets-check` | secrets (needs gitleaks) |
 | `task build-release` | build |
-| `task coverage` | the tests instrumented, and coverage (needs cargo-llvm-cov, [toolkit](https://github.com/BlackbirdWorks/toolkit) v0.2.3 and Docker) |
+| `task coverage` | the tests instrumented, and coverage (needs cargo-llvm-cov, [toolkit](https://github.com/BlackbirdWorks/toolkit) v0.2.4 and Docker) |
 | `task workflows-check` | actionlint, zizmor |
 | `task release-check` | none (configuration check) |
 | `task release-snapshot` | none (the release workflow's dry run; needs the release tools) |

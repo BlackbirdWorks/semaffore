@@ -32,6 +32,16 @@ use semaffore_core::{Gather, Loader, LoaderStats, PassReport};
 /// let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
 /// assert_eq!(runtime.block_on(steps.pass()).failures, 0);
 /// assert_eq!(status.readiness(), Readiness::Ready("empty"));
+///
+/// // one lane alone: there is none for a place that no source names
+/// assert!(runtime.block_on(steps.pass_of(0)).is_none());
+/// assert_eq!(steps.stats().documents_parsed, 0);
+///
+/// // the same places under a changed loader, whose lanes start anew
+/// let steps = steps.with(|loader| loader);
+/// assert_eq!(steps.loader().stats().flag_parses_held, 0);
+/// let loader: Loader = steps.into_loader();
+/// assert_eq!(loader.stats().flag_parses_held, 0);
 /// ```
 #[derive(Debug)]
 pub struct Steps {

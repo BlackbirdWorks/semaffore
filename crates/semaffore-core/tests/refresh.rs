@@ -12,6 +12,22 @@ use semaffore_testhelpers::ManualWaiter;
 use semaffore_testhelpers::asked_places;
 use tokio::task::JoinHandle;
 
+/// Yield until `done`, inside a bound, so a state that never comes fails the test and does not hang it. It yields and
+/// does not sleep: a paused clock stays where the test put it.
+#[track_caller]
+fn until(done: impl AsyncFnMut() -> bool) -> impl Future<Output = ()> {
+    let at = std::panic::Location::caller();
+    let mut done = done;
+    async move {
+        let started = std::time::Instant::now();
+        let bound = semaffore_testhelpers::scaled(Duration::from_secs(10));
+        while !done().await {
+            assert!(started.elapsed() < bound, "still not so: {at}");
+            tokio::task::yield_now().await;
+        }
+    }
+}
+
 const SECOND: Duration = Duration::from_secs(1);
 
 #[derive(Default)]
@@ -56,9 +72,7 @@ impl Rig {
 
     /// Let the call get as far as it goes: to its wait for the interval, or to its ask.
     async fn waiting(&self, waits: u64) {
-        while self.waiter.waits() < waits {
-            tokio::task::yield_now().await;
-        }
+        until(async || self.waiter.waits() >= waits).await;
     }
 
     /// Whether a call asked for a pass that the poll loop has not taken yet.
@@ -156,9 +170,7 @@ async fn the_pass_of_a_call_starts_after_the_call() {
     rig.refresher.begin(); // a pass of the schedule is running
     let call = rig.call();
     rig.waiting(0).await;
-    while !rig.pending_ask().await {
-        tokio::task::yield_now().await;
-    }
+    until(async || rig.pending_ask().await).await;
     rig.refresher.end(true); // the pass that was running ends: it does not answer the call
     tokio::task::yield_now().await;
     assert!(!call.is_finished());
@@ -181,9 +193,7 @@ async fn begin_tells_whether_a_call_asked_for_the_pass() {
     assert!(!rig.refresher.begin().0, "a pass of the schedule");
     rig.refresher.end(true);
     let call = rig.call();
-    while !rig.pending_ask().await {
-        tokio::task::yield_now().await;
-    }
+    until(async || rig.pending_ask().await).await;
     assert!(rig.refresher.begin().0, "the pass that answers the call");
     assert!(!rig.refresher.is_asked());
     rig.refresher.end(true);
@@ -203,9 +213,7 @@ async fn a_failed_pass_is_the_error_of_the_call() {
 async fn stopping_ends_the_waiting_calls() {
     let rig = rig(SECOND);
     let call = rig.call();
-    while !rig.pending_ask().await {
-        tokio::task::yield_now().await;
-    }
+    until(async || rig.pending_ask().await).await;
     rig.refresher.stop();
     assert_eq!(call.await.unwrap(), Err(RefreshError::Stopped));
     assert_eq!(
@@ -329,9 +337,7 @@ fn ask(
 
 /// Let the loop see the asks that were made: the places that have a pass asked and not begun.
 async fn asked(places: &semaffore_core::Places, want: &[usize]) {
-    while asked_places(places) != want {
-        tokio::task::yield_now().await;
-    }
+    until(async || asked_places(places) == want).await;
 }
 
 #[tokio::test]
@@ -371,9 +377,7 @@ async fn the_interval_is_the_interval_of_a_place() {
     first.await.unwrap().unwrap();
     // a again inside its interval waits; b has an interval of its own and asks at once
     let again = ask(&places, &["a"]);
-    while waiter.waits() < 1 {
-        tokio::task::yield_now().await;
-    }
+    until(async || waiter.waits() >= 1).await;
     assert!(
         asked_places(&places).is_empty(),
         "a waits for the end of its interval"
@@ -440,9 +444,7 @@ impl Recording {
     }
 
     async fn armed(&self, count: usize) {
-        while self.delays().len() < count {
-            tokio::task::yield_now().await;
-        }
+        until(async || self.delays().len() >= count).await;
     }
 }
 
@@ -531,9 +533,7 @@ impl Gate {
 
     /// The poll loop takes the asks of the places and ends the passes: the places whose pass ran, in order.
     async fn pass(&self, place: usize) {
-        while !asked_places(&self.places).contains(&place) {
-            tokio::task::yield_now().await;
-        }
+        until(async || asked_places(&self.places).contains(&place)).await;
         begin_place(&self.places, place);
         end_place(&self.places, place, &[0, 0]);
     }
@@ -550,9 +550,7 @@ impl Gate {
 async fn a_stop_ends_the_checks_that_run_and_waits_for_them() {
     let gate = gate(Duration::ZERO);
     let waiting = gate.ask("a");
-    while !asked_places(&gate.places).contains(&0) {
-        tokio::task::yield_now().await;
-    }
+    until(async || asked_places(&gate.places).contains(&0)).await;
     assert_eq!(gate.check.running(), 1);
     gate.check.stop().await;
     assert_eq!(gate.check.running(), 0);
@@ -568,17 +566,13 @@ async fn a_stop_ends_the_checks_that_run_and_waits_for_them() {
 async fn a_check_runs_on_after_its_only_request_has_gone() {
     let gate = gate(Duration::ZERO);
     let waiting = gate.ask("a");
-    while !asked_places(&gate.places).contains(&0) {
-        tokio::task::yield_now().await;
-    }
+    until(async || asked_places(&gate.places).contains(&0)).await;
     waiting.abort();
     assert!(waiting.await.is_err());
     gate.settle().await;
     assert_eq!(gate.check.running(), 1);
     gate.pass(0).await;
-    while gate.check.running() > 0 {
-        tokio::task::yield_now().await;
-    }
+    until(async || gate.check.running() == 0).await;
 }
 
 // The merged public flag set has one slot (Go `""`) whatever flag sets it merges: a check after its members changed
@@ -1072,9 +1066,7 @@ async fn stop_closes_every_gate_for_waiting_callers() {
                 );
                 clock.advance(Duration::from_millis(100));
                 let parked = ask(&places, &["a"]);
-                while waiter.waits() < 1 {
-                    tokio::task::yield_now().await;
-                }
+                until(async || waiter.waits() >= 1).await;
                 places.stop();
                 assert_eq!(
                     await_join(parked, case.name, "interval wait caller").await,
@@ -1086,9 +1078,7 @@ async fn stop_closes_every_gate_for_waiting_callers() {
             Mode::BoundedCheckGate => {
                 let gate = gate(SECOND);
                 let call = gate.ask("a");
-                while !asked_places(&gate.places).contains(&0) {
-                    tokio::task::yield_now().await;
-                }
+                until(async || asked_places(&gate.places).contains(&0)).await;
                 gate.places.stop();
                 assert_eq!(
                     await_join(call, case.name, "BoundedCheck caller").await,
@@ -1137,9 +1127,7 @@ async fn interval_wait_ends_on_stop_in_run_refreshable() {
         );
         rig.sources[0].listed(1).await;
         rig.sources[1].listed(1).await;
-        while rig.schedule_waiter.waits() < 2 {
-            tokio::task::yield_now().await;
-        }
+        until(async || rig.schedule_waiter.waits() >= 2).await;
         match case.mode {
             Mode::ParkedInInterval => {
                 assert_eq!(
@@ -1150,9 +1138,7 @@ async fn interval_wait_ends_on_stop_in_run_refreshable() {
                 );
                 rig.clock.advance(Duration::from_millis(100));
                 let parked = ask(&rig.places, &["a"]);
-                while rig.interval_waiter.waits() < 1 {
-                    tokio::task::yield_now().await;
-                }
+                until(async || rig.interval_waiter.waits() >= 1).await;
                 let _ = rig.stop.send(true);
                 let res = await_join(parked, case.name, "interval wait caller").await;
                 assert_eq!(res, Some(Err(RefreshError::Stopped)), "{}", case.name);
@@ -1241,11 +1227,11 @@ async fn place_map_ownership_across_multiple_places() {
         );
         rig.sources[0].listed(1).await;
         rig.sources[1].listed(1).await;
-        while rig.places.map().of(&["shared".to_owned()]) != vec![0]
-            || rig.places.map().of(&["only-b".to_owned()]) != vec![1]
-        {
-            tokio::task::yield_now().await;
-        }
+        until(async || {
+            rig.places.map().of(&["shared".to_owned()]) == vec![0]
+                && rig.places.map().of(&["only-b".to_owned()]) == vec![1]
+        })
+        .await;
         match case.mode {
             Mode::HandoverOnRemoval => {
                 run_handover_case(&rig.places, &rig.sources[0], &rig.sources[1], case.name).await;
@@ -1325,13 +1311,13 @@ async fn steady_asks_for_place_a_every_100ms_do_not_starve_place_b() {
             ],
             timer_port,
         );
-        while src_a.lists() < 1
-            || src_b.lists() < 1
-            || places.map().of(&["a".to_owned()]) != vec![0]
-            || places.map().of(&["b".to_owned()]) != vec![1]
-        {
-            tokio::task::yield_now().await;
-        }
+        until(async || {
+            src_a.lists() >= 1
+                && src_b.lists() >= 1
+                && places.map().of(&["a".to_owned()]) == vec![0]
+                && places.map().of(&["b".to_owned()]) == vec![1]
+        })
+        .await;
         for _ in 0..case.asks {
             tokio::time::advance(case.step).await;
             assert_eq!(
@@ -1418,9 +1404,7 @@ async fn a_place_that_goes_ends_a_call_that_waits_for_its_interval() {
     end_place(&places, 0, &[0, 0]);
     first.await.unwrap().unwrap();
     let again = ask(&places, &["a"]);
-    while waiter.waits() < 1 {
-        tokio::task::yield_now().await;
-    }
+    until(async || waiter.waits() >= 1).await;
     places.remove(0);
     // the interval never ends here: the bound is the guard against the hang
     let ended = tokio::time::timeout(Duration::from_secs(10), again).await;
