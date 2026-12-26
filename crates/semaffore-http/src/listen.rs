@@ -2,6 +2,7 @@
 //!
 //! Go to Rust map: `Server.serve` / `Server.ServeTLS` of `net/http` as `internal/relay/api` `serve` sets them up.
 
+use crate::tls::Negotiation;
 use crate::{BodyRead, OverTls};
 use std::cell::Cell;
 use std::collections::VecDeque;
@@ -26,6 +27,7 @@ use hyper::server::conn::http1;
 use hyper::service::service_fn;
 use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::conn::auto::{Builder, Connection, UpgradeableConnection};
+use rustls::server::Acceptor;
 use semaffore_core::Waiter;
 use socket2::SockRef;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, Interest, ReadBuf};
@@ -33,7 +35,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, oneshot, watch};
 use tokio::task::JoinSet;
 use tokio::time::Sleep;
-use tokio_rustls::TlsAcceptor;
+use tokio_rustls::LazyConfigAcceptor;
 use tower_service::Service;
 
 use crate::tls::{Identity, TlsError};
@@ -423,7 +425,7 @@ async fn room(handshakes: Option<&mut Handshakes>, waiting: bool) -> Room {
 /// How one accepted connection starts.
 struct Entry {
     max_pending: usize,
-    acceptor: TlsAcceptor,
+    negotiation: Negotiation,
     timeout: Duration,
     failures: Arc<AtomicU64>,
 }
@@ -528,6 +530,13 @@ impl AsyncWrite for Wire {
     }
 }
 
+/// The handshake, with the configuration that the `ClientHello` picks.
+async fn secure(negotiation: &Negotiation, io: Prefixed<Wire>) -> std::io::Result<Secured> {
+    let hello = LazyConfigAcceptor::new(Acceptor::default(), io).await?;
+    let config = negotiation.config(&hello.client_hello());
+    hello.into_stream(config).await
+}
+
 enum Handshake {
     Done(Box<Secured>),
     Failed,
@@ -546,8 +555,7 @@ impl Entry {
                 return Handshake::Failed;
             }
             let replay = Prefixed::new(seen, Wire::new(stream, shared));
-            self.acceptor
-                .accept(replay)
+            secure(&self.negotiation, replay)
                 .await
                 .map_or(Handshake::Failed, |tls| Handshake::Done(Box::new(tls)))
         });
@@ -698,10 +706,10 @@ where
     S: Service<Request, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
 {
-    let config = tls.identity.server_config()?;
+    let negotiation = tls.identity.negotiation()?;
     let entry = Arc::new(Entry {
         max_pending: tls.max_pending,
-        acceptor: TlsAcceptor::from(config),
+        negotiation,
         timeout: tls.handshake_timeout,
         failures: Arc::clone(&tls.failures),
     });

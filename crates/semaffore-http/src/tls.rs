@@ -22,12 +22,14 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use jiff::{SignedDuration, Timestamp};
 use rustls::crypto::aws_lc_rs::sign::any_supported_type;
+use rustls::crypto::aws_lc_rs::{cipher_suite, default_provider, kx_group};
+use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::server::{ClientHello, ResolvesServerCert};
+use rustls::server::{ClientHello, ResolvesServerCert, ServerSessionMemoryCache};
 use rustls::sign::CertifiedKey;
 use rustls::version::{TLS12, TLS13};
-use rustls::{ServerConfig, SupportedProtocolVersion};
+use rustls::{ServerConfig, SupportedCipherSuite, SupportedProtocolVersion};
 use semaffore_core::Waiter;
 use semaffore_eval::Clock;
 use serde::Serialize;
@@ -253,6 +255,124 @@ impl CertRegistry {
     }
 }
 
+/// What Go's `crypto/tls` (1.27, as semaphore configures it: `MinVersion` and the certificate, nothing else) picks
+/// from a `ClientHello`, as far as rustls lets a configuration say it. rustls takes one configuration per connection
+/// and ranks the groups itself (P-384 above X25519, whatever the order of the provider), so each configuration here
+/// holds the hybrids and one classical group, and the hello picks among them.
+///
+/// * Suites: the server's order. AES-GCM first when this machine has the instructions and the first suite of the client
+///   that Go knows is AES-GCM, else `ChaCha20` first.
+/// * Groups: a hybrid the client supports, else the client's first classical group. That is Go's TLS 1.2 choice, and
+///   its TLS 1.3 choice for a client that sends one classical key share, for its first group (rustls does not show
+///   the key shares).
+#[derive(Debug)]
+#[expect(
+    clippy::redundant_pub_crate,
+    reason = "for the listener of this crate alone: `unreachable_pub` refuses `pub`"
+)]
+pub(crate) struct Negotiation {
+    aes_first: [Arc<ServerConfig>; 3],
+    chacha_first: [Arc<ServerConfig>; 3],
+}
+
+impl Negotiation {
+    pub(crate) fn config(&self, hello: &ClientHello<'_>) -> Arc<ServerConfig> {
+        let by_suite = match hello
+            .cipher_suites()
+            .iter()
+            .find_map(|suite| go_knows_as_aes_gcm(u16::from(*suite)))
+        {
+            Some(true) => &self.aes_first,
+            Some(false) | None => &self.chacha_first,
+        };
+        // without a group in common the handshake fails with whichever configuration
+        let classical = hello
+            .named_groups()
+            .unwrap_or_default()
+            .iter()
+            .find_map(|offered| {
+                CLASSICAL_GROUPS
+                    .iter()
+                    .position(|group| group.name() == *offered)
+            })
+            .unwrap_or(0);
+        let [p384, x25519, p256] = by_suite;
+        Arc::clone(match classical {
+            1 => x25519,
+            2 => p256,
+            _ => p384,
+        })
+    }
+}
+
+/// Whether a suite is one of AES-GCM with an ephemeral or a TLS 1.3 key exchange (`aesgcmCiphers`); `None` for a
+/// suite Go does not know (GREASE, the renegotiation signal), which `isAESGCMPreferred` passes over.
+const fn go_knows_as_aes_gcm(suite: u16) -> Option<bool> {
+    match suite {
+        0x1301 | 0x1302 | 0xc02b | 0xc02c | 0xc02f | 0xc030 => Some(true),
+        0x1303 | 0xcca8 | 0xcca9 | 0xc007 | 0xc009 | 0xc00a | 0xc011 | 0xc012 | 0xc013 | 0xc014
+        | 0xc023 | 0xc027 | 0x0005 | 0x000a | 0x002f | 0x0035 | 0x003c | 0x009c | 0x009d => {
+            Some(false)
+        }
+        _ => None,
+    }
+}
+
+/// `hasAESGCMHardwareSupport`.
+fn has_aes_gcm_hardware() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return std::arch::is_x86_feature_detected!("aes")
+        && std::arch::is_x86_feature_detected!("pclmulqdq")
+        && std::arch::is_x86_feature_detected!("sse4.1")
+        && std::arch::is_x86_feature_detected!("ssse3");
+    #[cfg(target_arch = "aarch64")]
+    return std::arch::is_aarch64_feature_detected!("aes")
+        && std::arch::is_aarch64_feature_detected!("pmull");
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    return false;
+}
+
+/// `defaultCipherSuitesTLS13` and then `cipherSuitesPreferenceOrder`, of the suites the provider has. It lacks the
+/// ECDHE CBC suites that Go also offers for TLS 1.2.
+const AES_FIRST: &[SupportedCipherSuite] = &[
+    cipher_suite::TLS13_AES_128_GCM_SHA256,
+    cipher_suite::TLS13_AES_256_GCM_SHA384,
+    cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+    cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    cipher_suite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+    cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    cipher_suite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+];
+
+/// The same from the `NoAES` lists.
+const CHACHA_FIRST: &[SupportedCipherSuite] = &[
+    cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
+    cipher_suite::TLS13_AES_128_GCM_SHA256,
+    cipher_suite::TLS13_AES_256_GCM_SHA384,
+    cipher_suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+    cipher_suite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+    cipher_suite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
+    cipher_suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+    cipher_suite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384,
+];
+
+/// The post-quantum hybrids Go 1.27 enables by default, in its order.
+const HYBRID_GROUPS: [&dyn SupportedKxGroup; 3] = [
+    kx_group::X25519MLKEM768,
+    kx_group::SECP256R1MLKEM768,
+    kx_group::SECP384R1MLKEM1024,
+];
+
+/// Go's classical groups that the provider has (it lacks P-521), in the order of [`Negotiation`]'s configurations.
+const CLASSICAL_GROUPS: [&dyn SupportedKxGroup; 3] =
+    [kx_group::SECP384R1, kx_group::X25519, kx_group::SECP256R1];
+
+/// How many sessions a listener keeps for resumption (the default of rustls).
+const SESSIONS: usize = 256;
+
 struct Resolver(Arc<ArcSwap<CertifiedKey>>);
 
 impl fmt::Debug for Resolver {
@@ -385,29 +505,56 @@ impl Identity {
         }
     }
 
-    /// The configuration of the listener: the lowest version, the protocols of ALPN in the order Go advertises them,
-    /// and the certificate that is current at each handshake.
+    /// The configurations of the listener: the lowest version, the protocols of ALPN in the order Go advertises
+    /// them, the certificate that is current at each handshake, and every order of [`Negotiation`].
     ///
     /// # Errors
     /// [`TlsError::Config`] when the crypto provider refuses the protocol versions.
-    pub fn server_config(&self) -> Result<Arc<ServerConfig>, TlsError> {
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    pub(crate) fn negotiation(&self) -> Result<Negotiation, TlsError> {
         let versions: &[&SupportedProtocolVersion] = if self.min_tls13 {
             &[&TLS13]
         } else {
             &[&TLS13, &TLS12]
         };
-        let mut config = ServerConfig::builder_with_provider(provider)
-            .with_protocol_versions(versions)
-            .map_err(TlsError::Config)?
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(Resolver(Arc::clone(&self.current))));
-        config.alpn_protocols = if self.http2 {
-            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
-        } else {
-            vec![b"http/1.1".to_vec()]
+        let resolver: Arc<dyn ResolvesServerCert> = Arc::new(Resolver(Arc::clone(&self.current)));
+        // one for all of them: a session made with one is resumed with any
+        let sessions = ServerSessionMemoryCache::new(SESSIONS);
+        let build = |suites: &[SupportedCipherSuite], classical| {
+            let provider = CryptoProvider {
+                cipher_suites: suites.to_vec(),
+                kx_groups: HYBRID_GROUPS.iter().copied().chain([classical]).collect(),
+                ..default_provider()
+            };
+            let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
+                .with_protocol_versions(versions)
+                .map_err(TlsError::Config)?
+                .with_no_client_auth()
+                .with_cert_resolver(Arc::clone(&resolver));
+            config.ignore_client_order = true;
+            config.session_storage = Arc::<ServerSessionMemoryCache>::clone(&sessions);
+            config.alpn_protocols = if self.http2 {
+                vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+            } else {
+                vec![b"http/1.1".to_vec()]
+            };
+            Ok::<_, TlsError>(Arc::new(config))
         };
-        Ok(Arc::new(config))
+        let aes: &[SupportedCipherSuite] = if has_aes_gcm_hardware() {
+            AES_FIRST
+        } else {
+            CHACHA_FIRST
+        };
+        let each = |suites| {
+            Ok::<_, TlsError>([
+                build(suites, CLASSICAL_GROUPS[0])?,
+                build(suites, CLASSICAL_GROUPS[1])?,
+                build(suites, CLASSICAL_GROUPS[2])?,
+            ])
+        };
+        Ok(Negotiation {
+            aes_first: each(aes)?,
+            chacha_first: each(CHACHA_FIRST)?,
+        })
     }
 
     /// Look at the files every `interval` (and renew a generated certificate that is due), until the future is dropped.
