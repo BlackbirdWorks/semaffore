@@ -212,6 +212,30 @@ impl Reads {
         running.count()
     }
 
+    /// Wait while the reads started ahead take every reader, for the object that was not one of them. False when no
+    /// reader came free within one time bound, at once when every running read is past its own.
+    async fn room(&self) -> bool {
+        let Some((waiter, bound)) = self.bound.clone() else {
+            return true;
+        };
+        let mut running = self.flights.values().filter(|f| !f.ended());
+        if self.running_count(true) >= MAX_RUNNING && running.all(|f| f.expired.is_closed()) {
+            return false;
+        }
+        tokio::select! {
+            biased;
+            () = self.reader_free() => true,
+            () = waiter.wait(bound) => false,
+        }
+    }
+
+    /// Ends when less than [`MAX_RUNNING`] reads run.
+    pub(super) async fn reader_free(&self) {
+        while self.running_count(true) >= MAX_RUNNING {
+            self.freed.notified().await;
+        }
+    }
+
     /// Run one read on a task of its own.
     fn start(&mut self, ask: &Ask<'_>, source: Arc<dyn Source>, status: &Arc<Status>) {
         let state = Arc::new(AtomicU8::new(RUNNING));
@@ -401,7 +425,7 @@ impl Reads {
         }
         if !self.flights.contains_key(&ask.id) {
             // the reads started ahead do not count here: the one that is asked for is the next of them in turn
-            if self.running_count(false) >= MAX_RUNNING {
+            if self.running_count(false) >= MAX_RUNNING || !self.room().await {
                 self.starved.store(true, Ordering::Release);
                 return (Err(SourceError::NotStarted), under_keys);
             }

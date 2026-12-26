@@ -2,10 +2,12 @@
 //! another (semaphore `polling.loadAll`: up to `Concurrency` readers for one source). The pass still takes the answers
 //! one by one in its own order, so what wins, what fails and what is told are those of one read at a time.
 
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use super::{Loader, ObjectId, SetDef};
+use super::listing::MAX_PREFIX_KEYS;
+use super::passes::in_turn;
+use super::{Loader, ObjectId, SetDef, is_listed};
 use crate::source::{MAX_OBJECT_BYTES, MAX_SET_FILE_BYTES, ObjectInfo, Source};
 
 /// One object that the pass is going to ask for.
@@ -98,10 +100,9 @@ impl Loader {
     /// The flag files and segments files that the builds of the pass are going to read, as far as the listings of the
     /// round name them. What is missed here is read when its build asks for it.
     pub(super) fn queue_named(&mut self, defs: &[SetDef]) {
-        let mut names: BTreeSet<&str> = BTreeSet::new();
         let mut wants = Vec::new();
-        for def in defs {
-            if !names.insert(&def.name) || def.cached || super::refused_entries(def).is_some() {
+        for (def, _) in in_turn(defs) {
+            if def.cached || super::refused_entries(def).is_some() || self.holds_too_many(def) {
                 continue;
             }
             let segments = self.segment_setup.is_some().then_some(&def.segment_entries);
@@ -114,7 +115,9 @@ impl Loader {
                     (None, Some(prefix)) => self.round.listing(connection, prefix, false),
                     (None, None) => None,
                 };
-                for info in listed.into_iter().flatten() {
+                // a prefix gives only the files that a build reads; a named key is read whatever it is called
+                let read = listed.into_iter().flatten();
+                for info in read.filter(|info| entry.key.is_some() || is_listed(&info.key)) {
                     let id = (connection.clone(), info.key.clone());
                     let version = if segments {
                         self.objects.segments(&id).map(|read| read.0.clone())
@@ -133,5 +136,21 @@ impl Loader {
         for (id, info, read_as) in wants {
             self.want(id, info, MAX_OBJECT_BYTES, read_as);
         }
+    }
+
+    /// Whether a prefix of the flag set file holds more keys than it may, as far as the round was told: none of its
+    /// files is read then.
+    fn holds_too_many(&self, def: &SetDef) -> bool {
+        let segments = self.segment_setup.is_some().then_some(&def.segment_entries);
+        let entries = def.entries.iter().chain(segments.into_iter().flatten());
+        { entries }.any(|entry| {
+            let (None, Some(prefix)) = (&entry.key, &entry.prefix) else {
+                return false;
+            };
+            let connection = entry.connection.as_ref().unwrap_or(&def.connection);
+            let listed = self.round.listing(connection, prefix, false);
+            listed.is_some_and(|keys| keys.len() > MAX_PREFIX_KEYS)
+                || self.over_bound(connection, prefix, false).is_some()
+        })
     }
 }

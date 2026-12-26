@@ -108,7 +108,11 @@ impl Loader {
             if let Some(answer) = self.reads.take_ahead_at_start(&ask, &self.status).await {
                 answer
             } else {
-                let request = fetch(source.as_ref(), info, limit);
+                let reads = &mut self.reads;
+                let request = async {
+                    reads.reader_free().await;
+                    fetch(source.as_ref(), info, limit).await
+                };
                 (cut::until_bound(&self.status, request).await, under_keys)
             }
         } else {

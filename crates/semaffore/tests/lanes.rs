@@ -9124,6 +9124,297 @@ async fn a_file_refused_for_its_key_does_not_block_its_name() {
     }
 }
 
+/// A file that could not be read, or lists a key twice, keeps its API key, so the merge gives that key to no other file:
+/// the one that names it gives up its name as well.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_refused_for_the_key_of_a_file_that_is_not_served_does_not_block_its_name() {
+    struct Case {
+        name: &'static str,
+        /// The keys of the first file.
+        keys: &'static str,
+        /// The first file cannot be read after it was served.
+        fails: bool,
+    }
+    let cases = [
+        Case {
+            name: "the first file lists its key twice",
+            keys: "[$KEY, $KEY]",
+            fails: false,
+        },
+        Case {
+            name: "the first file cannot be read now",
+            keys: "[$KEY]",
+            fails: true,
+        },
+    ];
+    for case in cases {
+        let text = |set: &str| {
+            set.replace("$KEY", &decoded(SERVED_KEY))
+                .replace("$OTHER", &decoded(OTHER_KEY))
+        };
+        let first = text(&format!(
+            "name: x\napiKeys: {}\nflags:\n  - key: f.yaml\n",
+            case.keys
+        ));
+        let double = Double::new(&first, ONE);
+        double.put("g.yaml", TWO);
+        double.put(
+            "sets/y1.yaml",
+            &text("name: y\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n"),
+        );
+        double.put(
+            "sets/y2.yaml",
+            &text("name: y\napiKeys: [$OTHER]\nflags:\n  - key: g.yaml\n"),
+        );
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        rig.all_read(std::slice::from_ref(&double)).await;
+        if case.fails {
+            assert_eq!(rig.serves("y"), Some(2), "{}: before", case.name);
+            double
+                .unreadable
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push("sets/x.yaml");
+            double.put("sets/x.yaml", &format!("{first}# changed\n"));
+            rig.ticks_until("the read fails", || {
+                let report = rig.status.report();
+                report
+                    .place
+                    .invalid
+                    .iter()
+                    .any(|f| f.file == "c0/sets/x.yaml")
+            })
+            .await;
+        }
+        assert_eq!(
+            read_by(&rig, OTHER_KEY),
+            Some(("y".to_owned(), 2)),
+            "{}",
+            case.name
+        );
+        rig.stopped().await;
+    }
+}
+
+/// A renamed file that changed its keys and lost a claim keeps no served version (semaphore `dropChangedUnserved`),
+/// also when the winner is gone before the file builds again.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renamed_flag_set_file_that_loses_a_claim_keeps_nothing() {
+    let other = decoded(OTHER_KEY);
+    let set = |name: &str, key: &str, segments: &str| {
+        format!(
+            "name: {name}\napiKeys: [{key}]\nflags:\n  - key: f.yaml\nsegments:\n  - key: {segments}\n"
+        )
+    };
+    let double = Double::new(&set("z", &decoded(SERVED_KEY), "s.yaml"), ONE);
+    double.put("s.yaml", SEGMENTS);
+    double.put(
+        "sets/a.yaml",
+        &format!("name: a\napiKeys: [{other}]\nflags:\n  - key: f.yaml\n"),
+    );
+    let doubles = [Arc::clone(&double)];
+    let rig = Rig::start(&doubles);
+    rig.passes(1).await;
+    assert_eq!(rig.serves("z"), Some(1), "served");
+    double.put("sets/x.yaml", &set("renamed", &other, "missing.yaml"));
+    rig.all_read(&doubles).await;
+    rig.all_read(&doubles).await;
+    assert_eq!(rig.serves("renamed"), None, "lost the key");
+    double.files().remove("sets/a.yaml");
+    rig.all_read(&doubles).await;
+    rig.all_read(&doubles).await;
+    assert_eq!(read_by(&rig, OTHER_KEY), None, "the winner is gone");
+    rig.stopped().await;
+}
+
+/// Two files that exchange their names each keep their own last good content.
+#[tokio::test(flavor = "multi_thread")]
+async fn files_that_exchange_their_names_keep_their_own_content() {
+    let set = |name: &str, key: &str, files: &str| {
+        format!("name: {name}\napiKeys: [{}]\nflags:\n{files}", decoded(key))
+    };
+    let (two, one) = ("  - key: f.yaml\n  - key: g.yaml\n", "  - key: h.yaml\n");
+    let double = Double::new(&set("z", SERVED_KEY, two), ONE);
+    double.put("g.yaml", &ONE.replace("one", "other"));
+    double.put("h.yaml", ONE);
+    double.put("sets/w.yaml", &set("v", OTHER_KEY, one));
+    let doubles = [Arc::clone(&double)];
+    let rig = Rig::start(&doubles);
+    rig.passes(1).await;
+    double.put("g.yaml", "one: [");
+    double.put("h.yaml", "one: [");
+    rig.all_read(&doubles).await;
+    for (file, text) in [
+        ("sets/x.yaml", set("v", SERVED_KEY, two)),
+        ("sets/w.yaml", set("z", OTHER_KEY, one)),
+    ] {
+        double.put(file, &format!("{text}# exchanged\n"));
+    }
+    rig.all_read(&doubles).await;
+    rig.all_read(&doubles).await;
+    let got = (read_by(&rig, SERVED_KEY), read_by(&rig, OTHER_KEY));
+    let want = (Some(("v".to_owned(), 2)), Some(("z".to_owned(), 1)));
+    assert_eq!(got, want);
+    rig.stopped().await;
+}
+
+/// Nothing is read ahead that no build of the pass reads: a file under a prefix that is hidden or not YAML, and every
+/// file of a flag set file with a prefix over its bound.
+#[tokio::test]
+async fn only_what_the_pass_reads_is_read_ahead() {
+    struct Case {
+        name: &'static str,
+        set: &'static str,
+        files: &'static [&'static str],
+        /// How many more files are put under `big/`.
+        many: usize,
+        want: &'static [&'static str],
+    }
+    let cases = [
+        Case {
+            name: "a prefix with a hidden file and one that is not YAML",
+            set: "name: y\napiKeys: [k]\nflags:\n  - prefix: p/\n",
+            files: &["p/.draft.yaml", "p/a.txt", "p/live.yaml"],
+            many: 0,
+            want: &["f.yaml", "p/live.yaml", "sets/x.yaml", "sets/y.yaml"],
+        },
+        Case {
+            name: "a named file beside a prefix over its bound",
+            set: "name: y\napiKeys: [k]\nflags:\n  - key: g.yaml\n  - prefix: big/\n",
+            files: &["g.yaml"],
+            many: 1001,
+            want: &["f.yaml", "sets/x.yaml", "sets/y.yaml"],
+        },
+    ];
+    for case in cases {
+        let double = Double::new("name: x\npublic: true\nflags:\n  - key: f.yaml\n", ONE);
+        double.put("sets/y.yaml", case.set);
+        for file in case.files {
+            double.put(file, TWO);
+        }
+        for n in 0..case.many {
+            double.put(&format!("big/{n}.yaml"), ONE);
+        }
+        let reads = Arc::new(ManualWaiter::new());
+        let doubles = [Arc::clone(&double)];
+        let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
+        rig.passes(1).await;
+        let mut asked = double
+            .asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        asked.sort();
+        assert_eq!(asked, case.want, "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// No more than 8 reads run at once, also with a file that was not read ahead, and the files of a flag set file that
+/// takes a name over are read with the others.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_that_was_not_read_ahead_waits_for_a_reader() {
+    struct Case {
+        name: &'static str,
+        /// The flag set files before the eight others.
+        first: &'static [(&'static str, &'static str)],
+        /// A flag set file that a later pass finds, beside new versions of the files of the eight; none holds the files
+        /// of the first pass.
+        later: Option<(&'static str, &'static str)>,
+    }
+    let cases = [
+        Case {
+            // what is held was read under a key: a public flag set reads it again
+            name: "a public file that names what another one holds under its key",
+            first: &[(
+                "sets/a.yaml",
+                "name: a\napiKeys: [ka]\nflags:\n  - key: p/first/f.yaml\n",
+            )],
+            later: Some((
+                "sets/b.yaml",
+                "name: b\npublic: true\nflags:\n  - key: p/first/f.yaml\n",
+            )),
+        },
+        Case {
+            name: "the second file of a name that the first gives up",
+            first: &[
+                (
+                    "sets/a.yaml",
+                    "name: a\napiKeys: [ka]\nflags:\n  - prefix: q/\n",
+                ),
+                (
+                    "sets/b.yaml",
+                    "name: b\napiKeys: [ka]\nflags:\n  - prefix: q/\n",
+                ),
+                (
+                    "sets/c.yaml",
+                    "name: b\napiKeys: [kb]\nflags:\n  - prefix: p/first/\n",
+                ),
+            ],
+            later: None,
+        },
+    ];
+    for case in cases {
+        let double = Double::new("name: z\npublic: true\nflags:\n  - prefix: q/\n", ONE);
+        double.put("q/f.yaml", ONE);
+        for (file, set) in case.first {
+            double.put(file, set);
+        }
+        double.put("p/first/f.yaml", TWO);
+        for n in 10..18 {
+            let set = format!("name: s{n}\napiKeys: [k{n}]\nflags:\n  - prefix: p/{n}/\n");
+            double.put(&format!("sets/s{n}.yaml"), &set);
+            double.put(&format!("p/{n}/f.yaml"), ONE);
+        }
+        let hold = || {
+            *double
+                .slow_prefix
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some("p/");
+        };
+        if case.later.is_none() {
+            hold();
+        }
+        let reads = Arc::new(ManualWaiter::new());
+        let doubles = [Arc::clone(&double)];
+        let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(Arc::clone(&reads)));
+        if let Some((file, set)) = case.later {
+            rig.passes(1).await;
+            let before = reads.waits();
+            hold();
+            double.put(file, set);
+            for n in 10..18 {
+                double.put(&format!("p/{n}/f.yaml"), TWO);
+            }
+            rig.schedule.tick();
+            // the eight that run, and one wait more: for a reader, or of a ninth read
+            let waiting = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+                reads.waits() >= before.saturating_add(10)
+            })
+            .await;
+            assert!(waiting, "{}: the readers are busy", case.name);
+        } else {
+            let mut parked = double.parked.subscribe();
+            let waiting = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= 8))
+                .await
+                .is_ok_and(|waited| waited.is_ok());
+            assert!(waiting, "{}: the readers are busy", case.name);
+            let first = double
+                .asked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|key| key == "p/first/f.yaml");
+            assert!(first, "{}: read with the others", case.name);
+        }
+        double.slow_gate.add_permits(100);
+        rig.passes(if case.later.is_some() { 2 } else { 1 }).await;
+        assert_eq!(double.most_held.load(Ordering::SeqCst), 8, "{}", case.name);
+        rig.stopped().await;
+    }
+}
+
 /// Twenty flag sets `s10` to `s29`, each a flag set file with its own key and its own flag file.
 fn twenty_sets() -> Arc<Double> {
     let double = Double::new("name: s00\npublic: true\nflags:\n  - key: f.yaml\n", ONE);
@@ -9267,6 +9558,13 @@ async fn reads_at_once_give_the_results_of_one_at_a_time() {
                 .await
                 .is_ok_and(|waited| waited.is_ok());
             assert!(held, "{}: held", case.name);
+            // a read that is not held answers as it is asked: all 20 asked are 19 ended
+            let others = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+                let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
+                asked.len() >= 20
+            })
+            .await;
+            assert!(others, "{}: the others are read", case.name);
             double.slow_gate.add_permits(1);
         }
         rig.passes(1).await;

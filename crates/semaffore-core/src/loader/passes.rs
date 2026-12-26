@@ -52,17 +52,33 @@ impl<'a> KeyClaims<'a> {
         self.lost.contains(name)
     }
 
-    fn take(&mut self, def: &'a SetDef) {
+    /// Whether the definition names a key of an earlier one.
+    fn take(&mut self, def: &'a SetDef) -> bool {
         if def.api_keys.iter().any(|key| self.keys.contains(key)) {
             self.lost.insert(&def.name);
-            return;
+            return true;
         }
         self.lost.remove(def.name.as_str());
-        // a file that is not readable now yields to a readable one anyway, and a restored copy claims none
-        if def.standing == Standing::Current && !def.cached {
+        // as the merge gives them: a file whose content is not a flag set file now yields to a readable one anyway,
+        // and a restored copy claims none. One that could not be read, or whose keys are not valid, keeps its keys
+        if def.standing != Standing::Unreadable && !def.cached {
             self.keys.extend(&def.api_keys);
         }
+        false
     }
+}
+
+/// The definitions that a pass reads, in their order, each with whether it names a key of an earlier one: of the ones
+/// with one name, the first, and the next while the one before gives the name up.
+pub(super) fn in_turn(defs: &[SetDef]) -> impl Iterator<Item = (&SetDef, bool)> {
+    let mut names: HashSet<&str> = HashSet::new();
+    let mut claimed = KeyClaims::default();
+    defs.iter().filter_map(move |def| {
+        if !names.insert(&def.name) && !claimed.yields(&def.name) {
+            return None;
+        }
+        Some((def, claimed.take(def)))
+    })
 }
 
 /// The span of a pass while the pass runs. A pass that is dropped before its end was abandoned at its bound when
@@ -258,11 +274,17 @@ impl Loader {
             .collect();
         self.sets.follow(&renamed);
         // semaphore `dropChangedUnserved`: a file that changed its keys and lost a claim keeps no served version
+        // lost to a file of this pass, told before the merge: else what is held would take the new keys first, and a
+        // later pass would not see that they changed
+        let lost: BTreeSet<&ObjectId> = in_turn(defs)
+            .filter(|(_, lost)| *lost)
+            .filter_map(|(def, _)| def.file.as_ref())
+            .collect();
         for def in defs {
-            let Some((connection, key)) = &def.file else {
+            let Some(file @ (connection, key)) = &def.file else {
                 continue;
             };
-            if !self.lost_files.contains(&format!("{connection}/{key}")) {
+            if !lost.contains(file) && !self.lost_files.contains(&format!("{connection}/{key}")) {
                 continue;
             }
             if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref())
