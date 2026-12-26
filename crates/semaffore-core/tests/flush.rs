@@ -179,7 +179,7 @@ async fn an_unavailable_store_is_retried_then_kept_or_dropped_as_configured() {
         waiter.tick();
         flusher.flush(&*waiter).await;
         assert_eq!(waiter.waits(), 2, "{}", row.name);
-        assert_eq!(flusher.stats().dropped(), row.dropped, "{}", row.name);
+        assert_eq!(flusher.state().usage_dropped, row.dropped, "{}", row.name);
         flusher.flush(&*waiter).await;
         assert_eq!(total(&sink, "s", "a"), row.kept, "{}", row.name);
     }
@@ -296,7 +296,7 @@ async fn a_lost_answer_is_settled_by_the_marker_before_any_resend() {
         assert_eq!(sink.settled(), 1, "{}", row.name);
         assert_eq!(sink.batches().len(), row.batches, "{}", row.name);
         assert_eq!(flusher.stats().written(), row.written, "{}", row.name);
-        assert_eq!(flusher.stats().dropped(), row.dropped, "{}", row.name);
+        assert_eq!(flusher.state().usage_dropped, row.dropped, "{}", row.name);
         assert_eq!(flusher.owed_count(), row.owed, "{}", row.name);
         if row.settlement == Settlement::Applied {
             assert_eq!(total(&sink, "s", "a"), 3, "{}: counted once", row.name);
@@ -583,8 +583,8 @@ async fn owed_records_are_bounded_as_the_queue_of_the_go_relay() {
             flusher.flush(&ManualWaiter::new()).await;
         }
         assert_eq!(
-            flusher.stats().dropped(),
-            case.want_dropped,
+            (flusher.state().usage_dropped, flusher.state().usage_lost),
+            (case.want_dropped, 0),
             "{}",
             case.name
         );

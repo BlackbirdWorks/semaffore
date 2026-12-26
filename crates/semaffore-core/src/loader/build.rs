@@ -36,7 +36,6 @@ use crate::source::SourceError;
 use crate::state::FlagMap;
 use crate::state::FlagSetState;
 use crate::state::SegmentsHandle;
-use semaffore_config::Entry;
 use semaffore_eval::Queries;
 use semaffore_rules::SegmentTerm;
 use std::collections::BTreeMap;
@@ -75,32 +74,6 @@ pub(super) fn undefined_in(
     all.filter(|(_, name)| !segments.is_some_and(|handle| handle.0.defines(name)))
         .map(|(flag, name)| (flag.clone(), name.clone()))
         .collect()
-}
-
-/// Whether `object` is no file of the folder that an entry of `def` names, and was taken only because a prefix was
-/// once matched as a string (`team` took `team-secret/`).
-pub(super) fn beside_folder(def: &SetDef, object: &ObjectRecord) -> bool {
-    let entries = if object.segments {
-        &def.segment_entries
-    } else {
-        &def.entries
-    };
-    let here =
-        |entry: &&Entry| *entry.connection.as_ref().unwrap_or(&def.connection) == object.connection;
-    let named = entries.iter().filter(here).any(|entry| {
-        entry.key.as_ref() == Some(&object.key)
-            || entry
-                .prefix
-                .as_ref()
-                .is_some_and(|prefix| object.key.starts_with(prefix.as_str()))
-    });
-    !named
-        && entries.iter().filter(here).any(|entry| {
-            entry
-                .prefix
-                .as_ref()
-                .is_some_and(|prefix| object.key.starts_with(prefix.trim_end_matches('/')))
-        })
 }
 
 /// The entry of a flag set that serves `state`.
@@ -592,6 +565,7 @@ impl Loader {
             return;
         }
         let file = def.file.as_ref().map(|(c, k)| (c.as_str(), k.as_str()));
+        let place = file.and_then(|_| self.cfg.set_sources.get(def.place));
         state.record = Some(Arc::new(SetRecord {
             name: def.name.clone(),
             connection: file.map_or(BOOTSTRAP_CONNECTION, |(c, _)| c).to_owned(),
@@ -599,6 +573,7 @@ impl Loader {
             api_keys: def.api_keys.clone(),
             objects: std::mem::take(&mut build.records),
             modified: def.modified,
+            source: place.map(|spec| spec.prefix.clone()),
             definition: file.is_none().then(|| {
                 <dyn SnapshotCache>::definition_id(
                     &def.entries,

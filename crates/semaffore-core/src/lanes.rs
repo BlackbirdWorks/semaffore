@@ -5,7 +5,7 @@
 //! are listed) and stores the result. The merge never depends on which lane finished first: the first definition of a
 //! flag set name wins, and an API key belongs to the first flag set that names it.
 
-use crate::{Claimed, LaneLink, Loader};
+use crate::{Claimed, LaneLink, Loader, SetRecord};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -141,6 +141,23 @@ fn keys_of(entry: &LaneEntry) -> &[ApiKey] {
         .map_or(&entry.claim, |state| &state.api_keys)
 }
 
+/// The keys that what is served goes under until a pass of the changed definition ends: of `next`, the ones that
+/// already reach it, so a removed key is refused at once and an added one waits, as in semaphore. With none that
+/// already does, `next` at once: an entry without keys would be public.
+fn staying(before: &[ApiKey], next: &[ApiKey]) -> Vec<ApiKey> {
+    let before: HashSet<&ApiKey> = before.iter().collect();
+    let common: Vec<ApiKey> = next
+        .iter()
+        .filter(|key| before.contains(key))
+        .cloned()
+        .collect();
+    if common.is_empty() {
+        next.to_vec()
+    } else {
+        common
+    }
+}
+
 /// What the pass of one lane ended with.
 #[derive(Debug, Clone)]
 pub struct LaneOut {
@@ -178,7 +195,7 @@ pub struct LaneOut {
 impl LaneOut {
     /// What is served goes under `keys`, before the files are read again. An entry that only claims keys serves nothing
     /// and is left to the caller.
-    fn rekey_served(&mut self, keys: &[ApiKey], offered: Option<&[ApiKey]>) {
+    pub(crate) fn rekey_served(&mut self, keys: &[ApiKey], offered: Option<&[ApiKey]>) {
         for entry in self
             .entries
             .iter_mut()
@@ -732,6 +749,20 @@ fn source_name(key: &LaneKey) -> String {
     }
 }
 
+/// semaphore `troubleOf`: the places that a pass could not list and the connections that it could not read, in order.
+/// An entry of a flag set is no place.
+fn trouble_of(report: &PlaceReport) -> Option<String> {
+    let entries = &report.incomplete_entries;
+    let places = report.incomplete.iter();
+    let mut lines: Vec<String> = places
+        .filter(|place| !entries.contains(place))
+        .map(|place| format!("cannot list {}: {}", place.source, place.code))
+        .chain(report.unread_connections.iter().cloned())
+        .collect();
+    lines.sort();
+    (!lines.is_empty()).then(|| lines.join("; "))
+}
+
 /// What the log told of a pass that did not read everything: the first of what it found.
 fn error_of(report: &PlaceReport) -> String {
     let listing = report.listing_error.clone();
@@ -741,6 +772,7 @@ fn error_of(report: &PlaceReport) -> String {
             place.map(|place| format!("cannot list {}: {}", place.source, place.code))
         })
         .or_else(|| report.unread_files.as_ref().map(|u| u.reason.clone()))
+        .or_else(|| report.unread_connections.first().cloned())
         .or_else(|| {
             let file = report.invalid.first();
             file.map(|file| format!("{}: {}", file.file, file.reason))
@@ -752,6 +784,19 @@ fn error_of(report: &PlaceReport) -> String {
             ))
         })
         .unwrap_or_else(|| "the pass did not read everything".to_owned())
+}
+
+/// The entry that the place of `prefix` takes over: its copy is restored under that prefix from now on.
+fn saved_under(mut entry: Arc<LaneEntry>, prefix: &str) -> Arc<LaneEntry> {
+    let record = entry.state.as_ref().and_then(|state| state.record.as_ref());
+    if let Some(record) = record.filter(|record| record.source.as_deref() != Some(prefix)) {
+        let mut moved = SetRecord::clone(record);
+        moved.source = Some(prefix.to_owned());
+        if let Some(state) = &mut Arc::make_mut(&mut entry).state {
+            state.record = Some(Arc::new(moved));
+        }
+    }
+    entry
 }
 
 /// The places of `order` that have not answered, as `/info` names them.
@@ -794,10 +839,11 @@ impl Slots {
     }
 }
 
-/// Whether the flag set file `file` is one that the source looks at.
-fn covers(source: &SetSource, file: &(String, String)) -> bool {
-    let (connection, key) = file;
-    source.connection == *connection && key.starts_with(&source.prefix)
+impl SetSource {
+    /// Whether the flag set file `key` of `connection` is one that the source looks at.
+    pub(crate) fn covers(&self, connection: &str, key: &str) -> bool {
+        self.connection == connection && key.starts_with(&self.prefix)
+    }
 }
 
 impl std::fmt::Debug for Gather {
@@ -1108,8 +1154,10 @@ impl Gather {
             });
         }
         // judged by what the pass itself read: a block that stays cut because an entry is still not listed is not
-        // a failed pass (semaphore `troubleOf` holds places and connections only)
-        let complete = (!out.incomplete || out.missed == Missed::Entries) && !out.unread;
+        // a failed pass, one that could not read a connection is (semaphore `troubleOf` holds places and connections)
+        let complete = (!out.incomplete || out.missed == Missed::Entries)
+            && !out.unread
+            && out.report.unread_connections.is_empty();
         if matches!(key, LaneKey::Default(_)) {
             // the block's lane has no source of its own, so it never calls itself unread: it was read when its places
             // were all listed, or when the pass listed one of them
@@ -1167,7 +1215,8 @@ impl Gather {
             .map_or((complete, None), |silent| {
                 let unlisted_place =
                     !report.incomplete.is_empty() && !matches!(key, LaneKey::Default(_));
-                let failed = !silent.is_empty() || unlisted_place;
+                let failed =
+                    !silent.is_empty() || !report.unread_connections.is_empty() || unlisted_place;
                 (true, failed.then_some(false))
             });
         for ended in [Some(first), second].into_iter().flatten() {
@@ -1295,21 +1344,6 @@ impl Gather {
         slots.cut.is_some()
     }
 
-    /// The restored flag set `id` serves `state` from now on; none when nothing of its copy is left.
-    pub(crate) fn narrow_ghost(&self, id: &str, state: Option<FlagSetState>) {
-        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(at) = slots.ghosts.iter().position(|ghost| ghost.id == id) else {
-            return;
-        };
-        if let (Some(state), Some(ghost)) = (state, slots.ghosts.get_mut(at)) {
-            ghost.entry.state = Some(state);
-        } else {
-            slots.ghosts.remove(at);
-        }
-        self.serve(&mut slots, None, None, |_, _, _| {});
-        drop(slots);
-    }
-
     /// What a removed place served that the place `key` is to cover.
     pub(crate) fn held_for(&self, key: &LaneKey) -> Vec<(Arc<LaneEntry>, Option<jiff::Timestamp>)> {
         let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
@@ -1334,7 +1368,8 @@ impl Gather {
     /// The flag set `default` as a reload defines it, none when its answer is to go: the file has no `flags` block any
     /// more, or one that removes every key.
     ///
-    /// Its keys apply at once, not after the next pass: a removed key is refused also while a store hangs. When the
+    /// A removed key is refused at once, also while a store hangs; an added one waits for the next pass (see
+    /// [`staying`]). When the
     /// reload changes `flags.sources` or `flags.segments` too, what is held was read from the old files: only the keys
     /// that reached it before keep reaching it, until a pass of the new block that read all of it
     /// ([`LaneOut::coverage`]) builds. False when no key is left for it: the answer is dropped, and the caller starts a lane that holds nothing, as for a block that loses every key.
@@ -1381,8 +1416,9 @@ impl Gather {
                     let keys = slots.readers.as_ref().unwrap_or(&default.api_keys);
                     for entry in &mut out.entries {
                         let served = entry.state.is_some();
+                        let held = served.then(|| staying(keys_of(entry), keys));
                         let entry = Arc::make_mut(entry);
-                        entry.rekey(if served { keys } else { &default.api_keys });
+                        entry.rekey(held.as_deref().unwrap_or(&default.api_keys));
                         // what the last pass claimed stays claimed until the next one; a new key waits for that one
                         if served {
                             entry.claim.retain(|key| default.api_keys.contains(key));
@@ -1461,15 +1497,16 @@ impl Gather {
             for (entry, date) in served.chain(gone_held) {
                 let owner = entry.file.as_ref().and_then(|file| {
                     order.iter().position(|(key, _)| match key {
-                        LaneKey::Source(source) => covers(source, file),
+                        LaneKey::Source(source) => source.covers(&file.0, &file.1),
                         LaneKey::Default(_) => false,
                     })
                 });
                 if let Some(owner) = owner
                     && outs.get(owner).is_some_and(Option::is_none)
+                    && let Some((LaneKey::Source(place), _)) = order.get(owner)
                     && let Some(list) = held.get_mut(owner)
                 {
-                    list.push((entry, date));
+                    list.push((saved_under(entry, &place.prefix), date));
                 }
             }
         }
@@ -1743,7 +1780,19 @@ impl Gather {
             let entries = out.report.incomplete_entries.iter().cloned();
             place.incomplete_entries.extend(entries);
             place.cut_told |= out.report.cut_told;
+            let unread = out.report.unread_connections.iter().cloned();
+            place.unread_connections.extend(unread);
         }
+        // semaphore `Source.Stats`: the error of the lane that failed last, the later one of equal times
+        let places = slots.order.iter().zip(&slots.outs);
+        place.latest_trouble = places
+            .filter_map(|((key, _), out)| {
+                let trouble = trouble_of(&out.as_ref()?.report)?;
+                let source = slots.sources.get(&source_name(key));
+                Some((source.and_then(|source| source.last_error_at), trouble))
+            })
+            .max_by_key(|(at, _)| *at)
+            .map(|(_, trouble)| trouble);
         // semaphore `Consumer.apply`: the files are in the order of their names, and the first ones are listed
         // semaphore: a file is one flag set file, whatever number of places hold it; one that lost a claim and has a
         // problem of its own keeps that report (the sort is stable, the losers come last)

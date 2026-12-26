@@ -55,7 +55,7 @@ answers (`crates/semaffore/tests/differential.rs`, which also lists the accepted
 - While a Valkey segment connection is still being dialled, lookups refused at once are counted: `refusedWhileDialing`
   in `segmentStores` of `/info` (left out at zero) and, with OpenTelemetry metrics on,
   `semaffore.segment.refused_while_dialing`.
-- `cacheDir`: a saved copy of the served flag data in the layout of semaphore. It holds the API keys; keep it private.
+- `cacheDir`: a saved copy of the served flag data. It holds the API keys; keep it private.
 
 ## Segments
 
@@ -338,6 +338,7 @@ the metrics are exported; requests only add to counters. Attributes hold names o
 | `semaffore.rules.failures` | counter | `{failure}` | `semaphore.flagset.name`, `semaphore.flag.name` | Failed rule evaluations; the first 100 flags that failed since the start have a series each (a flag that a reload removes keeps its own until a restart), the others share `otel.metric.overflow=true` |
 | `semaffore.usage.queued` | gauge | `{record}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Usage records not written yet |
 | `semaffore.usage.lost` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses refused for good, or sent and never confirmed |
+| `semaffore.usage.dropped` | counter | `{use}` | `semaphore.exporter.name`, `semaphore.exporter.kind` | Uses given up for any reason (the bound of the owed records, or retries over with `onExhausted: drop`); those of `semaffore.usage.lost` included |
 | `semaffore.segment.lookups` | counter | `{lookup}` | `semaphore.segment.connection` | Ids looked up in lookup segments |
 | `semaffore.segment.cache_hits` | counter | `{lookup}` | `semaphore.segment.connection` | Those answered from the memory of the relay |
 | `semaffore.segment.store_errors` | counter | `{error}` | `semaphore.segment.connection` | Failed lookup calls and snapshot pulls; not the failed background reads of held sets |
@@ -465,10 +466,11 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   unchanged files; semaphore keeps it.
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
-- On SIGHUP, API keys changed in the `flags` block apply at once; semaphore applies them when the next pass has ended. A
-  removed key is refused also while a store hangs. When only the keys changed, an added key gets the content held, at
-  once, unless an earlier SIGHUP that changed `flags.sources` or `flags.segments` still waits for its pass (next point):
-  then the added key is refused until that pass.
+- On SIGHUP, a removed API key of the `flags` block is refused at once, also while a store hangs; an added one gets the
+  content held when the next pass of the block that ends delivers, as in semaphore. With no key in common between the
+  old and the new list, the new keys apply at once. An earlier SIGHUP that changed `flags.sources` or `flags.segments`
+  and still waits for its pass keeps an added key refused until that pass (next point). After a start from a `cacheDir`
+  copy, an added key also stays refused while every pass is abandoned because the store does not answer.
 - When the same SIGHUP also changed `flags.sources` or `flags.segments`, what was read from the old files is served only
   to keys that were there before and after, until one pass under the new block has read all of its files. A key that is
   new is refused until then. A pass that could not list or read one of the files, or that the request limit held back,
@@ -479,20 +481,18 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   key, only with what a pass reads under the new block; until then it is refused. semaphore serves the old state until
   that pass ends, and then publicly the last good version when the new block cannot be read.
 - A `cacheDir` copy of the flag set of the `flags` block that was saved under API keys is not restored when the block
-  has no keys.
+  has no keys, and one saved public is not restored when the block has keys.
+- A `cacheDir` written by semaphore, or by a relay older than the saved-copy format that records where a flag set was
+  read from, is not read. Its files are left as they are (at most a `LOCK` file is added), nothing is saved into it and
+  the relay runs without a cache directory; one warning at start names it. To have a saved copy, name an empty
+  directory.
 - A `cacheDir` copy of the flag set of the `flags` block is restored only when the block names the same `sources` and
-  `segments` as when it was read; otherwise the log says so and the set starts as without a copy. A copy written by a
-  build that did not record this is not restored either. A copy saved while content read under other ones may have
+  `segments` as when it was read; otherwise the log says so and the set starts as without a copy. A copy saved while content read under other ones may have
   stood in (a file of the new block not yet listed or read) records none, so it is not restored: after a restart the set
   starts as without a copy until a pass reads it. The settings of the connections are not compared. semaphore restores
   the copy without this check.
-- A `prefix:` without a slash is now a folder, so an upgrade drops some of what `cacheDir` holds: a copy of the flag set
-  of the `flags` block that was saved under such a prefix is not restored, and a restored flag set of a flag set file
-  loses what was taken from a sibling folder once that flag set file is read. The copy does not say what it was read by,
-  so until then (while the store does not give the flag set file) it is served whole. For the same reason a `prefix:`
-  renamed to a shorter start of its name (`team-v2/` to `team/`) while the relay was down takes the old files out of
-  the restored copy before the new folder is listed: the flag set can have no flags until then. Remove `cacheDir` when
-  you upgrade if that matters.
+- A `cacheDir` copy of a flag set file is restored only under a `flagSets.sources` prefix that covers the one it was
+  read under (the same or a wider one). A narrowed or renamed prefix does not restore it.
 - A public flag set whose flag set file has a problem that is known before its files are read (a prefix that cannot be
   listed, for one) reads for itself what a flag set with API keys read from the same object; semaphore reads nothing for
   it.

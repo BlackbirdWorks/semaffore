@@ -1129,6 +1129,7 @@ impl Loader {
             incomplete: self.pass.unlisted.clone(),
             incomplete_entries: self.pass.unlisted_entries.clone(),
             unread_files: self.unread_files.clone(),
+            unread_connections: self.unread.trouble().collect(),
             // the merge of the places says these
             ..PlaceReport::default()
         }

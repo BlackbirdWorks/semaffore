@@ -40,7 +40,7 @@ fn sealed(document: &[u8]) -> Vec<u8> {
         "digest": digest,
         "objects": [],
         "snapshot": STANDARD.encode(document),
-        "version": 1,
+        "version": 2,
     })
     .to_string()
     .into_bytes()
@@ -100,6 +100,7 @@ fn record(name: &str, flags: &[Vec<u8>], segments: &[Vec<u8>]) -> Arc<SetRecord>
         objects: flags.chain(segments).collect(),
         modified: None,
         definition,
+        source: Some("sets/".to_owned()),
     })
 }
 

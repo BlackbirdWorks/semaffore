@@ -64,6 +64,7 @@ async fn a_file_that_is_named_again_is_restored_where_it_stands() {
                 .collect(),
             modified: None,
             definition: None,
+            source: None,
         });
         let mut writer = state_dir(dir.path().join("cache"));
         assert!(writer.save(&[set]).await, "{}", case.name);
@@ -97,6 +98,7 @@ async fn a_saved_generation_is_dated_by_the_clock_it_was_given() {
         objects: Vec::new(),
         modified: None,
         definition: None,
+        source: None,
     });
     assert!(state.save(&[set]).await);
     let saved = std::fs::read(dir.path().join("cache/snapshot.json")).unwrap();
