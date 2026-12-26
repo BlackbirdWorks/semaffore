@@ -571,6 +571,8 @@ pub struct Prefixed<S> {
     seen: Vec<u8>,
     given: usize,
     inner: S,
+    /// The bytes the inner stream has taken, wrapped around: under TLS, what the socket took.
+    taken: usize,
 }
 
 impl<S> Prefixed<S> {
@@ -579,6 +581,7 @@ impl<S> Prefixed<S> {
             seen,
             given: 0,
             inner,
+            taken: 0,
         }
     }
 }
@@ -608,7 +611,11 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, data)
+        let written = Pin::new(&mut self.inner).poll_write(cx, data);
+        if let Poll::Ready(Ok(count)) = written {
+            self.taken = self.taken.wrapping_add(count);
+        }
+        written
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -1643,12 +1650,14 @@ struct Guarded<S> {
     /// HTTP/1.1: what cuts a waiting write of a stream, and whether it did.
     cut_write: Option<CutSignal>,
     revoked: bool,
+    /// HTTP/2 over TLS: what the socket had taken at the last look.
+    taken: usize,
 }
 
 /// The HTTP/2 connection preface: what `hyper` asks for before it speaks HTTP/2 over cleartext.
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
-impl<S> Guarded<S> {
+impl<S: Socket> Guarded<S> {
     fn new(inner: S, requests: Arc<Requests>, limits: ListenLimits, h2: Option<bool>) -> Self {
         // a cleartext listener with HTTP/2 off speaks HTTP/1.1, whatever the client sends
         let h2 = h2.or_else(|| (!limits.h2c).then_some(false));
@@ -1672,6 +1681,7 @@ impl<S> Guarded<S> {
             write: None,
             cut_write: None,
             revoked: false,
+            taken: 0,
         }
     }
 
@@ -1801,6 +1811,9 @@ impl<S> Guarded<S> {
     /// from its first stream on the socket has to take something within the limit of one write. This holds after the last
     /// stream has ended too: what it sent may still be queued, and a flush that completes does not say otherwise (`h2`
     /// flushes between frames).
+    ///
+    /// TLS takes a write into a buffer of its own while the socket takes nothing. That is no progress: the limit runs
+    /// for as long as something is held there, and only what the socket takes starts it again.
     fn within_stream_socket<T>(
         &mut self,
         cx: &mut Context<'_>,
@@ -1809,9 +1822,21 @@ impl<S> Guarded<S> {
         let Some(each) = self.limits.stream_write else {
             return polled;
         };
-        if polled.is_ready() || !self.requests.streamed.load(Ordering::Acquire) {
+        let (held, moved) = match self.inner.held() {
+            Some(held) => {
+                let moved = held.taken != self.taken;
+                self.taken = held.taken;
+                (held.unsent, moved)
+            }
+            None => (false, false),
+        };
+        let waiting = polled.is_pending() || held;
+        if !waiting || !self.requests.streamed.load(Ordering::Acquire) {
             self.write = None;
             return polled;
+        }
+        if moved {
+            self.write = None;
         }
         let limit = self.write.get_or_insert_with(|| {
             let now = tokio::time::Instant::now();
@@ -1824,7 +1849,7 @@ impl<S> Guarded<S> {
     }
 }
 
-impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
+impl<S: AsyncRead + Socket + Unpin> AsyncRead for Guarded<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -1877,6 +1902,18 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
 /// The shared socket under a connection, on a listener that serves streams.
 trait Socket {
     fn shared(&self) -> Option<&Arc<TcpStream>>;
+
+    /// What a layer above the socket holds; none for a bare socket, whose writes are taken or wait.
+    fn held(&self) -> Option<Held> {
+        None
+    }
+}
+
+struct Held {
+    /// Something written has not reached the socket yet.
+    unsent: bool,
+    /// The bytes the socket has taken, wrapped around.
+    taken: usize,
 }
 
 impl Socket for Wire {
@@ -1892,9 +1929,17 @@ impl Socket for Secured {
     fn shared(&self) -> Option<&Arc<TcpStream>> {
         self.get_ref().0.inner.shared()
     }
+
+    fn held(&self) -> Option<Held> {
+        let (socket, session) = self.get_ref();
+        Some(Held {
+            unsent: session.wants_write(),
+            taken: socket.taken,
+        })
+    }
 }
 
-impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
+impl<S: AsyncWrite + Socket + Unpin> AsyncWrite for Guarded<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,

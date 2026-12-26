@@ -1166,4 +1166,154 @@ mod rows {
         );
         running.stop().await;
     }
+
+    /// A TLS stream over HTTP/2 whose parts the row sends one by one.
+    struct Unread {
+        parts: tokio::sync::mpsc::Sender<axum::body::Bytes>,
+        /// Answers when the relay dropped the body of the stream.
+        cut: oneshot::Receiver<()>,
+        body: h2::RecvStream,
+        /// The connection of the client: nothing is read from the socket unless it is polled.
+        client: std::pin::Pin<Box<dyn Future<Output = Result<(), h2::Error>>>>,
+    }
+
+    async fn unread_stream() -> Unread {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        let (parts, received) = tokio::sync::mpsc::channel::<axum::body::Bytes>(64);
+        let (dropped, cut) = oneshot::channel::<()>();
+        let ends = Arc::new(std::sync::Mutex::new(Some((received, dropped))));
+        let route = get(move || async move {
+            let (received, dropped) = ends.lock().expect("lock").take().expect("one request");
+            let parts = futures_util::stream::unfold(
+                (received, dropped),
+                |(mut received, dropped)| async move {
+                    let part = received.recv().await?;
+                    Some((Ok::<_, std::convert::Infallible>(part), (received, dropped)))
+                },
+            );
+            let mut answer = axum::response::Response::new(axum::body::Body::from_stream(parts));
+            answer.extensions_mut().insert(Streamed);
+            answer
+        });
+        let registry = Arc::new(CertRegistry::default());
+        let identity = Identity::load(settings(files.source(), true, false), registry, clock())
+            .await
+            .expect("identity");
+        let tls = TlsListener::new(identity, Arc::new(ManualWaiter::new()));
+        // sockets that hold little, so that what the client does not take stays with the relay
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket.set_send_buffer_size(1 << 14).expect("buffer");
+        socket
+            .bind("127.0.0.1:0".parse().expect("address"))
+            .expect("bind");
+        let listener = socket.listen(8).expect("listen");
+        let address = listener.local_addr().expect("address");
+        let limits = ListenLimits::api(false, DEFAULT_DRAIN).with_streams();
+        let routes = Router::new().route("/events", route);
+        tokio::spawn(serve_tls(
+            listener,
+            routes,
+            tls,
+            limits,
+            std::future::pending(),
+        ));
+
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket.set_recv_buffer_size(4096).expect("buffer");
+        let tcp = socket.connect(address).await.expect("connect");
+        let mut config = rustls::ClientConfig::clone(connector(&authority.pem).config());
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        let tls = tokio_rustls::TlsConnector::from(Arc::new(config))
+            .connect(ServerName::try_from("localhost").expect("name"), tcp)
+            .await
+            .expect("handshake");
+        // windows that no row fills: only the socket holds the relay back
+        let (send, connection) = h2::client::Builder::new()
+            .initial_window_size(1 << 24)
+            .initial_connection_window_size(1 << 24)
+            .handshake::<_, axum::body::Bytes>(tls)
+            .await
+            .expect("h2");
+        let mut client = Box::pin(connection);
+        let request = axum::http::Request::get("https://localhost/events")
+            .body(())
+            .expect("request");
+        let mut send = send.ready().await.expect("ready");
+        let (response, _) = send.send_request(request, true).expect("send");
+        let response = tokio::select! {
+            response = response => response.expect("head"),
+            ended = &mut client => panic!("the connection ended: {ended:?}"),
+        };
+        Unread {
+            parts,
+            cut,
+            body: response.into_body(),
+            client,
+        }
+    }
+
+    /// TLS takes a part into its own buffer while the socket takes nothing: that is no progress of the client, so the
+    /// parts that keep coming do not renew the limit of one write.
+    #[tokio::test]
+    async fn a_tls_stream_whose_client_stops_reading_is_cut_while_more_is_sent() {
+        let mut stream = unread_stream().await;
+        tokio::time::pause();
+        let began = tokio::time::Instant::now();
+        // more than the sockets hold, less than they and the buffer of TLS hold
+        let first = axum::body::Bytes::from(vec![b'x'; 1 << 16]);
+        stream.parts.send(first).await.expect("open");
+        let mut cut = false;
+        for _ in 0..30 {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if stream.cut.try_recv() != Err(oneshot::error::TryRecvError::Empty) {
+                cut = true;
+                break;
+            }
+            let _ = stream
+                .parts
+                .send(axum::body::Bytes::from_static(b"one more"))
+                .await;
+        }
+        assert!(cut, "not cut after {:?}", began.elapsed());
+        assert!(
+            began.elapsed() >= semaffore_http::STREAM_WRITE_TIMEOUT,
+            "{:?}",
+            began.elapsed()
+        );
+    }
+
+    /// A client that takes something within each limit keeps its stream, however long the backlog of TLS stays.
+    #[tokio::test]
+    async fn a_tls_stream_whose_client_reads_slowly_is_not_cut() {
+        let mut stream = unread_stream().await;
+        tokio::time::pause();
+        let began = tokio::time::Instant::now();
+        // each part has a limit of its own, so none is larger than what the client takes within one
+        for _ in 0..64 {
+            let part = axum::body::Bytes::from(vec![b'x'; 1 << 14]);
+            stream.parts.send(part).await.expect("open");
+        }
+        for _ in 0..8 {
+            tokio::time::sleep(Duration::from_secs(4)).await;
+            let mut taken = 0;
+            while taken < 1 << 16 {
+                let part = tokio::select! {
+                    part = stream.body.data() => part.expect("open").expect("read"),
+                    ended = &mut stream.client => panic!("ended: {ended:?} after {:?}", began.elapsed()),
+                };
+                taken += part.len();
+                stream
+                    .body
+                    .flow_control()
+                    .release_capacity(part.len())
+                    .expect("release");
+            }
+        }
+        assert_eq!(
+            stream.cut.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        );
+    }
 }
