@@ -541,6 +541,7 @@ impl Loader {
         let states: Vec<FlagSetState> = entries.iter().filter_map(|e| e.state.clone()).collect();
         self.changed_sets = self.announce(&states);
         self.forget_sets(&names);
+        self.drop_unlisted_builds();
         self.forget_files(&defs);
         self.forget_untouched();
         Self::refresh_segments(states.iter()).await;

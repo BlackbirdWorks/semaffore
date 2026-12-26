@@ -286,9 +286,7 @@ impl Loader {
     pub(super) fn commit_stood(&mut self, mut stood: Vec<u64>) {
         stood.sort_unstable();
         for token in stood {
-            if let Some(pending) = self.pending.remove(token)
-                && !self.left_listing(&pending)
-            {
+            if let Some(pending) = self.pending.remove(token) {
                 self.commit(pending);
             }
         }
@@ -307,15 +305,18 @@ impl Loader {
             .collect()
     }
 
-    /// Whether the last listing of the place of a build no longer has its flag set file: the pass that did not know the
-    /// build had been served forgot the set, and keeping it now would bring it back.
-    pub(super) fn left_listing(&self, pending: &Pending) -> bool {
-        let listed = self.listed.get(&pending.place);
-        pending.file.is_some()
-            && listed.is_some_and(|defs| {
-                let same = |def: &SetDef| def.name == pending.name && def.file == pending.file;
-                !defs.iter().any(same)
-            })
+    /// The builds of a flag set file that the listing of its place no longer has are dropped: the pass that ends
+    /// forgot the set, and keeping one that a merge serves later would bring it back. Only a pass that ran to its end
+    /// calls this: what a stopped pass listed says nothing (semaphore `carry`).
+    pub(super) fn drop_unlisted_builds(&mut self) {
+        let listed = &self.listed;
+        self.pending.retain(|_, pending| {
+            let same = |def: &SetDef| def.name == pending.name && def.file == pending.file;
+            pending.file.is_none()
+                || listed
+                    .get(&pending.place)
+                    .is_none_or(|defs| defs.iter().any(same))
+        });
     }
 
     /// Unmark the entries of `out` whose builds are not waiting to be kept any more.

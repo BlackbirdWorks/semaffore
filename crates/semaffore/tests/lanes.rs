@@ -5532,6 +5532,22 @@ impl Hand {
         lane.take_out()
     }
 
+    /// A pass of the lane of `place` that is abandoned while it reads a file of `double`, as at the pass bound: the
+    /// future is dropped and no answer is made.
+    async fn abandoned_pass(&mut self, place: usize, double: &Double, hang: &'static str) {
+        *double
+            .hang_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(hang);
+        let abandoned = AtomicBool::new(true);
+        if let Some(lane) = self.lanes.get_mut(place) {
+            tokio::select! {
+                _ = lane.marked_pass(&abandoned) => panic!("the pass ended"),
+                () = double.parked() => {}
+            }
+        }
+    }
+
     fn merge(&self, place: usize, out: Option<LaneOut>) {
         let key = self.lanes.get(place).and_then(Loader::lane_key);
         if let (Some(key), Some(out)) = (key, out) {
@@ -5776,6 +5792,35 @@ async fn what_a_release_serves_is_kept_with_its_commands_files_and_date() {
             case.name
         );
     }
+}
+
+/// An abandoned pass says nothing of what there is: a release serves the build that the last whole pass made, and the
+/// lane keeps it, also when the listing of the abandoned pass no longer had its flag set file (semaphore `carry`: a
+/// stopped pass drops what its round listed).
+#[tokio::test]
+async fn a_build_released_after_an_abandoned_pass_is_kept() {
+    let doubles = winner_and_loser(true, &looked_up("first"));
+    let mut hand = Hand::new(&doubles);
+    hand.read(0).await;
+    hand.read(1).await;
+    claim_the_key_of_x(&doubles[1], "g.yaml", "seg/s.yaml");
+    doubles[1].put("g.yaml", TWO);
+    hand.read(1).await;
+    assert_eq!(hand.serves("z"), None, "it loses");
+    // the file of `z` is not listed, and the pass hangs on the flag file of another set of the place
+    let held = doubles[1].files().remove("sets/x.yaml").unwrap_or_default();
+    doubles[1].put("sets/w.yaml", &with_key("w", THIRD_KEY, "w.yaml"));
+    doubles[1].put("w.yaml", ONE);
+    hand.abandoned_pass(1, &doubles[1], "w.yaml").await;
+    doubles[0].files().remove("sets/x.yaml");
+    hand.read(0).await;
+    hand.keep(1);
+    assert_eq!(hand.serves("z"), Some(2), "released");
+    // the file is listed again and its new flag file cannot be used: what was served stays
+    doubles[1].put("sets/x.yaml", &held);
+    doubles[1].put("g.yaml", "{");
+    hand.read(1).await;
+    assert_eq!(hand.serves("z"), Some(2), "kept");
 }
 
 /// A served flag set that loses, with changed segments files, makes its segment provider once and not on every pass:
