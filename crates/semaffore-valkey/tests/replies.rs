@@ -1286,6 +1286,30 @@ fn a_scan_stops_at_the_page_limit() {
     );
 }
 
+/// A scan that comes back to a cursor it has returned before never ends, so it fails there and not at the page limit
+/// (semaphore stops the shortest such loop, `ErrCursorLoop`).
+#[test]
+fn a_longer_cursor_loop_fails_at_the_first_cursor_that_returns() {
+    let page = |cursor: u64| {
+        ValkeyValue::Array(vec![
+            ValkeyValue::SimpleString(cursor.to_string()),
+            ValkeyValue::Array(Vec::new()),
+        ])
+    };
+    let mut scan = Scan::default();
+    let mut ends = Vec::new();
+    for cursor in [7, 8, 9, 7] {
+        match std::mem::take(&mut scan).page(page(cursor)) {
+            Ok(Step::More(next)) => scan = next,
+            end => {
+                ends.push((cursor, end));
+                break;
+            }
+        }
+    }
+    assert_eq!(ends, vec![(7, Err(StoreError::CursorLoop))]);
+}
+
 /// The calls told to the relay's timer.
 #[derive(Debug, Default)]
 struct Told(Mutex<Vec<bool>>);

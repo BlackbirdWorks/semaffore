@@ -141,6 +141,10 @@ pub enum StoreError {
     /// [`StoreError::Protocol`] does.
     #[error("the segment store sent a malformed reply")]
     WrongType,
+    /// A scan was told to go on from a place it had been at before, so it would never end (semaphore
+    /// `ErrCursorLoop`).
+    #[error("the segment store returned a scan cursor that it had returned before")]
+    CursorLoop,
 }
 
 impl StoreError {
@@ -151,7 +155,11 @@ impl StoreError {
         match self {
             Self::Timeout => Class::Timeout,
             Self::Unreached(class) => *class,
-            Self::Unavailable | Self::ReadOnly | Self::Protocol | Self::WrongType => Class::Other,
+            Self::Unavailable
+            | Self::ReadOnly
+            | Self::Protocol
+            | Self::WrongType
+            | Self::CursorLoop => Class::Other,
         }
     }
 }

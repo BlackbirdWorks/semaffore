@@ -995,7 +995,8 @@ impl Segments {
                             | StoreError::Unreached(_)
                             | StoreError::Timeout
                             | StoreError::ReadOnly
-                            | StoreError::Protocol => ReadClass::Read,
+                            | StoreError::Protocol
+                            | StoreError::CursorLoop => ReadClass::Read,
                         })
                 }
             };
@@ -1498,6 +1499,9 @@ impl Segments {
 const fn unanswered(error: &StoreError) -> bool {
     match error {
         StoreError::Unavailable | StoreError::Unreached(_) | StoreError::Timeout => true,
-        StoreError::ReadOnly | StoreError::Protocol | StoreError::WrongType => false,
+        StoreError::ReadOnly
+        | StoreError::Protocol
+        | StoreError::WrongType
+        | StoreError::CursorLoop => false,
     }
 }
