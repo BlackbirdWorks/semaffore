@@ -89,7 +89,7 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
     check(vec![
         valkey(
             "valkey client options",
-            "pipelining: always, blockingPipeline: 2, maxRequestsPerSecond: 5, forceSingleClient: true, flagFiles: [{key: f.json}], client: {pipelining: 1, clientName: n}",
+            "pipelining: always, blockingPipeline: 2, maxRequestsPerSecond: 5, forceSingleClient: true, flagFiles: [{key: f.json}], client: {maxFlushDelay: 1ms, clientName: n}",
             "",
             &[
                 "connections.v.pipelining",
@@ -97,7 +97,7 @@ async fn a_key_that_is_not_implemented_loads_wires_and_is_named() {
                 "connections.v.flagFiles",
                 "connections.v.maxRequestsPerSecond",
                 "connections.v.client.clientName",
-                "connections.v.client.pipelining",
+                "connections.v.client.maxFlushDelay",
             ],
         ),
         case(
@@ -167,8 +167,8 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             name: "more than twenty, the fixed settings among them",
             keys: 25,
             parts: [
-                "keys=connections.v.client.k100,",
-                "connections.v.client.k124",
+                "keys=connections.s.client.k100,",
+                "connections.s.client.k124",
                 "total=25",
                 "more=0",
             ],
@@ -177,8 +177,8 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             name: "more than the bound",
             keys: 205,
             parts: [
-                "connections.v.client.k100,",
-                "connections.v.client.k299 ",
+                "connections.s.client.k100,",
+                "connections.s.client.k299 ",
                 "total=205",
                 "more=5",
             ],
@@ -189,7 +189,7 @@ async fn the_start_logs_one_warning_with_every_path_sorted() {
             .map(|n| format!("k{n}: value-{n}"))
             .collect();
         let input = format!(
-            "{HEAD}{VALKEY}, client: {{{}}}}}\nauth: {{adminKeys: [{{fromEnv: PATH}}]}}\n",
+            "{HEAD}  s: {{type: s3, region: us-east-1, bucket: b, client: {{{}}}}}\nauth: {{adminKeys: [{{fromEnv: PATH}}]}}\n",
             client.join(", ")
         );
         let log = capture_logs();

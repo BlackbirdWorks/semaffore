@@ -10,6 +10,8 @@ license.workspace = true
 [dependencies]
 aws-config = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }
 aws-credential-types = "1"
+# the classifier that adds a retried error code to the token service client; already in the tree through the SDK
+aws-runtime = "1"
 # the per-request state of the interceptor that times each HTTP exchange
 aws-smithy-types = "1"
 aws-sdk-sts = { version = "1", default-features = false, features = ["behavior-version-latest", "default-https-client", "rt-tokio"] }

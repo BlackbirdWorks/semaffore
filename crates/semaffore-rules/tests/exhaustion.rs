@@ -63,30 +63,44 @@ proptest! {
 #[test]
 #[cfg_attr(miri, ignore = "reads a directory, which Miri isolation refuses")]
 fn the_seeds_of_the_structured_targets_hold() {
-    type Check = fn(&[u8]);
+    // each says whether the rule was read: of one that was not, nothing is checked
+    type Check = fn(&[u8]) -> bool;
     let rows: [(&str, Check); 3] = [
         ("rule_compile", |seed| {
+            // any text is a seed here, a refused one too
             compiled::check(&compiled::text(seed));
+            true
         }),
         ("jsonlogic_structured", |seed| {
-            jsonlogic::Case::from_bytes(seed).unwrap().check();
+            let case = jsonlogic::Case::from_bytes(seed).unwrap();
+            case.check();
+            case.compiles()
         }),
         ("query_structured", |seed| {
-            query::Case::from_bytes(seed).unwrap().check();
+            let case = query::Case::from_bytes(seed).unwrap();
+            case.check();
+            case.compiles()
         }),
     ];
     for (target, check) in rows {
         let corpus = format!("{}/../../fuzz/corpus/{target}", env!("CARGO_MANIFEST_DIR"));
         let mut seen = 0;
         for entry in std::fs::read_dir(corpus).unwrap() {
-            let bytes = std::fs::read(entry.unwrap().path()).unwrap();
+            let entry = entry.unwrap();
+            let bytes = std::fs::read(entry.path()).unwrap();
             // a structured seed that is not read as written would go through the grammar as noise
             assert!(
                 target == "rule_compile"
                     || serde_json::from_slice::<Value>(&bytes).unwrap()["rule"] != Value::Null,
                 "{target}"
             );
-            check(&bytes);
+            // the golden seeds are the rules of the golden files, those that are refused among them
+            let golden = entry.file_name().to_string_lossy().starts_with("golden-");
+            assert!(
+                check(&bytes) || golden,
+                "{target}: {:?} is not read",
+                entry.file_name()
+            );
             seen += 1;
         }
         assert!(seen > 0, "{target} has seeds");

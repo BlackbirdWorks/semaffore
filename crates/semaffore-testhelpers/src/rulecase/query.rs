@@ -205,6 +205,12 @@ impl Case {
         })
     }
 
+    /// Whether a parser takes the rule; [`Self::check`] looks at nothing of one that neither takes.
+    #[must_use]
+    pub fn compiles(&self) -> bool {
+        Query::parse(&self.rule).is_ok() || Query::parse_rule(&self.rule).is_ok()
+    }
+
     /// Parse the rule and evaluate it with each answer that a segment can give.
     ///
     /// # Panics
