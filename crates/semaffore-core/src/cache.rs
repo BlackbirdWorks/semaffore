@@ -15,7 +15,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 
 use crate::{
-    BOOTSTRAP_CONNECTION,
+    BOOTSTRAP_CONNECTION, ReloadedPlaces,
     source::BoxFuture,
     state::{Registry, Status},
 };
@@ -196,6 +196,37 @@ fn holds_removed_key(saved: &[Arc<SetRecord>], now: &[Arc<SetRecord>]) -> bool {
     })
 }
 
+/// One save; a panic is told and is a failed save, so that the writer goes on, as every background task.
+async fn guarded_save(cache: &mut dyn SnapshotCache, sets: &[Arc<SetRecord>]) -> bool {
+    AssertUnwindSafe(async { cache.save(sets).await })
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| {
+            tracing::error!("the save of the cache directory panicked");
+            false
+        })
+}
+
+/// A reload changes what of the refused copies of the flag set `default` is kept: a removed key, or a removed `flags`
+/// block, leaves the copy.
+fn follow_block(refused: &mut Vec<Arc<SetRecord>>, places: &ReloadedPlaces) {
+    *refused = places
+        .default_set
+        .as_ref()
+        .map_or_else(Vec::new, |block| block.under_block_keys(refused.iter()));
+}
+
+/// The next reload; never, once no reload can come.
+async fn reloaded(reload: &mut Option<watch::Receiver<ReloadedPlaces>>) {
+    if let Some(places) = reload
+        && places.changed().await.is_ok()
+    {
+        places.mark_changed();
+        return;
+    }
+    std::future::pending::<()>().await;
+}
+
 /// Save what is served after each change until the stop; the last state is written before this returns. The channels
 /// hold the newest value only, so a slow disk skips what was replaced meanwhile. `saved` is what was restored, so that
 /// the removal of the last flag set is written too (semaphore writes every changed generation, also an empty one). Beside
@@ -205,7 +236,10 @@ async fn run_writer(
     registry: Arc<Registry>,
     status: Arc<Status>,
     (mut saved, mut refused): (Vec<Arc<SetRecord>>, Vec<Arc<SetRecord>>),
-    mut stop: watch::Receiver<bool>,
+    (mut stop, mut reload): (
+        watch::Receiver<bool>,
+        Option<watch::Receiver<ReloadedPlaces>>,
+    ),
 ) {
     status.cache_in_use();
     let mut published = registry.subscribe();
@@ -217,6 +251,12 @@ async fn run_writer(
         let stopping = abandoned || *stop.borrow();
         published.mark_unchanged();
         passes.mark_unchanged();
+        // before the served sets are read: a reload is sent before the lanes follow it
+        if let Some(places) = &mut reload
+            && places.has_changed().unwrap_or(false)
+        {
+            follow_block(&mut refused, &places.borrow_and_update());
+        }
         // The invariant: the copy accepts no API key that the running relay refuses. So it is made of the served flag
         // sets and nothing else, and it does not wait until every source was read: a set that is removed, renamed, not
         // valid or without its claim leaves the copy although another source is unread. A source that is down takes
@@ -240,30 +280,26 @@ async fn run_writer(
         now.extend(refused.iter().cloned());
         // the stop writes the last state, whatever came before
         if now != saved && (stopping || !backoff.holds(&now, || holds_removed_key(&saved, &now))) {
-            // as every background task: a panic is told and the writer goes on (the next try may work)
-            let worked = AssertUnwindSafe(async { cache.save(&now).await })
-                .catch_unwind()
-                .await
-                .unwrap_or_else(|_| {
-                    tracing::error!("the save of the cache directory panicked");
-                    false
-                });
+            let worked = guarded_save(&mut *cache, &now).await;
             status.saved(worked);
             if worked {
                 saved = now;
                 backoff = Backoff::default();
             } else {
-                let too_large = cache.over_limit();
+                let mut hopeless = cache.over_limit();
                 // no try can save this content, so the copy is made smaller: a set that accepts what is refused now
                 // goes rather than stays
-                if too_large && holds_removed_key(&saved, &now) {
+                if hopeless && holds_removed_key(&saved, &now) {
                     let mut kept = saved.clone();
                     kept.retain(|old| !holds_removed_key(std::slice::from_ref(old), &now));
-                    if cache.save(&kept).await {
+                    if guarded_save(&mut *cache, &kept).await {
                         saved = kept;
+                    } else {
+                        // the smaller copy is what can still be saved, so it is tried again
+                        hopeless = false;
                     }
                 }
-                backoff.failed(now, too_large);
+                backoff.failed(now, hopeless);
             }
         }
         if stopping {
@@ -272,6 +308,7 @@ async fn run_writer(
         tokio::select! {
             changed = published.changed() => if changed.is_err() { return },
             changed = passes.changed() => if changed.is_err() { return } else { backoff.passed() },
+            () = reloaded(&mut reload) => {}
             stopped = stop.wait_for(|stopped| *stopped) => abandoned = stopped.is_err(),
         }
     }
@@ -289,8 +326,11 @@ impl dyn SnapshotCache {
         registry: Arc<Registry>,
         status: Arc<Status>,
         restored: (Vec<Arc<SetRecord>>, Vec<Arc<SetRecord>>),
-        stop: watch::Receiver<bool>,
+        watched: (
+            watch::Receiver<bool>,
+            Option<watch::Receiver<ReloadedPlaces>>,
+        ),
     ) {
-        run_writer(self, registry, status, restored, stop).await;
+        run_writer(self, registry, status, restored, watched).await;
     }
 }

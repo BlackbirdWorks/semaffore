@@ -131,17 +131,27 @@ impl DefaultSet {
     }
 
     /// The saved copies of the flag set `default` that are refused for their definition only, under the keys of the
-    /// block now. None is kept that was read under keys when the block has none.
+    /// block now.
     pub(crate) fn refused_copies(&self, records: &[Arc<SetRecord>]) -> Vec<Arc<SetRecord>> {
         let id = self.definition_id();
-        records
+        let refused = records
             .iter()
             .filter(|record| record.connection == BOOTSTRAP_CONNECTION)
-            .filter(|record| record.definition.as_deref() != Some(id.as_str()))
+            .filter(|record| record.definition.as_deref() != Some(id.as_str()));
+        self.under_block_keys(refused)
+    }
+
+    /// Refused copies under the keys of the block: none is kept that was read under keys when the block has none. A
+    /// public copy stays public, so that reverting the edit finds it again (it is restored under no other definition).
+    pub(crate) fn under_block_keys<'a>(
+        &self,
+        records: impl Iterator<Item = &'a Arc<SetRecord>>,
+    ) -> Vec<Arc<SetRecord>> {
+        records
             .filter(|record| !self.api_keys.is_empty() || record.api_keys.is_empty())
             .map(|record| {
                 let mut record = Arc::clone(record);
-                if record.api_keys != self.api_keys {
+                if !record.api_keys.is_empty() && record.api_keys != self.api_keys {
                     Arc::make_mut(&mut record)
                         .api_keys
                         .clone_from(&self.api_keys);
@@ -841,6 +851,8 @@ pub struct Loader {
     set_read: SetRead,
     /// The first flag set file of the last discovery that the source could not give.
     set_failure: Option<UnreadFiles>,
+    /// The flag set files that a flag set was served from when this discovery began.
+    served_from: BTreeSet<ObjectId>,
     /// `set_failure` of a place whose flag set files the source could give none of.
     unread_files: Option<UnreadFiles>,
     // the entry of each flag set file: what was served of it and what stays known
@@ -986,6 +998,7 @@ impl Loader {
             told_unread: Vec::new(),
             set_read: SetRead::Fine,
             set_failure: None,
+            served_from: BTreeSet::new(),
             unread_files: None,
             sets: Sets::default(),
             pending: Builds::default(),

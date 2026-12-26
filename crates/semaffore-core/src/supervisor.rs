@@ -745,10 +745,11 @@ pub async fn run_lanes(
     }
     // the writer of the cache directory runs beside the lanes in this task, so the one who joins the lanes joins it
     let (ended, writer_stop) = watch::channel(false);
+    let writer_reload = reload.clone();
     let writer = async {
         if let Some(cache) = cache {
             cache
-                .keep_saved(registry, status, restored, writer_stop)
+                .keep_saved(registry, status, restored, (writer_stop, writer_reload))
                 .await;
         }
     };
