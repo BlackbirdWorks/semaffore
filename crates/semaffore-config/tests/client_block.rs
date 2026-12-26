@@ -115,6 +115,18 @@ fn an_unknown_key_of_the_client_block_is_refused() {
             ),
         },
         Case {
+            name: "a misspelt option of the resolver",
+            block: "dialer: {resolver: {preferGoo: 'MARKER'}}",
+            want: Some(
+                "client.dialer.resolver.preferGoo: unknown key; the nearest names are preferGo, strictErrors",
+            ),
+        },
+        Case {
+            name: "an option of the resolver that YAML cannot carry",
+            block: "Dialer: {Resolver: {Dial: 'MARKER'}}",
+            want: Some("client.Dialer.Resolver.Dial: cannot be set from YAML (func)"),
+        },
+        Case {
             name: "a value written into the name",
             block: "maxFlushDelay:MARKER",
             want: Some(
@@ -128,7 +140,7 @@ fn an_unknown_key_of_the_client_block_is_refused() {
         },
         Case {
             name: "options that valkey-go has, under both spellings",
-            block: "MaxFlushDelay: 1ms, clientName: a, dialer: {KeepAlive: 5s, keepAliveConfig: {Idle: 5s}}",
+            block: "MaxFlushDelay: 1ms, clientName: a, dialer: {KeepAlive: 5s, keepAliveConfig: {Idle: 5s}, resolver: {PreferGo: true, strictErrors: true}}",
             want: None,
         },
     ];

@@ -85,8 +85,15 @@ const DIALER: &[Field] = &[
     Field("KeepAlive", "keepAlive", Set),
     Field("KeepAliveConfig", "keepAliveConfig", Nested(KEEP_ALIVE)),
     Field("LocalAddr", "localAddr", Unsettable("interface")),
-    Field("Resolver", "resolver", Set),
+    Field("Resolver", "resolver", Nested(RESOLVER)),
     Field("Timeout", "timeout", Elsewhere),
+];
+
+/// `net.Resolver`.
+const RESOLVER: &[Field] = &[
+    Field("Dial", "dial", Unsettable("func")),
+    Field("PreferGo", "preferGo", Set),
+    Field("StrictErrors", "strictErrors", Set),
 ];
 
 /// `net.KeepAliveConfig`.
