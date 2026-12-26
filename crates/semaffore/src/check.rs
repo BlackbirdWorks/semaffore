@@ -296,10 +296,13 @@ fn refused_and_ignored(told: &Finding, found: &[Finding]) -> bool {
         // the value of the key, or of a key below it
         // a topology key is followed by its reason in brackets
         let of_key = [format!(" {key}: "), format!(" {key}."), format!(" {key} (")];
+        // or of an item of its list, which refuses a client option as a whole; the items of another list, such as
+        // `flagFiles`, have faults of their own beside a key that is still ignored
+        let of_item = key.contains(".client.").then(|| format!(" {key}["));
         // the space in front: only the first broken rule of a refusal has `bootstrap file: ` before its path
         found.iter().any(|problem| {
             let line = format!(" {}", problem.text);
-            of_key.iter().any(|at| line.contains(at))
+            of_key.iter().chain(&of_item).any(|at| line.contains(at))
         })
     })
 }

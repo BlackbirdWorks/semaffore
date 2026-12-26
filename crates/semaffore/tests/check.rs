@@ -3708,7 +3708,7 @@ fn check_names_the_place_the_file_has() {
 /// Every key of one refusal is told as refused, and none of them as ignored too.
 #[test]
 fn check_tells_no_refused_key_as_ignored() {
-    let cases: [(&str, &str, &[&str]); 2] = [
+    let cases: [(&str, &str, &[&str]); 3] = [
         (
             "two refused keys",
             "{Password: x, Username: y}",
@@ -3718,6 +3718,11 @@ fn check_tells_no_refused_key_as_ignored() {
             "three refused keys",
             "{ReplicaOnly: true, Password: x, Dialer: {Timeout: 5s}}",
             &["ReplicaOnly", "Password", "Dialer"],
+        ),
+        (
+            "a wrong item of a list",
+            "{clientSetInfo: [1], clientTrackingOptions: [2]}",
+            &["clientSetInfo", "clientTrackingOptions"],
         ),
     ];
     let dir = tempfile::tempdir().unwrap();

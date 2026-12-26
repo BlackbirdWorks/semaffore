@@ -64,8 +64,12 @@ fn the_client_block_is_read_as_semaphore_reads_it() {
     let differences: Vec<String> = rows
         .iter()
         .filter_map(|row| {
-            let client = row.get("client")?.as_str()?;
-            let go = row.get("go")?.as_str()?;
+            let field = |name: &str| {
+                row.get(name)
+                    .and_then(Value::as_str)
+                    .unwrap_or_else(|| panic!("a row without the string `{name}`: {row}"))
+            };
+            let (client, go) = (field("client"), field("go"));
             let text = format!(
                 "version: 2\nconnections:\n  v: {{type: valkey, addresses: ['h:1'], client: {client}}}\n  f: {{type: file, path: .}}\nflagSets:\n  sources:\n    - {{connection: f, prefix: src/}}\n"
             );
