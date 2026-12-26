@@ -175,7 +175,20 @@ impl RuleFailureLog {
         admitted.then_some(left)
     }
 
-    /// The failures of each flag since the start.
+    /// Once all [`MAX_FLAG_SERIES`] series are taken, give back those of the flags that `served` no longer has.
+    pub(crate) fn forget_unserved(&self, served: impl Fn(&str, &str) -> bool) {
+        let mut window = self.window.lock().unwrap_or_else(PoisonError::into_inner);
+        if window.series < MAX_FLAG_SERIES {
+            return;
+        }
+        for (set, flags) in &mut window.flags {
+            flags.retain(|flag, _| served(set, flag));
+        }
+        window.flags.retain(|_, flags| !flags.is_empty());
+        window.series = window.flags.values().map(BTreeMap::len).sum();
+    }
+
+    /// The failures of each flag, since the start or since its series was given back.
     ///
     /// ```
     /// use semaffore_core::RuleFailureLog;
