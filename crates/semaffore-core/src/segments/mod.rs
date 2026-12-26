@@ -176,8 +176,8 @@ pub struct LookupSpec {
     pub shards: usize,
     /// Hold the whole set in memory when it fits in `max_entries` (semaphore default on; the set layout only).
     pub hold: bool,
-    /// The metadata key whose version drops the cached answers when it changes; `None` for a segment that declares a
-    /// version or has no cache.
+    /// The metadata key of the segment, always set by the build (semaphore `metaKeyOf`): the format and the writer's
+    /// settings are read from it. Its version drops the cached answers only when the definition declares no version.
     pub meta_key: Option<String>,
     /// The version key the definition declares (`version.key`); `None` for a segment that has none or has no cache. The
     /// relay reads it off the flag pass, every `interval`, and a changed value drops the cached answers.
@@ -385,8 +385,9 @@ pub struct SnapshotSpec {
     pub normalize: Normalize,
     /// Version rule.
     pub version: SnapshotVersion,
-    /// The metadata key that tells a change when the definition declares no version (rule [`SnapshotVersion::Always`]);
-    /// `None` when the definition declares one.
+    /// The metadata key of the segment, always set by the build (semaphore `metaKeyOf`): the format and the writer's
+    /// settings are read from it. Its version tells a change only when the definition declares none (rule
+    /// [`SnapshotVersion::Always`]).
     pub meta_key: Option<String>,
     /// How often the declared version key ([`SnapshotVersion::Key`]) is read (`version.interval`).
     pub interval: Duration,

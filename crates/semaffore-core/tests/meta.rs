@@ -131,21 +131,31 @@ async fn no_metadata_is_unmanaged_and_behaves_as_before() {
 
 #[tokio::test]
 async fn a_declared_version_wins_over_the_convention() {
+    use semaffore_core::VersionSource;
     struct Row {
         name: &'static str,
         yaml: &'static str,
+        // what `/info` says the version comes from: never the metadata
+        snapshots: Vec<VersionSource>,
+        lookups: Vec<VersionSource>,
     }
     let rows = [
         Row {
             name: "snapshot with version.key",
+            snapshots: vec![VersionSource::Key],
+            lookups: Vec::new(),
             yaml: "segments:\n  - {name: s, connection: v, mode: snapshot, version: {key: ver}}\n",
         },
         Row {
             name: "snapshot with version.value",
+            snapshots: vec![VersionSource::Unversioned],
+            lookups: Vec::new(),
             yaml: "segments:\n  - {name: s, connection: v, mode: snapshot, version: {value: '1'}}\n",
         },
         Row {
             name: "lookup with version.key",
+            snapshots: Vec::new(),
+            lookups: vec![VersionSource::Key],
             yaml: "segments:\n  - {name: s, connection: v, mode: lookup, version: {key: ver}}\n",
         },
     ];
@@ -165,15 +175,12 @@ async fn a_declared_version_wins_over_the_convention() {
             row.name
         );
         // `/info` does not call it the source of the version
-        assert!(
-            segments
-                .info()
-                .lookups
-                .iter()
-                .all(|state| !matches!(state.source, semaffore_core::VersionSource::Sdk { .. })),
-            "{}",
-            row.name
-        );
+        let info = segments.info();
+        let sources = |states: &[semaffore_core::SnapshotState]| -> Vec<VersionSource> {
+            states.iter().map(|state| state.source.clone()).collect()
+        };
+        assert_eq!(sources(&info.snapshots), row.snapshots, "{}", row.name);
+        assert_eq!(sources(&info.lookups), row.lookups, "{}", row.name);
         // and it is no version: a change of it alone drops nothing and pulls nothing
         store.put_set(SET, &["bob"]);
         store.put_meta(META, announced(2));
