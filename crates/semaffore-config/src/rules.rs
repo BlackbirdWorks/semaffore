@@ -114,6 +114,38 @@ pub fn strict_opt_string<'de, D: Deserializer<'de>>(
     deserializer.deserialize_any(Text)
 }
 
+/// semaphore `decode.go` `retiredStartupFail`: what is told of `startup: fail`, on a connection of any type.
+pub(crate) const STARTUP_FAIL: &str = "invalid value: startup: fail is gone: use startup: wait, which fails the start when the \
+     connection is not reachable inside startTimeout";
+
+/// `startup` of a valkey or redis connection: `wait`, `skip` or the empty text; `null` is unset.
+///
+/// # Errors
+/// The deserializer's error for any other value; `fail` is told as semaphore tells it.
+pub fn startup_mode<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<crate::bootstrap::Startup>, D::Error> {
+    struct Mode;
+    impl Visitor<'_> for Mode {
+        type Value = Option<crate::bootstrap::Startup>;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("`wait` or `skip`")
+        }
+        fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
+            match value {
+                "wait" => Ok(Some(crate::bootstrap::Startup::Wait)),
+                "skip" | "" => Ok(Some(crate::bootstrap::Startup::Skip)),
+                "fail" => Err(E::custom(STARTUP_FAIL)),
+                other => Err(E::unknown_variant(other, &["wait", "skip"])),
+            }
+        }
+        fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
+            Ok(None)
+        }
+    }
+    deserializer.deserialize_any(Mode)
+}
+
 /// `startup` of a connection that has no start-up check (`decode.go` `refuseKey`): only the text `skip` is taken, as it
 /// changes nothing; `null`, the empty text and every other value are refused.
 ///
@@ -136,9 +168,7 @@ pub fn skip_only<'de, D: Deserializer<'de>>(
                 "wait" => {
                     "unknown key: startup: wait is not supported for connections of this type: only valkey and redis connections take it"
                 }
-                "fail" => {
-                    "unknown key: startup: fail is not supported for connections of this type: only valkey and redis connections take it"
-                }
+                "fail" => STARTUP_FAIL,
                 _ => "invalid value, expected `skip`",
             }))
         }

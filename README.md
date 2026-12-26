@@ -428,6 +428,9 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 - semaphore also writes the line of the flags refused to in-process providers when a snapshot segment gets other
   members. This relay makes those forms when a provider asks, and writes the line after a change of the files only.
 - The log lines are those of `tracing-subscriber`, so their keys, levels and `text` format differ (see Logs).
+- The circuit breaker settings are a sub-object, `segments.resolver.default.breaker` (`enabled`, `failures`,
+  `cooldown`), in place of semaphore's `breakerFailures`, `breakerCooldown` and `noBreaker`. A file that uses one of the
+  old keys is refused, and the refusal names the replacement. Decided by the maintainer on 2026-12-26.
 - `droppedLogLines`, `flagSources.sources` of `/info` (`source`, `passes`, `failures`, `lastPass`, `lastErrorAt`, `lastError` of each
   configured place) and `flagSets[].file` (the flag set file, none for the set of the `flags` block) are additions of
   this relay.

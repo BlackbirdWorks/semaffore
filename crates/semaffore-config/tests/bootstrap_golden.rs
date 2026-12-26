@@ -50,9 +50,11 @@ fn mutate(doc: &mut Value, op: &str, path: &[Value], value: &Value) {
     }
 }
 
-/// semaphore's flat breaker keys and the keys of the `breaker` object that stand for them here: the one difference in
-/// key names between the two. A document of the corpus is rewritten with it before it is read, and the paths of a
-/// refusal are mapped back.
+/// semaphore's flat breaker keys and the keys of the `breaker` object that stand for them here. This is a recorded
+/// difference from semaphore (README "Known differences", decided by the maintainer on 2026-12-26): the flat keys are
+/// refused here. So that the rules of the values are still compared, a document of the corpus is rewritten with this
+/// table before it is read, and the paths of a refusal are mapped back. The refusal of the spelling semaphore takes is
+/// asserted by `the_flat_breaker_keys_that_semaphore_accepts_are_refused_here`.
 const BREAKER_KEYS: [(&str, &str); 3] = [
     ("breakerFailures", "failures"),
     ("breakerCooldown", "cooldown"),
@@ -97,9 +99,11 @@ fn go_key(path: String) -> String {
     path
 }
 
-fn document(base: &Value, row: &Value) -> Option<String> {
+/// The document of a row, as semaphore read it (`rewrite` false) or with its breaker keys [`renamed`].
+fn document(base: &Value, row: &Value, rewrite: bool) -> Option<String> {
     if let Some(text) = row.get("doc").and_then(Value::as_str) {
-        if let Ok(mut doc) = yaml_serde::from_str::<Value>(text)
+        if rewrite
+            && let Ok(mut doc) = yaml_serde::from_str::<Value>(text)
             && renamed(&mut doc)
         {
             return yaml_serde::to_string(&doc).ok();
@@ -125,7 +129,9 @@ fn document(base: &Value, row: &Value) -> Option<String> {
         }
         _ => {}
     }
-    renamed(&mut doc);
+    if rewrite {
+        renamed(&mut doc);
+    }
     yaml_serde::to_string(&doc).ok()
 }
 
@@ -214,7 +220,7 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
             let row: Value = yaml_serde::from_str(line).unwrap();
             let name = row["name"].as_str().unwrap();
             let go_accepts = row["go"].as_str() == Some("accept");
-            let doc = document(&base, &row).unwrap();
+            let doc = document(&base, &row, true).unwrap();
             let mut keys = Vec::new();
             let (rust_accepts, out_of_scope) = match semaffore_testhelpers::bootstrap(&doc) {
                 Ok(_) => (true, false),
@@ -292,6 +298,64 @@ fn the_bootstrap_loader_agrees_with_semaphore() {
         wrong_paths.len(),
         wrong_paths.join("\n")
     );
+}
+
+/// The recorded difference in key names, on the documents as semaphore read them: each one that sets a flat breaker key
+/// and that semaphore accepts is refused here, and the refusal names the replacement.
+#[test]
+fn the_flat_breaker_keys_that_semaphore_accepts_are_refused_here() {
+    let base: Value = yaml_serde::from_str(BASE).unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for line in ROWS
+        .lines()
+        .filter(|line| line.starts_with(r#"{"name":"set segments resolver default "#))
+    {
+        let row: Value = yaml_serde::from_str(line).unwrap();
+        let Some((key, new)) = BREAKER_KEYS.into_iter().find(|(key, _)| {
+            row["path"].as_sequence().and_then(|p| p.last()?.as_str()) == Some(*key)
+        }) else {
+            continue;
+        };
+        if row["go"].as_str() != Some("accept") {
+            continue;
+        }
+        let name = row["name"].as_str().unwrap();
+        let doc = document(&base, &row, false).unwrap();
+        let told = semaffore_testhelpers::bootstrap(&doc)
+            .err()
+            .map_or_else(String::new, |err| err.to_string());
+        let want = format!(
+            "segments.resolver.default.{key}: this key is removed: write segments.resolver.default.breaker.{new}"
+        );
+        assert!(told.contains(&want), "{name}: {told}");
+        seen.insert(key);
+    }
+    assert_eq!(seen, BREAKER_KEYS.map(|(key, _)| key).into());
+}
+
+/// semaphore `retiredStartupFail`: `startup: fail` is refused with the text semaphore tells, on a connection of each
+/// type with an adapter here.
+#[test]
+fn a_retired_startup_fail_is_told_as_semaphore_tells_it() {
+    let told = "invalid value: startup: fail is gone: use startup: wait, which fails the start when the connection is \
+                not reachable inside startTimeout";
+    for connection in [
+        "{type: valkey, addresses: [\"a:1\"], startup: fail}",
+        "{type: valkey, addresses: [&f \"fail\"], startup: *f}",
+        "{type: s3, bucket: b, region: eu-west-1, startup: fail}",
+        "{type: file, path: p, startup: fail}",
+    ] {
+        let text = format!(
+            "version: 2\nconnections:\n  control: {{type: file, path: flags}}\n  c: {connection}\nflagSets:\n  sources:\n    - {{connection: control, prefix: a/}}\n"
+        );
+        let err = semaffore_testhelpers::bootstrap(&text)
+            .err()
+            .map_or_else(String::new, |err| err.to_string());
+        assert!(
+            err.contains("connections.c") && err.contains(told),
+            "{connection}: {err}"
+        );
+    }
 }
 
 /// semaphore `isMergeKey`: `!!merge` on a key other than `<<` makes no merge key, so the bootstrap file is not refused

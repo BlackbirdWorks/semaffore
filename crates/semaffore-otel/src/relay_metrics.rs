@@ -498,7 +498,10 @@ fn events(meter: &Meter, registry: &Arc<Registry>) {
     meter
         .u64_observable_counter("semaffore.segment.unknown")
         .with_unit("{lookup}")
-        .with_description("Lookups that stayed unknown, by reason")
+        .with_description(
+            "Lookups of lookup segments left unknown by a failed lookup, by reason; not counted: a missing set under \
+             missingKey unknown, and snapshot segments",
+        )
         .with_callback(move |observer| {
             for (connection, counts) in segment_counts(&read) {
                 for (reason, count) in counts.unknown().filter(|(_, count)| *count > 0) {

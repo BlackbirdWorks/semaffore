@@ -539,7 +539,7 @@ fn rig() -> Rig {
     };
     metrics.observe_lookups(&states);
     let body = semaffore_testhelpers::segments_file(
-        "segments:\n  - {name: look, connection: v, mode: lookup}\n",
+        "segments:\n  - {name: look, connection: v, mode: lookup}\n  - {name: gone, connection: v, mode: lookup, missingKey: unknown}\n  - {name: snap, connection: v, mode: snapshot}\n",
     );
     let doc = semaffore_testhelpers::segments_document(&body).unwrap();
     let segments = Arc::new(setup.build(&doc.segments));
@@ -607,6 +607,12 @@ async fn the_events_of_the_lookups_are_counted_and_timed() {
     ask("a").await;
     let ok = "semaffore.segment.lookup.duration ok,v";
     assert_eq!(events(), expect(&[(ok, 1)]), "one call, one hit");
+    // semaphore counts neither as unknown: a set that is missing under missingKey unknown, and a snapshot segment that
+    // was never loaded
+    segments
+        .prefetch_traced(&[("gone", "a"), ("snap", "a")], &Trace::off())
+        .await;
+    assert_eq!(events(), expect(&[(ok, 2)]), "missing and never loaded");
     store.set_slow(true);
     ask("b").await;
     let want_timeout = [
@@ -632,7 +638,7 @@ async fn the_events_of_the_lookups_are_counted_and_timed() {
     clock.advance(Duration::from_secs(10));
     ask("h").await;
     let closed = [
-        (ok, 2),
+        (ok, 3),
         ("semaffore.segment.breaker.transitions half_open,v", 1),
         ("semaffore.segment.breaker.transitions closed,v", 1),
     ];

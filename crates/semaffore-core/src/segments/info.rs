@@ -386,7 +386,8 @@ pub struct ConnectionCounts {
 }
 
 impl ConnectionCounts {
-    /// Lookups left unknown, by the reason (semaphore `semaphore_segment_unknown_total`).
+    /// Lookups left unknown, by the reason (semaphore `semaphore_segment_unknown_total`). As there, a set that is missing
+    /// under `missingKey` `unknown` and a snapshot segment are not counted.
     pub fn unknown(&self) -> impl Iterator<Item = (&'static str, u64)> {
         UNKNOWN_REASONS.into_iter().zip(self.unknown)
     }
