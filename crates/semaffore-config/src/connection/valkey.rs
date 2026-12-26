@@ -73,6 +73,30 @@ pub struct ValkeyConnection {
     pub force_single_client: bool,
 }
 
+/// The options of valkey-go that semaphore refuses in a `client` block because the connection has a setting of its own
+/// for them, the credentials first, each with semaphore's reason (`valkeydial.ClientPolicy`).
+const OWN_SETTINGS: [(&str, &str); 11] = [
+    ("Username", "use username"),
+    ("Password", SECRET_INLINE),
+    ("AuthCredentialsFn", SECRET_INLINE),
+    ("TLSConfig", "use tls"),
+    ("DisableRetry", "use retry"),
+    (
+        "RetryDelay",
+        "the relay bounds the retry of a server that is loading",
+    ),
+    (
+        "DisableCache",
+        "the relay presets it: it reads the server state, never a cached value",
+    ),
+    ("AlwaysPipelining", "use pipelining"),
+    ("BlockingPipeline", "use blockingPipeline"),
+    ("ConnWriteTimeout", "use timeouts.io"),
+    ("Dialer.Timeout", "use timeouts.connect"),
+];
+
+const SECRET_INLINE: &str = "a secret is never written inline: use password (a secret reference)";
+
 /// Is the key of a Valkey `client` block one about the topology: the cluster options of valkey-go, and the options that
 /// semaphore refuses there because they change which node is asked? valkey-go takes each under its name or the name
 /// with a small first letter.
@@ -153,6 +177,17 @@ impl ValkeyConnection {
             refused.push(ConfigError::not_supported(format!(
                 "connections.{name}.client.{key} (the GLIDE client finds and follows the topology itself)"
             )));
+        }
+        for key in self.client.keys() {
+            if let Some((_, reason)) = OWN_SETTINGS
+                .iter()
+                .find(|(option, _)| option.eq_ignore_ascii_case(key))
+            {
+                errs.push(ConfigError::invalid(
+                    format!("connections.{name}.client.{key}"),
+                    *reason,
+                ));
+            }
         }
         if self.addresses.is_empty() && self.sentinel.is_none() {
             errs.push(ConfigError::invalid(
