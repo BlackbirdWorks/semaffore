@@ -35,10 +35,14 @@ async fn rig(store: &Arc<MemoryStore>) -> Rig {
 }
 
 async fn rig_with(store: &Arc<MemoryStore>, flags: &str) -> Rig {
+    rig_of(store, flags, SEGMENTS).await
+}
+
+async fn rig_of(store: &Arc<MemoryStore>, flags: &str, segments: &str) -> Rig {
     let files = [
         ("flagsets/s.yaml", SET.to_owned()),
         ("flags.yaml", flags.to_owned()),
-        ("segs.yaml", SEGMENTS.to_owned()),
+        ("segs.yaml", segments.to_owned()),
     ];
     let mut prepared = Rig::prepare(&files, "").await;
     let mut stores: BTreeMap<String, Arc<dyn Store>> = BTreeMap::default();
@@ -368,6 +372,48 @@ async fn a_flag_with_a_dynamic_segment_is_never_cacheable() {
         );
         if flag == "short-and" {
             assert_eq!(item["metadata"], want, "{flag}: {item}");
+        }
+    }
+}
+
+/// `company.id` behind a plain `company` is a missing subject for a static, a lookup and a snapshot segment: the rest
+/// of the rule decides (semaphore `rules/parser/compiled.go`).
+#[tokio::test]
+async fn a_segment_term_behind_a_value_that_is_not_an_object_is_not_a_member() {
+    let segments = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: staff, members: [carol]}\n  - {name: beta, connection: mem, mode: lookup}\n  - {name: snap, connection: mem}\n";
+    let flags: String = ["staff", "beta", "snap"]
+        .into_iter()
+        .map(|name| {
+            format!(
+                "{name}-or:
+  variations: {{a: A, b: B}}
+  targeting:
+    - {{query: 'company.id in segment(\"{name}\") or plan eq \"pro\"', variation: a}}
+  defaultRule: {{variation: b}}
+{name}-not:
+  variations: {{a: A, b: B}}
+  targeting:
+    - {{query: '{{\"!\":[{{\"inSegment\":[{{\"var\":\"company.id\"}},\"{name}\"]}}]}}', variation: a}}
+  defaultRule: {{variation: b}}
+"
+            )
+        })
+        .collect();
+    let store = Arc::new(MemoryStore::new());
+    store.put_set(
+        &default_key("", "snap", semaffore_config::Layout::Set),
+        &["acme"],
+    );
+    let rig = Box::pin(rig_of(&store, &flags, segments)).await;
+    for name in ["staff", "beta", "snap"] {
+        for flag in [format!("{name}-or"), format!("{name}-not")] {
+            let got = single(
+                &rig,
+                &flag,
+                json!({"targetingKey": "u", "plan": "pro", "company": "acme"}),
+            )
+            .await;
+            assert_eq!(got["variant"], "a", "{flag}: {got}");
         }
     }
 }
