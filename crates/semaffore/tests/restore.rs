@@ -136,6 +136,10 @@ struct Cache(
     Arc<Mutex<Vec<Arc<SetRecord>>>>,
     Arc<watch::Sender<usize>>,
     Arc<AtomicUsize>,
+    /// The largest content that can be saved, in bytes of the files; 0 for any.
+    Arc<AtomicUsize>,
+    /// The last save failed for that limit.
+    bool,
 );
 
 impl SnapshotCache for Cache {
@@ -149,10 +153,20 @@ impl SnapshotCache for Cache {
                 self.1.send_modify(|left| *left = left.saturating_sub(1));
                 return false;
             }
+            let limit = self.3.load(Ordering::Relaxed);
+            let bodies = sets.iter().flat_map(|set| &set.objects);
+            self.4 = limit > 0 && bodies.map(|file| file.body.len()).sum::<usize>() > limit;
+            if self.4 {
+                return false;
+            }
             *lock(&self.0) = sets.to_vec();
             self.2.fetch_add(1, Ordering::Relaxed);
             true
         })
+    }
+
+    fn over_limit(&self) -> bool {
+        self.4
     }
 }
 
@@ -1177,6 +1191,25 @@ async fn a_copy_refused_for_its_definition_stays_until_a_pass_serves_default() {
     assert_eq!(typo.saved, ["a", "default"], "mistyped: saved");
     let reverted = look(&files, &cache, "d/g.yaml").await;
     assert_eq!(reverted.served, ["a:1", "default:1"], "reverted: served");
+}
+
+/// New content that is too large for the cache directory cannot replace the copy: a copy that holds a removed key
+/// goes rather than stays.
+#[tokio::test]
+async fn a_removed_key_does_not_stay_in_a_copy_that_cannot_be_replaced() {
+    let (files, cache) = source(false);
+    run(&files, &cache, "").await;
+    assert_eq!(saved_keys(&cache), ["set-a"], "the first copy");
+
+    cache.3.store(FLAG.len(), Ordering::Relaxed);
+    lock(&files.files).insert(
+        "one/a.yaml".to_owned(),
+        "apiKeys: [set-new]\nflags:\n  - key: f.yaml\n".to_owned(),
+    );
+    lock(&files.files).insert("f.yaml".to_owned(), format!("{FLAG}# over the limit\n"));
+    let looked = look(&files, &cache, "").await;
+    assert_eq!(seen(&looked).1, ["set-new"], "live");
+    assert_eq!(saved_keys(&cache), Vec::<String>::new(), "the copy");
 }
 
 #[tokio::test]

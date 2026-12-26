@@ -265,7 +265,17 @@ async fn run_writer(
                 saved = now;
                 backoff = Backoff::default();
             } else {
-                backoff.failed(now, cache.over_limit());
+                let too_large = cache.over_limit();
+                // no try can save this content, so the copy is made smaller: a set that accepts what is refused now
+                // goes rather than stays
+                if too_large && holds_removed_key(&saved, &now) {
+                    let mut kept = saved.clone();
+                    kept.retain(|old| !holds_removed_key(std::slice::from_ref(old), &now));
+                    if cache.save(&kept).await {
+                        saved = kept;
+                    }
+                }
+                backoff.failed(now, too_large);
             }
         }
         if stopping {
