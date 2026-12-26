@@ -11,6 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use base64::Engine as _;
@@ -269,6 +270,9 @@ struct Scalar {
 }
 
 type Id = usize;
+
+/// For each flag asked about, [`Tree::nulls_before`] of it.
+pub(super) type NullCounts = HashMap<Id, Vec<usize>>;
 
 /// A key, its value node, and whether the value is read through an alias.
 /// A key's text, its value node, whether the value is read through an alias, and the key node (for the path).
@@ -1860,7 +1864,12 @@ impl Tree {
 
     /// `path` of a value below a flag, its place in a list counted as the findings of the flag check count it: without
     /// the null items before it.
-    pub(super) fn without_null_items(&self, path: &str, flags: &BTreeMap<&str, Id>) -> String {
+    pub(super) fn without_null_items(
+        &self,
+        path: &str,
+        flags: &BTreeMap<&str, Id>,
+        counts: &mut NullCounts,
+    ) -> String {
         // a flag name may hold dots: the longest one that starts the path is its flag
         let dots = path.rmatch_indices('.').map(|(at, _)| path.split_at(at));
         let found = dots
@@ -1873,19 +1882,29 @@ impl Tree {
                 }
                 let (at, tail) = rest.split_once(']')?;
                 let at: usize = at.parse().ok()?;
-                let entries = self.entries(flag, Keys::Scalars, 0, false).ok()?;
-                let (_, value, ..) = entries.into_iter().find(|entry| entry.0 == list)?;
-                let Some(Node::Seq(items, _)) = self.nodes.get(self.target(value)) else {
-                    return None;
-                };
-                let nulls = items
-                    .iter()
-                    .take(at)
-                    .filter(|item| self.is_null(self.target(**item)))
-                    .count();
+                let before = counts
+                    .entry(flag)
+                    .or_insert_with(|| self.nulls_before(flag));
+                let nulls = before.get(at).or(before.last()).copied()?;
                 Some(format!("{name}.{list}[{}]{tail}", at.saturating_sub(nulls)))
             });
         found.unwrap_or_else(|| path.to_owned())
+    }
+
+    /// How many null items the rules of `flag` have before each place, and before the end; empty without a list.
+    fn nulls_before(&self, flag: Id) -> Vec<usize> {
+        let entries = self.entries(flag, Keys::Scalars, 0, false).ok();
+        let list = entries.and_then(|entries| entries.into_iter().find(|entry| entry.0 == RULES));
+        let Some(Node::Seq(items, _)) =
+            list.and_then(|(_, value, ..)| self.nodes.get(self.target(value)))
+        else {
+            return Vec::new();
+        };
+        let nulls = items.iter().scan(0_usize, |count, item| {
+            *count = count.saturating_add(usize::from(self.is_null(self.target(*item))));
+            Some(*count)
+        });
+        std::iter::once(0).chain(nulls).collect()
     }
 
     /// `path` of a finding below the flag `name`, whose place in a list leaves the null items out, with the place the

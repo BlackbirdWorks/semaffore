@@ -437,9 +437,11 @@ impl Flags {
         };
         tree.drop_repeated();
         let flags = tree.root_values();
+        // each list is counted once, however many of its places are asked for
+        let mut counts = yamltree::NullCounts::default();
         paths
             .into_iter()
-            .map(|path| tree.without_null_items(&path, &flags))
+            .map(|path| tree.without_null_items(&path, &flags, &mut counts))
             .collect()
     }
 
