@@ -538,15 +538,33 @@ impl<S> MainService<S> {
 
 /// The line of a routed request: written with the answer, or, when the request is dropped with no answer (the client
 /// went away), at the debug level.
-struct Pending {
+struct Pending<C: Clocked> {
     line: Option<Line>,
-    clock: Arc<dyn Elapsed>,
+    held: C,
 }
 
-impl Drop for Pending {
+/// What a [`Pending`] line reads the clock from. A request of the main port holds the server's shared state already: a
+/// count of the clock of its own would be a second write of every request to memory that all requests share.
+trait Clocked {
+    fn clock(&self) -> &dyn Elapsed;
+}
+
+impl Clocked for Arc<Shared> {
+    fn clock(&self) -> &dyn Elapsed {
+        self.clock.as_ref()
+    }
+}
+
+impl Clocked for Arc<dyn Elapsed> {
+    fn clock(&self) -> &dyn Elapsed {
+        self.as_ref()
+    }
+}
+
+impl<C: Clocked> Drop for Pending<C> {
     fn drop(&mut self) {
         if let Some(line) = self.line.take() {
-            line.write(self.clock.elapsed(), Line::CLIENT_CLOSED, 0, None);
+            line.write(self.held.clock().elapsed(), Line::CLIENT_CLOSED, 0, None);
         }
     }
 }
@@ -554,6 +572,10 @@ impl Drop for Pending {
 /// Write the access log line of an answer.
 fn told(line: &Line, clock: &dyn Elapsed, response: &Response) {
     let status = response.status();
+    // below 400 the line is of the debug level: with that off, nothing is read for a line that is not written
+    if status.as_u16() < 400 && !Line::detailed() {
+        return;
+    }
     let error = if response.extensions().get::<Panicked>().is_some() {
         Some("panic recovered")
     } else {
@@ -677,9 +699,8 @@ where
         };
         let mut pending = Pending {
             line,
-            clock: Arc::clone(&shared.clock),
+            held: Arc::clone(shared),
         };
-        let shared = Arc::clone(shared);
         let answered = async move {
             let mut response = match future {
                 Some(future) => match AssertUnwindSafe(future).catch_unwind().await {
@@ -689,9 +710,11 @@ where
                 },
                 None => panic_response(),
             };
-            shared.finish(&mut response, &cors, health, unread_body);
+            pending
+                .held
+                .finish(&mut response, &cors, health, unread_body);
             if let Some(line) = pending.line.take() {
-                told(&line, shared.clock.as_ref(), &response);
+                told(&line, pending.held.clock(), &response);
             }
             Ok(response)
         };
@@ -1186,11 +1209,11 @@ async fn ops_access_layer(
     let line = Line::of(&request, clock.elapsed(), Port::Ops);
     let mut pending = Pending {
         line: Some(line),
-        clock,
+        held: clock,
     };
     let response = next.run(request).await;
     if let Some(line) = pending.line.take() {
-        told(&line, pending.clock.as_ref(), &response);
+        told(&line, pending.held.clock(), &response);
     }
     response
 }
