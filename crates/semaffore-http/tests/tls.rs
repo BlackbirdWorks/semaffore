@@ -14,8 +14,14 @@ mod rows {
     use axum::extract::ConnectInfo;
     use axum::routing::get;
     use jiff::Timestamp;
+    use rustls::crypto::aws_lc_rs::{self, cipher_suite as suite, kx_group as group};
+    use rustls::crypto::{CryptoProvider, SupportedKxGroup};
     use rustls::pki_types::pem::PemObject;
     use rustls::pki_types::{CertificateDer, ServerName};
+    use rustls::version::{TLS12, TLS13};
+    use rustls::{
+        CipherSuite, HandshakeKind, NamedGroup, SupportedCipherSuite, SupportedProtocolVersion,
+    };
     use semaffore_eval::Clock;
     use semaffore_http::{
         CertRegistry, CertSource, Identity, PairFault, Redacted, SelfSignedSpec, TlsError,
@@ -253,13 +259,12 @@ mod rows {
         for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
             roots.add(cert.expect("ca")).expect("root");
         }
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let config =
+            rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+                .with_safe_default_protocol_versions()
+                .expect("versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         tokio_rustls::TlsConnector::from(Arc::new(config))
     }
 
@@ -953,13 +958,12 @@ mod rows {
         for cert in CertificateDer::pem_slice_iter(authority.pem.as_bytes()) {
             roots.add(cert.expect("ca")).expect("root");
         }
-        let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
+        let config =
+            rustls::ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+                .with_safe_default_protocol_versions()
+                .expect("versions")
+                .with_root_certificates(roots)
+                .with_no_client_auth();
         let tcp = TcpStream::connect(running.address).await.expect("connect");
         let mut open = tokio_rustls::TlsConnector::from(Arc::new(config))
             .connect(ServerName::try_from("localhost").expect("name"), tcp)
@@ -1454,5 +1458,212 @@ mod rows {
             read.len()
         );
         served.abort();
+    }
+
+    /// What one handshake negotiated.
+    #[derive(Debug, PartialEq)]
+    struct Negotiated {
+        suite: CipherSuite,
+        group: NamedGroup,
+        kind: HandshakeKind,
+    }
+
+    /// A client with this offer, in this order. It sends a key share for its first group (for a hybrid, also for
+    /// the classical part when the client offers that group too).
+    fn offering(
+        ca_pem: &str,
+        version: &'static SupportedProtocolVersion,
+        suites: Vec<SupportedCipherSuite>,
+        groups: Vec<&'static dyn SupportedKxGroup>,
+    ) -> rustls::ClientConfig {
+        let mut roots = rustls::RootCertStore::empty();
+        for cert in CertificateDer::pem_slice_iter(ca_pem.as_bytes()) {
+            roots.add(cert.expect("ca")).expect("root");
+        }
+        let provider = CryptoProvider {
+            cipher_suites: suites,
+            kx_groups: groups,
+            ..aws_lc_rs::default_provider()
+        };
+        rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_protocol_versions(&[version])
+            .expect("versions")
+            .with_root_certificates(roots)
+            .with_no_client_auth()
+    }
+
+    /// One handshake and one request (the client reads the tickets on the way).
+    async fn negotiated(address: SocketAddr, config: rustls::ClientConfig) -> Negotiated {
+        let connector = tokio_rustls::TlsConnector::from(Arc::new(config));
+        let tcp = TcpStream::connect(address).await.expect("connect");
+        let name = ServerName::try_from("localhost").expect("name");
+        let mut tls = connector.connect(name, tcp).await.expect("handshake");
+        tls.write_all(b"GET /ping HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await
+            .expect("write");
+        let mut answer = String::new();
+        tls.read_to_string(&mut answer).await.expect("read");
+        assert!(answer.ends_with("pong"), "{answer}");
+        let session = tls.get_ref().1;
+        Negotiated {
+            suite: session.negotiated_cipher_suite().expect("suite").suite(),
+            group: session
+                .negotiated_key_exchange_group()
+                .map_or(NamedGroup::Unknown(0), SupportedKxGroup::name),
+            kind: session.handshake_kind().expect("kind"),
+        }
+    }
+
+    /// One offer of a client, and what Go's `crypto/tls` (1.27) picks for it on an x86-64 or arm64 machine with AES
+    /// instructions.
+    struct Hello {
+        name: &'static str,
+        suites: Vec<SupportedCipherSuite>,
+        groups: Vec<&'static dyn SupportedKxGroup>,
+        want: (CipherSuite, NamedGroup),
+    }
+
+    async fn check(version: &'static SupportedProtocolVersion, cases: Vec<Hello>) {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        let running = start(settings(files.source(), false, false), BOUND, clock(), None).await;
+        let mut wrong = Vec::new();
+        for case in cases {
+            let client = offering(&authority.pem, version, case.suites, case.groups);
+            let got = negotiated(running.address, client).await;
+            let (suite, group) = case.want;
+            // no case needs a second hello
+            let want = Negotiated {
+                suite,
+                group,
+                kind: HandshakeKind::Full,
+            };
+            if got != want {
+                wrong.push(format!("{}: {got:?}, want {want:?}", case.name));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        running.stop().await;
+    }
+
+    #[tokio::test]
+    async fn a_tls13_handshake_negotiates_what_go_would() {
+        const AES128: CipherSuite = CipherSuite::TLS13_AES_128_GCM_SHA256;
+        const CHACHA: CipherSuite = CipherSuite::TLS13_CHACHA20_POLY1305_SHA256;
+        let aes_first = vec![
+            suite::TLS13_AES_256_GCM_SHA384,
+            suite::TLS13_CHACHA20_POLY1305_SHA256,
+            suite::TLS13_AES_128_GCM_SHA256,
+        ];
+        let chacha_first = vec![
+            suite::TLS13_CHACHA20_POLY1305_SHA256,
+            suite::TLS13_AES_128_GCM_SHA256,
+        ];
+        let cases = vec![
+            Hello {
+                name: "AES-256 first, X25519 first",
+                suites: aes_first.clone(),
+                groups: vec![group::X25519, group::SECP256R1, group::SECP384R1],
+                want: (AES128, NamedGroup::X25519),
+            },
+            Hello {
+                name: "ChaCha20 first",
+                suites: chacha_first,
+                groups: vec![group::X25519],
+                want: (CHACHA, NamedGroup::X25519),
+            },
+            Hello {
+                name: "the share is for P-384: no retry",
+                suites: aes_first.clone(),
+                groups: vec![group::SECP384R1, group::X25519],
+                want: (AES128, NamedGroup::secp384r1),
+            },
+            Hello {
+                name: "P-256 first",
+                suites: aes_first.clone(),
+                groups: vec![group::SECP256R1, group::X25519, group::SECP384R1],
+                want: (AES128, NamedGroup::secp256r1),
+            },
+            Hello {
+                name: "P-384 alone",
+                suites: aes_first.clone(),
+                groups: vec![group::SECP384R1],
+                want: (AES128, NamedGroup::secp384r1),
+            },
+            Hello {
+                name: "a hybrid comes first, whatever the order of the client",
+                suites: aes_first.clone(),
+                groups: vec![group::X25519, group::SECP256R1MLKEM768],
+                want: (AES128, NamedGroup::secp256r1MLKEM768),
+            },
+            Hello {
+                name: "X25519MLKEM768",
+                suites: aes_first,
+                groups: vec![group::X25519MLKEM768, group::X25519],
+                want: (AES128, NamedGroup::X25519MLKEM768),
+            },
+        ];
+        check(&TLS13, cases).await;
+    }
+
+    #[tokio::test]
+    async fn a_tls12_handshake_negotiates_what_go_would() {
+        const AES128: CipherSuite = CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256;
+        const CHACHA: CipherSuite = CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256;
+        let aes_first = vec![
+            suite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
+            suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+            suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+        ];
+        let chacha_first = vec![
+            suite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256,
+            suite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256,
+        ];
+        let cases = vec![
+            Hello {
+                name: "AES-256 first",
+                suites: aes_first.clone(),
+                groups: vec![group::X25519, group::SECP384R1],
+                want: (AES128, NamedGroup::X25519),
+            },
+            Hello {
+                name: "ChaCha20 first",
+                suites: chacha_first,
+                groups: vec![group::SECP256R1, group::SECP384R1],
+                want: (CHACHA, NamedGroup::secp256r1),
+            },
+            Hello {
+                name: "P-384 alone",
+                suites: aes_first,
+                groups: vec![group::SECP384R1],
+                want: (AES128, NamedGroup::secp384r1),
+            },
+        ];
+        check(&TLS12, cases).await;
+    }
+
+    #[tokio::test]
+    async fn a_client_that_comes_back_resumes_its_session() {
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        let running = start(settings(files.source(), false, false), BOUND, clock(), None).await;
+        for version in [&TLS13, &TLS12] {
+            let client = offering(
+                &authority.pem,
+                version,
+                aws_lc_rs::ALL_CIPHER_SUITES.to_vec(),
+                vec![group::X25519, group::SECP384R1],
+            );
+            let first = negotiated(running.address, client.clone()).await;
+            let second = negotiated(running.address, client).await;
+            assert_eq!(
+                (first.kind, second.kind),
+                (HandshakeKind::Full, HandshakeKind::Resumed),
+                "{version:?}"
+            );
+        }
+        running.stop().await;
     }
 }
