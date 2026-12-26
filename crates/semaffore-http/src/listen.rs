@@ -758,7 +758,8 @@ pub struct Streamed;
 /// is reset. An answer that writes freely ends through its body. semaphore does the same with a write deadline in the
 /// past, when the access of a caller ends.
 ///
-/// The listener makes the future it waits on with [`CutWrite::signal`]. It is polled only while a write waits, and is
+/// The listener makes the future it waits on with [`CutWrite::signal`]. It is polled only while a write waits, or a frame
+/// over HTTP/1.1 has not left yet, and is
 /// kept until the connection moves on: it should hold nothing that has to be given back when the answer ends.
 ///
 /// ```
@@ -1965,6 +1966,11 @@ impl<S: AsyncWrite + Socket + Unpin> AsyncWrite for Guarded<S> {
         self.register_writer(cx);
         if let Err(error) = self.check_write() {
             return Poll::Ready(Err(error));
+        }
+        // HTTP/1.1: a frame of a stream that is still waiting when access has ended does not leave, though the socket
+        // may have room again; in Go every write after the deadline of the revocation fails
+        if self.requests.unflushed.load(Ordering::Acquire) && self.poll_cut_write(cx) {
+            return Poll::Ready(Err(std::io::ErrorKind::ConnectionAborted.into()));
         }
         let written = Pin::new(&mut self.inner).poll_write(cx, data);
         self.within_write(cx, written)

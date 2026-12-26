@@ -1,13 +1,19 @@
 //! The change stream over SSE, through the router: frames, resume, rights and the drain. The rows of semaphore
 //! `resume_test.go`, `sse_newest_test.go` and `keys_test.go`.
 
+use std::convert::Infallible;
+use std::io::Read as _;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::task::Poll;
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::{Body, BodyDataStream};
 use axum::extract::Request;
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
+use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use futures_util::FutureExt as _;
@@ -16,10 +22,13 @@ use semaffore_config::ApiKey;
 use semaffore_core::{FlagSetState, Monotonic, Registry, Snapshot, Status};
 use semaffore_http::{AppState, Settings, route_template, router};
 use semaffore_http::{CutWrite, DEFAULT_DRAIN, ListenLimits, WS_PATH, serve_any};
-use semaffore_http::{SSE_PATH, SseSettings};
+use semaffore_http::{SSE_PATH, SseSettings, Streamed};
 use semaffore_stream::hub::{Hub, config_of};
 use semaffore_stream::limiter::{Caps, Limiter};
 use semaffore_testhelpers::FixedClock;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpSocket;
+use tokio::sync::Notify;
 use tower::ServiceExt as _;
 
 const KEY_A_B64: &str = "c3RyZWFtLWtleS1h";
@@ -647,4 +656,90 @@ async fn a_stream_that_ends_before_its_first_frames_is_counted() {
         drop(body);
         assert_eq!(rig.hub.start_failures(), case.want, "{}", case.name);
     }
+}
+
+/// A write that waits is not taken up again once access has ended: the frame the server library holds does not leave
+/// when the client makes room, as with the write deadline in the past of semaphore. The signal of the cut wakes nobody,
+/// so only the writable socket brings the connection back, as when both happen at once. The buffers are small, and
+/// each frame ends in the one `!` of it.
+#[tokio::test]
+async fn a_waiting_frame_does_not_leave_when_the_socket_frees_after_access_ended() {
+    let pulled = Arc::new(AtomicUsize::new(0));
+    let revoked = Arc::new(AtomicBool::new(false));
+    let waiting = Arc::new(Notify::new());
+    let route = {
+        let (pulled, revoked, waiting) = (pulled.clone(), revoked.clone(), waiting.clone());
+        get(move || {
+            let pulled = pulled.clone();
+            let (revoked, waiting) = (revoked.clone(), waiting.clone());
+            async move {
+                let frames = futures_util::stream::repeat_with(move || {
+                    pulled.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, Infallible>(format!("{}!", "x".repeat(1023)))
+                });
+                let cut = CutWrite::new(move || {
+                    let (revoked, waiting) = (revoked.clone(), waiting.clone());
+                    std::future::poll_fn(move |_| {
+                        if revoked.load(Ordering::SeqCst) {
+                            return Poll::Ready(());
+                        }
+                        waiting.notify_one();
+                        Poll::Pending
+                    })
+                });
+                let mut response = Response::new(Body::from_stream(frames));
+                response.extensions_mut().insert(Streamed);
+                response.extensions_mut().insert(cut);
+                response
+            }
+        })
+    };
+    let socket = TcpSocket::new_v4().expect("socket");
+    socket.set_send_buffer_size(4096).expect("send buffer");
+    socket
+        .bind("127.0.0.1:0".parse().expect("address"))
+        .expect("bind");
+    let listener = socket.listen(1).expect("listen");
+    let address = listener.local_addr().expect("address");
+    let mut limits = ListenLimits::api(true, DEFAULT_DRAIN).with_streams();
+    // the write is not to be ended by its limit
+    limits.stream_write = Some(DUE * 60);
+    let served = tokio::spawn(serve_any(
+        listener,
+        Router::new().route("/", route),
+        None,
+        limits,
+        std::future::pending(),
+    ));
+    let socket = TcpSocket::new_v4().expect("socket");
+    socket.set_recv_buffer_size(4096).expect("receive buffer");
+    let mut client = socket.connect(address).await.expect("connect");
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+        .await
+        .expect("request");
+    tokio::time::timeout(DUE, waiting.notified())
+        .await
+        .expect("a write that waits");
+    let handed = pulled.load(Ordering::SeqCst);
+    revoked.store(true, Ordering::SeqCst);
+
+    // room is made while the server cannot run
+    let mut client = client.into_std().expect("std");
+    let mut read = Vec::new();
+    let mut chunk = [0; 4096];
+    while let Ok(n @ 1..) = client.read(&mut chunk) {
+        read.extend_from_slice(chunk.get(..n).unwrap_or_default());
+    }
+    let mut client = tokio::net::TcpStream::from_std(client).expect("tokio");
+    // the end may be a reset
+    while let Ok(n @ 1..) = tokio::time::timeout(DUE, client.read(&mut chunk))
+        .await
+        .expect("an end")
+    {
+        read.extend_from_slice(chunk.get(..n).unwrap_or_default());
+    }
+    let whole = read.iter().filter(|byte| **byte == b'!').count();
+    assert!(whole < handed, "{whole} frames of {handed} arrived");
+    served.abort();
 }
