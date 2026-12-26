@@ -3004,3 +3004,104 @@ async fn a_restored_default_flag_set_is_not_told_as_refused_for_the_other_copies
     let told = "was read under other sources or segments";
     assert_eq!(logs.lines_with(told), 0, "{}", logs.text());
 }
+
+/// A copy whose saves fail while `failing` is set; it counts the saves that were tried.
+struct Switched {
+    saves: Arc<AtomicUsize>,
+    failing: Arc<AtomicBool>,
+}
+
+impl SnapshotCache for Switched {
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+        Box::pin(async { Vec::new() })
+    }
+
+    fn save<'a>(&'a mut self, _: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            self.saves.fetch_add(1, Ordering::SeqCst);
+            !self.failing.load(Ordering::SeqCst)
+        })
+    }
+}
+
+/// While the copy on disk accepts a key that the relay refuses, a failing save is tried at every pass; other content
+/// that keeps failing is tried less often.
+#[tokio::test]
+async fn a_copy_that_holds_a_removed_key_is_saved_at_every_pass() {
+    const PASSES: u64 = 20;
+    let keyed = |key: &str| format!("apiKeys: [{key}]\nflags:\n  - key: f.yaml\n");
+    for (name, first_file, key, least, most) in [
+        ("a removed key", None, Some("set-b"), PASSES - 2, PASSES + 4),
+        (
+            "public turned keyed",
+            Some("public: true\nflags:\n  - key: f.yaml\n"),
+            Some("set-b"),
+            PASSES - 2,
+            PASSES + 4,
+        ),
+        (
+            "a public flag set removed",
+            Some("public: true\nflags:\n  - key: f.yaml\n"),
+            None,
+            PASSES - 2,
+            PASSES + 4,
+        ),
+        ("the same keys", None, Some("set-a, set-b"), 1, 9),
+    ] {
+        let (files, cache) = source(false);
+        if let Some(text) = first_file {
+            put(&files, "one/a.yaml", text);
+        }
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let saves = Arc::new(AtomicUsize::new(0));
+        let failing = Arc::new(AtomicBool::new(false));
+        let (mut loader, _) = loader(&files, &cache, "", &registry, &status);
+        loader = loader.with_cache(Box::new(Switched {
+            saves: Arc::clone(&saves),
+            failing: Arc::clone(&failing),
+        }));
+        let (stop, stopped) = watch::channel(false);
+        let waiter = Arc::new(ManualWaiter::new());
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+            Arc::<ManualWaiter>::clone(&waiter),
+            Arc::<ManualWaiter>::clone(&waiter),
+        );
+        let schedule = Schedule {
+            settings: PollSettings::default(),
+            waits,
+            spread: Spread::new(7),
+        };
+        let task = tokio::spawn(run_lanes(loader, schedule, stopped, None, None));
+        let seen = status.subscribe();
+        let until = async |done: &dyn Fn() -> bool| {
+            semaffore_testhelpers::wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+                waiter.tick();
+                done()
+            })
+            .await
+        };
+        assert!(
+            until(&|| saves.load(Ordering::SeqCst) > 0).await,
+            "{name}: saved"
+        );
+        failing.store(true, Ordering::SeqCst);
+        match key {
+            Some(key) => put(&files, "one/a.yaml", &keyed(key)),
+            None => {
+                lock(&files.files).remove("one/a.yaml");
+            }
+        }
+        let before = saves.load(Ordering::SeqCst);
+        assert!(
+            until(&|| saves.load(Ordering::SeqCst) > before).await,
+            "{name}: the change is saved"
+        );
+        let (first, tried) = (*seen.borrow(), saves.load(Ordering::SeqCst));
+        assert!(until(&|| *seen.borrow() >= first + PASSES).await, "{name}");
+        let more = u64::try_from(saves.load(Ordering::SeqCst) - tried).unwrap();
+        assert!((least..=most).contains(&more), "{name}: {more} saves");
+        stop.send_replace(true);
+        let joined = tokio::time::timeout(scaled(GUARD), task).await;
+        assert!(matches!(joined, Ok(Ok(()))), "{name}: joined");
+    }
+}

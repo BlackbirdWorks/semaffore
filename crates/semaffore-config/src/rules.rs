@@ -2,6 +2,7 @@
 //! `validate_rules.go`, `server_settings.go`). Each rule names the key path semaphore reports.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::time;
 
@@ -131,9 +132,15 @@ pub fn skip_only<'de, D: Deserializer<'de>>(
             if value == "skip" {
                 return Ok(Some(crate::bootstrap::Startup::Skip));
             }
-            Err(E::custom(
-                "unknown key: startup: wait is not supported for connections of this type: only valkey and redis connections take it",
-            ))
+            Err(E::custom(match value {
+                "wait" => {
+                    "unknown key: startup: wait is not supported for connections of this type: only valkey and redis connections take it"
+                }
+                "fail" => {
+                    "unknown key: startup: fail is not supported for connections of this type: only valkey and redis connections take it"
+                }
+                _ => "invalid value, expected `skip`",
+            }))
         }
     }
     deserializer.deserialize_any(Skip)
@@ -200,9 +207,8 @@ pub(crate) fn strict_opt_string_list<'de, D: Deserializer<'de>>(
 /// The deserializer's error for a value that is not a string.
 pub fn strict_string_map<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> Result<std::collections::BTreeMap<String, String>, D::Error> {
-    let items: Option<std::collections::BTreeMap<String, NullableText>> =
-        Option::deserialize(deserializer)?;
+) -> Result<BTreeMap<String, String>, D::Error> {
+    let items: Option<BTreeMap<String, NullableText>> = Option::deserialize(deserializer)?;
     Ok(items
         .unwrap_or_default()
         .into_iter()
@@ -884,4 +890,66 @@ impl Bootstrap {
         metrics(self, errs);
         exporters(self, errs);
     }
+}
+
+/// What a tolerant reading of a file gives.
+#[derive(Debug)]
+pub(crate) struct Tolerant<T> {
+    /// What decodes, a missing required field written in its place; `None` for a file with no readable mapping.
+    pub(crate) value: Option<T>,
+    /// Every fault, as the load words one.
+    pub(crate) faults: Vec<String>,
+    /// The key paths, as the file writes them, of what is not read.
+    pub(crate) lost: Vec<String>,
+    /// For each list an element was taken out of, the place in the file of each element that is left.
+    pub(crate) places: BTreeMap<String, Vec<usize>>,
+    /// Some of the file was not read at all: no rule may then say that the file lacks a thing.
+    pub(crate) cut: bool,
+}
+
+/// `line` with each place in a list that an element was taken out of written as the file has it.
+pub(crate) fn written_places(line: &str, places: &BTreeMap<String, Vec<usize>>) -> String {
+    if places.is_empty() {
+        return line.to_owned();
+    }
+    let subject = line.split_once(": ").map_or(line, |(path, _)| path);
+    let part_of_path = |c: char| c.is_ascii_alphanumeric() || "_.-[]@".contains(c);
+    let mut out = String::with_capacity(line.len());
+    let mut own = String::new();
+    let mut pieces = line.split('[');
+    out.push_str(pieces.next().unwrap_or_default());
+    for piece in pieces {
+        let list = out.rsplit(|c| !part_of_path(c)).next().unwrap_or_default();
+        // `protocols[0]` in the words of a rule is the list beside the one the line is about
+        let kept = places.get(list).or_else(|| {
+            places
+                .iter()
+                .find(|(path, _)| {
+                    path.rsplit_once('.').is_some_and(|(above, name)| {
+                        name == list && (own.starts_with(above) || subject.starts_with(above))
+                    })
+                })
+                .map(|(_, kept)| kept)
+        });
+        out.push('[');
+        let (number, rest) = piece.split_once(']').unwrap_or((piece, ""));
+        let written = number
+            .parse::<usize>()
+            .ok()
+            .and_then(|at| kept.and_then(|kept| kept.get(at)));
+        match written {
+            Some(at) => {
+                out.push_str(&at.to_string());
+                out.push(']');
+                out.push_str(rest);
+            }
+            None => out.push_str(piece),
+        }
+        if own.is_empty() {
+            out.split_once(": ")
+                .map_or(out.as_str(), |(path, _)| path)
+                .clone_into(&mut own);
+        }
+    }
+    out
 }

@@ -116,6 +116,9 @@ pub struct YamlError {
 }
 
 impl YamlError {
+    /// What a finding says in place of a key below a secret setting.
+    pub(crate) const KEY_NOT_ALLOWED: &str = "a key there is not allowed";
+
     /// `message` holds no value: a fixed text, or one that went through [`YamlError::without_value`].
     pub(crate) fn new(message: &str, at: Option<(usize, usize)>) -> Self {
         Self {
