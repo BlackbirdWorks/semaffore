@@ -579,6 +579,11 @@ impl Rig {
         Self::start_bounded(doubles, which, cache, default_set, None)
     }
 
+    /// One lane with a time bound per read, that reads ahead up to `bytes`.
+    fn start_within(doubles: &[Arc<Double>], reads: Arc<ManualWaiter>, bytes: u64) -> Self {
+        Self::start_set_up(doubles, &[0], None, None, Some((reads, bytes)))
+    }
+
     /// The same with a time bound per read, which `reads` measures.
     fn start_bounded(
         doubles: &[Arc<Double>],
@@ -586,6 +591,18 @@ impl Rig {
         cache: Option<Box<dyn SnapshotCache>>,
         default_set: Option<DefaultSet>,
         reads: Option<Arc<ManualWaiter>>,
+    ) -> Self {
+        // the default budget of the reads ahead is never reached by a test
+        let reads = reads.map(|reads| (reads, u64::MAX));
+        Self::start_set_up(doubles, which, cache, default_set, reads)
+    }
+
+    fn start_set_up(
+        doubles: &[Arc<Double>],
+        which: &[usize],
+        cache: Option<Box<dyn SnapshotCache>>,
+        default_set: Option<DefaultSet>,
+        reads: Option<(Arc<ManualWaiter>, u64)>,
     ) -> Self {
         let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
         let schedule = Arc::new(ManualWaiter::new());
@@ -605,8 +622,10 @@ impl Rig {
         if let Some(cache) = cache {
             loader = loader.with_cache(cache);
         }
-        if let Some(reads) = reads {
-            loader = loader.with_read_bound(reads, Duration::from_secs(7));
+        if let Some((reads, bytes)) = reads {
+            loader = loader
+                .with_read_bound(reads, Duration::from_secs(7))
+                .with_read_ahead_bytes(bytes);
         }
         let (stop, stopped) = watch::channel(false);
         let count = LaneCount::default();
@@ -9516,13 +9535,16 @@ async fn a_pass_reads_up_to_eight_files_at_once() {
         })
         .await;
         assert!(counting, "{}: the bound of each read runs", case.name);
-        // the pass takes the answers in its own order: once all 8 have ended and are taken, 8 more run
+        // one read ends at a time, each making room for one more
+        for released in 1..=12_u64 {
+            double.slow_gate.add_permits(1);
+            let next = released.saturating_add(8);
+            let more = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= next))
+                .await
+                .is_ok_and(|waited| waited.is_ok());
+            assert!(more, "{}: read {next}", case.name);
+        }
         double.slow_gate.add_permits(8);
-        let more = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= 16))
-            .await
-            .is_ok_and(|waited| waited.is_ok());
-        assert!(more, "{}: the next 8", case.name);
-        double.slow_gate.add_permits(12);
         rig.passes(if case.later { 2 } else { 1 }).await;
         assert_eq!(double.most_held.load(Ordering::SeqCst), 8, "{}", case.name);
         assert_eq!(rig.registry.load().sets().count(), 20, "{}", case.name);
@@ -9573,10 +9595,10 @@ async fn reads_at_once_give_the_results_of_one_at_a_time() {
                 .await
                 .is_ok_and(|waited| waited.is_ok());
             assert!(held, "{}: held", case.name);
-            // a read that is not held answers as it is asked: all 8 asked are 7 ended
+            // a read that is not held answers as it is asked: all 20 asked are 19 ended
             let others = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
                 let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
-                asked.len() >= 8
+                asked.len() >= 20
             })
             .await;
             assert!(others, "{}: the others are read", case.name);
@@ -9731,29 +9753,66 @@ async fn an_answer_read_ahead_is_taken_after_the_start_bound() {
     rig.stopped().await;
 }
 
-/// The answers that the pass has not taken count against the 8 readers: a slow file holds up what is read ahead, so
-/// the memory held is bounded.
+/// Reads go on past a slow file until the answers the pass has not taken fill the byte budget.
 #[tokio::test]
-async fn no_more_than_8_answers_are_held_ahead_of_a_slow_file() {
+async fn reads_go_on_past_a_slow_file_up_to_the_byte_budget() {
     let double = twenty_sets();
+    let body = format!("{ONE}#{}\n", "x".repeat(1000));
+    for n in 10..30 {
+        double.put(&format!("flags/{n}.yaml"), &body);
+    }
     *double
         .slow_read
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = Some("sets/10.yaml");
+        .unwrap_or_else(PoisonError::into_inner) = Some("flags/10.yaml");
     let reads = Arc::new(ManualWaiter::new());
     let doubles = [Arc::clone(&double)];
-    let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
+    let rig = Rig::start_within(&doubles, reads, 10_000);
     double.parked().await;
     run_until_idle().await;
-    let asked_now = double
+    // the guard goes with the statement: the reads that follow take the same lock
+    let started = double
         .asked
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .len();
-    assert_eq!(asked_now, 8, "the slow one and 7 answers");
+        .iter()
+        .filter(|key| key.starts_with("flags/"))
+        .count();
+    // the slow one, 10 answers that fill the budget, and at most the 7 others that ran when the last of them came
+    assert!((11..=18).contains(&started), "{started}");
     double.slow_gate.add_permits(1);
     rig.passes(1).await;
     assert_eq!(rig.registry.load().sets().count(), 20);
+    rig.stopped().await;
+}
+
+/// One hung file at the start costs the others nothing: all that answer are served at the start bound.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_hung_file_among_100_leaves_99_served_at_the_start_bound() {
+    let double = Double::new(SET, ONE);
+    double.files().remove("sets/x.yaml");
+    for n in 100..200 {
+        let set = format!("name: s{n}\napiKeys: [k{n}]\nflags:\n  - key: flags/{n}.yaml\n");
+        double.put(&format!("sets/{n}.yaml"), &set);
+        double.put(&format!("flags/{n}.yaml"), ONE);
+    }
+    *double
+        .hang_read
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("flags/100.yaml");
+    let reads = Arc::new(ManualWaiter::new());
+    let doubles = [Arc::clone(&double)];
+    let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
+    rig.status.bootstrapped();
+    let all_asked = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+        let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        asked.len() >= 200
+    })
+    .await;
+    assert!(all_asked, "read past the hung file");
+    rig.status.pass_start_deadline();
+    rig.passes(1).await;
+    assert_eq!(rig.registry.load().sets().count(), 99);
     rig.stopped().await;
 }
 

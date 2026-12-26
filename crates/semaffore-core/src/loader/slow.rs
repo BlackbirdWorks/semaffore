@@ -6,7 +6,7 @@ use crate::{PassTrace, PollSettings};
 use std::collections::{BTreeSet, HashMap};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
@@ -29,6 +29,9 @@ const MAX_BOUND: Duration = Duration::from_secs(30);
 /// The reads of one loader that may run at once (semaphore `DefaultConcurrency`, per source as its lane): the reads
 /// that a pass starts ahead and the ones that a pass left.
 const MAX_RUNNING: usize = 8;
+/// The bytes of answers not yet taken above which no read is started ahead: the byte budget of a source for one pass
+/// (semaphore `DefaultMaxTotalBytes`).
+const MAX_AHEAD_BYTES: u64 = 1 << 30;
 /// How many passes keep an answer that no pass asked for (semaphore `latePasses`).
 const LATE_PASSES: u8 = 4;
 
@@ -45,8 +48,9 @@ struct Ending {
     status: Arc<Status>,
     woken: Arc<Notify>,
     freed: Arc<Notify>,
-    // the read answered with content
+    // the read answered with content, and of how many bytes
     good: Arc<AtomicBool>,
+    bytes: Arc<AtomicU64>,
     starved: Arc<AtomicBool>,
 }
 
@@ -73,6 +77,7 @@ struct Flight {
     task: JoinHandle<Outcome>,
     state: Arc<AtomicU8>,
     good: Arc<AtomicBool>,
+    bytes: Arc<AtomicU64>,
     // no public flag set named the object when the read started: its bytes are not given to one
     keyed: bool,
     unasked: u8,
@@ -121,6 +126,8 @@ pub(super) struct Reads {
     pub(super) ahead: Ahead,
     // the pass has taken a refusal of the request limit: it starts nothing more ahead
     refused: bool,
+    // none: [`MAX_AHEAD_BYTES`]
+    ahead_bytes: Option<u64>,
     // told when a read ends, so that the next in turn starts while the pass waits for another
     freed: Arc<Notify>,
     // the pass left a read unstarted: every reader was busy
@@ -146,6 +153,19 @@ impl Reads {
         self.limit = PollSettings::pass_timeout_of(interval);
     }
 
+    pub(super) const fn set_ahead_bytes(&mut self, max: u64) {
+        self.ahead_bytes = Some(max);
+    }
+
+    /// Whether the answers that were read ahead and not taken yet fill the byte budget.
+    fn ahead_is_full(&self) -> bool {
+        let untaken = self.flights.values().filter(|f| f.ahead && f.ended());
+        let held = untaken.fold(0_u64, |sum, f| {
+            sum.saturating_add(f.bytes.load(Ordering::Acquire))
+        });
+        held >= self.ahead_bytes.unwrap_or(MAX_AHEAD_BYTES)
+    }
+
     /// What a request that is not a read, and that the pass can do without, is given up at.
     pub(super) fn bound(&self) -> Option<(Arc<dyn Waiter>, Duration)> {
         self.bound.clone()
@@ -162,6 +182,7 @@ impl Reads {
         let mut sibling = Self::default();
         sibling.bound.clone_from(&self.bound);
         sibling.limit = self.limit;
+        sibling.ahead_bytes = self.ahead_bytes;
         sibling
     }
 
@@ -250,8 +271,10 @@ impl Reads {
     fn start(&mut self, ask: &Ask<'_>, source: Arc<dyn Source>, status: &Arc<Status>) {
         let state = Arc::new(AtomicU8::new(RUNNING));
         let good = Arc::new(AtomicBool::new(false));
+        let bytes = Arc::new(AtomicU64::new(0));
         let ending = Ending {
             good: Arc::clone(&good),
+            bytes: Arc::clone(&bytes),
             starved: Arc::clone(&self.starved),
             state: Arc::clone(&state),
             status: Arc::clone(status),
@@ -293,6 +316,10 @@ impl Reads {
                     never = over_bound => never,
                 };
                 ending.good.store(answer.is_ok(), Ordering::Release);
+                if let Ok(object) = &answer {
+                    let length = u64::try_from(object.body.len()).unwrap_or(u64::MAX);
+                    ending.bytes.store(length, Ordering::Release);
+                }
                 answer
             })
             .in_current_span()
@@ -305,6 +332,7 @@ impl Reads {
             task,
             state,
             good,
+            bytes,
             keyed: ask.under_keys,
             unasked: 0,
         };
@@ -337,10 +365,7 @@ impl Reads {
             if self.flights.contains_key(&id) {
                 continue;
             }
-            // an answer that the pass has not taken holds its bytes, so it holds its reader too. semaphore `loadAll`
-            // keeps every answer of the pass, up to the byte budget of the source
-            let held = self.flights.values().filter(|f| f.ahead || !f.ended());
-            if held.count() >= MAX_RUNNING {
+            if self.running_count(true) >= MAX_RUNNING || self.ahead_is_full() {
                 self.ahead.put_back(id, want);
                 return;
             }

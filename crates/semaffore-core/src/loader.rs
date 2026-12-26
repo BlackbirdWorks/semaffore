@@ -1130,6 +1130,29 @@ impl Loader {
         self
     }
 
+    /// Read no further ahead of a pass while the answers it has not taken hold `max` bytes. Without this call that is
+    /// 1 GiB, the byte budget of a source in semaphore. Only with [`Loader::with_read_bound`] is anything read ahead.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::{Loader, LoaderConfig};
+    /// use semaffore_core::{Registry, Status};
+    ///
+    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
+    ///     .with_read_ahead_bytes(64 << 20);
+    /// # drop(loader);
+    /// ```
+    #[must_use]
+    pub const fn with_read_ahead_bytes(mut self, max: u64) -> Self {
+        self.reads.set_ahead_bytes(max);
+        self
+    }
+
     /// What [`Loader::check`] waits on when the request limit of a connection refuses it; a timer unless this is
     /// called.
     ///
