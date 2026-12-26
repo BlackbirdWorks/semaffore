@@ -128,9 +128,8 @@ fn two_places() -> LoadReport {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_state_of_the_relay_is_exported() {
-    let settings = Settings {
+fn settings() -> Settings {
+    Settings {
         endpoint: None,
         service_name: None,
         sampler: None,
@@ -139,7 +138,12 @@ async fn the_state_of_the_relay_is_exported() {
         version: "test".to_owned(),
         ca_pem: None,
         variables: Variables::default(),
-    };
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_state_of_the_relay_is_exported() {
+    let settings = settings();
     let exporter = InMemoryMetricExporter::default();
     let metrics = RuntimeMetrics::with_exporter(
         &settings,
