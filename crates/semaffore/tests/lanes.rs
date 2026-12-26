@@ -88,6 +88,8 @@ struct Double {
     /// The named key whose description never answers (`HeadObject`), and the keys that were asked for one.
     hang_head: Mutex<Option<&'static str>>,
     headed: Mutex<Vec<String>>,
+    /// How many keys were asked for a description.
+    heads: watch::Sender<u64>,
     /// Every read of a key with this prefix waits for `slow_gate`.
     slow_prefix: Mutex<Option<&'static str>>,
     /// The listing of this prefix is refused by the request limit, of 7 a second.
@@ -142,6 +144,7 @@ impl Double {
             traced: Mutex::new(Vec::new()),
             hang_head: Mutex::new(None),
             headed: Mutex::new(Vec::new()),
+            heads: watch::channel(0).0,
             slow_prefix: Mutex::new(None),
             throttled: Mutex::new(None),
             panic_read: Mutex::new(None),
@@ -268,6 +271,7 @@ impl Source for Double {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push(key.to_owned());
+            self.heads.send_modify(|n| *n = n.saturating_add(1));
             let hangs = *self
                 .hang_head
                 .lock()
@@ -7676,6 +7680,81 @@ async fn a_late_answer_that_the_listing_does_not_name_is_followed_by_a_pass() {
     rig.passes(4).await;
     assert_eq!(rig.flags_of_x(), Some(1));
     rig.stopped().await;
+}
+
+/// Parks the thread of a left read right after it has told that it ended: its task has not returned yet, and the pass
+/// that it woke may run now.
+struct HeldRead {
+    status: Arc<Status>,
+    armed: Arc<AtomicBool>,
+    held: watch::Sender<bool>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for HeldRead {
+    fn on_exit(&self, _: &tracing::span::Id, _: tracing_subscriber::layer::Context<'_, S>) {
+        // the count of slow reads falls when the read tells that it ended
+        if self.status.slow_reads() == 0 && self.armed.swap(false, Ordering::SeqCst) {
+            self.held.send_replace(true);
+            let _ = self
+                .release
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .recv_timeout(scaled(GUARD));
+        }
+    }
+}
+
+/// The wake of a pass comes before the task of the read has returned. That pass still takes the read as ended: it
+/// describes the key, so that it knows what the listing names now and can ask for the pass after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_woken_by_a_read_that_has_not_returned_describes_its_key() {
+    use tracing::instrument::{Instrument as _, WithSubscriber as _};
+    use tracing_subscriber::layer::SubscriberExt as _;
+
+    let a = Double::new(SET, ONE);
+    let reads = Arc::new(ManualWaiter::new());
+    let mut hand = Hand::bounded(&[Arc::clone(&a)], Some(Arc::clone(&reads)));
+    hand.status.bootstrapped();
+    hand.read(0).await;
+
+    let armed = Arc::new(AtomicBool::new(false));
+    let (held, mut is_held) = watch::channel(false);
+    let (release, released) = std::sync::mpsc::channel();
+    let dispatch = tracing::Dispatch::new(tracing_subscriber::registry().with(HeldRead {
+        status: Arc::clone(&hand.status),
+        armed: Arc::clone(&armed),
+        held,
+        release: Mutex::new(released),
+    }));
+    let span = tracing::dispatcher::with_default(&dispatch, || tracing::info_span!("held read"));
+
+    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("f.yaml");
+    a.put("f.yaml", TWO);
+    let left = hand.read(0).instrument(span).with_subscriber(dispatch);
+    tokio::join!(left, async {
+        a.parked().await;
+        reads.tick();
+    });
+    a.put("f.yaml", ONE);
+    let described = *a.heads.borrow();
+    armed.store(true, Ordering::SeqCst);
+    a.slow_gate.add_permits(1);
+    let parked = tokio::time::timeout(scaled(GUARD), is_held.wait_for(|held| *held))
+        .await
+        .is_ok_and(|waited| waited.is_ok());
+    assert!(parked, "the read never ended");
+
+    let mut heads = a.heads.subscribe();
+    tokio::join!(hand.read(0), async {
+        let asked = tokio::time::timeout(scaled(GUARD), heads.wait_for(|n| *n > described))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(asked, "the key of the ended read was not described");
+        let _ = release.send(());
+    });
+    // the late answer is applied with no new request
+    assert_eq!((hand.serves("x"), asked(&a, "f.yaml")), (Some(2), 2));
 }
 
 /// semaphore `startRead`: a read that a pass left has the pass timeout (five minutes here) from its start, so that a
