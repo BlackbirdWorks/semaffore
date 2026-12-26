@@ -8980,15 +8980,11 @@ async fn a_failed_first_read_of_a_restored_flag_set_file_says_it_is_kept() {
     }
 }
 
-fn key_text(key: &str) -> String {
-    String::from_utf8(STANDARD.decode(key).unwrap()).unwrap()
-}
-
 /// The flags of the flag set that `key` reads, as (name, flag count).
 fn read_by(rig: &Rig, key: &str) -> Option<(String, usize)> {
     rig.registry
         .load()
-        .resolve(&key_text(key))
+        .resolve(&decoded(key))
         .map(|set| (set.name.clone(), set.flags.len()))
 }
 
@@ -9034,8 +9030,8 @@ async fn a_renamed_flag_set_file_keeps_its_last_good_content() {
     ];
     for case in cases {
         let text = |set: &str| {
-            set.replace("$KEY", &key_text(SERVED_KEY))
-                .replace("$OTHER", &key_text(OTHER_KEY))
+            set.replace("$KEY", &decoded(SERVED_KEY))
+                .replace("$OTHER", &decoded(OTHER_KEY))
         };
         let double = Double::new(&text(BEFORE), ONE);
         double.put("g.yaml", &ONE.replace("one", "other"));
@@ -9081,9 +9077,9 @@ async fn a_file_refused_for_its_key_does_not_block_its_name() {
     ];
     for case in cases {
         let text = |set: &str| {
-            set.replace("$KEY", &key_text(SERVED_KEY))
-                .replace("$OTHER", &key_text(OTHER_KEY))
-                .replace("$THIRD", &key_text(THIRD_KEY))
+            set.replace("$KEY", &decoded(SERVED_KEY))
+                .replace("$OTHER", &decoded(OTHER_KEY))
+                .replace("$THIRD", &decoded(THIRD_KEY))
         };
         let double = Double::new(
             &text("name: x\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n"),
@@ -9186,7 +9182,7 @@ async fn a_pass_reads_up_to_eight_files_at_once() {
         }
         let reads = Arc::new(ManualWaiter::new());
         let doubles = [Arc::clone(&double)];
-        let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
+        let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(Arc::clone(&reads)));
         if case.later {
             rig.passes(1).await;
             hold();
@@ -9205,6 +9201,12 @@ async fn a_pass_reads_up_to_eight_files_at_once() {
             .await
             .is_ok_and(|waited| waited.is_ok());
         assert!(all, "{}: 8 reads are in flight together", case.name);
+        // the time bound of each counts from its start, not from when the pass comes to it
+        let counting = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            reads.waits() >= 8
+        })
+        .await;
+        assert!(counting, "{}: the bound of each read runs", case.name);
         // one read ends at a time, each making room for one more
         for released in 1..=12_u64 {
             double.slow_gate.add_permits(1);
@@ -9302,4 +9304,71 @@ async fn reads_at_once_give_the_results_of_one_at_a_time() {
         );
         rig.stopped().await;
     }
+}
+
+/// After the first read a pass downloads only the files whose listing entry changed, as semaphore decides it by the
+/// marker of the listing (`polling.held`, `s3store`: `ETag/size`): the rest is known from the listing alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_reads_only_the_files_that_changed() {
+    struct Case {
+        name: &'static str,
+        /// Files written (a text) or removed (none) before the pass.
+        changes: &'static [(&'static str, Option<&'static str>)],
+        /// The objects read, sorted, and how many flag sets are served.
+        want: (&'static [&'static str], usize),
+    }
+    const ADDED: &str = "name: s30\napiKeys: [k30]\nflags:\n  - key: flags/30.yaml\n";
+    const EDITED: &str = "name: s11\napiKeys: [k11]\nflags:\n  - key: flags/11.yaml\n# edited\n";
+    let cases = [
+        Case {
+            name: "nothing changed",
+            changes: &[],
+            want: (&[], 20),
+        },
+        Case {
+            name: "one flag file changed",
+            changes: &[("flags/10.yaml", Some(TWO))],
+            want: (&["flags/10.yaml"], 20),
+        },
+        Case {
+            name: "one flag set file changed",
+            changes: &[("sets/11.yaml", Some(EDITED))],
+            want: (&["sets/11.yaml"], 20),
+        },
+        Case {
+            name: "a flag set added",
+            changes: &[("flags/30.yaml", Some(ONE)), ("sets/30.yaml", Some(ADDED))],
+            want: (&["flags/30.yaml", "sets/30.yaml"], 21),
+        },
+        Case {
+            name: "a flag set removed",
+            changes: &[("flags/30.yaml", None), ("sets/30.yaml", None)],
+            want: (&[], 20),
+        },
+    ];
+    let double = twenty_sets();
+    let doubles = [Arc::clone(&double)];
+    let reads = Arc::new(ManualWaiter::new());
+    let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
+    rig.passes(1).await;
+    let taken = || {
+        let mut asked =
+            std::mem::take(&mut *double.asked.lock().unwrap_or_else(PoisonError::into_inner));
+        asked.sort();
+        asked
+    };
+    assert_eq!(taken().len(), 40, "the first read: every file once");
+    for case in cases {
+        for (key, text) in case.changes {
+            match text {
+                Some(text) => double.put(key, text),
+                None => drop(double.files().remove(*key)),
+            }
+        }
+        rig.all_read(&doubles).await;
+        let got = (taken(), rig.registry.load().sets().count());
+        let want: Vec<String> = case.want.0.iter().map(|key| (*key).to_owned()).collect();
+        assert_eq!(got, (want, case.want.1), "{}", case.name);
+    }
+    rig.stopped().await;
 }

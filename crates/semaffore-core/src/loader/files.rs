@@ -105,12 +105,11 @@ impl Loader {
         };
         self.reads.asking(&ask.id, &self.status);
         let (outcome, read_under_keys) = if self.starting.on {
-            match self.reads.take_ahead_at_start(&ask, &self.status).await {
-                Some(answer) => answer,
-                None => {
-                    let request = fetch(source.as_ref(), info, limit);
-                    (cut::until_bound(&self.status, request).await, under_keys)
-                }
+            if let Some(answer) = self.reads.take_ahead_at_start(&ask, &self.status).await {
+                answer
+            } else {
+                let request = fetch(source.as_ref(), info, limit);
+                (cut::until_bound(&self.status, request).await, under_keys)
             }
         } else {
             self.reads.read(ask, source, &self.status).await

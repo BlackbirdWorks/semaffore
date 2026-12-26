@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use futures_util::FutureExt as _;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, Semaphore};
 use tokio::task::{JoinError, JoinHandle};
 use tracing::Instrument as _;
 use tracing::instrument::WithSubscriber as _;
@@ -67,6 +67,9 @@ impl Drop for Ending {
 struct Flight {
     /// Started ahead of the pass asking for it, and not asked for yet: it is waited for as a read that starts then.
     ahead: bool,
+    /// Closed once the read has run for its time bound, counted from its start: reads that hang together delay a pass
+    /// by one bound and not by one each (semaphore `startRead`).
+    expired: Arc<Semaphore>,
     task: JoinHandle<Outcome>,
     state: Arc<AtomicU8>,
     good: Arc<AtomicBool>,
@@ -185,6 +188,9 @@ impl Reads {
     /// The start of a pass.
     pub(super) fn pass_began(&mut self) {
         self.drop_ahead();
+        // an answer that was read ahead and never asked for is of the pass that started it
+        self.flights
+            .retain(|_, flight| !(flight.ahead && flight.ended()));
         self.starved.store(false, Ordering::Release);
     }
 
@@ -219,22 +225,39 @@ impl Reads {
             freed: Arc::clone(&self.freed),
         };
         let (info, limit, time_limit) = (ask.info.clone(), ask.limit, self.limit);
+        let expired = Arc::new(Semaphore::new(0));
+        let (closer, bound) = (Arc::clone(&expired), self.bound.clone());
         let name = label(&ask.id);
         let task = tokio::spawn(
             PassTrace::of_this_pass(async move {
                 // caught here: a read that no pass waits for would else end with nothing told
                 let request = AssertUnwindSafe(fetch(source.as_ref(), &info, limit));
                 // the request is dropped at the limit, so that the object is read again
-                let answer = tokio::time::timeout(time_limit, request.catch_unwind())
-                    .await
-                    .unwrap_or_else(|_| Ok(Err(SourceError::failed("timeout"))))
-                    .unwrap_or_else(|_| {
-                        tracing::error!(
-                            object = %name,
-                            "flag source: the read of an object panicked"
-                        );
-                        Err(SourceError::failed("the read panicked"))
-                    });
+                let answer = async {
+                    tokio::time::timeout(time_limit, request.catch_unwind())
+                        .await
+                        .unwrap_or_else(|_| Ok(Err(SourceError::failed("timeout"))))
+                        .unwrap_or_else(|_| {
+                            tracing::error!(
+                                object = %name,
+                                "flag source: the read of an object panicked"
+                            );
+                            Err(SourceError::failed("the read panicked"))
+                        })
+                };
+                // polled after the request, so that a read that answers at once starts no wait
+                let over_bound = async {
+                    if let Some((waiter, bound)) = bound {
+                        waiter.wait(bound).await;
+                        closer.close();
+                    }
+                    std::future::pending().await
+                };
+                let answer = tokio::select! {
+                    biased;
+                    answer = answer => answer,
+                    never = over_bound => never,
+                };
                 ending.good.store(answer.is_ok(), Ordering::Release);
                 answer
             })
@@ -244,6 +267,7 @@ impl Reads {
         // kept before any wait, so that a pass that is dropped leaves it for the next one
         let flight = Flight {
             ahead: false,
+            expired,
             task,
             state,
             good,
@@ -313,8 +337,9 @@ impl Reads {
         status: &Arc<Status>,
     ) -> Option<(Outcome, bool)> {
         let flight = self.flights.get(&ask.id).filter(|f| f.ahead)?;
-        let under_keys = flight.keyed;
-        let answer = if under_keys && !ask.keyed {
+        // under keys when either the start or the asker says so
+        let under_keys = flight.keyed || ask.under_keys;
+        let answer = if flight.keyed && !ask.keyed {
             None
         } else {
             let waited = async {
@@ -338,7 +363,7 @@ impl Reads {
         status: &Arc<Status>,
     ) -> (Outcome, bool) {
         let under_keys = ask.under_keys;
-        let Some((waiter, bound)) = self.bound.clone() else {
+        let Some((_, bound)) = self.bound.clone() else {
             return (
                 fetch(source.as_ref(), ask.info, ask.limit).await,
                 under_keys,
@@ -385,12 +410,14 @@ impl Reads {
         let Some(flight) = self.flights.get_mut(&ask.id) else {
             return (Err(SourceError::NotStarted), under_keys);
         };
+        let read_under_keys = flight.keyed || (flight.ahead && under_keys);
         flight.ahead = false;
-        let read_under_keys = flight.keyed;
+        let expired = Arc::clone(&flight.expired);
         let answer = tokio::select! {
             biased;
             answer = self.wait_for(&ask.id, status) => answer,
-            () = waiter.wait(bound) => None,
+            // no permit is ever added: this ends when the read closes it
+            _ = expired.acquire() => None,
         };
         let answer = match answer {
             Some(answer) => Some(answer),
