@@ -3098,7 +3098,6 @@ const WHOLE_CASES: &[Whole] = &[
             "error: bootstrap.yaml: bootstrap file: connections.Bad_Name: name does not match ^[a-z][a-z0-9-]{0,62}$ (line 3)",
             "error: bootstrap.yaml: bootstrap file: connections.control.path: the key is written twice at line 4",
             "error: bootstrap.yaml: connections.red.type: redis: not supported by semaffore (line 5)",
-            "warning: bootstrap.yaml: ignored: connections.red.type",
             "warning: bootstrap.yaml: not checked: the files of the folder: the file declares several flag connections (Bad_Name, control); give each its folder with --connection-folder NAME=FOLDER",
         ],
     },
@@ -3304,8 +3303,6 @@ const WHOLE_CASES: &[Whole] = &[
             "error: bootstrap.yaml: bootstrap file: connections.seg.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses): not supported by semaffore (line 3)",
             "error: bootstrap.yaml: connections.seg.client.ReplicaOnly (the GLIDE client finds and follows the topology itself): not supported by semaffore (line 8)",
             "error: bootstrap.yaml: connections.seg.client.SelectDB (the GLIDE client finds and follows the topology itself): not supported by semaffore (line 8)",
-            "warning: bootstrap.yaml: ignored: connections.seg.client.ReplicaOnly",
-            "warning: bootstrap.yaml: ignored: connections.seg.client.SelectDB",
             "warning: bootstrap.yaml: not checked: connections.seg: the store is not dialled",
             "warning: bootstrap: no flag set file was found under flagSets.sources",
         ],
@@ -3700,6 +3697,40 @@ fn check_names_the_place_the_file_has() {
     ]
     .map(|words| ran.err.contains(words));
     assert_eq!(got, [true, false, true], "{}", ran.err);
+}
+
+/// Every key of one refusal is told as refused, and none of them as ignored too.
+#[test]
+fn check_tells_no_refused_key_as_ignored() {
+    let cases: [(&str, &str, &[&str]); 2] = [
+        (
+            "two refused keys",
+            "{Password: x, Username: y}",
+            &["Password", "Username"],
+        ),
+        (
+            "three refused keys",
+            "{ReplicaOnly: true, Password: x, Dialer: {Timeout: 5s}}",
+            &["ReplicaOnly", "Password", "Dialer"],
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    for (name, client, keys) in cases {
+        let text = format!(
+            "{connections}  v: {{type: valkey, addresses: [\"a:1\"], client: {client}}}\nflagSets:{sets}"
+        );
+        write(dir.path(), "bootstrap.yaml", &text);
+        let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+        for key in keys {
+            let key = format!("connections.v.client.{key}");
+            let got = [
+                ran.err.contains(&key),
+                ran.err.contains(&format!("ignored: {key}")),
+            ];
+            assert_eq!(got, [true, false], "{name}: {key}: {}", ran.err);
+        }
+    }
 }
 
 /// A flag whose name reads like a place of another finding keeps its own fault.

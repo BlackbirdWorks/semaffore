@@ -310,6 +310,15 @@ fn repeated_keys_below_an_ignored_key_are_not_counted() {
             )),
             last: "2 more faults are not told",
         },
+        Case {
+            name: "a segments file, below a key of the file itself",
+            told: SegmentsDocument::read_faults(&format!(
+                "apiVersion: semaphore/v1\nkind: Segments\nextra:\n{}segments:\n  - name: b\n{}",
+                "  x: 1\n".repeat(25),
+                "    members: [u]\n".repeat(23),
+            )),
+            last: "2 more faults are not told",
+        },
     ];
     for case in cases {
         assert_eq!(case.told.len(), 21, "{}: {:?}", case.name, case.told);

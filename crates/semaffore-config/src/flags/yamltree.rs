@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use base64::Engine as _;
@@ -2025,8 +2025,28 @@ pub(super) struct Repeats {
 }
 
 /// The paths of the keys that no typed reader has, step by step: a dot in a name is not a step.
+/// Kept as a tree, so that a repeated key is judged in one walk however deep it stands.
 #[derive(Default)]
-pub(super) struct Ignored(HashSet<Vec<PathStep>>);
+pub(super) struct Ignored {
+    /// Such a path ends here.
+    ends: bool,
+    below: HashMap<PathStep, Self>,
+}
+
+impl Ignored {
+    /// A key of the file itself that no reader has.
+    pub(super) fn add_key(&mut self, name: String) {
+        self.add([PathStep::Key(name)]);
+    }
+
+    fn add(&mut self, path: impl IntoIterator<Item = PathStep>) {
+        let mut at = self;
+        for step in path {
+            at = at.below.entry(step).or_default();
+        }
+        at.ends = true;
+    }
+}
 
 /// The repeated keys that are not below an `ignored` key, [`MAX_FAULTS`] at most and then how many more, before the
 /// other `faults` of the file. Those past [`KEPT_REPEATS`] count as more: where they stand is not looked at.
@@ -2036,14 +2056,18 @@ pub(super) fn after_repeats(
     ignored: &Ignored,
     faults: Vec<String>,
 ) -> Vec<String> {
-    repeats.found.retain(|(above, _)| {
-        let mut path = tree.steps_above(&repeats.steps, *above, repeats.hidden);
-        path.reverse();
-        !(1..=path.len()).any(|end| {
-            path.get(..end)
-                .is_some_and(|above| ignored.0.contains(above))
-        })
-    });
+    // each step once, after the one above it: where it leads among the ignored paths, or that it is below one
+    let mut reached: Vec<(Option<&Ignored>, bool)> = Vec::with_capacity(repeats.steps.len());
+    for &(above, step) in &repeats.steps {
+        let (from, under) = above
+            .and_then(|at| reached.get(at).copied())
+            .unwrap_or((Some(ignored), false));
+        let at = from.and_then(|from| from.below.get(&tree.step_name(step, repeats.hidden)));
+        reached.push((at, under || at.is_some_and(|at| at.ends)));
+    }
+    repeats
+        .found
+        .retain(|(above, _)| !above.is_some_and(|at| reached.get(at).is_some_and(|step| step.1)));
     let more = repeats
         .found
         .len()
@@ -2070,12 +2094,10 @@ impl Tree {
     /// read refuses nothing.
     pub(super) fn note_ignored(&self, part: &Part, ignored: &mut Ignored) {
         let notes = self.notes.borrow();
-        ignored.0.extend(notes.all.iter().map(|below| {
+        for below in &notes.all {
             let above = part.path.iter().rev().cloned();
-            above
-                .chain(below.iter().map(|step| self.step_name(*step, false)))
-                .collect()
-        }));
+            ignored.add(above.chain(below.iter().map(|step| self.step_name(*step, false))));
+        }
     }
 
     /// As [`Tree::take_repeated`], with one line for those past `cap`.

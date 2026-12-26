@@ -7,7 +7,7 @@ use from_bootstrap::from_bootstrap;
 use semaffore::reload::{Outcome, read_again};
 use semaffore_config::{ConfigError, Overrides};
 
-const RUNNING: &str = "version: 2\nconnections:\n  fs: {type: file, path: data}\n  store: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n  db: {type: redis}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n";
+const RUNNING: &str = "version: 2\nconnections:\n  fs: {type: file, path: .}\n  store: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n  db: {type: redis}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n";
 
 #[tokio::test]
 async fn a_reload_that_names_a_new_connection_is_refused() {
@@ -25,42 +25,42 @@ async fn a_reload_that_names_a_new_connection_is_refused() {
         },
         Case {
             name: "a new connection used by the flag sources",
-            next: "version: 2\nconnections:\n  fs: {type: file, path: data}\n  more: {type: file, path: other}\nflags:\n  sources: [{connection: more, key: a.yaml}]\n",
+            next: "version: 2\nconnections:\n  fs: {type: file, path: .}\n  more: {type: file, path: .}\nflags:\n  sources: [{connection: more, key: a.yaml}]\n",
             want_refused: Some("flags.sources"),
         },
         Case {
             name: "a new connection used only by the segments of the default flag set",
-            next: "version: 2\nconnections:\n  fs: {type: file, path: data}\n  more: {type: file, path: other}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: more, key: s.yaml}]\n",
+            next: "version: 2\nconnections:\n  fs: {type: file, path: .}\n  more: {type: file, path: .}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: more, key: s.yaml}]\n",
             want_refused: Some("flags.segments"),
         },
         Case {
             name: "flags on a connection that runs as a segment store",
-            next: "version: 2\nconnections:\n  fs: {type: file, path: data}\n  store: {type: file, path: other}\nflags:\n  sources: [{connection: store, key: a.yaml}]\n",
+            next: "version: 2\nconnections:\n  fs: {type: file, path: .}\n  store: {type: file, path: .}\nflags:\n  sources: [{connection: store, key: a.yaml}]\n",
             want_refused: Some("flags.sources"),
         },
         Case {
             name: "segments on a connection that runs as a segment store",
-            next: "version: 2\nconnections:\n  fs: {type: file, path: data}\n  store: {type: file, path: other}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: store, key: s.yaml}]\n",
+            next: "version: 2\nconnections:\n  fs: {type: file, path: .}\n  store: {type: file, path: .}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: store, key: s.yaml}]\n",
             want_refused: Some("flags.segments"),
         },
         Case {
             name: "flags on a connection that started with a type with no adapter",
-            next: "version: 2\nconnections:\n  fs: {type: file, path: data}\n  db: {type: file, path: other}\nflags:\n  sources: [{connection: db, key: a.yaml}]\n",
+            next: "version: 2\nconnections:\n  fs: {type: file, path: .}\n  db: {type: file, path: .}\nflags:\n  sources: [{connection: db, key: a.yaml}]\n",
             want_refused: Some("flags.sources"),
         },
         Case {
             name: "flag sets on a connection that started with a type with no adapter",
-            next: "version: 2\nconnections:\n  fs: {type: file, path: data}\n  db: {type: file, path: other}\nflagSets:\n  sources: [{connection: db, prefix: sets/}]\n",
+            next: "version: 2\nconnections:\n  fs: {type: file, path: .}\n  db: {type: file, path: .}\nflagSets:\n  sources: [{connection: db, prefix: sets/}]\n",
             want_refused: Some("flagSets.sources"),
         },
         Case {
             name: "segments on a connection that runs",
-            next: "version: 2\nconnections:\n  fs: {type: file, path: data}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: fs, key: s.yaml}]\n",
+            next: "version: 2\nconnections:\n  fs: {type: file, path: .}\nflags:\n  sources: [{connection: fs, key: a.yaml}]\n  segments: [{connection: fs, key: s.yaml}]\n",
             want_refused: None,
         },
         Case {
             name: "a new connection used by the flag sets",
-            next: "version: 2\nconnections:\n  fs: {type: file, path: data}\n  more: {type: file, path: other}\nflagSets:\n  sources: [{connection: more, prefix: sets/}]\n",
+            next: "version: 2\nconnections:\n  fs: {type: file, path: .}\n  more: {type: file, path: .}\nflagSets:\n  sources: [{connection: more, prefix: sets/}]\n",
             want_refused: Some("flagSets.sources"),
         },
     ];
@@ -107,7 +107,7 @@ async fn a_start_refuses_flags_on_a_segment_store_as_a_reload_does() {
     ];
     for (name, flags, setting) in cases {
         let text = format!(
-            "version: 2\nconnections:\n  fs: {{type: file, path: data}}\n  store: {{type: valkey, addresses: [\"127.0.0.1:1\"]}}\nflags:\n{flags}"
+            "version: 2\nconnections:\n  fs: {{type: file, path: .}}\n  store: {{type: valkey, addresses: [\"127.0.0.1:1\"]}}\nflags:\n{flags}"
         );
         let bootstrap = semaffore_testhelpers::bootstrap(&text).unwrap();
         let started = Box::pin(from_bootstrap(&bootstrap, &|_| None)).await;

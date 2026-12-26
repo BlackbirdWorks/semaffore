@@ -783,7 +783,7 @@ impl SegmentsDocument {
                     faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
                 }
                 "segments" => list = Some(part),
-                _ => {}
+                _ => ignored.add_key(name),
             }
         }
         for (value, refused) in header.iter_mut().zip(refused) {

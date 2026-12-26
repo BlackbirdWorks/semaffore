@@ -294,10 +294,13 @@ fn unread_listener_role(lost: &[String]) -> bool {
 fn refused_and_ignored(told: &Finding, found: &[Finding]) -> bool {
     told.text.strip_prefix("ignored: ").is_some_and(|key| {
         // the value of the key, or of a key below it
-        let of_key = [format!(" {key}: "), format!(" {key}.")];
-        found
-            .iter()
-            .any(|problem| of_key.iter().any(|at| problem.text.contains(at)))
+        // a topology key is followed by its reason in brackets
+        let of_key = [format!(" {key}: "), format!(" {key}."), format!(" {key} (")];
+        // the space in front: only the first broken rule of a refusal has `bootstrap file: ` before its path
+        found.iter().any(|problem| {
+            let line = format!(" {}", problem.text);
+            of_key.iter().any(|at| line.contains(at))
+        })
     })
 }
 
