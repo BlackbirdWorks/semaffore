@@ -277,6 +277,15 @@ pub trait Store: Send + Sync {
 
     /// How many lookup calls this store refused at once, with no wait, because its connection was not made yet while the
     /// dial of it went on. A count for the operator: no key, id or address. A store that does not tell keeps it at zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use semaffore_core::Store;
+    /// use semaffore_testhelpers::MemoryStore;
+    ///
+    /// assert_eq!(MemoryStore::new().refused_while_dialing(), 0);
+    /// ```
     fn refused_while_dialing(&self) -> u64 {
         0
     }

@@ -399,7 +399,12 @@ fn request_duration_over(tls: bool) {
             "address: \"127.0.0.1:{port}\"{api}}}\n    - {{name: ops, role: ops, address: \"127.0.0.1:{ops}\"}}\n"
         ),
     );
-    site.write(&(listeners + &tracing));
+    // a segment store, which nothing serves: its counter is in the export from the start
+    let stores = listeners.replace(
+        "connections:\n",
+        "connections:\n  audiences: {type: valkey, addresses: [\"127.0.0.1:1\"]}\n",
+    );
+    site.write(&(stores + &tracing));
     let config = site.config();
     let env = [("SEMAPHORE_CONFIG", config.to_str().unwrap())];
     let mut relay = Relay::start(site.dir.path(), &[], &env);
@@ -447,6 +452,10 @@ fn request_duration_over(tls: bool) {
             "{case}: {key}={value} is not in the export"
         );
     }
+    assert!(
+        holds(&metrics, b"semaffore.segment.refused_while_dialing"),
+        "{case}: the refused lookups of the segment stores are not exported"
+    );
     // `AnyValue { int_value }`, a varint of two bytes for a status
     let [low, high] = [code & 0x7f | 0x80, code >> 7].map(|b| u8::try_from(b).unwrap());
     let status = [
