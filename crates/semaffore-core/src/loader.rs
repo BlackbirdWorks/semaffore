@@ -20,6 +20,7 @@ pub mod check;
 mod cut;
 mod files;
 mod listing;
+mod objects;
 mod offload;
 mod parsing;
 mod passes;
@@ -28,6 +29,7 @@ mod problems;
 mod providers;
 mod publish;
 mod restore;
+mod served;
 mod slow;
 
 use crate::cache::SetRecord;
@@ -45,7 +47,6 @@ use crate::poll::TimerWaiter;
 use crate::poll::Waiter;
 use crate::refresh::PlaceMap;
 use crate::report::ContentDigest;
-use crate::report::ServedObject;
 use crate::report::UnknownSummary;
 use crate::report::UnreadFiles;
 use crate::round::Round;
@@ -74,6 +75,7 @@ use listing::PrefixMiss;
 use listing::PublicNames;
 use listing::entry_rules;
 use listing::refused_entries;
+use objects::ObjectCache;
 use offload::Offload;
 use parsing::NOT_UTF8;
 use parsing::read_flags;
@@ -99,6 +101,7 @@ use semaffore_config::UnknownKeys;
 use semaffore_config::require_yaml;
 use semaffore_eval::Clock;
 use semaffore_eval::Queries;
+use served::Sets;
 use sha1::Digest;
 use sha1::Sha1;
 use sha2::Sha256;
@@ -824,18 +827,14 @@ pub struct Loader {
     namers: Namers,
     // what the last listing that worked named at each place: `set_files` holds nothing else
     place_files: HashMap<usize, BTreeSet<ObjectId>>,
-    flag_files: HashMap<ObjectId, CachedFlags>,
+    // the flag files, segments files and refusals of the objects
+    objects: ObjectCache,
     // what each set source listed last time it could be listed
     listed: HashMap<usize, Vec<SetDef>>,
     spec_read: Vec<bool>,
     /// An entry of a flag set was listed since the last answer of the lane ([`LaneOut::listed`]).
     listed_entry: Listed,
-    // what each entry of a flag set listed last time, with the entry (connection, key, prefix) it was listed for: a
-    // listing of another entry is not a stand-in when the listing of this one fails
-    entry_objects: HashMap<String, EntryLists>,
     announced: HashMap<String, String>,
-    /// When each flag set last changed, for `/info`.
-    modified: BTreeMap<String, jiff::Timestamp>,
     stats: LoaderStats,
     tracer: Option<SharedTracer>,
     // the parses that run on the blocking threads; they outlive a pass that is dropped
@@ -843,29 +842,16 @@ pub struct Loader {
     flags_parsing: Parsing<Parsed>,
     segments_parsing: Parsing<SegmentsParsed>,
     segment_setup: Option<SegmentSetup>,
-    // the last flag is `keyed`, as of `CachedFlags`
-    segment_files: HashMap<ObjectId, ReadSegments>,
-    // the checksum and size of the content of each of them, for `/info`
-    segment_digests: HashMap<ObjectId, ContentDigest>,
     // what a lane published after its last good listing
     published: Option<Published>,
     // the cache directory, until the run takes it
     cache: Option<Box<dyn SnapshotCache>>,
     // whether what is served is recorded for the cache directory
     recording: bool,
-    segment_bodies: HashMap<ObjectId, (Arc<[u8]>, Option<jiff::Timestamp>)>,
     // the flag sets of each revoked flag set file that has served nothing again yet, with the segments they had
     revoked_names: BTreeMap<ObjectId, BTreeMap<String, Option<KeptSegments>>>,
     // the flag sets restored from the cache directory, by the identity of their flag set file
-    restored: HashMap<String, SetDef>,
-    // the unknown fields of the content each object was last read valid with
-    unknown_fields: HashMap<ObjectId, UnknownFields>,
-    // the version of a segments file whose content was refused (its reason is in `refusals`)
-    segment_refused: HashMap<ObjectId, Version>,
-    // the segments of each flag set with the versions of the files they were built from
-    built_segments: HashMap<String, Provider>,
-    // the segments files each flag set used at its last complete listing: they stay known while a listing fails
-    segment_ids: HashMap<String, BTreeSet<ObjectId>>,
+    restored: HashMap<String, restore::RestoredDef>,
     // undefined segments that a warning was logged for: (flag set, flag, segment)
     warned_undefined: BTreeMap<String, BTreeSet<(String, String)>>,
     // the flag sets that were last told to have rejected definitions, with how many
@@ -877,8 +863,6 @@ pub struct Loader {
     pass: PassState,
     // the objects that the pass named (the others are forgotten at its end: a file that leaves the flag sets leaves)
     touched: BTreeSet<ObjectId>,
-    // refused content of an object that is still the object of the listing (a refusal is not read again)
-    refusals: HashMap<ObjectId, String>,
     // what a pass that the request limit cut keeps for the next one
     round: Round,
     folders: prefetch::Folders,
@@ -926,25 +910,14 @@ pub struct Loader {
     set_failure: Option<UnreadFiles>,
     /// `set_failure` of a place whose flag set files the source could give none of.
     unread_files: Option<UnreadFiles>,
-    // the last state of each flag set that was served from files that read now
-    served: HashMap<String, FlagSetState>,
-    // the flag files that each served flag set was built from
-    served_files: HashMap<String, BTreeSet<ObjectId>>,
-    // the flag sets taken over from a removed place that this lane has not built cleanly yet, with their flag set file
-    // and the last good content of their flag files
-    taken: HashMap<String, (ObjectId, Vec<FileCopy>)>,
-    // the place that each served flag set came from: a state is held only for the definition of its own place
-    served_place: HashMap<String, (usize, Option<ObjectId>)>,
-    // the content that each flag set served last; a build that is not served adds nothing here
-    good: HashMap<String, Good>,
+    // the entry of each flag set file: what was served of it and what stays known
+    sets: Sets,
     // the builds that are not served yet, by token, and the tokens of the last pass
     pending: Builds,
     live: BTreeSet<u64>,
     last_token: u64,
     // the files of the served provider whose commands the stores were told, by flag set
     declared: HashMap<String, String>,
-    /// The files what a flag set served last was built from, as `/info` lists them.
-    served_objects: HashMap<String, Vec<ServedObject>>,
     /// Failures of this pass that are not a source in trouble by themselves: a refused file (its problem says
     /// `degraded`), or a key that could not be listed and was read.
     refusal_failures: usize,
@@ -1032,13 +1005,11 @@ impl Loader {
             place_files: HashMap::new(),
             named_places: BTreeSet::new(),
             namers: Namers::default(),
-            flag_files: HashMap::new(),
+            objects: ObjectCache::default(),
             listed: HashMap::new(),
             spec_read: vec![false; count],
             listed_entry: Listed::Nothing,
-            entry_objects: HashMap::new(),
             announced: HashMap::new(),
-            modified: BTreeMap::new(),
             stats: LoaderStats::default(),
             tracer: None,
             set_parsing: Offload::new(),
@@ -1047,12 +1018,9 @@ impl Loader {
             segment_setup: None,
             max_objects: DEFAULT_MAX_OBJECTS,
             refused_span_headers: Arc::from([]),
-            segment_files: HashMap::new(),
-            segment_digests: HashMap::new(),
             published: None,
             cache: None,
             recording: false,
-            segment_bodies: HashMap::new(),
             revoked_names: BTreeMap::new(),
             restored: HashMap::new(),
             restored_records: HashMap::new(),
@@ -1060,10 +1028,6 @@ impl Loader {
             unclaimed: HashMap::new(),
             listing: Listing::Read,
             found_set_files: None,
-            unknown_fields: HashMap::new(),
-            segment_refused: HashMap::new(),
-            built_segments: HashMap::new(),
-            segment_ids: HashMap::new(),
             warned_undefined: BTreeMap::new(),
             told_rejected: BTreeMap::new(),
             told_unusable: BTreeSet::new(),
@@ -1071,7 +1035,6 @@ impl Loader {
             telling: Box::default(),
             pass: PassState::default(),
             touched: BTreeSet::new(),
-            refusals: HashMap::new(),
             round: Round::default(),
             folders: prefetch::Folders::default(),
             public_names: PublicNames::default(),
@@ -1091,12 +1054,7 @@ impl Loader {
             set_read: SetRead::Fine,
             set_failure: None,
             unread_files: None,
-            served: HashMap::new(),
-            served_files: HashMap::new(),
-            taken: HashMap::new(),
-            served_place: HashMap::new(),
-            served_objects: HashMap::new(),
-            good: HashMap::new(),
+            sets: Sets::default(),
             pending: Builds::default(),
             live: BTreeSet::new(),
             last_token: 0,
@@ -1363,7 +1321,7 @@ impl Loader {
             flag_parses_held: self.registry.parses().len(),
             set_files_held: self.set_files.len(),
             segment_providers_held: self.providers_held(),
-            entry_lists_held: self.entry_objects.values().map(BTreeMap::len).sum(),
+            entry_lists_held: self.sets.all().map(|entry| entry.listed.len()).sum(),
             ..self.stats
         }
     }

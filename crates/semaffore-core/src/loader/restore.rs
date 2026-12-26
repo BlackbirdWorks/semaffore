@@ -19,6 +19,8 @@ use super::offload;
 use super::parsing::prepare_flags;
 use super::parsing::terms_of;
 use super::segments_key;
+use super::served::FileKey;
+use super::served::Served;
 use super::under_keys;
 use crate::cache::BOOTSTRAP_CONNECTION;
 use crate::cache::SetRecord;
@@ -41,6 +43,7 @@ use crate::source::Version;
 use crate::state::FlagMap;
 use crate::state::FlagSetState;
 use crate::state::SegmentsHandle;
+use semaffore_config::ApiKey;
 use semaffore_config::SegmentDefinition;
 use semaffore_config::SegmentsDocument;
 use semaffore_config::semaphore_serves;
@@ -58,6 +61,38 @@ pub(super) struct Rebuilt {
     pub(super) segment_files: Vec<(ObjectId, DatedBody, Arc<SegmentsDocument>)>,
     pub(super) segment_keys: String,
     pub(super) segment_ids: BTreeSet<ObjectId>,
+}
+
+/// A saved flag set of a flag set file, until a listing shows the file: it defines nothing by itself.
+#[derive(Debug, Clone)]
+pub(super) struct RestoredDef {
+    pub(super) name: String,
+    connection: String,
+    api_keys: Vec<ApiKey>,
+    modified: Option<jiff::Timestamp>,
+}
+
+impl RestoredDef {
+    /// The definition that stands in for `file` while it cannot be read. It is that file's: what is restored is read,
+    /// served and kept under the identity it was saved under (semaphore `restoredVariants`, by the object of the flag
+    /// set file).
+    pub(super) fn unread(self, file: ObjectId) -> SetDef {
+        SetDef {
+            label: self.name.clone(),
+            name: self.name,
+            connection: self.connection,
+            api_keys: self.api_keys,
+            entries: Vec::new(),
+            segment_entries: Vec::new(),
+            object_version: Version::new("restored"),
+            modified: self.modified,
+            file: Some(file),
+            // semaphore `assignClaims`, phase two: a file that is not readable now yields to a readable one
+            standing: Standing::Unreadable,
+            place: 0,
+            cached: true,
+        }
+    }
 }
 
 /// Saved flag sets that the lane of a flag set source has not listed yet, by record id.
@@ -121,7 +156,8 @@ impl Loader {
                     self.take_over(record, rebuilt);
                     // semaphore `Consumer.Seed`: the restored objects are part of the restored content, so the pass
                     // that reads the same files again changes nothing
-                    let objects = self.served_objects.get(&record.name).cloned();
+                    let held = self.sets.held(&record.name);
+                    let objects = held.and_then(|e| e.objects.clone());
                     let objects = objects.unwrap_or_default();
                     entries.push(LaneEntry { objects, ..entry });
                 }
@@ -132,19 +168,11 @@ impl Loader {
                     if let Some(read) = self.spec_read.get_mut(0) {
                         *read = true;
                     }
-                    let def = SetDef {
+                    let def = RestoredDef {
                         name: record.name.clone(),
                         connection: record.connection.clone(),
                         api_keys: record.api_keys.clone(),
-                        entries: Vec::new(),
-                        segment_entries: Vec::new(),
-                        object_version: Version::new("restored"),
                         modified: record.modified,
-                        label: record.name.clone(),
-                        file: None,
-                        standing: Standing::Current,
-                        place: 0,
-                        cached: true,
                     };
                     self.restored.insert(record.id.clone(), def);
                     restored.ghosts.push(Ghost {
@@ -159,7 +187,7 @@ impl Loader {
         if !entries.is_empty() {
             restored.out = Some(LaneOut {
                 entries: entries.into_iter().map(Arc::new).collect(),
-                modified: self.modified.clone(),
+                modified: self.dates(),
                 unread: true,
                 degraded: false,
                 incomplete: true,
@@ -184,41 +212,43 @@ impl Loader {
             let Some(state) = entry.state else {
                 continue;
             };
-            if self.served.contains_key(&entry.name) {
+            if self.sets.state(&entry.name).is_some() {
                 continue;
             }
-            if let Some(date) = date {
-                self.modified.insert(entry.name.clone(), date);
-            }
-            let ids = entry.files.iter().map(|copy| copy.id.clone()).collect();
-            self.served_files.insert(entry.name.clone(), ids);
-            if let Some(file) = &entry.file {
-                self.taken
-                    .insert(entry.name.clone(), (file.clone(), entry.files));
-            }
             // the place number inside this lane, as `discover` gives it to the definitions
-            self.served_place
-                .insert(entry.name.clone(), (0, entry.file));
-            self.served_objects
-                .insert(entry.name.clone(), entry.objects);
-            self.served.insert(entry.name, state);
+            let held = self
+                .sets
+                .hold(&entry.name, FileKey::of(entry.file.as_ref()));
+            held.place = Some(0);
+            held.modified = date.or(held.modified);
+            held.files = entry.files.iter().map(|copy| copy.id.clone()).collect();
+            if entry.file.is_some() {
+                held.taken = Some(entry.files);
+            }
+            held.objects = Some(entry.objects);
+            held.state = Some(state);
         }
     }
 
     /// Make a saved flag set what this lane served last: it stands in while its files cannot be given.
     pub(super) fn take_over(&mut self, record: &Arc<SetRecord>, rebuilt: &Rebuilt) {
-        let state = self.adopt(&record.name, rebuilt);
+        // a saved copy is of one file: a copy that names none of the place's is read by no definition
+        let key = if record.connection == BOOTSTRAP_CONNECTION {
+            FileKey::Block
+        } else {
+            FileKey::Unclaimed(record.id.clone())
+        };
+        let state = self.adopt(&record.name, &key, rebuilt);
         let date = record
             .objects
             .iter()
             .filter_map(|o| o.modified)
             .chain(record.modified)
             .max();
-        if let Some(date) = date {
-            self.modified.insert(record.name.clone(), date);
-        }
         // the place number inside this lane, as `discover` gives it to the definitions
-        self.served_place.insert(record.name.clone(), (0, None));
+        let held = self.sets.hold(&record.name, key.clone());
+        held.place = Some(0);
+        held.modified = date.or(held.modified);
         let files = rebuilt.flag_files.iter().filter_map(|(id, cached)| {
             let digest = cached.digest.as_ref()?;
             Some(ServedObject::flags(
@@ -229,11 +259,12 @@ impl Loader {
             ))
         });
         let segments = self.segment_objects(&record.name);
-        self.served_objects
-            .insert(record.name.clone(), files.chain(segments).collect());
+        let objects = files.chain(segments).collect();
+        let held = self.sets.hold(&record.name, key);
+        held.objects = Some(objects);
         let ids = rebuilt.flag_files.iter().map(|(id, _)| id.clone());
-        self.served_files.insert(record.name.clone(), ids.collect());
-        self.served.insert(record.name.clone(), state);
+        held.files = ids.collect();
+        held.state = Some(state);
         self.restored_records
             .insert(record.name.clone(), Arc::clone(record));
     }
@@ -245,19 +276,17 @@ impl Loader {
         };
         for object in &record.objects {
             let id = (object.connection.clone(), object.key.clone());
-            self.flag_files.remove(&id);
-            self.segment_files.remove(&id);
-            self.segment_bodies.remove(&id);
-            self.segment_digests.remove(&id);
+            self.objects.forget_content(&id);
         }
-        self.served.remove(name);
-        self.served_objects.remove(name);
-        self.served_files.remove(name);
-        self.served_place.remove(name);
-        self.modified.remove(name);
-        self.good.remove(name);
-        self.segment_ids.remove(name);
-        self.built_segments.remove(name);
+        if let Some(entry) = self.sets.held_mut(name) {
+            let entry_taken = entry.taken.take();
+            let listed = std::mem::take(&mut entry.listed);
+            *entry = Served {
+                taken: entry_taken,
+                listed,
+                ..Served::default()
+            };
+        }
     }
 
     /// The start bound cut the `flags` block: its restored copy is gone for good (semaphore `Consumer.expire`), so a
@@ -285,7 +314,7 @@ impl Loader {
                 continue;
             };
             // only while the copy is what is served: what a pass built from the store is never narrowed back to it
-            let served = self.served.get(&def.name).and_then(|s| s.record.as_ref());
+            let served = self.sets.state(&def.name).and_then(|s| s.record.as_ref());
             if !served.is_some_and(|served| Arc::ptr_eq(served, record))
                 || record.id != set_id(def.file.as_ref().map(|(c, k)| (c.as_str(), k.as_str())))
             {
@@ -302,9 +331,16 @@ impl Loader {
             let (_waits, give_up) = watch::channel(false);
             let mut built = RebuiltSets::until(give_up);
             let rebuilt = self.rebuild(&narrowed, &mut built).await;
+            // the entry that the copy stands in is the file's from the first narrowing on
+            if let Some(file) = &def.file {
+                self.sets.claim(&def.name, file);
+            }
             self.forget_copy(&def.name);
             if let Some(rebuilt) = &rebuilt {
                 self.take_over(&narrowed, rebuilt);
+                if let Some(file) = &def.file {
+                    self.sets.claim(&def.name, file);
+                }
             }
             if let Some(gather) = self.gather.upgrade() {
                 gather.narrow_ghost(&narrowed.id, rebuilt.map(|rebuilt| rebuilt.state));
@@ -315,19 +351,19 @@ impl Loader {
     /// What an entry named the last time it was listed, else what was restored for it.
     pub(super) fn last_objects(
         &self,
-        set: &str,
+        def: &SetDef,
         index: usize,
         identity: &EntryIdentity,
     ) -> Vec<ObjectInfo> {
-        self.entry_objects
-            .get(set)
-            .and_then(|lists| lists.get(&index))
+        self.sets
+            .of(&def.name, def.file.as_ref())
+            .and_then(|entry| entry.listed.get(&index))
             .filter(|(cached, _)| cached == identity)
             .map_or_else(
                 || {
-                    let restored = self.restored_objects(set, identity);
+                    let restored = self.restored_objects(def, identity);
                     if restored.is_empty() {
-                        self.taken_objects(set, identity)
+                        self.taken_objects(def, identity)
                     } else {
                         restored
                     }
@@ -337,9 +373,10 @@ impl Loader {
     }
 
     /// The files of a taken-over flag set that the entry names: they stand in while the new place cannot list them.
-    pub(super) fn taken_objects(&self, set: &str, identity: &EntryIdentity) -> Vec<ObjectInfo> {
+    pub(super) fn taken_objects(&self, def: &SetDef, identity: &EntryIdentity) -> Vec<ObjectInfo> {
         let (connection, key, prefix) = identity;
-        let Some((_, copies)) = self.taken.get(set) else {
+        let own = self.sets.of(&def.name, def.file.as_ref());
+        let Some(copies) = own.and_then(|e| e.taken.as_ref()) else {
             return Vec::new();
         };
         copies
@@ -369,9 +406,16 @@ impl Loader {
 
     /// The restored files of a flag set that the entry of a flag set names: they stand in while the store cannot list
     /// them (semaphore: the last good content of a file serves until it loads or leaves the flag set file).
-    pub(super) fn restored_objects(&self, set: &str, identity: &EntryIdentity) -> Vec<ObjectInfo> {
+    pub(super) fn restored_objects(
+        &self,
+        def: &SetDef,
+        identity: &EntryIdentity,
+    ) -> Vec<ObjectInfo> {
         let (connection, key, prefix) = identity;
-        let Some(record) = self.restored_records.get(set) else {
+        // only what was saved from this flag set file: another file of the name lists nothing of it
+        let of = set_id(def.file.as_ref().map(|(c, k)| (c.as_str(), k.as_str())));
+        let own = self.restored_records.get(&def.name);
+        let Some(record) = own.filter(|record| record.id == of) else {
             return Vec::new();
         };
         record
@@ -529,11 +573,11 @@ impl Loader {
     }
 
     /// Take a built flag set into this lane: its files stay known as the last good content of their objects.
-    pub(super) fn adopt(&mut self, name: &str, rebuilt: &Rebuilt) -> FlagSetState {
+    pub(super) fn adopt(&mut self, name: &str, key: &FileKey, rebuilt: &Rebuilt) -> FlagSetState {
         let mut good = Good::default();
         let keyed = !rebuilt.state.api_keys.is_empty();
         for (id, cached) in &rebuilt.flag_files {
-            self.flag_files.insert(id.clone(), cached.clone());
+            self.objects.put_flags(id, cached.clone());
             good.flags.insert(id.clone(), cached.clone());
         }
         for (id, body, doc) in &rebuilt.segment_files {
@@ -547,26 +591,23 @@ impl Loader {
                 modified: body.1,
             };
             good.segments.insert(id.clone(), copy);
-            self.segment_bodies.insert(id.clone(), body.clone());
-            self.segment_digests
-                .insert(id.clone(), ContentDigest::of(&body.0));
-            self.segment_files.insert(
-                id.clone(),
-                (Version::new("restored"), Arc::clone(doc), keyed, body.1),
-            );
+            let read = (Version::new("restored"), Arc::clone(doc), keyed, body.1);
+            let digest = ContentDigest::of(&body.0);
+            self.objects
+                .put_segments(id, read, Some(body.clone()), digest);
         }
-        self.good.insert(name.to_owned(), good);
+        self.sets.hold(name, key.clone()).good = Some(good);
         // the last good content of the segments files, as for the flag files: a pass that cannot list or read them
         // keeps the segments
         if let Some(handle) = &rebuilt.state.segments {
-            self.segment_ids
-                .insert(name.to_owned(), rebuilt.segment_ids.clone());
+            let ids = rebuilt.segment_ids.clone();
+            self.sets.hold(name, key.clone()).segment_ids = Some(ids);
             let provider = Provider {
                 files: rebuilt.segment_keys.clone(),
                 handle: handle.clone(),
                 keyed,
             };
-            self.built_segments.insert(name.to_owned(), provider);
+            self.sets.hold(name, key.clone()).segments = Some(provider);
         }
         rebuilt.state.clone()
     }

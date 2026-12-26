@@ -3446,9 +3446,8 @@ async fn a_loser_serves_the_content_from_before_the_loss() {
             winner: "name: z\napiKeys: [$OTHER]\nflags:\n  - key: w.yaml\n",
             losing: None,
             same_place: true,
-            // semaphore serves 2 here; a place keeps one content for a name, which the winner had: nothing is served,
-            // never the winner's flags under the loser's key
-            want: None,
+            // each file keeps its own content: the loser's, never the winner's flags under the loser's key
+            want: Some(2),
         },
         Case {
             name: "an API key, in one place",
@@ -8202,5 +8201,25 @@ async fn a_set_that_a_pass_built_is_not_narrowed_back_to_its_restored_copy() {
     rig.schedule.tick();
     rig.passes(2).await;
     assert_eq!(rig.serves("x"), Some(2), "after the edit");
+    rig.stopped().await;
+}
+
+/// A file whose key settings are invalid keeps nothing, also one that was taken over from a removed place: its report
+/// does not say that the flag set is still served.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_revoked_file_of_a_taken_over_flag_set_is_not_reported_as_kept() {
+    let double = Double::new(SET, ONE);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    double.put("sets/x.yaml", &format!("{KEYED_SET}apiKeys: []\n"));
+    let before = rig.status.passes();
+    rig.sources.send_replace(vec![SetSource {
+        connection: "c0".to_owned(),
+        prefix: "sets".to_owned(),
+    }]);
+    rig.passes(before.saturating_add(2)).await;
+    let invalid = rig.status.report().place.invalid.clone();
+    let kept: Vec<bool> = invalid.iter().map(|file| file.kept_previous).collect();
+    assert_eq!((rig.serves("x"), kept), (None, vec![false]), "{invalid:?}");
     rig.stopped().await;
 }

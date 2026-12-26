@@ -16,6 +16,7 @@ use thiserror::Error;
 use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
+use super::Failure;
 use super::{
     CONNECT_RETRY, Client, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_LOOKUP_TIMEOUT,
     Endpoint, Link, Owned, RECONNECT_STRATEGY, Shards, TX_RECHECK_FIRST, Transaction, ValkeyStore,
@@ -154,12 +155,6 @@ fn split_address(name: &str, address: &str) -> Result<(String, u16), ValkeyBuild
     Ok((host.to_owned(), port))
 }
 
-/// Did the server refuse `INFO` to this user at the connect?
-fn is_info_refused(err: &GlideError) -> bool {
-    matches!(err, GlideError::Connection(message) | GlideError::Request(message)
-        if message.contains("PermissionDenied") && message.contains("'info' command"))
-}
-
 /// What the connection is, for the text of a failed start: the addresses as the bootstrap file gives them.
 fn target_of(conn: &ValkeyConnection, dial_bound: Duration) -> semaffore_core::poll::Target {
     semaffore_core::poll::Target {
@@ -231,7 +226,7 @@ impl Link {
             Err(err)
                 if !self.read_only_endpoint
                     && self.addresses.len() == 1
-                    && is_info_refused(&err) =>
+                    && Failure::is_info_refused(&err) =>
             {
                 let trusted = Self {
                     read_only_endpoint: true,

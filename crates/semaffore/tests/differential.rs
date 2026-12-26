@@ -3986,6 +3986,117 @@ async fn both_relays_take_a_prefix_for_a_folder() {
     assert_eq!(answers[1], answers[0]);
 }
 
+/// Two files of one source name one flag set. The one that lost the name served before; when the winner goes while the
+/// flag file of the other does not parse, both relays serve what the other served (semaphore keeps the last good content
+/// of each file): a public loser without a key, a keyed loser under its key, also when the winner was public.
+#[tokio::test]
+async fn both_relays_serve_again_what_a_file_that_lost_its_name_served() {
+    if without_go_image() {
+        return;
+    }
+    let flag = |value: &str| {
+        format!("f:\n  variations: {{v: {value}}}\n  defaultRule: {{variation: v}}\n")
+    };
+    let set = |file: &str, key: Option<&str>| {
+        let access = key.map_or_else(
+            || "public: true".to_owned(),
+            |key| format!("apiKeys: [{key}]"),
+        );
+        format!("name: s\n{access}\nflags:\n  - key: f/{file}.yaml\n")
+    };
+    let mut behind = Behind::start().await;
+    put(&behind.admin, "f/hi.yaml", &flag("hi")).await;
+    let loser_key = lookup_set_key();
+    let mut answers = Vec::new();
+    for (loser, go) in [None, Some(loser_key.as_str())]
+        .into_iter()
+        .flat_map(|loser| [(loser, true), (loser, false)])
+    {
+        put(&behind.admin, "f/lo.yaml", &flag("lo")).await;
+        put(&behind.admin, "sets/b.yaml", &set("lo", loser)).await;
+        let dir = shared_dir();
+        let side = behind.side(dir.path(), go, ONE_SOURCE_POLLED);
+        behind.run(&side);
+        behind.serves(&side, "the only file", loser, "lo").await;
+        put(&behind.admin, "sets/a.yaml", &set("hi", None)).await;
+        behind.serves(&side, "the winner", None, "hi").await;
+        put(&behind.admin, "f/lo.yaml", "f: [").await;
+        let passes = behind.sources(&side).await["passes"]
+            .as_u64()
+            .unwrap_or_default();
+        behind
+            .until(&side, "the broken file is seen", |s| {
+                s["passes"].as_u64().unwrap_or_default() >= passes + 2
+            })
+            .await;
+        behind
+            .admin
+            .delete_object()
+            .bucket("diff")
+            .key("sets/a.yaml")
+            .send()
+            .await
+            .unwrap();
+        let gone = behind
+            .serves(&side, "the winner is gone", loser, "lo")
+            .await;
+        // what was read under a key is not served without one
+        let open = match loser {
+            Some(_) => Some(behind.flag_f(&side, None).await),
+            None => None,
+        };
+        answers.push((gone, open));
+        behind.halt(&side);
+    }
+    for pair in answers.chunks(2) {
+        assert_eq!(pair.first(), pair.get(1));
+    }
+}
+
+impl Behind {
+    /// Waits until the flag has the value behind the key, or without one, and gives the status and the value.
+    async fn serves(
+        &self,
+        side: &Side,
+        what: &str,
+        key: Option<&str>,
+        value: &str,
+    ) -> (u16, Value) {
+        let mut got = (0, Value::Null);
+        let met = wait_until(
+            Duration::from_millis(200),
+            Duration::from_secs(90),
+            async || {
+                got = self.flag_f(side, key).await;
+                got.1 == value
+            },
+        )
+        .await;
+        assert!(met, "{what}: {got:?}, want {value}");
+        got
+    }
+
+    /// The status and the value of the flag `f`; status 0 while nothing listens.
+    async fn flag_f(&self, side: &Side, key: Option<&str>) -> (u16, Value) {
+        let url = format!("http://127.0.0.1:{}/ofrep/v1/evaluate/flags/f", side.api);
+        let mut request = self
+            .http
+            .post(url)
+            .header("content-type", "application/json");
+        if let Some(key) = key {
+            request = request.header("x-api-key", key);
+        }
+        let sent = request.body(r#"{"context":{"targetingKey":"u"}}"#).send();
+        let Ok(reply) = sent.await else {
+            return (0, Value::Null);
+        };
+        let status = reply.status().as_u16();
+        let body: Value =
+            serde_json::from_str(&reply.text().await.unwrap_or_default()).unwrap_or_default();
+        (status, body["value"].clone())
+    }
+}
+
 /// What a relay shows of the segment names defined twice: `conflictCount` and `conflicts`, null when `/info` has none.
 fn conflicts_of(info: &Value) -> Value {
     match info {

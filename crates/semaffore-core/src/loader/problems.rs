@@ -497,7 +497,7 @@ impl Loader {
         }
         let (_, reason) = self.judge_read_error(&SourceError::TooLarge, MAX_SET_FILE_BYTES);
         let kept = previous.is_some();
-        self.refusals.insert(id.clone(), reason.clone());
+        self.objects.refuse(&id, reason.clone());
         self.note_set(&id, ProblemKind::Oversized, reason, kept);
         if kept {
             self.set_read = SetRead::Held;
@@ -654,7 +654,7 @@ impl Loader {
         {
             tracing::error!(flag_set = %set, connection = %connection, kind = %kind, "a flag set needs a connection of a type this relay cannot use: it is not served");
         }
-        let kept = self.served.contains_key(set);
+        let kept = self.sets.state(set).is_some();
         self.note_child(
             owner,
             Child {
@@ -679,7 +679,7 @@ impl Loader {
         lacks.segments = true;
         let id = (connection.to_owned(), "files".to_owned());
         let reason = without_files_reason(connection);
-        let kept = self.served.contains_key(set);
+        let kept = self.sets.state(set).is_some();
         self.note_child(
             owner,
             Child {
@@ -1018,7 +1018,7 @@ impl Loader {
         let none_fresh = had_problem && build.fresh == 0;
         // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
         // set that keeps its last good version is not compared with semaphore yet
-        let never_served = !self.served.contains_key(&def.name);
+        let never_served = self.sets.state(&def.name).is_none();
         let unlisted = build.lacks.unlisted && self.held_of(def).is_none();
         if build.lacks.segments
             || unlisted

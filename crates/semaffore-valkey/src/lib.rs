@@ -361,6 +361,14 @@ enum Failure {
     Malformed,
 }
 
+/// What an error reply inside a reply says, by its code and detail.
+enum ServerReply {
+    WrongType,
+    /// `NOPERM`, or a command or subcommand the server does not know.
+    Denied,
+    Other,
+}
+
 /// The [`StoreError`] of the error reply of one command of a lookup call: `READONLY` is read-only, any other reply is
 /// not an answer of the command ([`classify`] words a failed call the same way).
 fn reply_error(code: &str) -> StoreError {

@@ -293,7 +293,8 @@ impl Loader {
                 )
             }));
         }
-        for (set, state) in &self.served {
+        let served = self.sets.holders();
+        for (set, state) in served.filter_map(|(set, _, e)| Some((set, e.state.as_ref()?))) {
             let conflicts = state.segments.iter().flat_map(|held| held.0.conflicts());
             found.extend(conflicts.map(|c| {
                 Finding::warning(
@@ -322,10 +323,10 @@ impl Loader {
                 None => found.extend(self.explain(name, problem).await),
             }
         }
-        for id in self.flag_files.keys() {
+        for id in self.objects.flag_ids() {
             found.extend(self.notes(id, FileKind::Flags).await);
         }
-        for id in self.segment_files.keys() {
+        for id in self.objects.segment_ids() {
             found.extend(self.notes(id, FileKind::Segments).await);
         }
         found

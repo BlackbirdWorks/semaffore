@@ -62,8 +62,8 @@ impl Loader {
         // content that was refused is judged once per version: it is not read again until it changes (semaphore: the
         // source reads an object once per version, `TestSource_Poll_UnchangedObjectsAreNotRead`)
         if !late
-            && self.segment_refused.get(&id) == Some(&info.version)
-            && let Some(reason) = self.refusals.get(&id).cloned()
+            && self.objects.segments_refused(&id) == Some(&info.version)
+            && let Some(reason) = self.objects.refusal(&id).cloned()
         {
             self.note_child(owner, Child::segments(&id), invalid(reason), kept);
             build.lacks.segments |= !kept;
@@ -106,29 +106,26 @@ impl Loader {
             .await;
         match parsed.map_err(|reason| reason.to_string()) {
             Ok((doc, unknown)) => {
-                self.unknown_fields.insert(
-                    id.clone(),
+                self.objects.put_unknown(
+                    &id,
                     UnknownFields::of("segments", &id, &object.body, unknown),
                 );
                 let doc = Arc::new(doc);
-                self.refusals.remove(&id);
-                self.segment_refused.remove(&id);
-                if self.recording {
-                    self.segment_bodies
-                        .insert(id.clone(), (object.body.as_slice().into(), modified));
-                }
-                self.segment_digests
-                    .insert(id.clone(), ContentDigest::of(&object.body));
-                self.segment_files
-                    .insert(id.clone(), (object.version, doc, read_under_keys, modified));
+                self.objects.accept_segments(&id);
+                let body = self
+                    .recording
+                    .then(|| (object.body.as_slice().into(), modified));
+                let digest = ContentDigest::of(&object.body);
+                let read = (object.version, doc, read_under_keys, modified);
+                self.objects.put_segments(&id, read, body, digest);
                 build.fresh = build.fresh.saturating_add(1);
                 self.read_segments(&id)
             }
             Err(reason) => {
                 *failures = failures.saturating_add(1);
                 self.refusal_failures = self.refusal_failures.saturating_add(1);
-                self.refusals.insert(id.clone(), reason.clone());
-                self.segment_refused.insert(id.clone(), object.version);
+                self.objects
+                    .refuse_segments(&id, object.version, reason.clone());
                 self.note_child(owner, Child::segments(&id), invalid(reason), kept);
                 build.lacks.segments |= !kept;
                 previous
@@ -138,26 +135,21 @@ impl Loader {
 
     /// The content that was read last of a segments file.
     pub(super) fn read_segments(&self, id: &ObjectId) -> Option<SegmentCopy> {
-        let (version, doc, keyed, modified) = self.segment_files.get(id)?;
+        let (version, doc, keyed, modified) = self.objects.segments(id)?;
         Some(SegmentCopy {
             modified: *modified,
             keyed: *keyed,
             version: version.clone(),
             doc: Arc::clone(doc),
-            body: self.segment_bodies.get(id).cloned(),
-            digest: self.segment_digests.get(id).cloned(),
-            unknown: self.unknown_fields.get(id).cloned(),
+            body: self.objects.segments_body(id).cloned(),
+            digest: self.objects.segments_digest(id).cloned(),
+            unknown: self.objects.unknown(id).cloned(),
         })
     }
 
     /// The served content of the flag set of `owner`, unless it was built from another flag set file.
     pub(super) fn good_of(&self, owner: &Owner<'_>) -> Option<&Good> {
-        let served = self.served_place.get(owner.set_name);
-        let from = served.and_then(|(_, file)| file.as_ref());
-        if from.is_some_and(|file| Some(file) != owner.file) {
-            return None;
-        }
-        self.good.get(owner.set_name)
+        self.sets.of(owner.set_name, owner.file)?.good.as_ref()
     }
 
     pub(super) fn good_flags(&self, owner: &Owner<'_>, id: &ObjectId) -> Option<CachedFlags> {
@@ -173,11 +165,12 @@ impl Loader {
     /// The segment providers of the builds that are served and of the ones that are not.
     pub(super) fn providers_held(&self) -> usize {
         let own = self.pending.values().filter(|pending| {
-            let kept = self.built_segments.get(&pending.name);
+            let kept = self.sets.segments(&pending.name);
             let made = pending.made.segments.as_ref();
             made.is_some_and(|made| kept.is_none_or(|kept| kept.files != made.files))
         });
-        self.built_segments.len().saturating_add(own.count())
+        let held = self.sets.all().filter(|entry| entry.segments.is_some());
+        held.count().saturating_add(own.count())
     }
 
     /// A segments file that a flag set names by its key and the store does not give: told as a problem, and its last
@@ -231,8 +224,10 @@ impl Loader {
     pub(super) fn same_provider(&self, owner: &Owner<'_>, files: &str) -> Option<Provider> {
         let set = owner.set_name;
         let unkept = self.unkept(set).and_then(|p| p.made.segments.as_ref());
-        self.built_segments
-            .get(set)
+        let key = owner.file.cloned();
+        self.sets
+            .of(set, key.as_ref())
+            .and_then(|entry| entry.segments.as_ref())
             .into_iter()
             .chain(unkept)
             .find(|built| built.files == files && owner.may_take(built.keyed))
@@ -261,7 +256,11 @@ impl Loader {
         };
         let provider = match &own {
             Some(own) => own.provider.clone(),
-            None => self.built_segments.get(&def.name)?.clone(),
+            None => self
+                .sets
+                .of(&def.name, def.file.as_ref())?
+                .segments
+                .clone()?,
         };
         // the name may have passed to this definition from a keyed flag set file
         if !def.may_take(provider.keyed) {
@@ -269,10 +268,14 @@ impl Loader {
         }
         // a listing that failed shows nothing about its files: their documents stay known
         let ids = own.as_ref().map(|own| &own.ids);
-        if let Some(ids) = ids.or_else(|| self.segment_ids.get(&def.name)) {
+        let mine = self.sets.of(&def.name, def.file.as_ref());
+        let listed = mine.and_then(|e| e.segment_ids.as_ref());
+        if let Some(ids) = ids.or(listed) {
             self.touched.extend(ids.iter().cloned());
         }
-        let served = self.served.get(&def.name).filter(|_| own.is_none());
+        let served = mine
+            .and_then(|e| e.state.as_ref())
+            .filter(|_| own.is_none());
         let served = served.filter(|s| def.may_take(!s.api_keys.is_empty()));
         if let Some(record) = served.and_then(|s| s.record.clone()) {
             // the served record has the segments files of every entry, also of the ones listed above
@@ -284,10 +287,13 @@ impl Loader {
             // nothing is served yet (the file is fixed after a revocation): the records come from the last good
             // content, in the order of the entries, so that the saved copy has these segments too
             build.records.retain(|o| !o.segments);
-            let good = match &own {
-                Some(own) => Some(&own.files),
-                None => self.good.get(&def.name).map(|good| &good.segments),
-            };
+            let good = own.as_ref().map_or_else(
+                || {
+                    mine.and_then(|e| e.good.as_ref())
+                        .map(|good| &good.segments)
+                },
+                |own| Some(&own.files),
+            );
             let first = build.records.len();
             for entry in &def.segment_entries {
                 let connection = entry.connection.as_ref().unwrap_or(&def.connection);
@@ -331,7 +337,8 @@ impl Loader {
             build.made.segment_ids = Some(own.ids);
             own.files
         } else {
-            let good = self.good.get(&def.name);
+            let mine = self.sets.of(&def.name, def.file.as_ref());
+            let good = mine.and_then(|entry| entry.good.as_ref());
             good.map_or_else(BTreeMap::new, |good| good.segments.clone())
         };
         files.retain(|_, copy| def.may_take(copy.keyed));
@@ -343,8 +350,9 @@ impl Loader {
     /// content made with the key had it read.
     pub(super) fn read_for(&self, def: &SetDef, id: &ObjectId) -> Option<ObjectInfo> {
         self.held_of(def)?;
-        self.segment_ids.get(&def.name)?.get(id)?;
-        let (version, ..) = self.segment_files.get(id)?;
+        let mine = self.sets.of(&def.name, def.file.as_ref())?;
+        mine.segment_ids.as_ref()?.get(id)?;
+        let (version, ..) = self.objects.segments(id)?;
         Some(ObjectInfo {
             key: id.1.clone(),
             version: version.clone(),

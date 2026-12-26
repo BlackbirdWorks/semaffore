@@ -14,6 +14,7 @@ use super::build::BuildState;
 use super::build::segment_objects_of;
 use super::build::serve_state;
 use super::rekeyed;
+use super::served::FileKey;
 use crate::lanes::Coverage;
 use crate::lanes::Gather;
 use crate::lanes::LaneEntry;
@@ -189,7 +190,7 @@ impl Loader {
 
     /// The segments files that the flag set serves, as `/info` lists them.
     pub(super) fn segment_objects(&self, set: &str) -> impl Iterator<Item = ServedObject> {
-        self.good.get(set).into_iter().flat_map(segment_objects_of)
+        self.sets.good(set).into_iter().flat_map(segment_objects_of)
     }
 
     /// The files of a build of `def`: its flag files, its flag set file and its segments files.
@@ -215,32 +216,40 @@ impl Loader {
     /// Keep what the served build of the flag set `set` listed and made.
     pub(super) fn commit_made(&mut self, set: &str, made: &mut Made) {
         let entry_lists = std::mem::take(&mut made.entry_lists);
-        if !entry_lists.is_empty() {
-            let lists = self.entry_objects.entry(set.to_owned()).or_default();
-            lists.extend(entry_lists);
+        if !entry_lists.is_empty()
+            && let Some(entry) = self.sets.held_mut(set)
+        {
+            entry.listed.extend(entry_lists);
         }
         self.commit_segments(set, made);
     }
 
     /// Keep the segment provider of a served build and the names of its files.
     pub(super) fn commit_segments(&mut self, set: &str, made: &mut Made) {
+        let Some(entry) = self.sets.held_mut(set) else {
+            return;
+        };
         if let Some(segments) = made.segments.take() {
-            self.built_segments.insert(set.to_owned(), segments);
+            entry.segments = Some(segments);
         }
         if let Some(ids) = made.segment_ids.take() {
-            self.segment_ids.insert(set.to_owned(), ids);
+            entry.segment_ids = Some(ids);
         }
     }
 
     /// Cache the segment provider of a flag set that was never served, and the names of its files, so that the
     /// provider is not made again on every pass. The build keeps its own: should it be served after a later build
     /// was cached here, it is kept with the provider it was made with.
-    pub(super) fn cache_segments(&mut self, set: &str, made: &Made) {
+    pub(super) fn cache_segments(&mut self, set: &str, file: Option<&ObjectId>, made: &Made) {
+        if made.segments.is_none() && made.segment_ids.is_none() {
+            return;
+        }
+        let entry = self.sets.entry(set, file);
         if let Some(segments) = &made.segments {
-            self.built_segments.insert(set.to_owned(), segments.clone());
+            entry.segments = Some(segments.clone());
         }
         if let Some(ids) = &made.segment_ids {
-            self.segment_ids.insert(set.to_owned(), ids.clone());
+            entry.segment_ids = Some(ids.clone());
         }
     }
 
@@ -250,11 +259,13 @@ impl Loader {
         // a listing that failed says nothing about the segments: the provider stays for a later one that fails. A set
         // that was not served yet holds only the providers of builds that were not
         if drop_segments {
-            self.built_segments.remove(set);
             self.declared.remove(set);
         }
-        if let Some(lists) = self.entry_objects.get_mut(set) {
-            lists.retain(|index, _| *index < entries);
+        if let Some(entry) = self.sets.held_mut(set) {
+            if drop_segments {
+                entry.segments = None;
+            }
+            entry.listed.retain(|index, _| *index < entries);
         }
     }
 
@@ -304,6 +315,13 @@ impl Loader {
         }
     }
 
+    /// The dates of the flag sets, for `/info`.
+    pub(super) fn dates(&self) -> BTreeMap<String, jiff::Timestamp> {
+        let held = self.sets.holders();
+        held.filter_map(|(name, _, entry)| Some((name.to_owned(), entry.modified?)))
+            .collect()
+    }
+
     /// Whether the last listing of the place of a build no longer has its flag set file: the pass that did not know the
     /// build had been served forgot the set, and keeping it now would bring it back.
     pub(super) fn left_listing(&self, pending: &Pending) -> bool {
@@ -341,28 +359,30 @@ impl Loader {
         } = pending;
         let without_segments = state.segments.is_none();
         let public = state.api_keys.is_empty();
-        let was_served = self.served.insert(name.clone(), state).is_some();
-        self.served_place.insert(name.clone(), (place, file));
-        match date {
-            Some(date) => self.modified.insert(name.clone(), date),
-            None => self.modified.remove(&name),
-        };
+        let entry = self.sets.hold(&name, FileKey::of(file.as_ref()));
+        let was_served = entry.state.replace(state).is_some();
+        entry.place = Some(place);
+        entry.modified = date;
         // built from what the store holds now: the saved copy of the set stands in for nothing any more
         if clean {
             self.restored_records.remove(&name);
-            self.taken.remove(&name);
+            entry.taken = None;
         }
         self.commit_made(&name, &mut made);
         let content = std::mem::take(&mut made.content);
-        self.good.insert(name.clone(), content);
+        if let Some(entry) = self.sets.held_mut(&name) {
+            entry.good = Some(content);
+        }
         self.tell_served(&name, &mut made);
         let stays = partial && was_served;
         // a provider made from content read under keys is of no use to a public flag set, whatever was listed, and
         // while it is held the next pass would forget what the public one has read
-        let unusable = public && self.built_segments.get(&name).is_some_and(|p| p.keyed);
+        let unusable = public && self.sets.segments(&name).is_some_and(|p| p.keyed);
         self.release_left((&name, entries), without_segments && (!stays || unusable));
-        self.served_objects.insert(name.clone(), objects);
-        self.served_files.insert(name, touched);
+        if let Some(entry) = self.sets.held_mut(&name) {
+            entry.objects = Some(objects);
+            entry.files = touched;
+        }
     }
 
     /// The entry of a fresh build of `def`, which is kept only when it is served.
@@ -378,15 +398,20 @@ impl Loader {
             .held_of(def)
             .and_then(|held| rekeyed(held, &def.api_keys))
         {
+            self.sets.stand(&def.name, def.file.as_ref());
             serve_state(def, held, &mut before);
             self.attach_objects(&mut before);
-            if let (Some(entry), Some(good)) = (before.last_mut(), self.good.get(&def.name)) {
+            let own = self.sets.of(&def.name, def.file.as_ref());
+            let good = own.and_then(|held| held.good.as_ref());
+            if let (Some(entry), Some(good)) = (before.last_mut(), good) {
                 entry.unknown = good.unknown();
             }
         }
-        let kept = before
-            .pop()
-            .map(|entry| Box::new((entry, self.modified.get(&def.name).copied())));
+        let kept = before.pop().map(|entry| {
+            let own = self.sets.of(&def.name, def.file.as_ref());
+            let date = own.and_then(|e| e.modified);
+            Box::new((entry, date))
+        });
         let BuildState {
             partial,
             modified,
@@ -400,7 +425,8 @@ impl Loader {
             }
         }
         // semaphore `forgetUnnamed`: a file that the definition no longer names leaves, served or not
-        if let Some(good) = self.good.get_mut(&def.name).filter(|_| !partial) {
+        let held = self.sets.of_mut(&def.name, def.file.as_ref());
+        if let Some(good) = held.and_then(|e| e.good.as_mut()).filter(|_| !partial) {
             good.flags
                 .retain(|id, _| made.content.flags.contains_key(id));
             good.segments
@@ -442,8 +468,9 @@ impl Loader {
             touched,
             build,
         } = built;
-        if !self.served.contains_key(&def.name) {
-            self.cache_segments(&def.name, &build.made);
+        let own = self.sets.of(&def.name, def.file.as_ref());
+        if own.is_none_or(|entry| entry.state.is_none()) {
+            self.cache_segments(&def.name, def.file.as_ref(), &build.made);
         }
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
         // one the request limit cut keeps what it served
@@ -477,7 +504,10 @@ impl Loader {
             .held_of(def)
             .and_then(|held| rekeyed(held, &def.api_keys))
         {
-            self.served.insert(def.name.clone(), held.clone());
+            self.sets.stand(&def.name, def.file.as_ref());
+            if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) {
+                entry.state = Some(held.clone());
+            }
             serve_state(def, held, entries);
         } else if def.standing == Standing::Unreadable {
             entries.push(LaneEntry::unserved(&def.name).from_file(def.file.clone()));
@@ -490,10 +520,10 @@ impl Loader {
     /// The last good content of the flag files of a served flag set, under the version it was read at: a place that
     /// takes it over reads a file that differs from it.
     pub(super) fn copies_of(&self, set: &str) -> Vec<FileCopy> {
-        let Some(good) = self.good.get(set) else {
+        let Some(good) = self.sets.good(set) else {
             // taken over and not built since (the size bound keeps it unread): what was handed over goes on
-            let taken = self.taken.get(set);
-            return taken.map_or_else(Vec::new, |(_, copies)| copies.clone());
+            let taken = self.sets.held(set).and_then(|e| e.taken.as_ref());
+            return taken.map_or_else(Vec::new, Clone::clone);
         };
         Self::copies(good)
     }
@@ -521,7 +551,7 @@ impl Loader {
             .iter_mut()
             .filter(|entry| entry.state.is_some() && entry.unkept.is_none());
         for entry in kept {
-            if let Some(objects) = self.served_objects.get(&entry.name) {
+            if let Some(objects) = self.sets.held(&entry.name).and_then(|e| e.objects.as_ref()) {
                 entry.objects.clone_from(objects);
             }
             entry.files = self.copies_of(&entry.name);
@@ -541,7 +571,7 @@ impl Loader {
         let (unread, degraded) = self.health(failures);
         self.live = tokens_of(&entries);
         // a build that is not kept yet is dated by itself, should the merge serve it
-        let mut modified = self.modified.clone();
+        let mut modified = self.dates();
         for entry in &entries {
             let Some(unkept) = &entry.unkept else {
                 continue;

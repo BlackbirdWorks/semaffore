@@ -14,7 +14,6 @@ use super::RefusedSet;
 use super::SetDef;
 use super::SetRead;
 use super::SetSource;
-use super::Standing;
 use super::UnknownFields;
 use super::cut;
 use super::date_of;
@@ -43,6 +42,7 @@ use semaffore_config::SetFile;
 use semaffore_config::require_yaml;
 use semaffore_eval::Queries;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Read an object, unless its listing already says it is over the limit: such an object is never requested.
@@ -285,7 +285,7 @@ impl Loader {
             .run(parse_of, move || parse_set(object, &key))
             .await;
         // only now: a pass dropped while the parse runs keeps the reason
-        self.refusals.remove(&id);
+        self.objects.accept(&id);
         match parsed {
             Ok(file) => {
                 // never of the bytes, which hold the API keys
@@ -336,7 +336,7 @@ impl Loader {
         {
             if let Some(claimed) = cached.claims_only.clone() {
                 self.set_read = SetRead::BadKeys;
-                if let Some(reason) = self.refusals.get(id).cloned() {
+                if let Some(reason) = self.objects.refusal(id).cloned() {
                     self.note_set(id, ProblemKind::Invalid, reason, false);
                 }
                 return Some(HeldSet(Some(claimed)));
@@ -352,7 +352,7 @@ impl Loader {
 
     /// Note again why the unchanged flag set file at `id` is refused; false when it is not.
     pub(super) fn renote_refusal(&mut self, id: &ObjectId, revoked: bool, kept: bool) -> bool {
-        let Some(reason) = self.refusals.get(id).cloned() else {
+        let Some(reason) = self.objects.refusal(id).cloned() else {
             return false;
         };
         self.note_set(id, ProblemKind::of_set_file(revoked), reason, kept);
@@ -389,7 +389,7 @@ impl Loader {
             *failures = failures.saturating_add(1);
             self.refusal_failures = self.refusal_failures.saturating_add(1);
         }
-        self.refusals.insert(id.clone(), reason.clone());
+        self.objects.refuse(&id, reason.clone());
         let bad_keys = claims_only.is_some();
         let kind = ProblemKind::of_set_file(revoked);
         self.note_set(&id, kind, reason, kept && !bad_keys);
@@ -410,34 +410,49 @@ impl Loader {
         let of = set_id(Some((&id.0, &id.1)));
         self.restored.remove(&of);
         self.unclaimed.remove(&of);
-        self.taken.retain(|_, (file, _)| file != id);
+        let restored = &self.restored_records;
+        let saved = restored.iter().filter(|(_, record)| record.id == of);
+        // the copy that was saved from this file is its entry: what is revoked of the file is revoked of the copy
+        for name in saved.map(|(name, _)| name) {
+            self.sets.claim(name, id);
+        }
+        for (_, file, entry) in self.sets.each_mut() {
+            if file.object() == Some(id) {
+                entry.taken = None;
+            }
+        }
         let restored = &mut self.restored_records;
         let gone = restored.iter().filter(|(_, record)| record.id == of);
         let mut names: Vec<String> = gone.map(|(name, _)| name.clone()).collect();
         restored.retain(|_, record| record.id != of);
-        let served = self.served_place.iter();
-        names.extend(
-            served
-                .filter(|(_, (_, from))| from.as_ref() == Some(id))
-                .map(|(name, _)| name.clone()),
-        );
+        // a file that lost its name has an entry too
+        for (name, file, entry) in self.sets.each_mut() {
+            if entry.place.is_some() && file.object() == Some(id) {
+                names.push(name.to_owned());
+            }
+        }
+        names.sort_unstable();
+        names.dedup();
+        let key = Some(id.clone());
         for name in &names {
-            self.served.remove(name);
+            if let Some(entry) = self.sets.of_mut(name, key.as_ref()) {
+                entry.state = None;
+            }
         }
         let revoked = self.revoked_names.entry(id.clone()).or_default();
         for name in names {
-            let kept = self.built_segments.get(&name).map(|provider| {
-                let files = self
+            let kept = self.sets.of(&name, key.as_ref()).and_then(|entry| {
+                let files = entry
                     .good
-                    .get(&name)
+                    .as_ref()
                     .map_or_else(BTreeMap::new, |good| good.segments.clone());
-                let mut provider = provider.clone();
+                let mut provider = entry.segments.clone()?;
                 provider.keyed |= files.values().any(|copy| copy.keyed);
-                KeptSegments {
+                Some(KeptSegments {
                     provider,
-                    ids: self.segment_ids.get(&name).cloned().unwrap_or_default(),
+                    ids: entry.segment_ids.clone().unwrap_or_default(),
                     files,
-                }
+                })
             });
             // what an earlier revocation kept stays: nothing of this file was served since
             let slot = revoked.entry(name).or_default();
@@ -465,11 +480,11 @@ impl Loader {
         let stand_in = previous.map(|cached| (cached, false));
         let late = self.reads.take_late(&id, owner.keyed);
         if let Some(cached) = self
-            .flag_files
-            .get(&id)
+            .objects
+            .flags(&id)
             .filter(|c| !late && c.version == info.version && owner.may_take(c.keyed))
         {
-            let Some(reason) = self.refusals.get(&id).cloned() else {
+            let Some(reason) = self.objects.refusal(&id).cloned() else {
                 return cached.good.then(|| (cached.clone(), true));
             };
             // a refused object is not read again until it changes
@@ -507,9 +522,9 @@ impl Loader {
         match parse.as_ref() {
             Ok(parsed) => {
                 let unknown = UnknownFields::of("flags", &id, &object.body, parsed.unknown.clone());
-                self.unknown_fields.insert(id.clone(), unknown.clone());
+                self.objects.put_unknown(&id, unknown.clone());
                 let body = self.kept_body(&object.body);
-                self.refusals.remove(&id);
+                self.objects.accept(&id);
                 let cached = CachedFlags {
                     keyed: read_under_keys,
                     version: object.version.clone(),
@@ -526,22 +541,22 @@ impl Loader {
                     refusal: None,
                     unknown: Some(unknown),
                 };
-                self.flag_files.insert(id, cached.clone());
+                self.objects.put_flags(&id, cached.clone());
                 Some((cached, true))
             }
             Err(reason) => {
                 let reason = reason.to_string();
                 let first = self
-                    .flag_files
-                    .get(&id)
+                    .objects
+                    .flags(&id)
                     .is_none_or(|c| c.refused.as_ref() != Some(&object.version));
                 if first {
                     *failures = failures.saturating_add(1);
                     self.refusal_failures = self.refusal_failures.saturating_add(1);
                 }
-                self.refusals.insert(id.clone(), reason.clone());
+                self.objects.refuse(&id, reason.clone());
                 self.note_child(owner, Child::flags(&id), invalid(reason), kept);
-                self.remember_refused_flags(id, &object.version.clone(), object.version, parse);
+                self.remember_refused_flags(&id, &object.version.clone(), object.version, parse);
                 stand_in
             }
         }
@@ -565,8 +580,8 @@ impl Loader {
         let refused = Arc::clone(&self.refused_span_headers);
         let now = self.prepare_from();
         let before = self
-            .flag_files
-            .get(id)
+            .objects
+            .flags(id)
             .map_or_else(Arc::default, |held| Arc::clone(&held.flags));
         let (object, parse) = self
             .flags_parsing
@@ -589,12 +604,12 @@ impl Loader {
     /// Remember that the object of `listed` was read and refused, so that it is not read again until it changes.
     pub(super) fn remember_refused_flags(
         &mut self,
-        id: ObjectId,
+        id: &ObjectId,
         listed: &Version,
         read: Version,
         refusal: Arc<Parse>,
     ) {
-        self.flag_files.insert(
+        self.objects.put_flags(
             id,
             CachedFlags {
                 // nothing is held of refused content
@@ -623,21 +638,21 @@ impl Loader {
         missing: bool,
         connection: &str,
         key: &str,
+        taken_over: &BTreeSet<ObjectId>,
     ) -> Option<SetDef> {
         if !missing {
             return None;
         }
         let file = (connection.to_owned(), key.to_owned());
         let restored = self.restored.get(&set_id(Some((connection, key)))).cloned();
-        let taken = self.taken.values().any(|(of, _)| *of == file);
+        // the pass collected what was taken over before it read this file: a revocation since dropped it
+        let taken =
+            taken_over.contains(&file) && !self.set_files.get(&file).is_some_and(|c| c.revoked);
         if (restored.is_some() || taken)
             && let Some(problem) = self.pass.problems.get_mut(&label(&file))
         {
             problem.kept = true;
         }
-        let mut def = restored?;
-        // semaphore `assignClaims`, phase two: a file that is not readable now yields to a readable one
-        def.standing = Standing::Unreadable;
-        Some(def)
+        Some(restored?.unread(file))
     }
 }

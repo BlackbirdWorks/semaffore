@@ -22,6 +22,7 @@ use crate::source::Version;
 use semaffore_config::Entry;
 use semaffore_config::require_yaml;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::sync::PoisonError;
 
 /// What the flag sets without API keys of one pass name. semaphore `keyedOnlyOf`: an object is read under keys only when
@@ -493,10 +494,27 @@ impl Loader {
                 .map(|info| (connection.to_owned(), info.key.clone()))
                 .collect(),
         );
-        self.taken.retain(|_, ((of, key), _)| {
-            of == connection && listed.iter().any(|info| info.key == *key)
-        });
+        for (_, file, entry) in self.sets.each_mut() {
+            if let Some((of, key)) = file.object()
+                && !(of == connection && listed.iter().any(|info| info.key == *key))
+            {
+                entry.taken = None;
+            }
+        }
         self.forget_restored(listed, connection);
+    }
+
+    /// A file that defines another flag set now: what was taken over for it stands in for nothing.
+    fn forget_renamed(&mut self, names_read: &HashMap<ObjectId, String>) {
+        if names_read.is_empty() {
+            return;
+        }
+        for (name, of, entry) in self.sets.each_mut() {
+            let now = of.object().and_then(|of| names_read.get(of));
+            if now.is_some_and(|now| now != name) {
+                entry.taken = None;
+            }
+        }
     }
 
     pub(super) async fn discover(&mut self, failures: &mut usize) -> Vec<SetDef> {
@@ -533,19 +551,24 @@ impl Loader {
                     let mut found = Vec::new();
                     let mut any = false;
                     let mut any_read = false;
+                    let mut names_read: HashMap<ObjectId, String> = HashMap::new();
                     self.set_failure = None;
+                    let taken_over = self.sets.taken_over();
                     for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
                         any = true;
                         let file = self.set_file(&spec, info, failures).await;
                         any_read |= !matches!(self.set_read, SetRead::StoreFailed { .. });
-                        found.extend(self.stand_in(file.is_none(), &spec.connection, &info.key));
+                        found.extend(self.stand_in(
+                            file.is_none(),
+                            &spec.connection,
+                            &info.key,
+                            &taken_over,
+                        ));
                         if let Some(file) = file {
                             let read = (spec.connection.clone(), info.key.clone());
                             let named = file.name.clone().filter(|n| !n.is_empty());
                             let named = named.unwrap_or_else(|| stem(&info.key));
-                            // the file defines another flag set now: what was taken over for it stands in for nothing
-                            self.taken
-                                .retain(|name, (of, _)| *of != read || *name == named);
+                            names_read.insert(read.clone(), named.clone());
                             let (object_version, modified) = self.stamp_of_set(&read, info);
                             found.push(SetDef {
                                 name: named,
@@ -563,6 +586,7 @@ impl Loader {
                             });
                         }
                     }
+                    self.forget_renamed(&names_read);
                     if any && !any_read {
                         self.unread_files = self.set_failure.take();
                     }
