@@ -767,6 +767,38 @@ mod rows {
         }
     }
 
+    /// Two requests sent at once start at one instant of the clock here, as they may on a coarse one: the write limit
+    /// of the second holds all the same, though that of the first has been met.
+    #[tokio::test(start_paused = true)]
+    async fn a_pipelined_request_of_the_same_instant_has_its_own_write_limit() {
+        for h2c in [false, true] {
+            let (dropped, cut) = oneshot::channel();
+            let ends = Ends::default();
+            *ends.dropped.lock().unwrap() = Some(dropped);
+            let server = start_narrow(&ends, ListenLimits::api(h2c, DEFAULT_DRAIN));
+            let mut client = narrow(server.address).await;
+            let began = tokio::time::Instant::now();
+            client
+                .write_all(
+                    b"GET /ok HTTP/1.1\r\nHost: x\r\n\r\nGET /flood HTTP/1.1\r\nHost: x\r\n\r\n",
+                )
+                .await
+                .expect("write");
+            // the client takes nothing of either answer
+            let held = tokio::time::timeout(WRITE_TIMEOUT + SECOND, cut).await;
+            let held = held
+                .unwrap_or_else(|_| panic!("h2c {h2c}: the second answer is not cut"))
+                .expect("the body is dropped")
+                .duration_since(began);
+            assert!(
+                held <= WRITE_TIMEOUT && held + SECOND > WRITE_TIMEOUT,
+                "h2c {h2c}: {held:?}"
+            );
+            drop(client);
+            server.end().await;
+        }
+    }
+
     /// With no send window a frame that the stream has cannot leave: it is under the limit of one write all the same.
     #[tokio::test(start_paused = true)]
     async fn a_stream_with_no_send_window_is_cut_at_the_limit_of_one_write() {

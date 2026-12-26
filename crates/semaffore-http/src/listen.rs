@@ -1273,6 +1273,9 @@ struct Requests {
     /// The end of the write limit of the latest request, as nanoseconds after `base` plus one; zero when it has none, or
     /// one of [`EACH_WRITE`] and [`HANDED_OVER`].
     write_until: AtomicU64,
+    /// The requests that have started. It tells the write limit of one from that of the one before, also where both
+    /// started at one instant of the clock.
+    begun: AtomicUsize,
     /// When the headers of the next request began to arrive, as `write_until` is encoded; zero when unknown (HTTP/2, or
     /// already taken by a request). The whole-request read limit counts from here, not from the end of the headers.
     read_from: AtomicU64,
@@ -1312,6 +1315,7 @@ impl Requests {
             ended: AtomicUsize::new(0),
             handed: AtomicUsize::new(0),
             write_until: AtomicU64::new(0),
+            begun: AtomicUsize::new(0),
             read_from: AtomicU64::new(0),
             base: tokio::time::Instant::now(),
             reader: AtomicWaker::new(),
@@ -1366,6 +1370,7 @@ impl Requests {
             // the mark of a stream before this request holds no longer
             self.write_until.store(0, Ordering::Release);
         }
+        self.begun.fetch_add(1, Ordering::AcqRel);
         (read_left, until)
     }
 
@@ -1661,6 +1666,8 @@ struct Guarded<S> {
     sniffed: Vec<u8>,
     /// The write limit being watched: the marker of its request, and its deadline, until the response is flushed.
     write_seen: u64,
+    /// `Requests::begun` of that request.
+    begun_seen: usize,
     write: Option<Deadline>,
     /// HTTP/1.1: what cuts a waiting write of a stream, and whether it did.
     cut_write: Option<CutSignal>,
@@ -1695,6 +1702,7 @@ impl<S: Socket> Guarded<S> {
             h2,
             sniffed: Vec::new(),
             write_seen: 0,
+            begun_seen: 0,
             write: None,
             cut_write: None,
             revoked: false,
@@ -1763,7 +1771,9 @@ impl<S: Socket> Guarded<S> {
         if self.revoked {
             return Err(std::io::ErrorKind::ConnectionAborted.into());
         }
-        if marker != self.write_seen {
+        let begun = self.requests.begun.load(Ordering::Acquire);
+        if marker != self.write_seen || begun != self.begun_seen {
+            self.begun_seen = begun;
             self.cut_write = None;
             self.write_seen = marker;
             self.write = match marker {
