@@ -1297,13 +1297,13 @@ mod rows {
         }
         for _ in 0..8 {
             tokio::time::sleep(Duration::from_secs(4)).await;
-            let mut taken = 0;
+            let mut taken = 0_usize;
             while taken < 1 << 16 {
                 let part = tokio::select! {
                     part = stream.body.data() => part.expect("open").expect("read"),
                     ended = &mut stream.client => panic!("ended: {ended:?} after {:?}", began.elapsed()),
                 };
-                taken += part.len();
+                taken = taken.saturating_add(part.len());
                 stream
                     .body
                     .flow_control()
