@@ -1050,19 +1050,20 @@ fn call_timeout(bootstrap: &Bootstrap) -> Duration {
         .map_or(DEFAULT_CALL_TIMEOUT, semaffore_config::Duration::get)
 }
 
-/// The breaker of `segments.resolver.default`; `None` with `noBreaker`.
+/// The breaker of `segments.resolver.default.breaker`; `None` with `enabled: false`.
 fn breaker_tuning(bootstrap: &Bootstrap) -> Option<BreakerTuning> {
-    let tuning = bootstrap
+    let breaker = bootstrap
         .segments
         .and_then(|s| s.resolver)
-        .and_then(|r| r.default);
-    if tuning.is_some_and(|t| t.no_breaker) {
+        .and_then(|r| r.default)
+        .and_then(|d| d.breaker);
+    if breaker.and_then(|b| b.enabled) == Some(false) {
         return None;
     }
     Some(BreakerTuning::new(
-        tuning.and_then(|t| t.breaker_failures),
-        tuning
-            .and_then(|t| t.breaker_cooldown)
+        breaker.and_then(|b| b.failures),
+        breaker
+            .and_then(|b| b.cooldown)
             .map(semaffore_config::Duration::get),
     ))
 }

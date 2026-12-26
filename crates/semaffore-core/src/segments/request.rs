@@ -1,9 +1,10 @@
 //! The request path: what a request asks of the segments, one round trip per connection, and the answers.
 
 use super::{
-    Answers, BreakerState, CallOutcome, Command, LookupSegment, MAX_IDS_PER_COMMAND, Normalize,
-    Permit, Prefetched, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, bump, ended,
-    flight::Lead, flight::Part, flight::Told, normalize_id, set, spans::count, spans::count_u64,
+    Answers, BreakerState, CallOutcome, Command, LookupOutcome, LookupSegment, MAX_IDS_PER_COMMAND,
+    Normalize, Permit, Prefetched, Reply, SegmentTally, Segments, SnapshotSegment, StoreError,
+    bump, ended, flight::Lead, flight::Part, flight::Told, meta::UnknownReason, normalize_id, set,
+    spans::count, spans::count_u64,
 };
 use crate::{poll, trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
 use futures_util::future::join_all;
@@ -250,6 +251,72 @@ pub(super) struct Miss<'w> {
     pub(super) lead: Option<Lead>,
 }
 
+/// What the replies of one call say of each miss.
+struct Decoded {
+    states: Vec<SegmentState>,
+    cacheable: Vec<bool>,
+    /// The misses of a set that is missing (`missingKey` `unknown`).
+    absent: Vec<bool>,
+}
+
+fn decode(replies: Option<&[Result<Reply, StoreError>]>, slots: &[Slot], misses: usize) -> Decoded {
+    let mut states = vec![SegmentState::Unknown; misses];
+    let mut cacheable = vec![false; misses];
+    let mut absent = vec![false; misses];
+    if let Some(replies) = replies {
+        let mut cursor = replies.iter();
+        for slot in slots {
+            match slot {
+                Slot::Key { at } => {
+                    if let Some(Ok(Reply::Exists(found))) = cursor.next() {
+                        set(
+                            &mut states,
+                            &mut cacheable,
+                            *at,
+                            if *found {
+                                SegmentState::Member
+                            } else {
+                                SegmentState::NotMember
+                            },
+                        );
+                    }
+                }
+                Slot::Members { ats, exists } => {
+                    let key_exists = if *exists {
+                        match cursor.next() {
+                            Some(Ok(Reply::Exists(found))) => Some(*found),
+                            Some(Ok(Reply::Flags(_)) | Err(_)) | None => None,
+                        }
+                    } else {
+                        Some(true)
+                    };
+                    let Some(Ok(Reply::Flags(flags))) = cursor.next() else {
+                        continue;
+                    };
+                    for (at, flag) in ats.iter().zip(flags) {
+                        if *flag {
+                            set(&mut states, &mut cacheable, *at, SegmentState::Member);
+                        } else if key_exists == Some(true) {
+                            set(&mut states, &mut cacheable, *at, SegmentState::NotMember);
+                        }
+                        // a non-member of a missing set (missingKey unknown) or a failed EXISTS stays unknown
+                        else if key_exists == Some(false)
+                            && let Some(slot) = absent.get_mut(*at)
+                        {
+                            *slot = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Decoded {
+        states,
+        cacheable,
+        absent,
+    }
+}
+
 /// Where the replies of the commands go.
 pub(super) enum Slot {
     /// `SMISMEMBER` of the misses at `ats`, preceded (when `exists` is set) by the EXISTS of the set key.
@@ -388,6 +455,7 @@ impl Segments {
                             .insert(name, raw, healthy(SegmentState::NotMember));
                     }
                     Ok(Settled::Unsupported) => {
+                        seg.state.count_unknown(UnknownReason::UnsupportedFormat);
                         let state = resolve(seg.spec.on_error, SegmentState::Unknown);
                         out.answers.insert(name, raw, after_call(state, true));
                     }
@@ -480,6 +548,9 @@ impl Segments {
             out.tally.timed_out |= told.timed_out;
             if let Some(class) = told.class {
                 out.tally.note_class(class);
+            }
+            if let Some(reason) = told.reason {
+                seg.state.count_unknown(reason);
             }
             out.answers.insert(
                 &miss.segment,
@@ -607,6 +678,7 @@ impl Segments {
         }
         bump(&self.stats.round_trips, 1);
         tally.store_calls = tally.store_calls.saturating_add(1);
+        let asked = self.clock.elapsed();
         // a call over the bound is a store that did not answer: the segments follow their `onError`
         let reply = self
             .call
@@ -616,12 +688,13 @@ impl Segments {
                 tally.timed_out = true;
                 Err(StoreError::Timeout)
             });
+        let took = self.clock.elapsed().saturating_sub(asked);
         seg.state.observe_lookup(connection, ended(&reply));
         // a failed call, or a reply that is an error for any command (semaphore `LookupError` with `Failed > 0`)
-        if reply
+        let failed = reply
             .as_ref()
-            .map_or(true, |replies| replies.iter().any(Result::is_err))
-        {
+            .map_or(true, |replies| replies.iter().any(Result::is_err));
+        if failed {
             tally.failed = true;
             seg.state.count_store_error();
         }
@@ -637,6 +710,17 @@ impl Segments {
             // a lookup that waited its bound for the first dial ran over it, as a call does
             tally.timed_out |= error.class() == poll::Class::Timeout;
         }
+        // the tally is the one of this call alone
+        seg.state.time_lookup(
+            took,
+            if tally.timed_out {
+                LookupOutcome::Timeout
+            } else if failed {
+                LookupOutcome::Error
+            } else {
+                LookupOutcome::Ok
+            },
+        );
         reply.ok()
     }
 
@@ -662,56 +746,11 @@ impl Segments {
             None => None,
         };
         out.tally.add(call);
-        let mut states = vec![SegmentState::Unknown; misses.len()];
-        let mut cacheable = vec![false; misses.len()];
-        let mut absent = vec![false; misses.len()];
-        if let Some(replies) = &replies {
-            let mut cursor = replies.iter();
-            for slot in &slots {
-                match slot {
-                    Slot::Key { at } => {
-                        if let Some(Ok(Reply::Exists(found))) = cursor.next() {
-                            set(
-                                &mut states,
-                                &mut cacheable,
-                                *at,
-                                if *found {
-                                    SegmentState::Member
-                                } else {
-                                    SegmentState::NotMember
-                                },
-                            );
-                        }
-                    }
-                    Slot::Members { ats, exists } => {
-                        let key_exists = if *exists {
-                            match cursor.next() {
-                                Some(Ok(Reply::Exists(found))) => Some(*found),
-                                Some(Ok(Reply::Flags(_)) | Err(_)) | None => None,
-                            }
-                        } else {
-                            Some(true)
-                        };
-                        let Some(Ok(Reply::Flags(flags))) = cursor.next() else {
-                            continue;
-                        };
-                        for (at, flag) in ats.iter().zip(flags) {
-                            if *flag {
-                                set(&mut states, &mut cacheable, *at, SegmentState::Member);
-                            } else if key_exists == Some(true) {
-                                set(&mut states, &mut cacheable, *at, SegmentState::NotMember);
-                            }
-                            // a non-member of a missing set (missingKey unknown) or a failed EXISTS stays unknown
-                            else if key_exists == Some(false)
-                                && let Some(slot) = absent.get_mut(*at)
-                            {
-                                *slot = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let Decoded {
+            states,
+            cacheable,
+            absent,
+        } = decode(replies.as_deref(), &slots, misses.len());
         let call_failed = !commands.is_empty()
             && replies
                 .as_ref()
@@ -736,6 +775,17 @@ impl Segments {
             let missing = Self::note_absent(&miss.segment, seg, state, absent.get(at));
             // a missing set is a healthy answer only while its call succeeded (semaphore `deliver`)
             let failed = state == SegmentState::Unknown && (call_failed || !missing);
+            let why = if call.timed_out {
+                UnknownReason::Timeout
+            } else if call_failed {
+                UnknownReason::Store
+            } else {
+                UnknownReason::Unanswered
+            };
+            let reason = failed.then_some(why);
+            if let Some(reason) = reason {
+                seg.state.count_unknown(reason);
+            }
             // after the cache has it, so a lookup that finds no flight finds the answer
             if let Some(lead) = &miss.lead {
                 lead.publish(Told {
@@ -743,6 +793,7 @@ impl Segments {
                     failed,
                     timed_out: failed && call.timed_out,
                     class: call.error_class.filter(|_| failed),
+                    reason,
                 });
             }
             out.answers.insert(
@@ -831,10 +882,15 @@ impl Segments {
             if !permits.iter().any(|permit| permit.name == name) {
                 let breaker = seg.breaker.as_ref();
                 self.revive(seg);
+                let (generation, entered) = breaker.map_or((None, None), |b| b.admit(now));
+                if let Some(entered) = entered {
+                    seg.state.count_transition(entered);
+                }
                 permits.push(Permit {
                     name,
+                    state: &seg.state,
                     breaker,
-                    generation: breaker.and_then(|b| b.allow(now)),
+                    generation,
                     clock: self.clock.as_ref(),
                 });
             }
@@ -849,10 +905,12 @@ impl Segments {
             out.tally.misses = out.tally.misses.saturating_sub(1);
             out.tally.failed = true;
             out.tally.note_class(poll::Class::Other);
+            seg.state.count_unknown(UnknownReason::CircuitOpen);
             if let Some(lead) = &miss.lead {
                 lead.publish(Told {
                     failed: true,
                     class: Some(poll::Class::Other),
+                    reason: Some(UnknownReason::CircuitOpen),
                     ..Told::answered(SegmentState::Unknown)
                 });
             }

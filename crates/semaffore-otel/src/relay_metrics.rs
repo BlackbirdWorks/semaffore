@@ -5,10 +5,13 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
-use opentelemetry::KeyValue;
-use opentelemetry::metrics::{Meter, MeterProvider as _};
-use semaffore_core::{ConnectionCounts, Registry, Status, connection_counts};
+use opentelemetry::metrics::{Histogram, Meter, MeterProvider as _};
+use opentelemetry::{KeyValue, StringValue};
+use semaffore_core::{
+    ConnStates, ConnectionCounts, LookupOutcome, LookupTimer, Registry, Status, connection_counts,
+};
 use semaffore_eval::Clock;
 
 use crate::RuntimeMetrics;
@@ -17,7 +20,45 @@ const FLAG_SET: &str = "semaphore.flagset.name";
 const CONNECTION: &str = "semaphore.segment.connection";
 const SOURCE: &str = "semaphore.flagsource.source";
 
+/// The buckets of the lookup duration, in seconds: semaphore `resolver.DurationBounds`.
+const LOOKUP_BOUNDARIES: &[f64] = &[
+    0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0,
+];
+
 impl RuntimeMetrics {
+    /// Time the store calls of the lookups of these connections (`semaffore.segment.lookup.duration`).
+    ///
+    /// ```
+    /// use opentelemetry_sdk::metrics::InMemoryMetricExporter;
+    /// use semaffore_core::ConnStates;
+    /// use semaffore_otel::{RuntimeMetrics, Settings, Variables};
+    ///
+    /// # let settings = Settings {
+    /// #     endpoint: None, service_name: None, sampler: None, skip_paths: Vec::new(),
+    /// #     trusted_caller: false, version: "test".to_owned(), ca_pem: None, variables: Variables::default(),
+    /// # };
+    /// # let runtime = tokio::runtime::Runtime::new().unwrap();
+    /// let metrics = RuntimeMetrics::with_exporter(
+    ///     &settings,
+    ///     InMemoryMetricExporter::default(),
+    ///     None,
+    ///     runtime.handle(),
+    /// )
+    /// .unwrap();
+    /// metrics.observe_lookups(&ConnStates::default());
+    /// ```
+    pub fn observe_lookups(&self, states: &ConnStates) {
+        let histogram = self
+            .meter_provider()
+            .meter("semaffore.relay")
+            .f64_histogram("semaffore.segment.lookup.duration")
+            .with_unit("s")
+            .with_description("Duration of the store calls of segment lookups")
+            .with_boundaries(LOOKUP_BOUNDARIES.to_vec())
+            .build();
+        states.time_lookups(Arc::new(LookupDuration(histogram)));
+    }
+
     /// Export the flag source passes, the flag sets served and refused, the rejected reloads, the failed rules, the
     /// queue of the usage exporter, the segment counts of each connection and the dropped log lines.
     ///
@@ -424,6 +465,7 @@ fn segments(meter: &Meter, registry: &Arc<Registry>) {
             })
             .build();
     }
+    events(meter, registry);
     // semaphore `semaphore_segment_unsupported_format`
     let read = Arc::clone(registry);
     meter
@@ -462,6 +504,67 @@ fn segments(meter: &Meter, registry: &Arc<Registry>) {
             }
         })
         .build();
+}
+
+/// The counters with a second attribute; a series shows from its first event on.
+fn events(meter: &Meter, registry: &Arc<Registry>) {
+    let read = Arc::clone(registry);
+    meter
+        .u64_observable_counter("semaffore.segment.unknown")
+        .with_unit("{lookup}")
+        .with_description(
+            "Lookups of lookup segments left unknown by a failed lookup, by reason; not counted: a missing set under \
+             missingKey unknown, and snapshot segments",
+        )
+        .with_callback(move |observer| {
+            for (connection, counts) in segment_counts(&read) {
+                for (reason, count) in counts.unknown().filter(|(_, count)| *count > 0) {
+                    observer.observe(
+                        count,
+                        &[
+                            KeyValue::new(CONNECTION, connection.clone()),
+                            KeyValue::new("semaphore.segment.reason", reason),
+                        ],
+                    );
+                }
+            }
+        })
+        .build();
+    let read = Arc::clone(registry);
+    meter
+        .u64_observable_counter("semaffore.segment.breaker.transitions")
+        .with_unit("{transition}")
+        .with_description("Changes of state of the circuit breakers, by the state entered")
+        .with_callback(move |observer| {
+            for (connection, counts) in segment_counts(&read) {
+                for (state, count) in counts.transitions().filter(|(_, count)| *count > 0) {
+                    observer.observe(
+                        count,
+                        &[
+                            KeyValue::new(CONNECTION, connection.clone()),
+                            KeyValue::new("semaphore.segment.breaker.state", state),
+                        ],
+                    );
+                }
+            }
+        })
+        .build();
+}
+
+/// The histogram of the store calls of the lookups.
+#[derive(Debug)]
+struct LookupDuration(Histogram<f64>);
+
+impl LookupTimer for LookupDuration {
+    fn ran(&self, connection: &Arc<str>, took: Duration, outcome: LookupOutcome) {
+        self.0.record(
+            took.as_secs_f64(),
+            &[
+                KeyValue::new(CONNECTION, StringValue::from(Arc::clone(connection))),
+                KeyValue::new("semaphore.segment.lookup.outcome", outcome.word()),
+            ],
+        );
+    }
 }
 
 fn wide(count: usize) -> u64 {
