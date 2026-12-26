@@ -1,10 +1,10 @@
 //! The flag check of flags that were read without some of their values: a finding that a refused value alone would make
 //! is not one of the file, and every other one is told.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Bound;
 
-use semaffore_config::{Flag, Rule};
+use semaffore_config::{Flag, Rule, WRITTEN_TWICE};
 use semaffore_eval::{FindingKind, FlagFinding};
 
 /// The lists whose elements a finding names by their place.
@@ -15,7 +15,10 @@ pub(super) fn lost(faults: &[String]) -> Vec<String> {
     faults
         .iter()
         // of a repeated key, the first is read
-        .filter(|fault| !fault.contains("the key is written twice"))
+        .filter(|fault| {
+            let told = fault.rsplit_once(" at line ").map(|(told, _)| told);
+            told.is_none_or(|told| !told.ends_with(WRITTEN_TWICE))
+        })
         .filter_map(|fault| fault.split_once(": "))
         .map(|(path, _)| path.to_owned())
         .collect()
@@ -41,6 +44,108 @@ fn below<'a, T>(
         .collect()
 }
 
+/// The refused paths below one flag, indexed once for all of its findings.
+#[derive(Default)]
+struct Refused<'a> {
+    paths: BTreeSet<&'a str>,
+    /// For each list, how many elements are read before each refused one, in the order of the file.
+    removed: HashMap<&'a str, Vec<usize>>,
+    /// Whether a scheduled step has refused variations as a whole.
+    step_variations: bool,
+    /// The variations of scheduled steps that are refused.
+    step_variation: BTreeSet<&'a str>,
+    /// Whether a scheduled step has a refused date.
+    step_date: bool,
+}
+
+impl<'a> Refused<'a> {
+    fn new(paths: BTreeSet<&'a str>) -> Self {
+        let mut refused = Self::default();
+        for path in &paths {
+            let element = path
+                .strip_suffix(']')
+                .and_then(|rest| rest.rsplit_once('['));
+            if let Some((list, Ok(at))) = element.map(|(list, at)| (list, at.parse::<usize>())) {
+                refused.removed.entry(list).or_default().push(at);
+            }
+            if path.starts_with("scheduledRollout[") {
+                refused.step_variations |= path.ends_with(".variations");
+                refused.step_date |= path.ends_with("].date");
+                let marks = path.match_indices(".variations.");
+                let names =
+                    marks.filter_map(|(at, mark)| path.get(at.saturating_add(mark.len())..));
+                refused.step_variation.extend(names);
+            }
+        }
+        for places in refused.removed.values_mut() {
+            places.sort_unstable();
+            for (gone, place) in places.iter_mut().enumerate() {
+                *place = place.saturating_sub(gone);
+            }
+        }
+        refused.paths = paths;
+        refused
+    }
+
+    /// The paths that start with `start`.
+    fn starting<'s>(&'s self, start: &'s str) -> impl Iterator<Item = &'a str> + 's {
+        self.paths
+            .range::<str, _>((Bound::Included(start), Bound::Unbounded))
+            .copied()
+            .take_while(move |path| path.starts_with(start))
+    }
+
+    /// Whether `path`, or one around it, is refused.
+    fn covered(&self, path: &str) -> bool {
+        let around = path.match_indices(['.', '[']);
+        self.paths.contains(path)
+            || around
+                .filter_map(|(at, _)| path.get(..at))
+                .any(|part| self.paths.contains(part))
+    }
+
+    /// Whether `part`, or a value below it, is refused.
+    fn holds(&self, part: &str) -> bool {
+        self.paths.contains(part)
+            || ['.', '[']
+                .iter()
+                .any(|mark| self.starting(&format!("{part}{mark}")).next().is_some())
+    }
+
+    /// The place in the file of the element of `list` that was read at `place`.
+    fn written_place(&self, list: &str, place: usize) -> usize {
+        let gone = self
+            .removed
+            .get(list)
+            .map_or(0, |before| before.partition_point(|read| *read <= place));
+        place.saturating_add(gone)
+    }
+
+    /// The place, in the list as it was read, of the element of `list` that `path` names by its place in the file.
+    fn read_place(&self, list: &str, path: &str) -> Option<usize> {
+        let at = path
+            .strip_prefix(list)?
+            .strip_prefix('[')?
+            .strip_suffix(']')?;
+        let written: usize = at.parse().ok()?;
+        let Some(before) = self.removed.get(list) else {
+            return Some(written);
+        };
+        // the refused element `i` stands at `before[i] + i` in the file, which grows with `i`
+        let (mut low, mut high) = (0, before.len());
+        while low < high {
+            let middle = low.midpoint(high);
+            match before.get(middle) {
+                Some(read) if read.saturating_add(middle) < written => {
+                    low = middle.saturating_add(1);
+                }
+                _ => high = middle,
+            }
+        }
+        Some(written.saturating_sub(low))
+    }
+}
+
 /// Whether `path` is `part` or stands below it.
 fn within(path: &str, part: &str) -> bool {
     path.strip_prefix(part)
@@ -52,7 +157,7 @@ pub(super) struct Standing<'a> {
     lost: &'a BTreeSet<String>,
     flags: &'a BTreeMap<String, Flag>,
     /// The flag of the last finding, and the refused paths below it.
-    below: (String, BTreeSet<&'a str>),
+    below: (String, Refused<'a>),
     /// The last finding judged, and its place in the file when it stands: the merged steps make the same one over and
     /// over.
     last: Option<(String, FindingKind, Option<String>)>,
@@ -63,11 +168,11 @@ pub(super) struct Standing<'a> {
 }
 
 impl<'a> Standing<'a> {
-    pub(super) const fn new(lost: &'a BTreeSet<String>, flags: &'a BTreeMap<String, Flag>) -> Self {
+    pub(super) fn new(lost: &'a BTreeSet<String>, flags: &'a BTreeMap<String, Flag>) -> Self {
         Self {
             lost,
             flags,
-            below: (String::new(), BTreeSet::new()),
+            below: (String::new(), Refused::default()),
             last: None,
             spent: BTreeSet::new(),
             spare: BTreeMap::new(),
@@ -80,7 +185,7 @@ impl<'a> Standing<'a> {
             return true;
         }
         if self.below.0 != finding.flag {
-            let paths = below(self.lost, &finding.flag, self.flags);
+            let paths = Refused::new(below(self.lost, &finding.flag, self.flags));
             self.below = (finding.flag.clone(), paths);
             self.last = None;
         }
@@ -108,7 +213,32 @@ impl<'a> Standing<'a> {
         let field = match finding.kind {
             FindingKind::ProgressiveDateRequired => "date",
             FindingKind::ProgressiveVariationRequired => "variation",
-            _ => return false,
+            FindingKind::NoVariations
+            | FindingKind::NilVariationValue(_)
+            | FindingKind::VariationTypeMismatch
+            | FindingKind::NonFiniteNumber
+            | FindingKind::NonStringKey
+            | FindingKind::MissingDefaultRule
+            | FindingKind::ImpossibleToReturnValue
+            | FindingKind::SegmentInDefaultRule
+            | FindingKind::MissingQuery
+            | FindingKind::InvalidQuery(_)
+            | FindingKind::InvalidJsonLogic
+            | FindingKind::PercentagesEmpty
+            | FindingKind::InvalidPercentage(_)
+            | FindingKind::PercentageVariationUnknown(_)
+            | FindingKind::PercentageSumZero
+            | FindingKind::PercentageSumTooLarge(_)
+            | FindingKind::ProgressiveStepsRequired
+            | FindingKind::RolloutInitialNotLowerThanEnd
+            | FindingKind::ProgressiveEndVariationUnknown(_)
+            | FindingKind::ProgressiveInitialVariationUnknown(_)
+            | FindingKind::InvalidVariation(_)
+            | FindingKind::DuplicatedRuleName(_)
+            | FindingKind::SpanHeader(_)
+            | FindingKind::SpanMetadataKey
+            | FindingKind::StepSpanAttributes
+            | FindingKind::IncompleteMergedRollout => return false,
         };
         let rule = format!("{}.{}.progressiveRollout", finding.flag, finding.path);
         let refused = ["initial", "end"]
@@ -138,65 +268,61 @@ impl<'a> Standing<'a> {
 }
 
 /// Whether `finding` is one of the flag whose refused paths are `lost`; its path gets the place the file writes.
-fn stands(finding: &mut FlagFinding, lost: &BTreeSet<&str>) -> bool {
-    if lost.is_empty() {
+fn stands(finding: &mut FlagFinding, lost: &Refused<'_>) -> bool {
+    if lost.paths.is_empty() {
         return true;
     }
     finding.path = written_path(&finding.path, lost);
     let rule = finding.path.as_str();
     // the rule, or one around it, or a value of the rule is refused
     let refused = |fields: &[&str]| {
-        lost.iter().any(|path| {
-            within(rule, path)
-                || path
-                    .strip_prefix(rule)
-                    .and_then(|rest| rest.strip_prefix('.'))
-                    .is_some_and(|rest| fields.iter().any(|field| within(rest, field)))
-        })
+        lost.covered(rule)
+            || fields
+                .iter()
+                .any(|field| lost.holds(&format!("{rule}.{field}")))
     };
-    let variations = || lost.contains("variations");
     // a variation is declared whatever its value is
     // a scheduled step, or one before it, can declare variations of its own
-    let of_step = |path: &str, name: &str| {
+    let of_step = |name: &str| {
         rule.starts_with("scheduledRollout[")
-            && path.starts_with("scheduledRollout[")
-            && (path.ends_with(".variations") || path.ends_with(&format!(".variations.{name}")))
+            && (lost.step_variations || lost.step_variation.contains(name))
     };
     let variation = |name: &str| {
-        variations()
-            || lost.contains(format!("variations.{name}").as_str())
-            || lost.iter().any(|path| of_step(path, name))
+        lost.paths.contains("variations")
+            || lost.paths.contains(format!("variations.{name}").as_str())
+            || of_step(name)
     };
     let steps = ["initial", "end"].map(|step| format!("{rule}.progressiveRollout.{step}"));
     let step_lost = |field: &str| {
         steps
             .iter()
-            .any(|step| lost.contains(format!("{step}.{field}").as_str()))
+            .any(|step| lost.paths.contains(format!("{step}.{field}").as_str()))
     };
     match &finding.kind {
-        FindingKind::MissingDefaultRule => !lost.iter().any(|path| within(path, "defaultRule")),
+        FindingKind::MissingDefaultRule => !lost.holds("defaultRule"),
         FindingKind::MissingQuery => !refused(&["query"]),
         FindingKind::ImpossibleToReturnValue => {
             !refused(&["variation", "percentage", "progressiveRollout"])
         }
-        FindingKind::ProgressiveStepsRequired => !lost.iter().any(|path| {
-            within(rule, path)
-                || *path == format!("{rule}.progressiveRollout")
-                || steps.iter().any(|step| path == step)
-        }),
-        FindingKind::ProgressiveDateRequired => !lost.iter().any(|path| within(rule, path)),
-        FindingKind::ProgressiveVariationRequired => !lost.iter().any(|path| within(rule, path)),
+        FindingKind::ProgressiveStepsRequired => {
+            !lost.covered(rule)
+                && !lost
+                    .paths
+                    .contains(format!("{rule}.progressiveRollout").as_str())
+                && !steps.iter().any(|step| lost.paths.contains(step.as_str()))
+        }
+        FindingKind::ProgressiveDateRequired | FindingKind::ProgressiveVariationRequired => {
+            !lost.covered(rule)
+        }
         FindingKind::RolloutInitialNotLowerThanEnd => {
-            !step_lost("percentage") && !lost.iter().any(|path| within(rule, path))
+            !step_lost("percentage") && !lost.covered(rule)
         }
         // told at the step, whose rules hold the rollout
         FindingKind::IncompleteMergedRollout => {
             !refused(&["percentage", "progressiveRollout"])
                 // a step without a date is left out of the merge
-                && !lost
-                    .iter()
-                    .any(|path| path.starts_with("scheduledRollout[") && path.ends_with("].date"))
-                && !lost.iter().any(|path| {
+                && !lost.step_date
+                && !lost.starting(rule).any(|path| {
                     within(path, rule)
                         && path
                             .split('.')
@@ -206,7 +332,7 @@ fn stands(finding: &mut FlagFinding, lost: &BTreeSet<&str>) -> bool {
         FindingKind::PercentagesEmpty | FindingKind::PercentageSumZero => {
             !refused(&["percentage", "progressiveRollout"])
         }
-        FindingKind::NoVariations => !lost.iter().any(|path| within(path, "variations")),
+        FindingKind::NoVariations => !lost.holds("variations"),
         FindingKind::InvalidVariation(name)
         | FindingKind::PercentageVariationUnknown(name)
         | FindingKind::ProgressiveEndVariationUnknown(name)
@@ -230,19 +356,20 @@ fn stands(finding: &mut FlagFinding, lost: &BTreeSet<&str>) -> bool {
 /// What the rules of the step of `finding` that lack a refused share give for their percentages.
 fn of_refused_shares(
     finding: &FlagFinding,
-    lost: &BTreeSet<&str>,
+    lost: &Refused<'_>,
     flags: &BTreeMap<String, Flag>,
 ) -> Vec<FindingKind> {
+    let step = format!("{}.", finding.path);
     let rules: BTreeSet<&str> = lost
-        .iter()
-        .filter_map(|path| path.strip_prefix(finding.path.as_str())?.strip_prefix('.'))
+        .starting(&step)
+        .filter_map(|path| path.strip_prefix(step.as_str()))
         .filter_map(|rest| {
             let (rule, value) = rest.split_once('.')?;
             within(value, "percentage").then_some(rule)
         })
         .collect();
     let step = flags.get(&finding.flag).and_then(|flag| {
-        let at = read_place(lost, "scheduledRollout", &finding.path)?;
+        let at = lost.read_place("scheduledRollout", &finding.path)?;
         flag.scheduled_rollout.as_ref()?.get(at)
     });
     let Some(step) = step else {
@@ -255,7 +382,7 @@ fn of_refused_shares(
             if rule == "defaultRule" {
                 return step.default_rule.as_ref();
             }
-            let at = read_place(lost, &targeting, &format!("{}.{rule}", finding.path))?;
+            let at = lost.read_place(&targeting, &format!("{}.{rule}", finding.path))?;
             let rule = step.targeting.as_ref()?.get(at)?;
             (rule.disable != Some(true)).then_some(rule)
         })
@@ -272,19 +399,8 @@ fn share_finding(rule: &Rule) -> Option<FindingKind> {
     zero.then_some(FindingKind::PercentageSumZero)
 }
 
-/// The place, in the list as it was read, of the element of `list` that `path` names by its place in the file.
-fn read_place(lost: &BTreeSet<&str>, elements: &str, path: &str) -> Option<usize> {
-    let at = path
-        .strip_prefix(elements)?
-        .strip_prefix('[')?
-        .strip_suffix(']')?;
-    let written: usize = at.parse().ok()?;
-    let gone = (0..written).filter(|index| lost.contains(format!("{elements}[{index}]").as_str()));
-    Some(written.saturating_sub(gone.count()))
-}
-
 /// `path` of a flag read without the refused elements of a list, with the place its element has in the file.
-fn written_path(path: &str, lost: &BTreeSet<&str>) -> String {
+fn written_path(path: &str, lost: &Refused<'_>) -> String {
     let element = path.split_once('[').and_then(|(list, rest)| {
         let (at, tail) = rest.split_once(']')?;
         Some((list, at.parse::<usize>().ok()?, tail))
@@ -292,10 +408,6 @@ fn written_path(path: &str, lost: &BTreeSet<&str>) -> String {
     let Some((field, place, tail)) = element.filter(|(field, ..)| LISTS.contains(field)) else {
         return path.to_owned();
     };
-    let gone = |index: &usize| lost.contains(format!("{field}[{index}]").as_str());
-    let written = (0..)
-        .filter(|index| !gone(index))
-        .nth(place)
-        .unwrap_or(place);
+    let written = lost.written_place(field, place);
     format!("{field}[{written}]{tail}")
 }

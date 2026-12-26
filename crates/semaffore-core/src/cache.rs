@@ -3,7 +3,7 @@
 //! The flag sets the relay serves are saved after they changed and
 //! restored before the first pass, so a restart serves the last content while a source is down.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
@@ -191,11 +191,8 @@ fn holds_removed_key(saved: &[Arc<SetRecord>], now: &[Arc<SetRecord>]) -> bool {
         let kept = by_id.get(old.id.as_str());
         // no keys: the flag set is public
         let closed = old.api_keys.is_empty() && kept.is_none_or(|set| !set.api_keys.is_empty());
-        closed
-            || old
-                .api_keys
-                .iter()
-                .any(|key| kept.is_none_or(|set| !set.api_keys.contains(key)))
+        let keys: HashSet<&ApiKey> = kept.iter().flat_map(|set| &set.api_keys).collect();
+        closed || old.api_keys.iter().any(|key| !keys.contains(key))
     })
 }
 

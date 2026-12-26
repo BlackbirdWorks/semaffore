@@ -3321,6 +3321,44 @@ const WHOLE_CASES: &[Whole] = &[
             "warning: bootstrap: no flag set file was found under flagSets.sources",
         ],
     },
+    Whole {
+        name: "a set source with a key on a refused bootstrap file does not name the whole connection",
+        files: &[
+            (
+                "bootstrap.yaml",
+                "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, key: flagsets/a.yaml}\n",
+            ),
+            (
+                "flags/a.yaml",
+                "f:\n  variations: {a: 1}\n  defaultRule: {variation: a}\n",
+            ),
+            (
+                "flags/s.yaml",
+                "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: a, members: [x]}\n",
+            ),
+        ],
+        want: &[
+            "error: bootstrap.yaml: bootstrap file: flagSets.sources[0].key: connection \"control\" is not of type http, github, gitlab, bitbucket, kubernetesConfigMap, mongodb, postgresql or dynamodb: use prefix (line 6)",
+            "warning: bootstrap.yaml: not checked: flagSets.sources[0]: it has a key, so no files are read for it",
+        ],
+    },
+    Whole {
+        name: "a key written twice below a variation of a step hides no unknown variation of a later step",
+        files: &[
+            (
+                "flagsets/a.yaml",
+                "public: true\nflags:\n  - key: flags/a.yaml\n",
+            ),
+            (
+                "flags/a.yaml",
+                "f:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n  scheduledRollout:\n    - {date: 2030-01-01T00:00:00Z, variations: {c: {MARKER: 1, MARKER: 2}}}\n    - {date: 2031-01-01T00:00:00Z, defaultRule: {variation: c}}\n",
+            ),
+        ],
+        want: &[
+            "error: flags/a.yaml: f.scheduledRollout[0].variations.c: a key there is not allowed: it is written twice at line 5 (named by flagsets/a.yaml)",
+            "error: flags/a.yaml: line 6: f.scheduledRollout[1]: invalid variation: it does not exist (named by flagsets/a.yaml)",
+        ],
+    },
 ];
 
 /// Faults by the thousand: the cut is counted, the rules beside them are told and no line says what is false.

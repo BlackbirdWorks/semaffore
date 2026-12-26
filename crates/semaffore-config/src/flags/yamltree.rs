@@ -1991,6 +1991,9 @@ pub(super) fn whole_fault(text: &str, error: &ConfigError) -> String {
     line.map_or_else(|| told.clone(), |line| format!("line {line}: {told}"))
 }
 
+/// How the fault of a repeated key ends, before its line. Of a repeated key the first is read.
+pub const WRITTEN_TWICE: &str = "is written twice";
+
 impl Tree {
     /// Take out every key a mapping writes again, and tell each: a reader refuses the whole document for one, and a
     /// check still judges the rest.
@@ -2053,9 +2056,9 @@ impl Tree {
                             let line = self.place(*key).0;
                             let path = self.path_of(&steps, above, (*key, hidden));
                             let fault = if path.1 {
-                                "a key there is not allowed: it is written twice"
+                                format!("a key there is not allowed: it {WRITTEN_TWICE}")
                             } else {
-                                "the key is written twice"
+                                format!("the key {WRITTEN_TWICE}")
                             };
                             let path = path.0;
                             told.push(format!("{path}: {fault} at line {line}"));

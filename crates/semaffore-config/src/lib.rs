@@ -51,7 +51,7 @@ pub use date::{UtcTime, parse_current_date_time};
 pub use error::{ConfigError, Location, ReadFault, YamlError};
 pub use flags::{
     Experimentation, Flag, Flags, MAX_FAULTS, OnError, ProgressiveRollout, ProgressiveRolloutStep,
-    Rule, ScheduledStep, UnknownKeys, Variations,
+    Rule, ScheduledStep, UnknownKeys, Variations, WRITTEN_TWICE,
 };
 pub use ignored::{IgnoredKey, Unread};
 pub use overrides::{DEFAULT_API_ADDRESS, Given, Overrides};

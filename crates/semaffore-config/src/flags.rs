@@ -19,7 +19,7 @@ mod events;
 mod json;
 mod yamltree;
 
-pub use yamltree::{MAX_FAULTS, UnknownKeys};
+pub use yamltree::{MAX_FAULTS, UnknownKeys, WRITTEN_TWICE};
 
 /// What a rule does when its query fails.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

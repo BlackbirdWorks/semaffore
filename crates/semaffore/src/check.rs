@@ -294,8 +294,12 @@ async fn refused_findings(
     found.extend(beside);
     found.extend(default_admin_key(&file, part));
     let folder_given = arguments.folder.is_some() || !arguments.connection_folders.is_empty();
-    let (part, skipped) = readable(&checked, part);
+    let (part, skipped, keyed) = readable(&checked, part);
     for text in unchecked(&checked.lost, skipped, folder_given) {
+        found.push(finding(Severity::Warning, &file, text));
+    }
+    for place in keyed {
+        let text = format!("not checked: {place}: it has a key, so no files are read for it");
         found.push(finding(Severity::Warning, &file, text));
     }
     // the files of the folders are judged by what reads of the bootstrap file
@@ -337,14 +341,17 @@ fn unread_entry(lost: &[String], bootstrap: &Bootstrap) -> bool {
 }
 
 /// What of a refused bootstrap file files can be read by: the sources on a declared connection, with a usable prefix;
-/// and the places of those whose connection is not read.
-fn readable(checked: &Checked, part: &Bootstrap) -> (Bootstrap, Vec<String>) {
+/// the places of those whose connection is not read, and of the set sources with a `key`.
+fn readable(checked: &Checked, part: &Bootstrap) -> (Bootstrap, Vec<String>, Vec<String>) {
     let mut part = part.clone();
     // a `flags` block without its sources serves nothing to read
     if checked.lost.iter().any(|at| at == "flags.sources") {
         part.flags = None;
     }
     let mut skipped = Vec::new();
+    // the start refuses a `key` here, so the wiring never has one: without its prefix such a source would name the
+    // whole connection
+    let mut keyed = Vec::new();
     let mut usable = |list: &str, at: usize, connection: &str, prefix: Option<&str>| {
         let place = checked.written(&format!("{list}[{at}]"));
         let unread = checked.lost.iter().any(|lost| {
@@ -367,8 +374,12 @@ fn readable(checked: &Checked, part: &Bootstrap) -> (Bootstrap, Vec<String>) {
                 &source.connection,
                 source.prefix.as_deref(),
             );
+            let key = source.key.as_deref().is_some_and(|key| !key.is_empty());
+            if key {
+                keyed.push(checked.written(&format!("flagSets.sources[{at}]")));
+            }
             at = at.saturating_add(1);
-            kept
+            kept && !key
         });
     }
     if let Some(flags) = &mut part.flags {
@@ -384,7 +395,7 @@ fn readable(checked: &Checked, part: &Bootstrap) -> (Bootstrap, Vec<String>) {
             });
         }
     }
-    (part, skipped)
+    (part, skipped, keyed)
 }
 
 /// A line for each connection that is not read, and with a folder for each source that names one.
