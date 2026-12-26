@@ -840,11 +840,6 @@ fn segments(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
             "breaker.cooldown",
             tuning.is_some_and(|d| d.breaker_cooldown),
         ),
-        (
-            "noBreaker",
-            "breaker.enabled: false",
-            tuning.is_some_and(|d| d.no_breaker),
-        ),
     ];
     for (key, new, written) in removed {
         if written {
@@ -853,6 +848,12 @@ fn segments(boot: &Bootstrap, errs: &mut Vec<ConfigError>) {
                 format!("this key is removed: write segments.resolver.default.{new}"),
             ));
         }
+    }
+    if let Some(new) = tuning.and_then(|d| d.no_breaker) {
+        errs.push(invalid(
+            "segments.resolver.default.noBreaker",
+            format!("this key is removed: write segments.resolver.default.{new}"),
+        ));
     }
     let counts = [
         ("maxOverdue", resolver.max_overdue),

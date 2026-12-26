@@ -16,7 +16,7 @@ fn the_breaker_sub_object_is_read_and_the_old_keys_are_refused() {
             "segments.resolver.default.{key}: this key is removed: write segments.resolver.default.{new}"
         )
     };
-    let rows: [(&str, Option<String>); 9] = [
+    let rows: [(&str, Option<String>); 12] = [
         (
             "{breaker: {enabled: true, failures: 5, cooldown: 10s}}",
             None,
@@ -47,8 +47,32 @@ fn the_breaker_sub_object_is_read_and_the_old_keys_are_refused() {
             Some(gone("noBreaker", "breaker.enabled: false")),
         ),
         (
+            "{noBreaker: false}",
+            Some(gone(
+                "noBreaker",
+                "breaker.enabled: true, or remove the key",
+            )),
+        ),
+        (
             "{noBreaker: null}",
-            Some(gone("noBreaker", "breaker.enabled: false")),
+            Some(gone(
+                "noBreaker",
+                "breaker.enabled with the opposite value of noBreaker",
+            )),
+        ),
+        (
+            "{noBreaker: MARKER}",
+            Some(gone(
+                "noBreaker",
+                "breaker.enabled with the opposite value of noBreaker",
+            )),
+        ),
+        (
+            "{noBreaker: 1}",
+            Some(gone(
+                "noBreaker",
+                "breaker.enabled with the opposite value of noBreaker",
+            )),
         ),
     ];
     for (default, want) in rows {
@@ -61,6 +85,8 @@ fn the_breaker_sub_object_is_read_and_the_old_keys_are_refused() {
             Some(want) => {
                 let told = loaded.err().map_or_else(String::new, |err| err.to_string());
                 assert!(told.contains(&want), "{default}: {told}");
+                assert!(!told.contains("MARKER"), "{default}: {told}");
+                assert!(!checked.contains("MARKER"), "{default}: {checked}");
                 let path = want.split(':').next().unwrap_or(&want);
                 assert!(checked.contains(path), "{default}: check: {checked}");
             }

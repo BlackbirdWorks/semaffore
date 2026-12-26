@@ -427,11 +427,31 @@ pub struct SegmentTuning {
     /// Is semaphore's `breakerFailures` written? Removed as well.
     #[serde(default, deserialize_with = "written")]
     pub(crate) breaker_failures: bool,
-    /// Is semaphore's `noBreaker` written? Removed as well.
-    #[serde(default, deserialize_with = "written")]
-    pub(crate) no_breaker: bool,
+    /// Is semaphore's `noBreaker` written, `null` too? Removed as well: what to write in its place.
+    #[serde(default, deserialize_with = "no_breaker")]
+    pub(crate) no_breaker: Option<Replacement>,
     /// Normalisation.
     pub normalize: Option<Normalize>,
+}
+
+// an alias, or the derive takes the field for text borrowed from the file
+type Replacement = &'static str;
+
+// `noBreaker` says the opposite of `breaker.enabled`; a value that is not a boolean is never told
+fn no_breaker<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Replacement>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Value {
+        Bool(bool),
+        Other(Unread),
+    }
+    Ok(Some(match Value::deserialize(deserializer)? {
+        Value::Bool(true) => "breaker.enabled: false",
+        Value::Bool(false) => "breaker.enabled: true, or remove the key",
+        Value::Other(Unread) => "breaker.enabled with the opposite value of noBreaker",
+    }))
 }
 
 // a key that is written, whatever its value, `null` too
