@@ -35,12 +35,13 @@ mod served;
 mod slow;
 
 use crate::{
-    ContentDigest, LaneLink, Parsed, cache::SetRecord, cache::SnapshotCache, inprocess::InProcess,
-    lanes::Gather, lanes::LaneKey, lanes::LaneOut, lanes::Listed, lanes::Listing, lanes::Missed,
-    poll::TimerWaiter, poll::Waiter, refresh::PlaceMap, report::UnknownSummary,
-    report::UnreadFiles, round::Round, segments::SegmentSetup, source::Object, source::ObjectInfo,
-    source::Source, source::SourceError, source::Version, state::FlagMap, state::FlagSetState,
-    state::Registry, state::SegmentsHandle, state::Status, trace::SharedTracer, trace::SpanLink,
+    BOOTSTRAP_CONNECTION, ContentDigest, LaneLink, Parsed, cache::SetRecord, cache::SnapshotCache,
+    inprocess::InProcess, lanes::Gather, lanes::LaneKey, lanes::LaneOut, lanes::Listed,
+    lanes::Listing, lanes::Missed, poll::TimerWaiter, poll::Waiter, refresh::PlaceMap,
+    report::UnknownSummary, report::UnreadFiles, round::Round, segments::SegmentSetup,
+    source::Object, source::ObjectInfo, source::Source, source::SourceError, source::Version,
+    state::FlagMap, state::FlagSetState, state::Registry, state::SegmentsHandle, state::Status,
+    trace::SharedTracer, trace::SpanLink,
 };
 use build::BuildState;
 use files::fetch;
@@ -48,7 +49,6 @@ use listing::EntryAt;
 use listing::MAX_PREFIX_ENTRIES;
 use listing::MAX_PREFIX_KEYS;
 use listing::MAX_SET_ENTRIES;
-use listing::PrefixMiss;
 use listing::PublicNames;
 use listing::entry_rules;
 use listing::refused_entries;
@@ -128,6 +128,37 @@ impl DefaultSet {
     /// What tells which files the block reads: every entry with the connection it resolves to.
     pub(crate) fn definition_id(&self) -> String {
         <dyn SnapshotCache>::definition_id(&self.sources, &self.segments, &self.connection)
+    }
+
+    /// The saved copies of the flag set `default` that are refused for their definition only, under the keys of the
+    /// block now.
+    pub(crate) fn refused_copies(&self, records: &[Arc<SetRecord>]) -> Vec<Arc<SetRecord>> {
+        let id = self.definition_id();
+        let refused = records
+            .iter()
+            .filter(|record| record.connection == BOOTSTRAP_CONNECTION)
+            .filter(|record| record.definition.as_deref() != Some(id.as_str()));
+        self.under_block_keys(refused)
+    }
+
+    /// Refused copies under the keys of the block: none is kept that was read under keys when the block has none. A
+    /// public copy stays public, so that reverting the edit finds it again (it is restored under no other definition).
+    pub(crate) fn under_block_keys<'a>(
+        &self,
+        records: impl Iterator<Item = &'a Arc<SetRecord>>,
+    ) -> Vec<Arc<SetRecord>> {
+        records
+            .filter(|record| !self.api_keys.is_empty() || record.api_keys.is_empty())
+            .map(|record| {
+                let mut record = Arc::clone(record);
+                if !record.api_keys.is_empty() && record.api_keys != self.api_keys {
+                    Arc::make_mut(&mut record)
+                        .api_keys
+                        .clone_from(&self.api_keys);
+                }
+                record
+            })
+            .collect()
     }
 }
 
@@ -688,12 +719,20 @@ struct Lacks {
     segments: bool,
     /// No flag file is readable and none is held.
     flag_file: bool,
-    /// An entry could not be listed and nothing stands in for any file, or a flag prefix could not be listed and the
-    /// set holds nothing.
-    unlisted: bool,
-    /// The flag prefixes that could not be listed. With one that no listing stands in for, the build would be another
-    /// set, so a set that holds something keeps it.
-    prefixes: PrefixMiss,
+    /// The entries that could not be listed.
+    unlisted: NotListed,
+}
+
+/// What could not be listed, when that keeps a flag set from being built.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum NotListed {
+    /// Nothing that matters.
+    #[default]
+    No,
+    /// An entry, and no flag file is there: a flag set that holds nothing serves nothing.
+    Files,
+    /// A prefix: a build from what was listed before would be another set, so a set that holds something keeps it.
+    Prefix,
 }
 
 /// semaphore `DefaultMaxObjects`: the bound of `flagSets.maxObjects`.
@@ -812,6 +851,10 @@ pub struct Loader {
     set_read: SetRead,
     /// The first flag set file of the last discovery that the source could not give.
     set_failure: Option<UnreadFiles>,
+    /// The flag set files that a flag set was served from when this discovery began.
+    served_from: BTreeSet<ObjectId>,
+    /// The flag set files that lost a claim at the last merge, from any place: nothing is served from them.
+    lost_files: Arc<BTreeSet<String>>,
     /// `set_failure` of a place whose flag set files the source could give none of.
     unread_files: Option<UnreadFiles>,
     // the entry of each flag set file: what was served of it and what stays known
@@ -957,6 +1000,8 @@ impl Loader {
             told_unread: Vec::new(),
             set_read: SetRead::Fine,
             set_failure: None,
+            served_from: BTreeSet::new(),
+            lost_files: Arc::default(),
             unread_files: None,
             sets: Sets::default(),
             pending: Builds::default(),

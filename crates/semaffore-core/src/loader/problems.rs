@@ -1,8 +1,8 @@
 //! What is wrong with the files of a pass: the refusals, their reasons and their log lines.
 
 use super::{
-    CachedSetFile, Child, FileKind, Lacks, Loader, MAX_PROBLEMS, NO_SOURCE, Owner, SetDef, SetRead,
-    build::BuildState, child_label, label, listing::MAX_PREFIX_KEYS, listing::PrefixMiss,
+    CachedSetFile, Child, FileKind, Lacks, Loader, MAX_PROBLEMS, NO_SOURCE, NotListed, Owner,
+    SetDef, SetRead, build::BuildState, child_label, label, listing::MAX_PREFIX_KEYS,
     listing::refused_entries, unusable_reason, without_files_reason,
 };
 use crate::{
@@ -478,7 +478,8 @@ impl Loader {
         let (_, reason) = self.judge_read_error(&SourceError::TooLarge, MAX_SET_FILE_BYTES);
         let kept = previous.is_some();
         self.objects.refuse(&id, reason.clone());
-        self.note_set(&id, ProblemKind::Oversized, reason, kept);
+        let shown = self.serves_from(&id);
+        self.note_set(&id, ProblemKind::Oversized, reason, shown);
         if kept {
             self.set_read = SetRead::Held;
         }
@@ -999,16 +1000,21 @@ impl Loader {
         // a flag set that serves nothing yet and has no readable file fails as a whole in the log; the wording of a
         // set that keeps its last good version is not compared with semaphore yet
         let never_served = self.sets.state(&def.name).is_none();
-        let unlisted = build.lacks.unlisted && self.held_of(def).is_none();
+        let listing = build.lacks.unlisted;
+        let unlisted = listing != NotListed::No && self.held_of(def).is_none();
         if build.lacks.segments
             || unlisted
             || (none_fresh && never_served)
             || (build.lacks.flag_file && (never_served || !had_problem))
         {
-            self.fail_set_whole(def, build.lacks.flag_file, build.lacks.unlisted);
+            self.fail_set_whole(def, build.lacks.flag_file, listing != NotListed::No);
         }
-        let bare = build.lacks.prefixes == PrefixMiss::Bare;
-        build.lacks.segments || build.lacks.flag_file || bare || none_fresh || unlisted
+        // semaphore keeps the whole last good version while a prefix cannot be listed, whatever the last listing named
+        build.lacks.segments
+            || build.lacks.flag_file
+            || listing == NotListed::Prefix
+            || none_fresh
+            || unlisted
     }
 
     pub(super) fn fail_set_whole(&mut self, def: &SetDef, no_flag_file: bool, unlisted: bool) {

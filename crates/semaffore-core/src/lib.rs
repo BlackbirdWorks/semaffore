@@ -409,6 +409,22 @@ const DEFINED_TWICE: &str =
 /// The text of the failure of a refused request.
 const REFUSED: &str = "request rate limit reached";
 
+/// What the start brought back from the cache directory.
+#[derive(Default)]
+struct Restored {
+    /// What was restored, so that the removal of the last flag set is written too (semaphore writes every changed
+    /// generation, also an empty one).
+    saved: Vec<Arc<SetRecord>>,
+    /// The copy of the flag set `default` that was refused for its definition.
+    refused: Vec<Arc<SetRecord>>,
+}
+
+/// What the writer is told while it runs.
+struct Watched {
+    stop: watch::Receiver<bool>,
+    reload: Option<watch::Receiver<ReloadedPlaces>>,
+}
+
 /// The connection of the flag set `default` in a record (semaphore `flagsource.BootstrapConnection`).
 const BOOTSTRAP_CONNECTION: &str = "$bootstrap";
 
