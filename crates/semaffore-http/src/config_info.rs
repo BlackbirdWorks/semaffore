@@ -269,6 +269,8 @@ struct Exporter {
     last_error: &'static str,
     queued: u64,
     usage_lost: i64,
+    /// Uses given up for any reason; an addition of this relay.
+    usage_dropped: i64,
     read_only: bool,
 }
 
@@ -743,6 +745,7 @@ fn exporters(status: &Status) -> Vec<Exporter> {
                 last_error: state.last_error,
                 queued: state.queued,
                 usage_lost: state.usage_lost,
+                usage_dropped: state.usage_dropped,
                 read_only: state.read_only,
             }
         })

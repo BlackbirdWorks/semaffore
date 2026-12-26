@@ -149,6 +149,9 @@ pub struct ExporterState {
     pub queued: u64,
     /// Uses refused by the store for good, or sent and never confirmed.
     pub usage_lost: i64,
+    /// Every use given up for good: those of [`Self::usage_lost`], those over the bound of the owed records and those
+    /// of retries that are over with `onExhausted: drop`.
+    pub usage_dropped: i64,
     /// The store refuses writes.
     pub read_only: bool,
     /// `running` while the task of the flusher lives, else `stopped` (semaphore `StateRunning`, `StateStopped`).
@@ -405,6 +408,7 @@ impl Flusher {
             },
             queued,
             usage_lost: self.stats.lost.load(Ordering::Relaxed),
+            usage_dropped: self.stats.dropped.load(Ordering::Relaxed),
             read_only,
         }
     }
