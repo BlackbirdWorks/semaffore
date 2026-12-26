@@ -1,10 +1,11 @@
 //! The request path: what a request asks of the segments, one round trip per connection, and the answers.
 
+use super::breaker;
 use super::{
-    Answers, BreakerState, CallOutcome, Command, LookupOutcome, LookupSegment, MAX_IDS_PER_COMMAND,
-    Normalize, Permit, Prefetched, Reply, SegmentTally, Segments, SnapshotSegment, StoreError,
-    bump, ended, flight::Lead, flight::Part, flight::Told, meta::UnknownReason, normalize_id, set,
-    spans::count, spans::count_u64,
+    Answers, BreakerState, Command, LookupSegment, MAX_IDS_PER_COMMAND, Normalize, Permit,
+    Prefetched, Refused, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, bump,
+    flight::Lead, flight::Part, flight::Told, meta::UnknownReason, normalize_id, set, spans::count,
+    spans::count_u64,
 };
 use crate::{poll, trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
 use futures_util::future::join_all;
@@ -220,14 +221,6 @@ pub(super) fn resolve(on_error: SegmentOnError, state: SegmentState) -> SegmentS
     }
 }
 
-/// The misses of one connection that its breakers let through, to be asked in one round trip.
-pub(super) struct Fetch<'a, 'w> {
-    pub(super) misses: Vec<Miss<'w>>,
-    pub(super) permits: Vec<Permit<'a>>,
-    pub(super) now: Duration,
-    pub(super) trace: &'a Trace,
-}
-
 /// What a lookup of one id found without asking the connection.
 pub(super) enum Settled {
     /// The held set or the cache knew the answer: a hit.
@@ -252,14 +245,18 @@ pub(super) struct Miss<'w> {
 }
 
 /// What the replies of one call say of each miss.
-struct Decoded {
-    states: Vec<SegmentState>,
-    cacheable: Vec<bool>,
+pub(super) struct Decoded {
+    pub(super) states: Vec<SegmentState>,
+    pub(super) cacheable: Vec<bool>,
     /// The misses of a set that is missing (`missingKey` `unknown`).
-    absent: Vec<bool>,
+    pub(super) absent: Vec<bool>,
 }
 
-fn decode(replies: Option<&[Result<Reply, StoreError>]>, slots: &[Slot], misses: usize) -> Decoded {
+pub(super) fn decode(
+    replies: Option<&[Result<Reply, StoreError>]>,
+    slots: &[Slot],
+    misses: usize,
+) -> Decoded {
     let mut states = vec![SegmentState::Unknown; misses];
     let mut cacheable = vec![false; misses];
     let mut absent = vec![false; misses];
@@ -323,6 +320,56 @@ pub(super) enum Slot {
     Members { ats: Vec<usize>, exists: bool },
     /// EXISTS of one member key of `misses[at]`.
     Key { at: usize },
+}
+
+impl Prefetched {
+    // once for each segment, however many of its ids were refused
+    fn note_refused(&mut self, name: &str, seg: &LookupSegment, why: breaker::Refusal) {
+        if self.refused.iter().any(|refused| refused.segment == name) {
+            return;
+        }
+        self.refused.push(Refused {
+            segment: name.to_owned(),
+            connection: seg.spec.connection.clone(),
+            why,
+        });
+    }
+}
+
+/// Why the store was not asked: the first refused segment with its breaker, and the names of all of them.
+fn describe_refused(span: &mut Child, refused: &[Refused]) {
+    let Some(first) = refused.first() else {
+        return;
+    };
+    let why = &first.why;
+    let millis = |d: Duration| Attr::Int(i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let text = |word: &str| Attr::Str(word.to_owned());
+    span.set("semaphore.segment.name", text(&first.segment));
+    span.set("semaphore.segment.connection", text(&first.connection));
+    let open = why.state == BreakerState::Open;
+    span.set(
+        "semaphore.segment.breaker.state",
+        text(if open { "open" } else { "half_open" }),
+    );
+    span.set(
+        "semaphore.segment.breaker.cause",
+        text(if why.timed_out { "timeout" } else { "store" }),
+    );
+    span.set(
+        "semaphore.segment.breaker.consecutive_failures",
+        Attr::Int(i64::from(why.failures)),
+    );
+    span.set("semaphore.segment.breaker.open_ms", millis(why.open_for));
+    if open {
+        span.set(
+            "semaphore.segment.breaker.probe_in_ms",
+            millis(why.probe_in),
+        );
+    }
+    span.set(
+        "semaphore.segment.breaker.segments",
+        Attr::Strs(refused.iter().map(|r| r.segment.clone()).collect()),
+    );
 }
 
 impl Segments {
@@ -390,18 +437,29 @@ impl Segments {
         }
         let mut span = trace.child("segmentLookups", SpanKind::Internal);
         let out = self.prefetch_in(wanted, &span.trace()).await;
-        self.describe(&mut span, &out.tally, wanted.len());
+        self.describe(&mut span, &out, wanted.len());
         out
     }
 
-    // Go `describeSpan`: the connections (names of the bootstrap file) and counts, never a segment, an identifier or
-    // the text of an error.
-    pub(super) fn describe(&self, span: &mut Child, tally: &SegmentTally, lookups: usize) {
+    // Go `describeSpan`: the connections (names of the bootstrap file) and counts, never an identifier or the text of
+    // an error. A refusal of a breaker is told with the segment it is of, which Go does not.
+    fn describe(&self, span: &mut Child, out: &Prefetched, lookups: usize) {
+        let tally = &out.tally;
+        // one description: a breaker that refused is told before what a call of another segment met
+        let breaker = !out.refused.is_empty();
+        if breaker {
+            span.fail("segment breaker open");
+            describe_refused(span, &out.refused);
+        }
         let result = if tally.timed_out {
-            span.fail("timeout");
+            if !breaker {
+                span.fail("timeout");
+            }
             "timeout"
         } else if tally.failed {
-            span.fail("segment lookups failed");
+            if !breaker {
+                span.fail("segment lookups failed");
+            }
             "failed"
         } else if tally.unanswered > 0 {
             "unanswered"
@@ -463,9 +521,8 @@ impl Segments {
                 }
             }
         }
-        // a second round only for the lookups whose caller went away with their call
-        while !misses.is_empty() {
-            misses = self.round(misses, now, &mut out, trace).await;
+        if !misses.is_empty() {
+            self.round(misses, now, &mut out, trace).await;
         }
         out.tally.unanswered = count_u64(
             out.answers
@@ -477,15 +534,15 @@ impl Segments {
     }
 
     /// Ask the store about the misses that no call is out for, one call for each connection and all at once, so a
-    /// store that hangs delays no other (semaphore `Begin`, then `Wait`); then wait for the calls of others. All own calls end before the first wait, so two evaluations never wait for each other. Returns the
-    /// lookups that nobody answered.
+    /// store that hangs delays no other (semaphore `Begin`, then `Wait`); then wait for the calls of others. Every
+    /// call runs in a task of its own ([`Segments::start`]), so no evaluation waits for another that waits for it.
     pub(super) async fn round<'w>(
         &self,
         misses: Vec<Miss<'w>>,
         now: Duration,
         out: &mut Prefetched,
         trace: &Trace,
-    ) -> Vec<Miss<'w>> {
+    ) {
         let mut by_connection: HashMap<&str, Vec<Miss<'w>>> = HashMap::new();
         let mut joined = Vec::new();
         for mut miss in misses {
@@ -515,20 +572,16 @@ impl Segments {
         }
         let mut calls = Vec::new();
         for misses in by_connection.into_values() {
-            let (misses, permits) = self.admit(misses, now, out);
-            calls.push(self.fetch(Fetch {
-                misses,
-                permits,
-                now,
-                trace,
-            }));
+            let (misses, permits) = self.admit(misses, now, out, trace.is_on());
+            if !misses.is_empty() {
+                calls.push(self.start(misses, permits, now, trace));
+            }
         }
         for got in join_all(calls).await {
             out.tally.add(got.tally);
             out.answers.extend(got.answers);
         }
-        let mut left = Vec::new();
-        for (mut miss, mut waiting) in joined {
+        for (miss, mut waiting) in joined {
             let told = waiting
                 .wait_for(Option::is_some)
                 .await
@@ -537,12 +590,12 @@ impl Segments {
             let Some(seg) = self.lookups.get(&miss.segment) else {
                 continue;
             };
-            let Some(told) = told else {
-                // asked again as of now: a version that changed meanwhile has its own call, which this one joins
-                miss.epoch = seg.epoch.load(Ordering::Acquire);
-                left.push(miss);
-                continue;
-            };
+            // closed with nothing told: the task of the call panicked (or the runtime ends)
+            let told = told.unwrap_or(Told {
+                failed: true,
+                class: Some(poll::Class::Other),
+                ..Told::answered(SegmentState::Unknown)
+            });
             out.tally.coalesced = out.tally.coalesced.saturating_add(1);
             out.tally.failed |= told.failed;
             out.tally.timed_out |= told.timed_out;
@@ -552,13 +605,15 @@ impl Segments {
             if let Some(reason) = told.reason {
                 seg.state.count_unknown(reason);
             }
+            if let Some(why) = told.refusal.filter(|_| trace.is_on()) {
+                out.note_refused(&miss.segment, seg, why);
+            }
             out.answers.insert(
                 &miss.segment,
                 miss.raw,
                 after_call(resolve(seg.spec.on_error, told.state), told.failed),
             );
         }
-        left
     }
 
     pub(super) fn snapshot_state(
@@ -663,183 +718,6 @@ impl Segments {
         None
     }
 
-    /// The one round trip of a connection, within the bound of a call; `None` when the store gave no reply.
-    pub(super) async fn ask(
-        &self,
-        seg: &LookupSegment,
-        commands: &[Command],
-        tally: &mut SegmentTally,
-        trace: &Trace,
-    ) -> Option<Vec<Result<Reply, StoreError>>> {
-        let connection = seg.spec.connection.as_str();
-        let store = self.stores.get(connection)?;
-        if commands.is_empty() {
-            return None;
-        }
-        bump(&self.stats.round_trips, 1);
-        tally.store_calls = tally.store_calls.saturating_add(1);
-        let asked = self.clock.elapsed();
-        // a call over the bound is a store that did not answer: the segments follow their `onError`
-        let reply = self
-            .call
-            .run(store.round_trip_traced(commands, trace))
-            .await
-            .unwrap_or_else(|| {
-                tally.timed_out = true;
-                Err(StoreError::Timeout)
-            });
-        let took = self.clock.elapsed().saturating_sub(asked);
-        seg.state.observe_lookup(connection, ended(&reply));
-        // a failed call, or a reply that is an error for any command (semaphore `LookupError` with `Failed > 0`)
-        let failed = reply
-            .as_ref()
-            .map_or(true, |replies| replies.iter().any(Result::is_err));
-        if failed {
-            tally.failed = true;
-            seg.state.count_store_error();
-        }
-        // every failure is looked at: a timeout of any command is the timeout of the call, wherever it stands
-        // (semaphore `LookupError`: the most severe class)
-        let errors = reply
-            .iter()
-            .flatten()
-            .filter_map(|reply| reply.as_ref().err())
-            .chain(reply.as_ref().err());
-        for error in errors {
-            tally.note_class(error.class());
-            // a lookup that waited its bound for the first dial ran over it, as a call does
-            tally.timed_out |= error.class() == poll::Class::Timeout;
-        }
-        // the tally is the one of this call alone
-        seg.state.time_lookup(
-            took,
-            if tally.timed_out {
-                LookupOutcome::Timeout
-            } else if failed {
-                LookupOutcome::Error
-            } else {
-                LookupOutcome::Ok
-            },
-        );
-        reply.ok()
-    }
-
-    pub(super) async fn fetch(
-        &self,
-        Fetch {
-            misses,
-            mut permits,
-            now,
-            trace,
-        }: Fetch<'_, '_>,
-    ) -> Prefetched {
-        let mut out = Prefetched::default();
-        let misses = misses.as_slice();
-        let (commands, slots) = self.plan(misses);
-        let mut call = SegmentTally::default();
-        // the misses are of one connection: the state of any of their segments is its state
-        let asked = misses
-            .first()
-            .and_then(|miss| self.lookups.get(&miss.segment));
-        let replies = match asked {
-            Some(seg) => self.ask(seg, &commands, &mut call, trace).await,
-            None => None,
-        };
-        out.tally.add(call);
-        let Decoded {
-            states,
-            cacheable,
-            absent,
-        } = decode(replies.as_deref(), &slots, misses.len());
-        let call_failed = !commands.is_empty()
-            && replies
-                .as_ref()
-                .is_none_or(|replies| replies.iter().any(Result::is_err));
-        Self::record_call(&mut permits, misses, &states, call_failed);
-        for (at, miss) in misses.iter().enumerate() {
-            let Some(seg) = self.lookups.get(&miss.segment) else {
-                continue;
-            };
-            let state = states.get(at).copied().unwrap_or(SegmentState::Unknown);
-            if cacheable.get(at).copied().unwrap_or(false) {
-                let ttl = if state == SegmentState::Member {
-                    seg.spec.ttl
-                } else {
-                    seg.spec.negative_ttl
-                };
-                // a new generation since the lookup began: the answer is for this evaluation only
-                seg.cache.put_if(&miss.id, state, (now, ttl), || {
-                    seg.epoch.load(Ordering::Acquire) == miss.epoch
-                });
-            }
-            let missing = Self::note_absent(&miss.segment, seg, state, absent.get(at));
-            // a missing set is a healthy answer only while its call succeeded (semaphore `deliver`)
-            let failed = state == SegmentState::Unknown && (call_failed || !missing);
-            let why = if call.timed_out {
-                UnknownReason::Timeout
-            } else if call_failed {
-                UnknownReason::Store
-            } else {
-                UnknownReason::Unanswered
-            };
-            let reason = failed.then_some(why);
-            if let Some(reason) = reason {
-                seg.state.count_unknown(reason);
-            }
-            // after the cache has it, so a lookup that finds no flight finds the answer
-            if let Some(lead) = &miss.lead {
-                lead.publish(Told {
-                    state,
-                    failed,
-                    timed_out: failed && call.timed_out,
-                    class: call.error_class.filter(|_| failed),
-                    reason,
-                });
-            }
-            out.answers.insert(
-                &miss.segment,
-                miss.raw,
-                after_call(resolve(seg.spec.on_error, state), failed),
-            );
-        }
-        out
-    }
-
-    /// The line when the store changes its answer for a segment: a warning when it is first found missing (with
-    /// `missingKey` `unknown`, so its lookups stay unknown), an info line when it is found again (semaphore
-    /// `noteAbsent`). One line for each change of a segment, however many flag sets hold it. It carries no id.
-    /// Returns whether the set of this lookup was missing.
-    pub(super) fn note_absent(
-        name: &str,
-        seg: &LookupSegment,
-        state: SegmentState,
-        missing: Option<&bool>,
-    ) -> bool {
-        let missing = missing == Some(&true);
-        // an answer that is unknown for another reason says nothing of the set
-        let absent = match (state, missing) {
-            (SegmentState::Unknown, true) => true,
-            (SegmentState::Unknown, false) => return missing,
-            (SegmentState::Member | SegmentState::NotMember, _) => false,
-        };
-        // the common case writes nothing: one load
-        if seg.absent.load(Ordering::Relaxed) == absent
-            || seg.absent.swap(absent, Ordering::Relaxed) == absent
-        {
-            return missing;
-        }
-        if absent {
-            tracing::warn!(
-                segment = name,
-                "a segment does not exist in the store and says missingKey unknown: its lookups stay unknown and \
-                 the failure policy (onError) of the segment applies"
-            );
-        } else {
-            Self::tell_back(name);
-        }
-        missing
-    }
-
     pub(super) fn tell_back(name: &str) {
         tracing::info!(
             segment = name,
@@ -867,37 +745,42 @@ impl Segments {
 
     /// Ask the breaker of each segment once for this call. The misses of a refused segment are answered here by its
     /// `onError` and are not sent.
-    pub(super) fn admit<'a, 'w>(
-        &'a self,
+    pub(super) fn admit<'w>(
+        &self,
         misses: Vec<Miss<'w>>,
         now: Duration,
         out: &mut Prefetched,
-    ) -> (Vec<Miss<'w>>, Vec<Permit<'a>>) {
-        let mut permits: Vec<Permit<'a>> = Vec::new();
+        traced: bool,
+    ) -> (Vec<Miss<'w>>, Vec<Permit>) {
+        let mut permits: Vec<Permit> = Vec::new();
         let mut admitted = Vec::with_capacity(misses.len());
         for miss in misses {
             let Some((name, seg)) = self.lookups.get_key_value(&miss.segment) else {
                 continue;
             };
-            if !permits.iter().any(|permit| permit.name == name) {
-                let breaker = seg.breaker.as_ref();
+            if !permits.iter().any(|permit| permit.name == *name) {
                 self.revive(seg);
-                let (generation, entered) = breaker.map_or((None, None), |b| b.admit(now));
+                let (generation, refusal, entered) =
+                    seg.breaker.as_ref().map_or((None, None, None), |b| {
+                        let (admitted, entered) = b.admit(now);
+                        (admitted.ok(), admitted.err(), entered)
+                    });
                 if let Some(entered) = entered {
                     seg.state.count_transition(entered);
                 }
                 permits.push(Permit {
-                    name,
-                    state: &seg.state,
-                    breaker,
+                    name: name.clone(),
                     generation,
-                    clock: self.clock.as_ref(),
+                    refusal,
+                    segment: Arc::clone(seg),
+                    clock: Arc::clone(&self.clock),
                 });
             }
-            let allowed = permits.iter().any(|permit| {
-                permit.name == name && (permit.breaker.is_none() || permit.generation.is_some())
-            });
-            if allowed {
+            let refusal = permits
+                .iter()
+                .find(|permit| permit.name == *name)
+                .and_then(|permit| permit.refusal);
+            if refusal.is_none() {
                 admitted.push(miss);
                 continue;
             }
@@ -906,11 +789,15 @@ impl Segments {
             out.tally.failed = true;
             out.tally.note_class(poll::Class::Other);
             seg.state.count_unknown(UnknownReason::CircuitOpen);
+            if let Some(why) = refusal.filter(|_| traced) {
+                out.note_refused(name, seg, why);
+            }
             if let Some(lead) = &miss.lead {
                 lead.publish(Told {
                     failed: true,
                     class: Some(poll::Class::Other),
                     reason: Some(UnknownReason::CircuitOpen),
+                    refusal,
                     ..Told::answered(SegmentState::Unknown)
                 });
             }
@@ -921,35 +808,6 @@ impl Segments {
             );
         }
         (admitted, permits)
-    }
-
-    /// Tell each breaker how the call went for its segment (semaphore `Resolver.settle`).
-    pub(super) fn record_call(
-        permits: &mut [Permit<'_>],
-        misses: &[Miss],
-        states: &[SegmentState],
-        call_failed: bool,
-    ) {
-        for permit in permits {
-            let (mut total, mut unknown) = (0_usize, 0_usize);
-            for (miss, state) in misses.iter().zip(states) {
-                if miss.segment == permit.name {
-                    total = total.saturating_add(1);
-                    if *state == SegmentState::Unknown {
-                        unknown = unknown.saturating_add(1);
-                    }
-                }
-            }
-            permit.record(if unknown == 0 {
-                CallOutcome::Success
-            } else if call_failed {
-                CallOutcome::Failure
-            } else if unknown == total {
-                CallOutcome::Neutral
-            } else {
-                CallOutcome::Success
-            });
-        }
     }
 
     /// The commands of a call: a set segment is one `SMISMEMBER` per 1000 ids (and an `EXISTS` of its key first when a
@@ -1009,5 +867,128 @@ impl Segments {
             }
         }
         (commands, slots)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The flights of a segment are private: a lookup that waits for the call of another is reached only from here.
+
+    use std::collections::{BTreeMap, HashSet};
+    use std::future::Future;
+    use std::pin::pin;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::{
+        BoxFuture, CallBound, ConnStates, SegmentSetup, Span, SpanEnd, Store, SystemTicker,
+    };
+
+    struct Silent;
+
+    impl Store for Silent {
+        fn round_trip<'a>(
+            &'a self,
+            _: &'a [Command],
+        ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+            Box::pin(std::future::pending())
+        }
+
+        fn members<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    struct Traced;
+
+    impl crate::Parent for Traced {
+        fn child(&self, _: &str, _: SpanKind) -> Box<dyn Span> {
+            Box::new(Self)
+        }
+    }
+
+    impl Span for Traced {
+        fn finish(&mut self, _: SpanEnd) {}
+
+        fn trace(&self) -> Trace {
+            Trace::on(Arc::new(Self))
+        }
+
+        fn set(&mut self, _: &'static str, _: Attr) {}
+
+        fn fail(&mut self, _: &str) {}
+
+        fn ok(&mut self) {}
+    }
+
+    /// The refusal of the call that was waited for is told as it was, whatever the breaker says by then.
+    #[tokio::test]
+    async fn a_waiter_tells_the_refusal_of_the_call_it_waited_for() {
+        let store: Arc<dyn Store> = Arc::new(Silent);
+        let setup = SegmentSetup {
+            stores: BTreeMap::from([("c".to_owned(), store)]),
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(SystemTicker::start()),
+            lru: None,
+            max_id: 0,
+            normalize: Normalize::None,
+            states: ConnStates::default(),
+            call: CallBound::default(),
+        };
+        let (document, _) = semaffore_config::SegmentsDocument::from_yaml_noting(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, connection: c, mode: lookup}\n",
+        )
+        .unwrap();
+        let definitions = document.segments;
+        let segments = setup.build(&definitions);
+        let seg = Arc::clone(&segments.lookups["s"]);
+        let Part::Lead(lead) = seg.flights.enlist("alice", 0) else {
+            panic!("no flight is open yet");
+        };
+        let why = breaker::Refusal {
+            state: BreakerState::Open,
+            timed_out: true,
+            failures: 5,
+            open_for: Duration::from_secs(3),
+            probe_in: Duration::from_secs(7),
+        };
+        let miss = Miss {
+            segment: "s".to_owned(),
+            raw: "alice",
+            id: "alice".to_owned(),
+            epoch: 0,
+            lead: None,
+        };
+        let mut out = Prefetched::default();
+        let trace = Trace::on(Arc::new(Traced));
+        {
+            let mut round = pin!(segments.round(vec![miss], Duration::ZERO, &mut out, &trace));
+            let waits = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(round.as_mut().poll(cx).is_pending())
+            });
+            assert!(waits.await, "it waits for the flight");
+            // the breaker of the segment is closed: nothing of the refusal is left to read in it
+            lead.publish(Told {
+                failed: true,
+                reason: Some(UnknownReason::CircuitOpen),
+                refusal: Some(why),
+                ..Told::answered(SegmentState::Unknown)
+            });
+            round.await;
+        }
+        let told: Vec<_> = out
+            .refused
+            .iter()
+            .map(|r| (r.segment.as_str(), r.why))
+            .collect();
+        assert_eq!(told, [("s", why)]);
     }
 }

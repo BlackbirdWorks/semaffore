@@ -151,6 +151,12 @@ async fn a_cut_call_fails_the_client_span() {
         matches!(client.status, opentelemetry::trace::Status::Error { .. }),
         "the cut call is an error"
     );
+    let class = client
+        .attributes
+        .iter()
+        .find(|kv| kv.key.as_str() == "error.type")
+        .map(|kv| kv.value.to_string());
+    assert_eq!(class.as_deref(), Some("timeout"));
     assert_eq!(client.events.len(), 1);
     assert_eq!(client.events[0].name, "exception");
 }

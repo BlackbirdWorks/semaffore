@@ -8,6 +8,7 @@
 use crate::{Definition, HeldMembers, PassLine, ReadClass};
 mod breaker;
 mod build;
+mod call;
 mod flight;
 mod info;
 mod inline;
@@ -308,28 +309,68 @@ struct LookupSegment {
     oversize: OversizeLog,
 }
 
-/// The leave of a breaker for one call. A call that is dropped before its end records nothing about the store, and a
-/// probe is free again.
-struct Permit<'a> {
-    name: &'a str,
-    state: &'a ConnState,
-    breaker: Option<&'a Breaker>,
-    /// `None`: refused.
-    generation: Option<u64>,
-    clock: &'a dyn Ticker,
+/// A lookup segment whose breaker refused, for the span of the lookups.
+#[derive(Debug)]
+struct Refused {
+    segment: String,
+    connection: String,
+    why: breaker::Refusal,
 }
 
-impl Permit<'_> {
+/// The leave of a breaker for one call. A call that is dropped before its end records nothing about the store, and a
+/// probe is free again.
+struct Permit {
+    name: String,
+    segment: Arc<LookupSegment>,
+    /// `None`: refused, or the segment has no breaker.
+    generation: Option<u64>,
+    /// Why, when the breaker refused.
+    refusal: Option<breaker::Refusal>,
+    clock: Arc<dyn Ticker>,
+}
+
+impl Permit {
     fn record(&mut self, outcome: CallOutcome) {
-        if let (Some(breaker), Some(generation)) = (self.breaker, self.generation.take())
-            && let Some(entered) = breaker.record(generation, outcome, self.clock.elapsed())
-        {
-            self.state.count_transition(entered);
+        let breaker = self.segment.breaker.as_ref();
+        if let (Some(breaker), Some(generation)) = (breaker, self.generation.take()) {
+            let (entered, turn) = breaker.record_turn(generation, outcome, self.clock.elapsed());
+            if let Some(entered) = entered {
+                self.segment.state.count_transition(entered);
+            }
+            if let Some(turn) = turn {
+                self.tell(turn);
+            }
+        }
+    }
+
+    /// The line of an opening or a closing, once for each: only the call that made the change gets it.
+    fn tell(&self, turn: breaker::Turn) {
+        let (segment, connection) = (&self.name, &self.segment.spec.connection);
+        match turn {
+            breaker::Turn::Opened {
+                timed_out,
+                failures,
+                cooldown,
+            } => tracing::warn!(
+                segment = segment.as_str(),
+                connection = connection.as_str(),
+                cause = if timed_out { "timeout" } else { "store" },
+                consecutive_failures = failures,
+                cooldown = ?cooldown,
+                "the circuit breaker of a segment opened: its lookups are not sent to the store and follow the \
+                 onError of the segment"
+            ),
+            breaker::Turn::Closed { open_for } => tracing::info!(
+                segment = segment.as_str(),
+                connection = connection.as_str(),
+                open_for = ?open_for,
+                "the circuit breaker of a segment closed: the store answers its lookups again"
+            ),
         }
     }
 }
 
-impl Drop for Permit<'_> {
+impl Drop for Permit {
     fn drop(&mut self) {
         self.record(CallOutcome::Neutral);
     }
@@ -686,6 +727,8 @@ pub struct MetaStatus {
 pub struct Prefetched {
     answers: Answers,
     tally: SegmentTally,
+    /// The segments that an open breaker refused; kept only when the lookups are traced.
+    refused: Vec<Refused>,
 }
 
 /// The answers of one prefetch. A list while they are few; above [`SMALL_BATCH`] by id, then by segment name, so a

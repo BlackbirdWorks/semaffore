@@ -2,18 +2,22 @@
 //! `joinLoops`), so nothing of a task that was cut runs while the telemetry stops.
 #![cfg(test)]
 
-use std::sync::Arc;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use semaffore::app::{
-    RunError, TELEMETRY_BOUND, cut_by_hard_stop, end_run, join_bounded, spawn_flusher, stop_tasks,
+    Held, RunError, TELEMETRY_BOUND, cut_by_hard_stop, end_run, join_bounded, spawn_flusher,
+    stop_tasks,
 };
 use semaffore_core::{
-    BoxFuture, FlushSettings, Flusher, UsageError, UsageLedger, UsageRecord, UsageSink, Waiter,
+    Awaited, BoxFuture, CallBound, Check, Command, ConnStates, FlushSettings, Flusher, Reply,
+    SegmentSetup, Store, StoreError, Target, TimerWaiter, Trace, UsageError, UsageLedger,
+    UsageRecord, UsageSink, Waiter,
 };
-use semaffore_testhelpers::ManualWaiter;
-use tokio::sync::{Notify, watch};
+use semaffore_testhelpers::{ManualTicker, ManualWaiter};
+use tokio::sync::{Notify, Semaphore, watch};
 
 /// One answer of one flag, counted as a published flag set counts it.
 fn count(ledger: &UsageLedger, flag_set: &str, flag: &str, now: i64) {
@@ -199,7 +203,12 @@ async fn a_second_signal_ends_the_exporter_window() {
         inside.notified().await;
         let _ = stop.send(true);
         let window = cut_by_hard_stop(
-            stop_tasks(Some((task, flusher)), Vec::new(), Vec::new(), case.bound),
+            stop_tasks(
+                Some((task, flusher)),
+                Vec::new(),
+                Held::default(),
+                case.bound,
+            ),
             &mut hard_rx,
         );
         tokio::pin!(window);
@@ -329,7 +338,13 @@ async fn the_exporter_window_is_its_own_and_the_rest_keeps_the_timeout() {
             Vec::new()
         };
         let started = tokio::time::Instant::now();
-        let all = stop_tasks(Some((task, flusher)), tasks, Vec::new(), case.remaining).await;
+        let all = stop_tasks(
+            Some((task, flusher)),
+            tasks,
+            Held::default(),
+            case.remaining,
+        )
+        .await;
         assert_eq!(
             (written.load(Ordering::SeqCst), all, started.elapsed()),
             case.want,
@@ -442,7 +457,7 @@ async fn a_stop_that_is_never_polled_aborts_its_tasks() {
             let _ends = ends;
             std::future::pending::<()>().await;
         });
-        drop(stop_tasks(None, vec![task], Vec::new(), BOUND));
+        drop(stop_tasks(None, vec![task], Held::default(), BOUND));
         let gone = tokio::time::timeout(BOUND, ended).await;
         assert_eq!(
             matches!(gone, Ok(Err(_))),
@@ -450,5 +465,157 @@ async fn a_stop_that_is_never_polled_aborts_its_tasks() {
             "{}: {gone:?}",
             case.name
         );
+    }
+}
+
+/// A store whose lookup answers only when the gate is opened; it writes down what happened to it, in order.
+struct OrderStore {
+    gate: Semaphore,
+    began: Semaphore,
+    seen: Mutex<Vec<&'static str>>,
+}
+
+impl OrderStore {
+    fn note(&self, what: &'static str) {
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(what);
+    }
+}
+
+/// Notes how the call ended when its future is dropped.
+struct Call<'a>(&'a OrderStore, bool);
+
+impl Drop for Call<'_> {
+    fn drop(&mut self) {
+        self.0.note(if self.1 {
+            "call answered"
+        } else {
+            "call ended"
+        });
+    }
+}
+
+impl Store for OrderStore {
+    fn round_trip<'a>(
+        &'a self,
+        _: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        self.began.add_permits(1);
+        let call = Call(self, false);
+        Box::pin(async move {
+            let mut call = call;
+            if let Ok(permit) = self.gate.acquire().await {
+                permit.forget();
+            }
+            call.1 = true;
+            Ok(vec![Ok(Reply::Flags(vec![true]))])
+        })
+    }
+
+    fn members<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+impl Awaited for OrderStore {
+    fn check(&self) -> BoxFuture<'_, Check> {
+        Box::pin(async { Check::Passed })
+    }
+
+    fn target(&self) -> Target {
+        Target {
+            kind: "valkey",
+            endpoint: String::new(),
+            dial_bound: Duration::ZERO,
+        }
+    }
+
+    fn close(&self) -> BoxFuture<'_, ()> {
+        self.note("close");
+        Box::pin(async {})
+    }
+}
+
+/// A lookup call whose request left is ended and joined before the stores close; within the bound it finishes.
+#[tokio::test(start_paused = true)]
+async fn no_lookup_call_uses_a_store_once_its_close_began() {
+    struct Case {
+        name: &'static str,
+        answers: bool,
+        want: (Vec<&'static str>, bool, Duration),
+    }
+    let cases = [
+        Case {
+            name: "a call that runs past the bound",
+            answers: false,
+            want: (vec!["call ended", "close"], false, BOUND),
+        },
+        Case {
+            name: "a call that answers within the bound",
+            answers: true,
+            want: (vec!["call answered", "close"], true, Duration::ZERO),
+        },
+    ];
+    for case in cases {
+        let store = Arc::new(OrderStore {
+            gate: Semaphore::new(0),
+            began: Semaphore::new(0),
+            seen: Mutex::new(Vec::new()),
+        });
+        let lookups = ConnStates::default();
+        let dynamic: Arc<dyn Store> = Arc::<OrderStore>::clone(&store);
+        let setup = SegmentSetup {
+            stores: BTreeMap::from([("c".to_owned(), dynamic)]),
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            max_id: 0,
+            normalize: semaffore_core::Normalize::None,
+            states: lookups.clone(),
+            call: CallBound::new(Some(Duration::from_secs(3600)), Arc::new(TimerWaiter)),
+        };
+        let definitions =
+            semaffore_testhelpers::segments_document(&semaffore_testhelpers::segments_file(
+                "segments:\n  - {name: s, connection: c, mode: lookup, lru: {hold: false}}\n",
+            ))
+            .unwrap()
+            .segments;
+        let segments = setup.build(&definitions);
+        let trace = Trace::off();
+        {
+            // the request goes away while its lookup waits for the store
+            let ids = [("s", "alice")];
+            let asked = std::pin::pin!(segments.prefetch_traced(&ids, &trace));
+            tokio::select! {
+                biased;
+                _ = asked => {}
+                () = std::future::ready(()) => {}
+            }
+        }
+        store.began.acquire().await.unwrap().forget();
+        if case.answers {
+            store.gate.add_permits(1);
+        }
+        let held = Held {
+            stores: vec![Arc::<OrderStore>::clone(&store)],
+            lookups,
+        };
+        let started = tokio::time::Instant::now();
+        let all = stop_tasks(None, Vec::new(), held, BOUND).await;
+        let seen = store
+            .seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert_eq!((seen, all, started.elapsed()), case.want, "{}", case.name);
     }
 }

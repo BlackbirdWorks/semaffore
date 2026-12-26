@@ -78,13 +78,13 @@ async fn wanted(headers: &HeaderMap, body: Body) -> Result<Vec<String>, Response
     let bytes = match ReadError::read_raw(headers, body, MAX_BODY_BYTES).await {
         Ok(bytes) if bytes.is_empty() => return Ok(Vec::new()),
         Ok(bytes) => bytes,
-        Err(ReadError::TooLarge(_)) => {
-            return Err(json_body(
+        Err(error @ ReadError::TooLarge(_)) => {
+            return Err(error.closing(json_body(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 &Message {
                     message: "Request Entity Too Large",
                 },
-            ));
+            )));
         }
         Err(error @ (ReadError::Unsupported | ReadError::Bad)) => return Err(invalid(&error)),
     };
