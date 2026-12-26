@@ -309,6 +309,14 @@ struct LookupSegment {
     oversize: OversizeLog,
 }
 
+/// A lookup segment whose breaker refused, for the span of the lookups.
+#[derive(Debug)]
+struct Refused {
+    segment: String,
+    connection: String,
+    why: breaker::Refusal,
+}
+
 /// The leave of a breaker for one call. A call that is dropped before its end records nothing about the store, and a
 /// probe is free again.
 struct Permit {
@@ -687,6 +695,8 @@ pub struct MetaStatus {
 pub struct Prefetched {
     answers: Answers,
     tally: SegmentTally,
+    /// The segments that an open breaker refused; kept only when the lookups are traced.
+    refused: Vec<Refused>,
 }
 
 /// The answers of one prefetch. A list while they are few; above [`SMALL_BATCH`] by id, then by segment name, so a

@@ -58,8 +58,24 @@ pub enum CallOutcome {
     Success,
     /// The call failed and left a lookup of the segment unanswered.
     Failure,
+    /// A [`CallOutcome::Failure`] because no answer came in time.
+    TimedOut,
     /// The store could not tell, or nobody waited for the answer: it says nothing about the health of the store.
     Neutral,
+}
+
+/// Why a breaker refuses a call, for the span of the lookup it refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Refusal {
+    pub(super) state: BreakerState,
+    /// The class of the failure that opened it.
+    pub(super) timed_out: bool,
+    /// The consecutive failed calls, failed probes counted.
+    pub(super) failures: u32,
+    /// The time since it opened.
+    pub(super) open_for: Duration,
+    /// The time until a probe may go; zero in half open, where the probe is out.
+    pub(super) probe_in: Duration,
 }
 
 /// Counts consecutive failed calls. Every change of state starts a new generation: a call carries the generation it was
@@ -95,6 +111,8 @@ struct Machine {
     state: BreakerState,
     opened_at: Duration,
     failures: u32,
+    // did the last failure that opened it run out of time?
+    timed_out: bool,
     generation: u64,
     probing: bool,
     // an open breaker may probe before its cool-down has passed, see `Breaker::revive`
@@ -111,6 +129,7 @@ impl Breaker {
                 state: BreakerState::Closed,
                 opened_at: Duration::ZERO,
                 failures: 0,
+                timed_out: false,
                 generation: 0,
                 probing: false,
                 revived: false,
@@ -122,6 +141,24 @@ impl Breaker {
     #[must_use]
     pub fn state(&self) -> BreakerState {
         self.machine.load().state
+    }
+
+    /// Why a call is refused at `now`; `None` once the breaker is closed. One load.
+    pub(super) fn refusal(&self, now: Duration) -> Option<Refusal> {
+        let machine = self.machine.load();
+        let open_for = now.saturating_sub(machine.opened_at);
+        let probe_in = match machine.state {
+            BreakerState::Closed => return None,
+            BreakerState::Open => self.tuning.cooldown.saturating_sub(open_for),
+            BreakerState::HalfOpen => Duration::ZERO,
+        };
+        Some(Refusal {
+            state: machine.state,
+            timed_out: machine.timed_out,
+            failures: machine.failures,
+            open_for,
+            probe_in,
+        })
     }
 
     // one step of the machine; a step that changes nothing writes nothing
@@ -217,10 +254,10 @@ impl Machine {
         }
         match (self.state, outcome) {
             (BreakerState::Closed, CallOutcome::Success) => self.failures = 0,
-            (BreakerState::Closed, CallOutcome::Failure) => {
+            (BreakerState::Closed, CallOutcome::Failure | CallOutcome::TimedOut) => {
                 self.failures = self.failures.saturating_add(1);
                 if self.failures >= tuning.failures {
-                    self.open(now);
+                    self.open(now, matches!(outcome, CallOutcome::TimedOut));
                 }
             }
             (BreakerState::HalfOpen, CallOutcome::Success) => {
@@ -229,7 +266,10 @@ impl Machine {
                 self.probing = false;
                 self.next_generation();
             }
-            (BreakerState::HalfOpen, CallOutcome::Failure) => self.open(now),
+            (BreakerState::HalfOpen, CallOutcome::Failure | CallOutcome::TimedOut) => {
+                self.failures = self.failures.saturating_add(1);
+                self.open(now, matches!(outcome, CallOutcome::TimedOut));
+            }
             // the probe learned nothing: the next call may probe again
             (BreakerState::HalfOpen, CallOutcome::Neutral) => {
                 self.probing = false;
@@ -239,8 +279,9 @@ impl Machine {
         }
     }
 
-    const fn open(&mut self, now: Duration) {
+    const fn open(&mut self, now: Duration, timed_out: bool) {
         self.state = BreakerState::Open;
+        self.timed_out = timed_out;
         self.opened_at = now;
         self.probing = false;
         self.revived = false;

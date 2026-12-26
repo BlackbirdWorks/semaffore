@@ -194,7 +194,13 @@ impl Call {
             && replies
                 .as_ref()
                 .is_none_or(|replies| replies.iter().any(Result::is_err));
-        record_call(&mut self.permits, &self.asked, &states, call_failed);
+        let failure = if call.timed_out {
+            CallOutcome::TimedOut
+        } else {
+            CallOutcome::Failure
+        };
+        let failure = call_failed.then_some(failure);
+        record_call(&mut self.permits, &self.asked, &states, failure);
         let mut answers = Vec::with_capacity(self.asked.len());
         for (at, miss) in self.asked.iter().enumerate() {
             let seg = &miss.segment;
@@ -280,7 +286,7 @@ fn record_call(
     permits: &mut [Permit],
     misses: &[Asked],
     states: &[SegmentState],
-    call_failed: bool,
+    failure: Option<CallOutcome>,
 ) {
     for permit in permits {
         let (mut total, mut unknown) = (0_usize, 0_usize);
@@ -294,8 +300,8 @@ fn record_call(
         }
         permit.record(if unknown == 0 {
             CallOutcome::Success
-        } else if call_failed {
-            CallOutcome::Failure
+        } else if let Some(failure) = failure {
+            failure
         } else if unknown == total {
             CallOutcome::Neutral
         } else {

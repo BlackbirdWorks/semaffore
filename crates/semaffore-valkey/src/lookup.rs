@@ -55,6 +55,12 @@ impl ClientCall {
 
     fn failed(&mut self, exception: &str, description: &str) {
         self.ended = true;
+        let class = if exception == TIMED_OUT {
+            "timeout"
+        } else {
+            "store"
+        };
+        set_class(&mut self.span, class);
         self.span.record_exception(exception, description);
         self.span.fail(description);
     }
@@ -66,6 +72,11 @@ impl Drop for ClientCall {
             self.failed(TIMED_OUT, "the call timed out");
         }
     }
+}
+
+/// The class of a failed call, the words of the breaker's cause.
+fn set_class(span: &mut Child, class: &'static str) {
+    span.set_with("error.type", || Attr::Str(class.to_owned()));
 }
 
 fn key_of(command: &Command) -> &str {
@@ -204,6 +215,7 @@ impl ValkeyStore {
             .iter()
             .any(|value| matches!(value, ValkeyValue::ServerError(_)))
         {
+            set_class(span, "store");
             span.fail("a command answered with an error");
         } else {
             span.ok();
@@ -501,6 +513,7 @@ impl ValkeyStore {
         .flatten()
         .collect();
         if answers.iter().any(|(_, answer)| answer.is_err()) {
+            set_class(&mut span, "store");
             span.fail("the call failed");
         } else {
             let failed = answers
@@ -509,6 +522,7 @@ impl ValkeyStore {
                 .flatten()
                 .any(|value| matches!(value, ValkeyValue::ServerError(_)));
             if failed {
+                set_class(&mut span, "store");
                 span.fail("a command answered with an error");
             } else {
                 span.ok();

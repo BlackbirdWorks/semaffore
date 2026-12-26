@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::Request;
-use opentelemetry::trace::SpanKind;
+use opentelemetry::trace::{SpanKind, Status};
 use opentelemetry_sdk::trace::{InMemorySpanExporter, SpanData};
 use semaffore_core::{
     BoxFuture, Command, DialState, InProcess, MetaRead, Reply, SegmentSetup, SharedTracer, Store,
@@ -16,7 +16,7 @@ use semaffore_core::{
 };
 use semaffore_http::SpanEntries;
 use semaffore_http::Traced;
-use semaffore_http::{AppState, Settings as ServerSettings, StoreWait, router};
+use semaffore_http::{AppState, MainService, Settings as ServerSettings, StoreWait, router};
 use semaffore_otel::{OtelTracer, Settings};
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 use serde_json::json;
@@ -589,4 +589,299 @@ async fn readyz_waits_for_no_snapshot_of_a_store_that_does_not_connect() {
         store.dialing.store(false, Ordering::SeqCst);
         assert_eq!(readyz(&prepared.state).await.0, want, "{after:?}");
     }
+}
+
+/// What the store of a breaker row does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
+    /// Every call answers with an error.
+    Errors,
+    /// No call answers.
+    Hangs,
+}
+
+/// A store that fails as told, and the waiter of the call bound: the bound passes at once, unless it is held.
+struct Faulty {
+    inner: MemoryStore,
+    fault: std::sync::Mutex<Fault>,
+    held: AtomicBool,
+    hanging: tokio::sync::Notify,
+}
+
+impl Faulty {
+    fn set(&self, fault: Fault) {
+        *self.fault.lock().unwrap() = fault;
+    }
+}
+
+impl semaffore_core::Waiter for Faulty {
+    fn wait(&self, _: Duration) -> BoxFuture<'_, ()> {
+        if self.held.load(Ordering::SeqCst) {
+            Box::pin(std::future::pending())
+        } else {
+            Box::pin(async {})
+        }
+    }
+}
+
+impl Store for Faulty {
+    fn span_names(&self) -> Option<semaffore_core::SpanNames> {
+        self.inner.span_names()
+    }
+
+    fn round_trip<'a>(
+        &'a self,
+        commands: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        let fault = *self.fault.lock().unwrap();
+        match fault {
+            Fault::None => self.inner.round_trip(commands),
+            Fault::Errors => Box::pin(async { Err(StoreError::Unavailable) }),
+            Fault::Hangs => {
+                self.hanging.notify_one();
+                Box::pin(std::future::pending())
+            }
+        }
+    }
+
+    fn members<'a>(
+        &'a self,
+        key: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        self.inner.members(key)
+    }
+
+    fn version<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        self.inner.version(key)
+    }
+}
+
+const BREAKER_KEYS: [&str; 8] = [
+    "semaphore.segment.name",
+    "semaphore.segment.connection",
+    "semaphore.segment.breaker.state",
+    "semaphore.segment.breaker.cause",
+    "semaphore.segment.breaker.consecutive_failures",
+    "semaphore.segment.breaker.open_ms",
+    "semaphore.segment.breaker.probe_in_ms",
+    "semaphore.segment.breaker.segments",
+];
+
+/// A relay with a breaker of two failures on a [`Faulty`] store, and what it exports.
+struct BreakerRig {
+    app: Traced<MainService<axum::Router>>,
+    store: Arc<Faulty>,
+    clock: Arc<ManualTicker>,
+    exporter: InMemorySpanExporter,
+    _otel: Arc<OtelTracer>,
+}
+
+impl BreakerRig {
+    async fn new() -> Self {
+        let store = Arc::new(Faulty {
+            inner: MemoryStore::new(),
+            fault: std::sync::Mutex::new(Fault::None),
+            held: AtomicBool::new(false),
+            hanging: tokio::sync::Notify::new(),
+        });
+        let files = [
+            ("flagsets/s.yaml", SET.replace("KEY", &decode(TENANT))),
+            ("flags.yaml", FLAGS.to_owned()),
+            ("segs.yaml", SEGMENTS.to_owned()),
+        ];
+        let mut prepared = Rig::prepare(&files, "").await;
+        let clock = Arc::new(ManualTicker::default());
+        let shared: Arc<dyn Store> = Arc::<Faulty>::clone(&store);
+        let stores: BTreeMap<String, Arc<dyn Store>> = [("mem".to_owned(), shared)].into();
+        let waiter: Arc<dyn semaffore_core::Waiter> = Arc::<Faulty>::clone(&store);
+        let call = semaffore_core::CallBound::new(None, waiter)
+            .with_breaker(Some(semaffore_core::BreakerTuning::new(Some(2), None)));
+        let ticker = Arc::<ManualTicker>::clone(&clock);
+        prepared.loader = prepared.loader.with(|loader| {
+            loader.with_segments(SegmentSetup {
+                call,
+                stores,
+                prefixes: BTreeMap::default(),
+                clock: ticker,
+                lru: None,
+                states: semaffore_core::ConnStates::default(),
+                max_id: 0,
+                normalize: semaffore_core::Normalize::None,
+            })
+        });
+        prepared.loader.pass().await;
+        let exporter = InMemorySpanExporter::default();
+        let otel = Arc::new(OtelTracer::with_simple_exporter(
+            &Settings {
+                endpoint: None,
+                service_name: None,
+                sampler: None,
+                skip_paths: Vec::new(),
+                trusted_caller: false,
+                version: "test".to_owned(),
+                ca_pem: None,
+                variables: semaffore_otel::Variables::default(),
+            },
+            exporter.clone(),
+        ));
+        let shared: SharedTracer = Arc::<OtelTracer>::clone(&otel);
+        Self {
+            app: Traced::new(router(prepared.state.clone()), shared),
+            store,
+            clock,
+            exporter,
+            _otel: otel,
+        }
+    }
+
+    fn request(&self) -> impl Future<Output = ()> + Send + 'static {
+        let app = self.app.clone();
+        let request = Request::builder()
+            .method("POST")
+            .uri("/ofrep/v1/evaluate/flags/gated")
+            .header("host", "relay.local")
+            .header("content-type", "application/json")
+            .header("x-api-key", decode(TENANT))
+            .body(Body::from(context().to_string()))
+            .unwrap();
+        async move {
+            assert!(app.oneshot(request).await.unwrap().status().is_success());
+        }
+    }
+
+    /// The spans of one request.
+    async fn spans(&self) -> Tree {
+        self.exporter.reset();
+        self.request().await;
+        Tree {
+            spans: self.exporter.get_finished_spans().unwrap(),
+        }
+    }
+}
+
+fn breaker_attrs(span: &SpanData) -> Vec<Option<String>> {
+    BREAKER_KEYS.iter().map(|key| attr(span, key)).collect()
+}
+
+fn some(values: [&str; 8]) -> Vec<Option<String>> {
+    values
+        .iter()
+        .map(|value| (!value.is_empty()).then(|| (*value).to_owned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_lookup_refused_by_an_open_breaker_is_an_error_that_says_why() {
+    let cases = [("timeout", Fault::Hangs), ("store", Fault::Errors)];
+    for (cause, fault) in cases {
+        let rig = BreakerRig::new().await;
+        rig.store.set(fault);
+        for _ in 0..2 {
+            let tree = rig.spans().await;
+            let client = tree
+                .spans
+                .iter()
+                .find(|span| span.span_kind == SpanKind::Client)
+                .unwrap();
+            assert!(
+                matches!(client.status, Status::Error { .. }),
+                "{cause}: {:?}",
+                client.status
+            );
+            assert_eq!(attr(client, "error.type").as_deref(), Some(cause));
+            let lookups = tree.named("segmentLookups").unwrap();
+            assert_eq!(
+                breaker_attrs(lookups),
+                some(["", "", "", "", "", "", "", ""]),
+                "{cause}: the call was made"
+            );
+        }
+        rig.clock.advance(Duration::from_secs(3));
+        let tree = rig.spans().await;
+        let lookups = tree.named("segmentLookups").unwrap();
+        assert_eq!(lookups.status, Status::error("segment breaker open"));
+        assert_eq!(
+            breaker_attrs(lookups),
+            some([
+                "beta",
+                "mem",
+                "open",
+                cause,
+                "2",
+                "3000",
+                "7000",
+                "[\"beta\"]"
+            ]),
+            "{cause}"
+        );
+        assert!(lookups.events.is_empty(), "{cause}");
+        assert!(
+            tree.spans.iter().all(|s| s.span_kind != SpanKind::Client),
+            "{cause}: no store call"
+        );
+        assert_private(&tree);
+    }
+}
+
+#[tokio::test]
+async fn a_lookup_refused_while_the_probe_is_out_says_half_open() {
+    let rig = BreakerRig::new().await;
+    rig.store.set(Fault::Errors);
+    rig.spans().await;
+    rig.spans().await;
+    rig.clock.advance(Duration::from_secs(10));
+    rig.store.set(Fault::Hangs);
+    rig.store.held.store(true, Ordering::SeqCst);
+    let probe = tokio::spawn(rig.request());
+    rig.store.hanging.notified().await;
+    // another id: the same one would wait for the probe's answer
+    let tree = {
+        rig.exporter.reset();
+        let request = Request::builder()
+            .method("POST")
+            .uri("/ofrep/v1/evaluate/flags/gated")
+            .header("host", "relay.local")
+            .header("content-type", "application/json")
+            .header("x-api-key", decode(TENANT))
+            .body(Body::from(
+                json!({"context": {"targetingKey": "k", "userId": "other"}}).to_string(),
+            ))
+            .unwrap();
+        rig.app.clone().oneshot(request).await.unwrap();
+        Tree {
+            spans: rig.exporter.get_finished_spans().unwrap(),
+        }
+    };
+    let lookups = tree.named("segmentLookups").unwrap();
+    assert_eq!(lookups.status, Status::error("segment breaker open"));
+    assert_eq!(
+        breaker_attrs(lookups),
+        some([
+            "beta",
+            "mem",
+            "half_open",
+            "store",
+            "2",
+            "10000",
+            "",
+            "[\"beta\"]"
+        ])
+    );
+    probe.abort();
+}
+
+#[tokio::test]
+async fn a_cache_hit_with_a_closed_breaker_is_no_error() {
+    let rig = BreakerRig::new().await;
+    rig.spans().await;
+    let tree = rig.spans().await;
+    let lookups = tree.named("segmentLookups").unwrap();
+    assert_eq!(lookups.status, Status::Unset);
+    assert_eq!(
+        breaker_attrs(lookups),
+        some(["", "", "", "", "", "", "", ""])
+    );
+    assert!(tree.spans.iter().all(|s| s.events.is_empty()));
+    assert_eq!(tree.spans.len(), 3, "server, evaluation, lookups");
 }

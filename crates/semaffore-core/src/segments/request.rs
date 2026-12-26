@@ -2,8 +2,8 @@
 
 use super::{
     Answers, BreakerState, Command, LookupSegment, MAX_IDS_PER_COMMAND, Normalize, Permit,
-    Prefetched, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, bump, flight::Lead,
-    flight::Part, flight::Told, meta::UnknownReason, normalize_id, set, spans::count,
+    Prefetched, Refused, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, bump,
+    flight::Lead, flight::Part, flight::Told, meta::UnknownReason, normalize_id, set, spans::count,
     spans::count_u64,
 };
 use crate::{poll, trace::Attr, trace::Child, trace::SpanKind, trace::Trace};
@@ -321,6 +321,58 @@ pub(super) enum Slot {
     Key { at: usize },
 }
 
+impl Prefetched {
+    // once for each segment, however many of its ids were refused
+    fn note_refused(&mut self, name: &str, seg: &LookupSegment, now: Duration) {
+        if self.refused.iter().any(|refused| refused.segment == name) {
+            return;
+        }
+        if let Some(why) = seg.breaker.as_ref().and_then(|b| b.refusal(now)) {
+            self.refused.push(Refused {
+                segment: name.to_owned(),
+                connection: seg.spec.connection.clone(),
+                why,
+            });
+        }
+    }
+}
+
+/// Why the store was not asked: the first refused segment with its breaker, and the names of all of them.
+fn describe_refused(span: &mut Child, refused: &[Refused]) {
+    let Some(first) = refused.first() else {
+        return;
+    };
+    let why = &first.why;
+    let millis = |d: Duration| Attr::Int(i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let text = |word: &str| Attr::Str(word.to_owned());
+    span.set("semaphore.segment.name", text(&first.segment));
+    span.set("semaphore.segment.connection", text(&first.connection));
+    let open = why.state == BreakerState::Open;
+    span.set(
+        "semaphore.segment.breaker.state",
+        text(if open { "open" } else { "half_open" }),
+    );
+    span.set(
+        "semaphore.segment.breaker.cause",
+        text(if why.timed_out { "timeout" } else { "store" }),
+    );
+    span.set(
+        "semaphore.segment.breaker.consecutive_failures",
+        Attr::Int(i64::from(why.failures)),
+    );
+    span.set("semaphore.segment.breaker.open_ms", millis(why.open_for));
+    if open {
+        span.set(
+            "semaphore.segment.breaker.probe_in_ms",
+            millis(why.probe_in),
+        );
+    }
+    span.set(
+        "semaphore.segment.breaker.segments",
+        Attr::Strs(refused.iter().map(|r| r.segment.clone()).collect()),
+    );
+}
+
 impl Segments {
     /// Answer the memberships a flag's rules can need for one evaluation.
     ///
@@ -386,18 +438,29 @@ impl Segments {
         }
         let mut span = trace.child("segmentLookups", SpanKind::Internal);
         let out = self.prefetch_in(wanted, &span.trace()).await;
-        self.describe(&mut span, &out.tally, wanted.len());
+        self.describe(&mut span, &out, wanted.len());
         out
     }
 
-    // Go `describeSpan`: the connections (names of the bootstrap file) and counts, never a segment, an identifier or
-    // the text of an error.
-    pub(super) fn describe(&self, span: &mut Child, tally: &SegmentTally, lookups: usize) {
+    // Go `describeSpan`: the connections (names of the bootstrap file) and counts, never an identifier or the text of
+    // an error. A refusal of a breaker is told with the segment it is of, which Go does not.
+    fn describe(&self, span: &mut Child, out: &Prefetched, lookups: usize) {
+        let tally = &out.tally;
+        // one description: a breaker that refused is told before what a call of another segment met
+        let breaker = !out.refused.is_empty();
+        if breaker {
+            span.fail("segment breaker open");
+            describe_refused(span, &out.refused);
+        }
         let result = if tally.timed_out {
-            span.fail("timeout");
+            if !breaker {
+                span.fail("timeout");
+            }
             "timeout"
         } else if tally.failed {
-            span.fail("segment lookups failed");
+            if !breaker {
+                span.fail("segment lookups failed");
+            }
             "failed"
         } else if tally.unanswered > 0 {
             "unanswered"
@@ -510,7 +573,7 @@ impl Segments {
         }
         let mut calls = Vec::new();
         for misses in by_connection.into_values() {
-            let (misses, permits) = self.admit(misses, now, out);
+            let (misses, permits) = self.admit(misses, now, out, trace.is_on());
             if !misses.is_empty() {
                 calls.push(self.start(misses, permits, now, trace));
             }
@@ -542,6 +605,9 @@ impl Segments {
             }
             if let Some(reason) = told.reason {
                 seg.state.count_unknown(reason);
+                if trace.is_on() && matches!(reason, UnknownReason::CircuitOpen) {
+                    out.note_refused(&miss.segment, seg, now);
+                }
             }
             out.answers.insert(
                 &miss.segment,
@@ -685,6 +751,7 @@ impl Segments {
         misses: Vec<Miss<'w>>,
         now: Duration,
         out: &mut Prefetched,
+        traced: bool,
     ) -> (Vec<Miss<'w>>, Vec<Permit>) {
         let mut permits: Vec<Permit> = Vec::new();
         let mut admitted = Vec::with_capacity(misses.len());
@@ -719,6 +786,9 @@ impl Segments {
             out.tally.failed = true;
             out.tally.note_class(poll::Class::Other);
             seg.state.count_unknown(UnknownReason::CircuitOpen);
+            if traced {
+                out.note_refused(name, seg, now);
+            }
             if let Some(lead) = &miss.lead {
                 lead.publish(Told {
                     failed: true,
