@@ -9,7 +9,7 @@ it `ok`, and, when served, the answers `a` of the bulk route for two contexts (t
 files match). The flag key of each file is made unique (`c<n>_f`) for the relay and written as `f` in the row. The relay is stopped by its pid. Copy the output to
 `crates/semaffore-eval/tests/golden/flag_matrix_rows.jsonl`.
 """
-import json, os, shutil, signal, socket, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
+import json, os, secrets, shutil, signal, socket, subprocess, sys, time, urllib.error, urllib.parse, urllib.request
 
 
 class Number(str):
@@ -200,11 +200,13 @@ def run(relay, work, out, port):
     shutil.rmtree(files, ignore_errors=True)
     os.makedirs(files + "/flagsets")
     for i, c in enumerate(cases):
+        # a key of this run only
+        c["key"] = secrets.token_hex(16)
         c["text"] = c["yaml"].replace("@", f"c{i}_")
         with open(f"{files}/f{i}.yaml", "w", newline="") as f:
             f.write(c["text"])
         with open(f"{files}/flagsets/s{i}.yaml", "w") as f:
-            f.write(f"name: s{i}\napiKeys: [key-{i}-abcdefgh]\nflags:\n  - key: f{i}.yaml\n")
+            f.write(f"name: s{i}\napiKeys: [{c['key']}]\nflags:\n  - key: f{i}.yaml\n")
     cfg = os.path.join(work, "bootstrap.yaml")
     with open(cfg, "w") as f:
         f.write(
@@ -231,7 +233,7 @@ def run(relay, work, out, port):
                 f"http://127.0.0.1:{port}/ofrep/v1/evaluate/flags", data=json.dumps({"context": ctx}).encode(), method="POST"
             )
             req.add_header("Content-Type", "application/json")
-            req.add_header("X-API-Key", f"key-{i}-abcdefgh")
+            req.add_header("X-API-Key", cases[i]["key"])
             try:
                 r = open_url(req, 30)
                 return r.status, read_json(r.read())
