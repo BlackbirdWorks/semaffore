@@ -1278,6 +1278,14 @@ impl Segments {
     }
 
     /// Which lookup segments `terms` ask: the same number for one segment that several segments objects share.
+    /// Whether the members of the segment live in a store: a lookup or snapshot segment, one whose connection serves
+    /// none included (semaphore `Definition.Dynamic`). They change without a new flag.
+    pub(crate) fn is_dynamic(&self, name: &str) -> bool {
+        self.lookups.contains_key(name)
+            || self.snapshots.contains_key(name)
+            || self.rejected.contains_key(name)
+    }
+
     pub(crate) fn lookup_ids<'t>(
         &self,
         terms: impl IntoIterator<Item = &'t SegmentTerm>,

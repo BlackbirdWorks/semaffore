@@ -238,6 +238,19 @@ impl Batches {
     }
 }
 
+/// The members of a dynamic segment change without a new flag: a client must not hold the answer, whether or not this
+/// evaluation reached the segment.
+fn hold_nothing_dynamic(
+    set: &FlagSetState,
+    (key, entry): (&str, &FlagEntry),
+    outcome: &mut Outcome<'_>,
+) {
+    if !entry.segment_terms().is_empty() && set.uses_dynamic_segment(key) {
+        outcome.cacheable = false;
+        outcome.dynamic_segment = true;
+    }
+}
+
 /// Evaluates one flag of a set; `None` when the set has no such flag.
 ///
 /// One segment prefetch for the flag. Under the span of the evaluation the segment lookups are its children and it gets
@@ -292,12 +305,13 @@ pub async fn evaluate_entry_in<'a>(
     span: &mut Child,
 ) -> Outcome<'a> {
     let batches = Batches::gather(set, Some([entry]), ctx, span).await;
-    let outcome = evaluate(
+    let mut outcome = evaluate(
         entry,
         key,
         ctx,
         EvalInputs::new(clock, batches.lookup(set, entry)),
     );
+    hold_nothing_dynamic(set, (key, entry), &mut outcome);
     set.failures.note(&set.name, key, &outcome.rule_failures);
     set.failures.note_cost(&set.name, key, outcome.costly_rule);
     outcome
@@ -347,7 +361,8 @@ pub async fn evaluate_many_in<'a>(
         }
         let steps = Cell::new(FLAG_STEPS);
         let inputs = EvalInputs::new(clock, batches.lookup(set, entry)).counting(&steps);
-        let outcome = evaluate_folding(entry, key, ctx, inputs, &mut folds);
+        let mut outcome = evaluate_folding(entry, key, ctx, inputs, &mut folds);
+        hold_nothing_dynamic(set, (key, entry), &mut outcome);
         spent = spent.saturating_add(steps.get());
         set.failures.note(&set.name, key, &outcome.rule_failures);
         set.failures.note_cost(&set.name, key, outcome.costly_rule);
