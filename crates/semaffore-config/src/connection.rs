@@ -13,6 +13,7 @@ mod file;
 mod s3;
 mod unsupported;
 mod valkey;
+mod valkey_options;
 
 pub use file::FileConnection;
 pub use s3::S3Connection;

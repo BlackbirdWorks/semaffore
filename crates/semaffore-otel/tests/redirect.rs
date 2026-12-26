@@ -2,7 +2,7 @@
 #![cfg(test)]
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -104,7 +104,7 @@ fn a_redirect_is_refused_and_told() {
         );
         let (endpoint, first) = redirecting_collector(status_line, location.clone());
         let settings = Settings {
-            endpoint: Some(endpoint),
+            endpoint: Some(endpoint.clone()),
             service_name: None,
             sampler: None,
             skip_paths: Vec::new(),
@@ -118,6 +118,9 @@ fn a_redirect_is_refused_and_told() {
         let tracer = OtelTracer::otlp(&settings).unwrap();
         drop(tracer.background(Component::FlagSource, "poll"));
         let _ = tracer.shutdown(Duration::from_secs(30));
+        // the export is over: a relay that sent none leaves the collector in `accept`, which this empty connection
+        // ends, so the row fails on the head instead of waiting for ever
+        drop(TcpStream::connect(endpoint.trim_start_matches("http://")));
         let head = first.join().unwrap();
         assert!(head.contains(&format!("x-token: {token}")), "{name}");
 

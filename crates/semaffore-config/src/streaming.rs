@@ -125,8 +125,8 @@ fn size<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ByteSize>, 
         from_bool: |_| None,
         from_text: |text| {
             let size: ByteSize = text.parse().map_err(|_| BAD)?;
-            // semaphore's `byteSizePattern` has no unit above `t`, and its `ByteSize` is an `int64`
-            if size.bytes() > i64::MAX.unsigned_abs() || text.contains(['p', 'P', 'e', 'E']) {
+            // semaphore's `ByteSize` is an `int64`
+            if size.bytes() > i64::MAX.unsigned_abs() {
                 return Err(BAD);
             }
             // a written size that rounds to nothing is not the zero that stands for the default

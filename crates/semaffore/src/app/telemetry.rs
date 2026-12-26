@@ -4,12 +4,13 @@ use semaffore_config::{Bootstrap, LogFormat, LogLevel, Tracing};
 use semaffore_core::{Monotonic, Registry, SharedTracer, Status, TimerWaiter};
 use semaffore_http::OpenTelemetryInfo;
 use semaffore_http::Settings;
-use semaffore_otel::{OtelTracer, RuntimeMetrics, Variables};
+use semaffore_otel::{OtelError, OtelTracer, RuntimeMetrics, Variables};
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use thiserror::Error;
 use tracing_appender::non_blocking::NonBlocking;
 use tracing_subscriber::Layer;
 use tracing_subscriber::fmt::MakeWriter;
@@ -323,25 +324,36 @@ pub(super) fn seed() -> u64 {
 }
 
 /// The CA certificate of the collector, from `OTEL_EXPORTER_OTLP_CERTIFICATE` (a PEM file, as the Go exporter reads it).
-async fn ca_pem(variables: &Variables) -> Result<Option<Vec<u8>>, &'static str> {
+async fn ca_pem(variables: &Variables) -> Result<Option<Vec<u8>>, Cause> {
     let Some(path) = variables.get("OTEL_EXPORTER_OTLP_CERTIFICATE") else {
         return Ok(None);
     };
     tokio::fs::read(path)
         .await
         .map(Some)
-        .map_err(|_| "OTEL_EXPORTER_OTLP_CERTIFICATE cannot be read")
+        .map_err(|_| Cause::Certificate)
+}
+
+/// Why the exporter of a signal is not there.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord, Error)]
+enum Cause {
+    #[error("OTEL_EXPORTER_OTLP_CERTIFICATE cannot be read")]
+    Certificate,
+    #[error(transparent)]
+    Exporter(#[from] OtelError),
+    #[error("building the exporters did not finish")]
+    Unfinished,
 }
 
 /// The exporters that could be built, and the causes of those that could not, each with its signals.
 struct Exporters {
     otel: Option<Arc<OtelTracer>>,
     metrics: Option<RuntimeMetrics>,
-    failures: BTreeMap<String, Vec<&'static str>>,
+    failures: BTreeMap<Cause, Vec<&'static str>>,
 }
 
 impl Exporters {
-    fn failed(&mut self, cause: String, signal: &'static str) {
+    fn failed(&mut self, cause: Cause, signal: &'static str) {
         self.failures.entry(cause).or_default().push(signal);
     }
 }
@@ -368,7 +380,7 @@ async fn build_exporters(
     settings.ca_pem = match ca_pem(variables).await {
         Ok(pem) => pem,
         Err(cause) => {
-            built.failures.insert(cause.to_owned(), on);
+            built.failures.insert(cause, on);
             return built;
         }
     };
@@ -378,7 +390,7 @@ async fn build_exporters(
         if metrics_on {
             match RuntimeMetrics::otlp(&settings, &handle) {
                 Ok(metrics) => built.metrics = Some(metrics),
-                Err(error) => built.failed(error.to_string(), "metrics"),
+                Err(error) => built.failed(error.into(), "metrics"),
             }
         }
         if traces_on {
@@ -390,7 +402,7 @@ async fn build_exporters(
                         None => tracer,
                     }));
                 }
-                Err(error) => built.failed(error.to_string(), "traces"),
+                Err(error) => built.failed(error.into(), "traces"),
             }
         }
         built
@@ -399,6 +411,6 @@ async fn build_exporters(
     joined.unwrap_or_else(|_| Exporters {
         otel: None,
         metrics: None,
-        failures: BTreeMap::from([("building the exporters did not finish".to_owned(), on)]),
+        failures: BTreeMap::from([(Cause::Unfinished, on)]),
     })
 }

@@ -1239,6 +1239,13 @@ impl Registry {
         }
         let current = Arc::new(snapshot);
         self.current.store(Arc::clone(&current));
+        self.rule_failures.forget_unserved(|name, flag| {
+            let public = current.public.as_ref().filter(|set| set.name == name);
+            [current.sets.get(name), public]
+                .into_iter()
+                .flatten()
+                .any(|set| set.flags.contains_key(flag))
+        });
         self.published
             .send_modify(|count| *count = count.saturating_add(1));
         // still under the lock of the writers, so the changes are told in the order they were published
