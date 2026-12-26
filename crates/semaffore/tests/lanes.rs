@@ -5541,10 +5541,11 @@ impl Hand {
             .unwrap_or_else(PoisonError::into_inner) = Some(hang);
         let abandoned = AtomicBool::new(true);
         if let Some(lane) = self.lanes.get_mut(place) {
-            tokio::select! {
-                _ = lane.marked_pass(&abandoned) => panic!("the pass ended"),
-                () = double.parked() => {}
-            }
+            let ended = tokio::select! {
+                _ = lane.marked_pass(&abandoned) => true,
+                () = double.parked() => false,
+            };
+            assert!(!ended, "the pass ended before it read the file");
         }
     }
 
@@ -5919,6 +5920,25 @@ async fn a_narrower_prefix_that_was_never_listed_keeps_the_whole_version() {
         .clear();
     hand.read(0).await;
     assert_eq!(hand.serves("x"), Some(1), "listed");
+}
+
+/// A flag set that lost its claim from the start was never served: a problem of its file keeps no previous version.
+#[tokio::test]
+async fn a_set_that_only_ever_lost_keeps_no_previous_version() {
+    let doubles = winner_and_loser(false, &looked_up("first"));
+    let mut hand = Hand::new(&doubles);
+    hand.read(0).await;
+    hand.read(1).await;
+    doubles[1].put("sets/x.yaml", "name: z\nflags: [not a list");
+    hand.read(1).await;
+    let report = hand.status.report();
+    let kept: Vec<bool> = report
+        .place
+        .invalid
+        .iter()
+        .map(|file| file.kept_previous)
+        .collect();
+    assert_eq!(kept, [false]);
 }
 
 /// A served flag set that loses, with changed segments files, makes its segment provider once and not on every pass:
