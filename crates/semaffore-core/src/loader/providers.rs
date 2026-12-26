@@ -1,9 +1,10 @@
 //! The segments files of a flag set and the segment provider built from them.
 
 use super::{
-    Child, Good, Lacks, Loader, Made, Owner, Provider, SegmentCopy, SetDef, UnknownFields,
-    UsedSegments, build::BuildState, date_of, modified_of, parse_of, parsing::parse_segments,
-    problems::ProblemKind, problems::invalid, publish::Pending, segments_key,
+    Child, Good, Lacks, Loader, Made, NotListed, Owner, Provider, SegmentCopy, SetDef,
+    UnknownFields, UsedSegments, build::BuildState, date_of, modified_of, parse_of,
+    parsing::parse_segments, problems::ProblemKind, problems::invalid, publish::Pending,
+    segments_key,
 };
 use crate::{
     CachedFlags, ContentDigest, ObjectId, Segments, cache::ObjectRecord, segments::FileId,
@@ -389,6 +390,9 @@ impl Loader {
                         self.note_unlisted_entry(owner, "segments", &id, (prefix_of, kept));
                     }
                     build.partial = true;
+                    if entry.prefix.is_some() {
+                        build.lacks.unlisted = NotListed::Prefix;
+                    }
                     // every entry is listed and judged before the held provider is kept
                     unlisted = true;
                     continue;
