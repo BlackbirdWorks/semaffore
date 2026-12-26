@@ -8774,3 +8774,63 @@ async fn a_full_outage_of_the_files_named_by_key_is_a_failed_pass() {
         rig.stopped().await;
     }
 }
+
+/// semaphore `KeptPrevious: chosen != nil`: after a restart, a flag set file whose first read fails says that the
+/// restored copy of it is kept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_first_read_of_a_restored_flag_set_file_says_it_is_kept() {
+    type Fault = fn(&Double);
+    let cases: [(&str, Fault); 3] = [
+        ("the store fails", |a| {
+            *a.set_fails.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(|| SourceError::failed("down"));
+        }),
+        ("the store refuses", |a| {
+            *a.set_fails.lock().unwrap_or_else(PoisonError::into_inner) =
+                Some(|| SourceError::Denied);
+        }),
+        ("the file does not parse", |a| {
+            a.put("sets/x.yaml", "name: [")
+        }),
+    ];
+    for (name, fault) in cases {
+        let record = SetRecord {
+            name: "x".to_owned(),
+            connection: "c0".to_owned(),
+            id: set_id(Some(("c0", "sets/x.yaml"))),
+            api_keys: Vec::new(),
+            objects: vec![ObjectRecord {
+                connection: "c0".to_owned(),
+                key: "f.yaml".to_owned(),
+                body: Arc::from(ONE.as_bytes()),
+                modified: None,
+                segments: false,
+            }],
+            modified: None,
+            definition: None,
+            source: Some("sets/".to_owned()),
+        };
+        let cache = Saved {
+            names: watch::channel(Vec::new()).0,
+            records: watch::channel(Vec::new()).0,
+            restores: vec![Arc::new(record)],
+        };
+        let a = Double::new(SET, ONE);
+        fault(&a);
+        let rig = Rig::start_from(&[Arc::clone(&a)], &[0], Some(Box::new(cache)), None);
+        rig.status.bootstrapped();
+        // the first pass alone: no tick
+        let told = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            rig.status.report().place.invalid_count > 0
+        });
+        assert!(told.await, "{name}: told");
+        let invalid = rig.status.report().place.invalid.clone();
+        let kept: Vec<bool> = invalid.iter().map(|file| file.kept_previous).collect();
+        assert_eq!(
+            (rig.serves("x"), kept),
+            (Some(1), vec![true]),
+            "{name}: {invalid:?}"
+        );
+        rig.stopped().await;
+    }
+}
