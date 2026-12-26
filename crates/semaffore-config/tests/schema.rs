@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
-use semaffore_config::schema::{BOOTSTRAP, Node, SET_FILE};
-use semaffore_config::{Bootstrap, Overrides, SetFile};
+use semaffore_config::schema::{BOOTSTRAP, FLAG_FILE, Node, SEGMENTS_FILE, SET_FILE};
+use semaffore_config::{Bootstrap, Flags, Overrides, SegmentsDocument, SetFile};
 
 const MARK: &str = "Zq9mArKeR";
 const UNKNOWN: &str = "zzUnknown";
@@ -118,6 +118,10 @@ fn told(document: &str, root: &Node) -> String {
             checked.lost,
             load.map_or_else(String::new, |error| format!("{error} {error:?}"))
         )
+    } else if std::ptr::eq(root, FLAG_FILE) {
+        format!("{:?}", Flags::read_faults(document))
+    } else if std::ptr::eq(root, SEGMENTS_FILE) {
+        format!("{:?}", SegmentsDocument::read_faults(document))
     } else {
         let load = SetFile::from_yaml(document).err();
         format!(
@@ -141,7 +145,7 @@ fn keys_below_a_value_are_never_told() {
         format!("{{a.b: {{{MARK}: 1, {MARK}: 2}}}}"),
     ];
     let mut walked = 0;
-    for root in [BOOTSTRAP, SET_FILE] {
+    for root in [BOOTSTRAP, SET_FILE, FLAG_FILE, SEGMENTS_FILE] {
         for place in places(root) {
             // a key directly in a mapping of settings or of names is told; a secret reference and `auth` tell none
             let silent = matches!(place.node, Node::Value | Node::Struct { open: false, .. });

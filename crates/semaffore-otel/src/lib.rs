@@ -93,7 +93,15 @@ pub fn parse_headers(raw: &str) -> BTreeMap<String, String> {
 /// The exporter headers for one signal (`TRACES`, `METRICS`) from `variables`.
 ///
 /// The signal-specific variable wins over `OTEL_EXPORTER_OTLP_HEADERS`, matching Go exporters.
-pub(crate) fn export_headers(signal: &str, variables: &Variables) -> BTreeMap<String, String> {
+///
+/// ```
+/// let variables = semaffore_otel::Variables::read(|name| {
+///     (name == "OTEL_EXPORTER_OTLP_HEADERS").then(|| "a=1".to_owned())
+/// });
+/// assert!(semaffore_otel::export_headers("TRACES", &variables).contains_key("a"));
+/// ```
+#[must_use]
+pub fn export_headers(signal: &str, variables: &Variables) -> BTreeMap<String, String> {
     variables
         .get(&format!("OTEL_EXPORTER_OTLP_{signal}_HEADERS"))
         .or_else(|| variables.get("OTEL_EXPORTER_OTLP_HEADERS"))

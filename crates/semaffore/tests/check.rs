@@ -3636,3 +3636,27 @@ fn check_says_what_it_neither_binds_nor_reads() {
         assert_eq!(told, case.want, "{}: {}", case.name, ran.err);
     }
 }
+
+/// JSON text is read through the same tree as YAML: of a key written twice below a value, the key is not named.
+#[test]
+fn check_names_no_key_below_a_value_of_a_json_flag_file() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write(dir.path(), "flagsets/a.yaml", &set(PUBLIC, "flags/a.yaml"));
+    let file = r#"{"a":{"variations":{"on1":{"member-zz":1,"member-zz":2}},"defaultRule":{"variation":"on1"}}}"#;
+    write(dir.path(), "flags/a.yaml", file);
+    let folder = dir.path().display().to_string();
+    let ran = run(&[&format!("{folder}/bootstrap.yaml"), &folder]);
+    let told =
+        "flags/a.yaml: a.variations.on1: a key there is not allowed: it is written twice at line 1";
+    assert_eq!(
+        (
+            ran.code,
+            ran.err.contains(told),
+            ran.err.contains("member-zz")
+        ),
+        (Some(1), true, false),
+        "{}",
+        ran.err
+    );
+}

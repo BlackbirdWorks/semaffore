@@ -385,11 +385,7 @@ fn header_names(variables: &Variables, signals: [Option<&str>; 2]) -> (Vec<Strin
     let mut names = BTreeSet::new();
     for signal in signals.into_iter().flatten() {
         // as the exporter: the variable of the signal wins over the general one
-        let entries = variables
-            .get(&format!("OTEL_EXPORTER_OTLP_{signal}_HEADERS"))
-            .or_else(|| variables.get("OTEL_EXPORTER_OTLP_HEADERS"))
-            .map_or_default(semaffore_otel::parse_headers);
-        for (name, value) in entries {
+        for (name, value) in semaffore_otel::export_headers(signal, variables) {
             if HeaderName::from_bytes(name.as_bytes()).is_ok()
                 && !value.is_empty()
                 && !value.starts_with('=')
