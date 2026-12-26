@@ -261,6 +261,29 @@ async fn waiting_public_changes_die_with_the_withdrawal() {
     assert_eq!(told, want);
 }
 
+/// semaphore: a flag set that is created and withdrawn while its event waits nets to no event, so names that come and
+/// go do not pile up in front of a reader that is not reading.
+#[tokio::test]
+async fn a_flag_set_that_came_and_went_unread_leaves_nothing_waiting() {
+    for transport in [Transport::Sse, Transport::WebSocket] {
+        let rig = Rig::new();
+        rig.serve(&[("a", &[("k", ONE)])]);
+        let mut lane = rig.feed.subscribe(transport);
+        for at in 0..3 {
+            let name = format!("set-{at}");
+            rig.serve(&[("a", &[("k", ONE)]), (&name, &[("k", ONE)])]);
+            rig.serve(&[("a", &[("k", ONE)])]);
+        }
+        assert_eq!(lane.waiting(), 0, "{transport:?}");
+        // a flag set that was served before is still told that its flags are gone, and the order stays
+        rig.serve(&[("a", &[("k", TWO)])]);
+        rig.serve(&[]);
+        let told = drain(&mut lane).await;
+        let want = vec![("a".to_owned(), vec!["deleted:k=1".to_owned()])];
+        assert_eq!(told, want, "{transport:?}");
+    }
+}
+
 #[tokio::test]
 async fn nothing_is_compared_while_nobody_listens() {
     let rig = Rig::new();

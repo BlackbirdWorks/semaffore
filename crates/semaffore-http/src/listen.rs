@@ -74,6 +74,9 @@ const H2_PING_INTERVAL: Duration = Duration::from_secs(60);
 const H2_PING_TIMEOUT: Duration = Duration::from_secs(20);
 /// `goAwayTimeout` of the Go `http2` server: how long an idle connection stays after its GOAWAY.
 const H2_GOAWAY_TIMEOUT: Duration = Duration::from_secs(1);
+/// `rstAvoidanceDelay` of `net/http`: how long a connection with a body refused for its size stays after the end of its
+/// answer. Closing with unread bytes resets it, and a client that is still writing then fails without reading the status.
+const REFUSED_BODY_LINGER: Duration = Duration::from_millis(500);
 
 /// How long one write to a change stream may take (`defaultWriteTimeout` of semaphore `internal/relay/service/stream`).
 pub const STREAM_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -571,6 +574,8 @@ pub struct Prefixed<S> {
     seen: Vec<u8>,
     given: usize,
     inner: S,
+    /// The bytes the inner stream has taken, wrapped around: under TLS, what the socket took.
+    taken: usize,
 }
 
 impl<S> Prefixed<S> {
@@ -579,6 +584,7 @@ impl<S> Prefixed<S> {
             seen,
             given: 0,
             inner,
+            taken: 0,
         }
     }
 }
@@ -608,7 +614,11 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Prefixed<S> {
         cx: &mut Context<'_>,
         data: &[u8],
     ) -> Poll<std::io::Result<usize>> {
-        Pin::new(&mut self.inner).poll_write(cx, data)
+        let written = Pin::new(&mut self.inner).poll_write(cx, data);
+        if let Poll::Ready(Ok(count)) = written {
+            self.taken = self.taken.wrapping_add(count);
+        }
+        written
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
@@ -748,7 +758,8 @@ pub struct Streamed;
 /// is reset. An answer that writes freely ends through its body. semaphore does the same with a write deadline in the
 /// past, when the access of a caller ends.
 ///
-/// The listener makes the future it waits on with [`CutWrite::signal`]. It is polled only while a write waits, and is
+/// The listener makes the future it waits on with [`CutWrite::signal`]. It is polled only while a write waits, or a frame
+/// over HTTP/1.1 has not left yet, and is
 /// kept until the connection moves on: it should hold nothing that has to be given back when the answer ends.
 ///
 /// ```
@@ -1262,6 +1273,9 @@ struct Requests {
     /// The end of the write limit of the latest request, as nanoseconds after `base` plus one; zero when it has none, or
     /// one of [`EACH_WRITE`] and [`HANDED_OVER`].
     write_until: AtomicU64,
+    /// The requests that have started. It tells the write limit of one from that of the one before, also where both
+    /// started at one instant of the clock.
+    begun: AtomicUsize,
     /// When the headers of the next request began to arrive, as `write_until` is encoded; zero when unknown (HTTP/2, or
     /// already taken by a request). The whole-request read limit counts from here, not from the end of the headers.
     read_from: AtomicU64,
@@ -1287,6 +1301,8 @@ struct Requests {
     cut_write: ArcSwapOption<CutWrite>,
     /// The socket is closed.
     closed: AtomicBool,
+    /// HTTP/1.1: a request was refused for the size of its body, see [`REFUSED_BODY_LINGER`].
+    refused_body: AtomicBool,
     /// The socket of a listener that serves streams, so it can close a connection that was handed over whatever its
     /// handler does.
     socket: OnceLock<Weak<TcpStream>>,
@@ -1299,6 +1315,7 @@ impl Requests {
             ended: AtomicUsize::new(0),
             handed: AtomicUsize::new(0),
             write_until: AtomicU64::new(0),
+            begun: AtomicUsize::new(0),
             read_from: AtomicU64::new(0),
             base: tokio::time::Instant::now(),
             reader: AtomicWaker::new(),
@@ -1311,6 +1328,7 @@ impl Requests {
             cut: AtomicBool::new(false),
             cut_write: ArcSwapOption::empty(),
             closed: AtomicBool::new(false),
+            refused_body: AtomicBool::new(false),
             socket: OnceLock::new(),
         }
     }
@@ -1352,6 +1370,7 @@ impl Requests {
             // the mark of a stream before this request holds no longer
             self.write_until.store(0, Ordering::Release);
         }
+        self.begun.fetch_add(1, Ordering::AcqRel);
         (read_left, until)
     }
 
@@ -1594,7 +1613,15 @@ impl Body for Sent {
     }
 
     fn size_hint(&self) -> hyper::body::SizeHint {
-        self.inner.size_hint()
+        let inner = self.inner.size_hint();
+        let held = self.last.as_ref().map_or(0, Bytes::len);
+        let held = u64::try_from(held).unwrap_or(u64::MAX);
+        let mut hint = hyper::body::SizeHint::new();
+        hint.set_lower(inner.lower().saturating_add(held));
+        if let Some(upper) = inner.upper() {
+            hint.set_upper(upper.saturating_add(held));
+        }
+        hint
     }
 }
 
@@ -1639,16 +1666,22 @@ struct Guarded<S> {
     sniffed: Vec<u8>,
     /// The write limit being watched: the marker of its request, and its deadline, until the response is flushed.
     write_seen: u64,
+    /// `Requests::begun` of that request.
+    begun_seen: usize,
     write: Option<Deadline>,
     /// HTTP/1.1: what cuts a waiting write of a stream, and whether it did.
     cut_write: Option<CutSignal>,
     revoked: bool,
+    /// HTTP/2 over TLS: what the socket had taken at the last look.
+    taken: usize,
+    /// The wait before a close that would reset the client, once the write side is shut down.
+    linger: Option<Pin<Box<Sleep>>>,
 }
 
 /// The HTTP/2 connection preface: what `hyper` asks for before it speaks HTTP/2 over cleartext.
 const H2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
 
-impl<S> Guarded<S> {
+impl<S: Socket> Guarded<S> {
     fn new(inner: S, requests: Arc<Requests>, limits: ListenLimits, h2: Option<bool>) -> Self {
         // a cleartext listener with HTTP/2 off speaks HTTP/1.1, whatever the client sends
         let h2 = h2.or_else(|| (!limits.h2c).then_some(false));
@@ -1669,9 +1702,12 @@ impl<S> Guarded<S> {
             h2,
             sniffed: Vec::new(),
             write_seen: 0,
+            begun_seen: 0,
             write: None,
             cut_write: None,
             revoked: false,
+            taken: 0,
+            linger: None,
         }
     }
 
@@ -1726,7 +1762,7 @@ impl<S> Guarded<S> {
     }
 
     /// Fails when the write limit of the request being answered has passed; HTTP/2 holds its limit per stream, in the
-    /// response body.
+    /// response body and in the task of the stream.
     fn check_write(&mut self) -> std::io::Result<()> {
         if self.h2 == Some(true) {
             return Ok(());
@@ -1735,7 +1771,9 @@ impl<S> Guarded<S> {
         if self.revoked {
             return Err(std::io::ErrorKind::ConnectionAborted.into());
         }
-        if marker != self.write_seen {
+        let begun = self.requests.begun.load(Ordering::Acquire);
+        if marker != self.write_seen || begun != self.begun_seen {
+            self.begun_seen = begun;
             self.cut_write = None;
             self.write_seen = marker;
             self.write = match marker {
@@ -1801,6 +1839,9 @@ impl<S> Guarded<S> {
     /// from its first stream on the socket has to take something within the limit of one write. This holds after the last
     /// stream has ended too: what it sent may still be queued, and a flush that completes does not say otherwise (`h2`
     /// flushes between frames).
+    ///
+    /// TLS takes a write into a buffer of its own while the socket takes nothing. That is no progress: the limit runs
+    /// for as long as something is held there, and only what the socket takes starts it again.
     fn within_stream_socket<T>(
         &mut self,
         cx: &mut Context<'_>,
@@ -1809,9 +1850,21 @@ impl<S> Guarded<S> {
         let Some(each) = self.limits.stream_write else {
             return polled;
         };
-        if polled.is_ready() || !self.requests.streamed.load(Ordering::Acquire) {
+        let (held, moved) = match self.inner.held() {
+            Some(held) => {
+                let moved = held.taken != self.taken;
+                self.taken = held.taken;
+                (held.unsent, moved)
+            }
+            None => (false, false),
+        };
+        let waiting = polled.is_pending() || held;
+        if !waiting || !self.requests.streamed.load(Ordering::Acquire) {
             self.write = None;
             return polled;
+        }
+        if moved {
+            self.write = None;
         }
         let limit = self.write.get_or_insert_with(|| {
             let now = tokio::time::Instant::now();
@@ -1824,7 +1877,7 @@ impl<S> Guarded<S> {
     }
 }
 
-impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
+impl<S: AsyncRead + Socket + Unpin> AsyncRead for Guarded<S> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -1877,6 +1930,18 @@ impl<S: AsyncRead + Unpin> AsyncRead for Guarded<S> {
 /// The shared socket under a connection, on a listener that serves streams.
 trait Socket {
     fn shared(&self) -> Option<&Arc<TcpStream>>;
+
+    /// What a layer above the socket holds; none for a bare socket, whose writes are taken or wait.
+    fn held(&self) -> Option<Held> {
+        None
+    }
+}
+
+struct Held {
+    /// Something written has not reached the socket yet.
+    unsent: bool,
+    /// The bytes the socket has taken, wrapped around.
+    taken: usize,
 }
 
 impl Socket for Wire {
@@ -1892,9 +1957,17 @@ impl Socket for Secured {
     fn shared(&self) -> Option<&Arc<TcpStream>> {
         self.get_ref().0.inner.shared()
     }
+
+    fn held(&self) -> Option<Held> {
+        let (socket, session) = self.get_ref();
+        Some(Held {
+            unsent: session.wants_write(),
+            taken: socket.taken,
+        })
+    }
 }
 
-impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
+impl<S: AsyncWrite + Socket + Unpin> AsyncWrite for Guarded<S> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -1904,6 +1977,11 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
         if let Err(error) = self.check_write() {
             return Poll::Ready(Err(error));
         }
+        // HTTP/1.1: a frame of a stream that is still waiting when access has ended does not leave, though the socket
+        // may have room again; in Go every write after the deadline of the revocation fails
+        if self.requests.unflushed.load(Ordering::Acquire) && self.poll_cut_write(cx) {
+            return Poll::Ready(Err(std::io::ErrorKind::ConnectionAborted.into()));
+        }
         let written = Pin::new(&mut self.inner).poll_write(cx, data);
         self.within_write(cx, written)
     }
@@ -1912,6 +1990,13 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
         self.register_writer(cx);
         if let Err(error) = self.check_write() {
             return Poll::Ready(Err(error));
+        }
+        // the same for what TLS still holds of it, which the flush alone would send
+        if self.requests.unflushed.load(Ordering::Acquire)
+            && self.inner.held().is_some_and(|held| held.unsent)
+            && self.poll_cut_write(cx)
+        {
+            return Poll::Ready(Err(std::io::ErrorKind::ConnectionAborted.into()));
         }
         let flushed = Pin::new(&mut self.inner).poll_flush(cx);
         if matches!(flushed, Poll::Ready(Ok(())))
@@ -1927,7 +2012,17 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Guarded<S> {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
+        if self.linger.is_none() {
+            ready!(Pin::new(&mut self.inner).poll_shutdown(cx))?;
+            if !self.requests.refused_body.load(Ordering::Acquire) {
+                return Poll::Ready(Ok(()));
+            }
+        }
+        self.linger
+            .get_or_insert_with(|| Box::pin(tokio::time::sleep(REFUSED_BODY_LINGER)))
+            .as_mut()
+            .poll(cx)
+            .map(Ok)
     }
 }
 
@@ -2083,6 +2178,12 @@ where
                 response
                     .headers_mut()
                     .insert(header::CONNECTION, HeaderValue::from_static("close"));
+            }
+            if !h2 && response.status() == StatusCode::PAYLOAD_TOO_LARGE {
+                entered
+                    .connection
+                    .refused_body
+                    .store(true, Ordering::Release);
             }
             let limit = limit_of(&response, &entered.connection, &limits, until, h2);
             Ok::<_, Cut>(response.map(|body| Sent::new(body, entered, limit, h2)))

@@ -7,6 +7,7 @@ use crate::{
 };
 use axum::http::Uri;
 use axum::http::uri::PathAndQuery;
+use percent_encoding::percent_decode_str;
 use semaffore_core::RuleStats;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -937,6 +938,11 @@ impl MainRoute {
         }
     }
 
+    /// [`route_template`] of a path as it arrived, for a layer that runs ahead of the rewrite.
+    pub(crate) fn template_as_sent(method: &Method, path: &str) -> Option<&'static str> {
+        route_template(method, &plain_segments(&clean_path(path)))
+    }
+
     fn handler(self) -> MethodRouter<AppState> {
         match self {
             Self::EvaluateOne => post(ofrep::evaluate_one),
@@ -1258,14 +1264,46 @@ fn class_of(status: StatusCode) -> Option<&'static str> {
         .then(|| status.canonical_reason().unwrap_or("request failed"))
 }
 
+/// Whether a byte means the same in a path whether it is written as it is or as an escape (RFC 3986, unreserved).
+const fn is_unreserved(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
+}
+
+/// The path with each segment that only escapes unreserved bytes written plainly, so that `/%68ealth` is the route
+/// `/health`: the Go router compares the decoded segments. Every other segment stays as it came, for its handler to
+/// decode.
+fn plain_segments(path: &str) -> Cow<'_, str> {
+    if !path.contains('%') {
+        return Cow::Borrowed(path);
+    }
+    let segments: Vec<Cow<'_, str>> = path
+        .split('/')
+        .map(|segment| match percent_decode_str(segment).decode_utf8() {
+            Ok(plain) if plain.bytes().all(is_unreserved) => plain,
+            Ok(_) | Err(_) => Cow::Borrowed(segment),
+        })
+        .collect();
+    let plain = segments.join("/");
+    if plain == path {
+        Cow::Borrowed(path)
+    } else {
+        Cow::Owned(plain)
+    }
+}
+
 /// Give the request the cleaned path, the query as it was, so that everything behind sees one path.
 fn rewrite(request: &mut Request) {
     if request.method() == Method::CONNECT {
         return;
     }
-    let Cow::Owned(mut target) = clean_path(request.uri().path()) else {
+    let path = request.uri().path();
+    let cleaned = clean_path(path);
+    let plain = plain_segments(&cleaned);
+    // nearly every request: nothing is built
+    if plain == path {
         return;
-    };
+    }
+    let mut target = plain.into_owned();
     if let Some(query) = request.uri().query() {
         target.push('?');
         target.push_str(query);

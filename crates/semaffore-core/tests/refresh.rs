@@ -563,6 +563,24 @@ async fn a_stop_ends_the_checks_that_run_and_waits_for_them() {
     assert_eq!(gate.check.running(), 0);
 }
 
+// semaphore lets a check run on after the client that asked for it has left: it ends with its pass or at its own bound.
+#[tokio::test]
+async fn a_check_runs_on_after_its_only_request_has_gone() {
+    let gate = gate(Duration::ZERO);
+    let waiting = gate.ask("a");
+    while !asked_places(&gate.places).contains(&0) {
+        tokio::task::yield_now().await;
+    }
+    waiting.abort();
+    assert!(waiting.await.is_err());
+    gate.settle().await;
+    assert_eq!(gate.check.running(), 1);
+    gate.pass(0).await;
+    while gate.check.running() > 0 {
+        tokio::task::yield_now().await;
+    }
+}
+
 // The merged public flag set has one slot (Go `""`) whatever flag sets it merges: a check after its members changed
 // still waits for the rest of the interval of the check before.
 #[tokio::test]

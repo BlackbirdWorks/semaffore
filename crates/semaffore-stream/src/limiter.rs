@@ -86,6 +86,13 @@ impl Reason {
 }
 
 /// One value for each transport.
+///
+/// ```
+/// use semaffore_stream::limiter::{PerTransport, Transport};
+///
+/// let open = PerTransport { sse: 2, websocket: 1 };
+/// assert_eq!(open.of(Transport::Sse), &2);
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PerTransport<T> {
     /// The value of the SSE streams.
@@ -106,6 +113,13 @@ impl<T> PerTransport<T> {
 }
 
 /// One value for each reason of a refusal.
+///
+/// ```
+/// use semaffore_stream::limiter::{PerReason, Reason};
+///
+/// let refused = PerReason { cap: 3, draining: 0, key_cap: 1, anonymous_cap: 0 };
+/// assert_eq!(refused.of(Reason::KeyCap), &1);
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PerReason<T> {
     /// The value of [`Reason::Cap`].
@@ -200,6 +214,13 @@ impl From<&Streams> for Caps {
 }
 
 /// The counts at one moment.
+///
+/// ```
+/// use semaffore_stream::limiter::Stats;
+///
+/// let none = Stats::default();
+/// assert_eq!((none.open.sse, none.refused.websocket.cap, none.peak), (0, 0, 0));
+/// ```
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stats {
     /// The open streams.
@@ -492,6 +513,16 @@ impl Limiter {
 
     /// The seconds of the `Retry-After` of a refusal: [`Self::reconnect_delay`], rounded up to whole seconds, at least
     /// one.
+    ///
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use semaffore_core::Monotonic;
+    /// # use semaffore_stream::limiter::{Caller, Caps, Limiter, Transport, random_jitter};
+    /// # let clock = Arc::new(Monotonic::start());
+    /// let limiter = Arc::new(Limiter::new(Caps::default(), clock, random_jitter()));
+    /// // no reconnect window: the shortest answer there is
+    /// assert_eq!(limiter.retry_after(), 1);
+    /// ```
     #[must_use]
     pub fn retry_after(&self) -> u64 {
         self.reconnect_delay()
@@ -509,12 +540,35 @@ impl Limiter {
     }
 
     /// The number of open streams.
+    ///
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use semaffore_core::Monotonic;
+    /// # use semaffore_stream::limiter::{Caller, Caps, Limiter, Transport, random_jitter};
+    /// # let clock = Arc::new(Monotonic::start());
+    /// let limiter = Arc::new(Limiter::new(Caps::default(), clock, random_jitter()));
+    /// let slot = limiter.acquire(Transport::Sse, Caller::Unscoped);
+    /// assert_eq!(limiter.open(), 1);
+    /// drop(slot);
+    /// assert_eq!(limiter.open(), 0);
+    /// ```
     #[must_use]
     pub fn open(&self) -> u64 {
         self.total.load(Ordering::Acquire)
     }
 
     /// The counts now.
+    ///
+    /// ```
+    /// # use std::sync::Arc;
+    /// # use semaffore_core::Monotonic;
+    /// # use semaffore_stream::limiter::{Caller, Caps, Limiter, Transport, random_jitter};
+    /// # let clock = Arc::new(Monotonic::start());
+    /// let limiter = Arc::new(Limiter::new(Caps::default(), clock, random_jitter()));
+    /// let _slot = limiter.acquire(Transport::WebSocket, Caller::Anonymous);
+    /// let now = limiter.stats();
+    /// assert_eq!((now.open.websocket, now.anonymous, now.peak), (1, 1, 1));
+    /// ```
     #[must_use]
     pub fn stats(&self) -> Stats {
         let refused = |transport| {
