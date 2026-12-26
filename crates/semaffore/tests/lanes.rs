@@ -76,6 +76,8 @@ struct Double {
     slow_gate: Semaphore,
     /// The reads that were asked for, by key.
     asked: Mutex<Vec<String>>,
+    /// The reads that ended, by key: on a current-thread runtime the task that read has then ended too.
+    answered: Arc<Mutex<Vec<String>>>,
     /// A file whose next read never ends.
     hang_read: Mutex<Option<&'static str>>,
     /// Files that cannot be read, by name.
@@ -105,6 +107,16 @@ struct Double {
     unseen_heads: AtomicBool,
     /// The listing of this prefix never answers.
     hang_list: Mutex<Option<&'static str>>,
+}
+
+/// Notes a read as ended when its future ends.
+struct Answered(Arc<Mutex<Vec<String>>>, String);
+
+impl Drop for Answered {
+    fn drop(&mut self) {
+        let mut answered = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        answered.push(std::mem::take(&mut self.1));
+    }
 }
 
 /// Held by a hung listing of a double with `hold_drop`.
@@ -144,6 +156,7 @@ impl Double {
             slow_read: Mutex::new(None),
             slow_gate: Semaphore::new(0),
             asked: Mutex::new(Vec::new()),
+            answered: Arc::default(),
             hang_read: Mutex::new(None),
             list_fails: Mutex::new(None),
             pass: std::sync::OnceLock::new(),
@@ -389,6 +402,7 @@ impl Source for Double {
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
+            let _ended = Answered(Arc::clone(&self.answered), key.to_owned());
             self.asked
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -9716,7 +9730,7 @@ async fn run_until_idle() {
 }
 
 /// Only a request that has not answered by the start bound is given up: an answer that was read ahead is taken.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn an_answer_read_ahead_is_taken_after_the_start_bound() {
     let sets = Double::new(
         "name: a\npublic: true\nflags:\n  - key: a.yaml\n    connection: c1\n",
@@ -9741,7 +9755,13 @@ async fn an_answer_read_ahead_is_taken_after_the_start_bound() {
     let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
     rig.status.bootstrapped();
     let answered = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
-        asked(&files, "b.yaml") == 1 && asked(&files, "c.yaml") == 1
+        let ended = files
+            .answered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        ["b.yaml", "c.yaml"]
+            .iter()
+            .all(|key| ended.iter().any(|name| name == key))
     })
     .await;
     assert!(answered, "read ahead");
@@ -9787,7 +9807,7 @@ async fn reads_go_on_past_a_slow_file_up_to_the_byte_budget() {
 }
 
 /// One hung file at the start costs the others nothing: all that answer are served at the start bound.
-#[tokio::test(flavor = "multi_thread")]
+#[tokio::test]
 async fn one_hung_file_among_100_leaves_99_served_at_the_start_bound() {
     let double = Double::new(SET, ONE);
     double.files().remove("sets/x.yaml");
@@ -9804,12 +9824,15 @@ async fn one_hung_file_among_100_leaves_99_served_at_the_start_bound() {
     let doubles = [Arc::clone(&double)];
     let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
     rig.status.bootstrapped();
-    let all_asked = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
-        let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
-        asked.len() >= 200
+    let all_ended = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+        let ended = double
+            .answered
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        ended.len() >= 199
     })
     .await;
-    assert!(all_asked, "read past the hung file");
+    assert!(all_ended, "read past the hung file");
     rig.status.pass_start_deadline();
     rig.passes(1).await;
     assert_eq!(rig.registry.load().sets().count(), 99);
@@ -9862,4 +9885,161 @@ async fn the_report_of_a_pass_counts_a_name_once() {
     let lane = hand.lanes.get_mut(0).unwrap();
     let report = lane.marked_pass(&AtomicBool::new(false)).await;
     assert_eq!((report.sets, report.flags, report.failures), (2, 2, 0));
+    // the published answer holds both files of the name: a failed listing counts it once too
+    *double
+        .list_fails
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Denied);
+    let report = lane.marked_pass(&AtomicBool::new(false)).await;
+    assert_eq!((report.sets, report.flags), (2, 2));
+}
+
+/// What a renamed file held is never served under a key of another file, also when that file goes before the next pass
+/// of the lane (before the rename was followed, such a file served nothing).
+#[tokio::test]
+async fn held_content_of_a_renamed_file_never_reaches_a_key_of_another_file() {
+    struct Case {
+        name: &'static str,
+        /// The new definition of the renamed file, which names the key of the other source.
+        renamed: &'static str,
+        /// The other source takes the key before the rename, else after the pass that follows it.
+        held_before: bool,
+        /// The lane of the renamed file cannot list once the other file is gone.
+        listing_fails: bool,
+        /// A pass of the renamed file is under way while the other source takes the key and gives it up.
+        mid_pass: bool,
+    }
+    const BEFORE: &str = "name: z\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n";
+    const FAILS: &str = "name: renamed\napiKeys: [$OTHER]\nflags:\n  - key: f.yaml\nsegments:\n  - key: missing.yaml\n";
+    const CUT: &str =
+        "name: renamed\napiKeys: [$OTHER]\nflags:\n  - key: f.yaml\n  - key: h.yaml\n";
+    const HOLDER: &str = "name: holder\napiKeys: [$OTHER]\nflags:\n  - key: f.yaml\n";
+    let cases = [
+        ("a failed build", FAILS, true, false, false),
+        ("a pass cut by the request limit", CUT, true, false, false),
+        ("the listing fails afterwards", FAILS, true, true, false),
+        (
+            "the key is taken after the rename",
+            FAILS,
+            false,
+            false,
+            false,
+        ),
+        ("the key is taken during a pass", FAILS, false, false, true),
+    ]
+    .map(
+        |(name, renamed, held_before, listing_fails, mid_pass)| Case {
+            name,
+            renamed,
+            held_before,
+            listing_fails,
+            mid_pass,
+        },
+    );
+    for case in cases {
+        let text = |set: &str| {
+            set.replace("$KEY", &decoded(SERVED_KEY))
+                .replace("$OTHER", &decoded(OTHER_KEY))
+        };
+        let other = Double::new(
+            "name: stays\napiKeys: [k-stays]\nflags:\n  - key: f.yaml\n",
+            ONE,
+        );
+        if case.held_before {
+            other.put("sets/y.yaml", &text(HOLDER));
+        }
+        let double = Double::new(&text(BEFORE), ONE);
+        double.put("h.yaml", TWO);
+        let mut hand = Hand::new(&[Arc::clone(&other), Arc::clone(&double)]);
+        hand.read(0).await;
+        hand.read(1).await;
+        assert_eq!(hand.serves("z"), Some(1), "{}: served", case.name);
+        *double
+            .refused_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some("h.yaml");
+        // the double versions a file by its length: the comment makes the new text another one
+        double.put("sets/x.yaml", &format!("{}# renamed\n", text(case.renamed)));
+        hand.read(1).await;
+        let mid = if case.mid_pass {
+            hand.pass(1).await
+        } else {
+            None
+        };
+        if !case.held_before {
+            other.put("sets/y.yaml", &text(HOLDER));
+            hand.read(0).await;
+        }
+        other.files().remove("sets/y.yaml");
+        hand.read(0).await;
+        hand.merge(1, mid);
+        let under_the_key = |hand: &Hand| {
+            let snapshot = hand.registry.load();
+            let set = snapshot.resolve(&decoded(OTHER_KEY));
+            set.map(|set| set.name.clone())
+        };
+        assert_eq!(under_the_key(&hand), None, "{}: before a pass", case.name);
+        if case.listing_fails {
+            *double
+                .list_fails
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Denied);
+        }
+        // as a lane does: what a merge told it is kept before its next pass
+        hand.keep(1);
+        hand.read(1).await;
+        assert_eq!(under_the_key(&hand), None, "{}: after a pass", case.name);
+    }
+}
+
+/// Of two files with one name the one that was served is put back, not the first of the name, which lost its key.
+#[tokio::test]
+async fn the_put_back_takes_the_file_that_was_served_of_a_name() {
+    let set = |name: &str, key: &str, flags: &str| {
+        format!("name: {name}\napiKeys: [{key}]\nflags:\n  - key: {flags}\n")
+    };
+    let other = Double::new(&set("holder", "kn", "f.yaml"), ONE);
+    let double = Double::new(&set("a", "ka", "f.yaml"), ONE);
+    double.put("sets/y.yaml", &set("n", "ka", "f.yaml"));
+    double.put("sets/z.yaml", &set("n", "kn", "g.yaml"));
+    double.put("g.yaml", ONE);
+    let mut hand = Hand::new(&[Arc::clone(&other), Arc::clone(&double)]);
+    hand.read(0).await;
+    hand.read(1).await;
+    assert_eq!(hand.serves("n"), None, "lost to the other source");
+    double.put("g.yaml", "one: [");
+    let mid = hand.pass(1).await;
+    other.put("sets/x.yaml", &set("holder", "kept", "f.yaml"));
+    hand.read(0).await;
+    assert_eq!(hand.serves("n"), Some(1), "released");
+    hand.merge(1, mid);
+    assert_eq!(hand.serves("n"), Some(1), "put back");
+}
+
+/// Segments that are kept through a revocation go with a rename, as the rest of the file does.
+#[tokio::test]
+async fn segments_kept_through_a_revocation_follow_a_rename() {
+    const SEGMENTED: &str =
+        "name: x\npublic: true\nflags:\n  - key: f.yaml\nsegments:\n  - key: seg/s.yaml\n";
+    let double = Double::new(SEGMENTED, ONE);
+    double.put("seg/s.yaml", SEGMENTS);
+    let rig = Rig::start(&[Arc::clone(&double)]);
+    rig.passes(1).await;
+    double.put(
+        "sets/x.yaml",
+        "name: x\napiKeys: [~]\nflags:\n  - key: f.yaml\n",
+    );
+    rig.schedule.tick();
+    rig.passes(2).await;
+    assert_eq!(rig.serves("x"), None, "revoked");
+    double.put(
+        "sets/x.yaml",
+        &SEGMENTED.replace("name: x", "name: renamed"),
+    );
+    *double.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("seg/s.yaml");
+    rig.schedule.tick();
+    rig.passes(3).await;
+    assert_eq!(rig.serves("renamed"), Some(1), "fixed and renamed");
+    assert!(rig.segmented("renamed"), "with its segments");
+    rig.stopped().await;
 }

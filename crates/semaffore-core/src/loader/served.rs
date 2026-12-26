@@ -13,6 +13,7 @@ use super::Provider;
 use crate::cache::set_id;
 use crate::report::ServedObject;
 use crate::state::FlagSetState;
+use semaffore_config::ApiKey;
 
 /// What the content of an entry was read from. Only the definition of the same file reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -51,6 +52,9 @@ pub(super) struct Served {
     pub(super) state: Option<FlagSetState>,
     /// Came here with a flag set file that was renamed.
     pub(super) renamed: bool,
+    /// The API keys that the content was served under when it was last committed, never those of a held version
+    /// that only follows a changed definition.
+    pub(super) committed: Vec<ApiKey>,
     /// The flag files that the served state was built from.
     pub(super) files: BTreeSet<ObjectId>,
     /// The files what was served last was built from, as `/info` lists them.
@@ -71,6 +75,11 @@ pub(super) struct Served {
 }
 
 impl Served {
+    /// Would `keys` give a renamed file a key that its content was never committed under?
+    pub(super) fn carries(&self, keys: &[ApiKey]) -> bool {
+        self.renamed && keys.iter().any(|key| !self.committed.contains(key))
+    }
+
     /// Is anything here read, or served, under API keys?
     pub(super) fn keyed(&self) -> bool {
         let taken = self.taken.iter().flatten();

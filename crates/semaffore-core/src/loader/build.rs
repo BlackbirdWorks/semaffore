@@ -26,6 +26,7 @@ use super::problems::REJECTED_DEFINITIONS;
 use super::served::Served;
 use super::version_of;
 use crate::BOOTSTRAP_CONNECTION;
+use crate::Content;
 use crate::SnapshotCache;
 use crate::cache::ObjectRecord;
 use crate::cache::SetRecord;
@@ -90,6 +91,7 @@ pub(super) fn serve_state(def: &SetDef, state: FlagSetState, entries: &mut Vec<L
         unkept: None,
         unreadable: false,
         refused: false,
+        content: Content::Own,
     });
 }
 
@@ -700,18 +702,31 @@ impl Loader {
 
     /// The flag set keeps what it served; one that never served claims its keys.
     pub(super) fn keep_held(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) {
-        if let Some(held) = self
-            .held_of(def)
-            .and_then(|held| Self::rekeyed(held, &def.api_keys))
-        {
-            self.sets.stand(&def.name, def.file.as_ref());
-            if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) {
-                entry.state = Some(held.clone());
-            }
-            serve_state(def, held, entries);
-        } else {
+        if !self.serve_rekeyed(def, entries) {
             entries.push(LaneEntry::claim(&def.name, &def.api_keys).from_file(def.file.clone()));
         }
+    }
+
+    /// Serve what the file of `def` served before, under the keys of the definition now; false when it holds nothing
+    /// that may be served so.
+    pub(super) fn serve_rekeyed(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) -> bool {
+        let Some(held) = self
+            .held_of(def)
+            .and_then(|held| Self::rekeyed(held, &def.api_keys))
+        else {
+            return false;
+        };
+        self.sets.stand(&def.name, def.file.as_ref());
+        let mut carried = false;
+        if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) {
+            carried = entry.carries(&def.api_keys);
+            entry.state = Some(held.clone());
+        }
+        serve_state(def, held, entries);
+        if let Some(entry) = entries.last_mut().filter(|_| carried) {
+            entry.content = Content::Carried;
+        }
+        true
     }
 
     /// The build of `def` that was published last and that no merge serves: the last full read of a set that loses a

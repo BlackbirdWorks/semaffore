@@ -4,8 +4,10 @@ use super::{
     Built, Copied, FileCopy, Good, Loader, Made, PassReport, SetDef, Standing, build::BuildState,
     build::segment_objects_of, build::serve_state,
 };
+use crate::Content;
 use crate::ObjectId;
 
+use super::passes::by_name;
 use super::served::FileKey;
 use crate::{
     LaneLink, lanes::Coverage, lanes::Gather, lanes::LaneEntry, lanes::LaneOut, lanes::Listing,
@@ -280,8 +282,30 @@ impl Loader {
     pub fn keep(&mut self, gather: &Gather) {
         self.lost_files = gather.lost_labels();
         if let Some(place) = self.lane_place() {
+            self.forfeit(&gather.take_forfeited(place));
             self.commit_stood(gather.take_stood(place));
         }
+    }
+
+    /// Forget the carried content that a merge refused, also in the answer that stands for a failed listing.
+    fn forfeit(&mut self, refused: &[(String, Option<ObjectId>)]) {
+        for (name, file) in refused {
+            if let Some(entry) = self.sets.of_mut(name, file.as_ref()) {
+                entry.state = None;
+            }
+        }
+        let Some(mut published) = self.published.take() else {
+            return;
+        };
+        for entry in &mut published.out.entries {
+            let gone = |(name, file): &(String, Option<ObjectId>)| {
+                *name == entry.name && *file == entry.file
+            };
+            if refused.iter().any(gone) {
+                Arc::make_mut(entry).forfeit();
+            }
+        }
+        self.published = Some(Published::new(published.out));
     }
 
     pub(super) fn commit_stood(&mut self, mut stood: Vec<u64>) {
@@ -346,8 +370,10 @@ impl Loader {
         } = pending;
         let without_segments = state.segments.is_none();
         let public = state.api_keys.is_empty();
+        let committed = state.api_keys.clone();
         let entry = self.sets.hold(&name, FileKey::of(file.as_ref()));
         let was_served = entry.state.replace(state).is_some();
+        entry.committed = committed;
         entry.place = Some(place);
         entry.modified = date;
         // built from what the store holds now: the saved copy of the set stands in for nothing any more
@@ -389,6 +415,10 @@ impl Loader {
             serve_state(def, held, &mut before);
             self.attach_objects(&mut before);
             let own = self.sets.of(&def.name, def.file.as_ref());
+            let carried = own.is_some_and(|held| held.carries(&def.api_keys));
+            if let Some(entry) = before.last_mut().filter(|_| carried) {
+                entry.content = Content::Carried;
+            }
             let good = own.and_then(|held| held.good.as_ref());
             if let (Some(entry), Some(good)) = (before.last_mut(), good) {
                 entry.unknown = good.unknown();
@@ -499,16 +529,10 @@ impl Loader {
         }
         // semaphore, `Consumer.variantOf`: the flag set fails as a whole when none of its files is readable and valid
         // now (or a segments file never loaded): it serves its last good version, else nothing
-        if let Some(held) = self
-            .held_of(def)
-            .and_then(|held| Self::rekeyed(held, &def.api_keys))
-        {
-            self.sets.stand(&def.name, def.file.as_ref());
-            if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) {
-                entry.state = Some(held.clone());
-            }
-            serve_state(def, held, entries);
-        } else if def.standing == Standing::Unreadable {
+        if self.serve_rekeyed(def, entries) {
+            return;
+        }
+        if def.standing == Standing::Unreadable {
             entries.push(LaneEntry::unserved(&def.name).from_file(def.file.clone()));
         } else {
             // the keys stay claimed: the flag set must not turn public, nor give its keys to another
@@ -642,9 +666,11 @@ impl Loader {
         let states = out.entries.iter().filter_map(|entry| entry.state.as_ref());
         // the segments do not come from the source that cannot be listed
         Self::refresh_segments(states.clone()).await;
+        // the answer still holds a file that lost its name beside the one that took it
+        let served = by_name(states);
         let report = PassReport {
-            sets: states.clone().count(),
-            flags: states.map(|state| state.flags.len()).sum(),
+            sets: served.len(),
+            flags: served.values().map(|state| state.flags.len()).sum(),
             failures: self.failed(failures, self.nothing_listed()),
         };
         self.end_round();

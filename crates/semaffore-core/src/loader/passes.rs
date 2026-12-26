@@ -70,8 +70,10 @@ impl<'a> KeyClaims<'a> {
 
 /// The state of each flag set name. Of two states of one name the later one stands: the earlier lost an API key to
 /// another file.
-fn by_name(states: &[FlagSetState]) -> BTreeMap<&str, &FlagSetState> {
-    let named = states.iter().map(|state| (state.name.as_str(), state));
+pub(super) fn by_name<'a>(
+    states: impl IntoIterator<Item = &'a FlagSetState>,
+) -> BTreeMap<&'a str, &'a FlagSetState> {
+    let named = states.into_iter().map(|state| (state.name.as_str(), state));
     named.collect()
 }
 
@@ -280,6 +282,21 @@ impl Loader {
             .filter_map(|def| Some((def.file.as_ref()?, def.name.as_str())))
             .collect();
         self.sets.follow(&renamed);
+        // and what was kept through a revocation of its keys goes with it too
+        for (file, name) in &renamed {
+            let Some(kept) = self.revoked_names.get_mut(*file) else {
+                continue;
+            };
+            if kept.contains_key(*name) {
+                continue;
+            }
+            let old = kept.iter().find(|(_, segments)| segments.is_some());
+            if let Some(old) = old.map(|(old, _)| old.clone())
+                && let Some(segments) = kept.remove(&old)
+            {
+                kept.insert((*name).to_owned(), segments);
+            }
+        }
         // semaphore `dropChangedUnserved`: a file that changed its keys and lost a claim keeps no served version
         // lost to a file of this pass, told before the merge: else what is held would take the new keys first, and a
         // later pass would not see that they changed
@@ -296,10 +313,8 @@ impl Loader {
             }
             if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref())
                 && entry.renamed
-                && entry.state.as_ref().is_some_and(|state| {
-                    !state.api_keys.iter().all(|k| def.api_keys.contains(k))
-                        || !def.api_keys.iter().all(|k| state.api_keys.contains(k))
-                })
+                && (entry.carries(&def.api_keys)
+                    || !entry.committed.iter().all(|k| def.api_keys.contains(k)))
             {
                 entry.state = None;
             }
