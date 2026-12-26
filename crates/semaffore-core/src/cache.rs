@@ -54,7 +54,7 @@ pub struct SetRecord {
     /// flag set of a flag set file. API keys are no part of it.
     pub definition: Option<String>,
     /// Prefix of the flag set source the flag set file was listed under, none for the flag set `default`. A copy is
-    /// restored under the same source only.
+    /// restored only under a source whose prefix covers this one.
     pub source: Option<String>,
 }
 

@@ -467,9 +467,10 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
 - An HTTP/2 stream that the server is not polling (the client opens no send window) is reset at the write limit with
   `CANCEL`, where semaphore sends `INTERNAL_ERROR`. A handler that is still running gets `INTERNAL_ERROR`, as in semaphore.
 - On SIGHUP, a removed API key of the `flags` block is refused at once, also while a store hangs; an added one gets the
-  content held when the next pass of the block ends, as in semaphore. With no key in common between the old and the new
-  list, the new keys apply at once. An earlier SIGHUP that changed `flags.sources` or `flags.segments` and still waits
-  for its pass keeps an added key refused until that pass (next point).
+  content held when the next pass of the block that ends delivers, as in semaphore. With no key in common between the
+  old and the new list, the new keys apply at once. An earlier SIGHUP that changed `flags.sources` or `flags.segments`
+  and still waits for its pass keeps an added key refused until that pass (next point). After a start from a `cacheDir`
+  copy, an added key also stays refused while every pass is abandoned because the store does not answer.
 - When the same SIGHUP also changed `flags.sources` or `flags.segments`, what was read from the old files is served only
   to keys that were there before and after, until one pass under the new block has read all of its files. A key that is
   new is refused until then. A pass that could not list or read one of the files, or that the request limit held back,
@@ -490,7 +491,8 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   stood in (a file of the new block not yet listed or read) records none, so it is not restored: after a restart the set
   starts as without a copy until a pass reads it. The settings of the connections are not compared. semaphore restores
   the copy without this check.
-- A `cacheDir` copy of a flag set file is restored only under the `flagSets.sources` prefix it was read under.
+- A `cacheDir` copy of a flag set file is restored only under a `flagSets.sources` prefix that covers the one it was
+  read under (the same or a wider one). A narrowed or renamed prefix does not restore it.
 - A public flag set whose flag set file has a problem that is known before its files are read (a prefix that cannot be
   listed, for one) reads for itself what a flag set with API keys read from the same object; semaphore reads nothing for
   it.

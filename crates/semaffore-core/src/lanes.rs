@@ -839,10 +839,11 @@ impl Slots {
     }
 }
 
-/// Whether the flag set file `file` is one that the source looks at.
-fn covers(source: &SetSource, file: &(String, String)) -> bool {
-    let (connection, key) = file;
-    source.connection == *connection && key.starts_with(&source.prefix)
+impl SetSource {
+    /// Whether the flag set file `key` of `connection` is one that the source looks at.
+    pub(crate) fn covers(&self, connection: &str, key: &str) -> bool {
+        self.connection == connection && key.starts_with(&self.prefix)
+    }
 }
 
 impl std::fmt::Debug for Gather {
@@ -1214,7 +1215,8 @@ impl Gather {
             .map_or((complete, None), |silent| {
                 let unlisted_place =
                     !report.incomplete.is_empty() && !matches!(key, LaneKey::Default(_));
-                let failed = !silent.is_empty() || unlisted_place;
+                let failed =
+                    !silent.is_empty() || !report.unread_connections.is_empty() || unlisted_place;
                 (true, failed.then_some(false))
             });
         for ended in [Some(first), second].into_iter().flatten() {
@@ -1495,7 +1497,7 @@ impl Gather {
             for (entry, date) in served.chain(gone_held) {
                 let owner = entry.file.as_ref().and_then(|file| {
                     order.iter().position(|(key, _)| match key {
-                        LaneKey::Source(source) => covers(source, file),
+                        LaneKey::Source(source) => source.covers(&file.0, &file.1),
                         LaneKey::Default(_) => false,
                     })
                 });

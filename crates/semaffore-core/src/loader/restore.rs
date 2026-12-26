@@ -101,13 +101,14 @@ impl Loader {
         };
         let mut entries = Vec::new();
         for record in records {
-            // a flag set file's copy is given back to the source it was read from only: the same prefix
+            // a flag set file's copy is given back to a source that covers the one it was read from, as a reload hands
+            // a flag set on
             let mine = match &key {
                 LaneKey::Default(_) => record.connection == BOOTSTRAP_CONNECTION,
-                LaneKey::Source(spec) => {
-                    record.connection == spec.connection
-                        && record.source.as_deref() == Some(spec.prefix.as_str())
-                }
+                LaneKey::Source(spec) => record
+                    .source
+                    .as_ref()
+                    .is_some_and(|read| spec.covers(&record.connection, read)),
             };
             // only a copy of this place is judged: the others are not said to be refused
             let Some(record) = mine.then(|| under_keys(&key, record)).flatten() else {

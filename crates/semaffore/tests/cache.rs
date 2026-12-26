@@ -440,6 +440,25 @@ fn a_copy_is_given_back_to_the_source_it_was_read_from_only() {
     assert!(!value.contains("\"value\":1"), "{value}");
 }
 
+/// The prefix is widened before a restart during an outage: it covers the one the copy was read under, so the copy is
+/// restored, as a reload keeps the flag set.
+#[test]
+fn a_copy_is_restored_under_a_prefix_that_covers_the_one_it_was_read_under() {
+    if modes_are_not_enforced() {
+        return;
+    }
+    let mut site = saved();
+    mode(&site.path("flagsets"), 0o000);
+    site.prefixes = &["\"\""];
+    let relay = site.start();
+    let degraded = relay.readyz_says("degraded");
+    let value = relay.value();
+    relay.stop();
+    mode(&site.path("flagsets"), 0o700);
+    assert!(degraded, "{}", site.log());
+    assert!(value.contains("\"value\":1"), "{value}\n{}", site.log());
+}
+
 #[test]
 fn a_public_copy_of_the_flags_block_is_not_served_once_the_block_has_keys() {
     if modes_are_not_enforced() {

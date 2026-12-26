@@ -8837,6 +8837,46 @@ async fn a_full_outage_of_the_files_named_by_key_is_a_failed_pass() {
     }
 }
 
+/// semaphore counts a pass with trouble as failed, also the start pass that the start bound cut: a read that failed
+/// counts although another read of its connection answered.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_pass_with_a_failed_read_beside_a_cut_one_is_a_failed_pass() {
+    let mut block = block_of_one_key();
+    let entry = block.sources.remove(0);
+    let keys = ["f.yaml", "h.yaml", "g.yaml"].map(|name| format!("{BLOCK_PLACE}{name}"));
+    block.sources = keys
+        .iter()
+        .map(|key| {
+            let mut entry = entry.clone();
+            entry.key = Some(key.clone());
+            entry
+        })
+        .collect();
+    let a = Double::new(SET, ONE);
+    for key in &keys {
+        a.put(key, ONE);
+    }
+    a.unreadable
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push("setblock/f.yaml");
+    *a.hang_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("setblock/g.yaml");
+    let rig = Rig::start_from(&[Arc::clone(&a)], &[], None, Some(block));
+    rig.status.bootstrapped();
+    a.parked().await;
+    assert!(!start_bound_falls(&rig.status));
+    rig.passes(1).await;
+    let report = rig.status.report();
+    assert_eq!(
+        report.place.unread_connections.len(),
+        1,
+        "{:?}",
+        report.place
+    );
+    assert_eq!((report.tally.passes, report.tally.failures), (1, 1));
+    rig.stopped().await;
+}
+
 /// semaphore `polling`: a pass that cannot list reads no file, so its error does not repeat the connection that an
 /// earlier pass could not read.
 #[tokio::test(flavor = "multi_thread")]
