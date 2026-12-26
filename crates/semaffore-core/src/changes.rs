@@ -484,7 +484,8 @@ impl Change {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     /// Server-sent events: the client is told to fetch again. A change that was undone while it waited is told too, for
-    /// the client may have fetched the flags meanwhile.
+    /// the client may have fetched the flags meanwhile; except that of a flag set which was created and removed again
+    /// while its change waited: nothing is left waiting, as in Go.
     Sse,
     /// WebSocket: the message is the difference, so a change that was undone has nothing to say.
     WebSocket,
@@ -508,6 +509,12 @@ struct Queue {
 }
 
 impl Queue {
+    fn forget(&mut self, name: &str) {
+        if self.waiting.remove(name).is_some() {
+            self.order.retain(|waiting| waiting != name);
+        }
+    }
+
     /// The change that waits longest; none when nothing waits, an error when the feed is closed.
     fn first(&mut self) -> Result<Option<Waiting>, Closed> {
         if self.closed {
@@ -545,7 +552,13 @@ impl Lane {
             waiting.change.served = change.served;
             waiting.change.removed = change.removed;
             waiting.change.difference.merge(change.difference);
+            // a flag set that came and went while it waited: there is nothing to tell, and names that keep changing
+            // must not pile up
+            let undone = waiting.change.removed && waiting.change.difference.is_empty();
             queue.merged = queue.merged.saturating_add(1);
+            if undone {
+                queue.forget(&change.flag_set);
+            }
             return;
         }
         if !seen {
@@ -559,10 +572,7 @@ impl Lane {
     }
 
     fn discard(&self, name: &str) {
-        let mut queue = self.queue();
-        if queue.waiting.remove(name).is_some() {
-            queue.order.retain(|waiting| waiting != name);
-        }
+        self.queue().forget(name);
     }
 
     fn close(&self) {
