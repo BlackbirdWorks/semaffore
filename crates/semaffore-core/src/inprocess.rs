@@ -19,7 +19,7 @@ mod inline;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 
 use semaffore_config::{Flag, Mode, Rule, ScheduledStep, Variations, gojson};
 use semaffore_eval::schedule::with_due_steps;
@@ -29,7 +29,7 @@ use serde_json::{Map, Value};
 use sha1::{Digest as _, Sha1};
 use thiserror::Error;
 use tokio::sync::watch;
-use tokio::task::JoinSet;
+use tokio_util::task::TaskTracker;
 
 use crate::Held;
 use inline::Inliner;
@@ -718,30 +718,20 @@ impl<T> Drop for Landing<T> {
 /// # }
 /// ```
 #[derive(Debug, Clone, Default)]
-pub struct Builds(Arc<Mutex<JoinSet<()>>>);
+pub struct Builds(TaskTracker);
 
 impl Builds {
-    fn running(&self) -> MutexGuard<'_, JoinSet<()>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
+    /// The tracker is lock-free: a request that starts a build takes no lock (`AGENTS.md`, rule 6).
     fn spawn(&self, build: impl FnOnce() + Send + 'static) {
-        let mut running = self.running();
-        // the ones that ended are let go here, so that the set holds what runs and little more
-        while running.try_join_next().is_some() {}
-        running.spawn_blocking(build);
+        // the handle is let go: the answer comes through the slot of the flag set, the end through the tracker
+        drop(self.0.spawn_blocking(build));
     }
 
     /// Waits until no build runs. Call it once nothing asks for an answer any more.
     pub async fn ended(&self) {
-        loop {
-            // taken out, so that no lock is held across the wait
-            let mut running = std::mem::take(&mut *self.running());
-            if running.is_empty() {
-                return;
-            }
-            while running.join_next().await.is_some() {}
-        }
+        // a closed tracker still takes tasks; closed only says that the wait may end once none runs
+        self.0.close();
+        self.0.wait().await;
     }
 }
 

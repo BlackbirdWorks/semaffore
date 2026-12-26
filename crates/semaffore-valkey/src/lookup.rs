@@ -304,7 +304,10 @@ impl ValkeyStore {
                 Err(
                     err @ (Failure::Malformed
                     | Failure::Batch(
-                        StoreError::ReadOnly | StoreError::Protocol | StoreError::WrongType,
+                        StoreError::ReadOnly
+                        | StoreError::Protocol
+                        | StoreError::WrongType
+                        | StoreError::CursorLoop,
                     )),
                 ) => return Err(err),
             }

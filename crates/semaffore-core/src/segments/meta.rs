@@ -640,15 +640,13 @@ impl Segments {
                 if snap.spec.connection != connection {
                     continue;
                 }
-                match (&snap.spec.version, &snap.spec.meta_key) {
-                    (SnapshotVersion::Key(key), _) if versions => {
-                        wants.versions.push((name.clone(), key.clone()));
-                    }
-                    (SnapshotVersion::Always, Some(key)) => {
-                        wants.meta.push((name.clone(), key.clone()));
-                    }
-                    (SnapshotVersion::Key(_) | SnapshotVersion::Fixed, _)
-                    | (SnapshotVersion::Always, None) => {}
+                if let SnapshotVersion::Key(key) = &snap.spec.version
+                    && versions
+                {
+                    wants.versions.push((name.clone(), key.clone()));
+                }
+                if let Some(key) = &snap.spec.meta_key {
+                    wants.meta.push((name.clone(), key.clone()));
                 }
             }
         }
@@ -657,11 +655,12 @@ impl Segments {
                 if seg.spec.connection != connection {
                     continue;
                 }
-                if let Some(key) = &seg.spec.version_key {
-                    if versions {
-                        wants.versions.push((name.clone(), key.clone()));
-                    }
-                } else if let Some(key) = &seg.spec.meta_key {
+                if let Some(key) = &seg.spec.version_key
+                    && versions
+                {
+                    wants.versions.push((name.clone(), key.clone()));
+                }
+                if let Some(key) = &seg.spec.meta_key {
                     wants.meta.push((name.clone(), key.clone()));
                 }
             }
@@ -995,7 +994,8 @@ impl Segments {
                             | StoreError::Unreached(_)
                             | StoreError::Timeout
                             | StoreError::ReadOnly
-                            | StoreError::Protocol => ReadClass::Read,
+                            | StoreError::Protocol
+                            | StoreError::CursorLoop => ReadClass::Read,
                         })
                 }
             };
@@ -1344,7 +1344,10 @@ impl Segments {
         }
         let mut unread = 0_usize;
         for (name, seg) in &self.lookups {
-            if seg.spec.meta_key.is_none() || seg.spec.connection != connection {
+            if seg.declares_version
+                || seg.spec.meta_key.is_none()
+                || seg.spec.connection != connection
+            {
                 continue;
             }
             match self.meta_version(name) {
@@ -1498,6 +1501,9 @@ impl Segments {
 const fn unanswered(error: &StoreError) -> bool {
     match error {
         StoreError::Unavailable | StoreError::Unreached(_) | StoreError::Timeout => true,
-        StoreError::ReadOnly | StoreError::Protocol | StoreError::WrongType => false,
+        StoreError::ReadOnly
+        | StoreError::Protocol
+        | StoreError::WrongType
+        | StoreError::CursorLoop => false,
     }
 }
