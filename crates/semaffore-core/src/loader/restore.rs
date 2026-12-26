@@ -12,7 +12,6 @@ use super::RebuiltSets;
 use super::SegmentCopy;
 use super::SetDef;
 use super::Standing;
-use super::build::beside_folder;
 use super::files::identified;
 use super::offload;
 use super::parsing::prepare_flags;
@@ -50,7 +49,6 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::watch;
 
 /// A saved flag set of a flag set file, until a listing shows the file: it defines nothing by itself.
 #[derive(Debug, Clone)]
@@ -103,9 +101,14 @@ impl Loader {
         };
         let mut entries = Vec::new();
         for record in records {
+            // a flag set file's copy is given back to a source that covers the one it was read from, as a reload hands
+            // a flag set on
             let mine = match &key {
                 LaneKey::Default(_) => record.connection == BOOTSTRAP_CONNECTION,
-                LaneKey::Source(spec) => record.connection == spec.connection,
+                LaneKey::Source(spec) => record
+                    .source
+                    .as_ref()
+                    .is_some_and(|read| spec.covers(&record.connection, read)),
             };
             // only a copy of this place is judged: the others are not said to be refused
             let Some(record) = mine.then(|| under_keys(&key, record)).flatten() else {
@@ -293,48 +296,6 @@ impl Loader {
             self.forget_copy(name);
         }
         self.published = None;
-    }
-
-    /// A restored flag set whose flag set file is read now loses the files that only a `prefix:` without its slash
-    /// takes: they are of another folder, so they are not served while the folder is listed.
-    pub(super) async fn narrow_restored(&mut self, defs: &[SetDef]) {
-        for def in defs.iter().filter(|def| !def.cached) {
-            let Some(record) = self.restored_records.get(&def.name) else {
-                continue;
-            };
-            // only while the copy is what is served: what a pass built from the store is never narrowed back to it
-            let served = self.sets.state(&def.name).and_then(|s| s.record.as_ref());
-            if !served.is_some_and(|served| Arc::ptr_eq(served, record))
-                || record.id != set_id(def.file.as_ref().map(|(c, k)| (c.as_str(), k.as_str())))
-            {
-                continue;
-            }
-            let mut narrowed = SetRecord::clone(record);
-            narrowed
-                .objects
-                .retain(|object| !beside_folder(def, object));
-            if narrowed.objects.len() == record.objects.len() {
-                continue;
-            }
-            let narrowed = Arc::new(narrowed);
-            let (_waits, give_up) = watch::channel(false);
-            let mut built = RebuiltSets::until(give_up);
-            let rebuilt = self.rebuild(&narrowed, &mut built).await;
-            // the entry that the copy stands in is the file's from the first narrowing on
-            if let Some(file) = &def.file {
-                self.sets.claim(&def.name, file);
-            }
-            self.forget_copy(&def.name);
-            if let Some(rebuilt) = &rebuilt {
-                self.take_over(&narrowed, rebuilt);
-                if let Some(file) = &def.file {
-                    self.sets.claim(&def.name, file);
-                }
-            }
-            if let Some(gather) = self.gather.upgrade() {
-                gather.narrow_ghost(&narrowed.id, rebuilt.map(|rebuilt| rebuilt.state));
-            }
-        }
     }
 
     /// What an entry named the last time it was listed, else what was restored for it.

@@ -1,5 +1,7 @@
-//! The cache directory (semaphore `internal/statedir`, layout 1): `VERSION`, `LOCK`, `snapshot.json` (an envelope
-//! with the document of the served objects and a digest of all of it) and `objects/<sha256>`. Directories are 0700,
+//! The cache directory (the layout of semaphore `internal/statedir`): `VERSION`, `LOCK`, `snapshot.json` (an envelope
+//! with the document of the served objects and a digest of all of it) and `objects/<sha256>`. The records say where
+//! their content was read from, so the envelope has its own version: a directory that holds a copy of an older one is
+//! left as it is, neither read nor written. Directories are 0700,
 //! files 0600, every file is renamed into place, and nothing that does not verify is returned. The flag set documents
 //! hold the API keys, as in semaphore.
 
@@ -23,6 +25,8 @@ const SNAPSHOT_FILE: &str = "snapshot.json";
 const OBJECTS_DIR: &str = "objects";
 const TMP_PREFIX: &str = ".tmp-";
 const VERSION_CONTENT: &[u8] = b"semaphore-snapshot-state 1\n";
+/// The version of `snapshot.json`: 1 did not say where a flag set was read from.
+const FORMAT: u32 = 2;
 const MAX_SNAPSHOT: u64 = 16 << 20;
 const MAX_OBJECT: u64 = 16 << 20;
 const MAX_OBJECTS: usize = 100_000;
@@ -85,6 +89,9 @@ struct DocObject {
     /// Only on the flag set document of the `flags` block: [`SetRecord::definition`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     definition: Option<String>,
+    /// Only on a flag set document of a flag set file: [`SetRecord::source`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    source: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -215,6 +222,18 @@ impl StateDir {
                 return Vec::new();
             }
         };
+        if is_older(&raw) {
+            // another program's data, semaphore's for one, and a save would replace it: the relay runs without the
+            // directory and writes nothing into it
+            tracing::warn!(
+                directory = %self.dir.display(),
+                "cache directory: the saved copy is in an older format; it is not read and nothing is written \
+                 there, the relay runs without a cache directory"
+            );
+            self.owned = None;
+            self.refused = true;
+            return Vec::new();
+        }
         let Some((envelope, document)) = verify(&raw) else {
             tracing::warn!(
                 "cache directory: the cached copy of the flag data is corrupt, starting empty"
@@ -341,7 +360,7 @@ fn seal(sets: &[Arc<SetRecord>], last: Generation, clock: &dyn Clock) -> io::Res
         objects: refs,
         stale: Vec::new(),
         snapshot: STANDARD.encode(snapshot),
-        version: 1,
+        version: FORMAT,
     };
     Ok(Sealed {
         envelope,
@@ -504,6 +523,15 @@ fn digest(etag: &str, snapshot: &[u8], objects: &[ObjectRef], stale: &[StaleRef]
     hex(&hash.finalize())
 }
 
+/// Is `raw` a `snapshot.json` of an earlier format?
+fn is_older(raw: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Format {
+        version: u32,
+    }
+    serde_json::from_slice::<Format>(raw).is_ok_and(|found| found.version < FORMAT)
+}
+
 /// The envelope and its document, when the version, the bounds, the order of the lists and the digest hold.
 fn verify(raw: &[u8]) -> Option<(Envelope, Document)> {
     let envelope: Envelope = serde_json::from_slice(raw).ok()?;
@@ -513,7 +541,7 @@ fn verify(raw: &[u8]) -> Option<(Envelope, Document)> {
         .objects
         .iter()
         .all(|o| is_sum(&o.sum) && o.size >= 1 && o.size <= MAX_OBJECT);
-    if envelope.version != 1
+    if envelope.version != FORMAT
         || envelope.objects.len() > MAX_OBJECTS
         || u64::try_from(snapshot.len()).ok()? > MAX_SNAPSHOT
         || !ordered
@@ -568,6 +596,7 @@ fn records(document: &Document, bodies: &BTreeMap<&str, Arc<[u8]>>) -> Option<Ve
             objects,
             modified: object.modified,
             definition: object.definition.clone(),
+            source: object.source.clone(),
         }));
     }
     Some(out)
@@ -602,6 +631,7 @@ fn add_set(
                     },
                     modified,
                     definition: None,
+                    source: None,
                 },
             );
             bodies.insert(value, body);
@@ -655,6 +685,7 @@ fn add_set(
     );
     if let Some(document) = objects.get_mut(&set.id) {
         document.definition.clone_from(&set.definition);
+        document.source.clone_from(&set.source);
     }
     Ok(())
 }

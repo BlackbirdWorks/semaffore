@@ -136,9 +136,8 @@ fn two_places() -> LoadReport {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn the_state_of_the_relay_is_exported() {
-    let settings = Settings {
+fn settings() -> Settings {
+    Settings {
         endpoint: None,
         service_name: None,
         sampler: None,
@@ -147,7 +146,12 @@ async fn the_state_of_the_relay_is_exported() {
         version: "test".to_owned(),
         ca_pem: None,
         variables: Variables::default(),
-    };
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_state_of_the_relay_is_exported() {
+    let settings = settings();
     let exporter = InMemoryMetricExporter::default();
     let metrics = RuntimeMetrics::with_exporter(
         &settings,
@@ -163,7 +167,11 @@ async fn the_state_of_the_relay_is_exported() {
         "usage",
         Arc::clone(&ledger),
         sink,
-        FlushSettings::default(),
+        // room for one owed record: the second one of the failed flush is dropped by the bound
+        FlushSettings {
+            max_queued: Some(1),
+            ..FlushSettings::default()
+        },
     ));
     let registry = Arc::new(Registry::new());
     let status = Arc::new(Status::new());
@@ -177,6 +185,7 @@ async fn the_state_of_the_relay_is_exported() {
         ("semaffore.flagsets.refused ", 0),
         ("semaffore.flagsets.served ", 0),
         ("semaffore.reloads.rejected ", 0),
+        ("semaffore.usage.dropped usage,valkey", 0),
         ("semaffore.usage.lost usage,valkey", 0),
         ("semaffore.usage.queued usage,valkey", 0),
     ];
@@ -193,9 +202,9 @@ async fn the_state_of_the_relay_is_exported() {
     }];
     status.publish_report(report);
     status.count_rejected_reload(Timestamp::UNIX_EPOCH);
-    ledger
-        .retain("main", std::iter::once("banner"))
-        .count("banner", 1);
+    let counted = ledger.retain("main", ["banner", "other"].into_iter());
+    counted.count("banner", 1);
+    counted.count("other", 1);
     flusher.flush(&ManualWaiter::new()).await;
     let failure = [RuleFailure {
         rule_index: 0,
@@ -216,6 +225,7 @@ async fn the_state_of_the_relay_is_exported() {
         ("semaffore.flagsource.passes control/flagsets/,ok", 3),
         ("semaffore.reloads.rejected ", 1),
         ("semaffore.rules.failures banner,main", 2),
+        ("semaffore.usage.dropped usage,valkey", 1),
         ("semaffore.usage.lost usage,valkey", 0),
         ("semaffore.usage.queued usage,valkey", 1),
     ];
@@ -228,6 +238,7 @@ async fn the_state_of_the_relay_is_exported() {
         "semaffore.log.lines.dropped ",
         "semaffore.reloads.rejected ",
         "semaffore.rules.failures semaphore.flag.name,semaphore.flagset.name",
+        "semaffore.usage.dropped semaphore.exporter.kind,semaphore.exporter.name",
         "semaffore.usage.lost semaphore.exporter.kind,semaphore.exporter.name",
         "semaffore.usage.queued semaphore.exporter.kind,semaphore.exporter.name",
     ];

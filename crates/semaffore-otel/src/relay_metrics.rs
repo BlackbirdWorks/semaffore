@@ -402,6 +402,20 @@ fn usage(meter: &Meter, status: &Arc<Status>) {
             }
         })
         .build();
+    let read = Arc::clone(status);
+    meter
+        .u64_observable_counter("semaffore.usage.dropped")
+        .with_unit("{use}")
+        .with_description(
+            "Uses given up for any reason: lost, over the queue bound or out of retries",
+        )
+        .with_callback(move |observer| {
+            if let Some(state) = read.exporter().map(semaffore_core::Flusher::state) {
+                let dropped = u64::try_from(state.usage_dropped).unwrap_or(0);
+                observer.observe(dropped, &attributes(state.name, state.kind));
+            }
+        })
+        .build();
 }
 
 /// The segment counts by connection, read from the flag sets that are served. No request waits for it.

@@ -359,8 +359,10 @@ fn a_directory_that_cannot_be_used_does_not_stop_the_start() {
     }
 }
 
+/// The fixture is a directory that semaphore wrote: its format is the one this relay wrote before the records said
+/// where their content was read from. It is another program's data: not served, and not written to.
 #[test]
-fn a_directory_that_semaphore_wrote_is_served() {
+fn a_copy_in_the_older_format_is_left_as_it_is_with_one_line() {
     if modes_are_not_enforced() {
         return;
     }
@@ -378,14 +380,125 @@ fn a_directory_that_semaphore_wrote_is_served() {
         )
         .unwrap();
     }
+    let files = || {
+        let mut all = vec![site.path("cache/VERSION"), site.path("cache/snapshot.json")];
+        all.extend(site.objects());
+        all.into_iter()
+            .map(|path| (std::fs::read(&path).unwrap(), path))
+            .collect::<Vec<_>>()
+    };
+    let theirs = files();
+    // while the store is down, then while it answers: a relay that reads would save at its stop
+    for (down, readiness) in [(true, "flag-source-unread"), (false, "200 OK")] {
+        mode(&site.path("flagsets"), if down { 0o000 } else { 0o700 });
+        let relay = site.start();
+        let told = relay.readyz_says(readiness);
+        let value = relay.value();
+        relay.stop();
+        assert!(told, "down {down}: {}", site.log());
+        assert_eq!(value.contains("\"value\":1"), !down, "down {down}: {value}");
+        let log = site.log();
+        let lines: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("older format"))
+            .collect();
+        let dir = site.path("cache").display().to_string();
+        assert!(
+            matches!(lines[..], [line] if line.contains("WARN") && line.contains(&dir)),
+            "down {down}: {log}"
+        );
+        assert_eq!(files(), theirs, "down {down}");
+    }
+}
+
+#[test]
+fn a_copy_is_given_back_to_the_source_it_was_read_from_only() {
+    if modes_are_not_enforced() {
+        return;
+    }
+    let mut site = saved();
+    std::fs::create_dir(site.path("other")).unwrap();
+    mode(&site.path("other"), 0o000);
     mode(&site.path("flagsets"), 0o000);
+    site.prefixes = &["other/"];
+    let relay = site.start();
+    let unread = relay.readyz_says("flag-source-unread");
+    let value = relay.value();
+    relay.stop();
+    assert!(unread, "{}", site.log());
+    assert!(!value.contains("\"value\":1"), "{value}");
+
+    // and it left the directory: the old source does not find it again
+    site.prefixes = &["flagsets/"];
+    let relay = site.start();
+    let unread = relay.readyz_says("flag-source-unread");
+    let value = relay.value();
+    relay.stop();
+    mode(&site.path("flagsets"), 0o700);
+    mode(&site.path("other"), 0o700);
+    assert!(unread, "{}", site.log());
+    assert!(!value.contains("\"value\":1"), "{value}");
+}
+
+/// The prefix is widened before a restart during an outage: it covers the one the copy was read under, so the copy is
+/// restored, as a reload keeps the flag set.
+#[test]
+fn a_copy_is_restored_under_a_prefix_that_covers_the_one_it_was_read_under() {
+    if modes_are_not_enforced() {
+        return;
+    }
+    let mut site = saved();
+    mode(&site.path("flagsets"), 0o000);
+    site.prefixes = &["\"\""];
     let relay = site.start();
     let degraded = relay.readyz_says("degraded");
     let value = relay.value();
     relay.stop();
     mode(&site.path("flagsets"), 0o700);
     assert!(degraded, "{}", site.log());
-    assert!(value.contains("\"value\":1"), "{value}");
+    assert!(value.contains("\"value\":1"), "{value}\n{}", site.log());
+}
+
+#[test]
+fn a_public_copy_of_the_flags_block_is_not_served_once_the_block_has_keys() {
+    if modes_are_not_enforced() {
+        return;
+    }
+    let key = String::from_utf8(BASE64.decode("a2V5LWFhYQ==").unwrap()).unwrap();
+    let keyed: &'static str = Box::leak(
+        format!(
+            "flags:\n  apiKeys: [{key}]\n  sources:\n    - {{connection: control, key: d/g.yaml}}\n"
+        )
+        .into_boxed_str(),
+    );
+    let public = "flags:\n  sources:\n    - {connection: control, key: d/g.yaml}\n";
+    let mut site = Site::new();
+    std::fs::remove_file(site.path("flagsets/s.yaml")).unwrap();
+    std::fs::create_dir(site.path("d")).unwrap();
+    std::fs::write(site.path("d/g.yaml"), flag(5)).unwrap();
+    site.more = public;
+    let relay = site.start();
+    assert!(relay.readyz_says("serving"), "{}", site.log());
+    relay.stop();
+
+    mode(&site.path("d/g.yaml"), 0o000);
+    for (name, more, asked, want) in [
+        ("under a keyed block", keyed, key.as_str(), false),
+        ("under the public block again", public, "", true),
+    ] {
+        site.more = more;
+        let relay = site.start();
+        let degraded = relay.readyz_says("degraded");
+        let value = relay.value_of(asked);
+        relay.stop();
+        assert!(degraded, "{name}: {}", site.log());
+        assert_eq!(
+            value.contains("\"value\":5"),
+            want,
+            "{name}: {value}\n{}",
+            site.log()
+        );
+    }
 }
 
 /// A flag set file in `dir` that only the decoded key opens.
@@ -759,7 +872,7 @@ fn served_while_down(site: &Site, state: &str) -> [String; 2] {
 }
 
 #[test]
-fn the_copy_of_either_relay_serves_the_same_after_a_removal() {
+fn the_copy_written_here_serves_as_semaphore_after_a_removal() {
     struct Case {
         name: &'static str,
         removed: &'static [&'static str],
@@ -795,7 +908,7 @@ fn the_copy_of_either_relay_serves_the_same_after_a_removal() {
         },
     ];
     for case in cases {
-        // semaphore wrote, this relay reads
+        // semaphore wrote: the older format, so nothing is served from it
         let site = two_sets();
         let fixture = recorded(case.name);
         std::fs::create_dir_all(site.path("cache/objects")).unwrap();
@@ -812,8 +925,8 @@ fn the_copy_of_either_relay_serves_the_same_after_a_removal() {
         }
         let theirs = site.snapshot();
         assert_eq!(
-            served_while_down(&site, case.state),
-            case.want,
+            served_while_down(&site, "flag-source-unread"),
+            ["401", "401"],
             "{}: written by semaphore",
             case.name
         );
