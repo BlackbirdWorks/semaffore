@@ -368,6 +368,10 @@ the system allocator are measured: see the pull request that added it). The star
 Its `secure` mode (guard pages, randomised and encoded free lists against heap exploits, at some cost in speed that was
 not measured here) is off. A build under Miri or a sanitizer keeps the system allocator. The libraries choose none.
 
+On Linux the relay is built so that mimalloc does not use transparent huge pages: with them the resident memory at rest
+was 17 to 33 MiB higher, and the CPU time of a request was no lower. To turn them back on, set the environment variable
+`MIMALLOC_ALLOW_THP=2` (mimalloc's own default) for the relay; `0` turns them off.
+
 ## Which build, and what it needs from the CPU
 
 There is one build for each Linux platform of a release (`x86_64` and `aarch64`, archive and image), so there is nothing
