@@ -1845,6 +1845,60 @@ async fn a_small_request_given_up_takes_no_more_events() {
     }
 }
 
+/// The same over HTTP/2, where the client leaves by resetting its stream and keeps the connection.
+#[tokio::test]
+async fn a_client_that_resets_its_h2_stream_stops_the_hand_over() {
+    let body = list(&[FEATURE; 1000]);
+    let sink = Arc::new(Stopper {
+        at: 20,
+        seen: AtomicU64::new(0),
+        reached: tokio::sync::Notify::new(),
+        released: Mutex::new(false),
+        release: Condvar::new(),
+    });
+    let shared: Arc<dyn EventSink> = Arc::<Stopper>::clone(&sink);
+    let relay = relay_over(shared);
+    let whole = CollectLimits::default().body_bytes;
+    let free = relay.budget.free(whole);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve_any(
+        listener,
+        relay.app.clone(),
+        None,
+        ListenLimits::api(true, Duration::from_secs(1)),
+        std::future::pending::<()>(),
+    ));
+    let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+    let (send, mut connection) = h2::client::handshake::<_>(tcp).await.unwrap();
+    let mut ping = connection.ping_pong().unwrap();
+    let client = tokio::spawn(connection);
+    let request = Request::post(format!("http://relay{COLLECT}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(())
+        .unwrap();
+    let mut send = send.ready().await.unwrap();
+    let (_response, mut stream) = send.send_request(request, false).unwrap();
+    stream.send_data(Bytes::from(body), true).unwrap();
+    sink.reached.notified().await;
+    stream.send_reset(h2::Reason::CANCEL);
+    // frames are read in order: the answer to the ping says that the relay has read the reset
+    ping.ping(h2::Ping::opaque()).await.unwrap();
+    sink.release();
+    let every = Duration::from_millis(5);
+    let bound = Duration::from_secs(10);
+    let ended = wait_until(every, bound, async || relay.budget.free(whole) == free).await;
+    assert!(ended, "the task holds its bytes");
+    assert_eq!(sink.seen.load(Ordering::SeqCst), 20);
+    let want = EventCounts {
+        ingested: 20,
+        ..EventCounts::default()
+    };
+    assert_eq!(relay.events.counts(), want);
+    client.abort();
+    server.abort();
+}
+
 /// Exporters that close the client's connection while they take the event `at`.
 struct Leaver {
     at: u64,
