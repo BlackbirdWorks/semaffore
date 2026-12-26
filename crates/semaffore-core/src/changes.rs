@@ -484,7 +484,8 @@ impl Change {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Transport {
     /// Server-sent events: the client is told to fetch again. A change that was undone while it waited is told too, for
-    /// the client may have fetched the flags meanwhile.
+    /// the client may have fetched the flags meanwhile; except that of a flag set which was created and removed again
+    /// while its change waited: nothing is left waiting, as in Go.
     Sse,
     /// WebSocket: the message is the difference, so a change that was undone has nothing to say.
     WebSocket,
