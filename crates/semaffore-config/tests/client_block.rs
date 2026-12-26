@@ -22,6 +22,24 @@ fn an_option_with_a_setting_of_its_own_is_refused() {
         option: &'static str,
         want: &'static str,
     }
+    let nested = [
+        ("Dialer: {Timeout: 5s}", "Dialer.Timeout"),
+        ("dialer: {timeout: 5s}", "dialer.timeout"),
+    ];
+    for (block, path) in nested {
+        let text = format!(
+            "version: 2\nconnections:\n  v: {{type: valkey, addresses: ['h:1'], client: {{{block}}}}}\n  f: {{type: file, path: .}}\nflagSets:\n  sources:\n    - {{connection: f, prefix: src/}}\n"
+        );
+        let told = Bootstrap::from_yaml_with(&text, &Overrides::default())
+            .err()
+            .map(|error| error.to_string());
+        let want = format!("connections.v.client.{path}: use timeouts.connect");
+        assert_eq!(
+            told.as_ref().map(|told| told.ends_with(&want)),
+            Some(true),
+            "{block}: {told:?}"
+        );
+    }
     let cases = [
         Case {
             name: "a password",

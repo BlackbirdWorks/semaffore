@@ -75,7 +75,7 @@ pub struct ValkeyConnection {
 
 /// The options of valkey-go that semaphore refuses in a `client` block because the connection has a setting of its own
 /// for them, the credentials first, each with semaphore's reason (`valkeydial.ClientPolicy`).
-const OWN_SETTINGS: [(&str, &str); 11] = [
+const OWN_SETTINGS: [(&str, &str); 10] = [
     ("Username", "use username"),
     ("Password", SECRET_INLINE),
     ("AuthCredentialsFn", SECRET_INLINE),
@@ -92,7 +92,6 @@ const OWN_SETTINGS: [(&str, &str); 11] = [
     ("AlwaysPipelining", "use pipelining"),
     ("BlockingPipeline", "use blockingPipeline"),
     ("ConnWriteTimeout", "use timeouts.io"),
-    ("Dialer.Timeout", "use timeouts.connect"),
 ];
 
 const SECRET_INLINE: &str = "a secret is never written inline: use password (a secret reference)";
@@ -187,6 +186,23 @@ impl ValkeyConnection {
                     format!("connections.{name}.client.{key}"),
                     *reason,
                 ));
+            }
+        }
+        // `Dialer.Timeout` is written as a mapping in the block
+        for (dialer, value) in self.client.iter() {
+            let Some(options) = value.as_mapping() else {
+                continue;
+            };
+            if !dialer.eq_ignore_ascii_case("Dialer") {
+                continue;
+            }
+            for key in options.keys().filter_map(Value::as_str) {
+                if key.eq_ignore_ascii_case("Timeout") {
+                    errs.push(ConfigError::invalid(
+                        format!("connections.{name}.client.{dialer}.{key}"),
+                        "use timeouts.connect",
+                    ));
+                }
             }
         }
         if self.addresses.is_empty() && self.sentinel.is_none() {
