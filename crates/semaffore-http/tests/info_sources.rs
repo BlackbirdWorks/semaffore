@@ -365,7 +365,7 @@ async fn info_shows_the_writer_metadata_of_snapshot_and_lookup_segments() {
     assert_eq!(
         states["lookups"],
         json!([
-            {"name": "l1", "sdk": unsupported},
+            {"name": "l1", "versionSource": "sdk", "sdk": unsupported},
             {"name": "l2", "versionSource": "sdk", "sdk": {
                 "format": "1", "formatUnsupported": false, "version": 3, "pending": false, "stale": false,
                 "mismatches": [{"field": "mode", "writer": "snapshot", "relay": "lookup"}],
@@ -373,6 +373,114 @@ async fn info_shows_the_writer_metadata_of_snapshot_and_lookup_segments() {
         ]),
         "{info}"
     );
+}
+
+/// What `/info` says of the segments of `yaml`, their metadata read and their sets refreshed.
+async fn dynamic_states(yaml: &str, metas: &[(&str, MetaRead)]) -> Value {
+    let store = Arc::new(MemoryStore::new());
+    for (name, read) in metas {
+        store.put_meta(&meta_key("", name), read.clone());
+    }
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        call: CallBound::default(),
+        stores: BTreeMap::from([("c".to_owned(), shared)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::new(ManualTicker::default()),
+        lru: None,
+        max_id: 0,
+        normalize: Normalize::None,
+    };
+    let file = semaffore_testhelpers::segments_file(yaml);
+    let document = semaffore_testhelpers::segments_document(&file).expect("segments");
+    let segments = setup.build(&document.segments);
+    for connection in segments.meta_connections() {
+        semaffore_testhelpers::watch_pass(&segments, &connection, Due::ALL, None).await;
+    }
+    segments.refresh().await;
+
+    let state = state();
+    let gather = gather(&state, &["a/"]);
+    let mut served = entry("one", "a/1.yaml");
+    served.state.as_mut().expect("state").segments = Some(SegmentsHandle(Arc::new(segments)));
+    gather.publish(&place("a/"), answer(vec![served]));
+    let (_, info) = get(&state, "/info").await;
+    info["config"]["flagSets"][0]["segments"]["dynamicStates"].clone()
+}
+
+/// semaphore `snapshotStatus` and `lookupVersions`: a definition that declares a version keeps its source and shows the
+/// writer's metadata all the same; without metadata there is no `sdk`, and a lookup segment is not listed.
+#[tokio::test]
+async fn a_declared_version_does_not_hide_the_writer_metadata() {
+    let written = |mode: &str| {
+        MetaRead::Found(SdkMeta {
+            version: Some(3),
+            updated_at: Some("2026-12-20T10:00:00Z".to_owned()),
+            members: Some(7),
+            pending: true,
+            writer: WriterHints {
+                mode: Some(mode.to_owned()),
+                normalize: Some("trimLower".to_owned()),
+                ..WriterHints::default()
+            },
+        })
+    };
+    let sdk = json!({
+        "updatedAt": "2026-12-20T10:00:00Z", "members": 7, "format": "1", "version": 3,
+        "pending": true, "stale": false, "formatUnsupported": false,
+        "mismatches": [{"field": "normalize", "writer": "trimLower", "relay": "none"}],
+    });
+    let rows = [
+        ("lookup", "version: {key: ver}", Some("key")),
+        ("lookup", "version: {value: '1'}", None),
+        // no cache entry to drop: the key is not read
+        ("lookup", "version: {key: ver}, lru: {enabled: false}", None),
+        ("snapshot", "version: {key: ver}", Some("key")),
+        ("snapshot", "version: {value: '1'}", None),
+    ];
+    for (mode, declared, source) in rows {
+        let yaml = format!("segments:\n  - {{name: s, connection: c, mode: {mode}, {declared}}}\n");
+        let list = if mode == "lookup" {
+            "lookups"
+        } else {
+            "snapshots"
+        };
+        let mut row = json!({"name": "s"});
+        if let Some(source) = source {
+            row["versionSource"] = json!(source);
+        }
+
+        let absent = dynamic_states(&yaml, &[]).await;
+        let listed = (mode == "snapshot").then(|| json!([row.clone()]));
+        assert_eq!(absent.get(list), listed.as_ref(), "{yaml}{absent}");
+
+        row["sdk"] = sdk.clone();
+        let found = dynamic_states(&yaml, &[("s", written(mode))]).await;
+        assert_eq!(found[list], json!([row]), "{yaml}{found}");
+    }
+}
+
+/// semaphore `followDefMeta`: where a lookup segment's version comes from is told by its definition, not by what the
+/// metadata holds; a segment with no cache has none to follow.
+#[tokio::test]
+async fn a_lookup_segment_with_no_declared_version_follows_the_metadata_only_with_a_cache() {
+    let unsupported = json!({"format": "2", "formatUnsupported": true, "version": 0, "pending": false, "stale": false});
+    let rows = [
+        (
+            "",
+            json!({"name": "s", "versionSource": "sdk", "sdk": unsupported}),
+        ),
+        (
+            ", lru: {enabled: false}",
+            json!({"name": "s", "sdk": unsupported}),
+        ),
+    ];
+    for (settings, row) in rows {
+        let yaml = format!("segments:\n  - {{name: s, connection: c, mode: lookup{settings}}}\n");
+        let states = dynamic_states(&yaml, &[("s", MetaRead::Unsupported(Some(2)))]).await;
+        assert_eq!(states["lookups"], json!([row]), "{yaml}{states}");
+    }
 }
 
 /// The last good pass and the last error of each source, and the file of each flag set.

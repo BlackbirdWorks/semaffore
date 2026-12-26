@@ -1122,28 +1122,151 @@ mod rows {
         );
     }
 
-    /// `closeWriteAndWait` of `net/http`: a body refused for its size is left unread, and closing at once would reset
-    /// the connection under a client that is still writing it. The answer and its end come first, and what the client
-    /// sends after them is still taken for a while.
+    /// A route for each refusal that leaves the body unread, as the relay answers it.
+    fn refusals() -> Router {
+        let refused = || async {
+            (
+                axum::http::StatusCode::UNAUTHORIZED,
+                [(axum::http::header::CONNECTION, "close")],
+                "refused",
+            )
+        };
+        let too_large = || async { (axum::http::StatusCode::PAYLOAD_TOO_LARGE, "refused") };
+        let ignored = || async { "not read" };
+        let read = |_: axum::body::Bytes| async { (axum::http::StatusCode::NOT_FOUND, "refused") };
+        Router::new()
+            .route("/200", post(ignored))
+            .route("/read", post(read))
+            .route("/401", post(refused))
+            .route("/413", post(too_large))
+    }
+
+    /// `net/http` leaves no client writing into a closed socket: it takes a small unread body before it closes, and
+    /// waits (`closeWriteAndWait`) after a large one or one refused for its size. The answer and its end come first,
+    /// and what the client sends after them is still taken for a while.
     #[tokio::test(start_paused = true)]
     async fn a_client_still_writing_a_refused_body_gets_the_answer_before_the_close() {
-        let refuse = post(|| async { axum::http::StatusCode::PAYLOAD_TOO_LARGE });
-        let server = start_with(
-            Router::new().route("/refuse", refuse),
-            ListenLimits::api(false, DEFAULT_DRAIN),
-        )
-        .await;
-        let mut client = TcpStream::connect(server.address).await.expect("connect");
-        client
-            .write_all(b"POST /refuse HTTP/1.1\r\nHost: x\r\nContent-Length: 20000000\r\n\r\nstart")
-            .await
-            .expect("write");
-        let mut answer = Vec::new();
-        client.read_to_end(&mut answer).await.expect("no reset");
-        assert!(answer.starts_with(b"HTTP/1.1 413 "), "{answer:?}");
-        for part in ["more", "and more"] {
-            client.write_all(part.as_bytes()).await.expect(part);
-            tokio::task::yield_now().await;
+        let server = start_with(refusals(), ListenLimits::api(false, DEFAULT_DRAIN)).await;
+        let rows = [
+            ("/401", "Content-Length: 200", "401"),
+            ("/401", "Content-Length: 20000000", "401"),
+            ("/401", "Transfer-Encoding: chunked", "401"),
+            ("/404", "Content-Length: 20000000", "404"),
+            ("/413", "Content-Length: 20000000", "413"),
+            // a success that left a small body unread closes too, here
+            ("/200", "Content-Length: 200", "200"),
+            ("/200", "Connection: close\r\nContent-Length: 200", "200"),
+        ];
+        for (path, framing, status) in rows {
+            let mut client = TcpStream::connect(server.address).await.expect("connect");
+            let head = format!("POST {path} HTTP/1.1\r\nHost: x\r\n{framing}\r\n\r\n");
+            client.write_all(head.as_bytes()).await.expect("write");
+            let mut answer = Vec::new();
+            client.read_to_end(&mut answer).await.expect("no reset");
+            let line = format!("HTTP/1.1 {status} ");
+            assert!(
+                answer.starts_with(line.as_bytes()),
+                "{path} {framing}: {answer:?}"
+            );
+            for part in ["4\r\nmore\r\n", "4\r\nmore\r\n", "4\r\nmore\r\n"] {
+                let sent = client.write_all(part.as_bytes()).await;
+                assert!(sent.is_ok(), "{path} {framing}: {sent:?}");
+                tokio::task::yield_now().await;
+            }
+        }
+    }
+
+    /// How long a connection stays after its answer, told by when the drain of the listener ends: the clock is paused, so
+    /// it moves only when every task waits, and an end that an event causes takes no time of it.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_connection_ends_with_its_client_at_the_cap_or_after_the_wait() {
+        const WAIT: Duration = Duration::from_millis(500);
+        struct Case {
+            name: &'static str,
+            request: &'static str,
+            /// Bytes of the body the client sends after the answer, before it closes; `None`: it sends and closes
+            /// nothing.
+            sends: Option<usize>,
+            ends_after: Duration,
+        }
+        // most of the body is still to come, and the handler does not read it
+        let unread = "POST /401 HTTP/1.1\r\nHost: x\r\nContent-Length: 20000000\r\n\r\n";
+        let case = |name, sends, ends_after| Case {
+            name,
+            request: unread,
+            sends,
+            ends_after,
+        };
+        let cases = [
+            case("closes at once", Some(0), Duration::ZERO),
+            case("sends less than is taken", Some(200 << 10), Duration::ZERO),
+            // the end of this client is behind more bytes than the relay takes, so only the timer ends the connection
+            case("sends more than is taken", Some(1 << 20), WAIT),
+            case("neither sends nor closes", None, WAIT),
+            // a refusal given after the whole body was read leaves nothing to take
+            Case {
+                name: "the body was read",
+                request: "POST /read HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\
+                          Content-Length: 2\r\n\r\nab",
+                sends: None,
+                ends_after: Duration::ZERO,
+            },
+        ];
+        for case in cases {
+            let server = start_with(refusals(), ListenLimits::api(false, DEFAULT_DRAIN)).await;
+            let mut client = connect(server.address).await;
+            let began = tokio::time::Instant::now();
+            client
+                .write_all(case.request.as_bytes())
+                .await
+                .expect("write");
+            let answer = until_closed(&mut client).await;
+            assert!(answer.ends_with(b"refused"), "{}: {answer:?}", case.name);
+            let (held, sender) = match case.sends {
+                Some(length) => (
+                    None,
+                    Some(tokio::spawn(async move {
+                        // past the cap the relay may close before all of it is written
+                        let _ = client.write_all(&vec![b'a'; length]).await;
+                    })),
+                ),
+                None => (Some(client), None),
+            };
+            drop(server.stop);
+            server.task.await.expect("ends");
+            let after = began.elapsed();
+            // the timer of the runtime counts whole milliseconds, rounded up
+            assert!(
+                after >= case.ends_after && after <= case.ends_after + Duration::from_millis(1),
+                "{}: {after:?}",
+                case.name
+            );
+            if let Some(sender) = sender {
+                sender.await.expect("the client ends");
+            }
+            drop(held);
+        }
+    }
+
+    /// The whole answer reaches a client that writes all of a large body before it reads.
+    #[tokio::test]
+    async fn a_client_that_writes_a_large_body_first_gets_the_whole_refusal() {
+        let server = start_with(refusals(), ListenLimits::api(false, DEFAULT_DRAIN)).await;
+        for (path, status) in [("/401", "401"), ("/413", "413")] {
+            let mut client = TcpStream::connect(server.address).await.expect("connect");
+            let body = vec![b'a'; 20_000_000];
+            let head = format!(
+                "POST {path} HTTP/1.1\r\nHost: x\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            client.write_all(head.as_bytes()).await.expect("write");
+            // semaphore too closes while such a client writes: only the answer is owed to it
+            let _ = client.write_all(&body).await;
+            let mut answer = Vec::new();
+            let _ = client.read_to_end(&mut answer).await;
+            let line = format!("HTTP/1.1 {status} ");
+            assert!(answer.starts_with(line.as_bytes()), "{path}: {answer:?}");
+            assert!(answer.ends_with(b"refused"), "{path}: {answer:?}");
         }
     }
 }
