@@ -85,6 +85,26 @@ async fn a_store_that_never_answers_ends_the_call_at_the_lookup_timeout() {
     }
 }
 
+/// A bound below the default of 100 ms is taken as it is written.
+#[tokio::test(start_paused = true)]
+async fn a_lookup_timeout_of_ten_milliseconds_ends_a_silent_call_at_it() {
+    let (port, server) = silent().await;
+    let store = store_within(port, "10ms", "").await;
+    let commands = [Command::Members {
+        key: "k".to_owned(),
+        ids: vec!["alice".to_owned()],
+    }];
+    let start = tokio::time::Instant::now();
+    let got = store.round_trip(&commands).await;
+    let took = start.elapsed();
+    assert!(
+        matches!(got, Err(StoreError::Unreached(Class::Timeout))),
+        "{got:?}"
+    );
+    assert_eq!(took, Duration::from_millis(10));
+    server.abort();
+}
+
 /// A retry that fails fast (the port refuses) is tried again, and still ends inside the one deadline of the call.
 #[tokio::test(start_paused = true)]
 async fn a_retry_that_fails_fast_still_ends_inside_the_one_deadline() {
