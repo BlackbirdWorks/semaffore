@@ -1,5 +1,6 @@
 //! What `GET /info` says of the dynamic segments: plain reads of what is held, no call to a store.
 
+use super::meta::UNKNOWN_REASONS;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
@@ -372,7 +373,7 @@ pub struct ConnectionCounts {
     pub cache_hits: u64,
     /// Failed lookup calls and snapshot pulls.
     pub store_errors: u64,
-    /// Lookup segments whose breaker is closed, open and half open; a segment with `noBreaker` is in none.
+    /// Lookup segments whose breaker is closed, open and half open; a segment without a breaker is in none.
     pub closed: u64,
     /// As [`ConnectionCounts::closed`].
     pub open: u64,
@@ -380,6 +381,22 @@ pub struct ConnectionCounts {
     pub half_open: u64,
     /// Segments whose metadata format is not read, each name once (semaphore `UnsupportedFormat`).
     pub unsupported_format: u64,
+    unknown: [u64; 5],
+    transitions: [u64; 3],
+}
+
+impl ConnectionCounts {
+    /// Lookups left unknown, by the reason (semaphore `semaphore_segment_unknown_total`).
+    pub fn unknown(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        UNKNOWN_REASONS.into_iter().zip(self.unknown)
+    }
+
+    /// Changes of the breakers, by the state entered (semaphore `semaphore_segment_breaker_transitions_total`).
+    pub fn transitions(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        ["closed", "open", "half_open"]
+            .into_iter()
+            .zip(self.transitions)
+    }
 }
 
 /// The counts of the dynamic segments of `sets`, by connection name. A segment that several flag sets hold is counted
@@ -436,5 +453,6 @@ fn entry<'a>(
 ) -> &'a mut ConnectionCounts {
     let counts = found.entry(connection.to_owned()).or_default();
     (counts.lookups, counts.cache_hits, counts.store_errors) = state.counts();
+    (counts.unknown, counts.transitions) = state.event_counts();
     counts
 }

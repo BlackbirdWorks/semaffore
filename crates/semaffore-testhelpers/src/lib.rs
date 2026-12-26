@@ -93,6 +93,7 @@ pub struct MemoryStore {
     watched: Mutex<Vec<(Vec<String>, Vec<String>)>>,
     down: AtomicBool,
     wrong_type: AtomicBool,
+    slow: AtomicBool,
     refused: Mutex<HashSet<String>>,
     calls: AtomicU64,
     set_reads: AtomicU64,
@@ -225,6 +226,11 @@ impl MemoryStore {
         self.down.store(down, Ordering::SeqCst);
     }
 
+    /// Makes every following lookup call end as one the store did not answer in time (or work again).
+    pub fn set_slow(&self, slow: bool) {
+        self.slow.store(slow, Ordering::SeqCst);
+    }
+
     /// Makes every read of a whole set answer that its key holds a value of another type.
     pub fn set_wrong_type(&self, wrong: bool) {
         self.wrong_type.store(wrong, Ordering::SeqCst);
@@ -303,6 +309,9 @@ impl Store for MemoryStore {
             lock(&self.commands).extend(commands.iter().cloned());
             if self.down.load(Ordering::SeqCst) {
                 return Err(StoreError::Unavailable);
+            }
+            if self.slow.load(Ordering::SeqCst) {
+                return Err(StoreError::Timeout);
             }
             let sets = lock(&self.sets);
             let keys = lock(&self.keys);
