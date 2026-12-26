@@ -5390,6 +5390,79 @@ async fn a_key_that_waits_for_the_block_is_answered_by_no_flag_set_file() {
     }
 }
 
+/// The keys of a `flags` block that a reload added and that has not answered yet are its own already: a flag set file
+/// that names one of them does not answer it while the first read of the block hangs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_of_a_block_that_has_not_answered_is_answered_by_no_flag_set_file() {
+    struct Case {
+        name: &'static str,
+        /// The keys of the block of each reload, in turn; the last names the key of the flag set file.
+        reloads: &'static [&'static [&'static str]],
+    }
+    let cases = [
+        Case {
+            name: "a reload adds the block",
+            reloads: &[&[SERVED_KEY, OTHER_KEY]],
+        },
+        Case {
+            name: "the block is defined again before it answered",
+            reloads: &[&[SERVED_KEY], &[SERVED_KEY, OTHER_KEY]],
+        },
+    ];
+    for case in cases {
+        let double = Double::new(SET, ONE);
+        let other = decoded(OTHER_KEY);
+        double.put(
+            "sets/y.yaml",
+            &format!("name: y\napiKeys: [{other}]\nflags:\n  - key: f.yaml\n"),
+        );
+        *double
+            .slow_prefix
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some("d/");
+        let rig = Rig::start_from(&[Arc::clone(&double)], &[0], None, None);
+        let flags = || {
+            let snapshot = rig.registry.load();
+            snapshot
+                .resolve(&decoded(OTHER_KEY))
+                .map(|set| set.flags.len())
+        };
+        rig.tick_until(case.name, || flags() == Some(1)).await;
+
+        for (turn, keys) in case.reloads.iter().enumerate() {
+            let file = format!("d/{turn}.yaml");
+            double.put(&file, TWO);
+            rig.sources.0.send_replace(ReloadedPlaces {
+                set_sources: vec![source_of(0)],
+                default_set: one_place(keys, Some(&file), None).default_set,
+            });
+            // the lane of the block reads again once the read of the definition before has ended; what that pass read
+            // is dropped
+            if turn > 0 {
+                double.slow_gate.add_permits(1);
+            }
+            // the lane of this definition has begun to read, so the reload was followed
+            let reads = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+                rig.schedule.tick();
+                let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
+                asked.contains(&file)
+            })
+            .await;
+            assert!(reads, "{}: {file} was not read", case.name);
+        }
+        assert_eq!(
+            flags(),
+            None,
+            "{}: the flag set file still answers",
+            case.name
+        );
+
+        double.slow_gate.add_permits(8);
+        rig.tick_until(case.name, || flags() == Some(2)).await;
+        rig.stopped().await;
+    }
+}
+
 /// semaphore `onUnreadable`: after a version that was refused for its API keys, a read of the next version that fails
 /// serves nothing: the version before the refused one does not come back with its keys.
 #[tokio::test(flavor = "multi_thread")]

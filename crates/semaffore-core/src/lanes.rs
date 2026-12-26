@@ -606,6 +606,20 @@ fn holders<'a>(served: impl Iterator<Item = &'a LaneEntry>) -> BTreeMap<Claim, H
 /// semaphore `maxWaiting`.
 const MAX_WAITING: usize = 10;
 
+/// The claim of a `flags` block that has not answered: its keys are its own already. A read that the start bound cut
+/// claims nothing, as semaphore, whose claims come with what a lane offers.
+fn unanswered_block(slots: &Slots) -> Option<LaneEntry> {
+    let mut places = slots.order.iter().zip(&slots.outs);
+    places.find_map(|((key, _), out)| match key {
+        LaneKey::Default(block)
+            if out.is_none() && slots.cut.is_none() && !block.api_keys.is_empty() =>
+        {
+            Some(LaneEntry::claim("default", &block.api_keys))
+        }
+        _ => None,
+    })
+}
+
 /// Whether the place keeps the first pull open (semaphore `Consumer.decide`): a place that has not answered; a flag set
 /// source that was never read; the `flags` block, which is in no never-read list, only while its first look runs (what
 /// was restored for it is served, and a pass that panicked or was abandoned ends the look).
@@ -1800,12 +1814,17 @@ impl Gather {
     /// The snapshot the answers make, the place of each flag set and whether nothing is served by a complete read,
     /// and the flag sets that lost a claim.
     fn merge(slots: &Slots, previous: &Snapshot, open: bool) -> Merged {
+        let unanswered = unanswered_block(slots);
         let placed = slots
             .outs
             .iter()
             .zip(&slots.held)
             .zip(&slots.order)
-            .flat_map(|((slot, held), (_, place))| {
+            .flat_map(|((slot, held), (key, place))| {
+                let waiting = unanswered
+                    .iter()
+                    .filter(|_| matches!(key, LaneKey::Default(_)))
+                    .map(|entry| (entry, None));
                 let answered = slot.iter().flat_map(|out| {
                     out.entries
                         .iter()
@@ -1822,6 +1841,7 @@ impl Gather {
                     .map(|(entry, date)| (&**entry, *date));
                 answered
                     .chain(standing)
+                    .chain(waiting)
                     .map(move |(entry, date)| (entry, (date, *place)))
             });
         let unconfirmed = slots.ghosts.iter().filter_map(|ghost| {
