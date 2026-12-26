@@ -53,6 +53,8 @@ struct Env {
 struct Sent {
     key: LaneKey,
     out: LaneOut,
+    /// Whether the pass panicked or was abandoned: it offered nothing.
+    failed: bool,
     merged: oneshot::Sender<Option<LaneOut>>,
 }
 
@@ -135,7 +137,7 @@ async fn deliver(lane: &mut Loader, tools: &mut Tools) -> Merge {
     };
     tools.answered = true;
     tools.failed_sent = false;
-    let merge = send_out(key, out, tools).await;
+    let merge = send_out(key, out, false, tools).await;
     if let Merge::Done(Some(merged)) = &merge {
         lane.answered(merged);
     }
@@ -186,13 +188,18 @@ async fn deliver_failure(lane: &Loader, tools: &mut Tools) -> bool {
     );
     // what was kept since it was delivered is what the place served, not a build that waits for a merge
     lane.forget_committed(&mut out);
-    !matches!(send_out(key, out, tools).await, Merge::Stopped)
+    !matches!(send_out(key, out, true, tools).await, Merge::Stopped)
 }
 
 /// Send `out` and wait for the merge.
-async fn send_out(key: LaneKey, out: LaneOut, tools: &mut Tools) -> Merge {
+async fn send_out(key: LaneKey, out: LaneOut, failed: bool, tools: &mut Tools) -> Merge {
     let (merged, wait) = oneshot::channel();
-    let sent = Sent { key, out, merged };
+    let sent = Sent {
+        key,
+        out,
+        failed,
+        merged,
+    };
     tokio::select! {
         sent = tools.out.send(sent) => { if sent.is_err() { return Merge::Stopped; } }
         () = halted(&mut tools.stop) => return Merge::Stopped,
@@ -826,10 +833,15 @@ async fn supervise(
             sent = merged.recv() => {
                 // a lane that was stopped waits for no answer. What it left in the channel is dropped: a lane started
                 // since then may have the same key
-                if let Some(Sent { key, out, merged }) = sent.filter(|sent| !sent.merged.is_closed()) {
+                if let Some(Sent { key, out, failed, merged }) = sent.filter(|sent| !sent.merged.is_closed()) {
                     // a publication that panics drops `merged`: the lane goes on and publishes at its next pass
                     guarded_call("flag source supervisor", || {
-                        let _ = merged.send(supervisor.gather.publish(&key, out));
+                        let gather = &supervisor.gather;
+                        let _ = merged.send(if failed {
+                            gather.publish_failed(&key, out)
+                        } else {
+                            gather.publish(&key, out)
+                        });
                     });
                 }
             }

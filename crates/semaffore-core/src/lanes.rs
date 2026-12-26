@@ -175,7 +175,7 @@ pub struct LaneOut {
 impl LaneOut {
     /// What is served goes under `keys`, before the files are read again. An entry that only claims keys serves nothing
     /// and is left to the caller.
-    fn rekey_served(&mut self, keys: &[ApiKey], block: &[ApiKey]) {
+    fn rekey_served(&mut self, keys: &[ApiKey], offered: Option<&[ApiKey]>) {
         for entry in self
             .entries
             .iter_mut()
@@ -183,7 +183,9 @@ impl LaneOut {
         {
             let entry = Arc::make_mut(entry);
             entry.rekey(keys);
-            entry.claim = block.to_vec();
+            if let Some(block) = offered {
+                entry.claim = block.to_vec();
+            }
         }
     }
 
@@ -342,7 +344,7 @@ impl<'a> Claims<'a> {
     /// claim and whose it is. `by` is the flag set that asks.
     fn take(&mut self, entry: &'a LaneEntry, by: usize) -> Result<(), (Claimed<'a>, usize)> {
         let keys = keys_of(entry);
-        // a served entry claims beside its keys the ones that wait for a block that is not read yet
+        // a served entry of the `flags` block claims beside its keys those that a pass of its new definition offered
         let waiting: &[ApiKey] = entry.state.as_ref().map_or(&[], |_| &entry.claim);
         let public: Vec<&str> = entry
             .state
@@ -605,25 +607,6 @@ fn holders<'a>(served: impl Iterator<Item = &'a LaneEntry>) -> BTreeMap<Claim, H
 
 /// semaphore `maxWaiting`.
 const MAX_WAITING: usize = 10;
-
-/// The claim of a `flags` block that has not answered: its keys are its own already. A first pass that panicked or was
-/// abandoned offered nothing, so it has not answered either. A read that the start bound cut claims nothing, as
-/// semaphore, whose claims come with what a lane offers.
-fn unanswered_block(slots: &Slots) -> Option<LaneEntry> {
-    let mut places = slots.order.iter().zip(&slots.outs);
-    places.find_map(|((key, _), out)| match key {
-        LaneKey::Default(block)
-            if out
-                .as_ref()
-                .is_none_or(|out| out.unread && out.entries.is_empty())
-                && slots.cut.is_none()
-                && !block.api_keys.is_empty() =>
-        {
-            Some(LaneEntry::claim("default", &block.api_keys))
-        }
-        _ => None,
-    })
-}
 
 /// Whether the place keeps the first pull open (semaphore `Consumer.decide`): a place that has not answered; a flag set
 /// source that was never read; the `flags` block, which is in no never-read list, only while its first look runs (what
@@ -1047,7 +1030,18 @@ impl Gather {
     /// Take the answer of one lane, merge every answer so far, store the snapshot and tell the readiness. The answer of
     /// a lane that is not a place any more is dropped.
     /// Gives back the answer as it was merged when that is not the answer the lane sent.
-    pub fn publish(&self, key: &LaneKey, mut out: LaneOut) -> Option<LaneOut> {
+    pub fn publish(&self, key: &LaneKey, out: LaneOut) -> Option<LaneOut> {
+        self.take_answer(key, out, true)
+    }
+
+    /// [`Gather::publish`] for the answer that stands for a pass that panicked or was abandoned: such a pass offered
+    /// nothing, so the `flags` block claims no key with it (semaphore `assignClaims` takes the claims of what a pass
+    /// offered).
+    pub(crate) fn publish_failed(&self, key: &LaneKey, out: LaneOut) -> Option<LaneOut> {
+        self.take_answer(key, out, false)
+    }
+
+    fn take_answer(&self, key: &LaneKey, mut out: LaneOut, offers: bool) -> Option<LaneOut> {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let index = slots.order.iter().position(|(known, _)| known == key)?;
         let built =
@@ -1131,7 +1125,8 @@ impl Gather {
             } else if let Some(readers) = &slots.readers
                 && let LaneKey::Default(block) = &key
             {
-                out.rekey_served(readers, &block.api_keys);
+                let offered = offers.then_some(block.api_keys.as_slice());
+                out.rekey_served(readers, offered);
             }
         }
         let started = out.report.started;
@@ -1372,25 +1367,20 @@ impl Gather {
             match (kept, slot.as_mut()) {
                 (Some(default), Some(out)) => {
                     let keys = slots.readers.as_ref().unwrap_or(&default.api_keys);
-                    let waits = slots.readers.is_some();
                     for entry in &mut out.entries {
                         let served = entry.state.is_some();
                         let entry = Arc::make_mut(entry);
                         entry.rekey(if served { keys } else { &default.api_keys });
-                        if served && waits {
-                            entry.claim.clone_from(&default.api_keys);
+                        // what the last pass claimed stays claimed until the next one; a new key waits for that one
+                        if served {
+                            entry.claim.retain(|key| default.api_keys.contains(key));
                         }
                     }
                 }
                 (Some(_), None) => {}
-                // no key is left for what is held: it goes, and the block has not answered. Its keys stay its own
-                // until the lane that replaces this one answers; a removed block's place goes with the reshape
-                (None, _) => {
-                    if let Some(block) = default.filter(|block| !block.api_keys.is_empty()) {
-                        *key = LaneKey::Default(block.clone());
-                    }
-                    *slot = None;
-                }
+                // no key is left for what is held: it goes, and the block has not answered. A removed block's place
+                // goes with the reshape that follows
+                (None, _) => *slot = None,
             }
         }
         self.store(slots, None);
@@ -1815,17 +1805,12 @@ impl Gather {
     /// The snapshot the answers make, the place of each flag set and whether nothing is served by a complete read,
     /// and the flag sets that lost a claim.
     fn merge(slots: &Slots, previous: &Snapshot, open: bool) -> Merged {
-        let unanswered = unanswered_block(slots);
         let placed = slots
             .outs
             .iter()
             .zip(&slots.held)
             .zip(&slots.order)
-            .flat_map(|((slot, held), (key, place))| {
-                let waiting = unanswered
-                    .iter()
-                    .filter(|_| matches!(key, LaneKey::Default(_)))
-                    .map(|entry| (entry, None));
+            .flat_map(|((slot, held), (_, place))| {
                 let answered = slot.iter().flat_map(|out| {
                     out.entries
                         .iter()
@@ -1842,7 +1827,6 @@ impl Gather {
                     .map(|(entry, date)| (&**entry, *date));
                 answered
                     .chain(standing)
-                    .chain(waiting)
                     .map(move |(entry, date)| (entry, (date, *place)))
             });
         let unconfirmed = slots.ghosts.iter().filter_map(|ghost| {

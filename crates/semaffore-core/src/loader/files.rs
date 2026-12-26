@@ -349,7 +349,8 @@ impl Loader {
                 return Some(HeldSet(Some(claimed)));
             }
             let (file, revoked) = (cached.file.clone(), cached.revoked);
-            if self.renote_refusal(id, revoked, file.is_some()) && file.is_some() {
+            let shown = self.serves_from(id);
+            if self.renote_refusal(id, revoked, shown) && file.is_some() {
                 self.set_read = SetRead::Held;
             }
             return Some(HeldSet(file));
