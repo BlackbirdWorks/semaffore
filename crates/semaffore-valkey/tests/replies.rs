@@ -474,12 +474,19 @@ fn a_command_is_whole_only_with_its_last_terminator() {
 /// check of the store fails for good; another error reply is no refusal.
 #[tokio::test]
 async fn the_check_reads_an_unknown_command_or_subcommand_as_denied() {
+    let denied = semaffore_core::Check::Failed(semaffore_core::Class::Permission, "SMISMEMBER");
     let rows = [
-        ("-ERR unknown subcommand 'SMISMEMBER'. Try HELP.\r\n", true),
-        ("-ERR unknown command 'SMISMEMBER'\r\n", true),
-        ("-ERR something broke\r\n", false),
+        (
+            "-ERR unknown subcommand 'SMISMEMBER'. Try HELP.\r\n",
+            denied,
+        ),
+        ("-ERR unknown command 'SMISMEMBER'\r\n", denied),
+        (
+            "-ERR something broke\r\n",
+            semaffore_core::Check::Failed(semaffore_core::Class::Other, ""),
+        ),
     ];
-    for (reply, denied) in rows {
+    for (reply, want) in rows {
         let fake = Fake::start().await;
         let store = connected(store(fake.port, ", atomic: false").await).await;
         store.declare(&semaffore_core::ProbePlan::of(&[
@@ -497,15 +504,7 @@ async fn the_check_reads_an_unknown_command_or_subcommand_as_denied() {
             raw: Some(("SMISMEMBER", reply.as_bytes().to_vec())),
             ..Script::default()
         });
-        let got = store.probe().await;
-        assert_eq!(
-            matches!(
-                got,
-                semaffore_core::Check::Failed(semaffore_core::Class::Permission, _)
-            ),
-            denied,
-            "{reply}: {got:?}"
-        );
+        assert_eq!(store.probe().await, want, "{reply}");
     }
 }
 

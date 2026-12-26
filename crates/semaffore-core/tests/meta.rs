@@ -158,6 +158,12 @@ async fn a_declared_version_wins_over_the_convention() {
             lookups: vec![VersionSource::Key],
             yaml: "segments:\n  - {name: s, connection: v, mode: lookup, version: {key: ver}}\n",
         },
+        Row {
+            name: "lookup with version.value",
+            snapshots: Vec::new(),
+            lookups: vec![VersionSource::Unversioned],
+            yaml: "segments:\n  - {name: s, connection: v, mode: lookup, version: {value: '1'}}\n",
+        },
     ];
     for row in rows {
         let store = Arc::new(MemoryStore::new());
@@ -186,7 +192,8 @@ async fn a_declared_version_wins_over_the_convention() {
         store.put_meta(META, announced(2));
         let loads = segments.stats().snapshot_loads;
         assert_eq!(pass(&segments).await, 0, "{}", row.name);
-        if !row.yaml.contains("value") {
+        // a snapshot with a fixed value is read in full at every pass
+        if row.name != "snapshot with version.value" {
             assert_eq!(segments.stats().snapshot_loads, loads, "{}", row.name);
             assert_eq!(ask(&segments, "s", "alice").await, Member, "{}", row.name);
         }
@@ -198,10 +205,10 @@ async fn a_declared_version_wins_over_the_convention() {
 #[tokio::test]
 async fn a_declared_version_does_not_hide_an_unsupported_format() {
     let rows = [
-        "segments:\n  - {name: s, connection: v, mode: snapshot, version: {key: ver}}\n",
-        "segments:\n  - {name: s, connection: v, mode: snapshot, version: {value: '1'}}\n",
-        "segments:\n  - {name: s, connection: v, mode: lookup, version: {key: ver}}\n",
-        "segments:\n  - {name: s, connection: v, mode: lookup, version: {value: '1'}}\n",
+        "segments:\n  - {name: s, connection: v, mode: snapshot, onError: unknown, version: {key: ver}}\n",
+        "segments:\n  - {name: s, connection: v, mode: snapshot, onError: unknown, version: {value: '1'}}\n",
+        "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown, version: {key: ver}}\n",
+        "segments:\n  - {name: s, connection: v, mode: lookup, onError: unknown, version: {value: '1'}}\n",
     ];
     for yaml in rows {
         let store = Arc::new(MemoryStore::new());
@@ -218,7 +225,7 @@ async fn a_declared_version_does_not_hide_an_unsupported_format() {
             "s",
             Some(&serde_json::Value::String("alice".to_owned())),
         );
-        assert_ne!(state, Member, "{yaml}");
+        assert_eq!(state, SegmentState::Unknown, "{yaml}");
     }
 }
 
