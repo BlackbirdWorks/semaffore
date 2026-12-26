@@ -668,17 +668,21 @@ async fn a_waiting_frame_does_not_leave_when_the_socket_frees_after_access_ended
     let revoked = Arc::new(AtomicBool::new(false));
     let waiting = Arc::new(Notify::new());
     let route = {
-        let (pulled, revoked, waiting) = (pulled.clone(), revoked.clone(), waiting.clone());
+        let (pulled, revoked, waiting) = (
+            Arc::clone(&pulled),
+            Arc::clone(&revoked),
+            Arc::clone(&waiting),
+        );
         get(move || {
-            let pulled = pulled.clone();
-            let (revoked, waiting) = (revoked.clone(), waiting.clone());
+            let pulled = Arc::clone(&pulled);
+            let (revoked, waiting) = (Arc::clone(&revoked), Arc::clone(&waiting));
             async move {
                 let frames = futures_util::stream::repeat_with(move || {
                     pulled.fetch_add(1, Ordering::SeqCst);
                     Ok::<_, Infallible>(format!("{}!", "x".repeat(1023)))
                 });
                 let cut = CutWrite::new(move || {
-                    let (revoked, waiting) = (revoked.clone(), waiting.clone());
+                    let (revoked, waiting) = (Arc::clone(&revoked), Arc::clone(&waiting));
                     std::future::poll_fn(move |_| {
                         if revoked.load(Ordering::SeqCst) {
                             return Poll::Ready(());
@@ -739,7 +743,7 @@ async fn a_waiting_frame_does_not_leave_when_the_socket_frees_after_access_ended
     {
         read.extend_from_slice(chunk.get(..n).unwrap_or_default());
     }
-    let whole = read.iter().filter(|byte| **byte == b'!').count();
+    let whole = String::from_utf8_lossy(&read).matches('!').count();
     assert!(whole < handed, "{whole} frames of {handed} arrived");
     served.abort();
 }
