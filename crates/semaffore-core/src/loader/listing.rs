@@ -501,6 +501,7 @@ impl Loader {
             });
         }
         self.unread_files = None;
+        self.served_from = self.sets.served_from();
         for index in 0..self.cfg.set_sources.len() {
             let Some(spec) = self.cfg.set_sources.get(index).cloned() else {
                 continue;

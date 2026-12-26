@@ -226,6 +226,14 @@ impl Sets {
             .collect()
     }
 
+    /// The files that a flag set is served from: collected once per pass, as [`Self::taken_over`].
+    pub(super) fn served_from(&self) -> BTreeSet<ObjectId> {
+        let served = self.holders().filter(|(_, _, entry)| entry.state.is_some());
+        served
+            .filter_map(|(_, file, _)| file.object().cloned())
+            .collect()
+    }
+
     /// The names that are not kept are forgotten, with the entries of all their files.
     pub(super) fn retain(&mut self, mut stays: impl FnMut(&str) -> bool) {
         self.0.retain(|name, _| stays(name));

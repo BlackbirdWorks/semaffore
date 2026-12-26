@@ -232,9 +232,7 @@ impl Loader {
     /// Whether a flag set is served from the file `id`: what a problem of the file says is kept (semaphore
     /// `KeptPrevious: chosen != nil`). A definition that only ever parsed keeps nothing.
     pub(super) fn serves_from(&self, id: &ObjectId) -> bool {
-        self.sets
-            .holders()
-            .any(|(_, from, entry)| from.object() == Some(id) && entry.state.is_some())
+        self.served_from.contains(id)
     }
 
     pub(super) async fn set_file(
@@ -418,6 +416,8 @@ impl Loader {
     /// keeps it for the file that is fixed (`unit.good`).
     pub(super) fn revoke(&mut self, id: &ObjectId) {
         let of = set_id(Some((&id.0, &id.1)));
+        // nothing is served from the file from here on
+        self.served_from.remove(id);
         self.restored.remove(&of);
         self.unclaimed.remove(&of);
         let restored = &self.restored_records;
