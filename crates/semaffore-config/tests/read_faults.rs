@@ -217,3 +217,39 @@ fn a_value_refused_below_a_merge_key_is_named_without_it() {
     let (_, _, lost) = Flags::read_each(flags);
     assert_eq!(lost, ["f.defaultRule", "g.defaultRule", "h.defaultRule"]);
 }
+
+/// A repeat below a key that no reader has refuses nothing: it takes no place of the twenty, and the repeats that are
+/// past them are counted.
+#[test]
+fn repeated_keys_below_an_ignored_key_are_not_counted() {
+    let ignored = "    x: 1\n".repeat(25);
+    let kept = "  variations: {on1: true}\n".repeat(23);
+    let cases = [
+        Case {
+            name: "a flag file",
+            told: Flags::read_each(&format!(
+                "a:\n  extra:\n{ignored}  defaultRule: {{variation: on1}}\nc:\n{kept}"
+            ))
+            .1,
+            last: "2 more faults are not told",
+        },
+        Case {
+            name: "a segments file",
+            told: SegmentsDocument::read_faults(&format!(
+                "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - name: a\n    members: [u]\n    extra:\n{}  - name: b\n{}",
+                "      x: 1\n".repeat(25),
+                "    members: [u]\n".repeat(23),
+            )),
+            last: "2 more faults are not told",
+        },
+    ];
+    for case in cases {
+        assert_eq!(case.told.len(), 21, "{}: {:?}", case.name, case.told);
+        assert_eq!(
+            case.told.last().map(String::as_str),
+            Some(case.last),
+            "{}",
+            case.name
+        );
+    }
+}

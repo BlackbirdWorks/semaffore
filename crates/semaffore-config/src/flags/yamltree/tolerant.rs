@@ -118,7 +118,7 @@ impl ConfigError {
         };
         tree.bootstrap = true;
         tree.schema = Some(schema::BOOTSTRAP);
-        answer.faults = tree.drop_repeated_hiding(true);
+        answer.faults = tree.drop_repeated_hiding(true, MAX_FAULTS);
         let Some(root) = tree.root else {
             return (answer, None);
         };

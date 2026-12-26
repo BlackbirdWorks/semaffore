@@ -11,7 +11,7 @@ use std::cell::{Cell, RefCell};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
 
 use base64::Engine as _;
@@ -2010,6 +2010,29 @@ pub(super) fn whole_fault(text: &str, error: &ConfigError) -> String {
     line.map_or_else(|| told.clone(), |line| format!("line {line}: {told}"))
 }
 
+/// The repeated keys that are not below an `ignored` key, [`MAX_FAULTS`] at most and then how many more, before the
+/// other `faults` of the file.
+pub(super) fn after_repeats(
+    mut repeats: Vec<String>,
+    ignored: &HashSet<String>,
+    faults: Vec<String>,
+) -> Vec<String> {
+    const CUT_AT_KEY: &str = ": a key there is not allowed";
+    repeats.retain(|fault| {
+        // a path that was cut at the ignored key is of a key below it
+        let below = fault
+            .match_indices(['.', '['])
+            .chain(fault.match_indices(CUT_AT_KEY))
+            .filter_map(|(end, _)| fault.get(..end));
+        !{ below }.any(|path| ignored.contains(path))
+    });
+    let more = repeats.len().saturating_sub(MAX_FAULTS);
+    repeats.truncate(MAX_FAULTS);
+    repeats.extend((more > 0).then(|| format!("{more} more faults are not told")));
+    repeats.extend(faults);
+    repeats
+}
+
 /// How the fault of a repeated key ends, before its line. Of a repeated key the first is read.
 pub const WRITTEN_TWICE: &str = "is written twice";
 
@@ -2017,30 +2040,26 @@ impl Tree {
     /// Take out every key a mapping writes again, and tell each: a reader refuses the whole document for one, and a
     /// check still judges the rest.
     pub(super) fn drop_repeated(&mut self) -> Vec<String> {
-        self.drop_repeated_hiding(self.bootstrap)
+        self.drop_repeated_hiding(self.bootstrap, MAX_FAULTS)
     }
 
-    /// Take out of `faults` what is told below a key of `part`, just judged, that no typed reader has (one of the
-    /// first ten): a value that is not read refuses nothing.
-    pub(super) fn forget_ignored(&self, part: &Part, faults: &mut Vec<String>) {
+    /// Keep in `ignored` the paths of the keys of `part`, just judged, that no typed reader has: a value that is not
+    /// read refuses nothing.
+    pub(super) fn note_ignored(&self, part: &Part, ignored: &mut HashSet<String>) {
         let above = path_text(&part.path);
+        let dot = if above.is_empty() { "" } else { "." };
         let notes = self.notes.borrow();
-        for path in notes.all.iter().map(|path| self.path_text(path)) {
-            let dot = if above.is_empty() { "" } else { "." };
-            let ignored = format!("{above}{dot}{path}");
-            faults.retain(|fault| {
-                // a path that was cut at the ignored key is of a key below it
-                fault.strip_prefix(ignored.as_str()).is_none_or(|rest| {
-                    !rest.starts_with(['.', '['])
-                        && !rest.starts_with(": a key there is not allowed")
-                })
-            });
-        }
+        ignored.extend(
+            notes
+                .all
+                .iter()
+                .map(|path| format!("{above}{dot}{}", self.path_text(path))),
+        );
     }
 
     /// As [`Tree::drop_repeated`]; with `hidden` a name of the path is shown only as [`shown_key`] allows, for a file
     /// that can hold a secret where a key name stands.
-    fn drop_repeated_hiding(&mut self, hidden: bool) -> Vec<String> {
+    fn drop_repeated_hiding(&mut self, hidden: bool, cap: usize) -> Vec<String> {
         let mut told = Vec::new();
         let mut more = false;
         // each step once, with the one above it: a long name is not copied for everything below it
@@ -2069,7 +2088,7 @@ impl Tree {
                             kept.push((*key, *value));
                             inner.push((*value, Some(steps.len())));
                             steps.push((above, Step::Key(*key)));
-                        } else if told.len() == MAX_FAULTS {
+                        } else if told.len() == cap {
                             more = true;
                         } else {
                             let line = self.place(*key).0;
@@ -2100,7 +2119,8 @@ impl Tree {
     /// named, since a key below data can be a member id.
     pub(super) fn drop_repeated_under(&mut self, schema: &'static schema::Node) -> Vec<String> {
         let before = self.schema.replace(schema);
-        let told = self.drop_repeated();
+        // every one of them: which lie below an ignored key is known later, and the cut is [`after_repeats`]'s
+        let told = self.drop_repeated_hiding(self.bootstrap, usize::MAX);
         self.schema = before;
         told
     }
@@ -2195,7 +2215,7 @@ impl ConfigError {
         };
         tree.schema = Some(schema::SET_FILE);
         // a bootstrap file and a flag set file hold secrets
-        let mut faults = tree.drop_repeated_hiding(true);
+        let mut faults = tree.drop_repeated_hiding(true, MAX_FAULTS);
         let Some(whole) = tree.whole() else {
             return faults;
         };
