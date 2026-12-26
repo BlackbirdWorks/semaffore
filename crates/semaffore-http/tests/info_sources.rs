@@ -514,11 +514,11 @@ async fn each_source_is_told_with_its_passes_and_each_flag_set_with_its_file() {
 async fn a_connection_that_cannot_be_read_is_the_last_error_of_the_flag_sources() {
     let state = state();
     let gather = gather(&state, &["a/", "b/"]).with_clock(Some(Arc::new(FixedClock::epoch())));
-    for prefix in ["a/", "b/"] {
+    for (prefix, detail) in [("a/", "down"), ("b/", "reset")] {
         let mut failed = answer(Vec::new());
-        failed.report.unread_connections = vec![
-            "cannot read the connection \"s\": the store could not be read now (down)".to_owned(),
-        ];
+        failed.report.unread_connections = vec![format!(
+            "cannot read the connection \"s\": the store could not be read now ({detail})"
+        )];
         gather.publish(&place(prefix), failed);
     }
 

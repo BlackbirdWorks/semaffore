@@ -1769,7 +1769,9 @@ impl Gather {
         }
         // semaphore `troubleOf`: in order, and a connection that several places read is told once
         place.unread_connections.sort();
-        place.unread_connections.dedup();
+        // by the quoted name: each place words the fault of its own read
+        let name = |line: &str| line.split_once("\": ").map(|(name, _)| name.to_owned());
+        place.unread_connections.dedup_by(|a, b| name(a) == name(b));
         // semaphore `Consumer.apply`: the files are in the order of their names, and the first ones are listed
         // semaphore: a file is one flag set file, whatever number of places hold it; one that lost a claim and has a
         // problem of its own keeps that report (the sort is stable, the losers come last)
