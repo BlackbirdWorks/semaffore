@@ -375,6 +375,17 @@ fn usage(meter: &Meter, status: &Arc<Status>) {
             }
         })
         .build();
+    let read = Arc::clone(status);
+    meter
+        .u64_observable_counter("semaffore.usage.flush_failures")
+        .with_unit("{flush}")
+        .with_description("Failed flushes of the exporter")
+        .with_callback(move |observer| {
+            if let Some(state) = read.exporter().map(semaffore_core::Flusher::state) {
+                observer.observe(state.flush_failures, &attributes(state.name, state.kind));
+            }
+        })
+        .build();
 }
 
 /// The segment counts by connection, read from the flag sets that are served. No request waits for it.
