@@ -1687,9 +1687,14 @@ async fn charged(held: usize, chunks: Vec<usize>, declared: Option<usize>) {
 /// over the limit of a body.
 #[tokio::test]
 async fn a_caller_that_holds_the_whole_share_and_sends_one_more_byte_is_over_the_limit() {
-    // the last body that is under the limit, and the first that is over it
-    charged(2499, vec![1], None).await;
-    charged(2500, vec![1], None).await;
+    for (name, held) in [
+        ("the last body that is under the limit", 2499),
+        ("the first body that is over it", 2500),
+    ] {
+        // a failing assertion inside does not know the case: the task it panics in does
+        let case = tokio::spawn(charged(held, vec![1], None)).await;
+        assert!(case.is_ok(), "{name}: {case:?}");
+    }
 }
 
 proptest! {
@@ -1843,6 +1848,114 @@ async fn a_small_request_given_up_takes_no_more_events() {
         };
         assert_eq!(relay.events.counts(), want, "{name}");
     }
+}
+
+/// Lets the worker go also when the test fails.
+struct ReleaseOnDrop(Arc<Stopper>);
+
+impl Drop for ReleaseOnDrop {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
+/// Tells when the server drops the future of a request: after it, the request knows that its client has left.
+#[derive(Clone)]
+struct TellsGone {
+    inner: MainService<Router>,
+    gone: Arc<tokio::sync::Notify>,
+}
+
+struct NotifyOnDrop(Arc<tokio::sync::Notify>);
+
+impl Drop for NotifyOnDrop {
+    fn drop(&mut self) {
+        self.0.notify_one();
+    }
+}
+
+impl tower_service::Service<Request> for TellsGone {
+    type Response = axum::response::Response;
+    type Error = std::convert::Infallible;
+    type Future = std::pin::Pin<
+        Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send + 'static>,
+    >;
+
+    fn poll_ready(&mut self, _: &mut std::task::Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: Request) -> Self::Future {
+        let call = self.inner.clone().oneshot(request);
+        let told = NotifyOnDrop(Arc::clone(&self.gone));
+        Box::pin(async move {
+            // declared before the await, so dropped after the request's own future
+            let _told = told;
+            call.await
+        })
+    }
+}
+
+/// The same over HTTP/2, where the client leaves by resetting its stream and keeps the connection.
+#[tokio::test]
+async fn a_client_that_resets_its_h2_stream_stops_the_hand_over() {
+    let body = list(&[FEATURE; 1000]);
+    let sink = Arc::new(Stopper {
+        at: 20,
+        seen: AtomicU64::new(0),
+        reached: tokio::sync::Notify::new(),
+        released: Mutex::new(false),
+        release: Condvar::new(),
+    });
+    let shared: Arc<dyn EventSink> = Arc::<Stopper>::clone(&sink);
+    let relay = relay_over(shared);
+    // a failure below must not leave the worker waiting: the runtime waits for it at shutdown
+    let _release = ReleaseOnDrop(Arc::clone(&sink));
+    let gone = Arc::new(tokio::sync::Notify::new());
+    let app = TellsGone {
+        inner: relay.app.clone(),
+        gone: Arc::clone(&gone),
+    };
+    let whole = CollectLimits::default().body_bytes;
+    let free = relay.budget.free(whole);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(serve_any(
+        listener,
+        app,
+        None,
+        ListenLimits::api(true, Duration::from_secs(1)),
+        std::future::pending::<()>(),
+    ));
+    let tcp = tokio::net::TcpStream::connect(address).await.unwrap();
+    let (send, connection) = h2::client::handshake::<_>(tcp).await.unwrap();
+    let client = tokio::spawn(connection);
+    let request = Request::post(format!("http://relay{COLLECT}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(())
+        .unwrap();
+    let mut send = send.ready().await.unwrap();
+    let (_response, mut stream) = send.send_request(request, false).unwrap();
+    stream.send_data(Bytes::from(body), true).unwrap();
+    sink.reached.notified().await;
+    stream.send_reset(h2::Reason::CANCEL);
+    // the connection reads the reset and the task of the stream drops the request later: wait for the drop itself
+    tokio::time::timeout(Duration::from_secs(10), gone.notified())
+        .await
+        .expect("the reset request is not dropped");
+    sink.release();
+    let every = Duration::from_millis(5);
+    let bound = Duration::from_secs(10);
+    let ended = wait_until(every, bound, async || relay.budget.free(whole) == free).await;
+    assert!(ended, "the task holds its bytes");
+    assert_eq!(sink.seen.load(Ordering::SeqCst), 20);
+    let want = EventCounts {
+        ingested: 20,
+        ..EventCounts::default()
+    };
+    assert_eq!(relay.events.counts(), want);
+    client.abort();
+    server.abort();
 }
 
 /// Exporters that close the client's connection while they take the event `at`.

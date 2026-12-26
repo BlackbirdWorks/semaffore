@@ -4,7 +4,7 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::Body;
@@ -14,9 +14,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use http_body_util::BodyExt as _;
 use semaffore_config::ApiKey;
-use semaffore_core::{Registry, Snapshot, Status};
+use semaffore_core::{
+    Attr, Component, Registry, ServerStart, Snapshot, Span, SpanEnd, Status, Trace, Tracer,
+};
 use semaffore_eval::Queries;
-use semaffore_http::{AppState, Settings, ops_router, ops_service, router};
+use semaffore_http::{AppState, Settings, Traced, ops_router, ops_service, router};
 use semaffore_testhelpers::FixedClock;
 use tower::ServiceExt as _;
 
@@ -105,6 +107,14 @@ async fn the_main_listener_routes_the_cleaned_path() {
         ("GET", "/a/../readyz", 503, 503, 503),
         ("GET", "//startupz", 200, 200, 200),
         ("GET", "/health/", 404, 404, 404),
+        // the Go router compares the decoded segments of a route
+        ("GET", "/%68ealth", 200, 200, 200),
+        ("GET", "/st%61rtupz", 200, 200, 200),
+        ("POST", "/ofrep/v1/%65valuate/fl%61gs", 200, 401, 401),
+        ("POST", "/%6Ffrep/v1/evaluate/flags/%61", 200, 401, 401),
+        // decoded once: what is left is no name of a route
+        ("GET", "/%2568ealth", 404, 404, 404),
+        ("GET", "/%%368ealth", 404, 404, 404),
     ] {
         let app: semaffore_http::MainService<Router> = router(state());
         for (key, want) in [(Some(KEY), accepted), (Some(WRONG), wrong), (None, none)] {
@@ -152,5 +162,62 @@ async fn path_cleaning_keeps_the_query_and_leaves_a_connect_alone() {
             .get("x-uri")
             .and_then(|v| v.to_str().ok());
         assert_eq!(got, Some(want), "{name}");
+    }
+}
+
+/// The route each server span was started with.
+#[derive(Clone, Default)]
+struct Routes(Arc<Mutex<Vec<Option<&'static str>>>>);
+
+struct NoSpan;
+
+impl Span for NoSpan {
+    fn finish(&mut self, _: SpanEnd) {}
+    fn ok(&mut self) {}
+    fn fail(&mut self, _: &str) {}
+    fn trace(&self) -> Trace {
+        Trace::off()
+    }
+    fn set(&mut self, _: &'static str, _: Attr) {}
+}
+
+impl Tracer for Routes {
+    fn trusted_caller(&self) -> bool {
+        false
+    }
+    fn skips(&self, _: &str) -> bool {
+        false
+    }
+    fn server(&self, start: &ServerStart<'_>) -> Box<dyn Span> {
+        self.0.lock().expect("no panic").push(start.route);
+        Box::new(NoSpan)
+    }
+    fn background(&self, _: Component, _: &str) -> Box<dyn Span> {
+        Box::new(NoSpan)
+    }
+}
+
+/// The tracing layer wraps the router, so it reads the path before the rewrite: it names the route the router takes.
+#[tokio::test]
+async fn the_span_of_an_escaped_path_names_the_route_that_serves_it() {
+    let one = Some("/ofrep/v1/evaluate/flags/{flagKey}");
+    for (name, path, route) in [
+        ("plain", "/ofrep/v1/evaluate/flags/a", one),
+        ("an escaped letter", "/ofrep/v1/%65valuate/flags/a", one),
+        (
+            "an escaped letter and a second slash",
+            "//ofrep/v1/evaluate/fl%61gs",
+            Some("/ofrep/v1/evaluate/flags"),
+        ),
+        (
+            "an escaped slash is no route",
+            "/ofrep%2Fv1/evaluate/flags",
+            None,
+        ),
+    ] {
+        let told = Routes::default();
+        let app = Traced::new(router(state()), Arc::new(told.clone()));
+        status_of(app, "POST", path, Some(KEY)).await;
+        assert_eq!(*told.0.lock().expect("no panic"), [route], "{name}");
     }
 }

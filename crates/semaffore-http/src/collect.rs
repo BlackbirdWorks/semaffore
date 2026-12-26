@@ -58,7 +58,7 @@ const EXACT: u64 = 1 << 53;
 const INLINE_BYTES: usize = 64 * 1024;
 /// The read buffers of all bodies take at most this many times `maxBodySize`, those of one flag set `maxBodySize`.
 const READ_SHARES: u64 = 4;
-/// The most one name of the table of [`Members`] costs: a slot of 40 bytes in nodes at least 5 of 11 full.
+/// The most one name of the table of [`Members`] costs: a slot of 48 bytes in nodes at least 5 of 11 full.
 const NAME_BYTES: usize = 128;
 /// What the copies for an exporter are counted as: a map's first node, a later entry, an item of a list.
 const OBJECT_BYTES: usize = 640;
