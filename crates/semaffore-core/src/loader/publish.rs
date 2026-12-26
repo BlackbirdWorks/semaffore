@@ -225,7 +225,7 @@ impl Loader {
     /// Cache the segment provider of a flag set that was never served, and the names of its files, so that the
     /// provider is not made again on every pass. The build keeps its own: should it be served after a later build
     /// was cached here, it is kept with the provider it was made with.
-    pub(super) fn cache_segments(&mut self, set: &str, file: &FileKey, made: &Made) {
+    pub(super) fn cache_segments(&mut self, set: &str, file: Option<&ObjectId>, made: &Made) {
         if made.segments.is_none() && made.segment_ids.is_none() {
             return;
         }
@@ -344,7 +344,7 @@ impl Loader {
         } = pending;
         let without_segments = state.segments.is_none();
         let public = state.api_keys.is_empty();
-        let entry = self.sets.hold(&name, &file);
+        let entry = self.sets.hold(&name, FileKey::of(file.as_ref()));
         let was_served = entry.state.replace(state).is_some();
         entry.place = Some(place);
         entry.modified = date;
@@ -383,18 +383,18 @@ impl Loader {
             .held_of(def)
             .and_then(|held| Self::rekeyed(held, &def.api_keys))
         {
-            self.sets.stand(&def.name, &def.file);
+            self.sets.stand(&def.name, def.file.as_ref());
             serve_state(def, held, &mut before);
             self.attach_objects(&mut before);
-            let own = self.sets.of(&def.name, &def.file);
-            let good = own.and_then(|(_, held)| held.good.as_ref());
+            let own = self.sets.of(&def.name, def.file.as_ref());
+            let good = own.and_then(|held| held.good.as_ref());
             if let (Some(entry), Some(good)) = (before.last_mut(), good) {
                 entry.unknown = good.unknown();
             }
         }
         let kept = before.pop().map(|entry| {
-            let own = self.sets.of(&def.name, &def.file);
-            let date = own.and_then(|(_, e)| e.modified);
+            let own = self.sets.of(&def.name, def.file.as_ref());
+            let date = own.and_then(|e| e.modified);
             Box::new((entry, date))
         });
         let BuildState {
@@ -410,7 +410,7 @@ impl Loader {
             }
         }
         // semaphore `forgetUnnamed`: a file that the definition no longer names leaves, served or not
-        let held = self.sets.of_mut(&def.name, &def.file);
+        let held = self.sets.of_mut(&def.name, def.file.as_ref());
         if let Some(good) = held.and_then(|e| e.good.as_mut()).filter(|_| !partial) {
             good.flags
                 .retain(|id, _| made.content.flags.contains_key(id));
@@ -453,9 +453,9 @@ impl Loader {
             touched,
             build,
         } = built;
-        let own = self.sets.of(&def.name, &def.file);
-        if own.is_none_or(|(_, entry)| entry.state.is_none()) {
-            self.cache_segments(&def.name, &def.file, &build.made);
+        let own = self.sets.of(&def.name, def.file.as_ref());
+        if own.is_none_or(|entry| entry.state.is_none()) {
+            self.cache_segments(&def.name, def.file.as_ref(), &build.made);
         }
         // semaphore, `polling.partialList` and `carry`: a flag set is served once all its files of the round are read;
         // one the request limit cut keeps what it served
@@ -489,8 +489,8 @@ impl Loader {
             .held_of(def)
             .and_then(|held| Self::rekeyed(held, &def.api_keys))
         {
-            self.sets.stand(&def.name, &def.file);
-            if let Some(entry) = self.sets.of_mut(&def.name, &def.file) {
+            self.sets.stand(&def.name, def.file.as_ref());
+            if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) {
                 entry.state = Some(held.clone());
             }
             serve_state(def, held, entries);

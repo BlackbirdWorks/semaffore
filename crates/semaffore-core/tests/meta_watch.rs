@@ -938,3 +938,47 @@ async fn released(segments: &Arc<Segments>) {
     stop.send(true).unwrap();
     task.await.unwrap();
 }
+
+/// A set in an unsupported format is not pulled, so it is no reason to refresh sooner than every five seconds, which
+/// would pull every other set of the connection in full each time.
+#[tokio::test]
+async fn an_unsupported_snapshot_that_never_loaded_does_not_hasten_the_refresh() {
+    let store = Arc::new(MemoryStore::new());
+    store.put_meta(&key_of("sa"), MetaRead::Unsupported(Some(2)));
+    store.put_set("semaphore:segment:{sc}", &["dora"]);
+    let shared: Arc<dyn Store> = Arc::<MemoryStore>::clone(&store);
+    let setup = setup(&[("a", shared)], ConnStates::default());
+    let two = "segments:\n  - {name: sa, connection: a, mode: snapshot}\n  - {name: sc, connection: a, mode: snapshot}\n";
+    let (registry, handles) = registry(&setup, &[two]);
+    let segments = &handles.first().unwrap().0;
+    segments.follow_meta().await;
+    segments.refresh().await;
+    let waiter = Arc::new(ManualWaiter::new());
+    let passes = Arc::new(Passes::default());
+    let (stop, stopped) = watch::channel(false);
+    let task = {
+        let (waiter, hook) = (Arc::clone(&waiter), passes.hook());
+        tokio::spawn(async move {
+            let watch = MetaWatch {
+                connection: "a".to_owned(),
+                registry,
+                on_pass: hook,
+                tracer: None,
+            };
+            run_meta_watch(watch, waiter.as_ref(), |_| Duration::ZERO, stopped).await;
+        })
+    };
+    settled(&waiter, 1).await;
+    advance(&waiter, &passes, 1).await;
+    let pulled = segments.stats().snapshot_loads;
+    advance(&waiter, &passes, 49).await;
+    assert_eq!(
+        segments.stats().snapshot_loads,
+        pulled,
+        "not due before the interval"
+    );
+    advance(&waiter, &passes, 1).await;
+    assert_eq!(segments.stats().snapshot_loads, pulled.saturating_add(1));
+    let _ = stop.send(true);
+    task.await.unwrap();
+}

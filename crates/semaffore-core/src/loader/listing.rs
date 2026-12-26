@@ -10,6 +10,7 @@ use crate::{
 use semaffore_config::Entry;
 use semaffore_config::require_yaml;
 use std::collections::BTreeSet;
+use std::collections::HashMap;
 use std::sync::PoisonError;
 
 /// What the flag sets without API keys of one pass name. semaphore `keyedOnlyOf`: an object is read under keys only when
@@ -84,12 +85,15 @@ pub(super) fn entry_rules<'a>(
     let over = (prefixes > MAX_PREFIX_ENTRIES)
         .then(|| format!("the file has more than {MAX_PREFIX_ENTRIES} prefix entries"));
     let bounds = many.into_iter().chain(over).map(|reason| (None, reason));
-    bounds.chain(entries.filter_map(|(at, entry)| {
-        let problem = match (&entry.key, &entry.prefix) {
-            (Some(text), None) | (None, Some(text)) => key_problem(text)?,
-            (Some(_), Some(_)) | (None, None) => "each entry sets exactly one of key and prefix",
-        };
-        Some((Some(at), format!("{}: {problem}", at.0)))
+    // a load takes the first; a check tells all, so that no problem shows only after another is mended
+    bounds.chain(entries.flat_map(|(at, entry)| {
+        let one = entry.key.is_some() != entry.prefix.is_some();
+        let count = (!one).then_some("each entry sets exactly one of key and prefix");
+        let texts = [&entry.key, &entry.prefix].into_iter().flatten();
+        count
+            .into_iter()
+            .chain(texts.filter_map(|text| key_problem(text)))
+            .map(move |problem| (Some(at), format!("{}: {problem}", at.0)))
     }))
 }
 
@@ -479,13 +483,26 @@ impl Loader {
                 .collect(),
         );
         for (_, file, entry) in self.sets.each_mut() {
-            if let Some((of, key)) = file
+            if let Some((of, key)) = file.object()
                 && !(of == connection && listed.iter().any(|info| info.key == *key))
             {
                 entry.taken = None;
             }
         }
         self.forget_restored(listed, connection);
+    }
+
+    /// A file that defines another flag set now: what was taken over for it stands in for nothing.
+    fn forget_renamed(&mut self, names_read: &HashMap<ObjectId, String>) {
+        if names_read.is_empty() {
+            return;
+        }
+        for (name, of, entry) in self.sets.each_mut() {
+            let now = of.object().and_then(|of| names_read.get(of));
+            if now.is_some_and(|now| now != name) {
+                entry.taken = None;
+            }
+        }
     }
 
     pub(super) async fn discover(&mut self, failures: &mut usize) -> Vec<SetDef> {
@@ -522,22 +539,24 @@ impl Loader {
                     let mut found = Vec::new();
                     let mut any = false;
                     let mut any_read = false;
+                    let mut names_read: HashMap<ObjectId, String> = HashMap::new();
                     self.set_failure = None;
+                    let taken_over = self.sets.taken_over();
                     for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
                         any = true;
                         let file = self.set_file(&spec, info, failures).await;
                         any_read |= !matches!(self.set_read, SetRead::StoreFailed { .. });
-                        found.extend(self.stand_in(file.is_none(), &spec.connection, &info.key));
+                        found.extend(self.stand_in(
+                            file.is_none(),
+                            &spec.connection,
+                            &info.key,
+                            &taken_over,
+                        ));
                         if let Some(file) = file {
                             let read = (spec.connection.clone(), info.key.clone());
                             let named = file.name.clone().filter(|n| !n.is_empty());
                             let named = named.unwrap_or_else(|| stem(&info.key));
-                            // the file defines another flag set now: what was taken over for it stands in for nothing
-                            for (name, of, entry) in self.sets.each_mut() {
-                                if of.as_ref() == Some(&read) && name != named {
-                                    entry.taken = None;
-                                }
-                            }
+                            names_read.insert(read.clone(), named.clone());
                             let (object_version, modified) = self.stamp_of_set(&read, info);
                             found.push(SetDef {
                                 name: named,
@@ -555,6 +574,7 @@ impl Loader {
                             });
                         }
                     }
+                    self.forget_renamed(&names_read);
                     if any && !any_read {
                         self.unread_files = self.set_failure.take();
                     }

@@ -1,14 +1,32 @@
 //! One pass over the places: its steps, its span, and what it forgets at its end.
 
-use super::{
-    ListingFailure, Loader, PassReport, SetDef, Standing, UnknownFields, build::mark_standing,
-    offload, parsing::advanced_flags, problems::Problem, problems::note_twice, span_place,
-};
-use crate::{
-    ObjectId, lanes::LaneEntry, lanes::Listed, lanes::Listing, lanes::Missed,
-    report::IncompleteSource, report::InvalidFile, source::SourceError, state::FlagMap,
-    state::FlagSetState, trace::Attr, trace::BackgroundSpan, trace::Component, trace::SpanLink,
-};
+use super::ListingFailure;
+use super::Loader;
+use super::ObjectId;
+use super::PassReport;
+use super::SetDef;
+use super::Standing;
+use super::UnknownFields;
+use super::build::mark_standing;
+use super::offload;
+use super::parsing::advanced_flags;
+use super::problems::Problem;
+use super::problems::note_twice;
+use super::served::FileKey;
+use super::span_place;
+use crate::lanes::LaneEntry;
+use crate::lanes::Listed;
+use crate::lanes::Listing;
+use crate::lanes::Missed;
+use crate::report::IncompleteSource;
+use crate::report::InvalidFile;
+use crate::source::SourceError;
+use crate::state::FlagMap;
+use crate::state::FlagSetState;
+use crate::trace::Attr;
+use crate::trace::BackgroundSpan;
+use crate::trace::Component;
+use crate::trace::SpanLink;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
@@ -165,7 +183,7 @@ impl Loader {
         self.revoked_names.retain(|id, _| {
             let repaired = || {
                 sets.holders().any(|(_, from, entry)| {
-                    entry.place.is_some() && from.as_ref() == Some(id) && entry.state.is_some()
+                    entry.place.is_some() && from.object() == Some(id) && entry.state.is_some()
                 })
             };
             files
@@ -202,14 +220,14 @@ impl Loader {
 
     /// A flag set file that no definition names any more, and was not revoked, keeps nothing.
     fn forget_files(&mut self, defs: &[SetDef]) {
-        let defined: BTreeSet<(&str, &Option<ObjectId>)> = defs
+        let defined: BTreeSet<(&str, FileKey)> = defs
             .iter()
-            .map(|def| (def.name.as_str(), &def.file))
+            .map(|def| (def.name.as_str(), FileKey::of(def.file.as_ref())))
             .collect();
         let revoked = &self.revoked_names;
         self.sets.retain_files(|name, file| {
-            let kept = || file.as_ref().is_some_and(|id| revoked.contains_key(id));
-            defined.contains(&(name, file)) || kept()
+            let kept = || file.object().is_some_and(|id| revoked.contains_key(id));
+            defined.contains(&(name, file.clone())) || kept()
         });
     }
 
@@ -277,12 +295,10 @@ impl Loader {
         if def.standing == Standing::BadKeys {
             return None;
         }
-        let (from, entry) = self.sets.of(&def.name, &def.file)?;
+        // what is held stands in only for the flag set file it came from (semaphore keeps `lastGood` by file)
+        let entry = self.sets.of(&def.name, def.file.as_ref())?;
         match entry.place {
-            // what is held stands in only for the flag set file it came from (semaphore keeps `lastGood` by file)
-            Some(place) if place == def.place && (from.is_none() || *from == def.file) => {
-                entry.state.as_ref()
-            }
+            Some(place) if place == def.place => entry.state.as_ref(),
             _ => None,
         }
     }

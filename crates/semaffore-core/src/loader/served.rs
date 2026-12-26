@@ -4,11 +4,42 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 
-use super::{EntryLists, FileCopy, Good, Provider};
-use crate::{ObjectId, report::ServedObject, state::FlagSetState};
+use super::EntryLists;
+use super::FileCopy;
+use super::Good;
+use super::ObjectId;
+use super::Provider;
+use crate::cache::set_id;
+use crate::report::ServedObject;
+use crate::state::FlagSetState;
 
-/// The flag set file of an entry, none for the flag set `default` and for a restored copy that no listing has claimed.
-pub(super) type FileKey = Option<ObjectId>;
+/// What the content of an entry was read from. Only the definition of the same file reads it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum FileKey {
+    /// The `flags` block of the bootstrap file, the flag set `default`.
+    #[default]
+    Block,
+    /// A restored copy whose file no definition has named yet, known by the identity that was saved ([`set_id`]). No
+    /// definition reads it before [`Sets::claim`] has found it to be of the same identity.
+    Unclaimed(String),
+    /// A flag set file.
+    File(ObjectId),
+}
+
+impl FileKey {
+    /// The file of a definition; none is the `flags` block.
+    pub(super) fn of(file: Option<&ObjectId>) -> Self {
+        file.cloned().map_or(Self::Block, Self::File)
+    }
+
+    /// The flag set file, when there is one and it is known.
+    pub(super) const fn object(&self) -> Option<&ObjectId> {
+        match self {
+            Self::File(id) => Some(id),
+            Self::Block | Self::Unclaimed(_) => None,
+        }
+    }
+}
 
 /// What the loader keeps of one flag set file (semaphore: `unit.good` and `lastGood`, both by file).
 #[derive(Default)]
@@ -91,59 +122,55 @@ impl Sets {
         self.held(name)?.segments.as_ref()
     }
 
-    /// The entry that a definition of `file` reads, with the file it came from: its own, or the restored copy that no
-    /// listing has claimed for a file while it has nothing served of its own.
-    pub(super) fn of(&self, name: &str, file: &FileKey) -> Option<(&FileKey, &Served)> {
-        let named = self.0.get(name)?;
-        let own = named.files.get_key_value(file);
-        if own.is_some_and(|(_, entry)| entry.place.is_some()) || named.holder.is_some() {
-            return own;
-        }
-        named.files.get_key_value(&named.holder)
+    /// The entry of the file of a definition: no definition reads what another file read.
+    pub(super) fn of(&self, name: &str, file: Option<&ObjectId>) -> Option<&Served> {
+        self.0.get(name)?.files.get(&FileKey::of(file))
     }
 
-    pub(super) fn of_mut(&mut self, name: &str, file: &FileKey) -> Option<&mut Served> {
-        let from = self.of(name, file)?.0.clone();
-        self.0.get_mut(name)?.files.get_mut(&from)
+    pub(super) fn of_mut(&mut self, name: &str, file: Option<&ObjectId>) -> Option<&mut Served> {
+        self.0.get_mut(name)?.files.get_mut(&FileKey::of(file))
     }
 
     /// The entry of `file`, to keep something in that is not served.
-    pub(super) fn entry(&mut self, name: &str, file: &FileKey) -> &mut Served {
+    pub(super) fn entry(&mut self, name: &str, file: Option<&ObjectId>) -> &mut Served {
+        let key = FileKey::of(file);
         let named = self.0.entry(name.to_owned()).or_insert_with(|| Named {
-            holder: file.clone(),
+            holder: key.clone(),
             files: BTreeMap::new(),
         });
-        named.files.entry(file.clone()).or_default()
+        named.files.entry(key).or_default()
     }
 
-    /// The entry of `file`, which stands for the name from now on. A restored copy that no listing had claimed
-    /// becomes the file's, or is dropped when the file has an entry of its own.
-    pub(super) fn hold(&mut self, name: &str, file: &FileKey) -> &mut Served {
+    /// The entry of `key`, which stands for the name from now on.
+    pub(super) fn hold(&mut self, name: &str, key: FileKey) -> &mut Served {
         let named = self.0.entry(name.to_owned()).or_default();
-        if named.holder != *file {
-            if named.holder.is_none()
-                && let Some(unclaimed) = named.files.remove(&None)
-            {
-                named.files.entry(file.clone()).or_insert(unclaimed);
-            }
-            named.holder.clone_from(file);
-        }
-        named.files.entry(file.clone()).or_default()
+        named.holder.clone_from(&key);
+        named.files.entry(key).or_default()
     }
 
-    /// The restored copy that no listing had claimed is the entry of `file`.
-    pub(super) fn claim(&mut self, name: &str, file: &FileKey) {
-        if self.0.get(name).is_some_and(|named| named.holder.is_none()) {
-            self.hold(name, file);
+    /// The restored copy that stands for the name becomes the entry of `file` when it was saved from that file, and
+    /// only then.
+    pub(super) fn claim(&mut self, name: &str, file: &ObjectId) {
+        let Some(named) = self.0.get_mut(name) else {
+            return;
+        };
+        let saved = FileKey::Unclaimed(set_id(Some((&file.0, &file.1))));
+        if named.holder != saved {
+            return;
+        }
+        if let Some(entry) = named.files.remove(&saved) {
+            named.holder = FileKey::File(file.clone());
+            named.files.insert(named.holder.clone(), entry);
         }
     }
 
     /// The file serves what it served before: its entry stands for the name again.
-    pub(super) fn stand(&mut self, name: &str, file: &FileKey) {
+    pub(super) fn stand(&mut self, name: &str, file: Option<&ObjectId>) {
+        let key = FileKey::of(file);
         if let Some(named) = self.0.get_mut(name)
-            && named.files.get(file).is_some_and(|e| e.state.is_some())
+            && named.files.get(&key).is_some_and(|e| e.state.is_some())
         {
-            named.holder.clone_from(file);
+            named.holder = key;
         }
     }
 
@@ -188,6 +215,15 @@ impl Sets {
             let entry = named.files.get(&named.holder)?;
             Some((name.as_str(), &named.holder, entry))
         })
+    }
+
+    /// The files that hold something taken over, of the entries that stand for their names: collected once, so that
+    /// many files that cannot be read do not walk the entries once each.
+    pub(super) fn taken_over(&self) -> BTreeSet<ObjectId> {
+        let taken = self.holders().filter(|(_, _, entry)| entry.taken.is_some());
+        taken
+            .filter_map(|(_, file, _)| file.object().cloned())
+            .collect()
     }
 
     /// The names that are not kept are forgotten, with the entries of all their files.

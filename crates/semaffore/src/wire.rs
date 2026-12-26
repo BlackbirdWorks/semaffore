@@ -351,8 +351,8 @@ pub(crate) async fn offline_faults(bootstrap: &Bootstrap) -> Vec<WireError> {
             let layout = usage_layout(target.name, target.exporter).map(drop);
             note(&mut faults, layout);
             let options = GlideOptions::default();
-            let store = ValkeyStore::rules(target.connection, target.valkey, &options).map(drop);
-            note(&mut faults, store);
+            let store = ValkeyStore::faults(target.connection, target.valkey, &options);
+            faults.extend(store.into_iter().map(WireError::from));
             note(
                 &mut faults,
                 flush_settings(target.name, target.exporter).map(drop),
@@ -367,10 +367,12 @@ pub(crate) async fn offline_faults(bootstrap: &Bootstrap) -> Vec<WireError> {
         }
         match connection {
             Connection::File(file) => note(&mut faults, build_file(name, file).map(drop)),
-            Connection::S3(s3) => note(&mut faults, S3Source::rules(name, s3).map(drop)),
+            Connection::S3(s3) => {
+                faults.extend(S3Source::faults(name, s3).into_iter().map(WireError::from));
+            }
             Connection::Valkey(valkey) => {
-                let store = ValkeyStore::rules(name, valkey, &GlideOptions::default()).map(drop);
-                note(&mut faults, store);
+                let store = ValkeyStore::faults(name, valkey, &GlideOptions::default());
+                faults.extend(store.into_iter().map(WireError::from));
             }
             Connection::Unsupported => {}
         }

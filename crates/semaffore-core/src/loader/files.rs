@@ -1,21 +1,48 @@
 //! Reading the objects of a pass: the flag set files and the flag files, and what stays of the ones refused.
 
-use super::{
-    CachedSetFile, Child, HeldSet, KeptSegments, Loader, Owner, RefusedSet, SetDef, SetRead,
-    SetSource, Standing, UnknownFields, cut, date_of, label, parse_of, parsing::parse_flags,
-    parsing::parse_set, problems::ProblemKind, problems::invalid, slow,
-};
-use crate::{
-    CachedFlags, ContentDigest, DatedBody, ObjectId, Parse, Refusal, cache::set_id,
-    report::UnreadFiles, round::Long, segments::FileId, source::MAX_OBJECT_BYTES,
-    source::MAX_SET_FILE_BYTES, source::Object, source::ObjectInfo, source::Source,
-    source::SourceError, source::Version,
-};
+use super::CachedFlags;
+use super::CachedSetFile;
+use super::Child;
+use super::DatedBody;
+use super::HeldSet;
+use super::KeptSegments;
+use super::Loader;
+use super::ObjectId;
+use super::Owner;
+use super::Refusal;
+use super::RefusedSet;
+use super::SetDef;
+use super::SetRead;
+use super::SetSource;
+use super::UnknownFields;
+use super::cut;
+use super::date_of;
+use super::label;
+use super::parse_of;
+use super::parsing::parse_flags;
+use super::parsing::parse_set;
+use super::problems::ProblemKind;
+use super::problems::invalid;
+use super::slow;
+use crate::ContentDigest;
+use crate::Parse;
+use crate::cache::set_id;
+use crate::report::UnreadFiles;
+use crate::round::Long;
+use crate::segments::FileId;
+use crate::source::MAX_OBJECT_BYTES;
+use crate::source::MAX_SET_FILE_BYTES;
+use crate::source::Object;
+use crate::source::ObjectInfo;
+use crate::source::Source;
+use crate::source::SourceError;
+use crate::source::Version;
 use semaffore_config::SegmentsDocument;
 use semaffore_config::SetFile;
 use semaffore_config::require_yaml;
 use semaffore_eval::Queries;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Read an object, unless its listing already says it is over the limit: such an object is never requested.
@@ -383,8 +410,14 @@ impl Loader {
         let of = set_id(Some((&id.0, &id.1)));
         self.restored.remove(&of);
         self.unclaimed.remove(&of);
+        let restored = &self.restored_records;
+        let saved = restored.iter().filter(|(_, record)| record.id == of);
+        // the copy that was saved from this file is its entry: what is revoked of the file is revoked of the copy
+        for name in saved.map(|(name, _)| name) {
+            self.sets.claim(name, id);
+        }
         for (_, file, entry) in self.sets.each_mut() {
-            if file.as_ref() == Some(id) {
+            if file.object() == Some(id) {
                 entry.taken = None;
             }
         }
@@ -394,7 +427,7 @@ impl Loader {
         restored.retain(|_, record| record.id != of);
         // a file that lost its name has an entry too
         for (name, file, entry) in self.sets.each_mut() {
-            if entry.place.is_some() && file.as_ref() == Some(id) {
+            if entry.place.is_some() && file.object() == Some(id) {
                 names.push(name.to_owned());
             }
         }
@@ -402,13 +435,13 @@ impl Loader {
         names.dedup();
         let key = Some(id.clone());
         for name in &names {
-            if let Some(entry) = self.sets.of_mut(name, &key) {
+            if let Some(entry) = self.sets.of_mut(name, key.as_ref()) {
                 entry.state = None;
             }
         }
         let revoked = self.revoked_names.entry(id.clone()).or_default();
         for name in names {
-            let kept = self.sets.of(&name, &key).and_then(|(_, entry)| {
+            let kept = self.sets.of(&name, key.as_ref()).and_then(|entry| {
                 let files = entry
                     .good
                     .as_ref()
@@ -605,22 +638,21 @@ impl Loader {
         missing: bool,
         connection: &str,
         key: &str,
+        taken_over: &BTreeSet<ObjectId>,
     ) -> Option<SetDef> {
         if !missing {
             return None;
         }
         let file = (connection.to_owned(), key.to_owned());
         let restored = self.restored.get(&set_id(Some((connection, key)))).cloned();
-        let mut held = self.sets.holders();
-        let taken = held.any(|(_, of, entry)| entry.taken.is_some() && of.as_ref() == Some(&file));
+        // the pass collected what was taken over before it read this file: a revocation since dropped it
+        let taken =
+            taken_over.contains(&file) && !self.set_files.get(&file).is_some_and(|c| c.revoked);
         if (restored.is_some() || taken)
             && let Some(problem) = self.pass.problems.get_mut(&label(&file))
         {
             problem.kept = true;
         }
-        let mut def = restored?;
-        // semaphore `assignClaims`, phase two: a file that is not readable now yields to a readable one
-        def.standing = Standing::Unreadable;
-        Some(def)
+        Some(restored?.unread(file))
     }
 }

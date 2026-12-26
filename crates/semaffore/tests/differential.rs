@@ -2483,13 +2483,25 @@ async fn rest_of(mut blocks: Blocks, what: &str) -> String {
 }
 
 /// The messages a socket still gets until the relay closes it, and the code it closes it with.
+///
+/// The relays ping every second and drop the connection right after their close frame. A client that reads late answers
+/// the pings it finds to a connection that is gone, and that write fails ahead of the close frame it has already
+/// received. So nothing is answered here: the bytes are read until the relay closes the connection, then decoded.
 async fn rest_of_socket(mut socket: WebSocket, what: &str) -> (Vec<String>, Option<u16>) {
     use futures_util::StreamExt as _;
+    use tokio::io::AsyncReadExt as _;
+    use tokio_tungstenite::WebSocketStream;
     use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::protocol::Role;
     let read = async {
+        let mut sent = Vec::new();
+        // a reset leaves what arrived before it in `sent`
+        let _ = socket.get_mut().read_to_end(&mut sent).await;
+        let replay = tokio::io::join(std::io::Cursor::new(sent), tokio::io::sink());
+        let mut replay = WebSocketStream::from_raw_socket(replay, Role::Client, None).await;
         let mut texts = Vec::new();
         loop {
-            match socket.next().await {
+            match replay.next().await {
                 Some(Ok(Message::Text(text))) => texts.push(text.to_string()),
                 Some(Ok(Message::Close(frame))) => {
                     return (texts, frame.map(|frame| u16::from(frame.code)));
@@ -2591,6 +2603,7 @@ async fn both_relays_end_the_streams_of_what_is_withdrawn_alike() {
             ));
         }
         assert_eq!(told[1], told[0], "{what}");
+        assert_eq!(told[0].1.1, Some(1001), "{what}: the close code");
     }
 }
 
@@ -2842,7 +2855,10 @@ async fn web_socket(
         }
     }
     match tokio_tungstenite::connect_async(request).await {
-        Ok((socket, _)) => Ok(socket),
+        Ok((mut socket, _)) => {
+            registered(&mut socket).await;
+            Ok(socket)
+        }
         Err(tokio_tungstenite::tungstenite::Error::Http(answer)) => {
             let body = answer.body().clone().unwrap_or_default();
             let body = String::from_utf8_lossy(&body).into_owned();
@@ -2850,6 +2866,22 @@ async fn web_socket(
         }
         Err(other) => panic!("{other}"),
     }
+}
+
+/// The first ping of a socket. A relay answers the upgrade before it has registered the client, so a change made right
+/// after that answer may pass the client by; both ping only once it is registered.
+async fn registered(socket: &mut WebSocket) {
+    let ping = async {
+        loop {
+            match futures_util::StreamExt::next(socket).await {
+                Some(Ok(message)) if message.is_ping() => return true,
+                Some(Ok(_)) => {}
+                _ => return false,
+            }
+        }
+    };
+    let ping = tokio::time::timeout(Duration::from_secs(60), ping).await;
+    assert_eq!(ping, Ok(true), "no ping of the socket");
 }
 
 /// The next text of the socket; the wait is for the message itself, up to a far bound.
@@ -2868,6 +2900,19 @@ async fn web_socket_text(socket: &mut WebSocket, what: &str) -> String {
     let text = tokio::time::timeout(Duration::from_secs(60), read).await;
     text.ok().flatten().unwrap_or_else(|| panic!("no {what}"))
 }
+
+/// What a relay answers from its engine: whether `/readyz` is 200, and the value of the flag of the block.
+#[derive(Debug, PartialEq, Eq)]
+struct Shows {
+    ready: bool,
+    value: Option<u64>,
+}
+
+/// Ready, with the flag of `BLOCK_FLAGS` as it is put first.
+const SERVES_A: Shows = Shows {
+    ready: true,
+    value: Some(1),
+};
 
 /// The two relays over one store behind a proxy that can hang or refuse one request: each has a bootstrap file and a
 /// cache directory of its own in `dir`, and they are run one after the other.
@@ -3064,19 +3109,30 @@ impl Behind {
         (answered, value)
     }
 
-    /// Waits until `/info` says `counted`, and the flag of the block is answered exactly if `served`. Both relays tell
-    /// `/info` of a restored copy or of a pass before their engine has built what that brings, so what `/info` says alone
-    /// is too early to look.
+    /// Waits until `/info` says `counted` and the relay shows it: `/readyz` is 200 exactly if `ready`, and the flag of
+    /// the block is answered with `value`, or not at all. Both relays tell `/info` of a restored copy, a pass or a slow
+    /// read before their engine has built what that brings, so what `/info` says alone is too early to look.
     async fn settled(
         &self,
         side: &Side,
         what: &str,
         counted: impl Fn(&Value) -> bool + Send + Sync,
-        served: impl Fn(&Value) -> bool + Send + Sync,
+        expected: impl Fn(&Value) -> Shows + Send + Sync,
     ) {
+        let url = format!("http://127.0.0.1:{}/readyz", side.api);
         wait_for(what, String::new, async || {
             let sources = self.sources(side).await;
-            counted(&sources) && (self.flag(side).await.0 == 200) == served(&sources)
+            if !counted(&sources) {
+                return false;
+            }
+            let ready = self.http.get(&url).send().await;
+            let (status, answer) = self.flag(side).await;
+            let value = answer["value"].as_u64().filter(|_| status == 200);
+            let shown = Shows {
+                ready: ready.is_ok_and(|r| r.status().is_success()),
+                value,
+            };
+            shown == expected(&sources)
         })
         .await;
     }
@@ -3196,15 +3252,18 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
         behind.proxy.set(Fault::None);
         behind.run(side);
         behind
-            .until(side, "the first run", |s| s["flagSets"] == 1)
+            .settled(side, "the first run", |s| s["flagSets"] == 1, |_| SERVES_A)
             .await;
         behind.halt(side);
     }
     behind.proxy.set(case.fault.clone());
     behind.run(side);
     let mut seen = Vec::new();
-    // does the relay serve the flag that the pass that `/info` counts found?
-    let counted = |s: &Value| s["flags"].as_u64() > Some(0);
+    // ready, and serving the flag if the pass that `/info` counts found it
+    let passed = |s: &Value| Shows {
+        ready: true,
+        value: (s["flags"].as_u64() > Some(0)).then_some(1),
+    };
     if matches!(case.fault, Fault::Hang(_)) {
         let restored = u64::from(case.cached);
         behind
@@ -3216,7 +3275,10 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
                         && s["restoredUnconfirmed"].as_u64().unwrap_or_default() == restored
                 },
                 // the restored copy is served before a pass counts it
-                |_| case.cached,
+                |_| Shows {
+                    ready: false,
+                    value: case.cached.then_some(1),
+                },
             )
             .await;
         seen.push(
@@ -3228,7 +3290,7 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
                 .await,
         );
         behind
-            .settled(side, "the cut pass", |s| s["passesSeen"] == 1, counted)
+            .settled(side, "the cut pass", |s| s["passesSeen"] == 1, passed)
             .await;
         // a restored flag set source moves it at its first pass here (README)
         let mut fields = HUNG.to_vec();
@@ -3238,7 +3300,7 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
         seen.push(behind.seen(side, &fields).await);
         behind.proxy.set(Fault::None);
         behind
-            .settled(side, "the next pass", |s| s["passesSeen"] == 2, counted)
+            .settled(side, "the next pass", |s| s["passesSeen"] == 2, passed)
             .await;
         seen.push(behind.seen(side, &fields).await);
     } else {
@@ -3247,7 +3309,7 @@ async fn under_fault(behind: &mut Behind, side: &Side, case: &StoreCase) -> Vec<
                 side,
                 "the first pass",
                 |s| s["passes"] == 1 || s["failures"] == 1,
-                counted,
+                passed,
             )
             .await;
         seen.push(behind.seen(side, SETTLED).await);
@@ -3533,15 +3595,27 @@ async fn both_relays_count_a_read_past_its_bound_and_apply_its_late_answer() {
         behind.proxy.set(Fault::Hang(marker));
         let changed = BLOCK_FLAGS.replace("variation: a", "variation: b");
         put(&behind.admin, "flags.yaml", &changed).await;
+        // the pass counts the read as slow before what it keeps of the object is listed
         behind
-            .until(&side, "the slow read", |s| s["slowReads"] == 1)
+            .settled(
+                &side,
+                "the slow read",
+                |s| s["slowReads"] == 1 && s["invalidCount"] == 1,
+                |_| SERVES_A,
+            )
             .await;
         let slow = behind.seen(&side, FIELDS).await;
         behind.proxy.set(Fault::None);
         behind
-            .until(&side, "the late answer", |s| {
-                s["slowReads"].is_null() && s["invalidCount"] == 0 && s["generation"] == 2
-            })
+            .settled(
+                &side,
+                "the late answer",
+                |s| s["slowReads"].is_null() && s["invalidCount"] == 0 && s["generation"] == 2,
+                |_| Shows {
+                    ready: true,
+                    value: Some(2),
+                },
+            )
             .await;
         let late = behind.seen(&side, FIELDS).await;
         behind.halt(&side);
@@ -3575,7 +3649,7 @@ async fn both_relays_keep_the_date_of_a_named_object_that_is_not_described() {
         std::fs::write(&file, text).unwrap();
         behind.run(&side);
         behind
-            .until(&side, "the first run", |s| s["flagSets"] == 1)
+            .settled(&side, "the first run", |s| s["flagSets"] == 1, |_| SERVES_A)
             .await;
         let url = format!("http://127.0.0.1:{}/v1/flag/configuration", side.api);
         let http = behind.http.clone();
@@ -3635,7 +3709,7 @@ async fn both_relays_are_ready_at_once_with_a_restored_source_whose_first_pass_f
         let side = behind.side(dir.path(), go, &format!("startTimeout: 10m\n{ONE_SOURCE}"));
         behind.run(&side);
         behind
-            .until(&side, "the first run", |s| s["flagSets"] == 1)
+            .settled(&side, "the first run", |s| s["flagSets"] == 1, |_| SERVES_A)
             .await;
         behind.halt(&side);
         behind.proxy.set(Fault::Refuse("/diff"));
@@ -3680,7 +3754,7 @@ async fn both_relays_read_the_whole_connection_of_a_source_with_no_prefix() {
         let side = behind.side(dir.path(), go, "flagSets: {sources: [{connection: s}]}\n");
         behind.run(&side);
         behind
-            .until(&side, "the first run", |s| s["flagSets"] == 1)
+            .settled(&side, "the first run", |s| s["flagSets"] == 1, |_| SERVES_A)
             .await;
         // the flag file is read as a set file too, and is none
         answers.push(behind.seen(&side, &["flagSets", "invalidCount"]).await);
@@ -3772,7 +3846,15 @@ async fn both_relays_ask_the_same_of_named_keys_and_count_the_same() {
             let side = behind.side(dir.path(), go, &places);
             behind.run(&side);
             behind
-                .until(&side, case.name, |s| s["passes"] == 1 || s["failures"] == 1)
+                .settled(
+                    &side,
+                    case.name,
+                    |s| s["passes"] == 1 || s["failures"] == 1,
+                    |s| Shows {
+                        ready: true,
+                        value: (s["flags"].as_u64() > Some(0)).then_some(1),
+                    },
+                )
                 .await;
             let seen = behind
                 .seen(
@@ -3844,8 +3926,11 @@ async fn both_relays_count_a_slow_read_of_a_source_added_by_a_reload() {
             let pid = behind.rig.child.as_ref().unwrap().id().to_string();
             Command::new("kill").args(["-HUP", &pid]).status().unwrap();
         }
+        // the pass counts the read as slow before the file is listed
         behind
-            .until(&side, "the slow read", |s| s["slowReads"] == 1)
+            .until(&side, "the slow read", |s| {
+                s["slowReads"] == 1 && s["invalidCount"] == 1
+            })
             .await;
         let sources = behind.sources(&side).await;
         answers.push((sources["slowReads"].clone(), sources["invalid"].clone()));
@@ -3887,9 +3972,12 @@ async fn both_relays_take_a_prefix_for_a_folder() {
         behind.run(&side);
         behind
             // one pass for the source and one for the block
-            .until(&side, "the first passes", |s| {
-                s["passes"].as_u64().unwrap_or_default() >= 2
-            })
+            .settled(
+                &side,
+                "the first passes",
+                |s| s["passes"].as_u64().unwrap_or_default() >= 2,
+                |_| SERVES_A,
+            )
             .await;
         let fields = ["flagSets", "flags", "invalidCount", "incompleteSources"];
         answers.push(behind.seen(&side, &fields).await);

@@ -369,23 +369,53 @@ impl ValkeyStore {
         conn: &ValkeyConnection,
         options: &GlideOptions,
     ) -> Result<(), ValkeyBuildError> {
+        let first = Self::faults(name, conn, options).into_iter().next();
+        first.map_or(Ok(()), Err)
+    }
+
+    /// Every refusal of [`ValkeyStore::rules`], whose answer is the first: a check tells them all.
+    ///
+    /// ```
+    /// use semaffore_config::{Bootstrap, Connection};
+    /// use semaffore_valkey::{GlideOptions, ValkeyStore};
+    ///
+    /// let bootstrap = Bootstrap::from_yaml_with(
+    ///     "version: 2\nconnections:\n  one: {type: file, path: .}\n  two: {type: valkey, addresses: [localhost:1]}\nflags: {sources: [{connection: one, key: a.yaml}]}\n",
+    ///     &Default::default(),
+    /// )?;
+    /// let Some(Connection::Valkey(connection)) = bootstrap.connections.get("two") else {
+    ///     return Err("no valkey connection".into());
+    /// };
+    /// assert!(ValkeyStore::faults("two", connection, &GlideOptions::default()).is_empty());
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn faults(
+        name: &str,
+        conn: &ValkeyConnection,
+        options: &GlideOptions,
+    ) -> Vec<ValkeyBuildError> {
+        let mut faults = Vec::new();
         if conn.sentinel.is_some() {
-            return Err(ValkeyBuildError::NotSupported(name.to_owned(), "sentinel"));
+            faults.push(ValkeyBuildError::NotSupported(name.to_owned(), "sentinel"));
         }
         if options.cluster && options.read_only_endpoint {
-            return Err(ValkeyBuildError::NotSupported(
+            faults.push(ValkeyBuildError::NotSupported(
                 name.to_owned(),
                 "a read-only endpoint in cluster mode (the cluster client reads replicas through readFrom)",
             ));
         }
-        Self::refuse_server_name(name, conn)?;
+        faults.extend(Self::refuse_server_name(name, conn).err());
         if conn.addresses.is_empty() {
-            return Err(ValkeyBuildError::NoAddress(name.to_owned()));
+            faults.push(ValkeyBuildError::NoAddress(name.to_owned()));
         }
-        for address in &conn.addresses {
-            split_address(name, address)?;
-        }
-        Ok(())
+        // one address that does not read says it for all: the text names no address
+        faults.extend(
+            conn.addresses
+                .iter()
+                .find_map(|address| split_address(name, address).err()),
+        );
+        faults
     }
 
     /// Make the store of a connection with the deployment settings of `options`. The connection is made lazily: a

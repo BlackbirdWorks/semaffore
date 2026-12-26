@@ -542,7 +542,10 @@ impl Segments {
         if let Some(every) = watch.plan.snapshots {
             let unloaded = now >= watch.retry_next
                 && self.used_snapshots().any(|(_, snap)| {
-                    snap.spec.connection == connection && !snap.loaded.load(Ordering::Acquire)
+                    // one in an unsupported format is not pulled, so no sooner tick would load it
+                    snap.spec.connection == connection
+                        && !snap.loaded.load(Ordering::Acquire)
+                        && !snap.unsupported.load(Ordering::Acquire)
                 });
             if now >= watch.snap_next || unloaded {
                 due.snapshots = true;
