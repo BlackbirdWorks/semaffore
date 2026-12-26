@@ -1295,21 +1295,6 @@ impl Gather {
         slots.cut.is_some()
     }
 
-    /// The restored flag set `id` serves `state` from now on; none when nothing of its copy is left.
-    pub(crate) fn narrow_ghost(&self, id: &str, state: Option<FlagSetState>) {
-        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let Some(at) = slots.ghosts.iter().position(|ghost| ghost.id == id) else {
-            return;
-        };
-        if let (Some(state), Some(ghost)) = (state, slots.ghosts.get_mut(at)) {
-            ghost.entry.state = Some(state);
-        } else {
-            slots.ghosts.remove(at);
-        }
-        self.serve(&mut slots, None, None, |_, _, _| {});
-        drop(slots);
-    }
-
     /// What a removed place served that the place `key` is to cover.
     pub(crate) fn held_for(&self, key: &LaneKey) -> Vec<(Arc<LaneEntry>, Option<jiff::Timestamp>)> {
         let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);

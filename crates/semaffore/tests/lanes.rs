@@ -8680,10 +8680,10 @@ async fn a_cut_block_that_names_a_key_stays_cut_while_the_store_does_not_answer(
     rig.stopped().await;
 }
 
-/// A copy that was saved while `prefix: team` also took `team-secret/`: once the flag set file is read, what is of
-/// another folder is not served, also while the folder is not listed yet.
+/// The prefix of the flag set file is a shorter start of the one the copy was read from: the copy is served until the
+/// new folder is listed, as semaphore.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_restored_set_drops_the_files_beside_its_folder_before_the_folder_is_listed() {
+async fn a_restored_set_serves_its_copy_while_its_shortened_folder_cannot_be_listed() {
     let object = |key: &str, text: &str| ObjectRecord {
         connection: "c0".to_owned(),
         key: key.to_owned(),
@@ -8696,12 +8696,10 @@ async fn a_restored_set_drops_the_files_beside_its_folder_before_the_folder_is_l
         connection: "c0".to_owned(),
         id: set_id(Some(("c0", "sets/x.yaml"))),
         api_keys: Vec::new(),
-        objects: vec![
-            object("team/a.yaml", ONE),
-            object("team-secret/b.yaml", &ONE.replace("one:", "other:")),
-        ],
+        objects: vec![object("team-v2/a.yaml", ONE)],
         modified: None,
         definition: None,
+        source: Some("sets/".to_owned()),
     };
     let cache = Saved {
         names: watch::channel(Vec::new()).0,
@@ -8714,54 +8712,6 @@ async fn a_restored_set_drops_the_files_beside_its_folder_before_the_folder_is_l
     rig.status.bootstrapped();
     a.parked().await;
     assert_eq!(rig.serves("x"), Some(1));
-    rig.stopped().await;
-}
-
-/// The copy is narrowed only while it is what is served: a later edit of the flag set file, after a pass built the set
-/// from the store (not wholly: one file cannot be read), does not put the older copy back.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_set_that_a_pass_built_is_not_narrowed_back_to_its_restored_copy() {
-    let object = |key: &str| ObjectRecord {
-        connection: "c0".to_owned(),
-        key: key.to_owned(),
-        body: Arc::from(ONE.as_bytes()),
-        modified: None,
-        segments: false,
-    };
-    let record = SetRecord {
-        name: "x".to_owned(),
-        connection: "c0".to_owned(),
-        id: set_id(Some(("c0", "sets/x.yaml"))),
-        api_keys: Vec::new(),
-        objects: vec![object("team-v2/a.yaml"), object("team-v2/b.yaml")],
-        modified: None,
-        definition: None,
-    };
-    let cache = Saved {
-        names: watch::channel(Vec::new()).0,
-        records: watch::channel(Vec::new()).0,
-        restores: vec![Arc::new(record)],
-    };
-    let a = Double::new("name: x\npublic: true\nflags:\n  - prefix: team-v2\n", ONE);
-    a.put("team-v2/a.yaml", TWO);
-    a.put("team-v2/b.yaml", ONE);
-    a.unreadable
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push("team-v2/b.yaml");
-    let rig = Rig::start_from(&[Arc::clone(&a)], &[0], Some(Box::new(cache)), None);
-    rig.status.bootstrapped();
-    rig.passes(1).await;
-    assert_eq!(rig.serves("x"), Some(2), "built");
-
-    a.put(
-        "sets/x.yaml",
-        "name: x\npublic: true\nflags:\n  - prefix: team\n",
-    );
-    *a.denied.lock().unwrap_or_else(PoisonError::into_inner) = Some("team/");
-    rig.schedule.tick();
-    rig.passes(2).await;
-    assert_eq!(rig.serves("x"), Some(2), "after the edit");
     rig.stopped().await;
 }
 

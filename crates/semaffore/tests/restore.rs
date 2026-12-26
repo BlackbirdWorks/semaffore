@@ -294,7 +294,9 @@ async fn look(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Looked {
     let source_down = lock(&files.down)
         .iter()
         .any(|down| [ROOT, PANICS, "one/", "two/"].contains(down))
-        || files.apart.load(Ordering::Relaxed);
+        || files.apart.load(Ordering::Relaxed)
+        // a place whose only file cannot be read, with no copy of its own, is not read either
+        || !lock(&files.fails).is_empty();
     let looked = tokio::time::timeout(
         scaled(GUARD),
         seen.wait_for(|passes| *passes >= want && (source_down || status.flag_sources_read())),

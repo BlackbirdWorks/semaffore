@@ -496,7 +496,6 @@ impl Loader {
         if let Some(report) = self.keep_published(failures).await {
             return report;
         }
-        self.narrow_restored(&defs).await;
         self.forget_keyed(&defs);
         self.public_names = self.public_names_of(&defs).await;
         self.forget_places(self.places_of(&defs));
