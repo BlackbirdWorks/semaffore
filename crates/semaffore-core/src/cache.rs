@@ -181,19 +181,28 @@ impl Backoff {
     }
 }
 
-/// Does `saved` accept a request for a flag set, by an API key or without one, that `now` does not?
-fn holds_removed_key(saved: &[Arc<SetRecord>], now: &[Arc<SetRecord>]) -> bool {
+/// The served flag sets by their ids.
+fn by_id(now: &[Arc<SetRecord>]) -> HashMap<&str, &Arc<SetRecord>> {
     let mut by_id = HashMap::with_capacity(now.len());
     for set in now {
         by_id.entry(set.id.as_str()).or_insert(set);
     }
-    saved.iter().any(|old| {
-        let kept = by_id.get(old.id.as_str());
-        // no keys: the flag set is public
-        let closed = old.api_keys.is_empty() && kept.is_none_or(|set| !set.api_keys.is_empty());
-        let keys: HashSet<&ApiKey> = kept.iter().flat_map(|set| &set.api_keys).collect();
-        closed || old.api_keys.iter().any(|key| !keys.contains(key))
-    })
+    by_id
+}
+
+/// Does the saved flag set `old` accept a request, by an API key or without one, that the served sets do not?
+fn accepts_refused(old: &SetRecord, now: &HashMap<&str, &Arc<SetRecord>>) -> bool {
+    let kept = now.get(old.id.as_str());
+    // no keys: the flag set is public
+    let closed = old.api_keys.is_empty() && kept.is_none_or(|set| !set.api_keys.is_empty());
+    let keys: HashSet<&ApiKey> = kept.iter().flat_map(|set| &set.api_keys).collect();
+    closed || old.api_keys.iter().any(|key| !keys.contains(key))
+}
+
+/// Does `saved` accept a request for a flag set that `now` does not?
+fn holds_removed_key(saved: &[Arc<SetRecord>], now: &[Arc<SetRecord>]) -> bool {
+    let now = by_id(now);
+    saved.iter().any(|old| accepts_refused(old, &now))
 }
 
 /// One save; a panic is told and is a failed save, so that the writer goes on, as every background task.
@@ -252,10 +261,13 @@ async fn run_writer(
         published.mark_unchanged();
         passes.mark_unchanged();
         // before the served sets are read: a reload is sent before the lanes follow it
-        if let Some(places) = &mut reload
-            && places.has_changed().unwrap_or(false)
-        {
-            follow_block(&mut refused, &places.borrow_and_update());
+        if let Some(places) = &mut reload {
+            // asked of the borrowed value: the receiver's own `has_changed` is an error once the sender is gone, also
+            // while a reload is unseen
+            let places = places.borrow_and_update();
+            if places.has_changed() {
+                follow_block(&mut refused, &places);
+            }
         }
         // The invariant: the copy accepts no API key that the running relay refuses. So it is made of the served flag
         // sets and of the refused copy of the flag set `default` (below), and of nothing else: that copy is under the
@@ -293,7 +305,8 @@ async fn run_writer(
                 // goes rather than stays
                 if hopeless && holds_removed_key(&saved, &now) {
                     let mut kept = saved.clone();
-                    kept.retain(|old| !holds_removed_key(std::slice::from_ref(old), &now));
+                    let served = by_id(&now);
+                    kept.retain(|old| !accepts_refused(old, &served));
                     if guarded_save(&mut *cache, &kept).await {
                         saved = kept;
                     } else {
