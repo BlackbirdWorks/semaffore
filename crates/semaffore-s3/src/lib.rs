@@ -25,6 +25,7 @@ use std::time::SystemTime;
 use aws_config::BehaviorVersion;
 use aws_config::retry::RetryConfig;
 use aws_config::timeout::TimeoutConfig;
+use aws_runtime::retries::classifiers::AwsErrorCodeClassifier;
 use aws_sdk_s3::config::interceptors::{
     BeforeTransmitInterceptorContextRef, FinalizerInterceptorContextRef,
 };
@@ -33,6 +34,7 @@ use aws_sdk_s3::config::{
     ResponseChecksumValidation, RuntimeComponents,
 };
 use aws_sdk_s3::error::{BoxError, ProvideErrorMetadata, SdkError};
+use aws_sdk_sts::operation::assume_role_with_web_identity::AssumeRoleWithWebIdentityError;
 use aws_smithy_types::config_bag::{Storable, StoreReplace};
 use http::Uri;
 use semaffore_config::{ChecksumMode, CredentialsKind, S3Connection};
@@ -530,9 +532,17 @@ impl S3Source {
                     .clone()
                     .unwrap_or_else(|| "semaffore".to_owned());
                 let config = client_config(base, block.sts_endpoint.as_deref());
+                // as the Go provider: the token service may not yet know the key that signed a new token
+                let config = aws_sdk_sts::config::Builder::from(&config)
+                    .retry_classifier(
+                        AwsErrorCodeClassifier::<AssumeRoleWithWebIdentityError>::builder()
+                            .transient_errors(vec!["InvalidIdentityToken"])
+                            .build(),
+                    )
+                    .build();
                 Ok(Some(aws_sdk_s3::config::SharedCredentialsProvider::new(
                     WebIdentity {
-                        sts: aws_sdk_sts::Client::new(&config),
+                        sts: aws_sdk_sts::Client::from_conf(config),
                         role,
                         token_file: file.into(),
                         session,
@@ -816,7 +826,8 @@ fn listing_error<E: ProvideErrorMetadata>(err: &S3Error<E>) -> SourceError {
 fn kind<E, R>(err: &SdkError<E, R>) -> SourceError {
     SourceError::failed(match err {
         SdkError::TimeoutError(_) => "timeout",
-        // the read timeout and the attempt timeout have the same length: the first ends as a failed dispatch
+        // the read timeout and the attempt timeout have the same length: the first ends as a failed dispatch. A connect
+        // timeout (`timeouts.connect`) ends the same way and is told the same way, as semaphore does
         SdkError::DispatchFailure(failure) if failure.is_timeout() => "timeout",
         SdkError::DispatchFailure(_) => "connect",
         SdkError::ConstructionFailure(_) => "request",
@@ -835,6 +846,8 @@ fn client_config(base: &SdkConfig, endpoint: Option<&str>) -> SdkConfig {
     let mut builder = base.to_builder();
     builder.set_endpoint_url(endpoint.filter(|e| !e.is_empty()).map(str::to_owned));
     builder.set_service_config(None::<NoServiceConfig>);
+    builder.set_use_fips(None);
+    builder.set_use_dual_stack(None);
     builder.build()
 }
 

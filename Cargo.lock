@@ -3673,6 +3673,7 @@ version = "0.1.0"
 dependencies = [
  "aws-config",
  "aws-credential-types",
+ "aws-runtime",
  "aws-sdk-s3",
  "aws-sdk-sts",
  "aws-smithy-types",
