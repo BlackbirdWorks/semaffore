@@ -90,3 +90,72 @@ fn an_option_with_a_setting_of_its_own_is_refused() {
         );
     }
 }
+
+#[test]
+fn an_unknown_key_of_the_client_block_is_refused() {
+    struct Case {
+        name: &'static str,
+        block: &'static str,
+        /// The end of the refusal; `None` for a block that loads.
+        want: Option<&'static str>,
+    }
+    let cases = [
+        Case {
+            name: "a misspelt option",
+            block: "maxFlushDeley: '{marker}'",
+            want: Some(
+                "client.maxFlushDeley: unknown key; the nearest names are maxFlushDelay, alwaysRESP2, azFromInfo",
+            ),
+        },
+        Case {
+            name: "a misspelt option of the dialer",
+            block: "Dialer: {KeepAlve: '{marker}'}",
+            want: Some(
+                "client.Dialer.KeepAlve: unknown key; the nearest names are keepAlive, resolver, keepAliveConfig",
+            ),
+        },
+        Case {
+            name: "a value written into the name",
+            block: "maxFlushDelay:{marker}",
+            want: Some(
+                "client.maxFlushDelay: unknown key; the nearest names are maxFlushDelay, alwaysRESP2, cacheSizeEachConn",
+            ),
+        },
+        Case {
+            name: "an option that YAML cannot carry",
+            block: "dialFn: '{marker}'",
+            want: Some("client.dialFn: cannot be set from YAML (func)"),
+        },
+        Case {
+            name: "options that valkey-go has, under both spellings",
+            block: "MaxFlushDelay: 1ms, clientName: a, dialer: {KeepAlive: 5s, keepAliveConfig: {Idle: 5s}}",
+            want: None,
+        },
+    ];
+    let marker = base64::engine::general_purpose::STANDARD
+        .decode(MARKER_B64)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default();
+    for case in cases {
+        let block = case.block.replace("{marker}", &marker);
+        let text = format!(
+            "version: 2\nconnections:\n  v: {{type: valkey, addresses: ['h:1'], client: {{{block}}}}}\n  f: {{type: file, path: .}}\nflagSets:\n  sources:\n    - {{connection: f, prefix: src/}}\n"
+        );
+        let told = Bootstrap::from_yaml_with(&text, &Overrides::default())
+            .err()
+            .map(|error| error.to_string());
+        match case.want {
+            Some(want) => assert_eq!(
+                told.as_ref().map(|told| (
+                    told.ends_with(&format!("connections.v.{want}")),
+                    told.contains(&marker)
+                )),
+                Some((true, false)),
+                "{}: {told:?}",
+                case.name
+            ),
+            None => assert_eq!(told, None, "{}", case.name),
+        }
+    }
+}
