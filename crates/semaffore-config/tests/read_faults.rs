@@ -52,6 +52,74 @@ fn the_repeated_keys_of_a_file_are_cut_at_twenty() {
     assert_eq!(faults, want);
 }
 
+/// A check keeps the lines of so many repeated keys and only counts the rest, so a repeat past them is counted and
+/// not told by its line, whatever stands above it.
+#[test]
+fn the_repeated_keys_past_the_kept_ones_are_only_counted() {
+    const KEPT: usize = 10_000;
+    let cases = [
+        Case {
+            name: "every repeat is counted",
+            told: Flags::read_each(&format!("a:\n{}", "  disable: true\n".repeat(KEPT + 31))).1,
+            last: "10010 more faults are not told",
+        },
+        Case {
+            name: "a repeat past the kept ones has no line",
+            told: Flags::read_each(&format!(
+                "a:\n  extra:\n{}c:\n{}",
+                "    x: 1\n".repeat(KEPT + 1),
+                "  disable: true\n".repeat(3),
+            ))
+            .1,
+            last: "2 more faults are not told",
+        },
+    ];
+    for case in cases {
+        assert_eq!(
+            case.told.last().map(String::as_str),
+            Some(case.last),
+            "{}: {} lines",
+            case.name,
+            case.told.len()
+        );
+    }
+}
+
+/// A flag whose name has a dot is not taken for the ignored key that would be written the same.
+#[test]
+fn a_dotted_flag_name_is_not_an_ignored_key() {
+    let text = format!(
+        "a:\n  extra:\n{}a.extra:\n  disable: true\n  disable: true\n",
+        "    x: 1\n".repeat(21)
+    );
+    let line = "a.extra.disable: the key is written twice at line 26";
+    assert_eq!(Flags::read_each(&text).1, [line]);
+}
+
+/// A refused role does not hide two readable listeners of one role.
+#[test]
+fn a_refused_role_leaves_the_layout_of_the_other_listeners_judged() {
+    let listeners = |rest: &str| {
+        let text = format!(
+            "version: 2\nserver:\n  listeners:\n    - {{role: x, address: \":1\"}}\n{rest}"
+        );
+        let rules = Bootstrap::check_rules(&text, &Overrides::default()).rules;
+        rules
+            .into_iter()
+            .filter(|rule| rule.contains("the relay serves one"))
+            .collect::<Vec<_>>()
+    };
+    let one = "    - {role: api, address: \":2\"}\n";
+    assert_eq!(listeners(one), Vec::<String>::new());
+    let two = format!("{one}    - {{role: api, address: \":3\"}}\n");
+    assert_eq!(
+        listeners(&two),
+        [
+            "server.listeners[2].role: invalid value: the relay serves one api listener, server.listeners[1] is one"
+        ]
+    );
+}
+
 /// A value that does not decode hides only the rules that depend on it, not every rule of the mapping it is in.
 #[test]
 fn a_refused_value_hides_only_the_rules_that_depend_on_it() {
@@ -216,4 +284,49 @@ fn a_value_refused_below_a_merge_key_is_named_without_it() {
     let flags = "f: &f\n  variations: {a: 1}\n  defaultRule: [a]\ng:\n  <<: *f\nh:\n  <<: [*f]\n";
     let (_, _, lost) = Flags::read_each(flags);
     assert_eq!(lost, ["f.defaultRule", "g.defaultRule", "h.defaultRule"]);
+}
+
+/// A repeat below a key that no reader has refuses nothing: it takes no place of the twenty, and the repeats that are
+/// past them are counted.
+#[test]
+fn repeated_keys_below_an_ignored_key_are_not_counted() {
+    let ignored = "    x: 1\n".repeat(25);
+    let kept = "  variations: {on1: true}\n".repeat(23);
+    let cases = [
+        Case {
+            name: "a flag file",
+            told: Flags::read_each(&format!(
+                "a:\n  extra:\n{ignored}  defaultRule: {{variation: on1}}\nc:\n{kept}"
+            ))
+            .1,
+            last: "2 more faults are not told",
+        },
+        Case {
+            name: "a segments file",
+            told: SegmentsDocument::read_faults(&format!(
+                "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - name: a\n    members: [u]\n    extra:\n{}  - name: b\n{}",
+                "      x: 1\n".repeat(25),
+                "    members: [u]\n".repeat(23),
+            )),
+            last: "2 more faults are not told",
+        },
+        Case {
+            name: "a segments file, below a key of the file itself",
+            told: SegmentsDocument::read_faults(&format!(
+                "apiVersion: semaphore/v1\nkind: Segments\nextra:\n{}segments:\n  - name: b\n{}",
+                "  x: 1\n".repeat(25),
+                "    members: [u]\n".repeat(23),
+            )),
+            last: "2 more faults are not told",
+        },
+    ];
+    for case in cases {
+        assert_eq!(case.told.len(), 21, "{}: {:?}", case.name, case.told);
+        assert_eq!(
+            case.told.last().map(String::as_str),
+            Some(case.last),
+            "{}",
+            case.name
+        );
+    }
 }

@@ -322,7 +322,7 @@ mod rows {
                 let seen = String::from_utf8_lossy(&seen);
                 assert!(
                     seen.starts_with(&format!("HTTP/1.1 {status} ")),
-                    "{path}: {seen}"
+                    "{path} {framing:?}: {seen}"
                 );
                 for header in [
                     "connection: close",
@@ -331,10 +331,10 @@ mod rows {
                 ] {
                     assert!(
                         seen.contains(&format!("\r\n{header}\r\n")),
-                        "{path}: {seen}"
+                        "{path} {framing:?}: {seen}"
                     );
                 }
-                assert!(seen.ends_with(&body), "{path}: {seen}");
+                assert!(seen.ends_with(&body), "{path} {framing:?}: {seen}");
             }
         }
         stop(server).await;

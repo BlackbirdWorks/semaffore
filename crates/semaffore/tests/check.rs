@@ -2698,6 +2698,7 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  control: {type: file, path: .}\n  s: {type: s3, bucket: b, region: r, credentials: {type: [1], roleArn: [1], sessionName: [1], externalId: {}}}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nserver:\n  listeners:\n    - {name: [1], address: nope, maxConnections: -1}\n",
         )],
         want: &[
+            "warning: bootstrap.yaml: not checked: server.listeners[0].address: the address is not bound",
             "error: bootstrap.yaml: bootstrap file: server.listeners[0].address: invalid value: expected host:port such as :1031 (line 10)",
             "error: bootstrap.yaml: bootstrap file: yaml: connections.s: invalid value, expected a string at line 4 column 6 (connections.s.credentials.roleArn, line 4)",
             "error: bootstrap.yaml: bootstrap file: yaml: connections.s: invalid value, expected a string at line 4 column 6 (connections.s.credentials.sessionName, line 4)",
@@ -2750,6 +2751,7 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  control: {type: file, path: .}\n  s: {type: s3, bucket: b, region: r, credentials: {type: chain, roleArn: [MARKER]}}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nauth: {adminKeys: [{fromEnv: [MARKER], fromFile: x}]}\nserver:\n  listeners:\n    - {name: a, address: ':1', protocols: [http1], tls: {keyFile: [MARKER]}}\n",
         )],
         want: &[
+            "warning: bootstrap.yaml: not checked: server.listeners[0].address: the address is not bound",
             "error: bootstrap.yaml: auth.adminKeys[0]: a secret takes exactly one of fromEnv, fromEnvB64, fromFile (line 8)",
             "error: bootstrap.yaml: bootstrap file: connections.s.credentials.roleArn: key not allowed here: not valid for Type \"chain\" (line 4)",
             "error: bootstrap.yaml: bootstrap file: yaml: auth.adminKeys[0]: data did not match any variant of untagged enum AdminKey at line 8 column 20 (auth.adminKeys[0].fromEnv, line 8)",
@@ -2922,7 +2924,6 @@ const WHOLE_CASES: &[Whole] = &[
             ),
         ],
         want: &[
-            "error: control/flagsets/a.yaml: flags: each entry sets exactly one of key and prefix",
             "error: control/flagsets/a.yaml: line 3: flags[0]: a key or prefix must not hold a . or .. element",
             "error: control/flagsets/a.yaml: line 3: flags[0]: a key or prefix must not start with a slash",
             "error: control/flagsets/a.yaml: line 3: flags[0]: each entry sets exactly one of key and prefix",
@@ -2962,6 +2963,7 @@ const WHOLE_CASES: &[Whole] = &[
             "error: bootstrap.yaml: connections.seg.addresses[0]: invalid value: expected host:port (line 5)",
             "warning: bootstrap.yaml: not checked: connections.seg.password: the secret is not resolved",
             "warning: bootstrap.yaml: not checked: connections.seg: the store is not dialled",
+            "warning: bootstrap.yaml: connections.seg: valkey password is sent without TLS",
             "warning: bootstrap: no flag set file was found under flagSets.sources",
         ],
     },
@@ -2988,6 +2990,7 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nnotifiers: [x]\nserver:\n  frob: MARKER\n  unixSocketPath: /x\n  configSync: {minInterval: 1ms}\n  listeners:\n    - {name: api, address: nope, protocols: [h2c, h2], extra: 1}\n",
         )],
         want: &[
+            "warning: bootstrap.yaml: not checked: server.listeners[0].address: the address is not bound",
             "error: bootstrap.yaml: bootstrap file: server.listeners[0].address: invalid value: expected host:port such as :1031 (line 13)",
             "error: bootstrap.yaml: bootstrap file: yaml: server.listeners[0]: unknown field `extra`, expected one of `tls`, `name`, `address`, `role`, `protocols`, `maxConnections` at line 13 column 56",
             "error: bootstrap.yaml: bootstrap file: yaml: server: unknown field `frob`, expected one of `inProcessEvaluation`, `streams`, `ofrepEventStream`, `validateFlags`, `collector`, `unixSocketPath`, `unixSocketMode`, `listeners`, `shutdown`, `ops`, `evaluation`, `configSync`, `allowContextDateTime`, `versionHeader`, `hideBanner` at line 9 column 3",
@@ -3095,7 +3098,6 @@ const WHOLE_CASES: &[Whole] = &[
             "error: bootstrap.yaml: bootstrap file: connections.Bad_Name: name does not match ^[a-z][a-z0-9-]{0,62}$ (line 3)",
             "error: bootstrap.yaml: bootstrap file: connections.control.path: the key is written twice at line 4",
             "error: bootstrap.yaml: connections.red.type: redis: not supported by semaffore (line 5)",
-            "warning: bootstrap.yaml: ignored: connections.red.type",
             "warning: bootstrap.yaml: not checked: the files of the folder: the file declares several flag connections (Bad_Name, control); give each its folder with --connection-folder NAME=FOLDER",
         ],
     },
@@ -3274,6 +3276,8 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nobservability:\n  tracing:\n    otlpEndpoint: 'ftp://x'\n    skipPaths: [x, y]\nserver:\n  unixSocketPath: /x\n  unixSocketMode: '0660'\n  listeners:\n    - {name: api, address: ':1', tls: {certFile: a, minVersion: '1.1'}}\n    - {name: ops, role: ops, address: ':2', protocols: [h2c, h2c, h2]}\n",
         )],
         want: &[
+            "warning: bootstrap.yaml: not checked: server.listeners[0].address: the address is not bound",
+            "warning: bootstrap.yaml: not checked: server.listeners[1].address: the address is not bound",
             "error: bootstrap.yaml: bootstrap file: observability.tracing.skipPaths[0]: expected a path that starts with /, an entry ending in * is a prefix (line 10)",
             "error: bootstrap.yaml: observability.tracing.otlpEndpoint: expected an http or https URL with a host and no user name or password (line 9)",
             "error: bootstrap.yaml: observability.tracing.skipPaths[1]: expected a path that starts with /, an entry ending in * is a prefix (line 10)",
@@ -3299,8 +3303,6 @@ const WHOLE_CASES: &[Whole] = &[
             "error: bootstrap.yaml: bootstrap file: connections.seg.sentinel (the GLIDE client has no Sentinel discovery; give the endpoint in addresses): not supported by semaffore (line 3)",
             "error: bootstrap.yaml: connections.seg.client.ReplicaOnly (the GLIDE client finds and follows the topology itself): not supported by semaffore (line 8)",
             "error: bootstrap.yaml: connections.seg.client.SelectDB (the GLIDE client finds and follows the topology itself): not supported by semaffore (line 8)",
-            "warning: bootstrap.yaml: ignored: connections.seg.client.ReplicaOnly",
-            "warning: bootstrap.yaml: ignored: connections.seg.client.SelectDB",
             "warning: bootstrap.yaml: not checked: connections.seg: the store is not dialled",
             "warning: bootstrap: no flag set file was found under flagSets.sources",
         ],
@@ -3445,4 +3447,375 @@ fn check_tells_a_scheduled_percentage_rule_only_where_no_refused_share_makes_it(
     let got = ["f", "g", "h", "i"]
         .map(|flag| count(&format!("{flag}.scheduledRollout[0]: invalid percentages")));
     assert_eq!(got, [0, 0, 1, 1], "{}", ran.err);
+}
+
+/// A refused value is told once; no rule judges the value that stands in for it while the file is read on.
+#[test]
+fn check_tells_nothing_of_the_value_that_stands_for_a_refused_one() {
+    struct Case {
+        name: &'static str,
+        added: &'static str,
+        refused: &'static str,
+        absent: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "a database number that does not read, on a cluster",
+            added: "  cache: {type: valkey, addresses: [\"a:1\", \"b:2\"], db: x}\n",
+            refused: "connections.cache.db",
+            absent: "a cluster has no database number",
+        },
+        Case {
+            name: "a tls.enable that does not read, beside a bundle",
+            added: "  cache: {type: valkey, addresses: [\"a:1\"], tls: {enable: x, caBundleFile: ca.pem}}\n",
+            refused: "connections.cache.tls.enable",
+            absent: "tls.enable is false",
+        },
+        Case {
+            name: "a role that does not read, before the api listener",
+            added: "server:\n  listeners:\n    - {name: one, role: x, address: \":1031\"}\n    - {name: two, role: api, address: \":1032\"}\n",
+            refused: "server.listeners[0].role",
+            absent: "api listener",
+        },
+        Case {
+            name: "a role that does not read, before the listener without one",
+            added: "server:\n  listeners:\n    - {name: one, role: x, address: \":1031\"}\n    - {name: two, address: \":1032\"}\n",
+            refused: "server.listeners[0].role",
+            absent: "api listener",
+        },
+    ];
+    for case in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+        let text = if case.added.starts_with("server:") {
+            format!("{BOOTSTRAP}{}", case.added)
+        } else {
+            format!("{connections}{}flagSets:{sets}", case.added)
+        };
+        write(dir.path(), "bootstrap.yaml", &text);
+        let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+        assert_eq!(
+            (
+                ran.err.contains(case.refused),
+                ran.err.contains(case.absent)
+            ),
+            (true, false),
+            "{}: {}",
+            case.name,
+            ran.err
+        );
+    }
+}
+
+/// A set file with neither `apiKeys` nor `public` has one fault, told once.
+#[test]
+fn check_tells_a_set_file_without_keys_once() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write(
+        dir.path(),
+        "flagsets/a.yaml",
+        "flags:\n  - key: flags/a.yaml\n",
+    );
+    write(dir.path(), "flags/a.yaml", FLAG);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let told = ran
+        .err
+        .lines()
+        .filter(|line| line.contains("flag set has no API keys"))
+        .count();
+    assert_eq!((ran.code, told), (Some(1), 1), "{}", ran.err);
+}
+
+/// One folder of several that cannot be read leaves the others unread, and the check says so for each.
+#[test]
+fn check_names_the_folders_it_does_not_read_beside_a_missing_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let text = "version: 2\nconnections:\n  one: {type: file, path: .}\n  two: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: one, prefix: src/}\n    - {connection: two, prefix: src/}\n";
+    write(dir.path(), "bootstrap.yaml", text);
+    write(dir.path(), "there/src/a.yaml", PUBLIC);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[
+        &format!("{root}/bootstrap.yaml"),
+        "--connection-folder",
+        &format!("one={root}/missing"),
+        "--connection-folder",
+        &format!("two={root}/there"),
+    ]);
+    let want = "not checked: the files of the folder of two: another folder cannot be read";
+    assert_eq!(
+        (ran.code, ran.err.contains(want)),
+        (Some(1), true),
+        "{}",
+        ran.err
+    );
+}
+
+/// The warnings the start gives from the file alone are warnings of a check too.
+#[test]
+fn check_warns_of_what_the_start_warns_of() {
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    let text = format!(
+        "{connections}  cache: {{type: valkey, addresses: [\"a:1\"], password: {{fromEnv: PW}}}}\nflagSets:{sets}server:\n  listeners:\n    - {{name: api, address: \":1031\", maxConnections: 5}}\n"
+    );
+    write(dir.path(), "bootstrap.yaml", &text);
+    let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+    let told = [
+        "connections.cache: valkey password is sent without TLS",
+        "maxConnections is set on the only listener",
+    ]
+    .map(|words| ran.err.contains(words));
+    assert_eq!((ran.code, told), (Some(0), [true, true]), "{}", ran.err);
+}
+
+/// A check tells each of these once, and tells all of them.
+#[test]
+fn check_tells_each_rule_of_an_exporter_and_of_a_slash_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    let text = format!(
+        "{connections}  c: {{type: valkey, addresses: [\"a:1\"]}}\nflagSets:{sets}exporters:\n  u: {{kind: valkey, eventType: usage, connection: c, hourlyBuckets: false, dailyBuckets: false, keyPrefix: \"a{{\"}}\n"
+    );
+    write(dir.path(), "bootstrap.yaml", &text);
+    let file = "public: true\nflags:\n  - key: /flags/a.yaml\n";
+    write(dir.path(), "flagsets/a.yaml", file);
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let count = |words: &str| ran.err.lines().filter(|line| line.contains(words)).count();
+    let got = [
+        "hourlyBuckets and dailyBuckets cannot both be false",
+        "keyPrefix must not hold a brace",
+        "must not start with a slash",
+    ]
+    .map(count);
+    assert_eq!(got, [1, 1, 1], "{}", ran.err);
+}
+
+/// A file that loads has its findings told as they come, so each fault of an exporter is noted once at its source.
+#[test]
+fn check_tells_each_fault_of_an_exporter_of_a_loaded_file_once() {
+    let cases = [
+        ("a bad prefix alone", "keyPrefix: \"a{\"", [0, 1]),
+        (
+            "both buckets off",
+            "hourlyBuckets: false, dailyBuckets: false",
+            [1, 0],
+        ),
+        (
+            "both faults",
+            "hourlyBuckets: false, dailyBuckets: false, keyPrefix: \"a{\"",
+            [1, 1],
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    for (name, settings, want) in cases {
+        let text = format!(
+            "{connections}  c: {{type: valkey, addresses: [\"a:1\"]}}\nflagSets:{sets}exporters:\n  u: {{kind: valkey, eventType: usage, connection: c, {settings}}}\n"
+        );
+        write(dir.path(), "bootstrap.yaml", &text);
+        let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+        let count = |words: &str| ran.err.lines().filter(|line| line.contains(words)).count();
+        let got = [
+            "hourlyBuckets and dailyBuckets cannot both be false",
+            "keyPrefix must not hold a brace",
+        ]
+        .map(count);
+        assert_eq!((ran.code, got), (Some(1), want), "{name}: {}", ran.err);
+    }
+}
+
+/// A warning of the start is not told from the value that stands in for a refused one.
+#[test]
+fn check_warns_of_nothing_that_a_refused_value_decides() {
+    const VALKEY: &str = "cache: {type: valkey, addresses: [\"a:1\"], password: {fromEnv: PW}";
+    let cases = [
+        (
+            "a refused tls.enable",
+            format!("{VALKEY}, tls: {{enable: x}}}}"),
+            "{name: api, address: \":1031\"}",
+            [false, false],
+        ),
+        (
+            "a refused tls block",
+            format!("{VALKEY}, tls: 5}}"),
+            "{name: api, address: \":1031\"}",
+            [false, false],
+        ),
+        (
+            "a refused role of the other listener",
+            format!("{VALKEY}}}"),
+            "{name: api, address: \":1031\", maxConnections: 5}\n    - {name: ops, role: opps, address: \":1032\"}",
+            [true, false],
+        ),
+        (
+            "a listener that is not read",
+            format!("{VALKEY}, tls: {{enable: true}}}}"),
+            "{name: api, address: \":1031\", maxConnections: 5}\n    - ops",
+            [false, false],
+        ),
+        (
+            "a refused value elsewhere",
+            format!("{VALKEY}, database: x}}"),
+            "{name: api, address: \":1031\", maxConnections: 5}",
+            [true, true],
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    for (name, connection, listeners, want) in cases {
+        let text = format!(
+            "{connections}  {connection}\nflagSets:{sets}server:\n  listeners:\n    - {listeners}\n"
+        );
+        write(dir.path(), "bootstrap.yaml", &text);
+        let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+        let told = [
+            "valkey password is sent without TLS",
+            "maxConnections is set on the only listener",
+        ]
+        .map(|words| ran.err.contains(words));
+        assert_eq!((ran.code, told), (Some(1), want), "{name}: {}", ran.err);
+    }
+}
+
+/// What a check says of a refused file, or of two entries named alike, names the right place and says it once.
+#[test]
+fn check_names_the_place_the_file_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    let text = format!(
+        "{connections}  v: {{type: valkey, addresses: [\"a:1\"], client: {{Dialer: {{Timeout: 5s}}}}}}\nflagSets:{sets}server:\n  listeners:\n    - ops\n    - {{name: api, address: \":1031\"}}\n"
+    );
+    write(dir.path(), "bootstrap.yaml", &text);
+    let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+    let got = [
+        "server.listeners[1].address: the address is not bound",
+        "ignored: connections.v.client.Dialer",
+        "connections.v.client.Dialer.Timeout",
+    ]
+    .map(|words| ran.err.contains(words));
+    assert_eq!(got, [true, false, true], "{}", ran.err);
+}
+
+/// Every key of one refusal is told as refused, and none of them as ignored too.
+#[test]
+fn check_tells_no_refused_key_as_ignored() {
+    let cases: [(&str, &str, &[&str]); 2] = [
+        (
+            "two refused keys",
+            "{Password: x, Username: y}",
+            &["Password", "Username"],
+        ),
+        (
+            "three refused keys",
+            "{ReplicaOnly: true, Password: x, Dialer: {Timeout: 5s}}",
+            &["ReplicaOnly", "Password", "Dialer"],
+        ),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    for (name, client, keys) in cases {
+        let text = format!(
+            "{connections}  v: {{type: valkey, addresses: [\"a:1\"], client: {client}}}\nflagSets:{sets}"
+        );
+        write(dir.path(), "bootstrap.yaml", &text);
+        let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+        for key in keys {
+            let key = format!("connections.v.client.{key}");
+            let got = [
+                ran.err.contains(&key),
+                ran.err.contains(&format!("ignored: {key}")),
+            ];
+            assert_eq!(got, [true, false], "{name}: {key}: {}", ran.err);
+        }
+    }
+}
+
+/// A flag whose name reads like a place of another finding keeps its own fault.
+#[test]
+fn check_keeps_the_fault_of_a_flag_named_like_a_place() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    let flags = "'line 2[0]: foo': {variations: {a: 1}}\nfoo: {variations: {a: 1}}\n";
+    write(dir.path(), "flags/a.yaml", flags);
+    write(
+        dir.path(),
+        "flagsets/a.yaml",
+        "public: true\nflags:\n  - key: flags/a.yaml\n",
+    );
+    let root = dir.path().to_str().unwrap();
+    let ran = run(&[&format!("{root}/bootstrap.yaml"), root]);
+    let told = ran
+        .err
+        .lines()
+        .filter(|line| line.contains("foo.defaultRule: missing default rule"))
+        .count();
+    assert_eq!(told, 2, "{}", ran.err);
+}
+
+/// A check binds no address and, without a folder, reads no flag file: it says both.
+#[test]
+fn check_says_what_it_neither_binds_nor_reads() {
+    struct Case<'a> {
+        name: &'static str,
+        args: Vec<&'a str>,
+        want: [bool; 2],
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let listener = "server:\n  listeners:\n    - {name: api, address: \":1031\"}\n";
+    write(
+        dir.path(),
+        "bootstrap.yaml",
+        &format!("{BOOTSTRAP}{listener}"),
+    );
+    write(dir.path(), "flagsets/a.yaml", &set(PUBLIC, "flags/a.yaml"));
+    let bootstrap = format!("{}/bootstrap.yaml", dir.path().display());
+    let folder = dir.path().display().to_string();
+    let lines = [
+        "not checked: server.listeners[0].address: the address is not bound",
+        "not checked: the flag files: no folder is given",
+    ];
+    let cases = [
+        Case {
+            name: "the file alone",
+            args: vec![&bootstrap],
+            want: [true, true],
+        },
+        Case {
+            name: "with the folder",
+            args: vec![&bootstrap, &folder],
+            want: [true, false],
+        },
+    ];
+    for case in cases {
+        let ran = run(&case.args);
+        let told = lines.map(|line| ran.err.contains(line));
+        assert_eq!(told, case.want, "{}: {}", case.name, ran.err);
+    }
+}
+
+/// JSON text is read through the same tree as YAML: of a key written twice below a value, the key is not named.
+#[test]
+fn check_names_no_key_below_a_value_of_a_json_flag_file() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "bootstrap.yaml", BOOTSTRAP);
+    write(dir.path(), "flagsets/a.yaml", &set(PUBLIC, "flags/a.yaml"));
+    let file = r#"{"a":{"variations":{"on1":{"member-zz":1,"member-zz":2}},"defaultRule":{"variation":"on1"}}}"#;
+    write(dir.path(), "flags/a.yaml", file);
+    let folder = dir.path().display().to_string();
+    let ran = run(&[&format!("{folder}/bootstrap.yaml"), &folder]);
+    let told =
+        "flags/a.yaml: a.variations.on1: a key there is not allowed: it is written twice at line 1";
+    assert_eq!(
+        (
+            ran.code,
+            ran.err.contains(told),
+            ran.err.contains("member-zz")
+        ),
+        (Some(1), true, false),
+        "{}",
+        ran.err
+    );
 }
