@@ -749,6 +749,20 @@ fn source_name(key: &LaneKey) -> String {
     }
 }
 
+/// semaphore `troubleOf`: the places that a pass could not list and the connections that it could not read, in order.
+/// An entry of a flag set is no place.
+fn trouble_of(report: &PlaceReport) -> Option<String> {
+    let entries = &report.incomplete_entries;
+    let places = report.incomplete.iter();
+    let mut lines: Vec<String> = places
+        .filter(|place| !entries.contains(place))
+        .map(|place| format!("cannot list {}: {}", place.source, place.code))
+        .chain(report.unread_connections.iter().cloned())
+        .collect();
+    lines.sort();
+    Some(lines.join("; ")).filter(|_| !lines.is_empty())
+}
+
 /// What the log told of a pass that did not read everything: the first of what it found.
 fn error_of(report: &PlaceReport) -> String {
     let listing = report.listing_error.clone();
@@ -1767,7 +1781,17 @@ impl Gather {
             let unread = out.report.unread_connections.iter().cloned();
             place.unread_connections.extend(unread);
         }
-        // semaphore `troubleOf`: in order, and a connection that several places read is told once
+        // semaphore `Source.Stats`: the error of the lane that failed last, the later one of equal times
+        let places = slots.order.iter().zip(&slots.outs);
+        place.latest_trouble = places
+            .filter_map(|((key, _), out)| {
+                let trouble = trouble_of(&out.as_ref()?.report)?;
+                let source = slots.sources.get(&source_name(key));
+                Some((source.and_then(|source| source.last_error_at), trouble))
+            })
+            .max_by_key(|(at, _)| *at)
+            .map(|(_, trouble)| trouble);
+        // in order, and a connection that several places read is told once
         place.unread_connections.sort();
         // by the quoted name: each place words the fault of its own read
         let name = |line: &str| line.split_once("\": ").map(|(name, _)| name.to_owned());

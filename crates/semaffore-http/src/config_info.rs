@@ -585,9 +585,12 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
         invalid.insert(at, cut);
         invalid.truncate(MAX_PROBLEMS);
     }
-    let trouble = first
-        .map(|place| format!("cannot list {}: {}", place.source, place.code))
-        // semaphore `troubleOf`: every connection that could not be read, in one error
+    // a merged report names the place that failed last; one of a single loader has the parts only
+    let trouble = report
+        .place
+        .latest_trouble
+        .clone()
+        .or_else(|| first.map(|place| format!("cannot list {}: {}", place.source, place.code)))
         .or_else(|| {
             let unread = &report.place.unread_connections;
             (!unread.is_empty()).then(|| unread.join("; "))

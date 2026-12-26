@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 
 use axum::body::Body;
 use axum::extract::Request;
@@ -18,13 +19,23 @@ use semaffore_core::{
     RestoredLane, SdkMeta, SegmentSetup, SegmentsHandle, SetSource, Status, Store, WriterHints,
     meta_key, set_id,
 };
-use semaffore_eval::{Queries, RuleCost, RuleFailure, RuleKind};
+use semaffore_eval::{Clock, Queries, RuleCost, RuleFailure, RuleKind};
 use semaffore_http::{AppState, Settings, ops_router};
 use semaffore_testhelpers::{FixedClock, ManualTicker, MemoryStore};
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
 const KEY: &str = "aW5mby10ZXN0LWtleS1vbmU=";
+
+/// A clock that is one second further at each reading.
+struct SteppingClock(AtomicI64);
+
+impl Clock for SteppingClock {
+    fn now(&self) -> jiff::Timestamp {
+        let second = self.0.fetch_add(1, Ordering::Relaxed);
+        jiff::Timestamp::from_second(second).expect("timestamp")
+    }
+}
 
 fn state() -> AppState {
     let status = Arc::new(Status::new());
@@ -508,31 +519,73 @@ async fn each_source_is_told_with_its_passes_and_each_flag_set_with_its_file() {
     assert_eq!(info["config"]["flagSets"][0]["file"], json!("s/a/1.yaml"));
 }
 
-/// semaphore `troubleOf`: a connection that could not be read is the error of the flag sources, as of its place. Two
-/// places that name it say it once.
+/// semaphore `Source.Stats` and `troubleOf`: the error of the flag sources is that of the place that failed last (of
+/// equal times the later one), with everything that place could not list or read, in order.
 #[tokio::test]
-async fn a_connection_that_cannot_be_read_is_the_last_error_of_the_flag_sources() {
-    let state = state();
-    let gather = gather(&state, &["a/", "b/"]).with_clock(Some(Arc::new(FixedClock::epoch())));
-    for (prefix, detail) in [("a/", "down"), ("b/", "reset")] {
-        let mut failed = answer(Vec::new());
-        failed.report.unread_connections = vec![format!(
-            "cannot read the connection \"s\": the store could not be read now ({detail})"
-        )];
-        gather.publish(&place(prefix), failed);
+async fn the_last_error_of_the_flag_sources_is_all_that_the_last_failed_place_lacks() {
+    /// What one pass of a place lacks: a source it cannot list, a connection it cannot read.
+    type Pass = (&'static str, bool, Option<&'static str>);
+    struct Case {
+        name: &'static str,
+        passes: &'static [Pass],
+        want: &'static str,
     }
+    let cases = [
+        Case {
+            name: "two places name one connection: told once",
+            passes: &[("a/", false, Some("down")), ("b/", false, Some("reset"))],
+            want: "cannot read the connection \"s\": the store could not be read now (reset)",
+        },
+        Case {
+            name: "the earlier place failed after the later one",
+            passes: &[("b/", false, Some("reset")), ("a/", true, None)],
+            want: "cannot list s/a/: unavailable",
+        },
+        Case {
+            name: "one place lacks both",
+            passes: &[("a/", true, Some("down"))],
+            want: "cannot list s/a/: unavailable; cannot read the connection \"s\": the store could not be read now (down)",
+        },
+    ];
+    for case in cases {
+        let state = state();
+        let clock = Arc::new(SteppingClock(AtomicI64::new(0)));
+        let gather = gather(&state, &["a/", "b/"]).with_clock(Some(clock));
+        for &(prefix, unlisted, unread) in case.passes {
+            let mut failed = answer(Vec::new());
+            if unlisted {
+                failed.incomplete = true;
+                failed.report.incomplete = vec![IncompleteSource {
+                    source: format!("s/{prefix}"),
+                    code: "unavailable",
+                }];
+            }
+            failed.report.unread_connections = unread
+                .map(|detail| {
+                    format!(
+                        "cannot read the connection \"s\": the store could not be read now ({detail})"
+                    )
+                })
+                .into_iter()
+                .collect();
+            gather.publish(&place(prefix), failed);
+        }
 
-    let (_, info) = get(&state, "/info").await;
-    let sources = &info["config"]["flagSources"];
-    assert_eq!(
-        (&sources["lastError"], &sources["lastErrorAt"]),
-        (
-            &json!(
-                "polling: pass failed: cannot read the connection \"s\": the store could not be read now (down)"
-            ),
-            &json!("1970-01-01T00:00:00Z")
-        )
-    );
+        let (_, info) = get(&state, "/info").await;
+        let sources = &info["config"]["flagSources"];
+        assert_eq!(
+            sources["lastError"],
+            json!(format!("polling: pass failed: {}", case.want)),
+            "{}",
+            case.name
+        );
+        let places = sources["sources"].as_array().expect("sources");
+        let latest = places
+            .iter()
+            .filter_map(|at| at["lastErrorAt"].as_str())
+            .max();
+        assert_eq!(sources["lastErrorAt"].as_str(), latest, "{}", case.name);
+    }
 }
 
 /// A pass that the start bound cut did not read all of its source: no good pass of it.

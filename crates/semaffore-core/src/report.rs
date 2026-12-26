@@ -274,6 +274,8 @@ pub struct PlaceReport {
     pub unread_files: Option<UnreadFiles>,
     /// The connections that the pass could not read, one line each; such a pass is a failed one.
     pub unread_connections: Vec<String>,
+    /// Over all places: what the one that failed last could not list or read (semaphore `Source.Stats`).
+    pub latest_trouble: Option<String>,
     /// The places whose first look has not ended, at most ten and then how many more (semaphore `waitingOf`).
     pub waiting_for: Vec<String>,
     /// The restored flag sets that no place has confirmed yet.
