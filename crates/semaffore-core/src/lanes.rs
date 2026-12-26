@@ -5,6 +5,7 @@
 //! are listed) and stores the result. The merge never depends on which lane finished first: the first definition of a
 //! flag set name wins, and an API key belongs to the first flag set that names it.
 
+use crate::Content;
 use crate::{Claimed, LaneLink, Loader, SetRecord};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -58,7 +59,13 @@ pub struct LaneEntry {
     pub unreadable: bool,
     /// The API keys of the definition are not valid: nothing is served for it, held content included.
     pub refused: bool,
+    /// `state` is the held content of a renamed file under a key it was never committed under: a merge that refuses
+    /// the entry takes the content from it.
+    pub(crate) content: Content,
 }
+
+/// The flag set name and file of an entry.
+type Named = (String, Option<(String, String)>);
 
 /// A build that no merge has served yet.
 ///
@@ -97,6 +104,7 @@ impl LaneEntry {
             unkept: None,
             unreadable: false,
             refused: false,
+            content: Content::Own,
         }
     }
 
@@ -123,6 +131,28 @@ impl LaneEntry {
                 .state
                 .take()
                 .and_then(|state| Loader::rekeyed(&state, keys));
+        }
+    }
+
+    /// Whether this entry, or what it hands on, is carried content.
+    fn any_carried(&self) -> bool {
+        let kept = self.unkept.as_ref().and_then(|unkept| unkept.kept.as_ref());
+        let kept = kept.map(|kept| kept.0.content);
+        self.content == Content::Carried || kept == Some(Content::Carried)
+    }
+
+    /// The merge refused this entry: carried content is gone and only the claim stays.
+    pub(crate) fn forfeit(&mut self) {
+        let carried = self.content == Content::Carried;
+        if let Some(state) = self.state.take_if(|_| carried) {
+            self.claim = state.api_keys;
+            self.objects.clear();
+            self.files.clear();
+            self.unknown.clear();
+            self.content = Content::Own;
+        }
+        if let Some(kept) = self.unkept.as_mut().and_then(|unkept| unkept.kept.as_mut()) {
+            kept.0.forfeit();
         }
     }
 
@@ -524,6 +554,15 @@ pub struct Gather {
     inner: Mutex<Slots>,
 }
 
+/// A build that a merge served: its lane is to keep it.
+#[derive(Clone)]
+struct Stood {
+    place: usize,
+    token: u64,
+    name: String,
+    file: Option<(String, String)>,
+}
+
 /// The places in the order of the configuration, each with the last answer of its lane.
 struct Slots {
     /// The key and the place index of each lane.
@@ -555,7 +594,9 @@ struct Slots {
     // has been read
     told_restored: BTreeSet<String>,
     /// The builds that a merge served and their lanes are to keep, as place, token and flag set name.
-    stood: Vec<(usize, u64, String)>,
+    stood: Vec<Stood>,
+    /// The entries whose carried content a merge refused, as place, flag set name and file: their lanes forget it.
+    forfeited: Vec<(usize, Named)>,
     /// The flag set files that lost a claim at the last merge, as `/info` names them.
     lost_files: Arc<BTreeSet<String>>,
     /// Wakes the lane of a place that has a build to keep.
@@ -816,6 +857,32 @@ fn waiting_for<'a>(places: impl Iterator<Item = (&'a LaneKey, bool)>) -> Vec<Str
 }
 
 impl Slots {
+    /// Take the carried content from the entries that the merge refused (`losers`, as name and file): it would else
+    /// be served under its new key once the holder of that key goes.
+    fn forfeit(&mut self, losers: &[(String, InvalidFile)]) {
+        if losers.is_empty() {
+            return;
+        }
+        let losers: HashSet<(&str, &str)> = losers
+            .iter()
+            .map(|(name, file)| (name.as_str(), file.file.as_str()))
+            .collect();
+        for ((_, place), out) in self.order.iter().zip(&mut self.outs) {
+            for entry in out.iter_mut().flat_map(|out| &mut out.entries) {
+                let lost = entry.any_carried()
+                    && entry.file.as_ref().is_some_and(|(connection, key)| {
+                        losers.contains(&(&entry.name, &format!("{connection}/{key}")))
+                    });
+                if lost {
+                    let entry = Arc::make_mut(entry);
+                    entry.forfeit();
+                    let file = entry.file.clone();
+                    self.forfeited.push((*place, (entry.name.clone(), file)));
+                }
+            }
+        }
+    }
+
     /// The merge serves these builds: from now on they are what their places served, and the lanes are told.
     fn serve(&mut self, stood: Vec<(usize, u64)>) {
         if stood.is_empty() {
@@ -832,7 +899,12 @@ impl Slots {
                 let Some(unkept) = entry.unkept.take() else {
                     continue;
                 };
-                self.stood.push((*place, unkept.token, entry.name.clone()));
+                self.stood.push(Stood {
+                    place: *place,
+                    token: unkept.token,
+                    name: entry.name.clone(),
+                    file: entry.file.clone(),
+                });
                 self.notices.entry(*place).or_default().notify_one();
             }
         }
@@ -948,6 +1020,7 @@ impl Gather {
                 told_public: None,
                 told_restored: BTreeSet::new(),
                 stood: Vec::new(),
+                forfeited: Vec::new(),
                 lost_files: Arc::default(),
                 notices: BTreeMap::new(),
                 claimed: BTreeMap::new(),
@@ -978,9 +1051,46 @@ impl Gather {
     pub(crate) fn take_stood(&self, place: usize) -> Vec<u64> {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let mut taken = Vec::new();
-        slots.stood.retain(|(of, token, _)| {
+        slots.stood.retain(|stood| {
+            if stood.place == place {
+                taken.push(stood.token);
+            }
+            stood.place != place
+        });
+        drop(slots);
+        taken
+    }
+
+    /// Take from `out`, the answer of the lane at `index`, the carried content that a merge refused and that the lane
+    /// has not forgotten yet. True when something was taken.
+    fn keep_refused(slots: &Slots, index: usize, out: &mut LaneOut) -> bool {
+        let Some((_, place)) = slots.order.get(index) else {
+            return false;
+        };
+        let refused: HashSet<_> = slots
+            .forfeited
+            .iter()
+            .filter(|(of, _)| of == place)
+            .map(|(_, (name, file))| (name.as_str(), file.as_ref()))
+            .collect();
+        let mut taken = false;
+        for entry in &mut out.entries {
+            if entry.any_carried() && refused.contains(&(entry.name.as_str(), entry.file.as_ref()))
+            {
+                Arc::make_mut(entry).forfeit();
+                taken = true;
+            }
+        }
+        taken
+    }
+
+    /// The entries of the lane of `place` whose carried content a merge refused since the last call.
+    pub(crate) fn take_forfeited(&self, place: usize) -> Vec<Named> {
+        let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut taken = Vec::new();
+        slots.forfeited.retain(|(of, named)| {
             if *of == place {
-                taken.push(*token);
+                taken.push(named.clone());
             }
             *of != place
         });
@@ -998,21 +1108,28 @@ impl Gather {
             return false;
         };
         let mut put_back = false;
-        let mut stood = slots.stood.iter().filter(|(of, ..)| of == place).peekable();
+        let mut stood = slots
+            .stood
+            .iter()
+            .filter(|stood| stood.place == *place)
+            .peekable();
         if stood.peek().is_none() {
             return false;
         }
-        // by name, so that many builds that stood do not cost a scan of both answers each
-        let mut served_by: HashMap<&str, &Arc<LaneEntry>> = HashMap::new();
+        // by name and file, so that many builds that stood do not cost a scan of both answers each: two files may
+        // define one name, and only one of them is served
+        let mut served_by: HashMap<_, &Arc<LaneEntry>> = HashMap::new();
         for held in &before.entries {
-            served_by.entry(&held.name).or_insert(held);
+            served_by
+                .entry((held.name.as_str(), held.file.as_ref()))
+                .or_insert(held);
         }
         let mut places: HashMap<String, Vec<usize>> = HashMap::new();
         for (at, entry) in out.entries.iter().enumerate() {
             places.entry(entry.name.clone()).or_default().push(at);
         }
-        for (_, _, name) in stood {
-            let Some(&served) = served_by.get(name.as_str()) else {
+        for Stood { name, file, .. } in stood {
+            let Some(&served) = served_by.get(&(name.as_str(), file.as_ref())) else {
                 continue;
             };
             // another file is another claim
@@ -1053,9 +1170,13 @@ impl Gather {
             }
             let yields = entry.yields || entry.unreadable;
             let unreadable = entry.unreadable;
+            let mine = entry.content;
             entry.clone_from(served);
             let entry = Arc::make_mut(entry);
             // the content goes back, under the keys and in the turn that the pass found
+            if mine == Content::Carried {
+                entry.content = mine;
+            }
             entry.yields = yields;
             entry.unreadable = unreadable;
             entry.state = entry
@@ -1105,7 +1226,9 @@ impl Gather {
         let built =
             matches!(key, LaneKey::Default(_)) && out.coverage == Coverage::All && out.built();
         let put_back = Self::keep_served(&slots, index, &mut out);
-        let answer = put_back.then(|| out.clone());
+        // a pass that was under way when a merge refused carried content made its answer with it
+        let refused = Self::keep_refused(&slots, index, &mut out);
+        let answer = (put_back || refused).then(|| out.clone());
         // a pass that panicked or ran past its bound before the place ever answered says nothing: what was restored
         // for the place stays served, and so stays in the cache directory
         if out.unread
@@ -1527,7 +1650,9 @@ impl Gather {
         let lost_files = std::mem::take(&mut slots.lost_files);
         let mut stood = std::mem::take(&mut slots.stood);
         // a place that is gone takes nothing any more
-        stood.retain(|(place, ..)| order.iter().any(|(_, of)| of == place));
+        stood.retain(|stood| order.iter().any(|(_, of)| *of == stood.place));
+        let mut forfeited = std::mem::take(&mut slots.forfeited);
+        forfeited.retain(|(place, _)| order.iter().any(|(_, of)| of == place));
         let mut notices = std::mem::take(&mut slots.notices);
         notices.retain(|place, _| order.iter().any(|(_, of)| of == place));
         let claimed = std::mem::take(&mut slots.claimed);
@@ -1548,6 +1673,7 @@ impl Gather {
             told_public,
             told_restored,
             stood,
+            forfeited,
             lost_files,
             notices,
             claimed,
@@ -1585,6 +1711,7 @@ impl Gather {
             (stood, claimed),
         ) = Self::merge(slots, &previous, open.unwrap_or(false));
         slots.serve(stood);
+        slots.forfeit(&losers);
         let moved = open.map_or_else(Vec::new, |_| Self::track_claims(slots, claimed));
         let mut losers = losers;
         for (name, file) in slots.outs.iter().flatten().flat_map(|out| &out.twice) {

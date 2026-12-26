@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::EntryLists;
 use super::FileCopy;
@@ -12,6 +13,7 @@ use super::Provider;
 use crate::cache::set_id;
 use crate::report::ServedObject;
 use crate::state::FlagSetState;
+use semaffore_config::ApiKey;
 
 /// What the content of an entry was read from. Only the definition of the same file reads it.
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -48,6 +50,11 @@ pub(super) struct Served {
     pub(super) place: Option<usize>,
     /// The last state that was served from files that read.
     pub(super) state: Option<FlagSetState>,
+    /// Came here with a flag set file that was renamed.
+    pub(super) renamed: bool,
+    /// The API keys that the content was served under when it was last committed, never those of a held version
+    /// that only follows a changed definition.
+    pub(super) committed: Vec<ApiKey>,
     /// The flag files that the served state was built from.
     pub(super) files: BTreeSet<ObjectId>,
     /// The files what was served last was built from, as `/info` lists them.
@@ -68,6 +75,11 @@ pub(super) struct Served {
 }
 
 impl Served {
+    /// Would `keys` give a renamed file a key that its content was never committed under?
+    pub(super) fn carries(&self, keys: &[ApiKey]) -> bool {
+        self.renamed && keys.iter().any(|key| !self.committed.contains(key))
+    }
+
     /// Is anything here read, or served, under API keys?
     pub(super) fn keyed(&self) -> bool {
         let taken = self.taken.iter().flatten();
@@ -161,6 +173,48 @@ impl Sets {
         if let Some(entry) = named.files.remove(&saved) {
             named.holder = FileKey::File(file.clone());
             named.files.insert(named.holder.clone(), entry);
+        }
+    }
+
+    /// What is kept belongs to the flag set file, not to its name (semaphore `unit.good`): the entry of a file that
+    /// defines another name now goes with it, under that name. `renamed` is the name of each file now. All are taken
+    /// out before any is put back, so that two files may exchange their names.
+    pub(super) fn follow(&mut self, renamed: &HashMap<&ObjectId, &str>) {
+        let mut moves: Vec<(String, FileKey, &str)> = Vec::new();
+        for (old, named) in &self.0 {
+            for key in named.files.keys() {
+                let now = key.object().and_then(|id| renamed.get(id));
+                if let Some(now) = now.filter(|now| **now != old.as_str())
+                    && self.of(now, key.object()).is_none()
+                {
+                    moves.push((old.clone(), key.clone(), now));
+                }
+            }
+        }
+        let taken: Vec<(&str, FileKey, Served)> = moves
+            .into_iter()
+            .filter_map(|(old, key, now)| {
+                let named = self.0.get_mut(&old)?;
+                let entry = named.files.remove(&key)?;
+                if named.files.is_empty() {
+                    self.0.remove(&old);
+                }
+                Some((now, key, entry))
+            })
+            .collect();
+        for (now, key, mut entry) in taken {
+            entry.renamed = true;
+            if let Some(state) = &mut entry.state {
+                now.clone_into(&mut state.name);
+                if let Some(record) = &mut state.record {
+                    Arc::make_mut(record).name.clone_from(&state.name);
+                }
+            }
+            let named = self.0.entry(now.to_owned()).or_insert_with(|| Named {
+                holder: key.clone(),
+                files: BTreeMap::new(),
+            });
+            named.files.entry(key).or_insert(entry);
         }
     }
 
