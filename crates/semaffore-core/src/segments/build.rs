@@ -57,7 +57,7 @@ impl CallBound {
         }
     }
 
-    /// The breaker of the lookup segments, on with semaphore's defaults; `None` turns it off (`noBreaker`).
+    /// The breaker of the lookup segments, on with semaphore's defaults; `None` turns it off (`breaker.enabled: false`).
     #[must_use]
     pub const fn with_breaker(mut self, breaker: Option<BreakerTuning>) -> Self {
         self.breaker = breaker;
