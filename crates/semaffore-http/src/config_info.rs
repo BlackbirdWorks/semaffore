@@ -267,6 +267,12 @@ struct Exporter {
     kind: &'static str,
     state: &'static str,
     last_error: &'static str,
+    /// An addition of this relay, left out while `lastError` is `none`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_error_at: Option<Timestamp>,
+    /// Failed flushes; an addition of this relay, left out while there are none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    flush_failures: Option<u64>,
     queued: u64,
     usage_lost: i64,
     /// Uses given up for any reason; an addition of this relay.
@@ -743,6 +749,8 @@ fn exporters(status: &Status) -> Vec<Exporter> {
                 kind: state.kind,
                 state: state.state,
                 last_error: state.last_error,
+                last_error_at: state.last_error_at,
+                flush_failures: (state.flush_failures > 0).then_some(state.flush_failures),
                 queued: state.queued,
                 usage_lost: state.usage_lost,
                 usage_dropped: state.usage_dropped,

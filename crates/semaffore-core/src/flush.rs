@@ -13,7 +13,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use tracing::Instrument;
 
-use tokio::sync::watch;
+use jiff::Timestamp;
+use semaffore_eval::Clock;
+use tokio::{sync::watch, time::Instant};
 
 use crate::{
     poll::Waiter,
@@ -26,6 +28,12 @@ pub const FLAGS_PER_CHUNK: usize = 500;
 /// Go `exporter.DefaultQueuedEventsFactor` and `DefaultMinQueuedEvents`.
 const QUEUED_FACTOR: usize = 4;
 const MIN_QUEUED: usize = 50_000;
+
+/// Go `cloudtimeout.Default`: the bound of one whole flush.
+const FLUSH_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long after the deadline of the flush a write that did not keep to it is given up. A sink that keeps to it
+/// ([`UsageSink::export_by`]) has answered by then.
+const OVERRUN: Duration = Duration::from_secs(1);
 
 /// What to do with the counts of a chunk when its retries are over (Go `onExhausted`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -46,7 +54,7 @@ pub struct RetrySettings {
     pub initial_backoff: Duration,
     /// Longest wait between two attempts.
     pub max_backoff: Duration,
-    /// Longest total wait of the retries of one chunk.
+    /// Longest time of one flush after which no retry starts, the attempts and the waits between them counted.
     pub max_elapsed: Duration,
     /// What to do when the attempts are used up.
     pub on_exhausted: OnExhausted,
@@ -79,6 +87,8 @@ pub struct FlushSettings {
     pub retry: RetrySettings,
     /// Bound of the last flush at shutdown.
     pub drain_timeout: Duration,
+    /// Bound of one whole flush, all flag sets together (Go `kvusage.flushTimeout`).
+    pub timeout: Duration,
 }
 
 impl Default for FlushSettings {
@@ -89,6 +99,7 @@ impl Default for FlushSettings {
             max_queued: None,
             retry: RetrySettings::default(),
             drain_timeout: Duration::from_secs(10),
+            timeout: FLUSH_TIMEOUT,
         }
     }
 }
@@ -102,6 +113,7 @@ pub struct FlushStats {
     dropped: AtomicI64,
     read_only: AtomicU64,
     lost: AtomicI64,
+    failed: AtomicU64,
 }
 
 impl FlushStats {
@@ -129,6 +141,12 @@ impl FlushStats {
         self.dropped.load(Ordering::Relaxed)
     }
 
+    /// Flushes that failed (Go `FlushFailures`).
+    #[must_use]
+    pub fn failed_flushes(&self) -> u64 {
+        self.failed.load(Ordering::Relaxed)
+    }
+
     /// Flushes the endpoint refused as read-only.
     #[must_use]
     pub fn read_only(&self) -> u64 {
@@ -143,8 +161,12 @@ pub struct ExporterState {
     pub name: String,
     /// The kind of its sink.
     pub kind: &'static str,
-    /// The class of the last flush: `none`, `readOnly` or `other`.
+    /// The class of the last flush that had something to send: `none`, `readOnly`, `timeout`, `other` or `panic`.
     pub last_error: &'static str,
+    /// When that flush ended; none while [`Self::last_error`] is `none`.
+    pub last_error_at: Option<Timestamp>,
+    /// Flushes that failed.
+    pub flush_failures: u64,
     /// Records taken from the ledger and not written yet.
     pub queued: u64,
     /// Uses refused by the store for good, or sent and never confirmed.
@@ -210,6 +232,71 @@ enum Sent {
     Parked,
     /// The store cannot take more now: the flush stops.
     Stop,
+    /// The retries are over and the counts were dropped (`onExhausted: drop`); the flush goes on.
+    GivenUp,
+}
+
+/// The time one flush has: all its chunks share it.
+struct Pass {
+    started: Instant,
+    deadline: Instant,
+    /// The waits between attempts so far.
+    slept: Duration,
+    /// A question about a lost answer used up its share of the time.
+    cut_short: bool,
+}
+
+impl Pass {
+    fn over(&self) -> bool {
+        Instant::now() >= self.deadline
+    }
+
+    /// Half of the time that is left: the most that the questions about lost answers may take, so that one that gets no
+    /// answer leaves the other flag sets the rest.
+    fn half(&self) -> Instant {
+        share(self.deadline, 2)
+    }
+}
+
+/// The end of the first of `parts` equal parts of the time from now to `until`.
+fn share(until: Instant, parts: usize) -> Instant {
+    let now = Instant::now();
+    let parts = u32::try_from(parts).unwrap_or(u32::MAX);
+    let part = until
+        .saturating_duration_since(now)
+        .checked_div(parts)
+        .unwrap_or_default();
+    now.checked_add(part).unwrap_or(until)
+}
+
+fn flag_set_of(chunk: &Chunk) -> Option<&str> {
+    chunk.records.first().map(|r| r.flag_set.as_str())
+}
+
+/// The flag set the next flush starts with, when this one ends at chunk `at`: the set of that chunk, or, when it
+/// `had_its_turn`, the set that follows it, so that no flag set keeps the others out.
+fn go_first(chunks: &[Chunk], at: usize, had_its_turn: bool) -> Option<String> {
+    let set = chunks.get(at).and_then(flag_set_of)?;
+    let next = if had_its_turn {
+        chunks
+            .iter()
+            .skip(at)
+            .chain(chunks.iter().take(at))
+            .filter_map(flag_set_of)
+            .find(|other| *other != set)
+    } else {
+        Some(set)
+    };
+    next.map(str::to_owned)
+}
+
+/// The failure that goes on: since the last flush that worked.
+#[derive(Debug)]
+struct Outage {
+    since: Instant,
+    flushes: u64,
+    /// The warning was told.
+    told: bool,
 }
 
 /// When [`Flusher::run`] ends, also by an abort at shutdown: what the ledger still holds becomes owed, so the total the
@@ -244,6 +331,13 @@ pub struct Flusher {
     /// The records of the flush that runs that are neither settled nor kept yet, for `/info`.
     in_flight_records: AtomicU64,
     last_failed: AtomicBool,
+    timed_out: AtomicBool,
+    last_error_at: Mutex<Option<Timestamp>>,
+    /// Dates what `/info` says of a failure.
+    clock: Option<Arc<dyn Clock + Send + Sync>>,
+    outage: Mutex<Option<Outage>>,
+    /// The flag set the next flush starts with, after one that did not get to all of them (Go `sendOrder`).
+    resume: Mutex<Option<String>>,
     panicked: AtomicBool,
     stopped: AtomicBool,
     tracer: OnceLock<SharedTracer>,
@@ -287,10 +381,22 @@ impl Flusher {
             in_flight: AtomicI64::new(0),
             in_flight_records: AtomicU64::new(0),
             last_failed: AtomicBool::new(false),
+            timed_out: AtomicBool::new(false),
+            last_error_at: Mutex::new(None),
+            clock: None,
+            outage: Mutex::new(None),
+            resume: Mutex::new(None),
             panicked: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             tracer: OnceLock::new(),
         }
+    }
+
+    /// The clock that dates what `/info` says of a failure; without one no time is reported.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock + Send + Sync>) -> Self {
+        self.clock = Some(clock);
+        self
     }
 
     /// Start a background root span for each flush (`exporter flush`); the first tracer set stays.
@@ -308,6 +414,15 @@ impl Flusher {
         self.stats.dropped.fetch_add(total, Ordering::Relaxed);
         self.stats.lost.fetch_add(total, Ordering::Relaxed);
         self.panicked.store(true, Ordering::Relaxed);
+        self.stats.failed.fetch_add(1, Ordering::Relaxed);
+        self.failed_now();
+    }
+
+    fn failed_now(&self) {
+        *self
+            .last_error_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = self.clock.as_ref().map(|clock| clock.now());
     }
 
     /// The task of the flusher ended: the state of the exporter says `stopped` from now on.
@@ -388,19 +503,27 @@ impl Flusher {
         drop(parked);
         drop(owed);
         let read_only = self.read_only.load(Ordering::Relaxed);
+        let last_error = match (
+            self.panicked.load(Ordering::Relaxed),
+            self.last_failed.load(Ordering::Relaxed),
+            read_only,
+        ) {
+            (true, ..) => "panic",
+            (false, false, _) => "none",
+            (false, true, true) => "readOnly",
+            (false, true, false) if self.timed_out.load(Ordering::Relaxed) => "timeout",
+            (false, true, false) => "other",
+        };
+        let last_error_at = *self
+            .last_error_at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         ExporterState {
             name: self.name.clone(),
             kind: self.sink.kind(),
-            last_error: match (
-                self.panicked.load(Ordering::Relaxed),
-                self.last_failed.load(Ordering::Relaxed),
-                read_only,
-            ) {
-                (true, ..) => "panic",
-                (false, false, _) => "none",
-                (false, true, true) => "readOnly",
-                (false, true, false) => "other",
-            },
+            last_error,
+            last_error_at: last_error_at.filter(|_| last_error != "none"),
+            flush_failures: self.stats.failed_flushes(),
             state: if self.stopped.load(Ordering::Relaxed) {
                 "stopped"
             } else {
@@ -508,7 +631,7 @@ impl Flusher {
 
     /// The chunks whose answer was lost in an earlier flush: ask the store before anything of their flag set is sent.
     /// Returns the flag sets that still cannot be settled: those send nothing in this flush, the others do.
-    async fn settle_parked(&self) -> BTreeSet<String> {
+    async fn settle_parked(&self, pass: &mut Pass) -> BTreeSet<String> {
         // a chunk leaves `parked` only with its answer: a flush cut while the store is asked still owes it
         let asked: Vec<(AttemptId, String)> = self
             .parked
@@ -518,8 +641,12 @@ impl Flusher {
             .map(|chunk| (chunk.attempt, chunk.flag_set.clone()))
             .collect();
         let mut blocked = BTreeSet::new();
+        let until = pass.half();
+        let mut left = asked.len();
         for (attempt, flag_set) in asked {
-            let settlement = self.sink.settle(attempt).await;
+            // a share for each: a question that gets no answer does not keep the others from being asked
+            let settlement = self.settle(attempt, share(until, left), pass).await;
+            left = left.saturating_sub(1);
             if settlement == Settlement::Unknown {
                 blocked.insert(flag_set);
                 continue;
@@ -540,6 +667,19 @@ impl Flusher {
             }
         }
         blocked
+    }
+
+    /// Ask the store about a lost answer, no longer than to `until`.
+    async fn settle(&self, attempt: AttemptId, until: Instant, pass: &mut Pass) -> Settlement {
+        if Instant::now() >= until {
+            return Settlement::Unknown;
+        }
+        if let Ok(settlement) = tokio::time::timeout_at(until, self.sink.settle(attempt)).await {
+            settlement
+        } else {
+            pass.cut_short = true;
+            Settlement::Unknown
+        }
     }
 
     fn unpark(&self, attempt: AttemptId) -> Option<Parked> {
@@ -604,8 +744,6 @@ impl Flusher {
             .flush_once(waiter, &mut span)
             .instrument(trace::ids_span(link))
             .await;
-        self.last_failed.store(failed, Ordering::Relaxed);
-        self.panicked.store(false, Ordering::Relaxed);
         span.finish(failed);
     }
 
@@ -614,44 +752,185 @@ impl Flusher {
     async fn flush_once(&self, waiter: &dyn Waiter, span: &mut trace::BackgroundSpan) -> bool {
         self.stats.flushes.fetch_add(1, Ordering::Relaxed);
         let dropped_before = self.stats.dropped.load(Ordering::Relaxed);
-        let mut blocked = self.settle_parked().await;
+        let started = Instant::now();
+        let mut pass = Pass {
+            started,
+            deadline: started
+                .checked_add(self.settings.timeout)
+                .unwrap_or(started),
+            slept: Duration::ZERO,
+            cut_short: false,
+        };
+        // a flush that only settles lost answers asks the store too
+        let had_parked = !self
+            .parked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty();
+        let mut blocked = self.settle_parked(&mut pass).await;
         // a flag set whose lost answer the store could not settle sends nothing now: the flush did not do its work, even
         // when no new count of that set is owed
-        let mut failed = !blocked.is_empty();
+        let mut unreached = !blocked.is_empty();
         // the ledger is drained on every flush, whatever is parked
         let owed = self.take_owed();
         let event_count = i64::try_from(owed.len()).unwrap_or(i64::MAX);
         span.set_with("semaphore.exporter.events", || {
             trace::Attr::Int(event_count)
         });
-        let chunks = cut(owed);
+        let mut chunks = cut(owed);
+        self.start_where_cut(&mut chunks);
+        let asked = had_parked || !chunks.is_empty();
+        unreached |= self
+            .send_all(&chunks, &mut blocked, waiter, &mut pass)
+            .await;
+        let dropped = self.stats.dropped.load(Ordering::Relaxed) > dropped_before;
+        self.in_flight.store(0, Ordering::Relaxed);
+        self.in_flight_records.store(0, Ordering::Relaxed);
+        let failed = unreached || dropped;
+        self.panicked.store(false, Ordering::Relaxed);
+        // a flush with nothing to send did not ask the store: what the last one found still stands
+        if asked || failed {
+            self.note(failed, unreached, &pass, dropped);
+        }
+        failed
+    }
+
+    /// Send the chunks in order, but none of a `blocked` flag set, and hand back what was not sent. True when the
+    /// flush did not do all its work.
+    async fn send_all(
+        &self,
+        chunks: &[Chunk],
+        blocked: &mut BTreeSet<String>,
+        waiter: &dyn Waiter,
+        pass: &mut Pass,
+    ) -> bool {
+        let mut unreached = false;
         let mut stopped_at = chunks.len();
+        let mut resume = None;
+        // the flag set that was sent first: it had the flush to itself
+        let mut first: Option<&str> = None;
         for (position, chunk) in chunks.iter().enumerate() {
-            let flag_set = chunk.records.first().map(|r| r.flag_set.clone());
-            if flag_set.as_ref().is_some_and(|set| blocked.contains(set)) {
+            let flag_set = flag_set_of(chunk);
+            if flag_set.is_some_and(|set| blocked.contains(set)) {
                 self.hand_back(&chunk.records);
                 continue;
             }
-            match self.send(&chunk.records, chunk.index, waiter).await {
+            // the time of the flush is over: this chunk and the rest were not sent and stay owed
+            if pass.over() {
+                unreached = true;
+                stopped_at = position;
+                resume = resume.or_else(|| go_first(chunks, position, first == flag_set));
+                break;
+            }
+            let first = *first.get_or_insert_with(|| flag_set.unwrap_or_default());
+            let had_the_flush = flag_set == Some(first);
+            match self.send(&chunk.records, chunk.index, waiter, pass).await {
                 Sent::Done => self.release(&chunk.records),
+                Sent::GivenUp => {
+                    unreached = true;
+                    self.release(&chunk.records);
+                }
                 // the chunk is parked: its flag set sends nothing more in this flush, the others go on (Go `round`)
                 Sent::Parked => {
-                    failed = true;
-                    blocked.extend(flag_set);
+                    unreached = true;
+                    blocked.extend(flag_set.map(str::to_owned));
+                    if pass.over() {
+                        resume = resume.or_else(|| go_first(chunks, position, had_the_flush));
+                    }
                 }
                 Sent::Stop => {
-                    failed = true;
+                    unreached = true;
                     stopped_at = position.saturating_add(1);
+                    let turn = had_the_flush || !pass.over();
+                    resume = resume.or_else(|| go_first(chunks, position, turn));
                     break;
                 }
             }
         }
+        *self.resume.lock().unwrap_or_else(PoisonError::into_inner) = resume;
         for rest in chunks.iter().skip(stopped_at) {
             self.hand_back(&rest.records);
         }
-        self.in_flight.store(0, Ordering::Relaxed);
-        self.in_flight_records.store(0, Ordering::Relaxed);
-        failed || self.stats.dropped.load(Ordering::Relaxed) > dropped_before
+        unreached
+    }
+
+    /// Put the flag set the last flush did not get to first, so that a store too slow for all of them in one flush
+    /// does not leave the same ones out every time.
+    fn start_where_cut(&self, chunks: &mut [Chunk]) {
+        let resume = self
+            .resume
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(from) = resume else {
+            return;
+        };
+        // the chunks are in the order of their flag sets
+        let at = chunks
+            .partition_point(|chunk| chunk.records.first().is_some_and(|r| r.flag_set < from));
+        chunks.rotate_left(at);
+    }
+
+    /// Keep what `/info` says of a flush, and tell the operator when the exporter starts to fail and when it works
+    /// again (Go `logFailure`, `failures.end`): one line for each change, not one for each failure.
+    fn note(&self, failed: bool, unreached: bool, pass: &Pass, dropped: bool) {
+        let timed_out = pass.over() || pass.cut_short;
+        self.timed_out.store(timed_out, Ordering::Relaxed);
+        self.last_failed.store(failed, Ordering::Relaxed);
+        if failed {
+            self.stats.failed.fetch_add(1, Ordering::Relaxed);
+            self.failed_now();
+        }
+        if !unreached {
+            // refused counts alone fail a flush but the store answers: they have their own lines
+            let ended = self
+                .outage
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            if let Some(ended) = ended.filter(|ended| ended.told) {
+                tracing::info!(
+                    exporter = %self.name,
+                    failed_flushes = ended.flushes,
+                    failed_for_seconds = ended.since.elapsed().as_secs(),
+                    "the exporter exports again: the failure that was logged has ended"
+                );
+            }
+            return;
+        }
+        // a read-only endpoint has its own warning
+        if !self.first_to_tell(self.read_only.load(Ordering::Relaxed)) {
+            return;
+        }
+        let class = if timed_out { "timeout" } else { "other" };
+        // with `onExhausted: drop` a flush that runs out of time between two batches keeps them: nothing was dropped
+        match self.settings.retry.on_exhausted {
+            OnExhausted::Drop if dropped => tracing::warn!(
+                exporter = %self.name,
+                class,
+                "a batch is dropped: the export failed through every attempt"
+            ),
+            OnExhausted::Keep | OnExhausted::Drop => tracing::warn!(
+                exporter = %self.name,
+                class,
+                "a batch is kept for the next flush: the export failed through every attempt"
+            ),
+        }
+    }
+
+    /// Count one more failed flush of the failure that goes on; true when its warning is to be told now.
+    fn first_to_tell(&self, told_elsewhere: bool) -> bool {
+        let mut held = self.outage.lock().unwrap_or_else(PoisonError::into_inner);
+        let outage = held.get_or_insert_with(|| Outage {
+            since: Instant::now(),
+            flushes: 0,
+            told: false,
+        });
+        outage.flushes = outage.flushes.saturating_add(1);
+        let tell = !outage.told && !told_elsewhere;
+        outage.told |= tell;
+        drop(held);
+        tell
     }
 
     /// The retries of a chunk are over: keep it owed (a chunk whose answer was lost is parked, never resent before the
@@ -681,7 +960,7 @@ impl Flusher {
                     self.stats.lost.fetch_add(total, Ordering::Relaxed);
                 }
                 self.stats.dropped.fetch_add(total, Ordering::Relaxed);
-                Sent::Done
+                Sent::GivenUp
             }
         }
     }
@@ -690,17 +969,25 @@ impl Flusher {
     ///
     /// A chunk whose answer was lost is never sent again before the store is asked whether it was applied
     /// ([`UsageSink::settle`], Go `resolve`).
-    async fn send(&self, chunk: &[UsageRecord], index: usize, waiter: &dyn Waiter) -> Sent {
+    async fn send(
+        &self,
+        chunk: &[UsageRecord],
+        index: usize,
+        waiter: &dyn Waiter,
+        pass: &mut Pass,
+    ) -> Sent {
         let retry = self.settings.retry;
         let total: i64 = chunk.iter().map(|r| r.count).fold(0, i64::saturating_add);
         let mut backoff = retry.initial_backoff;
-        let mut slept = Duration::ZERO;
         let mut attempt: u32 = 1;
         let mut lost: Option<AttemptId> = None;
+        // all questions about this chunk share one part of the time
+        let mut ask_until = None;
         loop {
             let mut failed = UsageError::Unavailable;
             if let Some(id) = lost {
-                match self.sink.settle(id).await {
+                let until = *ask_until.get_or_insert_with(|| pass.half());
+                match self.settle(id, until, pass).await {
                     Settlement::Applied => {
                         self.accepted(chunk);
                         return Sent::Done;
@@ -714,7 +1001,12 @@ impl Flusher {
                 }
             }
             if lost.is_none() {
-                match self.sink.export(chunk, index).await {
+                let overrun = pass.deadline.checked_add(OVERRUN).unwrap_or(pass.deadline);
+                let write = self.sink.export_by(chunk, index, pass.deadline);
+                match tokio::time::timeout_at(overrun, write)
+                    .await
+                    .unwrap_or(Err(UsageError::Unavailable))
+                {
                     Ok(()) => {
                         self.accepted(chunk);
                         return Sent::Done;
@@ -756,16 +1048,21 @@ impl Flusher {
                     if let UsageError::Lost(id) = failed {
                         lost = Some(id);
                     }
+                    // the time the flush has run, or its waits when the waiter takes none
+                    let elapsed = pass.started.elapsed().max(pass.slept);
                     let spent = attempt >= retry.max_attempts
-                        || slept.saturating_add(backoff) > retry.max_elapsed;
+                        || elapsed.saturating_add(backoff) > retry.max_elapsed
+                        || Instant::now()
+                            .checked_add(backoff)
+                            .is_none_or(|at| at >= pass.deadline);
                     if !spent {
                         waiter.wait(backoff).await;
-                        slept = slept.saturating_add(backoff);
+                        pass.slept = pass.slept.saturating_add(backoff);
                         backoff = backoff.saturating_mul(2).min(retry.max_backoff);
                         attempt = attempt.saturating_add(1);
                         continue;
                     }
-                    tracing::warn!(exporter = %self.name, attempts = attempt, "the usage store is unavailable: retries are over");
+                    tracing::debug!(exporter = %self.name, attempts = attempt, "the usage store is unavailable: retries are over");
                     return self.give_up(chunk, total, lost);
                 }
             }

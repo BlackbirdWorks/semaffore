@@ -45,6 +45,8 @@ struct Script {
     looked_up: Arc<Mutex<Vec<String>>>,
     /// The node never answers a lookup, nor anything that comes after it on that connection.
     mute: bool,
+    /// The node never answers the write of the usage retentions note, nor anything after it on that connection.
+    mute_note: bool,
     /// How many times the usage retentions note was written.
     notes: Arc<AtomicUsize>,
     /// The connection is closed at `EXEC`: the answer of the transaction is lost.
@@ -267,6 +269,7 @@ async fn serve(mut socket: TcpStream, shared: Shared, cluster: Option<u16>) {
                 .map_or_else(String::new, |w| w.to_ascii_uppercase());
             if name == "SET" && words.get(1).is_some_and(|key| key.ends_with(":retention")) {
                 script.notes.fetch_add(1, Ordering::SeqCst);
+                silent |= script.mute_note;
             }
             match lost_answer_reply(&script, &name) {
                 Some(LostAnswer::Close) => return,
@@ -834,6 +837,29 @@ fn one_use() -> [UsageRecord; 1] {
         count: 1,
         last_used: USAGE_NOW,
     }]
+}
+
+/// The write of the retentions note ends at the deadline of the flush, and stays due: a write that the flusher drops
+/// later would lose it for the life of the process.
+#[tokio::test]
+async fn a_retentions_note_not_written_by_the_deadline_stays_due() {
+    let fake = Fake::start().await;
+    let script = Script {
+        mute_note: true,
+        ..Script::default()
+    };
+    fake.set(script.clone());
+    let (sink, _) = usage_sink(fake.port).await;
+    for write in 1..=2 {
+        let deadline = tokio::time::Instant::now()
+            .checked_add(Duration::from_secs(2))
+            .unwrap();
+        let guard = deadline.checked_add(Duration::from_secs(20)).unwrap();
+        let records = one_use();
+        let ended = tokio::time::timeout_at(guard, sink.export_by(&records, 0, deadline)).await;
+        assert!(ended.is_ok(), "write {write} ends by its deadline");
+        assert_eq!(script.notes.load(Ordering::SeqCst), write);
+    }
 }
 
 /// semaphore `resolve`: what the read of the delivery marker says about a transaction whose answer was lost. A refusal

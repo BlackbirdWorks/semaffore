@@ -47,7 +47,10 @@ impl UsageSink for PanickingSink {
 fn info(status: &Status) -> serde_json::Value {
     let snapshot = Registry::new().load();
     let info = serde_json::to_value(config_info(status, &snapshot, Timestamp::UNIX_EPOCH)).unwrap();
-    info["exporters"].clone()
+    let mut exporters = info["exporters"].clone();
+    let at = exporters[0].as_object_mut().unwrap().remove("lastErrorAt");
+    assert_eq!(at.is_some(), exporters[0]["lastError"] != "none", "{info}");
+    exporters
 }
 
 fn exporter(last_error: &str) -> serde_json::Value {
@@ -56,6 +59,7 @@ fn exporter(last_error: &str) -> serde_json::Value {
         "kind": "valkey",
         "state": "running",
         "lastError": last_error,
+        "flushFailures": 1,
         "queued": 0,
         "usageLost": 1,
         "usageDropped": 1,
@@ -80,12 +84,17 @@ async fn a_flusher_writes_again_after_a_panic() {
     let log = capture_logs();
     let ledger = Arc::new(UsageLedger::new());
     let sink = Arc::new(PanickingSink::default());
-    let flusher = Arc::new(Flusher::new(
-        "usage",
-        Arc::clone(&ledger),
-        Arc::<PanickingSink>::clone(&sink),
-        FlushSettings::default(),
-    ));
+    let flusher = Arc::new(
+        Flusher::new(
+            "usage",
+            Arc::clone(&ledger),
+            Arc::<PanickingSink>::clone(&sink),
+            FlushSettings::default(),
+        )
+        .with_clock(Arc::new(semaffore_testhelpers::FixedClock(
+            Timestamp::UNIX_EPOCH,
+        ))),
+    );
     let status = Status::new();
     status.set_adapters(Stores::default(), Some(Arc::clone(&flusher)));
     let waiter = Arc::new(ManualWaiter::new());
@@ -177,12 +186,17 @@ async fn a_stop_around_a_panic_still_drains_what_is_owed() {
             ledger: Arc::clone(&ledger),
             written: Mutex::default(),
         });
-        let flusher = Arc::new(Flusher::new(
-            "usage",
-            Arc::clone(&ledger),
-            Arc::<CountsThenPanics>::clone(&sink),
-            FlushSettings::default(),
-        ));
+        let flusher = Arc::new(
+            Flusher::new(
+                "usage",
+                Arc::clone(&ledger),
+                Arc::<CountsThenPanics>::clone(&sink),
+                FlushSettings::default(),
+            )
+            .with_clock(Arc::new(semaffore_testhelpers::FixedClock(
+                Timestamp::UNIX_EPOCH,
+            ))),
+        );
         let waiter = Arc::new(ManualWaiter::new());
         let ticking: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&waiter);
         let (stop, stopped) = watch::channel(false);
