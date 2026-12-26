@@ -2698,6 +2698,7 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  control: {type: file, path: .}\n  s: {type: s3, bucket: b, region: r, credentials: {type: [1], roleArn: [1], sessionName: [1], externalId: {}}}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nserver:\n  listeners:\n    - {name: [1], address: nope, maxConnections: -1}\n",
         )],
         want: &[
+            "warning: bootstrap.yaml: not checked: server.listeners[0].address: the address is not bound",
             "error: bootstrap.yaml: bootstrap file: server.listeners[0].address: invalid value: expected host:port such as :1031 (line 10)",
             "error: bootstrap.yaml: bootstrap file: yaml: connections.s: invalid value, expected a string at line 4 column 6 (connections.s.credentials.roleArn, line 4)",
             "error: bootstrap.yaml: bootstrap file: yaml: connections.s: invalid value, expected a string at line 4 column 6 (connections.s.credentials.sessionName, line 4)",
@@ -2750,6 +2751,7 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  control: {type: file, path: .}\n  s: {type: s3, bucket: b, region: r, credentials: {type: chain, roleArn: [MARKER]}}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nauth: {adminKeys: [{fromEnv: [MARKER], fromFile: x}]}\nserver:\n  listeners:\n    - {name: a, address: ':1', protocols: [http1], tls: {keyFile: [MARKER]}}\n",
         )],
         want: &[
+            "warning: bootstrap.yaml: not checked: server.listeners[0].address: the address is not bound",
             "error: bootstrap.yaml: auth.adminKeys[0]: a secret takes exactly one of fromEnv, fromEnvB64, fromFile (line 8)",
             "error: bootstrap.yaml: bootstrap file: connections.s.credentials.roleArn: key not allowed here: not valid for Type \"chain\" (line 4)",
             "error: bootstrap.yaml: bootstrap file: yaml: auth.adminKeys[0]: data did not match any variant of untagged enum AdminKey at line 8 column 20 (auth.adminKeys[0].fromEnv, line 8)",
@@ -2988,6 +2990,7 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nnotifiers: [x]\nserver:\n  frob: MARKER\n  unixSocketPath: /x\n  configSync: {minInterval: 1ms}\n  listeners:\n    - {name: api, address: nope, protocols: [h2c, h2], extra: 1}\n",
         )],
         want: &[
+            "warning: bootstrap.yaml: not checked: server.listeners[0].address: the address is not bound",
             "error: bootstrap.yaml: bootstrap file: server.listeners[0].address: invalid value: expected host:port such as :1031 (line 13)",
             "error: bootstrap.yaml: bootstrap file: yaml: server.listeners[0]: unknown field `extra`, expected one of `tls`, `name`, `address`, `role`, `protocols`, `maxConnections` at line 13 column 56",
             "error: bootstrap.yaml: bootstrap file: yaml: server: unknown field `frob`, expected one of `inProcessEvaluation`, `streams`, `ofrepEventStream`, `validateFlags`, `collector`, `unixSocketPath`, `unixSocketMode`, `listeners`, `shutdown`, `ops`, `evaluation`, `configSync`, `allowContextDateTime`, `versionHeader`, `hideBanner` at line 9 column 3",
@@ -3274,6 +3277,8 @@ const WHOLE_CASES: &[Whole] = &[
             "version: 2\nconnections:\n  control: {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: control, prefix: flagsets/}\nobservability:\n  tracing:\n    otlpEndpoint: 'ftp://x'\n    skipPaths: [x, y]\nserver:\n  unixSocketPath: /x\n  unixSocketMode: '0660'\n  listeners:\n    - {name: api, address: ':1', tls: {certFile: a, minVersion: '1.1'}}\n    - {name: ops, role: ops, address: ':2', protocols: [h2c, h2c, h2]}\n",
         )],
         want: &[
+            "warning: bootstrap.yaml: not checked: server.listeners[0].address: the address is not bound",
+            "warning: bootstrap.yaml: not checked: server.listeners[1].address: the address is not bound",
             "error: bootstrap.yaml: bootstrap file: observability.tracing.skipPaths[0]: expected a path that starts with /, an entry ending in * is a prefix (line 10)",
             "error: bootstrap.yaml: observability.tracing.otlpEndpoint: expected an http or https URL with a host and no user name or password (line 9)",
             "error: bootstrap.yaml: observability.tracing.skipPaths[1]: expected a path that starts with /, an entry ending in * is a prefix (line 10)",
@@ -3589,4 +3594,45 @@ fn check_tells_each_rule_of_an_exporter_and_of_a_slash_once() {
     ]
     .map(count);
     assert_eq!(got, [1, 1, 1], "{}", ran.err);
+}
+
+/// A check binds no address and, without a folder, reads no flag file: it says both.
+#[test]
+fn check_says_what_it_neither_binds_nor_reads() {
+    struct Case<'a> {
+        name: &'static str,
+        args: Vec<&'a str>,
+        want: [bool; 2],
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let listener = "server:\n  listeners:\n    - {name: api, address: \":1031\"}\n";
+    write(
+        dir.path(),
+        "bootstrap.yaml",
+        &format!("{BOOTSTRAP}{listener}"),
+    );
+    write(dir.path(), "flagsets/a.yaml", &set(PUBLIC, "flags/a.yaml"));
+    let bootstrap = format!("{}/bootstrap.yaml", dir.path().display());
+    let folder = dir.path().display().to_string();
+    let lines = [
+        "not checked: server.listeners[0].address: the address is not bound",
+        "not checked: the flag files: no folder is given",
+    ];
+    let cases = [
+        Case {
+            name: "the file alone",
+            args: vec![&bootstrap],
+            want: [true, true],
+        },
+        Case {
+            name: "with the folder",
+            args: vec![&bootstrap, &folder],
+            want: [true, false],
+        },
+    ];
+    for case in cases {
+        let ran = run(&case.args);
+        let told = lines.map(|line| ran.err.contains(line));
+        assert_eq!(told, case.want, "{}: {}", case.name, ran.err);
+    }
 }

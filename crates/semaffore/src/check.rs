@@ -591,6 +591,15 @@ fn folders(
         arguments.connection_folders.iter().cloned().collect();
     // a folder of a connection that is declared and not read is told with the connection
     given.retain(|name, _| !unread_connection(lost, name));
+    // one that was given for a connection that is not read is told with the connection
+    if arguments.connection_folders.is_empty() && !flag_connections.is_empty() {
+        return Err((
+            Severity::Warning,
+            "not checked: the flag files: no folder is given; give one, or --connection-folder \
+             NAME=FOLDER"
+                .to_owned(),
+        ));
+    }
     if given.is_empty() {
         return Ok(given);
     }
@@ -670,6 +679,10 @@ async fn not_checked(bootstrap: &Bootstrap) -> Vec<String> {
         }
     }
     for (index, listener) in bootstrap.server.listeners.iter().enumerate() {
+        tell(
+            format!("server.listeners[{index}].address"),
+            "the address is not bound",
+        );
         if let Some(tls) = &listener.tls
             && (tls.cert_file.is_some() || tls.cert.is_some() || tls.key.is_some())
         {
