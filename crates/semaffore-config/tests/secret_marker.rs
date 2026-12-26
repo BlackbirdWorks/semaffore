@@ -519,10 +519,10 @@ fn a_glued_key_is_told_up_to_its_colon() {
             want: "unknown field `abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcd`",
         },
         Case {
-            name: "an ignored key",
+            name: "an unknown client option",
             told: bootstrap,
             yaml: "version: 2\nflags: {sources: [{connection: v, key: a.yaml}]}\nconnections: {v: {type: valkey, addresses: ['h:1'], client: {password:{M}}}}\n",
-            want: "connections.v.client.password\"",
+            want: "connections.v.client.password: unknown key",
         },
     ];
     for case in cases {

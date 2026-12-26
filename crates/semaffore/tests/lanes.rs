@@ -665,6 +665,17 @@ impl Rig {
         assert!(reached.is_ok(), "{what}");
     }
 
+    /// Tick the schedule until `done` holds, without a wait for a counted pass per tick. For a row that ticked the bound
+    /// in a loop: a tick it left over abandons a later pass, and a pass that fails again publishes nothing.
+    async fn ticks_until(&self, what: &str, done: impl Fn() -> bool + Send + Sync) {
+        let reached = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            self.schedule.tick();
+            done()
+        })
+        .await;
+        assert!(reached, "{what}");
+    }
+
     /// Another spelling of the prefix: a new place that covers the flag set files of the first one.
     fn respell(&self) {
         self.sources.send_replace(vec![SetSource {
@@ -4029,12 +4040,23 @@ async fn a_released_build_keeps_its_own_segment_provider() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some("seg/");
     doubles[1].put("f.yaml", TWO);
-    rig.tick_until("the new flags are served", || rig.serves("z") == Some(2))
-        .await;
+    for _ in 0..3 {
+        let next = rig.status.passes().saturating_add(1);
+        rig.schedule.tick();
+        rig.passes(next).await;
+    }
+    // semaphore keeps the last good version while a prefix cannot be listed: the new flags wait for the listing
+    assert_eq!(rig.serves("z"), Some(1), "the version that was served");
     assert!(
         rig.segmented("z"),
         "the segments of the build that was served"
     );
+    *doubles[1]
+        .denied
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+    rig.tick_until("the new flags are served", || rig.serves("z") == Some(2))
+        .await;
     rig.stopped().await;
 }
 
@@ -5318,6 +5340,281 @@ async fn a_cut_pass_does_not_serve_what_a_dropped_pass_read() {
     rig.stopped().await;
 }
 
+/// A key that a reload adds to the `flags` block is the block's once a pass of the new definition has ended, whether
+/// or not it could read the new files (semaphore `assignClaims` takes the claims of what a pass offered). Until then the
+/// flag set file that names it answers it, and every other key of that file; an abandoned pass offered nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_that_waits_for_the_block_is_its_own_once_a_pass_ends() {
+    struct Case {
+        name: &'static str,
+        /// The keys of the block after the reload; the flag set file names the last two keys.
+        now: &'static [&'static str],
+        /// Whether a pass of the new definition is abandoned before the one that ends.
+        abandoned: bool,
+    }
+    let cases = [
+        Case {
+            name: "one key stays",
+            now: &[SERVED_KEY, OTHER_KEY],
+            abandoned: false,
+        },
+        Case {
+            name: "no key stays",
+            now: &[OTHER_KEY],
+            abandoned: false,
+        },
+        Case {
+            name: "one key stays and a pass is abandoned",
+            now: &[SERVED_KEY, OTHER_KEY],
+            abandoned: true,
+        },
+    ];
+    for case in cases {
+        let double = Double::new(SET, ONE);
+        let keys = [decoded(OTHER_KEY), decoded(THIRD_KEY)].join(", ");
+        double.put(
+            "sets/y.yaml",
+            &format!("name: y\napiKeys: [{keys}]\nflags:\n  - key: f.yaml\n"),
+        );
+        double.put("d/old.yaml", TWO);
+        let block = |keys: &[&str], file: &str| one_place(keys, Some(file), None).default_set;
+        let first = block(&[SERVED_KEY], "d/old.yaml");
+        let rig = Rig::start_from(&[Arc::clone(&double)], &[0], None, first);
+        let flags = |key| {
+            let snapshot = rig.registry.load();
+            snapshot.resolve(&decoded(key)).map(|set| set.flags.len())
+        };
+        let file = || (flags(OTHER_KEY), flags(THIRD_KEY));
+        rig.tick_until(case.name, || {
+            (flags(SERVED_KEY), file()) == (Some(2), (Some(1), Some(1)))
+        })
+        .await;
+
+        *double
+            .slow_prefix
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some("d/new");
+        // the new file of the block is listed and cannot be used
+        double.put("d/new.yaml", "{");
+        rig.sources.0.send_replace(ReloadedPlaces {
+            set_sources: vec![source_of(0)],
+            default_set: block(case.now, "d/new.yaml"),
+        });
+        double.parked().await;
+        let held = case.now.contains(&SERVED_KEY).then_some(2);
+        assert_eq!(flags(SERVED_KEY), held, "{}: the old key", case.name);
+        assert_eq!(file(), (Some(1), Some(1)), "{}: waiting", case.name);
+        if case.abandoned {
+            // the lane reads the file again only once its abandoned pass was merged
+            let again = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+                rig.bound.tick();
+                rig.schedule.tick();
+                let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
+                asked.iter().filter(|key| *key == "d/new.yaml").count() > 1
+            })
+            .await;
+            assert!(again, "{}: no second pass", case.name);
+            assert_eq!(file(), (Some(1), Some(1)), "{}: abandoned", case.name);
+        }
+
+        // the pass ends without the new file: the block claims its keys, and the file that loses one serves nothing
+        double.slow_gate.add_permits(8);
+        rig.ticks_until(case.name, || file() == (None, None)).await;
+        assert_eq!(flags(SERVED_KEY), held, "{}: the old key stays", case.name);
+
+        double.put("d/new.yaml", TWO);
+        rig.ticks_until(case.name, || flags(OTHER_KEY) == Some(2))
+            .await;
+        assert_eq!(flags(THIRD_KEY), None, "{}: lost as a whole", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// A reload that replaces every key of the `flags` block leaves the block unanswered until its new read ends: `/readyz`
+/// does not report it as read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_that_lost_every_key_has_not_answered() {
+    let double = Double::new(SET, ONE);
+    double.put("d/old.yaml", TWO);
+    let block = |key: &str, file: &str| one_place(&[key], Some(file), None).default_set;
+    let first = block(SERVED_KEY, "d/old.yaml");
+    let rig = Rig::start_from(&[Arc::clone(&double)], &[], None, first);
+    let flags = || {
+        let snapshot = rig.registry.load();
+        snapshot
+            .resolve(&decoded(SERVED_KEY))
+            .map(|set| set.flags.len())
+    };
+    rig.tick_until("start", || flags() == Some(2)).await;
+    assert_eq!(rig.status.readiness(), Readiness::Ready("serving"));
+
+    *double
+        .slow_prefix
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("d/");
+    double.put("d/new.yaml", TWO);
+    rig.sources.0.send_replace(ReloadedPlaces {
+        set_sources: Vec::new(),
+        default_set: block(OTHER_KEY, "d/new.yaml"),
+    });
+    double.parked().await;
+    assert_eq!(flags(), None, "the removed key");
+    assert_eq!(rig.status.readiness(), Readiness::Ready("degraded"));
+
+    double.slow_gate.add_permits(8);
+    rig.tick_until("read", || {
+        rig.status.readiness() == Readiness::Ready("serving")
+    })
+    .await;
+    rig.stopped().await;
+}
+
+/// A `flags` block that a reload added and that has not answered yet claims nothing (semaphore `assignClaims`:
+/// `if claim.unt.claims == nil { continue }`): a flag set file that names one of its keys answers all its keys while the
+/// first read of the block hangs, and after that pass was abandoned or panicked. Once the block answers, the key is the
+/// block's and the file serves nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_that_has_not_answered_takes_no_key_from_a_flag_set_file() {
+    struct Case {
+        name: &'static str,
+        /// The keys of the block of each reload, in turn; the last names the key of the flag set file.
+        reloads: &'static [&'static [&'static str]],
+        /// How the first pass of the last definition fails; none while it still reads.
+        fault: Option<Fault>,
+    }
+    let cases = [
+        Case {
+            name: "a reload adds the block",
+            reloads: &[&[SERVED_KEY, OTHER_KEY]],
+            fault: None,
+        },
+        Case {
+            name: "the block is defined again before it answered",
+            reloads: &[&[SERVED_KEY], &[SERVED_KEY, OTHER_KEY]],
+            fault: None,
+        },
+        Case {
+            name: "the first pass of the added block panics",
+            reloads: &[&[SERVED_KEY, OTHER_KEY]],
+            fault: Some(Fault::Panic),
+        },
+        Case {
+            name: "the first pass of the added block is abandoned",
+            reloads: &[&[SERVED_KEY, OTHER_KEY]],
+            fault: Some(Fault::Bound),
+        },
+    ];
+    for case in cases {
+        let double = Double::new(SET, ONE);
+        let keys = [decoded(OTHER_KEY), decoded(THIRD_KEY)].join(", ");
+        double.put(
+            "sets/y.yaml",
+            &format!("name: y\napiKeys: [{keys}]\nflags:\n  - key: f.yaml\n"),
+        );
+        *double
+            .slow_prefix
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some("d/");
+        let rig = Rig::start_from(&[Arc::clone(&double)], &[0], None, None);
+        let flags = |key| {
+            let snapshot = rig.registry.load();
+            snapshot.resolve(&decoded(key)).map(|set| set.flags.len())
+        };
+        let answers = || (flags(OTHER_KEY), flags(THIRD_KEY));
+        rig.tick_until(case.name, || answers() == (Some(1), Some(1)))
+            .await;
+
+        for (turn, keys) in case.reloads.iter().enumerate() {
+            let file = format!("d/{turn}.yaml");
+            double.put(&file, TWO);
+            if matches!(case.fault, Some(Fault::Panic)) {
+                *double
+                    .panic_read
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = Some("d/0.yaml");
+            }
+            rig.sources.0.send_replace(ReloadedPlaces {
+                set_sources: vec![source_of(0)],
+                default_set: one_place(keys, Some(&file), None).default_set,
+            });
+            // the lane of the block reads again once the read of the definition before has ended; what that pass read
+            // is dropped
+            if turn > 0 {
+                double.slow_gate.add_permits(1);
+            }
+            // the lane of this definition has begun to read, so the reload was followed
+            let reads = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+                rig.schedule.tick();
+                let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
+                asked.contains(&file)
+            })
+            .await;
+            assert!(reads, "{}: {file} was not read", case.name);
+        }
+        if let Some(fault) = case.fault {
+            // the first permit ends the slow read, the second the one that panics
+            if matches!(fault, Fault::Panic) {
+                double.slow_gate.add_permits(2);
+            }
+            // the lane reads the file again only once its failed pass was merged
+            let again = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+                if matches!(fault, Fault::Bound) {
+                    rig.bound.tick();
+                }
+                rig.schedule.tick();
+                let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
+                asked.iter().filter(|key| *key == "d/0.yaml").count() > 1
+            })
+            .await;
+            assert!(again, "{}: no second pass", case.name);
+        }
+        assert_eq!(answers(), (Some(1), Some(1)), "{}: waiting", case.name);
+
+        double.slow_gate.add_permits(8);
+        rig.ticks_until(case.name, || answers() == (Some(2), None))
+            .await;
+        rig.stopped().await;
+    }
+}
+
+/// semaphore `onUnreadable`: after a version that was refused for its API keys, a read of the next version that fails
+/// serves nothing: the version before the refused one does not come back with its keys.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_read_after_a_key_refusal_serves_no_older_keys() {
+    let key = decoded(SERVED_KEY);
+    let keyed = format!("name: x\napiKeys: [{key}]\nflags:\n  - key: f.yaml\n");
+    let cases = [
+        ("public beside keys", format!("public: true\n{keyed}")),
+        (
+            "an empty key",
+            "name: x\napiKeys: ['']\nflags: []\n".to_owned(),
+        ),
+    ];
+    for (name, refused) in cases {
+        let double = Double::new(&keyed, ONE);
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        let reached = || rig.registry.load().resolve(&key).is_some();
+        rig.tick_until(name, reached).await;
+        double.put("sets/x.yaml", &refused);
+        rig.respell();
+        rig.tick_until(name, || !reached()).await;
+
+        *double
+            .set_fails
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::failed("down"));
+        double.put("sets/x.yaml", &format!("{keyed}# next\n"));
+        rig.respell();
+        for _ in 0..3 {
+            let next = rig.status.passes().saturating_add(1);
+            rig.schedule.tick();
+            rig.passes(next).await;
+            assert!(!reached(), "{name}: the older keys");
+        }
+        rig.stopped().await;
+    }
+}
+
 /// A public flag set file beside a `flags` block whose keys and files change: with no key of the old block left, nothing
 /// of the block is served, not without a key either; the public flag set file still is, and a file without `public: true`
 /// and without keys stays refused.
@@ -5420,6 +5717,23 @@ impl Hand {
         let lane = self.lanes.get_mut(place)?;
         lane.marked_pass(&AtomicBool::new(false)).await;
         lane.take_out()
+    }
+
+    /// A pass of the lane of `place` that is abandoned while it reads a file of `double`, as at the pass bound: the
+    /// future is dropped and no answer is made.
+    async fn abandoned_pass(&mut self, place: usize, double: &Double, hang: &'static str) {
+        *double
+            .hang_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(hang);
+        let abandoned = AtomicBool::new(true);
+        if let Some(lane) = self.lanes.get_mut(place) {
+            let ended = tokio::select! {
+                _ = lane.marked_pass(&abandoned) => true,
+                () = double.parked() => false,
+            };
+            assert!(!ended, "the pass ended before it read the file");
+        }
     }
 
     fn merge(&self, place: usize, out: Option<LaneOut>) {
@@ -5665,6 +5979,180 @@ async fn what_a_release_serves_is_kept_with_its_commands_files_and_date() {
             "{}: date stays",
             case.name
         );
+    }
+}
+
+/// An abandoned pass says nothing of what there is: a release serves the build that the last whole pass made, and the
+/// lane keeps it, also when the listing of the abandoned pass no longer had its flag set file (semaphore `carry`: a
+/// stopped pass drops what its round listed).
+#[tokio::test]
+async fn a_build_released_after_an_abandoned_pass_is_kept() {
+    let doubles = winner_and_loser(true, &looked_up("first"));
+    let mut hand = Hand::new(&doubles);
+    hand.read(0).await;
+    hand.read(1).await;
+    claim_the_key_of_x(&doubles[1], "g.yaml", "seg/s.yaml");
+    doubles[1].put("g.yaml", TWO);
+    hand.read(1).await;
+    assert_eq!(hand.serves("z"), None, "it loses");
+    // the file of `z` is not listed, and the pass hangs on the flag file of another set of the place
+    let held = doubles[1].files().remove("sets/x.yaml").unwrap_or_default();
+    doubles[1].put("sets/w.yaml", &with_key("w", THIRD_KEY, "w.yaml"));
+    doubles[1].put("w.yaml", ONE);
+    hand.abandoned_pass(1, &doubles[1], "w.yaml").await;
+    doubles[0].files().remove("sets/x.yaml");
+    hand.read(0).await;
+    hand.keep(1);
+    assert_eq!(hand.serves("z"), Some(2), "released");
+    // the file is listed again and its new flag file cannot be used: what was served stays
+    doubles[1].put("sets/x.yaml", &held);
+    doubles[1].put("g.yaml", "{");
+    hand.read(1).await;
+    assert_eq!(hand.serves("z"), Some(2), "kept");
+}
+
+/// A pass that was running while its claim was released, and that read everything, is served when it is merged
+/// (semaphore `consumer.go`: `onSet`, then `choose` takes the new build).
+#[tokio::test]
+async fn a_whole_read_that_overlaps_a_release_is_served() {
+    let doubles = winner_and_loser(true, &looked_up("first"));
+    let mut hand = Hand::new(&doubles);
+    hand.read(0).await;
+    hand.read(1).await;
+    claim_the_key_of_x(&doubles[1], "g.yaml", "seg/s.yaml");
+    doubles[1].put("g.yaml", TWO);
+    hand.read(1).await;
+    doubles[0].files().remove("sets/x.yaml");
+    let release = hand.pass(0).await;
+    doubles[1].put("g.yaml", ONE);
+    let overlapping = hand.pass(1).await;
+    hand.merge(0, release);
+    hand.merge(1, overlapping);
+    hand.keep(0);
+    hand.keep(1);
+    assert_eq!(hand.serves("z"), Some(1), "served by the overlapping pass");
+    // kept, not only served
+    doubles[1].put("g.yaml", "{");
+    hand.read(1).await;
+    assert_eq!(hand.serves("z"), Some(1), "kept");
+}
+
+/// A pass in which only the read of the flag set file is refused by the request limit, the flag files coming from the
+/// cache, keeps the last full read of a losing flag set too.
+#[tokio::test]
+async fn a_throttled_set_file_alone_keeps_the_last_full_read_of_a_losing_set() {
+    struct Case {
+        name: &'static str,
+        /// Whether the losing flag set was served before it lost.
+        served: bool,
+    }
+    let cases = [
+        Case {
+            name: "a set that was served",
+            served: true,
+        },
+        Case {
+            name: "a set that was never served",
+            served: false,
+        },
+    ];
+    for case in cases {
+        let doubles = winner_and_loser(case.served, &looked_up("first"));
+        let mut hand = Hand::new(&doubles);
+        hand.read(0).await;
+        hand.read(1).await;
+        if case.served {
+            claim_the_key_of_x(&doubles[1], "f.yaml", "seg/s.yaml");
+        }
+        doubles[1].put("f.yaml", TWO);
+        hand.read(1).await;
+        assert_eq!(hand.serves("z"), None, "{}: it loses", case.name);
+        *doubles[1]
+            .set_fails
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(|| SourceError::Throttled);
+        let file = doubles[1].files().get("sets/x.yaml").cloned();
+        doubles[1].put("sets/x.yaml", &format!("{}#\n", file.unwrap_or_default()));
+        hand.read(1).await;
+        doubles[0].files().remove("sets/x.yaml");
+        hand.read(0).await;
+        hand.keep(1);
+        assert_eq!(hand.serves("z"), Some(2), "{}: released", case.name);
+    }
+}
+
+/// A narrower prefix that was never listed is not stood in by the files that a wider one listed: the whole last good
+/// version stays.
+#[tokio::test]
+async fn a_narrower_prefix_that_was_never_listed_keeps_the_whole_version() {
+    let set = |prefix: &str| format!("name: x\npublic: true\nflags:\n  - prefix: {prefix}\n");
+    let double = Double::new(&set("p/"), ONE);
+    double.put("p/f.yaml", ONE);
+    double.put("p/a/g.yaml", &ONE.replace("one:", "three:"));
+    let mut hand = Hand::new(std::slice::from_ref(&double));
+    hand.read(0).await;
+    assert_eq!(hand.serves("x"), Some(2), "read");
+    double
+        .unlisted
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push("p/a/");
+    double.put("sets/x.yaml", &format!("{}#\n", set("p/a/")));
+    hand.read(0).await;
+    assert_eq!(hand.serves("x"), Some(2), "cannot be listed");
+    double
+        .unlisted
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clear();
+    hand.read(0).await;
+    assert_eq!(hand.serves("x"), Some(1), "listed");
+}
+
+/// A flag set that lost its claim from the start was never served: a problem of its file keeps no previous version.
+#[tokio::test]
+async fn a_set_that_only_ever_lost_keeps_no_previous_version() {
+    let doubles = winner_and_loser(false, &looked_up("first"));
+    let mut hand = Hand::new(&doubles);
+    hand.read(0).await;
+    hand.read(1).await;
+    doubles[1].put("sets/x.yaml", "name: z\nflags: [not a list");
+    // the second pass finds the refused file unchanged
+    for pass in 1..=2 {
+        hand.read(1).await;
+        let report = hand.status.report();
+        let kept: Vec<bool> = report
+            .place
+            .invalid
+            .iter()
+            .map(|file| file.kept_previous)
+            .collect();
+        assert_eq!(kept, [false], "pass {pass}");
+    }
+}
+
+/// A file whose flag set was served and then lost its key to an earlier file is not served: a problem of it keeps no
+/// previous version (semaphore `KeptPrevious: chosen != nil`).
+#[tokio::test]
+async fn a_served_set_that_lost_its_key_keeps_no_previous_version() {
+    let doubles = winner_and_loser(true, &looked_up("first"));
+    let mut hand = Hand::new(&doubles);
+    hand.read(0).await;
+    hand.read(1).await;
+    claim_the_key_of_x(&doubles[1], "f.yaml", "seg/s.yaml");
+    hand.read(1).await;
+    doubles[1].put("sets/x.yaml", "name: z\nflags: [not a list");
+    // the second pass finds the refused file unchanged
+    for pass in 1..=2 {
+        hand.read(1).await;
+        let report = hand.status.report();
+        let kept: Vec<bool> = report
+            .place
+            .invalid
+            .iter()
+            .map(|file| file.kept_previous)
+            .collect();
+        assert_eq!(kept, [false], "pass {pass}");
     }
 }
 

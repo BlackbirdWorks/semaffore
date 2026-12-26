@@ -33,7 +33,10 @@ use crate::{
 pub struct LaneEntry {
     /// The name of the flag set.
     pub name: String,
-    /// The keys that stay claimed when nothing is served (the flag set must not turn public).
+    /// While nothing is served, the API keys of the definition, which stay claimed (the flag set must not turn public).
+    /// Of a served flag set it is empty, except for the flag set `default` while its `flags` block is changed and no
+    /// pass that read all of it has built: then it holds the keys of the new definition once a pass of it has ended
+    /// (one that panicked or was abandoned offers nothing), and they are claimed beside those it is served under.
     pub claim: Vec<ApiKey>,
     /// What the flag set serves, none when it serves nothing yet.
     pub state: Option<FlagSetState>,
@@ -63,7 +66,7 @@ pub struct LaneEntry {
 /// use semaffore_core::{LaneEntry, Unkept};
 ///
 /// let mut entry = LaneEntry::claim("checkout", &[]);
-/// entry.unkept = Some(Unkept { token: 1, kept: None });
+/// entry.unkept = Some(Unkept { token: 1, whole: true, kept: None });
 /// // the merge that serves the build takes the mark off
 /// assert!(entry.unkept.take_if(|unkept| unkept.token == 1).is_some());
 /// ```
@@ -71,6 +74,9 @@ pub struct LaneEntry {
 pub struct Unkept {
     /// Names the build for the lane that made it.
     pub token: u64,
+    /// Every file the build names was listed and read without a problem: it stands even when the lane did not know,
+    /// while it made it, that the merge served the flag set again.
+    pub whole: bool,
     /// What the flag set served before, with its date: a new place takes this over, never the build.
     pub kept: Option<Box<(LaneEntry, Option<jiff::Timestamp>)>>,
 }
@@ -172,13 +178,17 @@ pub struct LaneOut {
 impl LaneOut {
     /// What is served goes under `keys`, before the files are read again. An entry that only claims keys serves nothing
     /// and is left to the caller.
-    fn rekey_served(&mut self, keys: &[ApiKey]) {
+    fn rekey_served(&mut self, keys: &[ApiKey], offered: Option<&[ApiKey]>) {
         for entry in self
             .entries
             .iter_mut()
             .filter(|entry| entry.state.is_some())
         {
-            Arc::make_mut(entry).rekey(keys);
+            let entry = Arc::make_mut(entry);
+            entry.rekey(keys);
+            if let Some(block) = offered {
+                entry.claim = block.to_vec();
+            }
         }
     }
 
@@ -336,23 +346,24 @@ impl<'a> Claims<'a> {
     /// no keys) a public flag key, of an earlier flag set is not served at all and claims none; the error says which
     /// claim and whose it is. `by` is the flag set that asks.
     fn take(&mut self, entry: &'a LaneEntry, by: usize) -> Result<(), (Claimed<'a>, usize)> {
-        let keys = entry
-            .state
-            .as_ref()
-            .map_or(&entry.claim, |state| &state.api_keys);
+        let keys = keys_of(entry);
+        // a served entry of the `flags` block claims beside its keys those that a pass of its new definition offered
+        let waiting: &[ApiKey] = entry.state.as_ref().map_or(&[], |_| &entry.claim);
         let public: Vec<&str> = entry
             .state
             .iter()
             .filter(|_| keys.is_empty())
             .flat_map(|state| state.flags.keys().map(String::as_str))
             .collect();
-        if let Some(winner) = keys.iter().find_map(|key| self.keys.get(key)) {
+        let mut reserved = keys.iter().chain(waiting);
+        if let Some(winner) = reserved.find_map(|key| self.keys.get(key)) {
             return Err((Claimed::ApiKey, *winner));
         }
         if let Some(winner) = public.iter().find_map(|flag| self.public_flags.get(flag)) {
             return Err((Claimed::PublicFlag, *winner));
         }
-        self.keys.extend(keys.iter().map(|key| (key, by)));
+        let reserved = keys.iter().chain(waiting);
+        self.keys.extend(reserved.map(|key| (key, by)));
         self.public_flags
             .extend(public.into_iter().map(|flag| (flag, by)));
         Ok(())
@@ -528,6 +539,8 @@ struct Slots {
     told_restored: BTreeSet<String>,
     /// The builds that a merge served and their lanes are to keep, as place, token and flag set name.
     stood: Vec<(usize, u64, String)>,
+    /// The flag set files that lost a claim at the last merge, as `/info` names them.
+    lost_files: Arc<BTreeSet<String>>,
     /// Wakes the lane of a place that has a build to keep.
     notices: BTreeMap<usize, Arc<Notify>>,
     /// Who serves each claim while the first pull is open, and how many claims changed hands.
@@ -889,6 +902,7 @@ impl Gather {
                 told_public: None,
                 told_restored: BTreeSet::new(),
                 stood: Vec::new(),
+                lost_files: Arc::default(),
                 notices: BTreeMap::new(),
                 claimed: BTreeMap::new(),
                 claim_moves: 0,
@@ -906,6 +920,12 @@ impl Gather {
         let notice = Arc::clone(slots.notices.entry(place).or_default());
         drop(slots);
         notice
+    }
+
+    /// The flag set files that are not served because they lost a claim (see [`Slots::lost_files`]).
+    pub(crate) fn lost_labels(&self) -> Arc<BTreeSet<String>> {
+        let slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        Arc::clone(&slots.lost_files)
     }
 
     /// The builds of the lane of `place` that a merge served since the last call.
@@ -970,9 +990,11 @@ impl Gather {
             if keys.is_empty() && !keys_of(served).is_empty() {
                 continue;
             }
-            // a new build of this pass under the same keys goes back too: it was made without what is served now,
-            // which a file that it could not read stands in with; the next pass builds from that
-            if keys != keys_of(served) && entry.unkept.is_some() {
+            // semaphore `onSet`, then `choose`: a new build that read every file stands, as does one under other keys.
+            // One that could not goes back to what is served: it was made without it, and a file that it could not
+            // read stands in with that, so the next pass builds from there
+            let other = keys != keys_of(served);
+            if entry.unkept.as_ref().is_some_and(|new| new.whole || other) {
                 // the new build stays, and hands on what was served since it was made
                 let mut kept = LaneEntry::clone(served);
                 kept.rekey(&keys);
@@ -1020,7 +1042,18 @@ impl Gather {
     /// Take the answer of one lane, merge every answer so far, store the snapshot and tell the readiness. The answer of
     /// a lane that is not a place any more is dropped.
     /// Gives back the answer as it was merged when that is not the answer the lane sent.
-    pub fn publish(&self, key: &LaneKey, mut out: LaneOut) -> Option<LaneOut> {
+    pub fn publish(&self, key: &LaneKey, out: LaneOut) -> Option<LaneOut> {
+        self.take_answer(key, out, true)
+    }
+
+    /// [`Gather::publish`] for the answer that stands for a pass that panicked or was abandoned: such a pass offered
+    /// nothing, so the `flags` block claims no key with it (semaphore `assignClaims` takes the claims of what a pass
+    /// offered).
+    pub(crate) fn publish_failed(&self, key: &LaneKey, out: LaneOut) -> Option<LaneOut> {
+        self.take_answer(key, out, false)
+    }
+
+    fn take_answer(&self, key: &LaneKey, mut out: LaneOut, offers: bool) -> Option<LaneOut> {
         let mut slots = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let index = slots.order.iter().position(|(known, _)| known == key)?;
         let built =
@@ -1101,8 +1134,11 @@ impl Gather {
             // built from a part of the block, keeps its readers
             if built {
                 slots.readers = None;
-            } else if let Some(readers) = &slots.readers {
-                out.rekey_served(readers);
+            } else if let Some(readers) = &slots.readers
+                && let LaneKey::Default(block) = &key
+            {
+                let offered = offers.then_some(block.api_keys.as_slice());
+                out.rekey_served(readers, offered);
             }
         }
         let started = out.report.started;
@@ -1345,11 +1381,17 @@ impl Gather {
                     let keys = slots.readers.as_ref().unwrap_or(&default.api_keys);
                     for entry in &mut out.entries {
                         let served = entry.state.is_some();
-                        Arc::make_mut(entry).rekey(if served { keys } else { &default.api_keys });
+                        let entry = Arc::make_mut(entry);
+                        entry.rekey(if served { keys } else { &default.api_keys });
+                        // what the last pass claimed stays claimed until the next one; a new key waits for that one
+                        if served {
+                            entry.claim.retain(|key| default.api_keys.contains(key));
+                        }
                     }
                 }
                 (Some(_), None) => {}
-                // the place itself goes with the reshape that follows
+                // no key is left for what is held: it goes, and the block has not answered. A removed block's place
+                // goes with the reshape that follows
                 (None, _) => *slot = None,
             }
         }
@@ -1445,6 +1487,7 @@ impl Gather {
         let told_lost = std::mem::take(&mut slots.told_lost);
         let told_public = slots.told_public;
         let told_restored = std::mem::take(&mut slots.told_restored);
+        let lost_files = std::mem::take(&mut slots.lost_files);
         let mut stood = std::mem::take(&mut slots.stood);
         // a place that is gone takes nothing any more
         stood.retain(|(place, ..)| order.iter().any(|(_, of)| of == place));
@@ -1468,6 +1511,7 @@ impl Gather {
             told_public,
             told_restored,
             stood,
+            lost_files,
             notices,
             claimed,
             claim_moves,
@@ -1521,7 +1565,8 @@ impl Gather {
                 .any(|out| !out.report.invalid.is_empty());
         let snapshot = followed.next.as_ref().unwrap_or(&previous);
         let kept = followed.next.is_none();
-        let listed = losers.iter().map(|(_, file)| file.clone()).collect();
+        let listed: Vec<InvalidFile> = losers.iter().map(|(_, file)| file.clone()).collect();
+        slots.lost_files = Arc::new(listed.iter().map(|file| file.file.clone()).collect());
         let before = slots.counter.generation();
         let generation = self.report(slots, (snapshot, kept), (served, files), listed);
         if generation != before {

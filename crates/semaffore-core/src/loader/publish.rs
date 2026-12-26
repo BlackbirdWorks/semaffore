@@ -278,6 +278,7 @@ impl Loader {
     /// }
     /// ```
     pub fn keep(&mut self, gather: &Gather) {
+        self.lost_files = gather.lost_labels();
         if let Some(place) = self.lane_place() {
             self.commit_stood(gather.take_stood(place));
         }
@@ -286,9 +287,7 @@ impl Loader {
     pub(super) fn commit_stood(&mut self, mut stood: Vec<u64>) {
         stood.sort_unstable();
         for token in stood {
-            if let Some(pending) = self.pending.remove(token)
-                && !self.left_listing(&pending)
-            {
+            if let Some(pending) = self.pending.remove(token) {
                 self.commit(pending);
             }
         }
@@ -307,15 +306,18 @@ impl Loader {
             .collect()
     }
 
-    /// Whether the last listing of the place of a build no longer has its flag set file: the pass that did not know the
-    /// build had been served forgot the set, and keeping it now would bring it back.
-    pub(super) fn left_listing(&self, pending: &Pending) -> bool {
-        let listed = self.listed.get(&pending.place);
-        pending.file.is_some()
-            && listed.is_some_and(|defs| {
-                let same = |def: &SetDef| def.name == pending.name && def.file == pending.file;
-                !defs.iter().any(same)
-            })
+    /// The builds of a flag set file that the listing of its place no longer has are dropped: the pass that ends
+    /// forgot the set, and keeping one that a merge serves later would bring it back. Only a pass that ran to its end
+    /// calls this: what a stopped pass listed says nothing (semaphore `carry`).
+    pub(super) fn drop_unlisted_builds(&mut self) {
+        let listed = &self.listed;
+        self.pending.retain(|_, pending| {
+            let same = |def: &SetDef| def.name == pending.name && def.file == pending.file;
+            pending.file.is_none()
+                || listed
+                    .get(&pending.place)
+                    .is_none_or(|defs| defs.iter().any(same))
+        });
     }
 
     /// Unmark the entries of `out` whose builds are not waiting to be kept any more.
@@ -425,7 +427,11 @@ impl Loader {
             entry.objects.clone_from(&objects);
             entry.files = Self::copies(&made.content);
             entry.unknown = made.content.unknown();
-            entry.unkept = Some(Unkept { token, kept });
+            entry.unkept = Some(Unkept {
+                token,
+                whole: clean && !partial,
+                kept,
+            });
         }
         let pending = Pending {
             name: def.name.clone(),
@@ -483,6 +489,14 @@ impl Loader {
         }
         // the segments files of what stays served stay known: this build may not have named them
         self.touch_held(&def.name);
+        // the flag set file alone held back by the request limit cuts the pass as a held back flag file does, also
+        // when the build refused no read of its own
+        if def.standing == (Standing::Unread { throttled: true })
+            && let Some(entry) = self.last_read(def)
+        {
+            entries.push(entry);
+            return;
+        }
         // semaphore, `Consumer.variantOf`: the flag set fails as a whole when none of its files is readable and valid
         // now (or a segments file never loaded): it serves its last good version, else nothing
         if let Some(held) = self

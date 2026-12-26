@@ -15,6 +15,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 
 use crate::{
+    BOOTSTRAP_CONNECTION, ReloadedPlaces, Restored, Watched,
     source::BoxFuture,
     state::{Registry, Status},
 };
@@ -180,31 +181,79 @@ impl Backoff {
     }
 }
 
-/// Does `saved` accept a request for a flag set, by an API key or without one, that `now` does not?
-fn holds_removed_key(saved: &[Arc<SetRecord>], now: &[Arc<SetRecord>]) -> bool {
+/// The served flag sets by their ids.
+fn by_id(now: &[Arc<SetRecord>]) -> HashMap<&str, &Arc<SetRecord>> {
     let mut by_id = HashMap::with_capacity(now.len());
     for set in now {
         by_id.entry(set.id.as_str()).or_insert(set);
     }
-    saved.iter().any(|old| {
-        let kept = by_id.get(old.id.as_str());
-        // no keys: the flag set is public
-        let closed = old.api_keys.is_empty() && kept.is_none_or(|set| !set.api_keys.is_empty());
-        let keys: HashSet<&ApiKey> = kept.iter().flat_map(|set| &set.api_keys).collect();
-        closed || old.api_keys.iter().any(|key| !keys.contains(key))
-    })
+    by_id
+}
+
+/// Does the saved flag set `old` accept a request, by an API key or without one, that the served sets do not?
+fn accepts_refused(old: &SetRecord, now: &HashMap<&str, &Arc<SetRecord>>) -> bool {
+    let kept = now.get(old.id.as_str());
+    // no keys: the flag set is public
+    let closed = old.api_keys.is_empty() && kept.is_none_or(|set| !set.api_keys.is_empty());
+    let keys: HashSet<&ApiKey> = kept.iter().flat_map(|set| &set.api_keys).collect();
+    closed || old.api_keys.iter().any(|key| !keys.contains(key))
+}
+
+/// Does `saved` accept a request for a flag set that `now` does not?
+fn holds_removed_key(saved: &[Arc<SetRecord>], now: &[Arc<SetRecord>]) -> bool {
+    let now = by_id(now);
+    saved.iter().any(|old| accepts_refused(old, &now))
+}
+
+/// One save; a panic is told and is a failed save, so that the writer goes on, as every background task.
+async fn guarded_save(cache: &mut dyn SnapshotCache, sets: &[Arc<SetRecord>]) -> bool {
+    AssertUnwindSafe(async { cache.save(sets).await })
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| {
+            tracing::error!("the save of the cache directory panicked");
+            false
+        })
+}
+
+/// A reload changes what of the refused copies of the flag set `default` is kept: a removed key, or a removed `flags`
+/// block, leaves the copy.
+fn follow_block(refused: &mut Vec<Arc<SetRecord>>, places: &ReloadedPlaces) {
+    *refused = places
+        .default_set
+        .as_ref()
+        .map_or_else(Vec::new, |block| block.under_block_keys(refused.iter()));
+}
+
+/// The next reload; never, once no reload can come.
+async fn reloaded(reload: &mut Option<watch::Receiver<ReloadedPlaces>>) {
+    if let Some(places) = reload
+        && places.changed().await.is_ok()
+    {
+        places.mark_changed();
+        return;
+    }
+    std::future::pending::<()>().await;
 }
 
 /// Save what is served after each change until the stop; the last state is written before this returns. The channels
-/// hold the newest value only, so a slow disk skips what was replaced meanwhile. `saved` is what was restored, so that
-/// the removal of the last flag set is written too (semaphore writes every changed generation, also an empty one).
+/// hold the newest value only, so a slow disk skips what was replaced meanwhile. See [`Restored`] and
+/// [`Watched`].
 async fn run_writer(
     mut cache: Box<dyn SnapshotCache>,
     registry: Arc<Registry>,
     status: Arc<Status>,
-    mut saved: Vec<Arc<SetRecord>>,
-    mut stop: watch::Receiver<bool>,
+    restored: Restored,
+    watched: Watched,
 ) {
+    let Restored {
+        mut saved,
+        mut refused,
+    } = restored;
+    let Watched {
+        mut stop,
+        mut reload,
+    } = watched;
     status.cache_in_use();
     let mut published = registry.subscribe();
     let mut passes = status.subscribe();
@@ -215,37 +264,63 @@ async fn run_writer(
         let stopping = abandoned || *stop.borrow();
         published.mark_unchanged();
         passes.mark_unchanged();
+        // before the served sets are read: a reload is sent before the lanes follow it
+        if let Some(places) = &mut reload {
+            // asked of the borrowed value: the receiver's own `has_changed` is an error once the sender is gone, also
+            // while a reload is unseen
+            let places = places.borrow_and_update();
+            if places.has_changed() {
+                follow_block(&mut refused, &places);
+            }
+        }
         // The invariant: the copy accepts no API key that the running relay refuses. So it is made of the served flag
-        // sets and nothing else, and it does not wait until every source was read: a set that is removed, renamed, not
-        // valid or without its claim leaves the copy although another source is unread. A source that is down takes
-        // nothing away while its restored flag sets are served. The `flags` block is the exception: cut at the start
-        // bound, it is served no more and leaves the copy too, as in semaphore. Only a save that fails leaves an older
-        // copy: it is tried again after 0, 1, 3, 7 ... passes, at most `MOST_PASSES` apart, while the content stays the
-        // same, at once when the content changes and always at the stop; content that no try can save waits for a
-        // change. A copy that holds an API key that is served no more, or a public flag set that now asks for a key, is
-        // not held back: it is tried at every pass, so it is replaced as soon as the disk works. (semaphore does not
-        // wait for an unread source either, #838.)
-        let now: Vec<Arc<SetRecord>> = registry
+        // sets and of the refused copy of the flag set `default` (below), and of nothing else: that copy is under the
+        // keys of the running block, or is a public one, which is restored under its own definition only. It does not
+        // wait until every source was read: a set that is removed, renamed, not valid or without its claim leaves the
+        // copy although another source is unread. A source that is down takes nothing away while its restored flag
+        // sets are served. The `flags` block is the exception: cut at the start bound, it is served no more and leaves
+        // the copy too, as in semaphore. Only a save that fails leaves an older copy: it is tried again after 0, 1, 3,
+        // 7 ... passes, at most `MOST_PASSES` apart, while the content stays the same, at once when the content
+        // changes and always at the stop; content that no try can save waits for a change. A copy that holds an API
+        // key that is served no more, or a public flag set that now asks for a key, is not held back: it is tried at
+        // every pass, so it is replaced as soon as the disk works. (semaphore does not wait for an unread source
+        // either, #838.)
+        let mut now: Vec<Arc<SetRecord>> = registry
             .load()
             .sets()
             .filter_map(|set| set.record.clone())
             .collect();
+        // a copy that was refused for its definition stays until the writer sees `default` served: reverting the edit, or
+        // the binary, while the store is down finds it again. A `default` that is served and gone again between two
+        // looks, as during a slow save, is not seen; the copy is then still under the keys of the block (`follow_block`)
+        // and restored under its own definition only
+        if now.iter().any(|set| set.connection == BOOTSTRAP_CONNECTION) {
+            refused.clear();
+        }
+        now.extend(refused.iter().cloned());
         // the stop writes the last state, whatever came before
         if now != saved && (stopping || !backoff.holds(&now, || holds_removed_key(&saved, &now))) {
-            // as every background task: a panic is told and the writer goes on (the next try may work)
-            let worked = AssertUnwindSafe(async { cache.save(&now).await })
-                .catch_unwind()
-                .await
-                .unwrap_or_else(|_| {
-                    tracing::error!("the save of the cache directory panicked");
-                    false
-                });
+            let worked = guarded_save(&mut *cache, &now).await;
             status.saved(worked);
             if worked {
                 saved = now;
                 backoff = Backoff::default();
             } else {
-                backoff.failed(now, cache.over_limit());
+                let mut hopeless = cache.over_limit();
+                // no try can save this content, so the copy is made smaller: a set that accepts what is refused now
+                // goes rather than stays
+                if hopeless && holds_removed_key(&saved, &now) {
+                    let mut kept = saved.clone();
+                    let served = by_id(&now);
+                    kept.retain(|old| !accepts_refused(old, &served));
+                    if guarded_save(&mut *cache, &kept).await {
+                        saved = kept;
+                    } else {
+                        // the smaller copy is what can still be saved, so it is tried again
+                        hopeless = false;
+                    }
+                }
+                backoff.failed(now, hopeless);
             }
         }
         if stopping {
@@ -254,6 +329,7 @@ async fn run_writer(
         tokio::select! {
             changed = published.changed() => if changed.is_err() { return },
             changed = passes.changed() => if changed.is_err() { return } else { backoff.passed() },
+            () = reloaded(&mut reload) => {}
             stopped = stop.wait_for(|stopped| *stopped) => abandoned = stopped.is_err(),
         }
     }
@@ -270,9 +346,9 @@ impl dyn SnapshotCache {
         self: Box<Self>,
         registry: Arc<Registry>,
         status: Arc<Status>,
-        saved: Vec<Arc<SetRecord>>,
-        stop: watch::Receiver<bool>,
+        restored: Restored,
+        watched: Watched,
     ) {
-        run_writer(self, registry, status, saved, stop).await;
+        run_writer(self, registry, status, restored, watched).await;
     }
 }

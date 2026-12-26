@@ -11,6 +11,7 @@ use super::Good;
 use super::Lacks;
 use super::Loader;
 use super::Made;
+use super::NotListed;
 use super::ObjectId;
 use super::Owner;
 use super::Provider;
@@ -18,7 +19,6 @@ use super::SegmentCopy;
 use super::SetDef;
 use super::Standing;
 use super::UNDEFINED_SEGMENT;
-use super::listing::PrefixMiss;
 use super::modified_of;
 use super::parsing::terms_of;
 use super::problems::ProblemKind;
@@ -491,7 +491,7 @@ impl Loader {
         // when the store reported none, never the clock of this process (`stage.dateOf`)
         // whether each entry could be listed: a store that did not answer says nothing about what there is to serve
         let mut all_listed = true;
-        let mut prefixes = PrefixMiss::None;
+        let mut prefix_unlisted = false;
         for (index, entry) in def.entries.iter().enumerate() {
             let connection = entry
                 .connection
@@ -522,7 +522,7 @@ impl Loader {
                     self.judge_unlisted_flags(&owner, &connection, entry, (&held, &err))
                         .await;
                     build.partial = true;
-                    prefixes = prefixes.max(PrefixMiss::of(entry.prefix.as_ref(), &held));
+                    prefix_unlisted |= entry.prefix.is_some();
                     (held, Some(ProblemKind::Unreadable))
                 }
             };
@@ -557,8 +557,13 @@ impl Loader {
         build.lacks.flag_file = parts.is_empty() && all_listed;
         // semaphore `resolvePrefix`: a prefix that cannot be listed is a problem of the whole flag set file, so a set
         // that holds nothing serves nothing. A file named by its key that is not given is left out, as before
-        build.lacks.unlisted = !all_listed && (parts.is_empty() || prefixes != PrefixMiss::None);
-        build.lacks.prefixes = prefixes;
+        build.lacks.unlisted = if prefix_unlisted {
+            NotListed::Prefix
+        } else if !all_listed && parts.is_empty() {
+            NotListed::Files
+        } else {
+            NotListed::No
+        };
         let (shared, terms) = self.merged_parts(def, &version, parts);
         self.refuse_entries(def, &owner, &mut build.lacks);
         let segments = Box::pin(self.build_segments(def, &owner, failures, &mut build)).await;

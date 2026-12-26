@@ -194,6 +194,7 @@ impl<'de> Deserialize<'de> for DelayOrZero {
 }
 
 /// A size in bytes written as `4096`, `1 MiB`, `1.5k`, where `k`, `kb` count 1000 and `ki`, `kib` count 1024 (pkgs/bytesize).
+/// The largest unit is `t`, as in the pattern that semaphore holds a size to (`byteSizePattern`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ByteSize(u64);
 
@@ -241,8 +242,6 @@ impl FromStr for ByteSize {
                     'm' => 2,
                     'g' => 3,
                     't' => 4,
-                    'p' => 5,
-                    'e' => 6,
                     _ => return Err(ScalarError::ByteSize),
                 };
                 let rest: String = chars.collect::<String>().to_ascii_lowercase();

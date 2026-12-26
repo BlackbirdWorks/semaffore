@@ -6,7 +6,7 @@ use std::time;
 use serde::Deserialize;
 use yaml_serde::Value;
 
-use super::{ClientBlock, Serves};
+use super::{ClientBlock, Serves, valkey_options};
 use crate::bootstrap::{
     Pipelining, RedisFlagFile, Secret, Startup, StoreRetry, StoreSentinel, StoreTls, ValkeyTimeouts,
 };
@@ -188,6 +188,11 @@ impl ValkeyConnection {
                 ));
             }
         }
+        valkey_options::check(
+            &format!("connections.{name}.client"),
+            self.client.iter().map(|(key, value)| (key.as_str(), value)),
+            errs,
+        );
         // `Dialer.Timeout` is written as a mapping in the block
         for (dialer, value) in self.client.iter() {
             let Some(options) = value.as_mapping() else {

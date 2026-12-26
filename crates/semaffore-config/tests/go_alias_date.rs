@@ -286,6 +286,11 @@ fn a_date_in_the_enrichment_is_refused_as_in_semaphore() {
     let cases = [
         case("a date", "{since: 2024-01-01}", None),
         case("a date and time", "{since: 2024-01-01T10:00:00Z}", None),
+        case(
+            "a date and time with a run of spaces",
+            "{since: 2024-01-01   10:00:00}",
+            None,
+        ),
         case("a tagged date", "{since: !!timestamp 2024-01-01}", None),
         case("a date in a list", "{m: [2024-01-01]}", None),
         case("a date in a map", "{m: {d: 2024-01-01}}", None),

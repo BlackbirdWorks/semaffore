@@ -198,6 +198,12 @@ impl Case {
         Ok(Self { rule, context })
     }
 
+    /// Whether the rule compiles; [`Self::check`] looks at nothing of one that does not.
+    #[must_use]
+    pub fn compiles(&self) -> bool {
+        JsonLogic::compile(&self.rule.to_string()).is_ok()
+    }
+
     /// Compile the rule and evaluate it with each answer that a segment can give.
     ///
     /// # Panics

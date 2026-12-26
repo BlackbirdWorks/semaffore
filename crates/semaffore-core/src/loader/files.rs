@@ -177,7 +177,8 @@ impl Loader {
     ) -> Option<Arc<SetFile>> {
         self.give_up_claims(id);
         let kept = previous.is_some();
-        self.note_set(id, kind, reason.to_owned(), kept);
+        let shown = self.serves_from(id);
+        self.note_set(id, kind, reason.to_owned(), shown);
         if kept {
             self.set_read = SetRead::Held;
         }
@@ -228,6 +229,13 @@ impl Loader {
         self.set_failure.get_or_insert(UnreadFiles { code, reason });
     }
 
+    /// Whether a flag set is served from the file `id`: what a problem of the file says is kept (semaphore
+    /// `KeptPrevious: chosen != nil`). A definition that only ever parsed keeps nothing, and a file that lost a claim
+    /// serves nothing.
+    pub(super) fn serves_from(&self, id: &ObjectId) -> bool {
+        self.served_from.contains(id) && !self.lost_files.contains(&format!("{}/{}", id.0, id.1))
+    }
+
     pub(super) async fn set_file(
         &mut self,
         spec: &SetSource,
@@ -271,7 +279,7 @@ impl Loader {
                     self.note_set(&id, kind, reason, false);
                     return Some(claimed);
                 }
-                self.note_set(&id, kind, reason, kept);
+                self.note_set(&id, kind, reason, self.serves_from(&id));
                 self.set_read = SetRead::store_failed(kept, &err);
                 self.note_unread_file(&err);
                 return previous;
@@ -342,7 +350,8 @@ impl Loader {
                 return Some(HeldSet(Some(claimed)));
             }
             let (file, revoked) = (cached.file.clone(), cached.revoked);
-            if self.renote_refusal(id, revoked, file.is_some()) && file.is_some() {
+            let shown = self.serves_from(id);
+            if self.renote_refusal(id, revoked, shown) && file.is_some() {
                 self.set_read = SetRead::Held;
             }
             return Some(HeldSet(file));
@@ -392,7 +401,8 @@ impl Loader {
         self.objects.refuse(&id, reason.clone());
         let bad_keys = claims_only.is_some();
         let kind = ProblemKind::of_set_file(revoked);
-        self.note_set(&id, kind, reason, kept && !bad_keys);
+        let shown = !bad_keys && self.serves_from(&id);
+        self.note_set(&id, kind, reason, shown);
         if bad_keys {
             self.set_read = SetRead::BadKeys;
         } else if kept {
@@ -408,6 +418,8 @@ impl Loader {
     /// keeps it for the file that is fixed (`unit.good`).
     pub(super) fn revoke(&mut self, id: &ObjectId) {
         let of = set_id(Some((&id.0, &id.1)));
+        // nothing is served from the file from here on
+        self.served_from.remove(id);
         self.restored.remove(&of);
         self.unclaimed.remove(&of);
         let restored = &self.restored_records;

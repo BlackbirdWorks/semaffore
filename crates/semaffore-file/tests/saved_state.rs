@@ -154,6 +154,29 @@ async fn a_failing_save_is_logged_when_it_changes() {
     assert_eq!(lines("cache directory: saved again"), 1, "{}", log.text());
 }
 
+/// While saves keep failing the directory does not grow: what a failed save wrote goes with it.
+#[tokio::test]
+async fn a_failed_save_leaves_no_object_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut copy = state_dir(dir.path());
+    assert!(copy.save(&[record("s", &[b"f".to_vec()], &[])]).await);
+    let objects = || {
+        let entries = std::fs::read_dir(dir.path().join("objects")).unwrap();
+        let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+        names.sort();
+        names
+    };
+    let saved = objects();
+    // a directory that is not empty where the snapshot belongs: the objects are written, the snapshot is not
+    let snapshot = dir.path().join("snapshot.json");
+    std::fs::remove_file(&snapshot).unwrap();
+    std::fs::create_dir_all(snapshot.join("kept")).unwrap();
+    for body in [b"g", b"h", b"i"] {
+        assert!(!copy.save(&[record("s", &[body.to_vec()], &[])]).await);
+        assert_eq!(objects(), saved);
+    }
+}
+
 /// A file size limit of the process is a failure of the file system, which may end: it is not taken for content over
 /// a bound, which is not tried again. The limit is set on a child, this same test run through a shell.
 #[test]

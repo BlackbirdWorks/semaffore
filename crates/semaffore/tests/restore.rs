@@ -12,9 +12,9 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 use semaffore_config::{ApiKey, Entry};
 use semaffore_core::{
     BoxFuture, Child, Clock, ConnStates, DefaultSet, Loader, LoaderConfig, Object, ObjectInfo,
-    PollSettings, Readiness, Registry, Schedule, SegmentConflict, SegmentSetup, SegmentsHandle,
-    SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status, Store, Trace,
-    Version, Waiter, evaluate_one_in, run_lanes, set_id,
+    PollSettings, Readiness, Registry, ReloadedPlaces, Schedule, SegmentConflict, SegmentSetup,
+    SegmentsHandle, SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status,
+    Store, Trace, Version, Waiter, evaluate_one_in, run_lanes, set_id,
 };
 use semaffore_eval::Context;
 use semaffore_file::StateDir;
@@ -136,7 +136,16 @@ struct Cache(
     Arc<Mutex<Vec<Arc<SetRecord>>>>,
     Arc<watch::Sender<usize>>,
     Arc<AtomicUsize>,
+    /// The largest content that can be saved, in bytes of the files; 0 for any.
+    Arc<AtomicUsize>,
+    /// The last save failed for that limit.
+    bool,
+    /// How the next save within the limit goes wrong: [`SAVE_FAILS`], [`SAVE_PANICS`] or 0 for not at all.
+    Arc<AtomicUsize>,
 );
+
+const SAVE_FAILS: usize = 1;
+const SAVE_PANICS: usize = 2;
 
 impl SnapshotCache for Cache {
     fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
@@ -149,10 +158,25 @@ impl SnapshotCache for Cache {
                 self.1.send_modify(|left| *left = left.saturating_sub(1));
                 return false;
             }
+            let limit = self.3.load(Ordering::Relaxed);
+            let bodies = sets.iter().flat_map(|set| &set.objects);
+            self.4 = limit > 0 && bodies.map(|file| file.body.len()).sum::<usize>() > limit;
+            if self.4 {
+                return false;
+            }
+            let wrong = self.5.swap(0, Ordering::Relaxed);
+            assert_ne!(wrong, SAVE_PANICS, "the double panics");
+            if wrong == SAVE_FAILS {
+                return false;
+            }
             *lock(&self.0) = sets.to_vec();
             self.2.fetch_add(1, Ordering::Relaxed);
             true
         })
+    }
+
+    fn over_limit(&self) -> bool {
+        self.4
     }
 }
 
@@ -487,7 +511,8 @@ async fn the_copy_of_the_flags_block_is_not_restored_under_other_sources() {
         for restart in ["first", "second"] {
             let (served, saved) = run(&files, &cache, path).await;
             assert_eq!(served, ["a:1"], "{name}: {restart}: served");
-            assert_eq!(saved, ["a"], "{name}: {restart}: saved");
+            // the refused copy stays on disk until a pass serves `default`
+            assert_eq!(saved, ["a", "default"], "{name}: {restart}: saved");
         }
     }
 }
@@ -1155,6 +1180,329 @@ async fn a_restored_default_flag_set_is_public_only_if_it_was_saved_public() {
             }
         }
     }
+}
+
+/// A copy that the `flags` block refuses for its sources stays on disk until a pass serves `default`: reverting the
+/// edit, or the binary, while the store is down finds it again.
+#[tokio::test]
+async fn a_copy_refused_for_its_definition_stays_until_a_pass_serves_default() {
+    let key = String::from_utf8(BASE64.decode("a2V5LWFhYQ==").unwrap()).unwrap();
+    let (files, cache) = source(false);
+    lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+    lock(&files.default_keys).push(key);
+    run(&files, &cache, "d/g.yaml").await;
+
+    lock(&files.down).push("one/");
+    for name in ["d/g.yaml", "d/typo.yaml"] {
+        lock(&files.fails).insert(name, || SourceError::failed("down"));
+    }
+    let typo = look(&files, &cache, "d/typo.yaml").await;
+    assert_eq!(typo.served, ["a:1"], "mistyped: served");
+    assert_eq!(typo.saved, ["a", "default"], "mistyped: saved");
+    let reverted = look(&files, &cache, "d/g.yaml").await;
+    assert_eq!(reverted.served, ["a:1", "default:1"], "reverted: served");
+}
+
+/// New content that is too large for the cache directory cannot replace the copy: a copy that holds a removed key
+/// goes rather than stays.
+#[tokio::test]
+async fn a_removed_key_does_not_stay_in_a_copy_that_cannot_be_replaced() {
+    let (files, cache) = source(false);
+    run(&files, &cache, "").await;
+    assert_eq!(saved_keys(&cache), ["set-a"], "the first copy");
+
+    cache.3.store(FLAG.len(), Ordering::Relaxed);
+    lock(&files.files).insert(
+        "one/a.yaml".to_owned(),
+        "apiKeys: [set-new]\nflags:\n  - key: f.yaml\n".to_owned(),
+    );
+    lock(&files.files).insert("f.yaml".to_owned(), format!("{FLAG}# over the limit\n"));
+    let looked = look(&files, &cache, "").await;
+    assert_eq!(seen(&looked).1, ["set-new"], "live");
+    assert_eq!(saved_keys(&cache), Vec::<String>::new(), "the copy");
+}
+
+/// A poll loop that goes on until the test stops it, so that what the writer does between passes is seen (a stop
+/// saves once more, whatever failed before).
+struct Running {
+    status: Arc<Status>,
+    waiter: Arc<ManualWaiter>,
+    reload: watch::Sender<ReloadedPlaces>,
+    stop: watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Running {
+    fn start(files: &Arc<Bucket>, cache: &Cache, default_key: &str) -> Self {
+        Self::start_with(files, cache, default_key, |loader| loader)
+    }
+
+    fn start_with(
+        files: &Arc<Bucket>,
+        cache: &Cache,
+        default_key: &str,
+        change: impl FnOnce(Loader) -> Loader,
+    ) -> Self {
+        let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+        let (loader, _) = loader(files, cache, default_key, &registry, &status);
+        let loader = change(loader);
+        let (reload, changed) = watch::channel(ReloadedPlaces::default());
+        let (stop, stopped) = watch::channel(false);
+        let waiter = Arc::new(ManualWaiter::new());
+        let waits: (Arc<dyn Waiter>, Arc<dyn Waiter>) = (
+            Arc::<ManualWaiter>::clone(&waiter),
+            Arc::<ManualWaiter>::clone(&waiter),
+        );
+        let task = tokio::spawn(run_lanes(
+            loader.with_reload(changed),
+            Schedule {
+                settings: PollSettings::default(),
+                waits,
+                spread: Spread::new(7),
+            },
+            stopped,
+            None,
+            None,
+        ));
+        Self {
+            status,
+            waiter,
+            reload,
+            stop,
+            task,
+        }
+    }
+
+    /// Let passes go by until `done` holds; false when it never did.
+    async fn passes_until(&self, done: impl Fn(u64) -> bool + Send + Sync) -> bool {
+        let seen = self.status.subscribe();
+        semaffore_testhelpers::wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            self.waiter.tick();
+            done(*seen.borrow())
+        })
+        .await
+    }
+
+    async fn stopped(self) {
+        self.stop.send_replace(true);
+        let joined = tokio::time::timeout(scaled(GUARD), self.task).await;
+        assert!(matches!(joined, Ok(Ok(()))), "the loop is joined");
+    }
+}
+
+/// The smaller copy, made when new content is over the limit, is saved like any other: a save that fails or panics
+/// ends no lane, and it is tried again while the copy holds a removed key.
+#[tokio::test]
+async fn a_smaller_copy_that_cannot_be_saved_is_tried_again() {
+    for (name, wrong) in [("fails", SAVE_FAILS), ("panics", SAVE_PANICS)] {
+        let (files, cache) = source(false);
+        run(&files, &cache, "").await;
+        cache.3.store(FLAG.len(), Ordering::Relaxed);
+        cache.5.store(wrong, Ordering::Relaxed);
+        lock(&files.files).insert(
+            "one/a.yaml".to_owned(),
+            "apiKeys: [set-new]\nflags:\n  - key: f.yaml\n".to_owned(),
+        );
+        lock(&files.files).insert("f.yaml".to_owned(), format!("{FLAG}# over the limit\n"));
+
+        let running = Running::start(&files, &cache, "");
+        let gone = running
+            .passes_until(|_| saved_keys(&cache).is_empty())
+            .await;
+        assert!(gone, "{name}: the removed key stays in the copy");
+        assert_eq!(cache.5.load(Ordering::Relaxed), 0, "{name}: it went wrong");
+        running.stopped().await;
+    }
+}
+
+/// The copy of the flag set `default` that is refused for its definition follows the keys of the `flags` block: a
+/// reload that removes a key, or the whole block, removes it from the copy.
+#[tokio::test]
+async fn a_key_removed_by_a_reload_leaves_the_refused_copy() {
+    let [first, second] = ["a2V5LWFhYQ==", "a2V5LWJiYg=="]
+        .map(|key| String::from_utf8(BASE64.decode(key).unwrap()).unwrap());
+    for (name, after) in [("one key", Some(second.clone())), ("the whole block", None)] {
+        let (files, cache) = source(false);
+        lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+        lock(&files.default_keys).clone_from(&vec![first.clone(), second.clone()]);
+        run(&files, &cache, "d/g.yaml").await;
+        lock(&files.fails).insert("d/typo.yaml", || SourceError::failed("down"));
+        // the keys of the saved copy of `default`, none when there is no such copy
+        let copy = || {
+            let saved = lock(&cache.0).clone();
+            saved.iter().find(|set| set.name == "default").map(|set| {
+                let keys = set.api_keys.iter().map(|key| key.expose().to_owned());
+                keys.collect::<Vec<_>>()
+            })
+        };
+
+        let running = Running::start(&files, &cache, "d/typo.yaml");
+        let ready = running.passes_until(|passes| passes >= 3).await;
+        assert!(ready, "{name}: not every place was looked at");
+        assert_eq!(copy().map(|keys| keys.len()), Some(2), "{name}: before");
+
+        let default_set = after.as_ref().map(|key| DefaultSet {
+            connection: "c".to_owned(),
+            api_keys: vec![ApiKey::from(key.clone())],
+            segments: Vec::new(),
+            sources: vec![Entry {
+                connection: None,
+                key: Some("d/typo.yaml".to_owned()),
+                prefix: None,
+            }],
+        });
+        running.reload.send_replace(ReloadedPlaces {
+            set_sources: ["one/", "two/"]
+                .map(|prefix| SetSource {
+                    connection: "c".to_owned(),
+                    prefix: prefix.to_owned(),
+                })
+                .to_vec(),
+            default_set,
+        });
+        let want = after.map(|key| vec![key]);
+        let followed = running.passes_until(|_| copy() == want).await;
+        assert!(followed, "{name}: the removed key stays in the copy");
+        running.stopped().await;
+    }
+}
+
+/// A copy whose saves wait while the gate is shut; `entered` counts the saves that were asked for.
+struct Gated {
+    cache: Cache,
+    open: Arc<watch::Sender<bool>>,
+    entered: Arc<watch::Sender<usize>>,
+}
+
+impl SnapshotCache for Gated {
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+        self.cache.restore()
+    }
+
+    fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            self.entered
+                .send_modify(|entered| *entered = entered.saturating_add(1));
+            assert!(self.open.subscribe().wait_for(|open| *open).await.is_ok());
+            self.cache.save(sets).await
+        })
+    }
+}
+
+/// A reload that comes during a slow save is followed although no other reload can come afterwards: the removed key
+/// leaves the refused copy, in the next save and in the last one.
+#[tokio::test]
+async fn a_reload_during_a_save_is_followed_after_its_sender_is_gone() {
+    let [first, second] = ["a2V5LWFhYQ==", "a2V5LWJiYg=="]
+        .map(|key| String::from_utf8(BASE64.decode(key).unwrap()).unwrap());
+    for (name, stopped_during_save) in [("the stop during the save", true), ("a later stop", false)]
+    {
+        let (files, cache) = source(false);
+        lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+        lock(&files.default_keys).clone_from(&vec![first.clone(), second.clone()]);
+        run(&files, &cache, "d/g.yaml").await;
+        lock(&files.fails).insert("d/typo.yaml", || SourceError::failed("down"));
+        // new content, so that the writer saves
+        put(
+            &files,
+            "one/a.yaml",
+            "apiKeys: [set-new]\nflags:\n  - key: f.yaml\n",
+        );
+        let copy = || {
+            let saved = lock(&cache.0).clone();
+            saved.iter().find(|set| set.name == "default").map(|set| {
+                let keys = set.api_keys.iter().map(|key| key.expose().to_owned());
+                keys.collect::<Vec<_>>()
+            })
+        };
+
+        let open = Arc::new(watch::Sender::new(false));
+        let entered = Arc::new(watch::Sender::new(0));
+        let running = Running::start_with(&files, &cache, "d/typo.yaml", |loader| {
+            loader.with_cache(Box::new(Gated {
+                cache: cache.clone(),
+                open: Arc::clone(&open),
+                entered: Arc::clone(&entered),
+            }))
+        });
+        let ready = running.passes_until(|passes| passes >= 3).await;
+        assert!(ready, "{name}: not every place was looked at");
+        let saving = running.passes_until(|_| *entered.borrow() > 0).await;
+        assert!(saving, "{name}: no save");
+
+        let Running {
+            status,
+            waiter,
+            reload,
+            stop,
+            task,
+        } = running;
+        reload.send_replace(ReloadedPlaces {
+            set_sources: ["one/", "two/"]
+                .map(|prefix| SetSource {
+                    connection: "c".to_owned(),
+                    prefix: prefix.to_owned(),
+                })
+                .to_vec(),
+            default_set: Some(DefaultSet {
+                connection: "c".to_owned(),
+                api_keys: vec![ApiKey::from(second.clone())],
+                segments: Vec::new(),
+                sources: vec![Entry {
+                    connection: None,
+                    key: Some("d/typo.yaml".to_owned()),
+                    prefix: None,
+                }],
+            }),
+        });
+        drop(reload);
+        if stopped_during_save {
+            stop.send_replace(true);
+        }
+        open.send_replace(true);
+        let want = Some(vec![second.clone()]);
+        if !stopped_during_save {
+            let seen = status.subscribe();
+            let followed = semaffore_testhelpers::wait_until(
+                Duration::from_millis(1),
+                scaled(GUARD),
+                async || {
+                    waiter.tick();
+                    let passed = *seen.borrow();
+                    passed > 0 && copy() == want
+                },
+            )
+            .await;
+            assert!(followed, "{name}: the removed key stays in the copy");
+            stop.send_replace(true);
+        }
+        let joined = tokio::time::timeout(scaled(GUARD), task).await;
+        assert!(matches!(joined, Ok(Ok(()))), "{name}: the writer ends");
+        assert_eq!(copy(), want, "{name}: the last copy");
+    }
+}
+
+/// A public copy of the flag set `default` that is refused for its definition stays public: reverting the edit, which
+/// gave the block keys and other files, finds it again.
+#[tokio::test]
+async fn a_public_copy_refused_for_its_definition_is_found_after_a_revert() {
+    let key = String::from_utf8(BASE64.decode("a2V5LWFhYQ==").unwrap()).unwrap();
+    let (files, cache) = source(false);
+    lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+    run(&files, &cache, "d/g.yaml").await;
+
+    lock(&files.down).push("one/");
+    for name in ["d/g.yaml", "d/typo.yaml"] {
+        lock(&files.fails).insert(name, || SourceError::failed("down"));
+    }
+    lock(&files.default_keys).push(key);
+    let edited = look(&files, &cache, "d/typo.yaml").await;
+    assert_eq!(edited.served, ["a:1"], "edited: served");
+    assert_eq!(edited.saved, ["a", "default"], "edited: saved");
+
+    lock(&files.default_keys).clear();
+    let reverted = look(&files, &cache, "d/g.yaml").await;
+    assert_eq!(reverted.served, ["a:1", "default:1"], "reverted: served");
 }
 
 #[tokio::test]

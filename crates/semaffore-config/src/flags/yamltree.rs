@@ -1394,7 +1394,8 @@ impl<'de> de::SeqAccess<'de> for Items<'de> {
         read.map(Some).map_err(|error| {
             error
                 .in_node(*id)
-                .at(self.parent.tree.place(*id))
+                // an error at an alias is one of the node it names, as `yaml.v3` tells it
+                .at(self.parent.tree.place(self.parent.tree.target(*id)))
                 .through(PathStep::Index(index))
         })
     }
@@ -1451,7 +1452,8 @@ impl<'de> de::MapAccess<'de> for Entries<'de> {
         read.map_err(|error| {
             let error = error
                 .in_node(id)
-                .at(self.parent.tree.place(id))
+                // an error at an alias is one of the node it names, as `yaml.v3` tells it
+                .at(self.parent.tree.place(self.parent.tree.target(id)))
                 .through(PathStep::Key(key.to_owned()));
             if self.parent.depth == 0 {
                 error.in_flag(key)
@@ -2721,7 +2723,8 @@ impl Cursor<'_> {
                 write!(text, "T{clock}{zone}").ok()?;
             }
             Some(b' ') => {
-                self.bump();
+                // Go's `time.Parse` takes a run of spaces for the one space of the layout
+                while self.eat(b' ') {}
                 let clock = self.clock()?;
                 self.peek().is_none().then_some(())?;
                 write!(text, "T{clock}Z").ok()?;
