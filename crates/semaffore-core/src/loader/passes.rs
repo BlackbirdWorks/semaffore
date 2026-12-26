@@ -68,6 +68,13 @@ impl<'a> KeyClaims<'a> {
     }
 }
 
+/// The state of each flag set name. Of two states of one name the later one stands: the earlier lost an API key to
+/// another file.
+fn by_name(states: &[FlagSetState]) -> BTreeMap<&str, &FlagSetState> {
+    let named = states.iter().map(|state| (state.name.as_str(), state));
+    named.collect()
+}
+
 /// The definitions that a pass reads, in their order, each with whether it names a key of an earlier one: of the ones
 /// with one name, the first, and the next while the one before gives the name up.
 pub(super) fn in_turn(defs: &[SetDef]) -> impl Iterator<Item = (&SetDef, bool)> {
@@ -314,13 +321,8 @@ impl Loader {
 
     /// Tell of the flag sets whose version changed.
     pub(super) fn announce(&mut self, states: &[FlagSetState]) -> usize {
-        // of two states of one name the later one stands: the earlier lost an API key to another file
-        let by_name: BTreeMap<&str, &FlagSetState> = states
-            .iter()
-            .map(|state| (state.name.as_str(), state))
-            .collect();
         let mut count = 0_usize;
-        for state in by_name.into_values() {
+        for state in by_name(states).into_values() {
             let changed = self.announced.get(&state.name) != Some(&state.version);
             if changed {
                 tracing::info!(flag_set = %state.name, flags = state.flags.len(), "flag set loaded");
@@ -634,8 +636,9 @@ impl Loader {
         self.forget_files(&defs);
         self.forget_untouched();
         Self::refresh_segments(states.iter()).await;
-        let flags = states.iter().map(|s| s.flags.len()).sum();
-        let sets = states.len();
+        let served = by_name(&states);
+        let flags = served.values().map(|s| s.flags.len()).sum();
+        let sets = served.len();
         let failed = self.failed(failures, unlisted);
         self.publish_lane(entries, (skipped, twice), &live_sets, failures);
         PassReport {

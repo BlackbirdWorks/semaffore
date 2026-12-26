@@ -80,6 +80,8 @@ struct Double {
     hang_read: Mutex<Option<&'static str>>,
     /// Files that cannot be read, by name.
     unreadable: Mutex<Vec<&'static str>>,
+    /// The key whose reads the request limit refuses.
+    refused_read: Mutex<Option<&'static str>>,
     /// What the listing of the flag set files answers instead of the files.
     list_fails: Mutex<Option<fn() -> SourceError>>,
     /// The handle of the pass, for a row about spans; and whether each read saw a span.
@@ -138,6 +140,7 @@ impl Double {
             set_fails: Mutex::new(None),
             failed_reads: std::sync::atomic::AtomicU64::new(0),
             unreadable: Mutex::new(Vec::new()),
+            refused_read: Mutex::new(None),
             slow_read: Mutex::new(None),
             slow_gate: Semaphore::new(0),
             asked: Mutex::new(Vec::new()),
@@ -263,6 +266,28 @@ impl Double {
             size: None,
             modified: None,
         }
+    }
+}
+
+impl Double {
+    /// The error of a key that is set to be refused.
+    fn refusal(&self, key: &str) -> Result<(), SourceError> {
+        let refused = *self
+            .refused_read
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if refused == Some(key) {
+            return Err(SourceError::Throttled);
+        }
+        if self
+            .unreadable
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&key)
+        {
+            return Err(SourceError::failed("down"));
+        }
+        Ok(())
     }
 }
 
@@ -439,14 +464,7 @@ impl Source for Double {
             if let Some(error) = fails.filter(|_| key.starts_with("sets/")) {
                 return Err(error());
             }
-            if self
-                .unreadable
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains(&key)
-            {
-                return Err(SourceError::failed("down"));
-            }
+            self.refusal(key)?;
             let text = held
                 .or_else(|| self.files().get(key).cloned())
                 .ok_or(SourceError::NotFound)?;
@@ -9498,16 +9516,13 @@ async fn a_pass_reads_up_to_eight_files_at_once() {
         })
         .await;
         assert!(counting, "{}: the bound of each read runs", case.name);
-        // one read ends at a time, each making room for one more
-        for released in 1..=12_u64 {
-            double.slow_gate.add_permits(1);
-            let next = released.saturating_add(8);
-            let more = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= next))
-                .await
-                .is_ok_and(|waited| waited.is_ok());
-            assert!(more, "{}: read {next}", case.name);
-        }
+        // the pass takes the answers in its own order: once all 8 have ended and are taken, 8 more run
         double.slow_gate.add_permits(8);
+        let more = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= 16))
+            .await
+            .is_ok_and(|waited| waited.is_ok());
+        assert!(more, "{}: the next 8", case.name);
+        double.slow_gate.add_permits(12);
         rig.passes(if case.later { 2 } else { 1 }).await;
         assert_eq!(double.most_held.load(Ordering::SeqCst), 8, "{}", case.name);
         assert_eq!(rig.registry.load().sets().count(), 20, "{}", case.name);
@@ -9558,10 +9573,10 @@ async fn reads_at_once_give_the_results_of_one_at_a_time() {
                 .await
                 .is_ok_and(|waited| waited.is_ok());
             assert!(held, "{}: held", case.name);
-            // a read that is not held answers as it is asked: all 20 asked are 19 ended
+            // a read that is not held answers as it is asked: all 8 asked are 7 ended
             let others = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
                 let asked = double.asked.lock().unwrap_or_else(PoisonError::into_inner);
-                asked.len() >= 20
+                asked.len() >= 8
             })
             .await;
             assert!(others, "{}: the others are read", case.name);
@@ -9669,4 +9684,123 @@ async fn a_pass_reads_only_the_files_that_changed() {
         assert_eq!(got, (want, case.want.1), "{}", case.name);
     }
     rig.stopped().await;
+}
+
+/// Runs every task that can run, on a current-thread runtime: what is not asked for afterwards is not started.
+async fn run_until_idle() {
+    for _ in 0..1000 {
+        tokio::task::yield_now().await;
+    }
+}
+
+/// Only a request that has not answered by the start bound is given up: an answer that was read ahead is taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_read_ahead_is_taken_after_the_start_bound() {
+    let sets = Double::new(
+        "name: a\npublic: true\nflags:\n  - key: a.yaml\n    connection: c1\n",
+        ONE,
+    );
+    for name in ["b", "c"] {
+        let set = format!(
+            "name: {name}\npublic: false\napiKeys: [k{name}]\nflags:\n  - key: {name}.yaml\n    connection: c1\n"
+        );
+        sets.put(&format!("sets/{name}.yaml"), &set);
+    }
+    let files = Double::new(SET, ONE);
+    for name in ["a", "b", "c"] {
+        files.put(&format!("{name}.yaml"), ONE);
+    }
+    *files
+        .hang_read
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("a.yaml");
+    let reads = Arc::new(ManualWaiter::new());
+    let doubles = [sets, Arc::clone(&files)];
+    let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
+    rig.status.bootstrapped();
+    let answered = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+        asked(&files, "b.yaml") == 1 && asked(&files, "c.yaml") == 1
+    })
+    .await;
+    assert!(answered, "read ahead");
+    rig.status.pass_start_deadline();
+    rig.passes(1).await;
+    assert_eq!((rig.serves("b"), rig.serves("c")), (Some(1), Some(1)));
+    let report = rig.status.report();
+    assert_eq!(report.place.unread_connections, Vec::<String>::new());
+    rig.stopped().await;
+}
+
+/// The answers that the pass has not taken count against the 8 readers: a slow file holds up what is read ahead, so
+/// the memory held is bounded.
+#[tokio::test]
+async fn no_more_than_8_answers_are_held_ahead_of_a_slow_file() {
+    let double = twenty_sets();
+    *double
+        .slow_read
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("sets/10.yaml");
+    let reads = Arc::new(ManualWaiter::new());
+    let doubles = [Arc::clone(&double)];
+    let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
+    double.parked().await;
+    run_until_idle().await;
+    let asked_now = double
+        .asked
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .len();
+    assert_eq!(asked_now, 8, "the slow one and 7 answers");
+    double.slow_gate.add_permits(1);
+    rig.passes(1).await;
+    assert_eq!(rig.registry.load().sets().count(), 20);
+    rig.stopped().await;
+}
+
+/// After a pass has taken a refusal of the request limit it starts nothing more ahead, also not the files that it
+/// queues afterwards.
+#[tokio::test]
+async fn nothing_is_read_ahead_after_a_refusal() {
+    let double = twenty_sets();
+    *double
+        .refused_read
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("sets/10.yaml");
+    *double
+        .slow_read
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some("flags/11.yaml");
+    let reads = Arc::new(ManualWaiter::new());
+    let doubles = [Arc::clone(&double)];
+    let rig = Rig::start_bounded(&doubles, &[0], None, None, Some(reads));
+    double.parked().await;
+    run_until_idle().await;
+    let started: Vec<String> = double
+        .asked
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter(|key| key.starts_with("flags/"))
+        .cloned()
+        .collect();
+    assert_eq!(started, ["flags/11.yaml"]);
+    double.slow_gate.add_permits(1);
+    rig.passes(1).await;
+    rig.stopped().await;
+}
+
+/// The report of a pass counts a flag set name once, also when the file that lost a key and the one that took the
+/// name both have a state (semaphore serves one flag set per name).
+#[tokio::test]
+async fn the_report_of_a_pass_counts_a_name_once() {
+    let set = |name: &str, key: &str| {
+        format!("name: {name}\napiKeys: [{key}]\nflags:\n  - key: f.yaml\n")
+    };
+    let double = Double::new(&set("a", "ka"), ONE);
+    double.put("sets/y.yaml", &set("n", "ka"));
+    double.put("sets/z.yaml", &set("n", "kn"));
+    let mut hand = Hand::new(&[Arc::clone(&double)]);
+    let lane = hand.lanes.get_mut(0).unwrap();
+    let report = lane.marked_pass(&AtomicBool::new(false)).await;
+    assert_eq!((report.sets, report.flags, report.failures), (2, 2, 0));
 }

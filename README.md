@@ -454,7 +454,10 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   requests are given up at the deadline and counted in no `slowReads`. A place that a reload adds after the deadline has
   the bound from its first pass. The bound
   is the polling interval, at least 5 s and at most 30 s (30 s with the default interval of 60 s), and is not a setting of
-  its own. While 8 reads that reached their bound still run, no new read is started; the first of them that ends wakes a pass. The `HeadObject` that asks for a named key has the same bound, and the key is then read instead; semaphore
+  its own. semaphore reads several files at once and keeps every answer of a pass; this relay holds at most 8 files that
+  a pass reads ahead and has not taken yet, so hung files that are further apart than that in the order of a pass delay
+  it by the bound each, and at the start bound the files behind a hung one that were not asked for yet are given up.
+  While 8 reads that reached their bound still run, no new read is started; the first of them that ends wakes a pass. The `HeadObject` that asks for a named key has the same bound, and the key is then read instead; semaphore
   gives that request its store timeout of 60 s.
 - `contentChecksum` of `config.flagSources` is computed by another rule: it moves when the served content moves, and its
   value is not the one semaphore shows.

@@ -101,6 +101,13 @@ impl Flight {
     }
 }
 
+/// The answer of a read that was waited for.
+fn answer_of(joined: Option<Joined>) -> Outcome {
+    joined
+        .and_then(Result::ok)
+        .unwrap_or_else(|| Err(SourceError::failed("the read panicked")))
+}
+
 /// The reads of one loader that run on tasks of their own.
 #[derive(Default)]
 pub(super) struct Reads {
@@ -112,6 +119,8 @@ pub(super) struct Reads {
     woken: Arc<Notify>,
     /// What the pass is going to ask for, read while a reader is free.
     pub(super) ahead: Ahead,
+    // the pass has taken a refusal of the request limit: it starts nothing more ahead
+    refused: bool,
     // told when a read ends, so that the next in turn starts while the pass waits for another
     freed: Arc<Notify>,
     // the pass left a read unstarted: every reader was busy
@@ -188,6 +197,7 @@ impl Reads {
     /// The start of a pass.
     pub(super) fn pass_began(&mut self) {
         self.drop_ahead();
+        self.refused = false;
         // an answer that was read ahead and never asked for is of the pass that started it
         self.flights
             .retain(|_, flight| !(flight.ahead && flight.ended()));
@@ -301,8 +311,14 @@ impl Reads {
         self.flights.insert(ask.id.clone(), flight);
     }
 
-    /// Nothing more is started ahead of the pass.
-    pub(super) fn drop_ahead(&mut self) {
+    /// The source refused a request: nothing more is started ahead of this pass.
+    pub(super) fn refused(&mut self) {
+        self.refused = true;
+        self.drop_ahead();
+    }
+
+    /// Forget what waits to be read ahead.
+    fn drop_ahead(&mut self) {
         self.ahead = Ahead::default();
     }
 
@@ -314,14 +330,17 @@ impl Reads {
 
     /// Start the reads in turn while a reader is free. Without a time bound per read nothing is read ahead.
     fn fill(&mut self, status: &Arc<Status>) {
-        if self.bound.is_none() {
+        if self.bound.is_none() || self.refused {
             return;
         }
         while let Some((id, want)) = self.ahead.next() {
             if self.flights.contains_key(&id) {
                 continue;
             }
-            if self.running_count(true) >= MAX_RUNNING {
+            // an answer that the pass has not taken holds its bytes, so it holds its reader too. semaphore `loadAll`
+            // keeps every answer of the pass, up to the byte budget of the source
+            let held = self.flights.values().filter(|f| f.ahead || !f.ended());
+            if held.count() >= MAX_RUNNING {
                 self.ahead.put_back(id, want);
                 return;
             }
@@ -365,13 +384,12 @@ impl Reads {
         let under_keys = flight.keyed || ask.under_keys;
         let answer = if flight.keyed && !ask.keyed {
             None
+        } else if flight.ended() {
+            // only a request that has not answered by the start bound is given up
+            let joined = self.wait_for(&ask.id, status).await;
+            Some(answer_of(joined))
         } else {
-            let waited = async {
-                let joined = self.wait_for(&ask.id, status).await;
-                joined
-                    .and_then(Result::ok)
-                    .unwrap_or_else(|| Err(SourceError::failed("the read panicked")))
-            };
+            let waited = async { answer_of(self.wait_for(&ask.id, status).await) };
             Some(super::cut::until_bound(status, waited).await)
         };
         if let Some(flight) = self.flights.remove(&ask.id) {
@@ -459,10 +477,7 @@ impl Reads {
         };
         self.flights.remove(&ask.id);
         self.tell_back(&ask.id);
-        let answer = answer
-            .and_then(Result::ok)
-            .unwrap_or_else(|| Err(SourceError::failed("the read panicked")));
-        (answer, read_under_keys)
+        (answer_of(answer), read_under_keys)
     }
 
     fn tell_back(&mut self, id: &ObjectId) {

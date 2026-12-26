@@ -120,7 +120,7 @@ impl Loader {
         };
         // the source refused: nothing more is asked of it ahead of the pass
         if matches!(outcome, Err(SourceError::Throttled)) {
-            self.reads.drop_ahead();
+            self.reads.refused();
         }
         match &outcome {
             Ok(_) => self.starting.read_answered(connection),
