@@ -309,7 +309,7 @@ async fn a_segment_is_read_with_the_keys_and_commands_of_semaphore() {
                 assert_eq!(&server.take(), snapshot, "{row_name}: snapshot");
             }
             (SegmentLayout::Keys, None, None) => {}
-            (SegmentLayout::Set, ..) | (SegmentLayout::Keys, ..) => {
+            (SegmentLayout::Set | SegmentLayout::Keys, ..) => {
                 panic!("{row_name}: a set row has a snapshot and metadata, a keys row neither")
             }
         }

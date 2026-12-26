@@ -279,6 +279,8 @@ fn bump(counter: &AtomicU64, by: usize) {
 
 struct LookupSegment {
     spec: LookupSpec,
+    /// The definition declares a version, so the one of the metadata is not followed.
+    declares_version: bool,
     /// The metadata is in a format that is not read: nothing is asked of the store and the answer is unknown.
     unsupported: AtomicBool,
     cache: ShardedLru,
@@ -1172,6 +1174,11 @@ impl Segments {
 
     /// Define a lookup segment.
     pub fn add_lookup(&mut self, name: &str, spec: LookupSpec) {
+        let declares_version = spec.version_key.is_some();
+        self.insert_lookup(name, spec, declares_version);
+    }
+
+    fn insert_lookup(&mut self, name: &str, spec: LookupSpec, declares_version: bool) {
         let cache = ShardedLru::new(spec.max_entries, spec.shards);
         let state = self.states.of(&spec.connection);
         self.lookups.insert(
@@ -1183,6 +1190,7 @@ impl Segments {
                 // a segment with no cache still coalesces its lookups
                 flights: Arc::default(),
                 spec,
+                declares_version,
                 cache,
                 held: ArcSwap::from_pointee(None),
                 unsupported: AtomicBool::new(false),

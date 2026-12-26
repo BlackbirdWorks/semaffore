@@ -283,12 +283,19 @@ impl Segments {
                     || status.meta.updated_at.is_some()
                     || status.meta.writer.format.is_some()
             });
-        told.then(|| SnapshotState {
-            name: name.to_owned(),
-            source: status.map_or(VersionSource::Unversioned, |status| VersionSource::Sdk {
+        let seg = self.lookups.get(name);
+        let source = match status {
+            // semaphore `lookupSource`: the metadata is the source only where it is followed
+            _ if seg.is_some_and(|seg| seg.spec.version_key.is_some()) => VersionSource::Key,
+            Some(status) if !seg.is_some_and(|seg| seg.declares_version) => VersionSource::Sdk {
                 meta: status.meta,
                 stale: status.stale,
-            }),
+            },
+            Some(_) | None => VersionSource::Unversioned,
+        };
+        told.then(|| SnapshotState {
+            name: name.to_owned(),
+            source,
             mismatches,
             unsupported,
         })
@@ -331,7 +338,8 @@ impl Segments {
                 unsupported: self.of_binding(name, |unit| unit.own_unsupported_of(name)),
                 source: match snap.spec.version {
                     SnapshotVersion::Key(_) => VersionSource::Key,
-                    SnapshotVersion::Fixed | SnapshotVersion::Always => snap
+                    SnapshotVersion::Fixed => VersionSource::Unversioned,
+                    SnapshotVersion::Always => snap
                         .spec
                         .meta_key
                         .as_ref()

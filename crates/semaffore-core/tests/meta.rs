@@ -154,9 +154,64 @@ async fn a_declared_version_wins_over_the_convention() {
         store.put_set(SET, &["alice"]);
         store.put_meta(META, announced(1));
         let (segments, _) = rig(row.yaml, &store);
+        store.put_version("ver", "1");
+        assert_eq!(pass(&segments).await, 0, "{}", row.name);
+        assert_eq!(ask(&segments, "s", "alice").await, Member, "{}", row.name);
+        // the metadata is read, so that the format and the writer's settings are known (semaphore `metaKeyOf`)
+        assert_eq!(
+            segments.meta_of("s").and_then(|status| status.meta.version),
+            Some(1),
+            "{}",
+            row.name
+        );
+        // `/info` does not call it the source of the version
+        assert!(
+            segments
+                .info()
+                .lookups
+                .iter()
+                .all(|state| !matches!(state.source, semaffore_core::VersionSource::Sdk { .. })),
+            "{}",
+            row.name
+        );
+        // and it is no version: a change of it alone drops nothing and pulls nothing
+        store.put_set(SET, &["bob"]);
+        store.put_meta(META, announced(2));
+        let loads = segments.stats().snapshot_loads;
+        assert_eq!(pass(&segments).await, 0, "{}", row.name);
+        if !row.yaml.contains("value") {
+            assert_eq!(segments.stats().snapshot_loads, loads, "{}", row.name);
+            assert_eq!(ask(&segments, "s", "alice").await, Member, "{}", row.name);
+        }
+    }
+}
+
+/// Go reads the metadata of every segment, so a set in a format that is not read is not asked, whatever version the
+/// definition declares.
+#[tokio::test]
+async fn a_declared_version_does_not_hide_an_unsupported_format() {
+    let rows = [
+        "segments:\n  - {name: s, connection: v, mode: snapshot, version: {key: ver}}\n",
+        "segments:\n  - {name: s, connection: v, mode: snapshot, version: {value: '1'}}\n",
+        "segments:\n  - {name: s, connection: v, mode: lookup, version: {key: ver}}\n",
+        "segments:\n  - {name: s, connection: v, mode: lookup, version: {value: '1'}}\n",
+    ];
+    for yaml in rows {
+        let store = Arc::new(MemoryStore::new());
+        store.put_set(SET, &["alice"]);
+        store.put_version("ver", "1");
+        store.put_meta(META, MetaRead::Unsupported(Some(9)));
+        let (segments, _) = rig(yaml, &store);
         pass(&segments).await;
-        assert_eq!(store.meta_calls(), 0, "{}", row.name);
-        assert_eq!(segments.meta_of("s"), None, "{}", row.name);
+        let got = segments
+            .prefetch_traced(&[("s", "alice")], &Trace::off())
+            .await;
+        let state = semaffore_rules::SegmentLookup::state(
+            &got,
+            "s",
+            Some(&serde_json::Value::String("alice".to_owned())),
+        );
+        assert_ne!(state, Member, "{yaml}");
     }
 }
 
