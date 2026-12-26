@@ -449,15 +449,22 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   `server.inProcessEvaluation` and `server.collector` every fault of reading is told at once, as semaphore tells them;
   elsewhere in the file only the first. A key holding `:` is named up to it, since a value can be written there.
 - A read of a flag file, segments file or flag set file that passes its time bound is left running, as in semaphore:
-  the last good version stays, the pass goes on and `slowReads` of `config.flagSources` in `/info` counts it. Only the
-  first pass of a place that begins before the start deadline (`startTimeout`) is different, again as in semaphore: its
-  requests are given up at the deadline and counted in no `slowReads`. A place that a reload adds after the deadline has
-  the bound from its first pass. The bound
+  the last good version stays, the pass goes on and `slowReads` of `config.flagSources` in `/info` counts it. The
+  passes of a place that begin before the start deadline (`startTimeout`) and before it was read are different: a
+  request that has not answered at the deadline is given up and counted in no `slowReads`. A place that a reload adds
+  after the deadline has the bound from its first pass. The bound
   is the polling interval, at least 5 s and at most 30 s (30 s with the default interval of 60 s), and is not a setting of
   its own. semaphore stops reading a source whose files pass 1 GiB in one pass and changes nothing of that source; this
   relay has no such limit, and at 1 GiB of answers not yet taken it only reads no further ahead of the pass.
   While 8 reads that reached their bound still run, no new read is started; the first of them that ends wakes a pass. The `HeadObject` that asks for a named key has the same bound, and the key is then read instead; semaphore
   gives that request its store timeout of 60 s.
+- A flag source that was never read is tried again soon: after 1 s, doubling up to an eighth of `startTimeout` (10 s
+  at most), each with jitter. semaphore waits twice the polling interval or more, so with the defaults one failed first
+  read ends its process (semaphore issue 859).
+- During the start, a read that hangs while other files of its kind answer is left running after half of
+  `startTimeout` (a flag set file) or a quarter (a flag file or segments file), or after its read bound when that is
+  shorter, so that the other flag sets are served. semaphore waits for it to the deadline and then has no time left for
+  the files that come after it.
 - `contentChecksum` of `config.flagSources` is computed by another rule: it moves when the served content moves, and its
   value is not the one semaphore shows.
 - Whether a setting holds a URL is the verdict of the `url` library (the WHATWG rules), so a start that semaphore makes

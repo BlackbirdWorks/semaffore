@@ -28,6 +28,10 @@ mod offload;
 mod parsing;
 mod passes;
 mod prefetch;
+
+/// The first wait of the start retry, and its cap.
+const START_RETRY_FIRST: Duration = Duration::from_secs(1);
+const START_RETRY_CAP: Duration = Duration::from_secs(10);
 mod problems;
 mod providers;
 mod publish;
@@ -827,6 +831,10 @@ pub struct Loader {
     unread: Box<UnreadConnections>,
     // the start bound over the first pass
     starting: cut::Starting,
+    /// `startTimeout`, when the start is bounded by it.
+    start_timeout: Option<Duration>,
+    /// A pass ended with no failure: the lane of the `flags` block has no listing to say that it was read.
+    read_once: bool,
     /// What it could not: a place, or a request that the limit refused, makes it [`Missed::Place`].
     missed: Missed,
     // when the pass that runs started, none without a clock
@@ -992,6 +1000,8 @@ impl Loader {
             reads: slow::Reads::default(),
             check_waiter: Arc::new(TimerWaiter),
             starting: cut::Starting::default(),
+            start_timeout: None,
+            read_once: false,
             reached: BTreeSet::new(),
             unconfirmed: BTreeSet::new(),
             unread: Box::default(),
@@ -1093,6 +1103,7 @@ impl Loader {
         );
         lane.tracer.clone_from(&self.tracer);
         lane.reads = self.reads.sibling();
+        lane.start_timeout = self.start_timeout;
         lane.check_waiter = Arc::clone(&self.check_waiter);
         lane.namers = Arc::clone(&self.namers);
         lane.max_objects = self.max_objects;
@@ -1128,6 +1139,55 @@ impl Loader {
     pub fn with_read_bound(mut self, waiter: Arc<dyn Waiter>, interval: Duration) -> Self {
         self.reads.set_bound(waiter, interval);
         self
+    }
+
+    /// The start of the relay ends after `timeout` (`startTimeout`). Until a place was read once, a failed pass is
+    /// tried again soon, and a flag set file whose read hangs is left running early enough for the other flag sets to
+    /// be read before the start ends. Without this call both wait as after the start.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use std::sync::Arc;
+    /// use std::time::Duration;
+    ///
+    /// use semaffore_core::{Loader, LoaderConfig};
+    /// use semaffore_core::{Registry, Status};
+    ///
+    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
+    ///     .with_start_timeout(Duration::from_secs(60));
+    /// # drop(loader);
+    /// ```
+    #[must_use]
+    pub const fn with_start_timeout(mut self, timeout: Duration) -> Self {
+        self.start_timeout = Some(timeout);
+        self
+    }
+
+    /// Whether the start still waits for the first read of this lane.
+    fn start_waits(&self) -> bool {
+        let unread = if self.cfg.set_sources.is_empty() {
+            !self.read_once
+        } else {
+            self.spec_read.iter().any(|read| !read)
+        };
+        self.start_timeout.is_some() && unread && !self.status.start_deadline_passed()
+    }
+
+    /// The longest wait before the pass after `passes` of them while the start waits: it doubles from one second up to
+    /// an eighth of `startTimeout` (10 s at most), so that several attempts fit before the start ends. `None` after
+    /// the first read, and after the start: the schedule is then the only wait.
+    pub(crate) fn start_retry(&self, passes: u32, unit: f64) -> Option<Duration> {
+        let timeout = self.start_timeout.filter(|_| self.start_waits())?;
+        let cap = timeout.checked_div(8)?.min(START_RETRY_CAP);
+        let doubled = START_RETRY_FIRST.saturating_mul(1 << passes.saturating_sub(1).min(16));
+        Some(
+            doubled
+                .min(cap)
+                .mul_f64(unit.clamp(0.0, 1.0).mul_add(0.5, 0.5)),
+        )
     }
 
     /// Read no further ahead of a pass while the answers it has not taken hold `max` bytes. Without this call that is

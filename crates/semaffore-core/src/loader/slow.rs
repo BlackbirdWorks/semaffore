@@ -69,6 +69,7 @@ impl Drop for Ending {
 }
 
 struct Flight {
+    set_file: bool,
     /// Started ahead of the pass asking for it, and not asked for yet: it is waited for as a read that starts then.
     ahead: bool,
     /// Closed once the read has run for its time bound, counted from its start: reads that hang together delay a pass
@@ -113,11 +114,32 @@ fn answer_of(joined: Option<Joined>) -> Outcome {
         .unwrap_or_else(|| Err(SourceError::failed("the read panicked")))
 }
 
+/// Which kinds of files a pass of the start has read.
+#[derive(Default)]
+struct AnsweredAtStart {
+    sets: bool,
+    named: bool,
+}
+
+impl AnsweredAtStart {
+    const fn of(&mut self, set_file: bool) -> &mut bool {
+        if set_file {
+            &mut self.sets
+        } else {
+            &mut self.named
+        }
+    }
+}
+
 /// The reads of one loader that run on tasks of their own.
 #[derive(Default)]
 pub(super) struct Reads {
     // none: every read is waited for
     bound: Option<(Arc<dyn Waiter>, Duration)>,
+    // `startTimeout`, in a pass of the start: a read is then expired after a part of it at the latest
+    start_timeout: Option<Duration>,
+    // whether a flag file or segments file (first) and a flag set file (second) of this pass of the start answered
+    answered_at_start: AnsweredAtStart,
     // how long one read may take from its start, waited for or not (semaphore `startRead`: the pass timeout)
     limit: Duration,
     flights: HashMap<ObjectId, Flight>,
@@ -143,6 +165,8 @@ pub(super) struct Ask<'a> {
     pub limit: u64,
     /// The asker may take what was read under API keys.
     pub keyed: bool,
+    /// The object is a flag set file.
+    pub set_file: bool,
     /// A read that is started now is one under API keys: no public flag set names the object.
     pub under_keys: bool,
 }
@@ -216,7 +240,9 @@ impl Reads {
     }
 
     /// The start of a pass.
-    pub(super) fn pass_began(&mut self) {
+    pub(super) fn pass_began(&mut self, start_timeout: Option<Duration>) {
+        self.start_timeout = start_timeout;
+        self.answered_at_start = AnsweredAtStart::default();
         self.drop_ahead();
         self.refused = false;
         // an answer that was read ahead and never asked for is of the pass that started it
@@ -283,7 +309,12 @@ impl Reads {
         };
         let (info, limit, time_limit) = (ask.info.clone(), ask.limit, self.limit);
         let expired = Arc::new(Semaphore::new(0));
-        let (closer, bound) = (Arc::clone(&expired), self.bound.clone());
+        let closer = Arc::clone(&expired);
+        let start_bound = self.start_bound(ask.set_file);
+        let bound = self
+            .bound
+            .clone()
+            .map(|(waiter, bound)| (waiter, start_bound.map_or(bound, |start| bound.min(start))));
         let name = label(&ask.id);
         let task = tokio::spawn(
             PassTrace::of_this_pass(async move {
@@ -327,6 +358,7 @@ impl Reads {
         );
         // kept before any wait, so that a pass that is dropped leaves it for the next one
         let flight = Flight {
+            set_file: ask.set_file,
             ahead: false,
             expired,
             task,
@@ -343,6 +375,14 @@ impl Reads {
     pub(super) fn refused(&mut self) {
         self.refused = true;
         self.drop_ahead();
+    }
+
+    /// How long a pass of the start waits for one read before it goes on without it. A flag set file may hang for
+    /// half of the start and a file it names for a quarter after that, so that the pass still ends before the start.
+    fn start_bound(&self, set_file: bool) -> Option<Duration> {
+        let part = if set_file { 2 } else { 4 };
+        self.start_timeout
+            .and_then(|timeout| timeout.checked_div(part))
     }
 
     /// Forget what waits to be read ahead.
@@ -375,6 +415,7 @@ impl Reads {
                 limit: want.limit,
                 keyed: want.keyed,
                 under_keys: want.under_keys,
+                set_file: false,
             };
             self.start(&ask, Arc::clone(&want.source), status);
             if let Some(flight) = self.flights.get_mut(&id) {
@@ -397,8 +438,41 @@ impl Reads {
         }
     }
 
-    /// The answer of a read that was started ahead, for a pass of the start: it waits to the start deadline and not to
-    /// the bound of one read. None when `ask` has no such read that it may take.
+    /// Wait for the read of `id` in a pass of the start. None when the pass goes on without it: it is past its bound
+    /// while another read of its kind answered, so the other flag sets need not wait for it. With no other answer there
+    /// is nothing to go on with, and it is waited for to the start deadline.
+    async fn wait_at_start(&mut self, id: &ObjectId, status: &Arc<Status>) -> Option<Outcome> {
+        let freed = Arc::clone(&self.freed);
+        let flight = self.flights.get(id)?;
+        let (expired, set_file) = (Arc::clone(&flight.expired), flight.set_file);
+        loop {
+            let others = self.start_timeout.is_some()
+                && expired.is_closed()
+                && (*self.answered_at_start.of(set_file)
+                    || self.flights.iter().any(|(other, flight)| {
+                        other != id
+                            && flight.set_file == set_file
+                            && flight.ended()
+                            && flight.good.load(Ordering::Acquire)
+                    }));
+            let flight = self.flights.get_mut(id)?;
+            if others && flight.abandon(status) {
+                flight.ahead = false;
+                return None;
+            }
+            tokio::select! {
+                biased;
+                answer = &mut flight.task => return Some(answer_of(Some(answer))),
+                () = freed.notified() => {}
+                // no permit is ever added: this ends when the read closes it
+                _ = expired.acquire(), if !expired.is_closed() => {}
+            }
+            self.fill(status);
+        }
+    }
+
+    /// The answer of a read that was started ahead, for a pass of the start: it waits to the start deadline at most,
+    /// and not to the bound of one read. None when `ask` has no such read that it may take.
     pub(super) async fn take_ahead_at_start(
         &mut self,
         ask: &Ask<'_>,
@@ -414,9 +488,22 @@ impl Reads {
             let joined = self.wait_for(&ask.id, status).await;
             Some(answer_of(joined))
         } else {
-            let waited = async { answer_of(self.wait_for(&ask.id, status).await) };
-            Some(super::cut::until_bound(status, waited).await)
+            let waited = async { Ok(self.wait_at_start(&ask.id, status).await) };
+            match super::cut::until_bound(status, waited).await {
+                Ok(Some(answer)) => Some(answer),
+                // left running: the pass that its end wakes takes the answer
+                Ok(None) => {
+                    let bound = self.bound.as_ref().map_or(MAX_BOUND, |(_, bound)| *bound);
+                    let start = self.start_bound(ask.set_file);
+                    let bound = start.map_or(bound, |start| bound.min(start));
+                    return Some((Err(SourceError::StillRunning(bound)), under_keys));
+                }
+                Err(cut) => Some(Err(cut)),
+            }
         };
+        if matches!(answer, Some(Ok(_))) {
+            *self.answered_at_start.of(ask.set_file) = true;
+        }
         if let Some(flight) = self.flights.remove(&ask.id) {
             flight.task.abort();
         }

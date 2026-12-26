@@ -588,8 +588,11 @@ impl Loader {
         self.forget_cut_copy();
         self.missed = Missed::Entries;
         self.round.begin();
-        self.starting.begin(&self.status);
-        self.reads.pass_began();
+        let waits = self.start_waits();
+        self.starting.begin(&self.status, waits);
+        // a read that hangs is left early enough for the other flag sets to be served before the start ends
+        let start = self.starting.on.then_some(self.start_timeout).flatten();
+        self.reads.pass_began(start);
         self.reached.clear();
         self.unconfirmed.clear();
         self.unread.begin();
@@ -655,6 +658,7 @@ impl Loader {
         let flags = served.values().map(|s| s.flags.len()).sum();
         let sets = served.len();
         let failed = self.failed(failures, unlisted);
+        self.read_once |= failed == 0;
         self.publish_lane(entries, (skipped, twice), &live_sets, failures);
         PassReport {
             sets,

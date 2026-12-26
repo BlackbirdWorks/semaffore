@@ -315,6 +315,8 @@ async fn run_lane(mut lane: Loader, mut tools: Tools, mut spread: Spread) {
 async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) {
     let gate = gate_of(lane, &tools.env);
     let mut failures: u32 = 0;
+    // also the passes that only the request limit cut, which are no failures: the start waits for them all the same
+    let mut passes: u32 = 0;
     // another place may release what a build of this lane lost to: it is served at once, so it is kept at once
     let notice = lane.lane_place().map(|place| tools.gather.notice(place));
     let waiter = Arc::clone(&tools.env.waiter);
@@ -328,7 +330,12 @@ async fn lane_rounds(lane: &mut Loader, tools: &mut Tools, spread: &mut Spread) 
         } else {
             0
         };
-        let delay = tools.env.settings.delay(failures, spread.next_unit());
+        passes = passes.saturating_add(1);
+        let unit = spread.next_unit();
+        let delay = tools.env.settings.delay(failures, unit);
+        let delay = lane
+            .start_retry(passes, unit)
+            .map_or(delay, |retry| retry.min(delay));
         // The interval is counted from the end of the scheduled pass: an asked pass never pushes the deadline later, so
         // steady asks for this place cannot starve its own scheduled reads.
         let due = tokio::time::Instant::now()

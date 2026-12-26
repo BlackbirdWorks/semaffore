@@ -102,9 +102,11 @@ impl Loader {
             limit,
             keyed,
             under_keys,
+            set_file: !keyed && !segments && limit == MAX_SET_FILE_BYTES,
         };
         self.reads.asking(&ask.id, &self.status);
-        let (outcome, read_under_keys) = if self.starting.on {
+        // a read that an earlier pass of the start left running is not made a second time
+        let (outcome, read_under_keys) = if self.starting.on && !self.reads.running(&ask.id) {
             if let Some(answer) = self.reads.take_ahead_at_start(&ask, &self.status).await {
                 answer
             } else {
