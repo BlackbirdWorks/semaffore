@@ -263,39 +263,6 @@ async fn a_definition_of_an_undefined_connection_is_not_served() {
     assert_eq!(ask(&segments, "bob").await, NotMember);
 }
 
-/// An evaluation whose leader went away asks again as of now: it joins the call that started after the version change
-/// and does not take its place with a third one.
-#[tokio::test]
-async fn a_retry_after_a_version_change_joins_the_newer_call() {
-    let (segments, store, gated) = rig(LOOKUP);
-    assert_eq!(pass(&segments).await, 0);
-    let spawn = || {
-        let segments = Arc::clone(&segments);
-        tokio::spawn(async move { ask(&segments, "bob").await })
-    };
-    gated.armed.store(true, Ordering::SeqCst);
-    let leader = spawn();
-    gated.entered.notified().await;
-    let waiter = spawn();
-    // the runtime has one thread: the yield lets the waiter join the call and park
-    tokio::task::yield_now().await;
-    store.put_set(SET, &["alice", "bob"]);
-    store.put_meta(META, announced(2));
-    assert_eq!(pass(&segments).await, 0);
-    gated.armed.store(true, Ordering::SeqCst);
-    let newer = spawn();
-    gated.entered.notified().await;
-    leader.abort();
-    assert!(leader.await.is_err_and(|ended| ended.is_cancelled()));
-    tokio::task::yield_now().await;
-    gated.release.notify_one();
-    assert_eq!(
-        (newer.await.unwrap(), waiter.await.unwrap()),
-        (Member, Member)
-    );
-    assert_eq!(gated.calls.load(Ordering::SeqCst), 2);
-}
-
 /// The entries of a cache are told as they are now: one for each distinct id, never more than `maxEntries`, none after
 /// a new generation.
 #[tokio::test]

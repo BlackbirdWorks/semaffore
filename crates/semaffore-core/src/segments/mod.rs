@@ -8,6 +8,7 @@
 use crate::{Definition, HeldMembers, PassLine, ReadClass};
 mod breaker;
 mod build;
+mod call;
 mod flight;
 mod info;
 mod inline;
@@ -310,23 +311,24 @@ struct LookupSegment {
 
 /// The leave of a breaker for one call. A call that is dropped before its end records nothing about the store, and a
 /// probe is free again.
-struct Permit<'a> {
-    name: &'a str,
-    breaker: Option<&'a Breaker>,
+struct Permit {
+    name: String,
+    segment: Arc<LookupSegment>,
     /// `None`: refused.
     generation: Option<u64>,
-    clock: &'a dyn Ticker,
+    clock: Arc<dyn Ticker>,
 }
 
-impl Permit<'_> {
+impl Permit {
     fn record(&mut self, outcome: CallOutcome) {
-        if let (Some(breaker), Some(generation)) = (self.breaker, self.generation.take()) {
+        let breaker = self.segment.breaker.as_ref();
+        if let (Some(breaker), Some(generation)) = (breaker, self.generation.take()) {
             breaker.record(generation, outcome, self.clock.elapsed());
         }
     }
 }
 
-impl Drop for Permit<'_> {
+impl Drop for Permit {
     fn drop(&mut self) {
         self.record(CallOutcome::Neutral);
     }

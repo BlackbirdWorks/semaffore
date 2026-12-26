@@ -33,8 +33,8 @@ impl Told {
 
 pub(super) type Waiting = watch::Receiver<Option<Told>>;
 
-/// The flights of one segment, by id. An entry lives only while its call runs, so they are bounded by the requests in
-/// progress.
+/// The flights of one segment, by id. An entry lives only while its call runs, and a call ends at its bound, whether or
+/// not a request still waits for it.
 #[derive(Debug)]
 pub(super) struct Flights(DashMap<String, (u64, Waiting)>);
 
@@ -48,8 +48,8 @@ impl Default for Flights {
     }
 }
 
-/// The part of the evaluation that makes the call. Dropped with nothing published (its request went away), the
-/// waiters see the channel close and one of them makes the call.
+/// The right to make the call, moved into its task. Dropped with nothing published (the task panicked), the waiters
+/// see the channel close and answer as after a failed call.
 pub(super) struct Lead {
     flights: Arc<Flights>,
     id: String,
