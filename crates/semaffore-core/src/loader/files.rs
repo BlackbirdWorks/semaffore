@@ -645,7 +645,10 @@ impl Loader {
         }
         let file = (connection.to_owned(), key.to_owned());
         let restored = self.restored.get(&set_id(Some((connection, key)))).cloned();
-        if (restored.is_some() || taken_over.contains(&file))
+        // the pass collected what was taken over before it read this file: a revocation since dropped it
+        let taken =
+            taken_over.contains(&file) && !self.set_files.get(&file).is_some_and(|c| c.revoked);
+        if (restored.is_some() || taken)
             && let Some(problem) = self.pass.problems.get_mut(&label(&file))
         {
             problem.kept = true;
