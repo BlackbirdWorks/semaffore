@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use clap::Parser;
 use semaffore_config::{
-    AdminKey, ApiKey, Bootstrap, Checked, ConfigError, Connection, FlagEntry, Overrides, Startup,
-    printable,
+    AdminKey, ApiKey, Bootstrap, Checked, ConfigError, Connection, FlagEntry, Overrides, Role,
+    Startup, printable,
 };
 use semaffore_core::{
     BoxFuture, Command, Finding, Loader, Registry, Reply, Severity, Source, Status, Store,
@@ -234,10 +234,36 @@ async fn warnings(file: &str, bootstrap: &Bootstrap, telemetry: &Variables) -> V
         .iter()
         .map(|key| format!("ignored: {key}"));
     ignored
+        .chain(wiring_warnings(bootstrap))
         .chain(telemetry_warnings(bootstrap, telemetry))
         .chain(not_checked(bootstrap).await)
         .map(|text| finding(Severity::Warning, file, text))
         .collect()
+}
+
+/// The warnings of the start that the file alone decides.
+fn wiring_warnings(bootstrap: &Bootstrap) -> Vec<String> {
+    let mut found: Vec<String> = bootstrap
+        .connections
+        .iter()
+        .filter(|(_, connection)| {
+            matches!(connection, Connection::Valkey(valkey)
+                if valkey.password.is_some() && !valkey.tls.as_ref().is_some_and(|tls| tls.enable))
+        })
+        .map(|(name, _)| format!("connections.{name}: valkey password is sent without TLS"))
+        .collect();
+    let listeners = &bootstrap.server.listeners;
+    if !listeners.iter().any(|one| one.role == Some(Role::Ops))
+        && listeners
+            .iter()
+            .any(|one| one.max_connections.is_some_and(|max| max > 0))
+    {
+        found.push(
+            "maxConnections is set on the only listener: at the limit the health probes wait too; add a listener with the role ops"
+                .to_owned(),
+        );
+    }
+    found
 }
 
 /// Is `told` the line of an ignored key whose value a problem of `found` refuses?

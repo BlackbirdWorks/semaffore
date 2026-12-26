@@ -2962,6 +2962,7 @@ const WHOLE_CASES: &[Whole] = &[
             "error: bootstrap.yaml: connections.seg.addresses[0]: invalid value: expected host:port (line 5)",
             "warning: bootstrap.yaml: not checked: connections.seg.password: the secret is not resolved",
             "warning: bootstrap.yaml: not checked: connections.seg: the store is not dialled",
+            "warning: bootstrap.yaml: connections.seg: valkey password is sent without TLS",
             "warning: bootstrap: no flag set file was found under flagSets.sources",
         ],
     },
@@ -3548,4 +3549,22 @@ fn check_names_the_folders_it_does_not_read_beside_a_missing_one() {
         "{}",
         ran.err
     );
+}
+
+/// The warnings the start gives from the file alone are warnings of a check too.
+#[test]
+fn check_warns_of_what_the_start_warns_of() {
+    let dir = tempfile::tempdir().unwrap();
+    let (connections, sets) = BOOTSTRAP.split_once("flagSets:").unwrap();
+    let text = format!(
+        "{connections}  cache: {{type: valkey, addresses: [\"a:1\"], password: {{fromEnv: PW}}}}\nflagSets:{sets}server:\n  listeners:\n    - {{name: api, address: \":1031\", maxConnections: 5}}\n"
+    );
+    write(dir.path(), "bootstrap.yaml", &text);
+    let ran = run(&[&format!("{}/bootstrap.yaml", dir.path().display())]);
+    let told = [
+        "connections.cache: valkey password is sent without TLS",
+        "maxConnections is set on the only listener",
+    ]
+    .map(|words| ran.err.contains(words));
+    assert_eq!((ran.code, told), (Some(0), [true, true]), "{}", ran.err);
 }
