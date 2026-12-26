@@ -360,9 +360,9 @@ fn a_directory_that_cannot_be_used_does_not_stop_the_start() {
 }
 
 /// The fixture is a directory that semaphore wrote: its format is the one this relay wrote before the records said
-/// where their content was read from.
+/// where their content was read from. It is another program's data: not served, and not written to.
 #[test]
-fn a_copy_in_the_older_format_is_dropped_with_one_line() {
+fn a_copy_in_the_older_format_is_left_as_it_is_with_one_line() {
     if modes_are_not_enforced() {
         return;
     }
@@ -380,18 +380,35 @@ fn a_copy_in_the_older_format_is_dropped_with_one_line() {
         )
         .unwrap();
     }
-    mode(&site.path("flagsets"), 0o000);
-    let relay = site.start();
-    let unread = relay.readyz_says("flag-source-unread");
-    let value = relay.value();
-    relay.stop();
-    mode(&site.path("flagsets"), 0o700);
-    assert!(unread, "{}", site.log());
-    assert!(!value.contains("\"value\":1"), "{value}");
-    let lines = site.log().matches("older format, removed").count();
-    assert_eq!(lines, 1, "{}", site.log());
-    // gone, or replaced by what this relay writes, which names no object of the old one
-    assert!(site.objects().is_empty(), "{}", site.log());
+    let files = || {
+        let mut all = vec![site.path("cache/VERSION"), site.path("cache/snapshot.json")];
+        all.extend(site.objects());
+        all.into_iter()
+            .map(|path| (std::fs::read(&path).unwrap(), path))
+            .collect::<Vec<_>>()
+    };
+    let theirs = files();
+    // while the store is down, then while it answers: a relay that reads would save at its stop
+    for (down, readiness) in [(true, "flag-source-unread"), (false, "200 OK")] {
+        mode(&site.path("flagsets"), if down { 0o000 } else { 0o700 });
+        let relay = site.start();
+        let told = relay.readyz_says(readiness);
+        let value = relay.value();
+        relay.stop();
+        assert!(told, "down {down}: {}", site.log());
+        assert_eq!(value.contains("\"value\":1"), !down, "down {down}: {value}");
+        let log = site.log();
+        let lines: Vec<_> = log
+            .lines()
+            .filter(|line| line.contains("older format"))
+            .collect();
+        let dir = site.path("cache").display().to_string();
+        assert!(
+            matches!(lines[..], [line] if line.contains("WARN") && line.contains(&dir)),
+            "down {down}: {log}"
+        );
+        assert_eq!(files(), theirs, "down {down}");
+    }
 }
 
 #[test]

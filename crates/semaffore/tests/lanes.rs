@@ -2032,6 +2032,52 @@ async fn a_place_that_takes_over_keeps_what_it_cannot_read_yet() {
     }
 }
 
+/// A copy is given back to the source of the same prefix only, so what a place takes over is saved under the prefix
+/// of that place: a restart while the store is down finds it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_taken_over_flag_set_is_saved_under_the_prefix_of_its_new_place() {
+    let a = Double::new(SET, ONE);
+    let records = watch::Sender::default();
+    let cache = Saved {
+        names: watch::Sender::new(Vec::new()),
+        records: records.clone(),
+        restores: Vec::new(),
+    };
+    let rig = Rig::start_cached(&[Arc::clone(&a)], &[0], Some(cache));
+    rig.passes(1).await;
+    let under = |prefix: &'static str| {
+        let mut saved = records.subscribe();
+        async move {
+            let found = saved.wait_for(|records| {
+                matches!(&records[..], [record] if record.source.as_deref() == Some(prefix))
+            });
+            tokio::time::timeout(scaled(GUARD), found)
+                .await
+                .is_ok_and(|waited| waited.is_ok())
+        }
+    };
+    assert!(under("sets/").await, "as read");
+    *a.read_fails.lock().unwrap_or_else(PoisonError::into_inner) =
+        Some(|| SourceError::failed("down"));
+    a.unlisted
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .push("");
+    let before = rig.status.passes();
+    rig.sources.send_replace(vec![SetSource {
+        connection: "c0".to_owned(),
+        prefix: String::new(),
+    }]);
+    rig.passes(before.saturating_add(2)).await;
+    assert_eq!(rig.serves("x"), Some(1), "held");
+    assert!(
+        under("").await,
+        "{:?}",
+        records.borrow().first().map(|r| r.source.clone())
+    );
+    rig.stopped().await;
+}
+
 /// What a place takes over stands in only for the flag set file it came from: another file that defines the same name
 /// never gives its API keys the flags of that one.
 #[tokio::test(flavor = "multi_thread")]
@@ -7598,6 +7644,15 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
     assert_eq!(rig.flags_of_x(), Some(1), "the last good version stays");
     let cut = "flags c0/f.yaml: the read took longer than 7s and still runs";
     assert_eq!(slow_of_info(&rig), serde_json::json!([1, [cut]]));
+    // semaphore `tally.silent`: no read of the connection answered in the pass, so the pass is a failed one
+    let silent = "cannot read the connection c0: no read answered before its deadline (1 objects took too long)";
+    assert_eq!(
+        (
+            rig.status.report().tally.failures,
+            rig.status.report().place.unread_connections.clone()
+        ),
+        (1, vec![silent.to_owned()])
+    );
     // every key that is served now, `slowReads` among them, is one of semaphore's model
     let model: BTreeMap<String, Vec<String>> = serde_json::from_str(include_str!(
         "../../semaffore-http/tests/golden/info_model.json"
@@ -8766,6 +8821,12 @@ async fn a_full_outage_of_the_files_named_by_key_is_a_failed_pass() {
             Some(|| SourceError::failed("down"));
         rig.ticks_until(name, || rig.status.report().tally.failures > 0)
             .await;
+        let unread = rig.status.report().place.unread_connections.clone();
+        assert_eq!(
+            unread,
+            ["cannot read the connection a: the store could not be read now (down)"],
+            "{name}: the error of /info"
+        );
         assert_eq!(rig.serves(set), Some(1), "{name}: during");
         assert_eq!(
             rig.status.readiness(),

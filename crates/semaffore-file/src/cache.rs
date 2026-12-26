@@ -1,6 +1,7 @@
 //! The cache directory (the layout of semaphore `internal/statedir`): `VERSION`, `LOCK`, `snapshot.json` (an envelope
 //! with the document of the served objects and a digest of all of it) and `objects/<sha256>`. The records say where
-//! their content was read from, so the envelope has its own version: a copy of an older one is removed. Directories are 0700,
+//! their content was read from, so the envelope has its own version: a directory that holds a copy of an older one is
+//! left as it is, neither read nor written. Directories are 0700,
 //! files 0600, every file is renamed into place, and nothing that does not verify is returned. The flag set documents
 //! hold the API keys, as in semaphore.
 
@@ -222,8 +223,15 @@ impl StateDir {
             }
         };
         if is_older(&raw) {
-            tracing::warn!("cache directory: the saved copy is in an older format, removed");
-            remove_copy(&dir).await;
+            // another program's data, semaphore's for one, and a save would replace it: the relay runs without the
+            // directory and writes nothing into it
+            tracing::warn!(
+                directory = %self.dir.display(),
+                "cache directory: the saved copy is in an older format; it is not read and nothing is written \
+                 there, the relay runs without a cache directory"
+            );
+            self.owned = None;
+            self.refused = true;
             return Vec::new();
         }
         let Some((envelope, document)) = verify(&raw) else {
@@ -522,19 +530,6 @@ fn is_older(raw: &[u8]) -> bool {
         version: u32,
     }
     serde_json::from_slice::<Format>(raw).is_ok_and(|found| found.version < FORMAT)
-}
-
-/// The snapshot and its objects. A failure leaves files that are never served and that the next save replaces.
-async fn remove_copy(dir: &Path) {
-    let _ = tokio::fs::remove_file(dir.join(SNAPSHOT_FILE)).await;
-    let objects = dir.join(OBJECTS_DIR);
-    // as `write`: a link to a directory would take the deletions out of the cache directory
-    if tokio::fs::symlink_metadata(&objects)
-        .await
-        .is_ok_and(|found| found.is_dir())
-    {
-        remove_unnamed(&objects, is_sum).await;
-    }
 }
 
 /// The envelope and its document, when the version, the bounds, the order of the lists and the digest hold.

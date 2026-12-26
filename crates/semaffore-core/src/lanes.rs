@@ -5,7 +5,7 @@
 //! are listed) and stores the result. The merge never depends on which lane finished first: the first definition of a
 //! flag set name wins, and an API key belongs to the first flag set that names it.
 
-use crate::{Claimed, LaneLink, Loader};
+use crate::{Claimed, LaneLink, Loader, SetRecord};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -772,6 +772,19 @@ fn error_of(report: &PlaceReport) -> String {
         .unwrap_or_else(|| "the pass did not read everything".to_owned())
 }
 
+/// The entry that the place of `prefix` takes over: its copy is restored under that prefix from now on.
+fn saved_under(mut entry: Arc<LaneEntry>, prefix: &str) -> Arc<LaneEntry> {
+    let record = entry.state.as_ref().and_then(|state| state.record.as_ref());
+    if let Some(record) = record.filter(|record| record.source.as_deref() != Some(prefix)) {
+        let mut moved = SetRecord::clone(record);
+        moved.source = Some(prefix.to_owned());
+        if let Some(state) = &mut Arc::make_mut(&mut entry).state {
+            state.record = Some(Arc::new(moved));
+        }
+    }
+    entry
+}
+
 /// The places of `order` that have not answered, as `/info` names them.
 fn waiting_for<'a>(places: impl Iterator<Item = (&'a LaneKey, bool)>) -> Vec<String> {
     let mut waiting: Vec<String> = places
@@ -1474,9 +1487,10 @@ impl Gather {
                 });
                 if let Some(owner) = owner
                     && outs.get(owner).is_some_and(Option::is_none)
+                    && let Some((LaneKey::Source(place), _)) = order.get(owner)
                     && let Some(list) = held.get_mut(owner)
                 {
-                    list.push((entry, date));
+                    list.push((saved_under(entry, &place.prefix), date));
                 }
             }
         }
@@ -1750,7 +1764,12 @@ impl Gather {
             let entries = out.report.incomplete_entries.iter().cloned();
             place.incomplete_entries.extend(entries);
             place.cut_told |= out.report.cut_told;
+            let unread = out.report.unread_connections.iter().cloned();
+            place.unread_connections.extend(unread);
         }
+        // semaphore `troubleOf`: in order, and a connection that several places read is told once
+        place.unread_connections.sort();
+        place.unread_connections.dedup();
         // semaphore `Consumer.apply`: the files are in the order of their names, and the first ones are listed
         // semaphore: a file is one flag set file, whatever number of places hold it; one that lost a claim and has a
         // problem of its own keeps that report (the sort is stable, the losers come last)

@@ -508,6 +508,32 @@ async fn each_source_is_told_with_its_passes_and_each_flag_set_with_its_file() {
     assert_eq!(info["config"]["flagSets"][0]["file"], json!("s/a/1.yaml"));
 }
 
+/// semaphore `troubleOf`: a connection that could not be read is the error of the flag sources, as of its place. Two
+/// places that name it say it once.
+#[tokio::test]
+async fn a_connection_that_cannot_be_read_is_the_last_error_of_the_flag_sources() {
+    let state = state();
+    let gather = gather(&state, &["a/", "b/"]).with_clock(Some(Arc::new(FixedClock::epoch())));
+    for prefix in ["a/", "b/"] {
+        let mut failed = answer(Vec::new());
+        failed.report.unread_connections =
+            vec!["cannot read the connection s: the store could not be read now (down)".to_owned()];
+        gather.publish(&place(prefix), failed);
+    }
+
+    let (_, info) = get(&state, "/info").await;
+    let sources = &info["config"]["flagSources"];
+    assert_eq!(
+        (&sources["lastError"], &sources["lastErrorAt"]),
+        (
+            &json!(
+                "polling: pass failed: cannot read the connection s: the store could not be read now (down)"
+            ),
+            &json!("1970-01-01T00:00:00Z")
+        )
+    );
+}
+
 /// A pass that the start bound cut did not read all of its source: no good pass of it.
 #[tokio::test]
 async fn a_pass_cut_at_the_start_bound_is_no_good_pass_of_its_source() {

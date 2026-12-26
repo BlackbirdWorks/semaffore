@@ -587,6 +587,11 @@ fn flag_sources(report: &LoadReport, status: &Status) -> FlagSources {
     }
     let trouble = first
         .map(|place| format!("cannot list {}: {}", place.source, place.code))
+        // semaphore `troubleOf`: every connection that could not be read, in one error
+        .or_else(|| {
+            let unread = &report.place.unread_connections;
+            (!unread.is_empty()).then(|| unread.join("; "))
+        })
         .or_else(|| {
             let (connection, count) = report.place.start_cut.as_ref()?.first()?;
             Some(format!(
