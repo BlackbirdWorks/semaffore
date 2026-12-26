@@ -37,10 +37,10 @@ mod telemetry;
 pub use listeners::join_listeners;
 use listeners::{Listeners, bind_all, limits, serve_listeners};
 pub use shutdown::{
-    Bounds, RUNTIME_SHUTDOWN, TELEMETRY_BOUND, cut_by_hard_stop, drain_delay, end_run,
+    Bounds, Held, RUNTIME_SHUTDOWN, TELEMETRY_BOUND, cut_by_hard_stop, drain_delay, end_run,
     join_bounded, start_watchdog, stop_tasks, tell_bounds,
 };
-use shutdown::{Ended, Held, Shutdown, bounds_of, finish};
+use shutdown::{Ended, Shutdown, bounds_of, finish};
 pub use tasks::spawn_flusher;
 use tasks::{
     Pass, spawn_checkers, spawn_poller, spawn_reload, spawn_segment_work, spawn_signal,

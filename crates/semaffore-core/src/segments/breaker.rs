@@ -78,6 +78,19 @@ pub(super) struct Refusal {
     pub(super) probe_in: Duration,
 }
 
+/// A state change that an operator is told of. A failed probe is none: the outage that opened the breaker goes on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Turn {
+    /// A closed breaker opened.
+    Opened {
+        timed_out: bool,
+        failures: u32,
+        cooldown: Duration,
+    },
+    /// A probe closed it; `open_for` is counted from the opening, failed probes included.
+    Closed { open_for: Duration },
+}
+
 /// Counts consecutive failed calls. Every change of state starts a new generation: a call carries the generation it was
 /// allowed in, and a result of an older generation is ignored.
 ///
@@ -110,6 +123,8 @@ pub struct Breaker {
 struct Machine {
     state: BreakerState,
     opened_at: Duration,
+    // when it left closed: a failed probe moves `opened_at` only
+    tripped_at: Duration,
     failures: u32,
     // did the last failure that opened it run out of time?
     timed_out: bool,
@@ -128,6 +143,7 @@ impl Breaker {
             machine: ArcSwap::from_pointee(Machine {
                 state: BreakerState::Closed,
                 opened_at: Duration::ZERO,
+                tripped_at: Duration::ZERO,
                 failures: 0,
                 timed_out: false,
                 generation: 0,
@@ -141,24 +157,6 @@ impl Breaker {
     #[must_use]
     pub fn state(&self) -> BreakerState {
         self.machine.load().state
-    }
-
-    /// Why a call is refused at `now`; `None` once the breaker is closed. One load.
-    pub(super) fn refusal(&self, now: Duration) -> Option<Refusal> {
-        let machine = self.machine.load();
-        let open_for = now.saturating_sub(machine.opened_at);
-        let probe_in = match machine.state {
-            BreakerState::Closed => return None,
-            BreakerState::Open => self.tuning.cooldown.saturating_sub(open_for),
-            BreakerState::HalfOpen => Duration::ZERO,
-        };
-        Some(Refusal {
-            state: machine.state,
-            timed_out: machine.timed_out,
-            failures: machine.failures,
-            open_for,
-            probe_in,
-        })
     }
 
     // one step of the machine; a step that changes nothing writes nothing
@@ -182,11 +180,12 @@ impl Breaker {
     /// May a call go to the store at `now`? `Some` holds the generation to report the result with. An open breaker
     /// whose cool-down has passed lets exactly one call through, the probe.
     pub fn allow(&self, now: Duration) -> Option<u64> {
-        self.admit(now).0
+        self.admit(now).0.ok()
     }
 
-    /// [`Breaker::allow`], with the state this call made the breaker enter.
-    pub(super) fn admit(&self, now: Duration) -> (Option<u64>, Option<BreakerState>) {
+    /// [`Breaker::allow`], with the state this call made the breaker enter. A refusal is of the very state that
+    /// refused, so what the breaker does afterwards changes nothing of it.
+    pub(super) fn admit(&self, now: Duration) -> (Result<u64, Refusal>, Option<BreakerState>) {
         self.change(|machine| machine.allow(now, self.tuning))
     }
 
@@ -209,8 +208,33 @@ impl Breaker {
         outcome: CallOutcome,
         now: Duration,
     ) -> Option<BreakerState> {
-        self.change(|machine| machine.record(generation, outcome, now, self.tuning))
-            .1
+        self.record_turn(generation, outcome, now).0
+    }
+
+    /// [`Breaker::record`], with the change to tell of. The compare and swap gives each change to one caller.
+    pub(super) fn record_turn(
+        &self,
+        generation: u64,
+        outcome: CallOutcome,
+        now: Duration,
+    ) -> (Option<BreakerState>, Option<Turn>) {
+        let ((was, is), entered) = self.change(|machine| {
+            let was = machine.state;
+            machine.record(generation, outcome, now, self.tuning);
+            (was, *machine)
+        });
+        let turn = match (was, entered) {
+            (BreakerState::Closed, Some(BreakerState::Open)) => Some(Turn::Opened {
+                timed_out: is.timed_out,
+                failures: is.failures,
+                cooldown: self.tuning.cooldown,
+            }),
+            (BreakerState::HalfOpen, Some(BreakerState::Closed)) => Some(Turn::Closed {
+                open_for: now.saturating_sub(is.tripped_at),
+            }),
+            _ => None,
+        };
+        (entered, turn)
     }
 }
 
@@ -219,12 +243,27 @@ impl Machine {
         self.generation = self.generation.saturating_add(1);
     }
 
-    fn allow(&mut self, now: Duration, tuning: BreakerTuning) -> Option<u64> {
+    fn refusal(&self, now: Duration, tuning: BreakerTuning) -> Refusal {
+        let open_for = now.saturating_sub(self.opened_at);
+        Refusal {
+            state: self.state,
+            timed_out: self.timed_out,
+            failures: self.failures,
+            open_for,
+            probe_in: if self.state == BreakerState::Open {
+                tuning.cooldown.saturating_sub(open_for)
+            } else {
+                Duration::ZERO
+            },
+        }
+    }
+
+    fn allow(&mut self, now: Duration, tuning: BreakerTuning) -> Result<u64, Refusal> {
         match self.state {
             BreakerState::Closed => {}
             BreakerState::Open => {
                 if !self.revived && now.saturating_sub(self.opened_at) < tuning.cooldown {
-                    return None;
+                    return Err(self.refusal(now, tuning));
                 }
                 self.state = BreakerState::HalfOpen;
                 self.probing = true;
@@ -233,13 +272,13 @@ impl Machine {
             }
             BreakerState::HalfOpen => {
                 if self.probing {
-                    return None;
+                    return Err(self.refusal(now, tuning));
                 }
                 self.probing = true;
                 self.next_generation();
             }
         }
-        Some(self.generation)
+        Ok(self.generation)
     }
 
     const fn record(
@@ -257,6 +296,7 @@ impl Machine {
             (BreakerState::Closed, CallOutcome::Failure | CallOutcome::TimedOut) => {
                 self.failures = self.failures.saturating_add(1);
                 if self.failures >= tuning.failures {
+                    self.tripped_at = now;
                     self.open(now, matches!(outcome, CallOutcome::TimedOut));
                 }
             }
@@ -286,5 +326,32 @@ impl Machine {
         self.probing = false;
         self.revived = false;
         self.next_generation();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! An admission with its refusal is not public.
+
+    use super::*;
+
+    /// A probe that succeeds right after a lookup was refused changes nothing of what that lookup was told.
+    #[test]
+    fn a_refusal_is_of_the_admission_that_got_it() {
+        let breaker = Breaker::new(BreakerTuning::new(Some(1), None));
+        let at = Duration::from_secs;
+        breaker.record(0, CallOutcome::TimedOut, at(0));
+        let probe = breaker.allow(at(10)).unwrap();
+        let (refused, _) = breaker.admit(at(12));
+        breaker.record(probe, CallOutcome::Success, at(12));
+        assert_eq!(breaker.state(), BreakerState::Closed);
+        let want = Refusal {
+            state: BreakerState::HalfOpen,
+            timed_out: true,
+            failures: 1,
+            open_for: at(12),
+            probe_in: Duration::ZERO,
+        };
+        assert_eq!(refused, Err(want));
     }
 }

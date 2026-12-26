@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use super::{
@@ -360,6 +361,8 @@ pub struct ConnStates {
     /// The owner of the store calls of lookups, which may outlive their requests. Lock-free, as a request spawns here
     /// (`AGENTS.md`, rule 6).
     pub(super) calls: TaskTracker,
+    /// Cancelled by [`ConnStates::end_calls`]; every call runs under it.
+    pub(super) end: CancellationToken,
 }
 
 impl ConnStates {
@@ -378,6 +381,23 @@ impl ConnStates {
         // a closed tracker still takes tasks; closed only says that the wait may end once none runs
         self.calls.close();
         self.calls.wait().await;
+    }
+
+    /// Ends every store call of a lookup that still runs and waits until each is gone, for a stop whose bound passed:
+    /// none uses a store after this returns. A request that waits for an ended call answers by the `onError` of its
+    /// segment, and a call asked for later ends before it reaches the store.
+    ///
+    /// ```
+    /// use semaffore_core::ConnStates;
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() {
+    /// ConnStates::default().end_calls().await;
+    /// # }
+    /// ```
+    pub async fn end_calls(&self) {
+        self.end.cancel();
+        self.calls_ended().await;
     }
 
     /// Waits until a snapshot segment of one of these connections gets the members of a load (semaphore

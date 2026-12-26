@@ -3,7 +3,7 @@
 //! `context.WithoutCancel`, and `settle.go` `run`): the breaker is settled, the cache written and the waiters told.
 //! One task for each store call, at most one for a `(segment, id)` of one generation, and none for a cache hit.
 //!
-//! [`ConnStates`](super::ConnStates) owns the tasks, so that a stop waits for them. Each ends at the call bound, so the
+//! [`ConnStates`](super::ConnStates) owns the tasks, so that a stop waits for them and ends what outlives its bound. Each ends at the call bound, so the
 //! calls in flight are at most the distinct `(segment, id)` asked within one `lookupTimeout`. There is no count limit,
 //! as in semaphore (its `maxOverdue` counts calls that ran past the bound, and none does here: the bound drops them).
 
@@ -96,13 +96,16 @@ impl Segments {
             clock: Arc::clone(&self.clock),
             trace: trace.clone(),
         };
-        // a panic is logged and leaves the lookups without an answer
+        // a panic is logged and leaves the lookups without an answer, as a stop that ends the call does
+        let end = self.states.end.clone();
+        let run = async move { end.run_until_cancelled(call.run()).await };
         let task = self
             .states
             .calls
-            .spawn(guarded("segment lookup", call.run()).in_current_span());
+            .spawn(guarded("segment lookup", run).in_current_span());
         async move {
-            let (tally, states) = task.await.ok().flatten().unwrap_or_else(|| {
+            let ended = task.await.ok().flatten().flatten();
+            let (tally, states) = ended.unwrap_or_else(|| {
                 let tally = SegmentTally {
                     store_calls: sent,
                     failed: true,
@@ -238,6 +241,7 @@ impl Call {
                     timed_out: failed && call.timed_out,
                     class: call.error_class.filter(|_| failed),
                     reason,
+                    refusal: None,
                 });
             }
             answers.push((state, failed));

@@ -322,18 +322,50 @@ struct Refused {
 struct Permit {
     name: String,
     segment: Arc<LookupSegment>,
-    /// `None`: refused.
+    /// `None`: refused, or the segment has no breaker.
     generation: Option<u64>,
+    /// Why, when the breaker refused.
+    refusal: Option<breaker::Refusal>,
     clock: Arc<dyn Ticker>,
 }
 
 impl Permit {
     fn record(&mut self, outcome: CallOutcome) {
         let breaker = self.segment.breaker.as_ref();
-        if let (Some(breaker), Some(generation)) = (breaker, self.generation.take())
-            && let Some(entered) = breaker.record(generation, outcome, self.clock.elapsed())
-        {
-            self.segment.state.count_transition(entered);
+        if let (Some(breaker), Some(generation)) = (breaker, self.generation.take()) {
+            let (entered, turn) = breaker.record_turn(generation, outcome, self.clock.elapsed());
+            if let Some(entered) = entered {
+                self.segment.state.count_transition(entered);
+            }
+            if let Some(turn) = turn {
+                self.tell(turn);
+            }
+        }
+    }
+
+    /// The line of an opening or a closing, once for each: only the call that made the change gets it.
+    fn tell(&self, turn: breaker::Turn) {
+        let (segment, connection) = (&self.name, &self.segment.spec.connection);
+        match turn {
+            breaker::Turn::Opened {
+                timed_out,
+                failures,
+                cooldown,
+            } => tracing::warn!(
+                segment = segment.as_str(),
+                connection = connection.as_str(),
+                cause = if timed_out { "timeout" } else { "store" },
+                consecutive_failures = failures,
+                cooldown = ?cooldown,
+                "the circuit breaker of a segment opened: its lookups are not sent to the store and follow the \
+                 onError of the segment"
+            ),
+            breaker::Turn::Closed { open_for } => tracing::info!(
+                segment = segment.as_str(),
+                connection = connection.as_str(),
+                open_for = ?open_for,
+                "the circuit breaker of a segment closed: the store answers its lookups again"
+            ),
         }
     }
 }

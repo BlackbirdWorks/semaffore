@@ -202,11 +202,16 @@ impl Drop for AbortOnDrop {
 }
 
 /// What the run keeps of the stores until its end.
-pub(super) struct Held {
+///
+/// ```
+/// assert!(semaffore::app::Held::default().stores.is_empty());
+/// ```
+#[derive(Default)]
+pub struct Held {
     /// The stores whose own tasks end here (a Valkey connection's dial task).
-    pub(super) stores: Vec<Arc<dyn Awaited>>,
+    pub stores: Vec<Arc<dyn Awaited>>,
     /// The owner of the store calls of lookups, which may outlive their requests.
-    pub(super) lookups: ConnStates,
+    pub lookups: ConnStates,
 }
 
 /// The background tasks that end after the listeners.
@@ -227,10 +232,7 @@ impl Ended {
         let builds = self.builds;
         // the listeners are down, so no build is started any more
         let built = tokio::spawn(async move { builds.ended().await });
-        let Held { stores, lookups } = self.held;
-        // joined before the stores close; each call ends at `lookupTimeout`
-        let called = tokio::spawn(async move { lookups.calls_ended().await });
-        let tasks = [self.poller, self.holder, built, called]
+        let tasks = [self.poller, self.holder, built]
             .into_iter()
             .chain(self.watchers)
             .chain(self.checkers)
@@ -238,7 +240,7 @@ impl Ended {
         let flushing = self
             .flusher
             .map(|flushing| (flushing.task, flushing.flusher));
-        stop_tasks(flushing, tasks, stores, remaining)
+        stop_tasks(flushing, tasks, self.held, remaining)
     }
 }
 
@@ -247,8 +249,10 @@ impl Ended {
 /// The usage exporter drains first, in a window of its own (its `drainTimeout`, `drainEvents`), which takes nothing from the timeout; a flush that outlives the window is cut with
 /// a warning and the exit code stays what the rest of the shutdown made it. The other `tasks` are then joined all
 /// within `remaining`, the part of the timeout the servers left (`joinLoops`); a task still running then is aborted
-/// and awaited, so nothing of it runs once the telemetry stage starts. The `held` stores are closed after the loops,
-/// within the same bound. Returns whether every task ended by itself.
+/// and awaited, so nothing of it runs once the telemetry stage starts. The store calls of lookups that outlived their
+/// requests have what is left of the same bound; those still running then are ended and joined. Only then are the
+/// `held` stores closed, within the same bound, so no call uses a store that is closing. Returns whether every task and
+/// call ended by itself.
 ///
 /// A second signal drops this future: every task that was not joined yet is aborted with it, none is left detached.
 /// That holds from the call on, also for a future that is never polled.
@@ -256,18 +260,18 @@ impl Ended {
 /// ```
 /// use std::time::Duration;
 ///
-/// use semaffore::app::stop_tasks;
+/// use semaffore::app::{Held, stop_tasks};
 ///
 /// # let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
 /// # runtime.block_on(async {
 /// let ends = tokio::spawn(async {});
-/// assert!(stop_tasks(None, vec![ends], Vec::new(), Duration::from_secs(1)).await);
+/// assert!(stop_tasks(None, vec![ends], Held::default(), Duration::from_secs(1)).await);
 /// # });
 /// ```
 pub fn stop_tasks(
     flushing: Option<(JoinHandle<()>, Arc<Flusher>)>,
     tasks: Vec<JoinHandle<()>>,
-    held: Vec<Arc<dyn Awaited>>,
+    held: Held,
     remaining: Duration,
 ) -> impl Future<Output = bool> {
     let owner = AbortOnDrop(
@@ -286,7 +290,7 @@ pub fn stop_tasks(
 async fn join_stages(
     flushing: Option<(JoinHandle<()>, Arc<Flusher>)>,
     tasks: Vec<JoinHandle<()>>,
-    held: Vec<Arc<dyn Awaited>>,
+    held: Held,
     remaining: Duration,
 ) -> bool {
     if let Some((task, flusher)) = flushing {
@@ -308,8 +312,16 @@ async fn join_stages(
     for task in tasks {
         all &= join_until(task, deadline).await;
     }
-    // after the loops: nothing of the relay asks a store any more; on what is left of the same bound
-    for store in held {
+    // after the loops no new call is asked for: those that outlived their requests have what is left of the same bound
+    if tokio::time::timeout_at(deadline, held.lookups.calls_ended())
+        .await
+        .is_err()
+    {
+        // ended, not left to run: none may use a store that is closing
+        held.lookups.end_calls().await;
+        all = false;
+    }
+    for store in held.stores {
         let _ = tokio::time::timeout_at(deadline, store.close()).await;
     }
     if all {

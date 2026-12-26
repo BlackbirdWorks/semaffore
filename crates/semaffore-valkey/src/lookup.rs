@@ -3,8 +3,8 @@
 use futures::{FutureExt, StreamExt};
 use glide::{GlideError, PipelineExt, PipelineOptions, ValkeyValue, pipe};
 use semaffore_core::{
-    Attr, BoxFuture, CallTimer, Child, Command, DialState, InitError, MetaRead, Reply, SpanKind,
-    SpanNames, Store, StoreError, TimedCall, Trace, WatchRead, client_span, sent_span,
+    Attr, BoxFuture, CallTimer, Child, Class, Command, DialState, InitError, MetaRead, Reply,
+    SpanKind, SpanNames, Store, StoreError, TimedCall, Trace, WatchRead, client_span, sent_span,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -513,7 +513,11 @@ impl ValkeyStore {
         .flatten()
         .collect();
         if answers.iter().any(|(_, answer)| answer.is_err()) {
-            set_class(&mut span, "store");
+            // a passed deadline is told apart wherever it stands among the nodes
+            let timed_out = answers.iter().any(|(_, answer)| {
+                matches!(answer, Err(Failure::Batch(err)) if err.class() == Class::Timeout)
+            });
+            set_class(&mut span, if timed_out { "timeout" } else { "store" });
             span.fail("the call failed");
         } else {
             let failed = answers

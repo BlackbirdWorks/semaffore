@@ -1,5 +1,6 @@
 //! The request path: what a request asks of the segments, one round trip per connection, and the answers.
 
+use super::breaker;
 use super::{
     Answers, BreakerState, Command, LookupSegment, MAX_IDS_PER_COMMAND, Normalize, Permit,
     Prefetched, Refused, Reply, SegmentTally, Segments, SnapshotSegment, StoreError, bump,
@@ -323,17 +324,15 @@ pub(super) enum Slot {
 
 impl Prefetched {
     // once for each segment, however many of its ids were refused
-    fn note_refused(&mut self, name: &str, seg: &LookupSegment, now: Duration) {
+    fn note_refused(&mut self, name: &str, seg: &LookupSegment, why: breaker::Refusal) {
         if self.refused.iter().any(|refused| refused.segment == name) {
             return;
         }
-        if let Some(why) = seg.breaker.as_ref().and_then(|b| b.refusal(now)) {
-            self.refused.push(Refused {
-                segment: name.to_owned(),
-                connection: seg.spec.connection.clone(),
-                why,
-            });
-        }
+        self.refused.push(Refused {
+            segment: name.to_owned(),
+            connection: seg.spec.connection.clone(),
+            why,
+        });
     }
 }
 
@@ -605,9 +604,9 @@ impl Segments {
             }
             if let Some(reason) = told.reason {
                 seg.state.count_unknown(reason);
-                if trace.is_on() && matches!(reason, UnknownReason::CircuitOpen) {
-                    out.note_refused(&miss.segment, seg, now);
-                }
+            }
+            if let Some(why) = told.refusal.filter(|_| trace.is_on()) {
+                out.note_refused(&miss.segment, seg, why);
             }
             out.answers.insert(
                 &miss.segment,
@@ -761,23 +760,27 @@ impl Segments {
             };
             if !permits.iter().any(|permit| permit.name == *name) {
                 self.revive(seg);
-                let (generation, entered) =
-                    seg.breaker.as_ref().map_or((None, None), |b| b.admit(now));
+                let (generation, refusal, entered) =
+                    seg.breaker.as_ref().map_or((None, None, None), |b| {
+                        let (admitted, entered) = b.admit(now);
+                        (admitted.ok(), admitted.err(), entered)
+                    });
                 if let Some(entered) = entered {
                     seg.state.count_transition(entered);
                 }
                 permits.push(Permit {
                     name: name.clone(),
                     generation,
+                    refusal,
                     segment: Arc::clone(seg),
                     clock: Arc::clone(&self.clock),
                 });
             }
-            let allowed = permits.iter().any(|permit| {
-                permit.name == *name
-                    && (permit.segment.breaker.is_none() || permit.generation.is_some())
-            });
-            if allowed {
+            let refusal = permits
+                .iter()
+                .find(|permit| permit.name == *name)
+                .and_then(|permit| permit.refusal);
+            if refusal.is_none() {
                 admitted.push(miss);
                 continue;
             }
@@ -786,14 +789,15 @@ impl Segments {
             out.tally.failed = true;
             out.tally.note_class(poll::Class::Other);
             seg.state.count_unknown(UnknownReason::CircuitOpen);
-            if traced {
-                out.note_refused(name, seg, now);
+            if let Some(why) = refusal.filter(|_| traced) {
+                out.note_refused(name, seg, why);
             }
             if let Some(lead) = &miss.lead {
                 lead.publish(Told {
                     failed: true,
                     class: Some(poll::Class::Other),
                     reason: Some(UnknownReason::CircuitOpen),
+                    refusal,
                     ..Told::answered(SegmentState::Unknown)
                 });
             }
@@ -863,5 +867,128 @@ impl Segments {
             }
         }
         (commands, slots)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    //! The flights of a segment are private: a lookup that waits for the call of another is reached only from here.
+
+    use std::collections::{BTreeMap, HashSet};
+    use std::future::Future;
+    use std::pin::pin;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::{
+        BoxFuture, CallBound, ConnStates, SegmentSetup, Span, SpanEnd, Store, SystemTicker,
+    };
+
+    struct Silent;
+
+    impl Store for Silent {
+        fn round_trip<'a>(
+            &'a self,
+            _: &'a [Command],
+        ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+            Box::pin(std::future::pending())
+        }
+
+        fn members<'a>(
+            &'a self,
+            _: &'a str,
+        ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+            Box::pin(async { Ok(None) })
+        }
+
+        fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    struct Traced;
+
+    impl crate::Parent for Traced {
+        fn child(&self, _: &str, _: SpanKind) -> Box<dyn Span> {
+            Box::new(Self)
+        }
+    }
+
+    impl Span for Traced {
+        fn finish(&mut self, _: SpanEnd) {}
+
+        fn trace(&self) -> Trace {
+            Trace::on(Arc::new(Self))
+        }
+
+        fn set(&mut self, _: &'static str, _: Attr) {}
+
+        fn fail(&mut self, _: &str) {}
+
+        fn ok(&mut self) {}
+    }
+
+    /// The refusal of the call that was waited for is told as it was, whatever the breaker says by then.
+    #[tokio::test]
+    async fn a_waiter_tells_the_refusal_of_the_call_it_waited_for() {
+        let store: Arc<dyn Store> = Arc::new(Silent);
+        let setup = SegmentSetup {
+            stores: BTreeMap::from([("c".to_owned(), store)]),
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(SystemTicker::start()),
+            lru: None,
+            max_id: 0,
+            normalize: Normalize::None,
+            states: ConnStates::default(),
+            call: CallBound::default(),
+        };
+        let (document, _) = semaffore_config::SegmentsDocument::from_yaml_noting(
+            "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: s, connection: c, mode: lookup}\n",
+        )
+        .unwrap();
+        let definitions = document.segments;
+        let segments = setup.build(&definitions);
+        let seg = Arc::clone(&segments.lookups["s"]);
+        let Part::Lead(lead) = seg.flights.enlist("alice", 0) else {
+            panic!("no flight is open yet");
+        };
+        let why = breaker::Refusal {
+            state: BreakerState::Open,
+            timed_out: true,
+            failures: 5,
+            open_for: Duration::from_secs(3),
+            probe_in: Duration::from_secs(7),
+        };
+        let miss = Miss {
+            segment: "s".to_owned(),
+            raw: "alice",
+            id: "alice".to_owned(),
+            epoch: 0,
+            lead: None,
+        };
+        let mut out = Prefetched::default();
+        let trace = Trace::on(Arc::new(Traced));
+        {
+            let mut round = pin!(segments.round(vec![miss], Duration::ZERO, &mut out, &trace));
+            let waits = std::future::poll_fn(|cx| {
+                std::task::Poll::Ready(round.as_mut().poll(cx).is_pending())
+            });
+            assert!(waits.await, "it waits for the flight");
+            // the breaker of the segment is closed: nothing of the refusal is left to read in it
+            lead.publish(Told {
+                failed: true,
+                reason: Some(UnknownReason::CircuitOpen),
+                refusal: Some(why),
+                ..Told::answered(SegmentState::Unknown)
+            });
+            round.await;
+        }
+        let told: Vec<_> = out
+            .refused
+            .iter()
+            .map(|r| (r.segment.as_str(), r.why))
+            .collect();
+        assert_eq!(told, [("s", why)]);
     }
 }
