@@ -1687,9 +1687,14 @@ async fn charged(held: usize, chunks: Vec<usize>, declared: Option<usize>) {
 /// over the limit of a body.
 #[tokio::test]
 async fn a_caller_that_holds_the_whole_share_and_sends_one_more_byte_is_over_the_limit() {
-    // the last body that is under the limit, and the first that is over it
-    charged(2499, vec![1], None).await;
-    charged(2500, vec![1], None).await;
+    for (name, held) in [
+        ("the last body that is under the limit", 2499),
+        ("the first body that is over it", 2500),
+    ] {
+        // a failing assertion inside does not know the case: the task it panics in does
+        let case = tokio::spawn(charged(held, vec![1], None)).await;
+        assert!(case.is_ok(), "{name}: {case:?}");
+    }
 }
 
 proptest! {
