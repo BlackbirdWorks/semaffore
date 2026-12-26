@@ -27,13 +27,43 @@ use crate::trace::Attr;
 use crate::trace::BackgroundSpan;
 use crate::trace::Component;
 use crate::trace::SpanLink;
+use semaffore_config::ApiKey;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use tracing::Instrument as _;
+
+/// The API keys that the definitions of one place have taken so far, in their order. One that names a key of an
+/// earlier one is not served and claims nothing, so its name stays free for a later definition (semaphore
+/// `assignClaims`, `firstLoss`). The [`Gather`](crate::lanes::Gather) decides the claims over all places.
+#[derive(Default)]
+struct KeyClaims<'a> {
+    keys: HashSet<&'a ApiKey>,
+    lost: HashSet<&'a str>,
+}
+
+impl<'a> KeyClaims<'a> {
+    /// Whether the definition that has `name` gives it up.
+    fn yields(&self, name: &str) -> bool {
+        self.lost.contains(name)
+    }
+
+    fn take(&mut self, def: &'a SetDef) {
+        if def.api_keys.iter().any(|key| self.keys.contains(key)) {
+            self.lost.insert(&def.name);
+            return;
+        }
+        self.lost.remove(def.name.as_str());
+        // a file that is not readable now yields to a readable one anyway, and a restored copy claims none
+        if def.standing == Standing::Current && !def.cached {
+            self.keys.extend(&def.api_keys);
+        }
+    }
+}
 
 /// The span of a pass while the pass runs. A pass that is dropped before its end was abandoned at its bound when
 /// `abandoned` is set, which is an error (semaphore `resultFailed`), and else cut by the stop of the relay, which is
@@ -219,6 +249,34 @@ impl Loader {
         self.told_unusable.retain(|(name, _)| stays(name));
     }
 
+    /// Before anything is judged by name: a flag set file that was renamed takes what is kept of it along.
+    fn follow_renames(&mut self, defs: &[SetDef]) {
+        let renamed: HashMap<&ObjectId, &str> = defs
+            .iter()
+            .filter(|def| !def.cached)
+            .filter_map(|def| Some((def.file.as_ref()?, def.name.as_str())))
+            .collect();
+        self.sets.follow(&renamed);
+        // semaphore `dropChangedUnserved`: a file that changed its keys and lost a claim keeps no served version
+        for def in defs {
+            let Some((connection, key)) = &def.file else {
+                continue;
+            };
+            if !self.lost_files.contains(&format!("{connection}/{key}")) {
+                continue;
+            }
+            if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref())
+                && entry.renamed
+                && entry.state.as_ref().is_some_and(|state| {
+                    !state.api_keys.iter().all(|k| def.api_keys.contains(k))
+                        || !def.api_keys.iter().all(|k| state.api_keys.contains(k))
+                })
+            {
+                entry.state = None;
+            }
+        }
+    }
+
     /// A flag set file that no definition names any more, and was not revoked, keeps nothing.
     fn forget_files(&mut self, defs: &[SetDef]) {
         let defined: BTreeSet<(&str, FileKey)> = defs
@@ -234,8 +292,13 @@ impl Loader {
 
     /// Tell of the flag sets whose version changed.
     pub(super) fn announce(&mut self, states: &[FlagSetState]) -> usize {
+        // of two states of one name the later one stands: the earlier lost an API key to another file
+        let by_name: BTreeMap<&str, &FlagSetState> = states
+            .iter()
+            .map(|state| (state.name.as_str(), state))
+            .collect();
         let mut count = 0_usize;
-        for state in states {
+        for state in by_name.into_values() {
             let changed = self.announced.get(&state.name) != Some(&state.version);
             if changed {
                 tracing::info!(flag_set = %state.name, flags = state.flags.len(), "flag set loaded");
@@ -497,6 +560,7 @@ impl Loader {
         if let Some(report) = self.keep_published(failures).await {
             return report;
         }
+        self.follow_renames(&defs);
         self.forget_keyed(&defs);
         self.public_names = self.public_names_of(&defs).await;
         self.forget_places(self.places_of(&defs));
@@ -506,8 +570,9 @@ impl Loader {
         let mut twice: Vec<(String, InvalidFile)> = Vec::new();
         let mut entries: Vec<LaneEntry> = Vec::new();
         let mut skipped: BTreeSet<ObjectId> = BTreeSet::new();
+        let mut claimed = KeyClaims::default();
         for def in &defs {
-            if let Some(first) = names.get(&def.name) {
+            if let Some(first) = names.get(&def.name).filter(|_| !claimed.yields(&def.name)) {
                 // semaphore `claims.go` `lose`: another file that names the set is an invalid one; the same file
                 // again, or a restored copy, loses nothing
                 if *first != def.file && !def.cached {
@@ -520,6 +585,7 @@ impl Loader {
                 continue;
             }
             names.insert(def.name.clone(), def.file.clone());
+            claimed.take(def);
             if !self.served_without_reading(def, &mut entries).await {
                 Box::pin(self.load_set(def, &mut failures, &mut entries)).await;
             }

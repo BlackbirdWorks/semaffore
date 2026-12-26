@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use super::EntryLists;
 use super::FileCopy;
@@ -48,6 +49,8 @@ pub(super) struct Served {
     pub(super) place: Option<usize>,
     /// The last state that was served from files that read.
     pub(super) state: Option<FlagSetState>,
+    /// Came here with a flag set file that was renamed.
+    pub(super) renamed: bool,
     /// The flag files that the served state was built from.
     pub(super) files: BTreeSet<ObjectId>,
     /// The files what was served last was built from, as `/info` lists them.
@@ -161,6 +164,48 @@ impl Sets {
         if let Some(entry) = named.files.remove(&saved) {
             named.holder = FileKey::File(file.clone());
             named.files.insert(named.holder.clone(), entry);
+        }
+    }
+
+    /// What is kept belongs to the flag set file, not to its name (semaphore `unit.good`): the entry of a file that
+    /// defines another name now goes with it, under that name. `renamed` is the name of each file now. All are taken
+    /// out before any is put back, so that two files may exchange their names.
+    pub(super) fn follow(&mut self, renamed: &HashMap<&ObjectId, &str>) {
+        let mut moves: Vec<(String, FileKey, &str)> = Vec::new();
+        for (old, named) in &self.0 {
+            for key in named.files.keys() {
+                let now = key.object().and_then(|id| renamed.get(id));
+                if let Some(now) = now.filter(|now| **now != old.as_str())
+                    && self.of(now, key.object()).is_none()
+                {
+                    moves.push((old.clone(), key.clone(), now));
+                }
+            }
+        }
+        let taken: Vec<(&str, FileKey, Served)> = moves
+            .into_iter()
+            .filter_map(|(old, key, now)| {
+                let named = self.0.get_mut(&old)?;
+                let entry = named.files.remove(&key)?;
+                if named.files.is_empty() {
+                    self.0.remove(&old);
+                }
+                Some((now, key, entry))
+            })
+            .collect();
+        for (now, key, mut entry) in taken {
+            entry.renamed = true;
+            if let Some(state) = &mut entry.state {
+                now.clone_into(&mut state.name);
+                if let Some(record) = &mut state.record {
+                    Arc::make_mut(record).name.clone_from(&state.name);
+                }
+            }
+            let named = self.0.entry(now.to_owned()).or_insert_with(|| Named {
+                holder: key.clone(),
+                files: BTreeMap::new(),
+            });
+            named.files.entry(key).or_insert(entry);
         }
     }
 

@@ -8970,3 +8970,151 @@ async fn a_failed_first_read_of_a_restored_flag_set_file_says_it_is_kept() {
         rig.stopped().await;
     }
 }
+
+fn key_text(key: &str) -> String {
+    String::from_utf8(STANDARD.decode(key).unwrap()).unwrap()
+}
+
+/// The flags of the flag set that `key` reads, as (name, flag count).
+fn read_by(rig: &Rig, key: &str) -> Option<(String, usize)> {
+    rig.registry
+        .load()
+        .resolve(&key_text(key))
+        .map(|set| (set.name.clone(), set.flags.len()))
+}
+
+/// The last good content belongs to the flag set file, not to its name (semaphore `serveLastGood`, `rederive`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_renamed_flag_set_file_keeps_its_last_good_content() {
+    struct Case {
+        name: &'static str,
+        /// The new definition of the flag set file; `$KEY` is the first API key, `$OTHER` another one.
+        renamed: &'static str,
+        /// The flag file that is broken before the rename.
+        broken: Option<&'static str>,
+        /// What the first key, the other key and the flag set `renamed` without a key serve afterwards.
+        want: (Option<usize>, Option<usize>, Option<usize>),
+    }
+    const BEFORE: &str = "name: z\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n  - key: g.yaml\nsegments:\n  - key: s.yaml\n";
+    let cases = [
+        Case {
+            name: "a missing segments file, another key",
+            renamed: "name: renamed\napiKeys: [$OTHER]\nflags:\n  - key: f.yaml\n  - key: g.yaml\nsegments:\n  - key: missing.yaml\n",
+            broken: None,
+            want: (None, Some(2), Some(2)),
+        },
+        Case {
+            name: "one broken flag file",
+            renamed: "name: renamed\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n  - key: g.yaml\nsegments:\n  - key: s.yaml\n",
+            broken: Some("g.yaml"),
+            want: (Some(2), None, Some(2)),
+        },
+        Case {
+            name: "made public in the same change",
+            renamed: "name: renamed\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\nsegments:\n  - key: missing.yaml\n",
+            broken: None,
+            want: (None, None, None),
+        },
+        Case {
+            name: "made public, one broken flag file",
+            renamed: "name: renamed\npublic: true\nflags:\n  - key: f.yaml\n  - key: g.yaml\nsegments:\n  - key: s.yaml\n",
+            broken: Some("g.yaml"),
+            // what was read under the key never serves without one: only the file read now
+            want: (None, None, Some(1)),
+        },
+    ];
+    for case in cases {
+        let text = |set: &str| {
+            set.replace("$KEY", &key_text(SERVED_KEY))
+                .replace("$OTHER", &key_text(OTHER_KEY))
+        };
+        let double = Double::new(&text(BEFORE), ONE);
+        double.put("g.yaml", &ONE.replace("one", "other"));
+        double.put("s.yaml", SEGMENTS);
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        assert_eq!(rig.serves("z"), Some(2), "{}: served", case.name);
+        if let Some(file) = case.broken {
+            double.put(file, "one: [");
+            rig.all_read(std::slice::from_ref(&double)).await;
+        }
+        // the double versions a file by its length: the comment makes each new text another one
+        double.put("sets/x.yaml", &format!("{}# renamed\n", text(case.renamed)));
+        rig.all_read(std::slice::from_ref(&double)).await;
+        rig.all_read(std::slice::from_ref(&double)).await;
+        let got = (
+            read_by(&rig, SERVED_KEY).map(|(_, flags)| flags),
+            read_by(&rig, OTHER_KEY).map(|(_, flags)| flags),
+            rig.serves("renamed"),
+        );
+        assert_eq!(got, case.want, "{}", case.name);
+        assert_eq!(rig.serves("z"), None, "{}: the old name", case.name);
+        rig.stopped().await;
+    }
+}
+
+/// A flag set file that loses an API key takes no claim, its name included (semaphore `assignClaims`, `firstLoss`).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_refused_for_its_key_does_not_block_its_name() {
+    struct Case {
+        name: &'static str,
+        third: &'static str,
+    }
+    let cases = [
+        Case {
+            name: "the third file has a key",
+            third: "name: y\napiKeys: [$OTHER]\nflags:\n  - key: g.yaml\n",
+        },
+        Case {
+            name: "the third file is public",
+            third: "name: y\npublic: true\nflags:\n  - key: g.yaml\n",
+        },
+    ];
+    for case in cases {
+        let text = |set: &str| {
+            set.replace("$KEY", &key_text(SERVED_KEY))
+                .replace("$OTHER", &key_text(OTHER_KEY))
+                .replace("$THIRD", &key_text(THIRD_KEY))
+        };
+        let double = Double::new(
+            &text("name: x\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n"),
+            ONE,
+        );
+        double.put("g.yaml", TWO);
+        double.put(
+            "sets/y1.yaml",
+            &text("name: y\napiKeys: [$KEY]\nflags:\n  - key: f.yaml\n"),
+        );
+        double.put("sets/y2.yaml", &text(case.third));
+        let rig = Rig::start(&[Arc::clone(&double)]);
+        rig.passes(1).await;
+        rig.all_read(std::slice::from_ref(&double)).await;
+        let invalid = |rig: &Rig| -> Vec<String> {
+            let report = rig.status.report();
+            report
+                .place
+                .invalid
+                .iter()
+                .map(|f| f.file.clone())
+                .collect()
+        };
+        assert_eq!(rig.serves("x"), Some(1), "{}: the first", case.name);
+        assert_eq!(rig.serves("y"), Some(2), "{}: the third", case.name);
+        assert_eq!(invalid(&rig), ["c0/sets/y1.yaml"], "{}", case.name);
+        // the second file is corrected: the name goes back to it
+        double.put(
+            "sets/y1.yaml",
+            &text("name: y\napiKeys: [$THIRD]\nflags:\n  - key: f.yaml\n"),
+        );
+        rig.all_read(std::slice::from_ref(&double)).await;
+        rig.all_read(std::slice::from_ref(&double)).await;
+        assert_eq!(
+            read_by(&rig, THIRD_KEY),
+            Some(("y".to_owned(), 1)),
+            "{}: corrected",
+            case.name
+        );
+        assert_eq!(invalid(&rig), ["c0/sets/y2.yaml"], "{}", case.name);
+        rig.stopped().await;
+    }
+}
