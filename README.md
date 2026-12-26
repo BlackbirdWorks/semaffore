@@ -376,7 +376,8 @@ the relay to turn them off.
 
 ## CPU of a single evaluation
 
-A single evaluation takes @@TOTAL@@ A bulk of 20 flags and a refused key take no more than on v0.2.0. These are
+A single evaluation takes about 0.8 to 2.1 µs more CPU than on v0.2.0, by kind of rule (a plain flag: 24.1 against
+22.2 µs). A bulk of 20 flags and a refused key take no more than on v0.2.0. These are
 measurements of plain release builds (no profile-guided optimisation) on an 8-core Linux machine, with OpenTelemetry
 off. Where the difference comes from, as far as it could be traced to one change (the prices are from separate runs and
 do not add up exactly):
