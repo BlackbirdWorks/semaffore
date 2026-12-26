@@ -1325,6 +1325,55 @@ async fn an_empty_prefix_that_cannot_be_listed_keeps_what_was_served() {
     assert_eq!(value(&rig, "f").await, Some(2), "listed");
 }
 
+/// semaphore keeps the whole last good version while any prefix cannot be listed, also one whose last listing named
+/// files: no new version is made of the files it remembers and what did change.
+#[tokio::test]
+async fn a_listed_prefix_that_cannot_be_listed_keeps_the_last_good_version() {
+    let mem = Arc::new(Mem::default());
+    mem.put(
+        "sets/s.yaml",
+        "name: s\napiKeys: [reload-key]\nflags:\n  - key: f.yaml\n  - prefix: extra/\n",
+    );
+    mem.put("f.yaml", &flag_file(1));
+    mem.put("extra/g.yaml", &named("g", 1));
+    let mut rig = rig_over(&mem);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "good");
+    mem.put("f.yaml", &flag_file(2));
+    *mem.fail_prefix.lock().unwrap() = Some("extra/".to_owned());
+    for pass in ["first", "second"] {
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, Some(1), "{pass}: not listed");
+        assert_eq!(value(&rig, "g").await, Some(1), "{pass}: not listed");
+    }
+    *mem.fail_prefix.lock().unwrap() = None;
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(2), "listed");
+}
+
+/// The same for a new segments prefix: new flags are not published over the old segments (semaphore `resolvePrefix`,
+/// `failf`).
+#[tokio::test]
+async fn a_new_segments_prefix_that_cannot_be_listed_keeps_the_last_good_version() {
+    let mem = Arc::new(Mem::default());
+    mem.put("sets/s.yaml", SEGMENTS_SET);
+    mem.put("segs.yaml", STATIC_SEGMENTS);
+    mem.put("f.yaml", &flag_file(1));
+    let mut rig = segments_rig(&mem);
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(1), "good");
+    mem.put("sets/s.yaml", &format!("{SEGMENTS_SET}  - prefix: more/\n"));
+    mem.put("f.yaml", &flag_file(2));
+    *mem.fail_prefix.lock().unwrap() = Some("more/".to_owned());
+    for pass in ["first", "second"] {
+        rig.loader.pass().await;
+        assert_eq!(value(&rig, "f").await, Some(1), "{pass}: not listed");
+    }
+    *mem.fail_prefix.lock().unwrap() = None;
+    rig.loader.pass().await;
+    assert_eq!(value(&rig, "f").await, Some(2), "listed");
+}
+
 /// The version of a flag set follows the content it serves (`Consumer.add`: the object name of a served file carries
 /// the checksum of its served content): while a changed file is unreadable and its last good content stands in, the
 /// set is not versioned by the new object, so the pass that reads it gives another version.

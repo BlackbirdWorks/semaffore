@@ -27,7 +27,7 @@ use tokio::task::{AbortHandle, Id, JoinError, JoinSet};
 
 use crate::{
     RebuiltSets,
-    cache::{Restore, SnapshotCache},
+    cache::{SetRecord, SnapshotCache},
     lanes::{Coverage, Gather, LaneKey, LaneOut, Listing},
     loader::DefaultSet,
     loader::Loader,
@@ -718,7 +718,7 @@ pub async fn run_lanes(
                 }
             }
         }
-        None => Some(Restore::default()),
+        None => Some(Default::default()),
     };
     status.set_restoring(false);
     // a refused directory is not in use: there is nothing to write and `/info` does not say there is
@@ -766,7 +766,7 @@ async fn restore_places(
     gather: &Gather,
     lanes: &mut [Loader],
     give_up: watch::Receiver<bool>,
-) -> Restore {
+) -> (Vec<Arc<SetRecord>>, Vec<Arc<SetRecord>>) {
     let records = cache.restore().await;
     let mut built = RebuiltSets::until(give_up);
     let mut refused = Vec::new();
@@ -779,10 +779,7 @@ async fn restore_places(
             gather.seed(key, restored);
         }
     }
-    Restore {
-        saved: records,
-        refused,
-    }
+    (records, refused)
 }
 
 /// How long after a panic of a change of the places it is applied again.

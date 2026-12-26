@@ -49,7 +49,6 @@ use listing::EntryAt;
 use listing::MAX_PREFIX_ENTRIES;
 use listing::MAX_PREFIX_KEYS;
 use listing::MAX_SET_ENTRIES;
-use listing::PrefixMiss;
 use listing::PublicNames;
 use listing::entry_rules;
 use listing::refused_entries;
@@ -710,12 +709,20 @@ struct Lacks {
     segments: bool,
     /// No flag file is readable and none is held.
     flag_file: bool,
-    /// An entry could not be listed and nothing stands in for any file, or a flag prefix could not be listed and the
-    /// set holds nothing.
-    unlisted: bool,
-    /// The flag prefixes that could not be listed. With one that no listing stands in for, the build would be another
-    /// set, so a set that holds something keeps it.
-    prefixes: PrefixMiss,
+    /// The entries that could not be listed.
+    unlisted: NotListed,
+}
+
+/// What could not be listed, when that keeps a flag set from being built.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum NotListed {
+    /// Nothing that matters.
+    #[default]
+    No,
+    /// An entry, and no flag file is there: a flag set that holds nothing serves nothing.
+    Files,
+    /// A prefix: a build from what was listed before would be another set, so a set that holds something keeps it.
+    Prefix,
 }
 
 /// semaphore `DefaultMaxObjects`: the bound of `flagSets.maxObjects`.

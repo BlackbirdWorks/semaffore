@@ -109,29 +109,6 @@ pub(super) fn refused_entries(def: &SetDef) -> Option<String> {
     entry_rules(all).next().map(|(_, reason)| reason)
 }
 
-/// How bad the worst listing of a flag prefix went.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum PrefixMiss {
-    #[default]
-    None,
-    /// The files that the last listing of it named stand in.
-    StoodIn,
-    /// No file stands in: it was never listed, or its last listing named none. semaphore keeps no listing and keeps the
-    /// last good version for any prefix it cannot list (`resolvePrefix`, `failPrefix`), so an empty one is not told
-    /// apart.
-    Bare,
-}
-
-impl PrefixMiss {
-    pub(super) const fn of(prefix: Option<&String>, held: &[ObjectInfo]) -> Self {
-        match (prefix, held.is_empty()) {
-            (None, _) => Self::None,
-            (Some(_), false) => Self::StoodIn,
-            (Some(_), true) => Self::Bare,
-        }
-    }
-}
-
 /// semaphore `MaxEntries`: the keys that a prefix of a flag set file may hold, the ones no pass reads included.
 pub(super) const MAX_PREFIX_KEYS: usize = 1000;
 

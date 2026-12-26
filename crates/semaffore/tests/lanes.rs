@@ -4029,12 +4029,23 @@ async fn a_released_build_keeps_its_own_segment_provider() {
         .lock()
         .unwrap_or_else(PoisonError::into_inner) = Some("seg/");
     doubles[1].put("f.yaml", TWO);
-    rig.tick_until("the new flags are served", || rig.serves("z") == Some(2))
-        .await;
+    for _ in 0..3 {
+        let next = rig.status.passes().saturating_add(1);
+        rig.schedule.tick();
+        rig.passes(next).await;
+    }
+    // semaphore keeps the last good version while a prefix cannot be listed: the new flags wait for the listing
+    assert_eq!(rig.serves("z"), Some(1), "the version that was served");
     assert!(
         rig.segmented("z"),
         "the segments of the build that was served"
     );
+    *doubles[1]
+        .denied
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = None;
+    rig.tick_until("the new flags are served", || rig.serves("z") == Some(2))
+        .await;
     rig.stopped().await;
 }
 

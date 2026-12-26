@@ -181,15 +181,6 @@ impl Backoff {
     }
 }
 
-/// What the restore found in the cache directory.
-#[derive(Default)]
-pub(crate) struct Restore {
-    /// Every saved flag set.
-    pub(crate) saved: Vec<Arc<SetRecord>>,
-    /// The copy of the flag set `default` that was refused for its definition, if any.
-    pub(crate) refused: Vec<Arc<SetRecord>>,
-}
-
 /// Does `saved` accept a request for a flag set, by an API key or without one, that `now` does not?
 fn holds_removed_key(saved: &[Arc<SetRecord>], now: &[Arc<SetRecord>]) -> bool {
     let mut by_id = HashMap::with_capacity(now.len());
@@ -207,18 +198,15 @@ fn holds_removed_key(saved: &[Arc<SetRecord>], now: &[Arc<SetRecord>]) -> bool {
 
 /// Save what is served after each change until the stop; the last state is written before this returns. The channels
 /// hold the newest value only, so a slow disk skips what was replaced meanwhile. `saved` is what was restored, so that
-/// the removal of the last flag set is written too (semaphore writes every changed generation, also an empty one).
+/// the removal of the last flag set is written too (semaphore writes every changed generation, also an empty one). Beside
+/// it, the copy of the flag set `default` that was refused for its definition.
 async fn run_writer(
     mut cache: Box<dyn SnapshotCache>,
     registry: Arc<Registry>,
     status: Arc<Status>,
-    restored: Restore,
+    (mut saved, mut refused): (Vec<Arc<SetRecord>>, Vec<Arc<SetRecord>>),
     mut stop: watch::Receiver<bool>,
 ) {
-    let Restore {
-        mut saved,
-        mut refused,
-    } = restored;
     status.cache_in_use();
     let mut published = registry.subscribe();
     let mut passes = status.subscribe();
@@ -300,7 +288,7 @@ impl dyn SnapshotCache {
         self: Box<Self>,
         registry: Arc<Registry>,
         status: Arc<Status>,
-        restored: Restore,
+        restored: (Vec<Arc<SetRecord>>, Vec<Arc<SetRecord>>),
         stop: watch::Receiver<bool>,
     ) {
         run_writer(self, registry, status, restored, stop).await;
