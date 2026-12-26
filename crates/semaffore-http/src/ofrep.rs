@@ -1,7 +1,10 @@
 //! The OFREP evaluation handlers: port of semaphore `internal/relay/handler/ofrep` (`evaluate.go`, `reason.go`,
 //! `metadata.go`, `decode.go`).
 
-use crate::{Admitted, JSON, ReadError, bulk_response, json_body, matches_tag, request::BodyError};
+use crate::{
+    Admitted, CloseUnread, JSON, ReadError, bulk_response, json_body, matches_tag,
+    request::BodyError,
+};
 use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -202,6 +205,14 @@ const fn invalid_context(details: String) -> CommonError {
 }
 
 impl ReadError {
+    /// `answer` to this refusal; one for the size of the body closes the connection.
+    pub(crate) fn closing(&self, mut answer: Response) -> Response {
+        if matches!(self, Self::TooLarge(_)) {
+            answer.extensions_mut().insert(CloseUnread);
+        }
+        answer
+    }
+
     pub(crate) fn details(&self) -> String {
         match self {
             Self::Unsupported => "code=415, message=Unsupported Media Type".to_owned(),
@@ -492,7 +503,7 @@ pub async fn evaluate_one(
     let context = match read_context(&headers, body, state.settings.max_body_bytes).await {
         Ok(context) => context,
         Err(err) => {
-            return json_body(
+            return err.closing(json_body(
                 StatusCode::BAD_REQUEST,
                 &EvaluateError {
                     error_code: "INVALID_CONTEXT",
@@ -500,7 +511,7 @@ pub async fn evaluate_one(
                     reason: "ERROR",
                     key: &flag_key,
                 },
-            );
+            ));
         }
     };
     let Some(mut context) = context else {
@@ -682,7 +693,10 @@ pub async fn evaluate_bulk(
     }
     let context = match read_context(&headers, body, state.settings.max_body_bytes).await {
         Ok(context) => context,
-        Err(err) => return json_body(StatusCode::BAD_REQUEST, &invalid_context(err.details())),
+        Err(err) => {
+            let answer = json_body(StatusCode::BAD_REQUEST, &invalid_context(err.details()));
+            return err.closing(answer);
+        }
     };
     let Some(mut context) = context else {
         return json_body(

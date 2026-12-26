@@ -3,12 +3,13 @@
 
 #![cfg(test)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use semaffore_core::{
-    CallBound, ConnStates, FileId, Normalize, SegmentSetup, Segments, Store, Trace,
+    BoxFuture, BreakerTuning, CallBound, Command, ConnStates, FileId, Normalize, Reply,
+    SegmentSetup, Segments, Store, StoreError, Trace,
 };
 use semaffore_testhelpers::{ManualTicker, MemoryStore};
 
@@ -149,4 +150,103 @@ async fn a_segment_tells_of_a_long_id_and_of_its_absence_once_for_all_flag_sets(
         [format!("INFO {BACK} segment=\"look\"")],
         "found by the holder"
     );
+}
+
+/// Every call passes its bound.
+struct TimesOut;
+
+impl Store for TimesOut {
+    fn round_trip<'a>(
+        &'a self,
+        _: &'a [Command],
+    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
+        Box::pin(async { Err(StoreError::Timeout) })
+    }
+
+    fn members<'a>(
+        &'a self,
+        _: &'a str,
+    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn version<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+/// A lookup segment `look` of `store` whose breaker opens after two failures.
+fn guarded_by_a_breaker(store: Arc<dyn Store>, clock: &Arc<ManualTicker>) -> Segments {
+    let setup = SegmentSetup {
+        states: ConnStates::default(),
+        call: CallBound::default().with_breaker(Some(BreakerTuning::new(Some(2), None))),
+        stores: BTreeMap::from([("v".to_owned(), store)]),
+        prefixes: BTreeMap::new(),
+        clock: Arc::<ManualTicker>::clone(clock),
+        lru: None,
+        max_id: 0,
+        normalize: Normalize::None,
+    };
+    let body = semaffore_testhelpers::segments_file(
+        "segments:\n  - {name: look, connection: v, mode: lookup}\n",
+    );
+    setup.build(
+        &semaffore_testhelpers::segments_document(&body)
+            .unwrap()
+            .segments,
+    )
+}
+
+/// One line for each time the breaker of a segment opens or closes, however many lookups it refuses; no id in it.
+#[tokio::test]
+async fn a_breaker_tells_of_each_opening_and_closing_once() {
+    let written = Written::default();
+    let writer = written.clone();
+    let _default = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .with_ansi(false)
+            .without_time()
+            .with_target(false)
+            .with_max_level(tracing::Level::INFO)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let store = Arc::new(MemoryStore::new());
+    let clock = Arc::new(ManualTicker::default());
+    let segments = guarded_by_a_breaker(Arc::<MemoryStore>::clone(&store), &clock);
+    let opened = |cause: &str| {
+        vec![format!(
+            "WARN the circuit breaker of a segment opened: its lookups are not sent to the store and follow the \
+             onError of the segment segment=\"look\" connection=\"v\" cause=\"{cause}\" consecutive_failures=2 \
+             cooldown=10s"
+        )]
+    };
+    let closed = vec![
+        "INFO the circuit breaker of a segment closed: the store answers its lookups again segment=\"look\" \
+         connection=\"v\" open_for=20s"
+            .to_owned(),
+    ];
+
+    for (step, advance, down, asks, want) in [
+        ("healthy", 0, false, 3, vec![]),
+        ("opens", 0, true, 2, opened("store")),
+        ("refused", 0, true, 20, vec![]),
+        ("a probe fails", 10, true, 5, vec![]),
+        ("a probe closes it", 10, false, 1, closed),
+        ("closed", 0, false, 3, vec![]),
+        ("opens again", 0, true, 2, opened("store")),
+    ] {
+        store.set_down(down);
+        clock.advance(Duration::from_secs(advance));
+        for at in 0..asks {
+            ask(&segments, "look", &format!("{step}-{at}")).await;
+        }
+        assert_eq!(written.take(), want, "{step}");
+    }
+
+    let slow = guarded_by_a_breaker(Arc::new(TimesOut), &clock);
+    for id in ["a", "b", "c"] {
+        ask(&slow, "look", id).await;
+    }
+    assert_eq!(written.take(), opened("timeout"), "timed out");
 }
