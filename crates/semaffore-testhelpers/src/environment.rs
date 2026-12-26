@@ -35,6 +35,11 @@ const ALLOCATOR: &str = "SEMAFFORE_TEST_ALLOCATOR";
 
 /// The allocator a test expects the relay to name: what the caller's `SEMAFFORE_TEST_ALLOCATOR` says, and without it
 /// the one of the build, `system` when `system_build`.
+///
+/// ```
+/// let name = semaffore_testhelpers::expected_allocator(false);
+/// assert!(["mimalloc", "system"].contains(&name.as_str()), "{name}");
+/// ```
 #[must_use]
 pub fn expected_allocator(system_build: bool) -> String {
     // read here for the reason given in `clear_environment`
