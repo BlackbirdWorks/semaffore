@@ -348,8 +348,11 @@ pub(crate) async fn offline_faults(bootstrap: &Bootstrap) -> Vec<WireError> {
         Err(error) => faults.push(error),
         Ok(None) => {}
         Ok(Some(target)) => {
-            let layout = usage_layout(target.name, target.exporter).map(drop);
-            note(&mut faults, layout);
+            // the start stops at the buckets; the prefix is judged all the same, so that a check tells both
+            let buckets = usage_retention(target.name, target.exporter).map(drop);
+            note(&mut faults, buckets);
+            let prefix = usage_prefix(target.name, target.exporter).map(drop);
+            note(&mut faults, prefix);
             let options = GlideOptions::default();
             let store = ValkeyStore::faults(target.connection, target.valkey, &options);
             faults.extend(store.into_iter().map(WireError::from));
@@ -827,6 +830,17 @@ fn usage_layout(
     name: &str,
     exporter: &semaffore_config::Exporter,
 ) -> Result<(Retention, Layout), WireError> {
+    Ok((
+        usage_retention(name, exporter)?,
+        usage_prefix(name, exporter)?,
+    ))
+}
+
+/// The buckets of a usage exporter: one of the two kinds at least.
+fn usage_retention(
+    name: &str,
+    exporter: &semaffore_config::Exporter,
+) -> Result<Retention, WireError> {
     let defaults = Retention::default();
     let retention = Retention {
         hourly: bucket(
@@ -849,9 +863,13 @@ fn usage_layout(
             "hourlyBuckets and dailyBuckets cannot both be false",
         ));
     }
-    let layout = Layout::new(exporter.key_prefix.as_deref().unwrap_or_default())
-        .map_err(|_| WireError::Exporter(name.to_owned(), "keyPrefix must not hold a brace"))?;
-    Ok((retention, layout))
+    Ok(retention)
+}
+
+/// The keys of a usage exporter, under its `keyPrefix`.
+fn usage_prefix(name: &str, exporter: &semaffore_config::Exporter) -> Result<Layout, WireError> {
+    Layout::new(exporter.key_prefix.as_deref().unwrap_or_default())
+        .map_err(|_| WireError::Exporter(name.to_owned(), "keyPrefix must not hold a brace"))
 }
 
 /// The sink of a `valkey` exporter, on its own client.

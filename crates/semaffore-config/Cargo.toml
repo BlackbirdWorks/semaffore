@@ -22,6 +22,8 @@ url = "2"
 # the host and port of an origin as written; already in the tree through axum
 http = "1"
 thiserror.workspace = true
+# which characters of a name are format characters; already in the lock file
+unicode-general-category = "1.1"
 serde_json = { workspace = true, features = ["raw_value"] }
 
 [dev-dependencies]

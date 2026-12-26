@@ -437,9 +437,11 @@ impl Flags {
         };
         tree.drop_repeated();
         let flags = tree.root_values();
+        // each list is counted once, however many of its places are asked for
+        let mut counts = yamltree::NullCounts::default();
         paths
             .into_iter()
-            .map(|path| tree.without_null_items(&path, &flags))
+            .map(|path| tree.without_null_items(&path, &flags, &mut counts))
             .collect()
     }
 
@@ -583,11 +585,13 @@ impl Flags {
             Ok(tree) => tree,
             Err(error) => return none(yamltree::whole_fault(text, &error)),
         };
-        let mut faults = tree.drop_repeated_under(schema::FLAG_FILE);
+        let repeats = tree.drop_repeated_under(schema::FLAG_FILE);
+        let mut ignored = yamltree::Ignored::default();
+        let mut faults = Vec::new();
         if let Some(parts) = tree.root_parts(false) {
             for (name, part) in parts {
                 let judged = yamltree::judge::<Flag>(&mut tree, &part);
-                tree.forget_ignored(&part, &mut faults);
+                tree.note_ignored(&part, &mut ignored);
                 let mut flag = judged.value;
                 let mut more = None;
                 if !judged.faults.is_empty() && !judged.stop {
@@ -613,6 +617,7 @@ impl Flags {
             let judged = yamltree::judge::<Self>(&mut tree, &whole);
             faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
         }
+        let faults = yamltree::after_repeats(&mut tree, repeats, &ignored, faults);
         (Self(flags), faults, lost)
     }
 }
@@ -746,12 +751,20 @@ impl SegmentsDocument {
             Ok(tree) => tree,
             Err(error) => return vec![yamltree::whole_fault(text, &error)],
         };
-        let mut faults = tree.drop_repeated_under(schema::SEGMENTS_FILE);
+        let repeats = tree.drop_repeated_under(schema::SEGMENTS_FILE);
+        let mut ignored = yamltree::Ignored::default();
+        let faults = Self::value_faults(&mut tree, &mut ignored);
+        yamltree::after_repeats(&mut tree, repeats, &ignored, faults)
+    }
+
+    /// The faults of [`Self::read_faults`] beside the repeated keys, and the paths of the keys that are ignored.
+    fn value_faults(tree: &mut yamltree::Tree, ignored: &mut yamltree::Ignored) -> Vec<String> {
+        let mut faults = Vec::new();
         let root = tree.root_parts(true);
         if root.is_none()
             && let Some(whole) = tree.whole()
         {
-            let judged = yamltree::judge::<Self>(&mut tree, &whole);
+            let judged = yamltree::judge::<Self>(tree, &whole);
             if !judged.faults.is_empty() {
                 faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
                 return faults;
@@ -763,14 +776,14 @@ impl SegmentsDocument {
         for (name, part) in root.unwrap_or_default() {
             match name.as_str() {
                 "apiVersion" | "kind" => {
-                    let judged = yamltree::judge::<Option<String>>(&mut tree, &part);
+                    let judged = yamltree::judge::<Option<String>>(tree, &part);
                     if let Some(refused) = refused.get_mut(usize::from(name == "kind")) {
                         *refused = !judged.faults.is_empty();
                     }
                     faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
                 }
                 "segments" => list = Some(part),
-                _ => {}
+                _ => ignored.add_key(name),
             }
         }
         for (value, refused) in header.iter_mut().zip(refused) {
@@ -790,13 +803,13 @@ impl SegmentsDocument {
             return faults;
         };
         let Some(items) = tree.item_parts(&list) else {
-            let judged = yamltree::judge::<Option<Vec<Value>>>(&mut tree, &list);
+            let judged = yamltree::judge::<Option<Vec<Value>>>(tree, &list);
             faults.extend(judged.faults.into_iter().map(yamltree::fault_line));
             return faults;
         };
         for (index, part) in items.iter().enumerate() {
-            let judged = yamltree::judge::<SegmentDefinition>(&mut tree, part);
-            tree.forget_ignored(part, &mut faults);
+            let judged = yamltree::judge::<SegmentDefinition>(tree, part);
+            tree.note_ignored(part, ignored);
             let refused = !judged.faults.is_empty();
             let lines: Vec<String> = judged
                 .faults
@@ -808,7 +821,7 @@ impl SegmentsDocument {
             let (read, places) = if !refused || judged.stop {
                 (judged.value, BTreeMap::new())
             } else {
-                let fields = yamltree::fields_of::<SegmentDefinition>(&mut tree, part);
+                let fields = yamltree::fields_of::<SegmentDefinition>(tree, part);
                 untold = fields.lost.len().saturating_sub(lines.len());
                 let read = fields.value;
                 (
@@ -822,7 +835,7 @@ impl SegmentsDocument {
                     .into_iter()
                     .map(|(list, kept)| (format!("{own}.{list}"), kept))
                     .collect();
-                faults.extend(definition_rules(&tree, part, index, definition, &places));
+                faults.extend(definition_rules(tree, part, index, definition, &places));
             }
             faults.extend(lines);
             if judged.more {
