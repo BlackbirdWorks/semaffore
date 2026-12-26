@@ -312,9 +312,7 @@ impl Loader {
                 continue;
             }
             if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref())
-                && entry.renamed
-                && (entry.carries(&def.api_keys)
-                    || !entry.committed.iter().all(|k| def.api_keys.contains(k)))
+                && !entry.committed_under(&def.api_keys)
             {
                 entry.state = None;
             }

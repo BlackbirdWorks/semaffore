@@ -2528,8 +2528,8 @@ fn keyed(name: &str) -> String {
     )
 }
 
-/// A flag set that loses its API key to a flag set of another place keeps what it served, not what it holds while it
-/// loses.
+/// A flag set file that takes the API key of a flag set of another place loses, and neither what it served nor what it
+/// holds stands in once the winner is gone: its keys changed (semaphore `dropChangedUnserved`).
 #[tokio::test(flavor = "multi_thread")]
 async fn what_a_set_of_another_place_holds_while_it_loses_a_claim_never_stands_in() {
     let z = format!(
@@ -2548,10 +2548,77 @@ async fn what_a_set_of_another_place_holds_while_it_loses_a_claim_never_stands_i
     doubles[1].put("f.yaml", "{");
     rig.all_read(&doubles).await;
     doubles[0].files().remove("sets/x.yaml");
-    rig.tick_until("the key is free", || rig.serves("z").is_some())
-        .await;
-    assert_eq!(rig.serves("z"), Some(1), "the last served content");
+    rig.all_read(&doubles).await;
+    assert_eq!(rig.serves("z"), None, "nothing stands in under the new key");
     rig.stopped().await;
+}
+
+/// A flag set file that changes its keys, loses the claim and names a flag file that does not read keeps nothing, with
+/// and without a rename in the same write (semaphore `dropChangedUnserved`).
+#[tokio::test(flavor = "multi_thread")]
+async fn content_of_the_old_key_is_dropped_by_a_key_change_that_loses() {
+    struct Case {
+        name: &'static str,
+        renamed_to: &'static str,
+        /// The winner is a file of an earlier place.
+        winner_elsewhere: bool,
+    }
+    let set = |name: &str, key: &str, file: &str| with_key(name, key, file);
+    for case in [
+        Case {
+            name: "the same name",
+            renamed_to: "z",
+            winner_elsewhere: false,
+        },
+        Case {
+            name: "renamed in the same write",
+            renamed_to: "z-new",
+            winner_elsewhere: false,
+        },
+        Case {
+            name: "renamed, lost to an earlier place",
+            renamed_to: "z-new",
+            winner_elsewhere: true,
+        },
+    ] {
+        let first = Double::new(&set("a", OTHER_KEY, "f.yaml"), ONE);
+        let doubles = if case.winner_elsewhere {
+            vec![first, Double::new(&set("z", SERVED_KEY, "f.yaml"), ONE)]
+        } else {
+            first.put("sets/a.yaml", &set("a", OTHER_KEY, "f.yaml"));
+            first.put("sets/x.yaml", &set("z", SERVED_KEY, "f.yaml"));
+            vec![first]
+        };
+        let (winner, loser) = match doubles.as_slice() {
+            [only] => (only, only),
+            [first, second] => (first, second),
+            _ => panic!("{}: one or two places", case.name),
+        };
+        loser.put("g.yaml", ONE);
+        let rig = Rig::start(&doubles);
+        rig.all_read(&doubles).await;
+        assert_eq!(rig.serves("z"), Some(1), "{}: served", case.name);
+        loser.put("g.yaml", "one: [");
+        // the comment makes the file another size, which is the version of this double
+        let moved = set(case.renamed_to, OTHER_KEY, "g.yaml");
+        loser.put("sets/x.yaml", &format!("{moved}#\n"));
+        rig.all_read(&doubles).await;
+        let key = if case.winner_elsewhere {
+            "sets/x.yaml"
+        } else {
+            "sets/a.yaml"
+        };
+        winner.files().remove(key);
+        rig.all_read(&doubles).await;
+        rig.all_read(&doubles).await;
+        assert_eq!(
+            (rig.serves("z"), rig.serves("z-new"), rig.serves("a")),
+            (None, None, None),
+            "{}",
+            case.name
+        );
+        rig.stopped().await;
+    }
 }
 
 /// The build of a flag set that loses a claim is served as soon as the winner is gone, with its own date: `/info` and

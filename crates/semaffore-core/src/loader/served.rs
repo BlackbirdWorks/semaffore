@@ -80,6 +80,12 @@ impl Served {
         self.renamed && keys.iter().any(|key| !self.committed.contains(key))
     }
 
+    /// Are `keys` the ones that the content was last committed under, in whatever order?
+    pub(super) fn committed_under(&self, keys: &[ApiKey]) -> bool {
+        keys.iter().all(|key| self.committed.contains(key))
+            && self.committed.iter().all(|key| keys.contains(key))
+    }
+
     /// Is anything here read, or served, under API keys?
     pub(super) fn keyed(&self) -> bool {
         let taken = self.taken.iter().flatten();
