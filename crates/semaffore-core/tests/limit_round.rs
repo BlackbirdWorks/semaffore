@@ -1267,7 +1267,7 @@ async fn a_failed_pass_and_its_recovery_are_told_once() {
             by_key: true,
             broken: Broken::Read,
             line: PART,
-            error: "polling: pass failed: cannot read the connection flags: the store could not be read now (service)",
+            error: "polling: pass failed: cannot read the connection \"flags\": the store could not be read now (service)",
         },
         Case {
             name: "the only prefix cannot be listed",
@@ -1288,7 +1288,7 @@ async fn a_failed_pass_and_its_recovery_are_told_once() {
             by_key: false,
             broken: Broken::EntryAndRead,
             line: PART,
-            error: "polling: pass failed: cannot read the connection flags: ",
+            error: "polling: pass failed: cannot read the connection \"flags\": ",
         },
     ] {
         let log = capture_logs();

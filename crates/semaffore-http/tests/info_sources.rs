@@ -516,8 +516,9 @@ async fn a_connection_that_cannot_be_read_is_the_last_error_of_the_flag_sources(
     let gather = gather(&state, &["a/", "b/"]).with_clock(Some(Arc::new(FixedClock::epoch())));
     for prefix in ["a/", "b/"] {
         let mut failed = answer(Vec::new());
-        failed.report.unread_connections =
-            vec!["cannot read the connection s: the store could not be read now (down)".to_owned()];
+        failed.report.unread_connections = vec![
+            "cannot read the connection \"s\": the store could not be read now (down)".to_owned(),
+        ];
         gather.publish(&place(prefix), failed);
     }
 
@@ -527,7 +528,7 @@ async fn a_connection_that_cannot_be_read_is_the_last_error_of_the_flag_sources(
         (&sources["lastError"], &sources["lastErrorAt"]),
         (
             &json!(
-                "polling: pass failed: cannot read the connection s: the store could not be read now (down)"
+                "polling: pass failed: cannot read the connection \"s\": the store could not be read now (down)"
             ),
             &json!("1970-01-01T00:00:00Z")
         )

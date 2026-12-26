@@ -109,10 +109,11 @@ impl UnreadConnections {
         }
     }
 
-    /// One line for each connection that could not be read, a silent one only when no read of it answered.
+    /// One line for each connection that could not be read, a silent one only when no read of it answered. The name is
+    /// quoted, as semaphore `troubleOf` shows it.
     pub(super) fn trouble(&self) -> impl Iterator<Item = String> {
         let down = self.down.iter().map(|(connection, detail)| {
-            format!("cannot read the connection {connection}: {detail}")
+            format!("cannot read the connection {connection:?}: {detail}")
         });
         let silent = self
             .deadlined
@@ -120,7 +121,7 @@ impl UnreadConnections {
             .filter(|(c, _)| !self.answered.contains(*c) && !self.down.contains_key(*c))
             .map(|(connection, count)| {
                 format!(
-                    "cannot read the connection {connection}: no read answered before its deadline ({count} objects took too long)"
+                    "cannot read the connection {connection:?}: no read answered before its deadline ({count} objects took too long)"
                 )
             });
         down.chain(silent)

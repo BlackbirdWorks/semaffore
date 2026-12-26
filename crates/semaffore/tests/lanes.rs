@@ -7645,7 +7645,7 @@ async fn a_read_past_its_bound_is_left_running_and_its_answer_is_applied() {
     let cut = "flags c0/f.yaml: the read took longer than 7s and still runs";
     assert_eq!(slow_of_info(&rig), serde_json::json!([1, [cut]]));
     // semaphore `tally.silent`: no read of the connection answered in the pass, so the pass is a failed one
-    let silent = "cannot read the connection c0: no read answered before its deadline (1 objects took too long)";
+    let silent = "cannot read the connection \"c0\": no read answered before its deadline (1 objects took too long)";
     assert_eq!(
         (
             rig.status.report().tally.failures,
@@ -8824,7 +8824,7 @@ async fn a_full_outage_of_the_files_named_by_key_is_a_failed_pass() {
         let unread = rig.status.report().place.unread_connections.clone();
         assert_eq!(
             unread,
-            ["cannot read the connection c0: the store could not be read now (down)"],
+            ["cannot read the connection \"c0\": the store could not be read now (down)"],
             "{name}: the error of /info"
         );
         assert_eq!(rig.serves(set), Some(1), "{name}: during");
