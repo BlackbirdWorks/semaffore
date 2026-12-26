@@ -665,6 +665,17 @@ impl Rig {
         assert!(reached.is_ok(), "{what}");
     }
 
+    /// Tick the schedule until `done` holds, without a wait for a counted pass per tick. For a row that ticked the bound
+    /// in a loop: a tick it left over abandons a later pass, and a pass that fails again publishes nothing.
+    async fn ticks_until(&self, what: &str, done: impl Fn() -> bool + Send + Sync) {
+        let reached = wait_until(Duration::from_millis(1), scaled(GUARD), async || {
+            self.schedule.tick();
+            done()
+        })
+        .await;
+        assert!(reached, "{what}");
+    }
+
     /// Another spelling of the prefix: a new place that covers the flag set files of the first one.
     fn respell(&self) {
         self.sources.send_replace(vec![SetSource {
@@ -5408,11 +5419,11 @@ async fn a_key_that_waits_for_the_block_is_its_own_once_a_pass_ends() {
 
         // the pass ends without the new file: the block claims its keys, and the file that loses one serves nothing
         double.slow_gate.add_permits(8);
-        rig.tick_until(case.name, || file() == (None, None)).await;
+        rig.ticks_until(case.name, || file() == (None, None)).await;
         assert_eq!(flags(SERVED_KEY), held, "{}: the old key stays", case.name);
 
         double.put("d/new.yaml", TWO);
-        rig.tick_until(case.name, || flags(OTHER_KEY) == Some(2))
+        rig.ticks_until(case.name, || flags(OTHER_KEY) == Some(2))
             .await;
         assert_eq!(flags(THIRD_KEY), None, "{}: lost as a whole", case.name);
         rig.stopped().await;
@@ -5560,7 +5571,7 @@ async fn a_block_that_has_not_answered_takes_no_key_from_a_flag_set_file() {
         assert_eq!(answers(), (Some(1), Some(1)), "{}: waiting", case.name);
 
         double.slow_gate.add_permits(8);
-        rig.tick_until(case.name, || answers() == (Some(2), None))
+        rig.ticks_until(case.name, || answers() == (Some(2), None))
             .await;
         rig.stopped().await;
     }
