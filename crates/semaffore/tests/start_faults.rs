@@ -10,10 +10,11 @@ use std::time::Duration;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use semaffore::app::{RunError, start_watchdog};
+use semaffore_config::Entry;
 use semaffore_core::{
-    BoxFuture, Elapsed, Limit, Limited, Loader, LoaderConfig, Object, ObjectInfo, PollSettings,
-    Readiness, Registry, Schedule, SetSource, Source, SourceError, Spread, Status, TimerWaiter,
-    Version, Waiter, run_lanes,
+    BoxFuture, DefaultSet, Elapsed, Limit, Limited, Loader, LoaderConfig, Object, ObjectInfo,
+    PollSettings, Readiness, Registry, Schedule, SetSource, Source, SourceError, Spread, Status,
+    TimerWaiter, Version, Waiter, run_lanes,
 };
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
@@ -159,14 +160,24 @@ struct Relay {
 
 impl Relay {
     fn start(source: Arc<dyn Source>, timeout: Duration) -> Self {
+        let places = vec![SetSource {
+            connection: "s3".to_owned(),
+            prefix: "sets/".to_owned(),
+        }];
+        Self::start_from(source, timeout, places, None)
+    }
+
+    fn start_from(
+        source: Arc<dyn Source>,
+        timeout: Duration,
+        set_sources: Vec<SetSource>,
+        default_set: Option<DefaultSet>,
+    ) -> Self {
         let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
         let cfg = LoaderConfig {
             unusable: BTreeMap::new(),
-            set_sources: vec![SetSource {
-                connection: "s3".to_owned(),
-                prefix: "sets/".to_owned(),
-            }],
-            default_set: None,
+            set_sources,
+            default_set,
         };
         let settings = PollSettings::default();
         let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
@@ -249,6 +260,27 @@ async fn a_first_read_that_fails_is_tried_again_before_the_start_ends() {
             store.listed().len()
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_first_read_of_the_flags_block_is_tried_again_too() {
+    let store = Store::with_sets(1);
+    store.down_for(Duration::from_secs(5));
+    let block = DefaultSet {
+        sources: vec![Entry {
+            connection: Some("s3".to_owned()),
+            key: Some("f/000.yaml".to_owned()),
+            prefix: None,
+        }],
+        segments: Vec::new(),
+        api_keys: Vec::new(),
+        connection: String::new(),
+    };
+    let source = Arc::<Store>::clone(&store);
+    let relay = Relay::start_from(source, START, Vec::new(), Some(block));
+    // the block fails no start, so what counts is that its flags come before the start would end
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!((relay.served(), relay.ready()), (1, true));
 }
 
 #[tokio::test(start_paused = true)]
