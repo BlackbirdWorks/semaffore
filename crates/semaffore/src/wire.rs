@@ -802,7 +802,9 @@ async fn usage_exporter(
     let sink = build_valkey_usage_sink((name, exporter), target, telemetry, var).await?;
     let settings = flush_settings(name, exporter)?;
     let ledger = Arc::new(UsageLedger::new());
-    let flusher = Arc::new(Flusher::new(name, Arc::clone(&ledger), sink, settings));
+    let flusher = Flusher::new(name, Arc::clone(&ledger), sink, settings)
+        .with_clock(Arc::new(crate::app::WallClock));
+    let flusher = Arc::new(flusher);
     Ok(Some((ledger, flusher)))
 }
 

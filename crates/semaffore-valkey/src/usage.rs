@@ -571,7 +571,18 @@ impl ValkeyUsageSink {
             return Ok(());
         };
         let now = (self.now)();
-        self.announce(now).await;
+        match deadline {
+            // dropped at the deadline, the note stays due: the flag is not left cleared by a write that never ended
+            Some(at) => {
+                if tokio::time::timeout_at(at, self.announce(now))
+                    .await
+                    .is_err()
+                {
+                    self.announce.store(true, Ordering::Relaxed);
+                }
+            }
+            None => self.announce(now).await,
+        }
         let mut marker = self
             .marker_due(now)
             .then(|| self.new_marker(&first.flag_set, index));
