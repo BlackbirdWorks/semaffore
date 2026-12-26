@@ -11,6 +11,7 @@ use std::sync::Arc;
 use clap::Parser;
 use semaffore_config::{
     AdminKey, ApiKey, Bootstrap, Checked, ConfigError, Connection, FlagEntry, Overrides, Startup,
+    printable,
 };
 use semaffore_core::{
     BoxFuture, Command, Finding, Loader, Registry, Reply, Severity, Source, Status, Store,
@@ -83,8 +84,8 @@ pub fn command(
         Ok(arguments) => arguments,
         Err(error) => {
             // a refusal repeats the argument: it is told of the arguments as they print
-            let printable = args.iter().map(|arg| shown(&arg.to_string_lossy()));
-            let error = Arguments::try_parse_from(printable).err().unwrap_or(error);
+            let escaped = args.iter().map(|arg| printable(&arg.to_string_lossy()));
+            let error = Arguments::try_parse_from(escaped).err().unwrap_or(error);
             let _ = error.print();
             return if error.use_stderr() {
                 ExitCode::from(2)
@@ -124,11 +125,11 @@ pub fn command(
             Severity::Problem => "error",
             Severity::Warning => "warning",
         };
-        let text = shown(&finding.text);
+        let text = printable(&finding.text);
         let _ = writeln!(
             std::io::stderr(),
             "{level}: {}: {text}",
-            shown(&finding.file)
+            printable(&finding.file)
         );
     }
     if wrong_arguments {
@@ -142,18 +143,6 @@ pub fn command(
     }
     let _ = writeln!(std::io::stdout(), "Valid semaffore configuration");
     ExitCode::SUCCESS
-}
-
-/// Text of a file as a terminal may take it: every character that does not print (a control character, a line break,
-/// a direction mark) is shown escaped. Quotes and backslashes stay, so messages read as the start writes them.
-fn shown(text: &str) -> String {
-    text.chars()
-        .flat_map(|c| {
-            let plain = matches!(c, '"' | '\'' | '\\').then_some(c);
-            let escaped = plain.is_none().then(|| c.escape_debug());
-            plain.into_iter().chain(escaped.into_iter().flatten())
-        })
-        .collect()
 }
 
 fn finding(severity: Severity, file: &str, text: String) -> Finding {

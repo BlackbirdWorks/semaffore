@@ -84,7 +84,25 @@ pub fn require_yaml(key: &str) -> Result<(), ConfigError> {
 /// The most characters of a name from a document that are shown.
 const SHOWN: usize = 64;
 
-/// A name the author of a document wrote, as it may be told: its first 64 characters, control characters left out.
+/// Text as a terminal may take it: every character that does not print (a control character, a line break, a
+/// direction mark) is shown escaped. Quotes and backslashes stay, so text that is escaped already stays as it is.
+///
+/// ```
+/// assert_eq!(semaffore_config::printable("a\u{202e}\nb"), "a\\u{202e}\\nb");
+/// ```
+#[must_use]
+pub fn printable(text: &str) -> String {
+    text.chars().flat_map(escaped).collect()
+}
+
+fn escaped(c: char) -> impl Iterator<Item = char> {
+    let plain = matches!(c, '"' | '\'' | '\\').then_some(c);
+    let escaped = plain.is_none().then(|| c.escape_debug());
+    plain.into_iter().chain(escaped.into_iter().flatten())
+}
+
+/// A name the author of a document wrote, as it may be told: its first 64 characters, control characters left out
+/// and the other characters that do not print escaped, as [`printable`] writes them.
 ///
 /// ```
 /// assert_eq!(semaffore_config::shown_name("A\tB"), "AB");
@@ -95,6 +113,7 @@ pub fn shown_name(name: &str) -> String {
     name.chars()
         .filter(|c| !c.is_control())
         .take(SHOWN)
+        .flat_map(escaped)
         .collect()
 }
 
