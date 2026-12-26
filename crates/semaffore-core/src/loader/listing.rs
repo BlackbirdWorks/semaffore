@@ -520,6 +520,7 @@ impl Loader {
                     let mut names_read: HashMap<ObjectId, String> = HashMap::new();
                     self.set_failure = None;
                     let taken_over = self.sets.taken_over();
+                    self.queue_set_files(&spec.connection, &objects);
                     for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
                         any = true;
                         let file = self.set_file(&spec, info, failures).await;
