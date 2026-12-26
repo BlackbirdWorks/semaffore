@@ -487,7 +487,8 @@ async fn the_copy_of_the_flags_block_is_not_restored_under_other_sources() {
         for restart in ["first", "second"] {
             let (served, saved) = run(&files, &cache, path).await;
             assert_eq!(served, ["a:1"], "{name}: {restart}: served");
-            assert_eq!(saved, ["a"], "{name}: {restart}: saved");
+            // the refused copy stays on disk until a pass serves `default`
+            assert_eq!(saved, ["a", "default"], "{name}: {restart}: saved");
         }
     }
 }
@@ -1155,6 +1156,27 @@ async fn a_restored_default_flag_set_is_public_only_if_it_was_saved_public() {
             }
         }
     }
+}
+
+/// A copy that the `flags` block refuses for its sources stays on disk until a pass serves `default`: reverting the
+/// edit, or the binary, while the store is down finds it again.
+#[tokio::test]
+async fn a_copy_refused_for_its_definition_stays_until_a_pass_serves_default() {
+    let key = String::from_utf8(BASE64.decode("a2V5LWFhYQ==").unwrap()).unwrap();
+    let (files, cache) = source(false);
+    lock(&files.files).insert("d/g.yaml".to_owned(), FLAG.to_owned());
+    lock(&files.default_keys).push(key);
+    run(&files, &cache, "d/g.yaml").await;
+
+    lock(&files.down).push("one/");
+    for name in ["d/g.yaml", "d/typo.yaml"] {
+        lock(&files.fails).insert(name, || SourceError::failed("down"));
+    }
+    let typo = look(&files, &cache, "d/typo.yaml").await;
+    assert_eq!(typo.served, ["a:1"], "mistyped: served");
+    assert_eq!(typo.saved, ["a", "default"], "mistyped: saved");
+    let reverted = look(&files, &cache, "d/g.yaml").await;
+    assert_eq!(reverted.served, ["a:1", "default:1"], "reverted: served");
 }
 
 #[tokio::test]

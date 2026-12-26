@@ -35,12 +35,13 @@ mod served;
 mod slow;
 
 use crate::{
-    ContentDigest, LaneLink, Parsed, cache::SetRecord, cache::SnapshotCache, inprocess::InProcess,
-    lanes::Gather, lanes::LaneKey, lanes::LaneOut, lanes::Listed, lanes::Listing, lanes::Missed,
-    poll::TimerWaiter, poll::Waiter, refresh::PlaceMap, report::UnknownSummary,
-    report::UnreadFiles, round::Round, segments::SegmentSetup, source::Object, source::ObjectInfo,
-    source::Source, source::SourceError, source::Version, state::FlagMap, state::FlagSetState,
-    state::Registry, state::SegmentsHandle, state::Status, trace::SharedTracer, trace::SpanLink,
+    BOOTSTRAP_CONNECTION, ContentDigest, LaneLink, Parsed, cache::SetRecord, cache::SnapshotCache,
+    inprocess::InProcess, lanes::Gather, lanes::LaneKey, lanes::LaneOut, lanes::Listed,
+    lanes::Listing, lanes::Missed, poll::TimerWaiter, poll::Waiter, refresh::PlaceMap,
+    report::UnknownSummary, report::UnreadFiles, round::Round, segments::SegmentSetup,
+    source::Object, source::ObjectInfo, source::Source, source::SourceError, source::Version,
+    state::FlagMap, state::FlagSetState, state::Registry, state::SegmentsHandle, state::Status,
+    trace::SharedTracer, trace::SpanLink,
 };
 use build::BuildState;
 use files::fetch;
@@ -128,6 +129,27 @@ impl DefaultSet {
     /// What tells which files the block reads: every entry with the connection it resolves to.
     pub(crate) fn definition_id(&self) -> String {
         <dyn SnapshotCache>::definition_id(&self.sources, &self.segments, &self.connection)
+    }
+
+    /// The saved copies of the flag set `default` that are refused for their definition only, under the keys of the
+    /// block now. None is kept that was read under keys when the block has none.
+    pub(crate) fn refused_copies(&self, records: &[Arc<SetRecord>]) -> Vec<Arc<SetRecord>> {
+        let id = self.definition_id();
+        records
+            .iter()
+            .filter(|record| record.connection == BOOTSTRAP_CONNECTION)
+            .filter(|record| record.definition.as_deref() != Some(id.as_str()))
+            .filter(|record| !self.api_keys.is_empty() || record.api_keys.is_empty())
+            .map(|record| {
+                let mut record = Arc::clone(record);
+                if record.api_keys != self.api_keys {
+                    Arc::make_mut(&mut record)
+                        .api_keys
+                        .clone_from(&self.api_keys);
+                }
+                record
+            })
+            .collect()
     }
 }
 

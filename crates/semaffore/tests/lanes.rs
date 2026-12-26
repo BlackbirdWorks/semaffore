@@ -5387,7 +5387,10 @@ async fn a_failed_read_after_a_key_refusal_serves_no_older_keys() {
     let keyed = format!("name: x\napiKeys: [{key}]\nflags:\n  - key: f.yaml\n");
     let cases = [
         ("public beside keys", format!("public: true\n{keyed}")),
-        ("an empty key", "name: x\napiKeys: ['']\nflags: []\n".to_owned()),
+        (
+            "an empty key",
+            "name: x\napiKeys: ['']\nflags: []\n".to_owned(),
+        ),
     ];
     for (name, refused) in cases {
         let double = Double::new(&keyed, ONE);

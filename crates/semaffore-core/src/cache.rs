@@ -15,6 +15,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 
 use crate::{
+    BOOTSTRAP_CONNECTION,
     source::BoxFuture,
     state::{Registry, Status},
 };
@@ -180,6 +181,15 @@ impl Backoff {
     }
 }
 
+/// What the restore found in the cache directory.
+#[derive(Default)]
+pub(crate) struct Restore {
+    /// Every saved flag set.
+    pub(crate) saved: Vec<Arc<SetRecord>>,
+    /// The copy of the flag set `default` that was refused for its definition, if any.
+    pub(crate) refused: Vec<Arc<SetRecord>>,
+}
+
 /// Does `saved` accept a request for a flag set, by an API key or without one, that `now` does not?
 fn holds_removed_key(saved: &[Arc<SetRecord>], now: &[Arc<SetRecord>]) -> bool {
     let mut by_id = HashMap::with_capacity(now.len());
@@ -202,9 +212,13 @@ async fn run_writer(
     mut cache: Box<dyn SnapshotCache>,
     registry: Arc<Registry>,
     status: Arc<Status>,
-    mut saved: Vec<Arc<SetRecord>>,
+    restored: Restore,
     mut stop: watch::Receiver<bool>,
 ) {
+    let Restore {
+        mut saved,
+        mut refused,
+    } = restored;
     status.cache_in_use();
     let mut published = registry.subscribe();
     let mut passes = status.subscribe();
@@ -225,11 +239,17 @@ async fn run_writer(
         // change. A copy that holds an API key that is served no more, or a public flag set that now asks for a key, is
         // not held back: it is tried at every pass, so it is replaced as soon as the disk works. (semaphore does not
         // wait for an unread source either, #838.)
-        let now: Vec<Arc<SetRecord>> = registry
+        let mut now: Vec<Arc<SetRecord>> = registry
             .load()
             .sets()
             .filter_map(|set| set.record.clone())
             .collect();
+        // a copy that was refused for its definition stays until a pass serves `default`: reverting the edit, or the
+        // binary, while the store is down finds it again
+        if now.iter().any(|set| set.connection == BOOTSTRAP_CONNECTION) {
+            refused.clear();
+        }
+        now.extend(refused.iter().cloned());
         // the stop writes the last state, whatever came before
         if now != saved && (stopping || !backoff.holds(&now, || holds_removed_key(&saved, &now))) {
             // as every background task: a panic is told and the writer goes on (the next try may work)
@@ -270,9 +290,9 @@ impl dyn SnapshotCache {
         self: Box<Self>,
         registry: Arc<Registry>,
         status: Arc<Status>,
-        saved: Vec<Arc<SetRecord>>,
+        restored: Restore,
         stop: watch::Receiver<bool>,
     ) {
-        run_writer(self, registry, status, saved, stop).await;
+        run_writer(self, registry, status, restored, stop).await;
     }
 }
