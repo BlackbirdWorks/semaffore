@@ -426,7 +426,11 @@ impl Loader {
             entry.objects.clone_from(&objects);
             entry.files = Self::copies(&made.content);
             entry.unknown = made.content.unknown();
-            entry.unkept = Some(Unkept { token, kept });
+            entry.unkept = Some(Unkept {
+                token,
+                whole: clean && !partial,
+                kept,
+            });
         }
         let pending = Pending {
             name: def.name.clone(),

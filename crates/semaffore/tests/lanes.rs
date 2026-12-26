@@ -5823,6 +5823,32 @@ async fn a_build_released_after_an_abandoned_pass_is_kept() {
     assert_eq!(hand.serves("z"), Some(2), "kept");
 }
 
+/// A pass that was running while its claim was released, and that read everything, is served when it is merged
+/// (semaphore `consumer.go`: `onSet`, then `choose` takes the new build).
+#[tokio::test]
+async fn a_whole_read_that_overlaps_a_release_is_served() {
+    let doubles = winner_and_loser(true, &looked_up("first"));
+    let mut hand = Hand::new(&doubles);
+    hand.read(0).await;
+    hand.read(1).await;
+    claim_the_key_of_x(&doubles[1], "g.yaml", "seg/s.yaml");
+    doubles[1].put("g.yaml", TWO);
+    hand.read(1).await;
+    doubles[0].files().remove("sets/x.yaml");
+    let release = hand.pass(0).await;
+    doubles[1].put("g.yaml", ONE);
+    let overlapping = hand.pass(1).await;
+    hand.merge(0, release);
+    hand.merge(1, overlapping);
+    hand.keep(0);
+    hand.keep(1);
+    assert_eq!(hand.serves("z"), Some(1), "served by the overlapping pass");
+    // kept, not only served
+    doubles[1].put("g.yaml", "{");
+    hand.read(1).await;
+    assert_eq!(hand.serves("z"), Some(1), "kept");
+}
+
 /// A served flag set that loses, with changed segments files, makes its segment provider once and not on every pass:
 /// each provider that is made reads the metadata of its snapshot segment once.
 #[tokio::test]

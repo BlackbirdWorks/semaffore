@@ -63,7 +63,7 @@ pub struct LaneEntry {
 /// use semaffore_core::{LaneEntry, Unkept};
 ///
 /// let mut entry = LaneEntry::claim("checkout", &[]);
-/// entry.unkept = Some(Unkept { token: 1, kept: None });
+/// entry.unkept = Some(Unkept { token: 1, whole: true, kept: None });
 /// // the merge that serves the build takes the mark off
 /// assert!(entry.unkept.take_if(|unkept| unkept.token == 1).is_some());
 /// ```
@@ -71,6 +71,9 @@ pub struct LaneEntry {
 pub struct Unkept {
     /// Names the build for the lane that made it.
     pub token: u64,
+    /// Every file the build names was listed and read without a problem: it stands even when the lane did not know,
+    /// while it made it, that the merge served the flag set again.
+    pub whole: bool,
     /// What the flag set served before, with its date: a new place takes this over, never the build.
     pub kept: Option<Box<(LaneEntry, Option<jiff::Timestamp>)>>,
 }
@@ -973,9 +976,11 @@ impl Gather {
             if keys.is_empty() && !keys_of(served).is_empty() {
                 continue;
             }
-            // a new build of this pass under the same keys goes back too: it was made without what is served now,
-            // which a file that it could not read stands in with; the next pass builds from that
-            if keys != keys_of(served) && entry.unkept.is_some() {
+            // semaphore `onSet`, then `choose`: a new build that read every file stands, as does one under other keys.
+            // One that could not goes back to what is served: it was made without it, and a file that it could not
+            // read stands in with that, so the next pass builds from there
+            let other = keys != keys_of(served);
+            if entry.unkept.as_ref().is_some_and(|new| new.whole || other) {
                 // the new build stays, and hands on what was served since it was made
                 let mut kept = LaneEntry::clone(served);
                 kept.rekey(&keys);
