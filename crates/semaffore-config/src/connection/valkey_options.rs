@@ -6,7 +6,7 @@
 use yaml_serde::{Mapping, Value};
 
 use crate::error::ConfigError;
-use crate::scalar::parse_nanos;
+use crate::scalar::Duration;
 use crate::shown_key;
 
 /// The number of names that an unknown key is offered (`maxSuggestions`).
@@ -261,17 +261,16 @@ fn period(value: &Value, min: u64, max: u64, range: &str) -> Option<String> {
     let (negative, rest) = text
         .strip_prefix('-')
         .map_or((false, text), |rest| (true, rest));
-    let parsed = parse_nanos(rest)
+    let parsed = Duration::parse_length(rest)
         .ok()
         .filter(|_| !(negative && rest.starts_with('+')));
-    let Some(nanos) = parsed else {
+    let Some(length) = parsed else {
         return Some("expected a duration such as 5s or 1m30s".to_owned());
     };
-    let nanos = std::time::Duration::from_nanos(nanos);
     // a negative duration is below every range, and `-0s` is nothing
-    let below = negative && !nanos.is_zero();
+    let below = negative && !length.is_zero();
     let ends = std::time::Duration::from_secs(min)..=std::time::Duration::from_secs(max);
-    let within = !below && ends.contains(&nanos);
+    let within = !below && ends.contains(&length);
     (!within).then(|| format!("expected a duration from {range}"))
 }
 

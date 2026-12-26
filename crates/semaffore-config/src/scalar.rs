@@ -35,7 +35,7 @@ const UNITS: [(&str, u128); 8] = [
 ];
 
 /// Parse a Go duration string (`1m30s`, `.5s`, `+2h`) to nanoseconds.
-pub fn parse_nanos(text: &str) -> Result<u64, ScalarError> {
+fn parse_nanos(text: &str) -> Result<u64, ScalarError> {
     let mut rest = text.strip_prefix('+').unwrap_or(text);
     if rest == "0" {
         return Ok(0);
@@ -101,6 +101,11 @@ pub fn parse_nanos(text: &str) -> Result<u64, ScalarError> {
 pub struct Duration(std::time::Duration);
 
 impl Duration {
+    /// The length of a Go duration string without a sign, zero included, which [`Duration`] does not take.
+    pub(crate) fn parse_length(text: &str) -> Result<std::time::Duration, ScalarError> {
+        parse_nanos(text).map(std::time::Duration::from_nanos)
+    }
+
     /// The standard duration.
     #[must_use]
     pub const fn get(self) -> std::time::Duration {
