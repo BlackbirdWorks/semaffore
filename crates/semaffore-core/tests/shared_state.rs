@@ -483,7 +483,7 @@ async fn the_metadata_of_a_skipped_definition_is_not_told() {
     let skips = listing(&rig.setup, &[("x.yaml", ours), ("y.yaml", theirs)]).await;
     let sources: Vec<bool> = [&keeps, &skips]
         .iter()
-        .map(|set| matches!(set.info().snapshots[0].source, VersionSource::Sdk { .. }))
+        .map(|set| matches!(set.info().snapshots[0].source, VersionSource::Sdk))
         .collect();
     assert_eq!(sources, [true, false]);
 }

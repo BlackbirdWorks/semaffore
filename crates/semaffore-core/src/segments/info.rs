@@ -5,7 +5,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use super::{
-    BreakerState, ConnState, FileId, SdkMeta, SegmentConflict, Segments, SettingMismatch,
+    BreakerState, ConnState, FileId, MetaStatus, SegmentConflict, Segments, SettingMismatch,
     SnapshotSegment, SnapshotVersion, Store,
 };
 
@@ -32,13 +32,8 @@ pub enum VersionSource {
     Unversioned,
     /// The version key of its definition.
     Key,
-    /// The metadata of the segment writer, as last read.
-    Sdk {
-        /// The record.
-        meta: SdkMeta,
-        /// The last read of it failed.
-        stale: bool,
-    },
+    /// The metadata of the segment writer.
+    Sdk,
 }
 
 /// One snapshot segment, or one lookup segment with metadata.
@@ -48,6 +43,8 @@ pub struct SnapshotState {
     pub name: String,
     /// Where its version comes from.
     pub source: VersionSource,
+    /// The metadata of the segment writer as last read, whatever the version comes from.
+    pub meta: Option<MetaStatus>,
     /// The writer settings that differ from the relay's.
     pub mismatches: Vec<SettingMismatch>,
     /// The format of its metadata when it is not read, and whether the last read failed.
@@ -63,7 +60,7 @@ pub struct SegmentStates {
     pub store_error: usize,
     /// The snapshot segments, by name.
     pub snapshots: Vec<SnapshotState>,
-    /// The lookup segments whose metadata the segment writer recorded something in, by name.
+    /// The lookup segments that have metadata of the segment writer, or whose format is not read, by name.
     pub lookups: Vec<SnapshotState>,
     /// The later definitions of a name that are not loaded.
     pub conflicts: Vec<SegmentConflict>,
@@ -269,36 +266,56 @@ impl Segments {
 
     /// semaphore `lookupVersions`: a lookup segment is listed when its metadata says something (`hasSDKMeta`).
     fn lookup_state(&self, name: &str) -> Option<SnapshotState> {
-        let status = self.meta_of(name);
+        let seg = self.lookups.get(name)?;
+        let meta = self.meta_of(name);
         let unsupported = self.of_binding(name, |unit| unit.own_unsupported_of(name));
-        let mismatches = status
+        if meta.is_none() && unsupported.is_none() {
+            return None;
+        }
+        let mismatches = meta
             .as_ref()
             .map_or_else(Vec::new, |status| self.mismatches(name, &status.meta));
-        let told = unsupported.is_some()
-            || !mismatches.is_empty()
-            || status.as_ref().is_some_and(|status| {
-                status.stale
-                    || status.meta.pending
-                    || status.meta.version.is_some_and(|version| version != 0)
-                    || status.meta.updated_at.is_some()
-                    || status.meta.writer.format.is_some()
-            });
-        let seg = self.lookups.get(name);
-        let source = match status {
-            // semaphore `lookupSource`: the metadata is the source only where it is followed
-            _ if seg.is_some_and(|seg| seg.spec.version_key.is_some()) => VersionSource::Key,
-            Some(status) if !seg.is_some_and(|seg| seg.declares_version) => VersionSource::Sdk {
-                meta: status.meta,
-                stale: status.stale,
-            },
-            Some(_) | None => VersionSource::Unversioned,
+        // semaphore `lookupSource`: by the definition, whatever the metadata holds
+        let source = if seg.spec.version_key.is_some() {
+            VersionSource::Key
+        } else if !seg.declares_version && seg.spec.meta_key.is_some() && seg.spec.max_entries > 0 {
+            VersionSource::Sdk
+        } else {
+            VersionSource::Unversioned
         };
-        told.then(|| SnapshotState {
+        Some(SnapshotState {
             name: name.to_owned(),
             source,
+            meta,
             mismatches,
             unsupported,
         })
+    }
+
+    /// semaphore `snapshotStatus`.
+    fn snapshot_status_of(&self, name: &str, snap: &SnapshotSegment) -> SnapshotState {
+        let meta = snap.spec.meta_key.as_ref().and_then(|_| self.meta_of(name));
+        let source = match snap.spec.version {
+            SnapshotVersion::Key(_) => VersionSource::Key,
+            // metadata with no announced version is no source
+            SnapshotVersion::Always
+                if meta
+                    .as_ref()
+                    .is_some_and(|status| status.meta.version.is_some()) =>
+            {
+                VersionSource::Sdk
+            }
+            SnapshotVersion::Always | SnapshotVersion::Fixed => VersionSource::Unversioned,
+        };
+        SnapshotState {
+            name: name.to_owned(),
+            source,
+            mismatches: meta
+                .as_ref()
+                .map_or_else(Vec::new, |status| self.mismatches(name, &status.meta)),
+            unsupported: self.of_binding(name, |unit| unit.own_unsupported_of(name)),
+            meta,
+        }
     }
 
     /// The state of the dynamic segments here.
@@ -327,29 +344,7 @@ impl Segments {
         let mut snapshots: Vec<SnapshotState> = self
             .snapshots
             .iter()
-            .map(|(name, snap)| SnapshotState {
-                name: name.clone(),
-                mismatches: snap
-                    .spec
-                    .meta_key
-                    .as_ref()
-                    .and_then(|_| self.meta_of(name))
-                    .map_or_else(Vec::new, |status| self.mismatches(name, &status.meta)),
-                unsupported: self.of_binding(name, |unit| unit.own_unsupported_of(name)),
-                source: match snap.spec.version {
-                    SnapshotVersion::Key(_) => VersionSource::Key,
-                    SnapshotVersion::Fixed => VersionSource::Unversioned,
-                    SnapshotVersion::Always => snap
-                        .spec
-                        .meta_key
-                        .as_ref()
-                        .and_then(|_| self.meta_of(name))
-                        .map_or(VersionSource::Unversioned, |status| VersionSource::Sdk {
-                            meta: status.meta,
-                            stale: status.stale,
-                        }),
-                },
-            })
+            .map(|(name, snap)| self.snapshot_status_of(name, snap))
             .collect();
         snapshots.sort_by(|a, b| a.name.cmp(&b.name));
         let mut lookups: Vec<SnapshotState> = self

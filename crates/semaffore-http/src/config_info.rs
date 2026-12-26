@@ -8,8 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use jiff::Timestamp;
 use semaffore_core::{
     Bindings, Collisions, DialState, IgnoredReloads, IncompleteSource, LoadReport, MAX_PROBLEMS,
-    START_CUT, SegmentCounts, SegmentStates, SegmentsHandle, SetReport, Snapshot, SnapshotState,
-    Status, VersionSource,
+    MetaStatus, START_CUT, SegmentCounts, SegmentStates, SegmentsHandle, SetReport, Snapshot,
+    SnapshotState, Status, VersionSource,
 };
 use serde::Serialize;
 
@@ -321,25 +321,23 @@ fn snapshot_version(state: SnapshotState) -> SnapshotVersionInfo {
             relay: m.relay,
         })
         .collect();
-    let (version_source, mut sdk) = match state.source {
-        VersionSource::Unversioned => (None, None),
-        VersionSource::Key => (Some("key"), None),
-        VersionSource::Sdk { meta, stale } => (
-            meta.version.map(|_| "sdk"),
-            Some(SdkInfo {
-                // a writer that names no format wrote the first one (semaphore `FormatLabel`)
-                format: meta.writer.format.or_else(|| Some("1".to_owned())),
-                mismatches,
-                format_unsupported: false,
-                updated_at: meta.updated_at,
-                members: meta.members,
-                version: meta.version.unwrap_or_default(),
-                pending: meta.pending,
-                stale,
-            }),
-        ),
+    let version_source = match state.source {
+        VersionSource::Unversioned => None,
+        VersionSource::Key => Some("key"),
+        VersionSource::Sdk => Some("sdk"),
     };
-    // semaphore: a format that is not read is no source of a version
+    let mut sdk = state.meta.map(|MetaStatus { meta, stale }| SdkInfo {
+        // a writer that names no format wrote the first one (semaphore `FormatLabel`)
+        format: meta.writer.format.or_else(|| Some("1".to_owned())),
+        mismatches,
+        format_unsupported: false,
+        updated_at: meta.updated_at,
+        members: meta.members,
+        version: meta.version.unwrap_or_default(),
+        pending: meta.pending,
+        stale,
+    });
+    // a format that is not read: nothing else of the metadata is shown
     if let Some((format, stale)) = state.unsupported {
         sdk = Some(SdkInfo {
             format: Some(format),
