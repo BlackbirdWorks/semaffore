@@ -15,7 +15,7 @@ use sha2::{Digest as _, Sha256};
 use tokio::sync::watch;
 
 use crate::{
-    BOOTSTRAP_CONNECTION, ReloadedPlaces,
+    BOOTSTRAP_CONNECTION, ReloadedPlaces, Restored, Watched,
     source::BoxFuture,
     state::{Registry, Status},
 };
@@ -237,19 +237,23 @@ async fn reloaded(reload: &mut Option<watch::Receiver<ReloadedPlaces>>) {
 }
 
 /// Save what is served after each change until the stop; the last state is written before this returns. The channels
-/// hold the newest value only, so a slow disk skips what was replaced meanwhile. `saved` is what was restored, so that
-/// the removal of the last flag set is written too (semaphore writes every changed generation, also an empty one). Beside
-/// it, the copy of the flag set `default` that was refused for its definition.
+/// hold the newest value only, so a slow disk skips what was replaced meanwhile. See [`Restored`] and
+/// [`Watched`].
 async fn run_writer(
     mut cache: Box<dyn SnapshotCache>,
     registry: Arc<Registry>,
     status: Arc<Status>,
-    (mut saved, mut refused): (Vec<Arc<SetRecord>>, Vec<Arc<SetRecord>>),
-    (mut stop, mut reload): (
-        watch::Receiver<bool>,
-        Option<watch::Receiver<ReloadedPlaces>>,
-    ),
+    restored: Restored,
+    watched: Watched,
 ) {
+    let Restored {
+        mut saved,
+        mut refused,
+    } = restored;
+    let Watched {
+        mut stop,
+        mut reload,
+    } = watched;
     status.cache_in_use();
     let mut published = registry.subscribe();
     let mut passes = status.subscribe();
@@ -286,8 +290,10 @@ async fn run_writer(
             .sets()
             .filter_map(|set| set.record.clone())
             .collect();
-        // a copy that was refused for its definition stays until a pass serves `default`: reverting the edit, or the
-        // binary, while the store is down finds it again
+        // a copy that was refused for its definition stays until the writer sees `default` served: reverting the edit, or
+        // the binary, while the store is down finds it again. A `default` that is served and gone again between two
+        // looks, as during a slow save, is not seen; the copy is then still under the keys of the block (`follow_block`)
+        // and restored under its own definition only
         if now.iter().any(|set| set.connection == BOOTSTRAP_CONNECTION) {
             refused.clear();
         }
@@ -340,11 +346,8 @@ impl dyn SnapshotCache {
         self: Box<Self>,
         registry: Arc<Registry>,
         status: Arc<Status>,
-        restored: (Vec<Arc<SetRecord>>, Vec<Arc<SetRecord>>),
-        watched: (
-            watch::Receiver<bool>,
-            Option<watch::Receiver<ReloadedPlaces>>,
-        ),
+        restored: Restored,
+        watched: Watched,
     ) {
         run_writer(self, registry, status, restored, watched).await;
     }
