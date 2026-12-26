@@ -1991,6 +1991,13 @@ impl<S: AsyncWrite + Socket + Unpin> AsyncWrite for Guarded<S> {
         if let Err(error) = self.check_write() {
             return Poll::Ready(Err(error));
         }
+        // the same for what TLS still holds of it, which the flush alone would send
+        if self.requests.unflushed.load(Ordering::Acquire)
+            && self.inner.held().is_some_and(|held| held.unsent)
+            && self.poll_cut_write(cx)
+        {
+            return Poll::Ready(Err(std::io::ErrorKind::ConnectionAborted.into()));
+        }
         let flushed = Pin::new(&mut self.inner).poll_flush(cx);
         if matches!(flushed, Poll::Ready(Ok(())))
             && (self.requests.active.load(Ordering::Acquire) == 0 || self.write_seen == EACH_WRITE)

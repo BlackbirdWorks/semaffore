@@ -22,8 +22,8 @@ mod rows {
         TlsSettings,
     };
     use semaffore_http::{
-        Connections, Counted, DEFAULT_DRAIN, ListenLimits, Streamed, TlsListener, serve_any,
-        serve_tls,
+        Connections, Counted, CutWrite, DEFAULT_DRAIN, ListenLimits, Streamed, TlsListener,
+        serve_any, serve_tls,
     };
     use semaffore_testhelpers::{ManualWaiter, wait_until};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1315,5 +1315,144 @@ mod rows {
             stream.cut.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         );
+    }
+
+    /// A listener of one stream over HTTP/1.1 whose sockets hold little, with a limit of one write too long to end it.
+    fn serve_one_stream(
+        identity: Identity,
+        route: axum::routing::MethodRouter,
+    ) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+        let tls = TlsListener::new(identity, Arc::new(ManualWaiter::new()));
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket.set_send_buffer_size(4096).expect("send buffer");
+        socket
+            .bind("127.0.0.1:0".parse().expect("address"))
+            .expect("bind");
+        let listener = socket.listen(1).expect("listen");
+        let address = listener.local_addr().expect("address");
+        let mut limits = ListenLimits::api(false, DEFAULT_DRAIN).with_streams();
+        limits.stream_write = Some(Duration::from_secs(600));
+        let routes = Router::new().route("/", route);
+        let served = tokio::spawn(async move {
+            serve_tls(listener, routes, tls, limits, std::future::pending())
+                .await
+                .expect("serve");
+        });
+        (address, served)
+    }
+
+    /// Takes all that is on the way while the server cannot run, then reads to the end of the connection, which may be a
+    /// reset, or to the `!` that ends the frame. The bytes that arrived and what the records among them hold.
+    async fn drain(client: tokio_rustls::client::TlsStream<TcpStream>) -> (usize, Vec<u8>) {
+        let (tcp, mut session) = client.into_inner();
+        let mut tcp = tcp.into_std().expect("std");
+        let mut wire = Vec::new();
+        let mut chunk = [0; 4096];
+        while let Ok(n @ 1..) = std::io::Read::read(&mut tcp, &mut chunk) {
+            wire.extend_from_slice(chunk.get(..n).unwrap_or_default());
+        }
+        let mut tcp = TcpStream::from_std(tcp).expect("tokio");
+        let mut read = Vec::new();
+        let mut opened = 0;
+        loop {
+            let mut rest = wire.get(opened..).unwrap_or_default();
+            while !rest.is_empty() {
+                session.read_tls(&mut rest).expect("records");
+                session.process_new_packets().expect("tls");
+                // ends with `WouldBlock` once what has arrived is taken
+                let _ = std::io::Read::read_to_end(&mut session.reader(), &mut read);
+            }
+            opened = wire.len();
+            if read.contains(&b'!') {
+                break;
+            }
+            let Ok(n @ 1..) = tokio::time::timeout(BOUND, tcp.read(&mut chunk))
+                .await
+                .expect("more or an end")
+            else {
+                break;
+            };
+            wire.extend_from_slice(chunk.get(..n).unwrap_or_default());
+        }
+        (wire.len(), read)
+    }
+
+    /// The TLS form of the row of the waiting frame in `tests/sse.rs`: the frame is in the buffer of TLS, so no write
+    /// takes it up again and only the flush of the writable socket would send it. The stream has that one frame, which
+    /// ends in `!`, and then waits.
+    #[tokio::test]
+    async fn a_waiting_tls_frame_does_not_leave_when_the_socket_frees_after_access_ended() {
+        use std::sync::atomic::AtomicBool;
+
+        let authority = authority();
+        let (cert, key) = leaf(&authority);
+        let files = Files::new(&cert, &key);
+        let revoked = Arc::new(AtomicBool::new(false));
+        let waiting = Arc::new(Notify::new());
+        let route = {
+            let (revoked, waiting) = (Arc::clone(&revoked), Arc::clone(&waiting));
+            get(move || {
+                let (revoked, waiting) = (Arc::clone(&revoked), Arc::clone(&waiting));
+                async move {
+                    // one record of TLS, more than the sockets take at once and by so little that one flush takes the
+                    // rest
+                    let frame = format!("{}!", "x".repeat((14 << 10) - 1));
+                    let frames = futures_util::StreamExt::chain(
+                        futures_util::stream::iter([Ok::<_, std::convert::Infallible>(frame)]),
+                        futures_util::stream::pending(),
+                    );
+                    let cut = CutWrite::new(move || {
+                        let (revoked, waiting) = (Arc::clone(&revoked), Arc::clone(&waiting));
+                        std::future::poll_fn(move |_| {
+                            if revoked.load(Ordering::SeqCst) {
+                                return std::task::Poll::Ready(());
+                            }
+                            waiting.notify_one();
+                            std::task::Poll::Pending
+                        })
+                    });
+                    let mut answer =
+                        axum::response::Response::new(axum::body::Body::from_stream(frames));
+                    answer.extensions_mut().insert(Streamed);
+                    answer.extensions_mut().insert(cut);
+                    answer
+                }
+            })
+        };
+        let identity = Identity::load(
+            settings(files.source(), false, false),
+            Arc::default(),
+            clock(),
+        )
+        .await
+        .expect("identity");
+        let (address, served) = serve_one_stream(identity, route);
+
+        let socket = tokio::net::TcpSocket::new_v4().expect("socket");
+        socket.set_recv_buffer_size(4096).expect("receive buffer");
+        let tcp = socket.connect(address).await.expect("connect");
+        let mut client = connector(&authority.pem)
+            .connect(ServerName::try_from("localhost").expect("name"), tcp)
+            .await
+            .expect("handshake");
+        client
+            .write_all(b"GET / HTTP/1.1\r\nHost: x\r\n\r\n")
+            .await
+            .expect("request");
+        client.flush().await.expect("flush");
+        tokio::time::timeout(BOUND, waiting.notified())
+            .await
+            .expect("a write that waits");
+        revoked.store(true, Ordering::SeqCst);
+
+        let (arrived, read) = drain(client).await;
+        // the one record of the frame was on its way, and opens only once it is whole
+        assert!(arrived > 4 << 10, "{arrived} bytes arrived");
+        assert!(
+            !read.contains(&b'!'),
+            "the end of the waiting frame arrived, {} bytes in all",
+            read.len()
+        );
+        served.abort();
     }
 }
