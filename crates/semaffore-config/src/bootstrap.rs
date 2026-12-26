@@ -15,7 +15,7 @@ use crate::connection::Connection;
 use crate::error::ConfigError;
 use crate::ignored::{IgnoredKey, Unread};
 use crate::overrides::Overrides;
-use crate::rules::{SourceEntry, Tolerant, written_places};
+use crate::rules::{SourceEntry, Tolerant, serve_layout, written_places};
 use crate::scalar::{ByteSize, DelayOrZero, Duration};
 use crate::spanattr::{check_header_name, check_span_header};
 use crate::streaming::{Collector, EventStream, InProcess, Streams};
@@ -1271,8 +1271,8 @@ impl Bootstrap {
         let (overridden, sources) = overrides.apply(&mut parsed);
         errs.extend(overridden);
         let (refused, rules) = parsed.validate_all(true, &declared);
-        errs.extend(refused);
-        errs.extend(rules);
+        errs.extend(refused.into_iter().chain(rules));
+        parsed.layout_without_refused_roles(&lost, &places, &mut errs);
         // the rule reads the two lists of sources: it says nothing of a list that is written and not read
         let sources_lost = lost.iter().any(|path| {
             ["flagSets", "flags"]
@@ -1296,7 +1296,8 @@ impl Bootstrap {
         let mut unknown = unknown.into_iter().zip(lines);
         // a rule that reads the credential type is not one of the file when the type is refused
         let mut together = together;
-        together.retain(|line| !reads_refused_type(line, &lost));
+        together
+            .retain(|line| !reads_refused_type(line, &lost) && !reads_refused_value(line, &lost));
         let no_connections = lost.iter().any(|path| path == "connections");
         let mut rules: Vec<String> = errs
             .into_iter()
@@ -1335,6 +1336,33 @@ impl Bootstrap {
             lost,
             places,
         }
+    }
+
+    /// A listener whose role is refused stands as `api`, so two of one role among the others would be told of it
+    /// alone, which is not told: they are judged once more without it.
+    fn layout_without_refused_roles(
+        &self,
+        lost: &[String],
+        places: &BTreeMap<String, Vec<usize>>,
+        errs: &mut Vec<ConfigError>,
+    ) {
+        let mut others = self.clone();
+        let mut refused = false;
+        for (at, listener) in others.server.listeners.iter_mut().enumerate() {
+            let role = written_places(&format!("server.listeners[{at}].role"), places);
+            if lost.contains(&role) {
+                // a listener without an address takes no part
+                listener.address = None;
+                refused = true;
+            }
+        }
+        if !refused {
+            return;
+        }
+        let mut found = Vec::new();
+        serve_layout(&others, &mut found);
+        let told: BTreeSet<String> = errs.iter().map(ToString::to_string).collect();
+        errs.extend(found.into_iter().filter(|e| !told.contains(&e.to_string())));
     }
 
     /// Every connection and exporter name, and every reference to one, as a finding may tell it: a refused file can
@@ -2057,6 +2085,18 @@ fn reads_refused_type(line: &str, lost: &[String]) -> bool {
         })
 }
 
+/// Does `line` judge a value, not only that it is written, of a setting that is refused and has a stand-in?
+fn reads_refused_value(line: &str, lost: &[String]) -> bool {
+    let path = line.split_once(": ").map_or(line, |(path, _)| path);
+    lost.iter().any(|at| {
+        (at == path && line.contains("a cluster has no database number"))
+            || (line.contains("tls.enable is false")
+                && at
+                    .strip_suffix(".enable")
+                    .is_some_and(|tls| path.strip_prefix(tls) == Some(".caBundleFile")))
+    })
+}
+
 /// Is `line` of a rule that reads only which values are written together, so that it holds whatever they are?
 fn of_presence(line: &str) -> bool {
     [
@@ -2108,6 +2148,15 @@ fn unjudged(line: &str, lost: &[String]) -> bool {
     }
     if what.contains("at least one listener has role api") {
         return element(path);
+    }
+    // the layout rules name the other listener, whose refused role stands as `api`
+    if let Some(other) = ["listener, ", "also bound by "]
+        .iter()
+        .find_map(|words| what.split_once(words))
+        .and_then(|(_, rest)| rest.split_once(']'))
+        && lost.iter().any(|at| *at == format!("{}].role", other.0))
+    {
+        return true;
     }
     if what.contains("needs addresses or sentinel") {
         return field("addresses") || field("sentinel");

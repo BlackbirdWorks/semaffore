@@ -50,8 +50,8 @@ pub use connection::{
 pub use date::{UtcTime, parse_current_date_time};
 pub use error::{ConfigError, Location, ReadFault, YamlError};
 pub use flags::{
-    Experimentation, Flag, Flags, MAX_FAULTS, OnError, ProgressiveRollout, ProgressiveRolloutStep,
-    Rule, ScheduledStep, UnknownKeys, Variations, WRITTEN_TWICE,
+    Experimentation, Flag, FlagSpanAttributes, Flags, MAX_FAULTS, OnError, ProgressiveRollout,
+    ProgressiveRolloutStep, Rule, ScheduledStep, UnknownKeys, Variations, WRITTEN_TWICE,
 };
 pub use ignored::{IgnoredKey, Unread};
 pub use overrides::{DEFAULT_API_ADDRESS, Given, Overrides};
@@ -63,6 +63,7 @@ pub use segments::{
 pub use setfile::{Entry, FlagSet, FlagSetDocument, SetFile, SoundEntry, UnreadEntry, as_folder};
 pub use spanattr::{SpanHeaderError, check_header_name, check_span_header};
 pub use streaming::{Collector, EventStream, InProcess, Streams, normal_origin};
+use unicode_general_category::{GeneralCategory, get_general_category};
 
 /// Refuse a JSON or TOML object key; only `.yaml` and `.yml` are read.
 ///
@@ -84,7 +85,38 @@ pub fn require_yaml(key: &str) -> Result<(), ConfigError> {
 /// The most characters of a name from a document that are shown.
 const SHOWN: usize = 64;
 
-/// A name the author of a document wrote, as it may be told: its first 64 characters, control characters left out.
+/// Text as a terminal may take it.
+///
+/// A control character, a format character (a direction mark, a zero width joiner) and a line or paragraph separator
+/// are shown escaped. Every other character stays, a combining mark or a no-break space too, so that a name in any
+/// script reads as written; quotes and backslashes stay, so text that is escaped already stays as it is.
+///
+/// ```
+/// assert_eq!(semaffore_config::printable("a\u{202e}\nb"), "a\\u{202e}\\nb");
+/// ```
+#[must_use]
+pub fn printable(text: &str) -> String {
+    text.chars().flat_map(escaped).collect()
+}
+
+fn escaped(c: char) -> impl Iterator<Item = char> {
+    let control = c.is_control().then(|| c.escape_debug());
+    let unseen = matches!(
+        get_general_category(c),
+        GeneralCategory::Format
+            | GeneralCategory::LineSeparator
+            | GeneralCategory::ParagraphSeparator
+    )
+    .then(|| c.escape_unicode());
+    let plain = (control.is_none() && unseen.is_none()).then_some(c);
+    plain
+        .into_iter()
+        .chain(control.into_iter().flatten())
+        .chain(unseen.into_iter().flatten())
+}
+
+/// A name the author of a document wrote, as it may be told: its first 64 characters, control characters left out
+/// and format characters and separators escaped, as [`printable`] writes them.
 ///
 /// ```
 /// assert_eq!(semaffore_config::shown_name("A\tB"), "AB");
@@ -95,6 +127,7 @@ pub fn shown_name(name: &str) -> String {
     name.chars()
         .filter(|c| !c.is_control())
         .take(SHOWN)
+        .flat_map(escaped)
         .collect()
 }
 
