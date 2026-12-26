@@ -4472,10 +4472,11 @@ fn key_cases() -> Vec<KeyCase> {
             read: (false, true, false),
         },
         KeyCase {
-            name: "a key added",
+            // semaphore `rederive`: the set takes the keys of the definition when a pass of it ends
+            name: "a key added: with the next pass",
             between: None,
             next: Some(&[SERVED_KEY, OTHER_KEY]),
-            at_once: (true, true, false),
+            at_once: (true, false, false),
             failed: (true, true, false),
             read: (true, true, false),
         },
@@ -4629,12 +4630,12 @@ fn move_cases() -> Vec<MoveCase> {
             read: ([None, Some(2), Some(2)], false),
         },
         MoveCase {
-            name: "the keys alone changed: the new key reads what is held",
+            name: "the keys alone changed: the new key reads what is held after the next pass",
             before: &[SERVED_KEY, OTHER_KEY],
             reloads: &[(
                 &[OTHER_KEY, THIRD_KEY],
                 "sets/",
-                ([None, Some(1), Some(1)], false),
+                ([None, Some(1), None], false),
             )],
             pending: ([None, Some(1), Some(1)], false),
             read: ([None, Some(1), Some(1)], false),
@@ -8790,7 +8791,7 @@ async fn a_failed_first_read_of_a_restored_flag_set_file_says_it_is_kept() {
                 Some(|| SourceError::Denied);
         }),
         ("the file does not parse", |a| {
-            a.put("sets/x.yaml", "name: [")
+            a.put("sets/x.yaml", "name: [");
         }),
     ];
     for (name, fault) in cases {

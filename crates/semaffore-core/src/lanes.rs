@@ -141,6 +141,23 @@ fn keys_of(entry: &LaneEntry) -> &[ApiKey] {
         .map_or(&entry.claim, |state| &state.api_keys)
 }
 
+/// The keys that what is served goes under until a pass of the changed definition ends: of `next`, the ones that
+/// already reach it, so a removed key is refused at once and an added one waits, as in semaphore. With none that
+/// already does, `next` at once: an entry without keys would be public.
+fn staying(before: &[ApiKey], next: &[ApiKey]) -> Vec<ApiKey> {
+    let before: HashSet<&ApiKey> = before.iter().collect();
+    let common: Vec<ApiKey> = next
+        .iter()
+        .filter(|key| before.contains(key))
+        .cloned()
+        .collect();
+    if common.is_empty() {
+        next.to_vec()
+    } else {
+        common
+    }
+}
+
 /// What the pass of one lane ended with.
 #[derive(Debug, Clone)]
 pub struct LaneOut {
@@ -178,7 +195,7 @@ pub struct LaneOut {
 impl LaneOut {
     /// What is served goes under `keys`, before the files are read again. An entry that only claims keys serves nothing
     /// and is left to the caller.
-    fn rekey_served(&mut self, keys: &[ApiKey], offered: Option<&[ApiKey]>) {
+    pub(crate) fn rekey_served(&mut self, keys: &[ApiKey], offered: Option<&[ApiKey]>) {
         for entry in self
             .entries
             .iter_mut()
@@ -1322,7 +1339,8 @@ impl Gather {
     /// The flag set `default` as a reload defines it, none when its answer is to go: the file has no `flags` block any
     /// more, or one that removes every key.
     ///
-    /// Its keys apply at once, not after the next pass: a removed key is refused also while a store hangs. When the
+    /// A removed key is refused at once, also while a store hangs; an added one waits for the next pass (see
+    /// [`staying`]). When the
     /// reload changes `flags.sources` or `flags.segments` too, what is held was read from the old files: only the keys
     /// that reached it before keep reaching it, until a pass of the new block that read all of it
     /// ([`LaneOut::coverage`]) builds. False when no key is left for it: the answer is dropped, and the caller starts a lane that holds nothing, as for a block that loses every key.
@@ -1369,8 +1387,9 @@ impl Gather {
                     let keys = slots.readers.as_ref().unwrap_or(&default.api_keys);
                     for entry in &mut out.entries {
                         let served = entry.state.is_some();
+                        let held = served.then(|| staying(keys_of(entry), keys));
                         let entry = Arc::make_mut(entry);
-                        entry.rekey(if served { keys } else { &default.api_keys });
+                        entry.rekey(held.as_deref().unwrap_or(&default.api_keys));
                         // what the last pass claimed stays claimed until the next one; a new key waits for that one
                         if served {
                             entry.claim.retain(|key| default.api_keys.contains(key));
