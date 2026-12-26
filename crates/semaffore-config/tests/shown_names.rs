@@ -50,8 +50,7 @@ fn a_refusal_of_the_start_escapes_the_name_of_a_connection() {
     let text = "version: 2\nconnections:\n  \"a\u{202e}b\": {type: file, path: .}\nflagSets:\n  sources:\n    - {connection: none, prefix: src/}\n";
     let error = Bootstrap::from_yaml_with(text, &Overrides::default())
         .err()
-        .map(|error| error.to_string())
-        .unwrap_or_default();
+        .map_or_else(String::new, |error| error.to_string());
     assert_eq!(
         (error.contains('\u{202e}'), error.contains("a\\u{202e}b")),
         (false, true),

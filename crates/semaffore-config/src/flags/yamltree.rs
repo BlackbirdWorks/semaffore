@@ -1885,7 +1885,7 @@ impl Tree {
                 let before = counts
                     .entry(flag)
                     .or_insert_with(|| self.nulls_before(flag));
-                let nulls = before.get(at).or(before.last()).copied()?;
+                let nulls = before.get(at).or_else(|| before.last()).copied()?;
                 Some(format!("{name}.{list}[{}]{tail}", at.saturating_sub(nulls)))
             });
         found.unwrap_or_else(|| path.to_owned())

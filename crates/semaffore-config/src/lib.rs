@@ -84,8 +84,10 @@ pub fn require_yaml(key: &str) -> Result<(), ConfigError> {
 /// The most characters of a name from a document that are shown.
 const SHOWN: usize = 64;
 
-/// Text as a terminal may take it: every character that does not print (a control character, a line break, a
-/// direction mark) is shown escaped. Quotes and backslashes stay, so text that is escaped already stays as it is.
+/// Text as a terminal may take it.
+///
+/// Every character that does not print (a control character, a line break, a direction mark) is shown escaped. Quotes
+/// and backslashes stay, so text that is escaped already stays as it is.
 ///
 /// ```
 /// assert_eq!(semaffore_config::printable("a\u{202e}\nb"), "a\\u{202e}\\nb");
