@@ -938,6 +938,11 @@ impl MainRoute {
         }
     }
 
+    /// [`route_template`] of a path as it arrived, for a layer that runs ahead of the rewrite.
+    pub(crate) fn template_as_sent(method: &Method, path: &str) -> Option<&'static str> {
+        route_template(method, &plain_segments(&clean_path(path)))
+    }
+
     fn handler(self) -> MethodRouter<AppState> {
         match self {
             Self::EvaluateOne => post(ofrep::evaluate_one),

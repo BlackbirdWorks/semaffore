@@ -14,7 +14,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 
-use crate::{cleanpath, server::route_template};
+use crate::server::MainRoute;
 use axum::body::{Body, HttpBody};
 use axum::extract::{ConnectInfo, Request};
 use axum::http::{Version, header};
@@ -219,7 +219,8 @@ where
         let shown_agent = text("user-agent").map(bound);
         let start = ServerStart {
             method: &shown_method,
-            route: route_template(request.method(), &cleanpath::clean_path(path)).filter(|route| {
+            // the router takes the rewritten path, and this layer runs ahead of the rewrite
+            route: MainRoute::template_as_sent(request.method(), path).filter(|route| {
                 AppState::is_installed(route, self.in_process, self.sse, self.websocket)
             }),
             path: &shown_path,
