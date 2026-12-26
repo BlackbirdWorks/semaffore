@@ -368,6 +368,12 @@ the system allocator are measured: see the pull request that added it). The star
 Its `secure` mode (guard pages, randomised and encoded free lists against heap exploits, at some cost in speed that was
 not measured here) is off. A build under Miri or a sanitizer keeps the system allocator. The libraries choose none.
 
+On Linux the allocator asks for transparent huge pages. That costs about 20 to 35 MiB of resident memory at rest (1 to
+400 flag sets) and buys 2 to 4 % of CPU on large configurations: with 1000 flag sets of 30 flags, a single evaluation
+took 2.3 % more CPU and a bulk evaluation 3.7 % more with huge pages off (an 8-core Linux machine with transparent huge
+pages in `madvise` mode). Where memory matters more, set `MIMALLOC_ALLOW_THP=0` in the environment of the relay to turn
+them off.
+
 ## Which build, and what it needs from the CPU
 
 There is one build for each Linux platform of a release (`x86_64` and `aarch64`, archive and image), so there is nothing
