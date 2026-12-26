@@ -3697,10 +3697,7 @@ async fn leaks_of(first: [bool; 2], then: [(AtRestart, bool); 2]) -> Vec<String>
                 .iter()
                 .zip(public)
                 .enumerate()
-                .filter(|(at, (_, public))| match who {
-                    Some(who) => who == *at && !public,
-                    None => *public,
-                })
+                .filter(|(at, (_, public))| who.map_or(*public, |who| who == *at && !public))
                 .map(|(_, ((_, _, flag, _), _))| *flag)
                 .collect();
             if got.iter().any(|flag| !may.contains(&flag.as_str())) {

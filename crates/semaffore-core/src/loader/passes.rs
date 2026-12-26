@@ -222,7 +222,7 @@ impl Loader {
     fn forget_files(&mut self, defs: &[SetDef]) {
         let defined: BTreeSet<(&str, FileKey)> = defs
             .iter()
-            .map(|def| (def.name.as_str(), FileKey::of(&def.file)))
+            .map(|def| (def.name.as_str(), FileKey::of(def.file.as_ref())))
             .collect();
         let revoked = &self.revoked_names;
         self.sets.retain_files(|name, file| {
@@ -296,7 +296,7 @@ impl Loader {
             return None;
         }
         // what is held stands in only for the flag set file it came from (semaphore keeps `lastGood` by file)
-        let entry = self.sets.of(&def.name, &def.file)?;
+        let entry = self.sets.of(&def.name, def.file.as_ref())?;
         match entry.place {
             Some(place) if place == def.place => entry.state.as_ref(),
             _ => None,

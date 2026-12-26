@@ -504,6 +504,19 @@ impl Loader {
         self.forget_restored(listed, connection);
     }
 
+    /// A file that defines another flag set now: what was taken over for it stands in for nothing.
+    fn forget_renamed(&mut self, names_read: &HashMap<ObjectId, String>) {
+        if names_read.is_empty() {
+            return;
+        }
+        for (name, of, entry) in self.sets.each_mut() {
+            let now = of.object().and_then(|of| names_read.get(of));
+            if now.is_some_and(|now| now != name) {
+                entry.taken = None;
+            }
+        }
+    }
+
     pub(super) async fn discover(&mut self, failures: &mut usize) -> Vec<SetDef> {
         let mut defs = Vec::new();
         if let Some(default) = self.cfg.default_set.clone() {
@@ -540,11 +553,17 @@ impl Loader {
                     let mut any_read = false;
                     let mut names_read: HashMap<ObjectId, String> = HashMap::new();
                     self.set_failure = None;
+                    let taken_over = self.sets.taken_over();
                     for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
                         any = true;
                         let file = self.set_file(&spec, info, failures).await;
                         any_read |= !matches!(self.set_read, SetRead::StoreFailed { .. });
-                        found.extend(self.stand_in(file.is_none(), &spec.connection, &info.key));
+                        found.extend(self.stand_in(
+                            file.is_none(),
+                            &spec.connection,
+                            &info.key,
+                            &taken_over,
+                        ));
                         if let Some(file) = file {
                             let read = (spec.connection.clone(), info.key.clone());
                             let named = file.name.clone().filter(|n| !n.is_empty());
@@ -567,15 +586,7 @@ impl Loader {
                             });
                         }
                     }
-                    // a file that defines another flag set now: what was taken over for it stands in for nothing
-                    if !names_read.is_empty() {
-                        for (name, of, entry) in self.sets.each_mut() {
-                            let now = of.object().and_then(|of| names_read.get(of));
-                            if now.is_some_and(|now| now != name) {
-                                entry.taken = None;
-                            }
-                        }
-                    }
+                    self.forget_renamed(&names_read);
                     if any && !any_read {
                         self.unread_files = self.set_failure.take();
                     }

@@ -28,8 +28,8 @@ pub(super) enum FileKey {
 
 impl FileKey {
     /// The file of a definition; none is the `flags` block.
-    pub(super) fn of(file: &Option<ObjectId>) -> Self {
-        file.clone().map_or(Self::Block, Self::File)
+    pub(super) fn of(file: Option<&ObjectId>) -> Self {
+        file.cloned().map_or(Self::Block, Self::File)
     }
 
     /// The flag set file, when there is one and it is known.
@@ -123,16 +123,16 @@ impl Sets {
     }
 
     /// The entry of the file of a definition: no definition reads what another file read.
-    pub(super) fn of(&self, name: &str, file: &Option<ObjectId>) -> Option<&Served> {
+    pub(super) fn of(&self, name: &str, file: Option<&ObjectId>) -> Option<&Served> {
         self.0.get(name)?.files.get(&FileKey::of(file))
     }
 
-    pub(super) fn of_mut(&mut self, name: &str, file: &Option<ObjectId>) -> Option<&mut Served> {
+    pub(super) fn of_mut(&mut self, name: &str, file: Option<&ObjectId>) -> Option<&mut Served> {
         self.0.get_mut(name)?.files.get_mut(&FileKey::of(file))
     }
 
     /// The entry of `file`, to keep something in that is not served.
-    pub(super) fn entry(&mut self, name: &str, file: &Option<ObjectId>) -> &mut Served {
+    pub(super) fn entry(&mut self, name: &str, file: Option<&ObjectId>) -> &mut Served {
         let key = FileKey::of(file);
         let named = self.0.entry(name.to_owned()).or_insert_with(|| Named {
             holder: key.clone(),
@@ -165,7 +165,7 @@ impl Sets {
     }
 
     /// The file serves what it served before: its entry stands for the name again.
-    pub(super) fn stand(&mut self, name: &str, file: &Option<ObjectId>) {
+    pub(super) fn stand(&mut self, name: &str, file: Option<&ObjectId>) {
         let key = FileKey::of(file);
         if let Some(named) = self.0.get_mut(name)
             && named.files.get(&key).is_some_and(|e| e.state.is_some())
@@ -215,6 +215,15 @@ impl Sets {
             let entry = named.files.get(&named.holder)?;
             Some((name.as_str(), &named.holder, entry))
         })
+    }
+
+    /// The files that hold something taken over, of the entries that stand for their names: collected once, so that
+    /// many files that cannot be read do not walk the entries once each.
+    pub(super) fn taken_over(&self) -> BTreeSet<ObjectId> {
+        let taken = self.holders().filter(|(_, _, entry)| entry.taken.is_some());
+        taken
+            .filter_map(|(_, file, _)| file.object().cloned())
+            .collect()
     }
 
     /// The names that are not kept are forgotten, with the entries of all their files.

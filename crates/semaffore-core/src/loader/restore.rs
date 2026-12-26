@@ -216,7 +216,9 @@ impl Loader {
                 continue;
             }
             // the place number inside this lane, as `discover` gives it to the definitions
-            let held = self.sets.hold(&entry.name, FileKey::of(&entry.file));
+            let held = self
+                .sets
+                .hold(&entry.name, FileKey::of(entry.file.as_ref()));
             held.place = Some(0);
             held.modified = date.or(held.modified);
             held.files = entry.files.iter().map(|copy| copy.id.clone()).collect();
@@ -354,7 +356,7 @@ impl Loader {
         identity: &EntryIdentity,
     ) -> Vec<ObjectInfo> {
         self.sets
-            .of(&def.name, &def.file)
+            .of(&def.name, def.file.as_ref())
             .and_then(|entry| entry.listed.get(&index))
             .filter(|(cached, _)| cached == identity)
             .map_or_else(
@@ -373,7 +375,7 @@ impl Loader {
     /// The files of a taken-over flag set that the entry names: they stand in while the new place cannot list them.
     pub(super) fn taken_objects(&self, def: &SetDef, identity: &EntryIdentity) -> Vec<ObjectInfo> {
         let (connection, key, prefix) = identity;
-        let own = self.sets.of(&def.name, &def.file);
+        let own = self.sets.of(&def.name, def.file.as_ref());
         let Some(copies) = own.and_then(|e| e.taken.as_ref()) else {
             return Vec::new();
         };

@@ -42,6 +42,7 @@ use semaffore_config::SetFile;
 use semaffore_config::require_yaml;
 use semaffore_eval::Queries;
 use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Read an object, unless its listing already says it is over the limit: such an object is never requested.
@@ -434,13 +435,13 @@ impl Loader {
         names.dedup();
         let key = Some(id.clone());
         for name in &names {
-            if let Some(entry) = self.sets.of_mut(name, &key) {
+            if let Some(entry) = self.sets.of_mut(name, key.as_ref()) {
                 entry.state = None;
             }
         }
         let revoked = self.revoked_names.entry(id.clone()).or_default();
         for name in names {
-            let kept = self.sets.of(&name, &key).and_then(|entry| {
+            let kept = self.sets.of(&name, key.as_ref()).and_then(|entry| {
                 let files = entry
                     .good
                     .as_ref()
@@ -637,15 +638,14 @@ impl Loader {
         missing: bool,
         connection: &str,
         key: &str,
+        taken_over: &BTreeSet<ObjectId>,
     ) -> Option<SetDef> {
         if !missing {
             return None;
         }
         let file = (connection.to_owned(), key.to_owned());
         let restored = self.restored.get(&set_id(Some((connection, key)))).cloned();
-        let mut held = self.sets.holders();
-        let taken = held.any(|(_, of, entry)| entry.taken.is_some() && of.object() == Some(&file));
-        if (restored.is_some() || taken)
+        if (restored.is_some() || taken_over.contains(&file))
             && let Some(problem) = self.pass.problems.get_mut(&label(&file))
         {
             problem.kept = true;

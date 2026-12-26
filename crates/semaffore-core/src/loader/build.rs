@@ -167,7 +167,7 @@ impl Loader {
     ) -> Option<&FlagSetState> {
         let unkept = self.unkept(&def.name).map(|pending| &pending.state);
         self.sets
-            .of(&def.name, &def.file)
+            .of(&def.name, def.file.as_ref())
             .and_then(|entry| entry.state.as_ref())
             .into_iter()
             .chain(unkept)
@@ -230,7 +230,7 @@ impl Loader {
     /// What was taken over for the flag set file that `def` comes from: no other definition of the name gets it.
     pub(super) fn taken_of(&self, def: &SetDef) -> Option<&[FileCopy]> {
         def.file.as_ref()?;
-        self.sets.of(&def.name, &def.file)?.taken.as_deref()
+        self.sets.of(&def.name, def.file.as_ref())?.taken.as_deref()
     }
 
     /// A build that the request limit did not cut and whose listings all worked says which files the flag set file
@@ -246,7 +246,7 @@ impl Loader {
             return;
         }
         let held = self.held_of(def).is_some();
-        let Some(entry) = self.sets.of_mut(&def.name, &def.file) else {
+        let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) else {
             return;
         };
         if let Some(copies) = &mut entry.taken {
@@ -291,10 +291,15 @@ impl Loader {
                 continue;
             }
             // each file answers for what it read itself, also while another has the name (semaphore `forgetKeyed`)
-            let own = self.sets.of(&def.name, &def.file);
+            let own = self.sets.of(&def.name, def.file.as_ref());
             let own_keyed = own.is_some_and(Served::keyed);
             // the first definition of a name wins
             let first = seen.insert(&def.name);
+            // a later file of a name that holds nothing under keys has nothing to forget: the others are not listed
+            // for it, so that many files of one name are not walked once for each
+            if !(own_keyed || first) {
+                continue;
+            }
             // what another file read is that file's, the name alone gives no right to it: a file of this pass, or one
             // whose key settings were revoked, which has no definition
             let of_pass = files.get(def.name.as_str()).into_iter().flatten().copied();
@@ -351,7 +356,7 @@ impl Loader {
         let foreign = |file: Option<&ObjectId>| file.is_some_and(|id| others.contains(id));
         let name = &def.name;
         let mut ids = BTreeSet::new();
-        if let Some(entry) = self.sets.of_mut(name, &def.file)
+        if let Some(entry) = self.sets.of_mut(name, def.file.as_ref())
             && entry.keyed()
         {
             Self::empty(entry, &mut ids);
@@ -440,7 +445,7 @@ impl Loader {
         };
         let copies = copies.to_vec();
         for FileCopy { id, content } in copies {
-            let good = &mut self.sets.entry(&def.name, &def.file).good;
+            let good = &mut self.sets.entry(&def.name, def.file.as_ref()).good;
             let good = good.get_or_insert_default();
             match content {
                 Copied::Flags(cached) => {
@@ -716,8 +721,8 @@ impl Loader {
             .held_of(def)
             .and_then(|held| rekeyed(held, &def.api_keys))
         {
-            self.sets.stand(&def.name, &def.file);
-            if let Some(entry) = self.sets.of_mut(&def.name, &def.file) {
+            self.sets.stand(&def.name, def.file.as_ref());
+            if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref()) {
                 entry.state = Some(held.clone());
             }
             serve_state(def, held, entries);
@@ -766,7 +771,7 @@ impl Loader {
     /// A restored flag set serves what was restored.
     pub(super) fn serve_cached(&mut self, def: &SetDef, entries: &mut Vec<LaneEntry>) {
         if let Some(state) = self.held_of(def).cloned() {
-            self.sets.stand(&def.name, &def.file);
+            self.sets.stand(&def.name, def.file.as_ref());
             serve_state(def, state, entries);
         }
     }
