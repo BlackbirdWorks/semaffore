@@ -2956,6 +2956,7 @@ name = "semaffore-rules"
 version = "0.1.0"
 dependencies = [
  "icu_properties",
+ "regex-lite",
  "serde_json",
  "thiserror 2.0.21",
 ]
