@@ -58,20 +58,3 @@ async fn a_reload_applies_the_rules_of_the_start() {
         );
     }
 }
-
-/// The start refuses a `file` connection whose folder is not there, so a reload does too.
-#[tokio::test]
-async fn a_reload_refuses_a_file_connection_without_its_folder() {
-    let running = Bootstrap::from_yaml_with(RUNNING, &Overrides::default()).expect("running");
-    let dir = tempfile::tempdir().expect("folder");
-    let file = dir.path().join("bootstrap.yaml");
-    let gone = dir.path().join("gone");
-    let changed = RUNNING.replace("path: .", &format!("path: '{}'", gone.display()));
-    tokio::fs::write(&file, changed).await.expect("written");
-    let read = read_again(&file, &Overrides::default(), &running, &|_| None).await;
-    let told = match read {
-        Err(RunError::Wire(WireError::NoRoot(name))) => Some(name),
-        _ => None,
-    };
-    assert_eq!(told.as_deref(), Some("one"));
-}

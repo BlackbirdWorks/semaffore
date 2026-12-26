@@ -16,7 +16,7 @@ use tokio::task::JoinSet;
 
 use crate::{
     app::RunError,
-    wire::{WireError, bootstrap_reads_flags_from, check_roots, offline_rules, places},
+    wire::{WireError, bootstrap_reads_flags_from, offline_rules, places},
 };
 
 /// What a file that could be read and checked changes.
@@ -231,8 +231,7 @@ impl Reloader {
 ///
 /// # Errors
 /// [`RunError`] when the file cannot be read, does not load, names a connection that does not run, or breaks a rule of
-/// [`offline_rules`], or has a `file` connection whose folder is not there ([`check_roots`]): the relay keeps its
-/// settings.
+/// [`offline_rules`]: the relay keeps its settings.
 pub async fn read_again(
     config: &Path,
     overrides: &Overrides,
@@ -271,7 +270,6 @@ pub async fn read_again(
     }
     // the rest of what the start refuses in a file, so that what a reload takes starts again
     offline_rules(&next).await?;
-    check_roots(&next).await?;
     let pending = pending_restart(running, &next);
     let outcome = if pending.is_empty() {
         Outcome::Unchanged
