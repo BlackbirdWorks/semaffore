@@ -16,6 +16,7 @@
 //!   that may still be written, with a recovery line and a cap (semaphore: `noteInvalid`, `problemKey`).
 
 use crate::{CachedFlags, DatedBody, ObjectId, RebuiltSets, Refusal, ToldUnknown};
+mod ahead;
 mod build;
 mod check;
 pub use check::{Finding, Severity};
@@ -1126,6 +1127,29 @@ impl Loader {
     #[must_use]
     pub fn with_read_bound(mut self, waiter: Arc<dyn Waiter>, interval: Duration) -> Self {
         self.reads.set_bound(waiter, interval);
+        self
+    }
+
+    /// Read no further ahead of a pass while the answers it has not taken hold `max` bytes. Without this call that is
+    /// 1 GiB, the byte budget of a source in semaphore. Only with [`Loader::with_read_bound`] is anything read ahead.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::collections::BTreeMap;
+    /// use std::sync::Arc;
+    ///
+    /// use semaffore_core::{Loader, LoaderConfig};
+    /// use semaffore_core::{Registry, Status};
+    ///
+    /// let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
+    /// let loader = Loader::new(LoaderConfig::default(), BTreeMap::new(), registry, status)
+    ///     .with_read_ahead_bytes(64 << 20);
+    /// # drop(loader);
+    /// ```
+    #[must_use]
+    pub const fn with_read_ahead_bytes(mut self, max: u64) -> Self {
+        self.reads.set_ahead_bytes(max);
         self
     }
 

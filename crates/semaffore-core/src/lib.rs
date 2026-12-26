@@ -116,6 +116,16 @@ pub use usage::{
     AttemptId, SetCounters, Settlement, UsageError, UsageLedger, UsageRecord, UsageSink,
 };
 
+/// Which keys the content of a served entry belongs to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Content {
+    /// Its own: built under them, or served under them before.
+    #[default]
+    Own,
+    /// The held content of a renamed file under a key it was never committed under.
+    Carried,
+}
+
 /// The sum of a flag set, made once. A copy of a flag set, which may be changed, has none.
 #[derive(Debug, Default)]
 struct ContentSum(OnceLock<u64>);

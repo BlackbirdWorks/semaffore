@@ -21,6 +21,7 @@ use super::served::FileKey;
 use super::served::Served;
 use super::under_keys;
 use crate::BOOTSTRAP_CONNECTION;
+use crate::Content;
 use crate::ContentDigest;
 use crate::Rebuilt;
 use crate::Segments;
@@ -142,6 +143,7 @@ impl Loader {
                 unkept: None,
                 unreadable: false,
                 refused: false,
+                content: Content::Own,
             };
             match &key {
                 LaneKey::Default(_) => {
@@ -218,6 +220,13 @@ impl Loader {
                 held.taken = Some(entry.files);
             }
             held.objects = Some(entry.objects);
+            // content that was never committed under its keys stays so in the place that takes it over
+            held.renamed = entry.content == Content::Carried;
+            held.committed = if held.renamed {
+                Vec::new()
+            } else {
+                state.api_keys.clone()
+            };
             held.state = Some(state);
         }
     }
@@ -256,6 +265,7 @@ impl Loader {
         held.objects = Some(objects);
         let ids = rebuilt.flag_files.iter().map(|(id, _)| id.clone());
         held.files = ids.collect();
+        held.committed.clone_from(&state.api_keys);
         held.state = Some(state);
         self.restored_records
             .insert(record.name.clone(), Arc::clone(record));
