@@ -371,14 +371,16 @@ impl Loader {
             } else if !self.known(connection, key, true)
                 && let Ok(request) = self.request_of(connection, key, true)
             {
-                requests.push(async move { (connection, key, request.await) });
+                let at = requests.len();
+                requests.push(async move { (at, connection, key, request.await) });
             }
         }
-        let answers: Vec<_> = futures_util::stream::iter(requests)
-            .buffered(super::slow::MAX_RUNNING)
+        let mut answers: Vec<_> = futures_util::stream::iter(requests)
+            .buffer_unordered(super::slow::MAX_RUNNING)
             .collect()
             .await;
-        for (connection, key, answer) in answers {
+        answers.sort_unstable_by_key(|(at, ..)| *at);
+        for (_, connection, key, answer) in answers {
             let outcome = self.take_listing(connection, key, true, answer);
             self.note_probe(connection, key, &outcome);
         }

@@ -49,6 +49,8 @@ struct Files {
     late_failing: Mutex<BTreeMap<String, Arc<Semaphore>>>,
     /// Keys whose `HeadObject` is answered only once as many are held as the barrier takes.
     held_heads: Mutex<BTreeMap<String, Arc<Barrier>>>,
+    /// The keys whose `HeadObject` was asked for.
+    heads: Mutex<Vec<String>>,
     /// The reads of hung and late failing keys that were asked for, and the late failing ones.
     waiting_reads: AtomicU64,
     late_reads: AtomicU64,
@@ -102,6 +104,7 @@ impl Source for Shared {
         key: &'a str,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
+            self.0.heads.lock().unwrap().push(key.to_owned());
             let held = self.0.held_heads.lock().unwrap().get(key).cloned();
             if let Some(barrier) = held {
                 barrier.wait().await;
@@ -1851,6 +1854,42 @@ async fn the_start_probes_the_named_keys_at_once() {
     let pass = tokio::time::timeout(Duration::from_secs(1), rig.pass()).await;
     assert!(pass.is_ok(), "the two later probes are held together");
     assert_eq!(flags_of_x(&rig), Some(3));
+}
+
+/// Ten named keys, the first answered and the second held: the rest are all asked while it is held, also beyond the
+/// eight that are in flight at once.
+#[tokio::test(start_paused = true)]
+async fn a_held_probe_does_not_keep_an_answered_one_in_its_place() {
+    let mut rig = rig_of(1000, 0);
+    let mut entries = String::new();
+    for i in 0..10 {
+        let key = format!("h{i}.yaml");
+        rig.files.put(
+            &key,
+            &format!("h{i}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
+        );
+        writeln!(entries, "  - key: {key}").unwrap();
+    }
+    let never = Arc::new(Barrier::new(2));
+    rig.files
+        .held_heads
+        .lock()
+        .unwrap()
+        .insert("h1.yaml".to_owned(), never);
+    rig.files.put(
+        "flagsets/x.yaml",
+        &format!("name: x\npublic: true\nflags:\n{entries}"),
+    );
+    let files = Arc::clone(&rig.files);
+    let last_asked = wait_until(
+        Duration::from_millis(1),
+        Duration::from_secs(1),
+        async || files.heads.lock().unwrap().iter().any(|k| k == "h9.yaml"),
+    );
+    tokio::select! {
+        _ = rig.pass() => panic!("the held probe ended"),
+        asked = last_asked => assert!(asked, "the tenth key waits for the held one"),
+    }
 }
 
 /// Hung reads that take all eight readers at the start: a flag set whose file got no reader is not served without it,
