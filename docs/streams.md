@@ -11,6 +11,10 @@ both off by default (`server.streams.sse.enabled: true` and `server.streams.webs
 The flag set is the one of the API key; a client without a key gets the public flag set. semaphore's deprecated
 `/ws/v1/flag/change` is not served.
 
+The SSE key is read from `X-API-Key`, the bearer token or the query `apiKey`. A stream whose key was removed ends at
+once. With `server.inProcessEvaluation` on, a WebSocket message holds the definitions of the flags, as semaphore sends
+them; with it off, names only.
+
 ## Example
 
 `relay.yaml`:

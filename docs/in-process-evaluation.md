@@ -97,3 +97,12 @@ In another terminal, set `KEY` to the key that you put in `apiKeys`, and ask for
 KEY='<your key>'
 curl -X POST -H "X-API-Key: $KEY" http://127.0.0.1:1031/v1/flag/configuration
 ```
+
+## Providers
+
+GO Feature Flag providers: the Go, JavaScript server, Java and .NET ones that evaluate in process are tested in both
+modes, in process and over the relay (`provider_tests/`). Where an answer differs in process, the suite lists it:
+`go/inprocess_test.go` (`otherAnswers`), `js-provider/provider.test.js`, `ofrep-java-tests/` (`EvaluationModesTest`)
+and `dotnet-inprocess-tests/differences.txt`. The same differences show against semaphore. The .NET provider of
+`dotnet-integration-tests/` asks over OFREP only and is tested too. The JavaScript web provider does not work with this
+relay: it reads `/v1/allflags`, which this relay does not have (it was not run).
