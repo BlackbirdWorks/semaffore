@@ -399,11 +399,9 @@ impl Reads {
                     tokio::time::timeout(time_limit, request.catch_unwind())
                         .await
                         .unwrap_or_else(|_| Ok(Err(SourceError::failed("timeout"))))
-                        .unwrap_or_else(|payload| {
-                            let panic = crate::panic_message(&*payload);
+                        .unwrap_or_else(|_| {
                             tracing::error!(
                                 object = %name,
-                                panic,
                                 "flag source: the read of an object panicked"
                             );
                             Err(SourceError::failed("the read panicked"))

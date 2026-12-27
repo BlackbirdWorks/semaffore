@@ -554,9 +554,8 @@ impl Job {
             biased;
             // told to stop, or the gate is gone
             _ = stopping.wait_for(|stop| *stop) => false,
-            checked = AssertUnwindSafe(self.check(&names)).catch_unwind() => checked.unwrap_or_else(|payload| {
-                let panic = crate::panic_message(&*payload);
-                tracing::error!(panic, "a flag source check panicked");
+            checked = AssertUnwindSafe(self.check(&names)).catch_unwind() => checked.unwrap_or_else(|_| {
+                tracing::error!("a flag source check panicked");
                 false
             }),
         };

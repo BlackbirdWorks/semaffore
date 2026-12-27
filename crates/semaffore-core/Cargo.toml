@@ -8,6 +8,7 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+aho-corasick.workspace = true
 # the percent-encoded forms of a secret, which a panic message must not carry; already in the lock file
 percent-encoding = "2"
 lru.workspace = true

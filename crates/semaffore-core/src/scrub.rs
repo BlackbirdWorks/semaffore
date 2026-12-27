@@ -5,8 +5,10 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
+use aho_corasick::AhoCorasick;
+use arc_swap::ArcSwap;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
@@ -26,7 +28,7 @@ const ENCODED: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'_')
     .remove(b'~');
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Held {
     order: BTreeMap<u64, String>,
     seen: HashMap<String, u64>,
@@ -34,15 +36,17 @@ struct Held {
 }
 
 impl Held {
-    /// A value that is registered again counts as new.
-    fn hold(&mut self, value: &str) {
+    /// A value that is registered again counts as new. Returns whether the value was not held before.
+    fn hold(&mut self, value: &str) -> bool {
         if value.len() < MIN_BYTES {
-            return;
+            return false;
         }
         let at = self.next;
         self.next = at.saturating_add(1);
         if let Some(before) = self.seen.insert(value.to_owned(), at) {
             self.order.remove(&before);
+            self.order.insert(at, value.to_owned());
+            return false;
         }
         self.order.insert(at, value.to_owned());
         if self.seen.len() > MAX_VALUES
@@ -50,29 +54,81 @@ impl Held {
         {
             self.seen.remove(&oldest);
         }
+        true
     }
 }
 
 impl Held {
     /// The value, its trimmed form and, for a value of several lines such as a PEM key, each line.
-    fn hold_whole_and_lines(&mut self, value: &str) {
-        self.hold(value);
-        self.hold(value.trim());
+    fn hold_whole_and_lines(&mut self, value: &str) -> bool {
+        let mut added = self.hold(value);
+        added |= self.hold(value.trim());
         if value.trim().contains('\n') {
             for line in value.lines().filter(|line| !line.starts_with("-----")) {
-                self.hold(line.trim());
+                added |= self.hold(line.trim());
             }
+        }
+        added
+    }
+}
+
+/// The search for every form of the values of one set, built when the set got a new value.
+#[derive(Default)]
+enum Search {
+    #[default]
+    Nothing,
+    Forms(AhoCorasick),
+    /// The forms did not fit in one search: no text can be told apart from a secret.
+    TooMany,
+}
+
+impl Search {
+    fn of(held: &Held) -> Self {
+        let patterns: Vec<String> = held.seen.keys().flat_map(|value| forms(value)).collect();
+        if patterns.is_empty() {
+            return Self::Nothing;
+        }
+        // the standard match kind, which alone reports the matches that overlap
+        AhoCorasick::new(patterns).map_or(Self::TooMany, Self::Forms)
+    }
+
+    /// Where the forms stand in `text`, those that overlap included.
+    fn find(&self, text: &str, found: &mut Vec<(usize, usize)>) {
+        match self {
+            Self::Nothing => {}
+            Self::Forms(forms) => found.extend(
+                forms
+                    .find_overlapping_iter(text)
+                    .map(|at| (at.start(), at.end())),
+            ),
+            Self::TooMany => found.push((0, text.len())),
+        }
+    }
+}
+
+/// One set of values and its search.
+#[derive(Clone, Default)]
+struct Set {
+    held: Held,
+    search: Arc<Search>,
+}
+
+impl Set {
+    /// Registers with `hold`, and builds the search again only when that added a value.
+    fn register(&mut self, hold: impl FnOnce(&mut Held) -> bool) {
+        if hold(&mut self.held) {
+            self.search = Arc::new(Search::of(&self.held));
         }
     }
 }
 
 /// Three sets with a bound each, so that what is renewed while the relay runs (issued tokens, TLS key files, the keys
 /// of the flag files) never pushes a configured password out.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Registered {
-    credentials: Held,
-    renewed: Held,
-    api_keys: Held,
+    credentials: Set,
+    renewed: Set,
+    api_keys: Set,
 }
 
 /// The secret values that no logged panic message may carry. A clone shares them.
@@ -84,7 +140,7 @@ struct Registered {
 /// assert_eq!(format!("{scrubber:?}"), "Scrubber(..)");
 /// ```
 #[derive(Clone, Default)]
-pub struct Scrubber(Arc<Mutex<Registered>>);
+pub struct Scrubber(Arc<ArcSwap<Registered>>);
 
 impl std::fmt::Debug for Scrubber {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -93,20 +149,31 @@ impl std::fmt::Debug for Scrubber {
 }
 
 impl Scrubber {
-    fn registered(&self) -> MutexGuard<'_, Registered> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Puts a new set of values in place of the current one: a reader takes no lock and sees one or the other.
+    fn register(&self, change: impl Fn(&mut Registered)) {
+        self.0.rcu(|current| {
+            let mut next = Registered::clone(current);
+            change(&mut next);
+            next
+        });
     }
 
     /// Holds a configured credential: the value, its trimmed form and, for a value of several lines such as a PEM key,
     /// each line.
     pub fn add(&self, value: &str) {
-        self.registered().credentials.hold_whole_and_lines(value);
+        self.register(|sets| {
+            sets.credentials
+                .register(|held| held.hold_whole_and_lines(value));
+        });
     }
 
     /// [`Scrubber::add`] for a credential that is replaced while the relay runs, such as an issued token or a TLS key
     /// file.
     pub fn add_renewed(&self, value: &str) {
-        self.registered().renewed.hold_whole_and_lines(value);
+        self.register(|sets| {
+            sets.renewed
+                .register(|held| held.hold_whole_and_lines(value));
+        });
     }
 
     /// [`Scrubber::add`] for the password of a URL or an address (`user:password@host`), as written and decoded. A text
@@ -123,10 +190,11 @@ impl Scrubber {
 
     /// Holds the API keys of flag sets, bounded apart from the credentials.
     pub fn add_api_keys<'a>(&self, keys: impl Iterator<Item = &'a str>) {
-        let mut held = self.registered();
-        for key in keys {
-            held.api_keys.hold(key);
-        }
+        let keys: Vec<&str> = keys.collect();
+        self.register(|sets| {
+            sets.api_keys
+                .register(|held| keys.iter().fold(false, |added, key| held.hold(key) | added));
+        });
     }
 
     /// [`resolve_secret_with`] that holds what it reads.
@@ -154,19 +222,10 @@ impl Scrubber {
     /// `text` with every held value replaced by `[redacted]`; occurrences that overlap are replaced as one.
     #[must_use]
     pub fn scrub<'a>(&self, text: &'a str) -> Cow<'a, str> {
-        // copied out, so that the search holds no lock
-        let values: Vec<String> = {
-            let held = self.registered();
-            [&held.credentials, &held.renewed, &held.api_keys]
-                .into_iter()
-                .flat_map(|set| set.seen.keys().cloned())
-                .collect()
-        };
+        let sets = self.0.load();
         let mut found = Vec::new();
-        for value in &values {
-            for form in forms(value) {
-                find_all(text, &form, &mut found);
-            }
+        for set in [&sets.credentials, &sets.renewed, &sets.api_keys] {
+            set.search.find(text, &mut found);
         }
         replace(text, found)
     }
@@ -223,17 +282,6 @@ fn message_forms(value: &str) -> [String; 8] {
         URL_SAFE.encode(value),
         URL_SAFE_NO_PAD.encode(value),
     ]
-}
-
-/// Where `needle` stands in `text`, occurrences that overlap included.
-fn find_all(text: &str, needle: &str, found: &mut Vec<(usize, usize)>) {
-    let step = needle.chars().next().map_or(1, char::len_utf8);
-    let mut from = 0_usize;
-    while let Some(at) = text.get(from..).and_then(|rest| rest.find(needle)) {
-        let start = from.saturating_add(at);
-        found.push((start, start.saturating_add(needle.len())));
-        from = start.saturating_add(step);
-    }
 }
 
 fn replace(text: &str, mut found: Vec<(usize, usize)>) -> Cow<'_, str> {

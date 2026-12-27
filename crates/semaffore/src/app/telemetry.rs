@@ -204,21 +204,23 @@ pub(super) fn report_state(telemetry: &Telemetry, registry: &Arc<Registry>, stat
     }
 }
 
-/// Makes a panic one log line with its location and its message (Go logs it too).
+/// Makes a panic one log line with its location and its thread or task, never its message.
 ///
-/// The writer of the log takes the secrets out of that line. Until there is a logger, only the location is told: there
-/// is nothing yet that could take a secret out of the message.
+/// The hook sees every panic of the process, also one of code that holds a document whose secrets are not registered.
+/// The message is logged where the panic is caught, by the callers that know their input is safe.
 pub fn log_panics() {
     std::panic::set_hook(Box::new(|panic| {
         let location = panic
             .location()
             .map_or_else(String::new, ToString::to_string);
+        let thread = std::thread::current();
+        let thread = thread.name().unwrap_or("unnamed");
         if !tracing::dispatcher::has_been_set() {
-            let _ = writeln!(io::stderr(), "panic at {location}");
+            let _ = writeln!(io::stderr(), "panic at {location} in thread {thread}");
             return;
         }
-        let panic = semaffore_core::panic_message(panic.payload());
-        tracing::error!(location = %location, panic, "panic");
+        let task = tokio::task::try_id().map(tracing::field::display);
+        tracing::error!(location = %location, thread, task, "panic");
     }));
 }
 

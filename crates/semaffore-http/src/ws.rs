@@ -20,7 +20,8 @@ use dashmap::DashMap;
 use futures_util::{FutureExt as _, Sink, SinkExt as _, Stream, StreamExt as _};
 use semaffore_config::normal_origin;
 use semaffore_core::{
-    Change, ChangeLane, Difference, EncodeError, InProcess, Registry, ToldFlag, guarded,
+    Change, ChangeLane, Difference, EncodeError, InProcess, Registry, ToldFlag,
+    guarded_logging_text,
 };
 use semaffore_stream::limiter::Slot;
 use serde::{Serialize, Serializer};
@@ -515,7 +516,7 @@ pub async fn serve_socket<S: Socket>(
             slot,
         };
         // a panic is logged, and the client leaves the broadcaster all the same
-        let ran = guarded("websocket connection", async {
+        let ran = guarded_logging_text("websocket connection", async {
             let end = connection.run(&mut notices, floor).await;
             connection.close(end).await;
         })

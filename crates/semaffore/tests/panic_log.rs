@@ -13,9 +13,11 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use semaffore::app::log_panics;
 use semaffore::logs;
-use semaffore_config::{ApiKey, LogFormat, Secret};
+use semaffore::reload::{ReloadFile, ReloadTarget, Reloader};
+use semaffore_config::{ApiKey, LogFormat, Overrides, Secret};
 use semaffore_core::{
-    FlagSetState, Registry, RuleFailureLog, Scrubber, Snapshot, Status, decode_base64, guarded_call,
+    FlagSetState, Registry, ReloadedPlaces, RuleFailureLog, Scrubber, Snapshot, Status,
+    decode_base64, guarded_call, guarded_call_logging_text,
 };
 use semaffore_http::{AppState, MainService, Settings};
 use semaffore_testhelpers::{FixedClock, LogBuffer};
@@ -43,6 +45,10 @@ const QUOTED_PASSWORD_B64: &str = "enEicXVvXHRlLXB3";
 const HEADER_PASSWORD_B64: &str = "enEtYmFzaWMtcGFzcy0zMw==";
 /// `zq5ab`, five bytes
 const SHORT_B64: &str = "enE1YWI=";
+/// `zq-new-unseen-key-44`: the key of a document that was never published
+const UNSEEN_KEY_B64: &str = "enEtbmV3LXVuc2Vlbi1rZXktNDQ=";
+/// `zq-new-admin-key-58`: the admin key of a bootstrap file that was read again
+const NEW_ADMIN_KEY_B64: &str = "enEtbmV3LWFkbWluLWtleS01OA==";
 /// `zq-recovery-pass-5`
 const HANDLER_PASSWORD_B64: &str = "enEtcmVjb3ZlcnktcGFzcy01";
 
@@ -174,6 +180,55 @@ fn cases() -> Vec<Case> {
     ]
 }
 
+/// A panic of the parse of a document whose secrets are not registered yet: the log tells the place alone. Returns
+/// whether it does, and whether any of the quoted text is in the log.
+fn unregistered(relay: &LogBuffer, quoted: &[&str]) -> (bool, bool) {
+    relay.clear();
+    let said = format!("cannot slice apiKeys: {}", quoted.join(" "));
+    let caught = guarded_call("the parse of the row", || panic!("{said}"));
+    assert_eq!(caught, None::<()>);
+    let told = relay.text();
+    (
+        told.contains("panic_log.rs:") && told.contains("the parse of the row"),
+        told.contains("apiKeys") || quoted.iter().any(|key| told.contains(&plain(key))),
+    )
+}
+
+/// A panic of the bootstrap reload, whose message quotes the new admin key: the same.
+async fn panicking_reload(relay: &LogBuffer) -> (bool, bool) {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let yaml = "version: 2\nconnections:\n  fs: {type: file, path: flags}\n\
+        flags: {sources: [{connection: fs, key: a.json}]}\n\
+        auth: {adminKeys: [{fromEnv: ADMIN}]}\n";
+    std::fs::write(file.path(), yaml).unwrap();
+    let running = semaffore_testhelpers::bootstrap(yaml).unwrap();
+    let (sources, _places) = tokio::sync::watch::channel(ReloadedPlaces::default());
+    let status = Arc::new(Status::new());
+    let mut reloader = Reloader::new(
+        ReloadFile {
+            config: Arc::from(file.path()),
+            overrides: Arc::new(Overrides::default()),
+            running: Arc::new(running),
+            var: Arc::new(|_: &str| {
+                panic!("cannot read the admin key {}", plain(NEW_ADMIN_KEY_B64))
+            }),
+        },
+        ReloadTarget {
+            sources,
+            registry: Arc::new(Registry::new()),
+            status,
+            clock: Arc::new(FixedClock(jiff::Timestamp::UNIX_EPOCH)),
+        },
+    );
+    relay.clear();
+    reloader.reload().await;
+    let told = relay.text();
+    (
+        told.contains("panic_log.rs:") && told.contains("reload"),
+        told.contains("cannot read the admin key") || told.contains(&plain(NEW_ADMIN_KEY_B64)),
+    )
+}
+
 /// The message as the line of `format` writes its field `panic`.
 fn field(format: LogFormat, message: &str) -> String {
     match format {
@@ -230,6 +285,7 @@ type Told = (
     [usize; 5],
     Vec<(&'static str, usize, usize)>,
     (bool, bool),
+    [(bool, bool); 3],
 );
 
 async fn told(format: LogFormat, scrubber: &Scrubber) -> Told {
@@ -246,19 +302,20 @@ async fn told(format: LogFormat, scrubber: &Scrubber) -> Told {
         lines("panic_log.rs:"),
         lines("a background task panicked; it goes on"),
         lines("the task of the row"),
-        // the line of the hook and the line of the task
+        // neither the line of the hook nor that of the task
         lines(&field(format, "an ordinary panic")),
     ];
 
     let mut rows = Vec::new();
     for case in cases() {
         relay.clear();
-        let caught = guarded_call("the row", || resume_unwind(Box::new(case.said.clone())));
+        let caught =
+            guarded_call_logging_text("the row", || resume_unwind(Box::new(case.said.clone())));
         assert_eq!(caught, None::<()>, "{}", case.name);
-        let caught = guarded_call("the row", || panic!("{}", case.said));
+        let caught = guarded_call_logging_text("the row", || panic!("{}", case.said));
         assert_eq!(caught, None::<()>, "{}", case.name);
         let told = relay.text();
-        // the line of the first task, and the lines of the hook and of the task of the second
+        // the line of the first task, and the lines of the hook (the place alone) and of the task of the second
         let wanted = told
             .lines()
             .filter(|line| line.contains(&field(format, &case.want)))
@@ -274,11 +331,18 @@ async fn told(format: LogFormat, scrubber: &Scrubber) -> Told {
             .contains(&field(format, "store refused [redacted]")),
         relay.text().contains(&plain(HANDLER_PASSWORD_B64)),
     );
-    (unchanged, ordinary, rows, handler)
+    let silent = [
+        // no document that holds it was ever published
+        unregistered(&relay, &[UNSEEN_KEY_B64]),
+        // a rotation: the published key and the one of the new content
+        unregistered(&relay, &[API_KEY_B64, UNSEEN_KEY_B64]),
+        panicking_reload(&relay).await,
+    ];
+    (unchanged, ordinary, rows, handler, silent)
 }
 
 #[tokio::test]
-async fn a_panic_is_logged_with_its_message_and_no_configured_secret() {
+async fn a_panic_is_logged_with_its_place_and_with_its_message_only_where_it_can_be_scrubbed() {
     log_panics();
     let scrubber = scrubber().await;
     let got = [
@@ -290,9 +354,10 @@ async fn a_panic_is_logged_with_its_message_and_no_configured_secret() {
     let want = || -> Told {
         (
             true,
-            [2, 1, 1, 1, 2],
-            cases().iter().map(|case| (case.name, 3, 3)).collect(),
+            [2, 1, 1, 1, 0],
+            cases().iter().map(|case| (case.name, 2, 3)).collect(),
             (true, false),
+            [(true, false); 3],
         )
     };
     assert_eq!(got, [want(), want()]);
