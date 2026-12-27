@@ -149,7 +149,7 @@ fn make_loader(
         BTreeMap<String, Arc<dyn Source>>,
         SegmentSetup,
     ),
-    interval: Duration,
+    (interval, start_timeout): (Duration, Duration),
     (registry, status): (&Arc<Registry>, &Arc<Status>),
     (tracer, pass_trace): (Option<&SharedTracer>, &PassTrace),
 ) -> (
@@ -166,6 +166,7 @@ fn make_loader(
         .with_clock(Arc::new(WallClock))
         .with_segments(segments)
         .with_read_bound(Arc::new(TimerWaiter), interval)
+        .with_start_timeout(start_timeout)
         .with_reload(changes);
     let (places, clock) = timed_places(loader.places(), interval);
     let places = Arc::new(places);
@@ -335,7 +336,7 @@ async fn run_logged(
     let (connections, members) = segment_followers(&parts);
     let (loader, places, clock, sources) = make_loader(
         (parts.loader, parts.sources, parts.segment_setup),
-        parts.config_sync_interval,
+        (parts.config_sync_interval, parts.start_timeout),
         (&registry, &status),
         (telemetry.tracer.as_ref(), &parts.pass_trace),
     );

@@ -312,9 +312,7 @@ impl Loader {
                 continue;
             }
             if let Some(entry) = self.sets.of_mut(&def.name, def.file.as_ref())
-                && entry.renamed
-                && (entry.carries(&def.api_keys)
-                    || !entry.committed.iter().all(|k| def.api_keys.contains(k)))
+                && !entry.committed_under(&def.api_keys)
             {
                 entry.state = None;
             }
@@ -374,6 +372,7 @@ impl Loader {
         );
         let taken = self.sets.all().filter_map(|entry| entry.taken.as_ref());
         touched.extend(taken.flatten().map(|copy| copy.id.clone()));
+        self.reads.retain_named(&touched);
         let set_files = &self.set_files;
         self.objects
             .retain_touched(&touched, |id| set_files.contains_key(id));
@@ -588,8 +587,15 @@ impl Loader {
         self.forget_cut_copy();
         self.missed = Missed::Entries;
         self.round.begin();
-        self.starting.begin(&self.status);
-        self.reads.pass_began();
+        let waits = self.start_waits();
+        self.starting.begin(&self.status, waits);
+        // a read that hangs is left early enough for the other flag sets to be served before the start ends; the
+        // `flags` block has none, and waits to the start deadline
+        let others = !self.cfg.set_sources.is_empty();
+        let start = (others && self.starting.on)
+            .then_some(self.start_timeout)
+            .flatten();
+        self.reads.pass_began(start);
         self.reached.clear();
         self.unconfirmed.clear();
         self.unread.begin();
@@ -655,6 +661,8 @@ impl Loader {
         let flags = served.values().map(|s| s.flags.len()).sum();
         let sets = served.len();
         let failed = self.failed(failures, unlisted);
+        // a refused file was asked for and answered: the pass that only refusals failed has read the block
+        self.read_once |= failed <= self.refusal_failures;
         self.publish_lane(entries, (skipped, twice), &live_sets, failures);
         PassReport {
             sets,
