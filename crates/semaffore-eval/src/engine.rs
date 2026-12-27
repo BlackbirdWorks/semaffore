@@ -352,7 +352,9 @@ impl Outcome<'_> {
 /// The variation values of a stage in their JSON form.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Values {
-    Ready(BTreeMap<String, Value>),
+    /// By the place of the variation in [`semaffore_config::Variations`], which holds the names: a map would hold each
+    /// name again and take room for eleven entries in every flag. None for a value that JSON cannot carry.
+    Ready(Box<[Option<Value>]>),
     /// A stage built for one request converts the one value it serves.
     OnDemand,
 }
@@ -391,7 +393,7 @@ pub(crate) fn json_values(flag: &Flag) -> Values {
         flag.variations()
             .into_iter()
             .flat_map(semaffore_config::Variations::iter)
-            .filter_map(|(name, value)| Some((name.to_owned(), serde_json::to_value(value).ok()?)))
+            .map(|(_, value)| serde_json::to_value(value).ok())
             .collect(),
     )
 }
@@ -433,7 +435,10 @@ impl Stage {
     #[must_use]
     pub(crate) fn value(&self, variation: &str) -> Option<Cow<'_, Value>> {
         match &self.values {
-            Values::Ready(values) => values.get(variation).map(Cow::Borrowed),
+            Values::Ready(values) => {
+                let at = self.flag.variations()?.position(variation)?;
+                values.get(at)?.as_ref().map(Cow::Borrowed)
+            }
             Values::OnDemand => self
                 .flag
                 .variations()?
