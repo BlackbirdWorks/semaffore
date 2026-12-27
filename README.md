@@ -512,9 +512,10 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   that was never served waits for every flag file it names until that file's first read has ended: by an answer, a
   failure, or the relay's own time limit (five polling intervals, 5 min at least). Until then the read was left
   running (in the start or later), could not start (every reader busy) or was cut at the start deadline (its
-  `HeadObject` too), which is no end of a read. After a read that ended without content (the object is missing or
-  empty, or any failure: denied, too large, throttled, a store error, the time limit) the file is as one whose first
-  read failed: left out of its set, read again at every pass, and no later read of it keeps the set back until one has
+  `HeadObject` too), which is no end of a read. A request that the relay's own request limit refuses is no read and
+  ends no wait. After a read that ended without content (the object is missing or empty, or any failure: denied, too
+  large, a store error, the time limit) the file is as one whose first read failed: left out of its set, read again at
+  every pass, and no later read of it keeps the set back until one has
   given content. A complete listing of its prefix that no longer names it ends the wait too. So one object that hangs
   for good delays a never served flag set, the `flags` block included, by one time limit and the wait for the next
   pass; the set is then served without it, and the file joins when a read of it answers. While the set waits, the

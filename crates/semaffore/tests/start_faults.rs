@@ -12,11 +12,12 @@ use base64::engine::general_purpose::STANDARD;
 use semaffore::app::{RunError, start_watchdog};
 use semaffore_config::Entry;
 use semaffore_core::{
-    BoxFuture, DefaultSet, Elapsed, Limit, Limited, Loader, LoaderConfig, Object, ObjectInfo,
-    PollSettings, Readiness, Registry, Schedule, SetRecord, SetSource, SnapshotCache, Source,
-    SourceError, Spread, Status, TimerWaiter, Version, Waiter, run_lanes,
+    BoxFuture, CallBound, ConnStates, DefaultSet, Elapsed, Limit, Limited, Loader, LoaderConfig,
+    Normalize, Object, ObjectInfo, PollSettings, Readiness, Registry, Schedule, SegmentSetup,
+    SetRecord, SetSource, SnapshotCache, Source, SourceError, Spread, Status, TimerWaiter, Version,
+    Waiter, run_lanes,
 };
-use semaffore_testhelpers::capture_logs;
+use semaffore_testhelpers::{ManualTicker, capture_logs};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -35,6 +36,8 @@ struct Store {
     hung: Mutex<BTreeSet<String>>,
     /// Keys that cannot be listed or read.
     broken: Mutex<BTreeSet<String>>,
+    /// Keys whose next read, and that one only, the request limit refuses.
+    limited: Mutex<BTreeSet<String>>,
     /// Keys whose read is denied.
     denied: Mutex<BTreeSet<String>>,
     /// Keys whose `HeadObject` never ends.
@@ -153,6 +156,10 @@ impl Source for Store {
 
     fn read<'a>(&'a self, key: &'a str) -> BoxFuture<'a, Result<Object, SourceError>> {
         Box::pin(async move {
+            let limited = locked(&self.limited).remove(key);
+            if limited {
+                return Err(SourceError::Throttled);
+            }
             let hung = locked(&self.hung).contains(key);
             if hung {
                 std::future::pending::<()>().await;
@@ -260,7 +267,17 @@ impl Relay {
         )
         .with_read_bound(Arc::clone(&waiter), settings.interval)
         .with_read_ahead_bytes(ahead_bytes)
-        .with_start_timeout(timeout);
+        .with_start_timeout(timeout)
+        .with_segments(SegmentSetup {
+            states: ConnStates::default(),
+            call: CallBound::default(),
+            stores: BTreeMap::new(),
+            prefixes: BTreeMap::new(),
+            clock: Arc::new(ManualTicker::default()),
+            lru: None,
+            max_id: 0,
+            normalize: Normalize::None,
+        });
         if let Some(cache) = cache {
             loader = loader.with_cache(Box::new(cache));
         }
@@ -530,8 +547,8 @@ async fn one_file_that_hangs_leaves_the_other_flag_sets_served() {
         sets: usize,
         hung: &'static str,
         timeout: Duration,
-        // the seconds the relay may be ready in: a flag set file is left at half of the start, a flag file at a
-        // quarter
+        // the seconds the relay may be ready in: a flag set file is left at half of the start, a flag file or
+        // segments file at a quarter
         ready: (u64, u64),
     }
     let cases = [
@@ -584,9 +601,24 @@ async fn one_file_that_hangs_leaves_the_other_flag_sets_served() {
             timeout: START,
             ready: (15, 16),
         },
+        Case {
+            name: "a segments file",
+            sets: 100,
+            hung: "seg/000.yaml",
+            timeout: START,
+            ready: (15, 16),
+        },
     ];
     for case in cases {
         let store = Store::with_sets(case.sets);
+        if case.hung.starts_with("seg/") {
+            let doc = "apiVersion: semaphore/v1\nkind: Segments\nsegments:\n  - {name: beta, members: [u]}\n";
+            let mut files = locked(&store.files);
+            files.insert(case.hung.to_owned(), doc.to_owned());
+            if let Some(set) = files.get_mut("sets/s000.yaml") {
+                *set = format!("{set}segments:\n  - key: {}\n", case.hung);
+            }
+        }
         store.hang(case.hung);
         let mut relay = Relay::start(Arc::<Store>::clone(&store), case.timeout);
         let read = relay.read_after().await;
@@ -764,6 +796,43 @@ async fn a_flag_set_is_served_whole_or_not_at_all() {
             );
         }
     }
+}
+
+/// A read that the request limit of the relay refuses never asked the store, so it is no end of a read: the flag set
+/// still waits for the file.
+#[tokio::test(start_paused = true)]
+async fn a_refusal_by_the_request_limit_does_not_end_the_wait_for_a_file() {
+    let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
+    let slow = Duration::from_secs(200);
+    let store = Store::with_sets(1);
+    locked(&store.files).insert("f/001.yaml".to_owned(), second.to_owned());
+    locked(&store.slow_once).insert("f/001.yaml".to_owned(), slow);
+    let block = DefaultSet {
+        sources: vec![entry("f/000.yaml"), entry("f/001.yaml")],
+        segments: Vec::new(),
+        api_keys: Vec::new(),
+        connection: String::new(),
+    };
+    let source = Arc::<Store>::clone(&store);
+    let relay = Relay::start_from(source, START, Vec::new(), Some(block));
+    // the first read runs: the deadline of the start cuts it, and the limit refuses the next one
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    locked(&store.limited).insert("f/001.yaml".to_owned());
+    let mut seen = Vec::new();
+    let mut refused = false;
+    for _ in 0..1200 {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        if !refused && locked(&store.limited).is_empty() {
+            refused = true;
+            locked(&store.slow_once).insert("f/001.yaml".to_owned(), slow);
+        }
+        let flags = relay.flags();
+        if seen.last() != Some(&flags) {
+            seen.push(flags);
+        }
+    }
+    assert!(refused);
+    assert_eq!(seen, [vec![], vec![2]]);
 }
 
 /// A flag file that was never read keeps a never served flag set back in any pass that leaves its read running, not only in one

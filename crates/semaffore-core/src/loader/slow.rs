@@ -273,7 +273,7 @@ impl Reads {
     /// A read that ended, in content or in any failure, ends it: a file that failed is then as one whose first read
     /// failed. That holds for the reads after it too: once a marked object ended without content, a later read of it
     /// that has not finished does not mark it again, so that a file that never answers delays its flag set by one time
-    /// limit only. A cut at the start deadline is no end of a read.
+    /// limit only. A cut at the start deadline is no end of a read, and a refusal of the request limit is no read at all.
     pub(super) fn note_read(&mut self, id: &ObjectId, failed: Option<&SourceError>) {
         match failed {
             Some(
@@ -288,6 +288,8 @@ impl Reads {
                 self.never_read.remove(id);
                 self.gave_none.remove(id);
             }
+            // the store was not asked: the mark stands as it is
+            Some(SourceError::Throttled) => {}
             Some(_) => self.ended_without_content(id),
         }
     }
