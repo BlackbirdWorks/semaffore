@@ -147,6 +147,8 @@ impl Loader {
             };
             match &key {
                 LaneKey::Default(_) => {
+                    // the block is served: its next pass waits as after a read
+                    self.read_once = true;
                     self.take_over(record, rebuilt);
                     // semaphore `Consumer.Seed`: the restored objects are part of the restored content, so the pass
                     // that reads the same files again changes nothing

@@ -588,8 +588,12 @@ impl Loader {
         self.round.begin();
         let waits = self.start_waits();
         self.starting.begin(&self.status, waits);
-        // a read that hangs is left early enough for the other flag sets to be served before the start ends
-        let start = self.starting.on.then_some(self.start_timeout).flatten();
+        // a read that hangs is left early enough for the other flag sets to be served before the start ends; the
+        // `flags` block has none, and waits to the start deadline
+        let others = !self.cfg.set_sources.is_empty();
+        let start = (others && self.starting.on)
+            .then_some(self.start_timeout)
+            .flatten();
         self.reads.pass_began(start);
         self.reached.clear();
         self.unconfirmed.clear();

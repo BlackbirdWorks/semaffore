@@ -727,6 +727,8 @@ struct Lacks {
     segments: bool,
     /// No flag file is readable and none is held.
     flag_file: bool,
+    /// The start went on without the read of a flag file, and none is held.
+    unread: bool,
     /// The entries that could not be listed.
     unlisted: NotListed,
 }

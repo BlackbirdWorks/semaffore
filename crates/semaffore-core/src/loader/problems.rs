@@ -1003,6 +1003,7 @@ impl Loader {
         let listing = build.lacks.unlisted;
         let unlisted = listing != NotListed::No && self.held_of(def).is_none();
         if build.lacks.segments
+            || build.lacks.unread
             || unlisted
             || (none_fresh && never_served)
             || (build.lacks.flag_file && (never_served || !had_problem))
@@ -1011,6 +1012,7 @@ impl Loader {
         }
         // semaphore keeps the whole last good version while a prefix cannot be listed, whatever the last listing named
         build.lacks.segments
+            || build.lacks.unread
             || build.lacks.flag_file
             || listing == NotListed::Prefix
             || none_fresh

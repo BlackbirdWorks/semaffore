@@ -525,6 +525,9 @@ impl Loader {
                     versions.push(Self::version_line(def, &connection, &info.key, &cached));
                     parts.push((Arc::clone(&cached.flags), Arc::clone(&cached.queries)));
                     self.record_flags((connection.clone(), info.key.clone()), cached, &mut build);
+                } else {
+                    let id = (connection.clone(), info.key.clone());
+                    build.lacks.unread |= self.reads.never_read(&id);
                 }
             }
         }

@@ -156,6 +156,8 @@ pub(super) struct Reads {
     starved: Arc<AtomicBool>,
     // the objects that were told to be slow
     told: BTreeSet<ObjectId>,
+    // left behind by a pass of the start, and the store has given no answer about them since
+    never_read: BTreeSet<ObjectId>,
 }
 
 /// What one read is asked with.
@@ -246,6 +248,32 @@ impl Reads {
         }
         self.flights.remove(id);
         false
+    }
+
+    /// Whether the start went on without `id` and nothing was read of it since. A flag set that names such a file is
+    /// not whole.
+    pub(super) fn never_read(&self, id: &ObjectId) -> bool {
+        self.never_read.contains(id)
+    }
+
+    /// The store said what `id` is: content, or that there is none. A failed read says nothing.
+    fn note_read(&mut self, id: &ObjectId, answer: &Outcome) {
+        if matches!(
+            answer,
+            Ok(_) | Err(SourceError::NotFound | SourceError::Empty)
+        ) {
+            self.never_read.remove(id);
+        }
+    }
+
+    fn tell_slow(&mut self, id: &ObjectId, bound: Duration) {
+        if self.told.insert(id.clone()) {
+            tracing::warn!(
+                object = %label(id),
+                bound = ?bound,
+                "flag source: the read of an object reached its time bound, the last good version stays"
+            );
+        }
     }
 
     /// The start of a pass.
@@ -505,6 +533,8 @@ impl Reads {
                     let bound = self.bound.as_ref().map_or(MAX_BOUND, |(_, bound)| *bound);
                     let start = self.start_bound(ask.set_file);
                     let bound = start.map_or(bound, |start| bound.min(start));
+                    self.never_read.insert(ask.id.clone());
+                    self.tell_slow(&ask.id, bound);
                     return Some((Err(SourceError::StillRunning(bound)), under_keys));
                 }
                 Err(cut) => Some(Err(cut)),
@@ -515,6 +545,9 @@ impl Reads {
         }
         if let Some(flight) = self.flights.remove(&ask.id) {
             flight.task.abort();
+        }
+        if let Some(answer) = &answer {
+            self.note_read(&ask.id, answer);
         }
         answer.map(|answer| (answer, under_keys))
     }
@@ -557,6 +590,7 @@ impl Reads {
                         self.woken.notify_one();
                     }
                     self.tell_back(&ask.id);
+                    self.never_read.remove(&ask.id);
                     // marked by what it was read under, not by who names the object now
                     return (Ok(object), flight.keyed);
                 }
@@ -585,20 +619,16 @@ impl Reads {
         let answer = match answer {
             Some(answer) => Some(answer),
             None if self.flights.get(&ask.id).is_some_and(|f| f.abandon(status)) => {
-                if self.told.insert(ask.id.clone()) {
-                    tracing::warn!(
-                        object = %label(&ask.id),
-                        bound = ?bound,
-                        "flag source: the read of an object reached its time bound, the last good version stays"
-                    );
-                }
+                self.tell_slow(&ask.id, bound);
                 return (Err(SourceError::StillRunning(bound)), under_keys);
             }
             None => self.wait_for(&ask.id, status).await,
         };
         self.flights.remove(&ask.id);
         self.tell_back(&ask.id);
-        (answer_of(answer), read_under_keys)
+        let answer = answer_of(answer);
+        self.note_read(&ask.id, &answer);
+        (answer, read_under_keys)
     }
 
     fn tell_back(&mut self, id: &ObjectId) {

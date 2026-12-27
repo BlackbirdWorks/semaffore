@@ -13,9 +13,10 @@ use semaffore::app::{RunError, start_watchdog};
 use semaffore_config::Entry;
 use semaffore_core::{
     BoxFuture, DefaultSet, Elapsed, Limit, Limited, Loader, LoaderConfig, Object, ObjectInfo,
-    PollSettings, Readiness, Registry, Schedule, SetSource, Source, SourceError, Spread, Status,
-    TimerWaiter, Version, Waiter, run_lanes,
+    PollSettings, Readiness, Registry, Schedule, SetRecord, SetSource, SnapshotCache, Source,
+    SourceError, Spread, Status, TimerWaiter, Version, Waiter, run_lanes,
 };
+use semaffore_testhelpers::capture_logs;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -38,6 +39,8 @@ struct Store {
     slow: Mutex<BTreeMap<String, Duration>>,
     /// The listings of the flag set files, with their instants.
     lists: Mutex<Vec<Instant>>,
+    /// The listings of the flag file `f/000.yaml`: a `flags` block that names it asks for it once a pass.
+    named: Mutex<usize>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -106,6 +109,10 @@ impl Store {
 impl Source for Store {
     fn list<'a>(&'a self, prefix: &'a str) -> BoxFuture<'a, Result<Vec<ObjectInfo>, SourceError>> {
         Box::pin(async move {
+            if prefix == "f/000.yaml" {
+                let mut named = locked(&self.named);
+                *named = named.saturating_add(1);
+            }
             if prefix == "sets/" {
                 locked(&self.lists).push(Instant::now());
             }
@@ -160,6 +167,23 @@ impl Source for Store {
     }
 }
 
+/// The saved flag sets of a cache directory.
+#[derive(Clone, Default)]
+struct Saved(Arc<Mutex<Vec<Arc<SetRecord>>>>);
+
+impl SnapshotCache for Saved {
+    fn restore(&mut self) -> BoxFuture<'_, Vec<Arc<SetRecord>>> {
+        Box::pin(async move { locked(&self.0).clone() })
+    }
+
+    fn save<'a>(&'a mut self, sets: &'a [Arc<SetRecord>]) -> BoxFuture<'a, bool> {
+        Box::pin(async move {
+            *locked(&self.0) = sets.to_vec();
+            true
+        })
+    }
+}
+
 /// A relay's poll loop and start watchdog over one store, on the clock of the runtime.
 struct Relay {
     registry: Arc<Registry>,
@@ -185,6 +209,15 @@ impl Relay {
         set_sources: Vec<SetSource>,
         default_set: Option<DefaultSet>,
     ) -> Self {
+        Self::start_cached(source, timeout, (set_sources, default_set), None)
+    }
+
+    fn start_cached(
+        source: Arc<dyn Source>,
+        timeout: Duration,
+        (set_sources, default_set): (Vec<SetSource>, Option<DefaultSet>),
+        cache: Option<Saved>,
+    ) -> Self {
         let (registry, status) = (Arc::new(Registry::new()), Arc::new(Status::new()));
         let cfg = LoaderConfig {
             unusable: BTreeMap::new(),
@@ -193,7 +226,7 @@ impl Relay {
         };
         let settings = PollSettings::default();
         let waiter: Arc<dyn Waiter> = Arc::new(TimerWaiter);
-        let loader = Loader::new(
+        let mut loader = Loader::new(
             cfg,
             BTreeMap::from([("s3".to_owned(), source)]),
             Arc::clone(&registry),
@@ -201,6 +234,9 @@ impl Relay {
         )
         .with_read_bound(Arc::clone(&waiter), settings.interval)
         .with_start_timeout(timeout);
+        if let Some(cache) = cache {
+            loader = loader.with_cache(Box::new(cache));
+        }
         let (stop, stopped) = watch::channel(false);
         let (signal, signalled) = watch::channel(false);
         let began = Instant::now();
@@ -248,6 +284,18 @@ impl Relay {
             .count()
     }
 
+    /// The number of flags of each flag set that serves any, in order.
+    fn flags(&self) -> Vec<usize> {
+        let registry = self.registry.load();
+        let mut flags: Vec<usize> = registry
+            .sets()
+            .map(|set| set.flags.len())
+            .filter(|flags| *flags > 0)
+            .collect();
+        flags.sort_unstable();
+        flags
+    }
+
     fn ready(&self) -> bool {
         matches!(self.status.readiness(), Readiness::Ready(_))
     }
@@ -293,6 +341,34 @@ async fn a_failed_first_read_of_the_flags_block_is_tried_again_too() {
     // the block fails no start, so what counts is that its flags come before the start would end
     tokio::time::sleep(Duration::from_secs(20)).await;
     assert_eq!((relay.served(), relay.ready()), (1, true));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_flags_block_restored_from_the_cache_is_not_tried_again_soon() {
+    let store = Store::with_sets(1);
+    let cache = Saved::default();
+    let block = || DefaultSet {
+        sources: vec![Entry {
+            connection: Some("s3".to_owned()),
+            key: Some("f/000.yaml".to_owned()),
+            prefix: None,
+        }],
+        segments: Vec::new(),
+        api_keys: Vec::new(),
+        connection: String::new(),
+    };
+    let places = || (Vec::new(), Some(block()));
+    let source = Arc::<Store>::clone(&store);
+    let first = Relay::start_cached(source, START, places(), Some(cache.clone()));
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(!locked(&cache.0).is_empty(), "nothing was saved");
+    drop(first);
+    store.down_for(Duration::from_hours(1));
+    *locked(&store.named) = 0;
+    let source = Arc::<Store>::clone(&store);
+    let relay = Relay::start_cached(source, START, places(), Some(cache));
+    tokio::time::sleep(Duration::from_secs(45)).await;
+    assert_eq!((relay.served(), *locked(&store.named)), (1, 1));
 }
 
 #[tokio::test(start_paused = true)]
@@ -483,34 +559,69 @@ async fn a_head_object_that_hangs_leaves_the_flag_sets_served() {
     }
 }
 
-/// A read that is left and then answers inside `startTimeout` is taken, with no second request.
+/// Whatever read the start leaves behind, a flag set is served whole or not at all: looked at while the slow read
+/// still runs, and after its answer.
 #[tokio::test(start_paused = true)]
-async fn a_file_that_is_only_slow_is_served_before_the_start_ends() {
+async fn a_flag_set_is_served_whole_or_not_at_all() {
     struct Case {
         name: &'static str,
         slow: &'static str,
+        takes: u64,
         block: bool,
+        // the seconds after the start, the flags of each served flag set then, and whether the relay is ready
+        looks: &'static [(u64, &'static [usize], bool)],
     }
     let cases = [
         Case {
-            name: "a flag file of the flags block",
+            name: "the flags block with two files",
             slow: "f/001.yaml",
+            takes: 35,
             block: true,
+            looks: &[(20, &[], false), (36, &[2], true)],
+        },
+        Case {
+            name: "a flag set file that names two flag files",
+            slow: "g/000.yaml",
+            takes: 35,
+            block: false,
+            looks: &[(20, &[1], true), (36, &[1, 2], true)],
+        },
+        Case {
+            name: "one of the two answers after the start",
+            slow: "g/000.yaml",
+            takes: 200,
+            block: false,
+            looks: &[
+                (20, &[1], true),
+                (70, &[1], true),
+                (190, &[1], true),
+                (201, &[1, 2], true),
+            ],
         },
         Case {
             name: "a flag set file",
             slow: "sets/s001.yaml",
+            takes: 35,
             block: false,
+            looks: &[(20, &[], false), (36, &[1, 2], true)],
         },
     ];
+    let second = "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n";
     for case in cases {
         let store = Store::with_sets(2);
         // the block merges its files, so the second one names another flag
-        locked(&store.files).insert(
-            "f/001.yaml".to_owned(),
-            "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n".to_owned(),
-        );
-        locked(&store.slow).insert(case.slow.to_owned(), Duration::from_secs(35));
+        let (file, set) = if case.block {
+            ("f/001.yaml", None)
+        } else {
+            let text = locked(&store.files).get("sets/s000.yaml").cloned();
+            let text = text.map(|text| format!("{text}  - key: g/000.yaml\n"));
+            ("g/000.yaml", text)
+        };
+        locked(&store.files).insert(file.to_owned(), second.to_owned());
+        if let Some(set) = set {
+            locked(&store.files).insert("sets/s000.yaml".to_owned(), set);
+        }
+        locked(&store.slow).insert(case.slow.to_owned(), Duration::from_secs(case.takes));
         let entry = |key: &str| Entry {
             connection: Some("s3".to_owned()),
             key: Some(key.to_owned()),
@@ -528,13 +639,30 @@ async fn a_file_that_is_only_slow_is_served_before_the_start_ends() {
         });
         let source = Arc::<Store>::clone(&store);
         let relay = Relay::start_from(source, START, places.into_iter().collect(), block);
-        tokio::time::sleep(Duration::from_secs(36)).await;
-        let flags: usize = relay
-            .registry
-            .load()
-            .sets()
-            .map(|set| set.flags.len())
-            .sum();
-        assert_eq!((flags, relay.ready()), (2, true), "{}", case.name);
+        for &(at, flags, ready) in case.looks {
+            let until = relay.began.checked_add(Duration::from_secs(at));
+            tokio::time::sleep_until(until.unwrap_or_else(Instant::now)).await;
+            assert_eq!(
+                (relay.flags(), relay.ready()),
+                (flags.to_vec(), ready),
+                "{} at {at} s",
+                case.name
+            );
+        }
     }
+}
+
+/// A read that the start leaves behind is told as any read past its bound, once.
+#[tokio::test(start_paused = true)]
+async fn a_read_left_during_the_start_is_told() {
+    let logs = capture_logs();
+    let store = Store::with_sets(2);
+    store.hang("sets/s001.yaml");
+    let mut relay = Relay::start(Arc::<Store>::clone(&store), START);
+    assert!(relay.read_after().await.is_some());
+    let told = logs
+        .text()
+        .matches("the read of an object reached its time bound")
+        .count();
+    assert_eq!(told, 1);
 }
