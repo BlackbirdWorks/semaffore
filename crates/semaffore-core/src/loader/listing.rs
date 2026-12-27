@@ -17,6 +17,10 @@ use std::collections::BTreeSet;
 use std::collections::HashMap;
 use std::sync::{Arc, PoisonError};
 
+/// The answer of one listing request: what was found, whether a page was answered, and whether the bound of the probe
+/// ended it and not the store.
+type Described = (Result<Vec<ObjectInfo>, SourceError>, bool, bool);
+
 /// What the flag sets without API keys of one pass name. semaphore `keyedOnlyOf`: an object is read under keys only when
 /// every flag set file that names it in that way, as a flag file or as a segments file, has them. A flag set file with a
 /// problem names nothing.
@@ -294,8 +298,8 @@ impl Loader {
             return Ok(found);
         }
         let request = self.request_of(connection, prefix, exact)?;
-        let answer = request.await;
-        self.take_listing(connection, prefix, exact, answer)
+        let (outcome, paged, _) = request.await;
+        self.take_listing(connection, prefix, exact, (outcome, paged))
     }
 
     /// The request of one listing, apart from the loader so that several can be held at once.
@@ -304,8 +308,7 @@ impl Loader {
         connection: &str,
         prefix: &'a str,
         exact: bool,
-    ) -> Result<impl Future<Output = (Result<Vec<ObjectInfo>, SourceError>, bool)> + 'a, SourceError>
-    {
+    ) -> Result<impl Future<Output = Described> + 'a, SourceError> {
         let source = self
             .sources
             .get(connection)
@@ -334,6 +337,7 @@ impl Loader {
                     source.list_bounded(prefix, bound).await
                 }
             };
+            let mut ran_out = false;
             let request = async {
                 let Some((waiter, wait)) = probe else {
                     return request.await;
@@ -341,10 +345,13 @@ impl Loader {
                 tokio::select! {
                     biased;
                     answer = request => answer,
-                    () = waiter.wait(wait) => (Err(SourceError::Unseen { down: false }), false),
+                    () = waiter.wait(wait) => {
+                        ran_out = true;
+                        (Err(SourceError::Unseen { down: false }), false)
+                    }
                 }
             };
-            if starting {
+            let (outcome, paged) = if starting {
                 let request = async { Ok(request.await) };
                 match cut::until_bound(&status, request).await {
                     Ok(answer) => answer,
@@ -352,7 +359,8 @@ impl Loader {
                 }
             } else {
                 request.await
-            }
+            };
+            (outcome, paged, ran_out)
         })
     }
 
@@ -370,16 +378,21 @@ impl Loader {
                 || self.reads.running(&(connection.clone(), key.clone()));
             let together = self.pass.reached.contains(connection) || hanging.contains(connection);
             if self.known(connection, key, true) {
-            } else if silent || !together {
-                let outcome = self.ask(connection, key, true).await;
+            } else if silent {
+                self.probe(connection, key, true).await;
+            } else if !together && let Ok(request) = self.request_of(connection, key, true) {
+                let (outcome, paged, ran_out) = request.await;
+                let outcome = self.take_listing(connection, key, true, (outcome, paged));
                 self.note_probe(connection, key, &outcome);
-                // taken as answered, yet no success of the connection: the key ran out its bound
-                if !silent && outcome.is_ok() && !self.pass.reached.contains(connection) {
+                if ran_out {
                     hanging.insert(connection);
                 }
             } else if let Ok(request) = self.request_of(connection, key, true) {
                 let at = requests.len();
-                requests.push(async move { (at, connection, key, request.await) });
+                requests.push(async move {
+                    let (outcome, paged, _) = request.await;
+                    (at, connection, key, (outcome, paged))
+                });
             }
         }
         let mut answers: Vec<_> = futures_util::stream::iter(requests)

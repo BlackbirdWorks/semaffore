@@ -1884,8 +1884,21 @@ async fn a_held_probe_does_not_keep_an_answered_one_in_its_place() {
 /// refused listing it shows stops the keys after it.
 #[tokio::test]
 async fn a_refused_first_key_does_not_send_the_rest_together() {
+    // refused as a read says it, and as `HeadObject` of the S3 store says it: a key it does not describe
+    for undescribed in [false, true] {
+        refused_first_key(undescribed).await;
+    }
+}
+
+#[cfg(test)]
+async fn refused_first_key(undescribed: bool) {
     let files = Arc::new(Files::default());
-    files.denied.lock().unwrap().insert("h0.yaml".to_owned());
+    let refused = if undescribed {
+        &files.unlisted
+    } else {
+        &files.denied
+    };
+    refused.lock().unwrap().insert("h0.yaml".to_owned());
     for key in ["h1.yaml", "h2.yaml"] {
         files.bare.lock().unwrap().insert(key.to_owned());
     }
