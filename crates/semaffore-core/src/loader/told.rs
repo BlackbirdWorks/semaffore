@@ -5,6 +5,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use super::ListingFailure;
 use super::problems::Telling;
 
+/// A never-read place as told: place, code and reason.
+pub(super) type UnreadPlace = (String, &'static str, String);
+
 /// A segment that a flag names and no document defines: (flag, segment).
 type Undefined = (String, String);
 
@@ -21,12 +24,30 @@ pub(super) struct Told {
     /// The problems that were told (boxed: the loader is held by value in the futures of its callers).
     pub(super) problems: Box<Telling>,
     /// The listings that failed, as last told.
-    pub(super) listing: Vec<ListingFailure>,
+    listing: Vec<ListingFailure>,
     /// The never-read places whose flag set files could not be read, as last told: place, code and reason.
-    pub(super) unread_places: Vec<(String, &'static str, String)>,
+    unread_places: Vec<UnreadPlace>,
 }
 
 impl Told {
+    /// Keep the listings that failed now; true when they are not the ones told last.
+    pub(super) fn listing_changed(&mut self, now: &[ListingFailure]) -> bool {
+        let changed = self.listing != now;
+        if changed {
+            now.clone_into(&mut self.listing);
+        }
+        changed
+    }
+
+    /// The places of `now` to tell of: all of them when they are not the ones told last, else none. They are kept.
+    pub(super) fn unread_places_changed(&mut self, now: Vec<UnreadPlace>) -> &[UnreadPlace] {
+        if self.unread_places == now {
+            return &[];
+        }
+        self.unread_places = now;
+        &self.unread_places
+    }
+
     /// `set` was told to be loaded with `version`.
     pub(super) fn note_loaded(&mut self, set: &str, version: &str) {
         self.loaded.insert(set.to_owned(), version.to_owned());

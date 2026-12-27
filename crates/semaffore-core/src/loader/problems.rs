@@ -729,7 +729,7 @@ impl Loader {
     /// Tell of the listings that failed, when they changed. A place that was never read is an error, any other a
     /// warning (semaphore `noteIncomplete`).
     pub(super) fn tell_listing_failures(&mut self) {
-        if self.pass.listing_failures != self.told.listing {
+        if self.told.listing_changed(&self.pass.listing_failures) {
             // the two lists are filled together
             for (place, (_, text)) in self.pass.unlisted.iter().zip(&self.pass.listing_failures) {
                 if self.never_read(&place.source) {
@@ -738,7 +738,6 @@ impl Loader {
                     tracing::warn!(source = %place.source, reason = place.code, detail = %text, "{NOT_LISTED}");
                 }
             }
-            self.told.listing.clone_from(&self.pass.listing_failures);
         }
         self.tell_never_read_files();
     }
@@ -765,11 +764,8 @@ impl Loader {
                 Some((source, files.code, files.reason.clone()))
             })
             .collect();
-        if unread != self.told.unread_places {
-            for (source, code, reason) in &unread {
-                tracing::error!(source = %source, reason = code, detail = %format_args!("no flag set file of the place could be read: {reason}"), "{NEVER_READ}");
-            }
-            self.told.unread_places = unread;
+        for (source, code, reason) in self.told.unread_places_changed(unread) {
+            tracing::error!(source = %source, reason = code, detail = %format_args!("no flag set file of the place could be read: {reason}"), "{NEVER_READ}");
         }
     }
 

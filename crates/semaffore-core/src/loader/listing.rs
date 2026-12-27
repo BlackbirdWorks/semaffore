@@ -546,16 +546,15 @@ impl Loader {
                     for info in objects.iter().filter(|o| require_yaml(&o.key).is_ok()) {
                         any = true;
                         let answer = self.set_file(&spec, info, failures).await;
-                        let (file, how) = (answer.file, answer.read);
                         unread = unread.or(answer.unread);
-                        any_read |= !matches!(how, SetRead::StoreFailed { .. });
+                        any_read |= !matches!(answer.read, SetRead::StoreFailed { .. });
                         found.extend(self.stand_in(
-                            file.is_none(),
+                            answer.file.is_none(),
                             &spec.connection,
                             &info.key,
                             &taken_over,
                         ));
-                        if let Some(file) = file {
+                        if let Some(file) = answer.file {
                             let read = (spec.connection.clone(), info.key.clone());
                             let named = file.name.clone().filter(|n| !n.is_empty());
                             let named = named.unwrap_or_else(|| stem(&info.key));
@@ -571,7 +570,7 @@ impl Loader {
                                 modified,
                                 label: label(&read),
                                 file: Some(read.clone()),
-                                standing: Standing::from(how),
+                                standing: Standing::from(answer.read),
                                 place: index,
                                 cached: false,
                             });
