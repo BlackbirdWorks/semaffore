@@ -501,15 +501,54 @@ once; one that comes while OpenTelemetry is stopping cuts that stop, and the wai
   `server.inProcessEvaluation` and `server.collector` every fault of reading is told at once, as semaphore tells them;
   elsewhere in the file only the first. A key holding `:` is named up to it, since a value can be written there.
 - A read of a flag file, segments file or flag set file that passes its time bound is left running, as in semaphore:
-  the last good version stays, the pass goes on and `slowReads` of `config.flagSources` in `/info` counts it. Only the
-  first pass of a place that begins before the start deadline (`startTimeout`) is different, again as in semaphore: its
-  requests are given up at the deadline and counted in no `slowReads`. A place that a reload adds after the deadline has
-  the bound from its first pass. The bound
+  the last good version stays, the pass goes on and `slowReads` of `config.flagSources` in `/info` counts it. The
+  first pass of a place that begins before the start deadline (`startTimeout`), also of one restored from `cacheDir`,
+  and each later pass before the deadline of a place that was never read are different: a request that the pass still
+  waits for at the deadline is given up and counted in no `slowReads`. A read that the pass had already left running
+  (see below) goes on and stays counted until it ends or reaches its own time limit. A place that a reload adds
+  after the deadline has the bound from its first pass. The bound
   is the polling interval, at least 5 s and at most 30 s (30 s with the default interval of 60 s), and is not a setting of
   its own. semaphore stops reading a source whose files pass 1 GiB in one pass and changes nothing of that source; this
   relay has no such limit, and at 1 GiB of answers not yet taken it only reads no further ahead of the pass.
   While 8 reads that reached their bound still run, no new read is started; the first of them that ends wakes a pass. The `HeadObject` that asks for a named key has the same bound, and the key is then read instead; semaphore
   gives that request its store timeout of 60 s.
+- A flag source or `flags` block that was never read is tried again soon: after 1 s, doubling up to an eighth of
+  `startTimeout` (10 s at most), each with jitter. semaphore waits twice the polling interval or more, so with the
+  defaults one failed first read ends its process (semaphore issue 859). These tries do not lengthen the wait after the
+  start: a source still unread then is tried as after one failed pass. Flag sets restored from `cacheDir` count as
+  read: the copy is served and the next pass comes at the usual wait. So does a `flags` block of which only refused
+  files (denied, too large, invalid) are left out.
+- In a flag set source, during the start, a read that hangs while other files of its kind answer is left running after
+  half of `startTimeout` (a flag set file) or a quarter (a flag file or segments file), or after its read bound when
+  that is shorter, so that the other flag sets are served. semaphore waits for it to the deadline and then has no time
+  left for the files that come after it. A flag set that has never been served is served whole or not at all: it waits
+  for every file it names to be read once. A flag set that is already served keeps moving: a new file whose first read
+  has not ended is left out until it reads, as semaphore leaves it out, and every other change of the set goes live. A
+  segments file of which no copy is held still keeps its flag set back, served or not, as in semaphore. A flag set
+  that was never served waits for every flag file it names until that file's first read has ended: by an answer, a
+  failure, or the relay's own time limit (five polling intervals, 5 min at least). Until then the read was left
+  running (in the start or later), could not start (every reader busy) or was cut at the start deadline (its
+  `HeadObject` too), which is no end of a read. A request that the relay's own request limit refuses is no read and
+  ends no wait. After a read that ended without content (the object is missing or empty, or any failure: denied, too
+  large, a store error, the time limit) the file is as one whose first read failed: left out of its set, read again at
+  every pass, and no later read of it keeps the set back until one has
+  given content. A complete listing of its prefix that no longer names it ends the wait too. So one object that hangs
+  for good delays a never served flag set, the `flags` block included, by one time limit and the wait for the next
+  pass; the set is then served without it, and the file joins when a read of it answers. While the set waits, the
+  relay reports ready (`/readyz` answers 200, `degraded`) and none of its flags is served. The log has one `warn` line
+  `flag source: the read of an object reached its time bound, the last good version stays`, which names the object,
+  and `flag data: a flag set file is not usable`, which names the flag set file (`the flags section of the bootstrap
+  file` for the block); `/info` lists the latter under `config.flagSources.invalid`, with the object in the reason, and
+  counts it in `invalidCount`. A flag file that was read before serves its last good content while it is slow.
+  A flag file whose first read fails outright is left out of its flag set, as in semaphore; a flag set that holds no
+  copy of a segments file it names is held back. The `HeadObject` of a named key is given up after that
+  quarter too (or the read bound), and the key is then read. The `flags` block leaves no read early and waits for each
+  to the deadline. Until a hung flag set file answers, its keys and name are not known: another file that
+  declares the same API key or name answers for it until then (a configuration error, told once both are read).
+- A served flag set with API keys that is changed to `public: true` while the read of one of its files is slow is not
+  served until that read ends; semaphore serves it without the slow file. Accepted difference: content read while a set
+  had keys is never served without a key, so after the change the set counts as never served, its files are read again
+  and it is served whole.
 - `contentChecksum` of `config.flagSources` is computed by another rule: it moves when the served content moves, and its
   value is not the one semaphore shows.
 - Whether a setting holds a URL is the verdict of the `url` library (the WHATWG rules), so a start that semaphore makes

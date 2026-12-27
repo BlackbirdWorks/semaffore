@@ -514,6 +514,7 @@ pub async fn start_watchdog(
     };
     let expired = async {
         waiter.wait(deadline).await;
+        status.elapse_start_timeout();
         // a place that was never read fails the start, and the restore may still bring its copy
         let restoring = || {
             let places = status.start_places();

@@ -415,7 +415,7 @@ impl Loader {
             serve_state(def, held, &mut before);
             self.attach_objects(&mut before);
             let own = self.sets.of(&def.name, def.file.as_ref());
-            let carried = own.is_some_and(|held| held.carries(&def.api_keys));
+            let carried = own.is_some_and(|held| !held.committed_under(&def.api_keys));
             if let Some(entry) = before.last_mut().filter(|_| carried) {
                 entry.content = Content::Carried;
             }

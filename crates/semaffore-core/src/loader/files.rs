@@ -64,6 +64,11 @@ pub(super) async fn fetch(
     Ok(object)
 }
 
+/// Whether an object read this way is a flag set file: it has the limit of one, and no keys.
+pub(super) const fn is_set_file((segments, keyed): (bool, bool), limit: u64) -> bool {
+    !keyed && !segments && limit == MAX_SET_FILE_BYTES
+}
+
 /// The saved segments files of a flag set, each with its identity.
 pub(super) fn identified(
     files: &[(ObjectId, DatedBody, Arc<SegmentsDocument>)],
@@ -94,6 +99,8 @@ impl Loader {
         if let Some(known) = self.round.answer(connection, &info.key) {
             // asked for before in this round: what failed then is not read now either
             self.unread.note(connection, Some(&known));
+            // another pass may have asked for it, with other reads
+            self.reads.note_read(&ask_id, Some(&known));
             return Some((Err(known), under_keys));
         }
         let ask = slow::Ask {
@@ -102,9 +109,11 @@ impl Loader {
             limit,
             keyed,
             under_keys,
+            set_file: is_set_file((segments, keyed), limit),
         };
         self.reads.asking(&ask.id, &self.status);
-        let (outcome, read_under_keys) = if self.starting.on {
+        // a read that an earlier pass left is not made a second time, whether it still runs or has answered since
+        let (outcome, read_under_keys) = if self.starting.on && !self.reads.left(&ask.id) {
             if let Some(answer) = self.reads.take_ahead_at_start(&ask, &self.status).await {
                 answer
             } else {
@@ -113,11 +122,13 @@ impl Loader {
                     reads.reader_free().await;
                     fetch(source.as_ref(), info, limit).await
                 };
-                (cut::until_bound(&self.status, request).await, under_keys)
+                let outcome = cut::until_bound(&self.status, request).await;
+                (outcome, under_keys)
             }
         } else {
             self.reads.read(ask, source, &self.status).await
         };
+        self.reads.note_read(&ask_id, outcome.as_ref().err());
         // the source refused: nothing more is asked of it ahead of the pass
         if matches!(outcome, Err(SourceError::Throttled)) {
             self.reads.refused();
