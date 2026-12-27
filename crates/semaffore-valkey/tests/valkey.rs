@@ -4486,6 +4486,19 @@ impl Parties {
         assert_eq!(cli_of(&self.from, &["-c", "SADD", key, member]), "1");
     }
 
+    /// Moves the key of an unfinished migration back to the source.
+    fn hand_back(&self, key: &str) {
+        // the migration is given up: the source takes the key again only when it no longer counts it as going
+        cli_of(&self.from, &["CLUSTER", "SETSLOT", &self.slot, "STABLE"]);
+        // the command and the `ASKING` it needs on the importing node go on one connection
+        let script = format!(
+            "printf 'ASKING\\nMIGRATE 127.0.0.1 {} {key} 0 60000\\n' | valkey-cli -p {}",
+            self.from.port, self.to.port
+        );
+        let out = docker(&["exec", &self.to.container, "sh", "-c", &script]);
+        assert_eq!(out.lines().collect::<Vec<_>>(), ["OK", "OK"], "{key}");
+    }
+
     /// Blocks until the key is served elsewhere.
     fn hand_over(&self, key: &str, change: Change) {
         let Self {
@@ -5480,10 +5493,7 @@ async fn a_node_request_answered_with_redirects_alone_gives_no_wrong_membership(
             let prefix = default_key("", name, semaffore_config::Layout::Keys);
             (", layout: keys", format!("{prefix}alice"))
         } else {
-            (
-                "",
-                default_key("", name, semaffore_config::Layout::Set),
-            )
+            ("", default_key("", name, semaffore_config::Layout::Set))
         };
         let stored = if at == 2 {
             from.cli(&["-c", "SET", &key, "1"])
@@ -5560,5 +5570,58 @@ async fn a_node_request_answered_with_redirects_alone_gives_no_wrong_membership(
     running.await.unwrap();
     for (atomic, segments) in &stores {
         assert_eq!(never_wrong(segments, &names, atomic).await, 0, "{atomic}");
+    }
+}
+
+/// A key that goes back to the source while its set is scanned on the target of an unfinished migration (`ASK`): the
+/// target answers the next page with an empty last one. That part of a set, or no set, is never what is read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_scan_on_the_target_of_a_migration_that_is_undone_publishes_no_part_of_a_set() {
+    // the `SSCAN` before which the key goes back: 1 asks the source, 2 is the first page on the target
+    for (tag, at) in [("back-first", 2), ("back-mid", 3)] {
+        let wire = Arc::new(Wire::default());
+        let nodes = proxied_cluster(tag, &wire).await;
+        let key = default_key("", "big", semaffore_config::Layout::Set);
+        let parties = Arc::new(Parties::of(&nodes, slot_of(&key)));
+        cli_of(
+            &parties.from,
+            &[
+                "EVAL",
+                "for i=1,5000 do redis.call('SADD',KEYS[1],'u'..i) end",
+                "1",
+                &key,
+            ],
+        );
+        let all: HashSet<String> = (1..=5000).map(|i| format!("u{i}")).collect();
+        let seeds: Vec<String> = nodes
+            .iter()
+            .map(|(_, proxy)| format!("127.0.0.1:{}", proxy.port))
+            .collect();
+        let store = connect(&seeds, "", &GlideOptions::default()).await;
+        assert!(store.wait_up(Duration::from_secs(30)).await);
+        assert_eq!(store.members(&key).await, Ok(Some(all.clone())), "{tag}");
+        let (moved, hand) = (key.clone(), Arc::clone(&parties));
+        tokio::task::spawn_blocking(move || hand.hand_over(&moved, Change::Unfinished))
+            .await
+            .unwrap();
+
+        let (moved, hand) = (key.clone(), Arc::clone(&parties));
+        let done = wire.scans.load(std::sync::atomic::Ordering::SeqCst);
+        *wire.hand_over.lock().unwrap() =
+            Some((done + at, Box::new(move || hand.hand_back(&moved))));
+        let read = store.members(&key).await;
+        assert!(
+            wire.hand_over.lock().unwrap().is_none(),
+            "{tag}: the key did not go back"
+        );
+        match read {
+            Err(_) => {}
+            Ok(set) => {
+                let held = set.map(|set| set.len());
+                assert_eq!(held, Some(all.len()), "{tag}: a part of the set was read");
+            }
+        }
+        // the next pass reads it whole
+        assert_eq!(store.members(&key).await, Ok(Some(all)), "{tag}");
     }
 }
