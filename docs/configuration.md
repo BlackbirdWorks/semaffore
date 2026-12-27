@@ -138,7 +138,7 @@ Segment members and usage counts. No flag files are read through Valkey.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `connections.<name>.addresses` | list of `host:port` | required | The endpoint. A cluster is found from it. |
-| `connections.<name>.username` | text | none | ACL user. |
+| `connections.<name>.username` | text | none | ACL user; see [the commands it needs](operations.md#valkey-permissions). |
 | `connections.<name>.password` | secret reference | none | Password; with `tls` off the start warns. A file is read again: see [rotating a Valkey password](operations.md#rotating-a-valkey-password). |
 | `connections.<name>.db` | number, 0 or more | `0` | Database; not with more than one address. |
 | `connections.<name>.tls` | mapping | off | TLS to the server. |
