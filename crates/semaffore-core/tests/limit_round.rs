@@ -14,7 +14,7 @@ use semaffore_core::{
     Round, SetSource, Source, SourceError, Status, TimerWaiter, Version, Waiter, decode_base64,
 };
 use semaffore_testhelpers::{LogCapture, ManualWaiter, capture_logs, wait_until};
-use tokio::sync::Semaphore;
+use tokio::sync::{Barrier, Semaphore};
 
 const SETS: usize = 60;
 const FLAGS: &str = "f1:\n  variations: {a: 1, b: 2}\n  defaultRule: {variation: a}\n";
@@ -47,6 +47,8 @@ struct Files {
     hung: Mutex<BTreeSet<String>>,
     /// Keys whose every read waits for a permit of its own and then fails.
     late_failing: Mutex<BTreeMap<String, Arc<Semaphore>>>,
+    /// Keys whose `HeadObject` is answered only once as many are held as the barrier takes.
+    held_heads: Mutex<BTreeMap<String, Arc<Barrier>>>,
     /// The reads of hung and late failing keys that were asked for, and the late failing ones.
     waiting_reads: AtomicU64,
     late_reads: AtomicU64,
@@ -100,6 +102,10 @@ impl Source for Shared {
         key: &'a str,
     ) -> BoxFuture<'a, (Result<Vec<ObjectInfo>, SourceError>, bool)> {
         Box::pin(async move {
+            let held = self.0.held_heads.lock().unwrap().get(key).cloned();
+            if let Some(barrier) = held {
+                barrier.wait().await;
+            }
             if self.0.unlisted.lock().unwrap().contains(key) {
                 return (Err(SourceError::Unseen { down: false }), false);
             }
@@ -1812,4 +1818,34 @@ async fn a_file_that_hangs_and_then_fails_holds_its_set_once() {
         (Some(1), 3),
         "still served, and the file asked for again"
     );
+}
+
+/// The `HeadObject` requests of the named keys are sent at once during the start, so that several that hang take one
+/// bound and not one each. The store answers none of them before it holds all three.
+#[tokio::test(start_paused = true)]
+async fn the_start_probes_the_named_keys_at_once() {
+    let mut rig = rig_of(1000, 0);
+    let bound = Arc::new(ManualWaiter::new());
+    let waiter: Arc<dyn Waiter> = Arc::<ManualWaiter>::clone(&bound);
+    rig.loader = rig
+        .loader
+        .with(|loader| loader.with_read_bound(waiter, Duration::from_secs(7)));
+    let barrier = Arc::new(Barrier::new(3));
+    for i in 0..3 {
+        let key = format!("h{i}.yaml");
+        rig.files.put(
+            &key,
+            &format!("h{i}:\n  variations: {{a: 1}}\n  defaultRule: {{variation: a}}\n"),
+        );
+        let held = Arc::clone(&barrier);
+        rig.files.held_heads.lock().unwrap().insert(key, held);
+    }
+    rig.files.put(
+        "flagsets/x.yaml",
+        "name: x\npublic: true\nflags:\n  - key: h0.yaml\n  - key: h1.yaml\n  - key: h2.yaml\n",
+    );
+    // the clock is paused: it moves only when nothing else can go on
+    let pass = tokio::time::timeout(Duration::from_secs(1), rig.pass()).await;
+    assert!(pass.is_ok(), "the three probes are held together");
+    assert_eq!(flags_of_x(&rig), Some(3));
 }

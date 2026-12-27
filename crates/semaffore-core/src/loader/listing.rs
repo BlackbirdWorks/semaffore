@@ -10,11 +10,12 @@ use crate::{
     ObjectId, lanes::Listing, lanes::Missed, report::IncompleteSource, source::MAX_OBJECT_BYTES,
     source::ObjectInfo, source::SourceError, source::Version,
 };
+use futures_util::StreamExt as _;
 use semaffore_config::Entry;
 use semaffore_config::require_yaml;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
-use std::sync::PoisonError;
+use std::sync::{Arc, PoisonError};
 
 /// What the flag sets without API keys of one pass name. semaphore `keyedOnlyOf`: an object is read under keys only when
 /// every flag set file that names it in that way, as a flag file or as a segments file, has them. A flag set file with a
@@ -292,49 +293,102 @@ impl Loader {
             self.round.keep(connection, prefix, exact, &found);
             return Ok(found);
         }
+        let request = self.request_of(connection, prefix, exact)?;
+        let answer = request.await;
+        self.take_listing(connection, prefix, exact, answer)
+    }
+
+    /// The request of one listing, apart from the loader so that several can be held at once.
+    fn request_of<'a>(
+        &self,
+        connection: &str,
+        prefix: &'a str,
+        exact: bool,
+    ) -> Result<impl Future<Output = (Result<Vec<ObjectInfo>, SourceError>, bool)> + 'a, SourceError>
+    {
         let source = self
             .sources
             .get(connection)
+            .map(Arc::clone)
             .ok_or_else(|| SourceError::failed("unknown connection"))?;
         let bound = self.bound_of(connection, prefix);
         let reached = self.pass.reached.contains(connection);
-        let request = async {
-            if exact && reached {
-                source.head_in_reached(prefix).await
-            } else if exact {
-                source.head(prefix).await
-            } else {
-                source.list_bounded(prefix, bound).await
-            }
-        };
         // the `HeadObject` of a named key does not hold the pass: the key is then read, and that read is bounded and
         // counted in `slowReads`; during the start the bound is the one of the start, as for that read. The `flags`
         // block has no other flag set to go on with, so during the start it waits to the deadline
-        let block_at_start = self.starting.on && self.cfg.set_sources.is_empty();
+        let starting = self.starting.on;
+        let block_at_start = starting && self.cfg.set_sources.is_empty();
         let probe = self.reads.bound().filter(|_| exact && !block_at_start);
         let probe = probe.map(|(waiter, wait)| {
-            let start = self.reads.start_bound(false).filter(|_| self.starting.on);
+            let start = self.reads.start_bound(false).filter(|_| starting);
             (waiter, start.map_or(wait, |start| wait.min(start)))
         });
-        let request = async {
-            let Some((waiter, wait)) = probe else {
-                return request.await;
+        let status = Arc::clone(&self.status);
+        Ok(async move {
+            let request = async {
+                if exact && reached {
+                    source.head_in_reached(prefix).await
+                } else if exact {
+                    source.head(prefix).await
+                } else {
+                    source.list_bounded(prefix, bound).await
+                }
             };
-            tokio::select! {
-                biased;
-                answer = request => answer,
-                () = waiter.wait(wait) => (Err(SourceError::Unseen { down: false }), false),
+            let request = async {
+                let Some((waiter, wait)) = probe else {
+                    return request.await;
+                };
+                tokio::select! {
+                    biased;
+                    answer = request => answer,
+                    () = waiter.wait(wait) => (Err(SourceError::Unseen { down: false }), false),
+                }
+            };
+            if starting {
+                let request = async { Ok(request.await) };
+                match cut::until_bound(&status, request).await {
+                    Ok(answer) => answer,
+                    Err(cut) => (Err(cut), false),
+                }
+            } else {
+                request.await
             }
-        };
-        let (outcome, paged) = if self.starting.on {
-            let request = async { Ok(request.await) };
-            match cut::until_bound(&self.status, request).await {
-                Ok(answer) => answer,
-                Err(cut) => (Err(cut), false),
+        })
+    }
+
+    /// The keys that the pass asks for alone, with their requests sent together, as many at once as reads run: ones
+    /// that hang then take one bound and not one each. The answers are taken in the order of the keys.
+    pub(super) async fn ask_keys(&mut self, keys: &[(String, String)]) {
+        let mut requests = Vec::with_capacity(keys.len());
+        for (connection, key) in keys {
+            let running = self.reads.running(&(connection.clone(), key.clone()));
+            if running || self.pass.unconfirmed.contains(connection) {
+                self.probe(connection, key, true).await;
+            } else if !self.known(connection, key, true)
+                && let Ok(request) = self.request_of(connection, key, true)
+            {
+                requests.push(async move { (connection, key, request.await) });
             }
-        } else {
-            request.await
-        };
+        }
+        let answers: Vec<_> = futures_util::stream::iter(requests)
+            .buffered(super::slow::MAX_RUNNING)
+            .collect()
+            .await;
+        for (connection, key, answer) in answers {
+            let outcome = self.take_listing(connection, key, true, answer);
+            self.note_probe(connection, key, &outcome);
+        }
+    }
+
+    /// What one listing answered, kept in the round.
+    fn take_listing(
+        &mut self,
+        connection: &str,
+        prefix: &str,
+        exact: bool,
+        (outcome, paged): (Result<Vec<ObjectInfo>, SourceError>, bool),
+    ) -> Result<Vec<ObjectInfo>, SourceError> {
+        let bound = self.bound_of(connection, prefix);
         if exact && matches!(outcome, Err(SourceError::StartCut)) {
             let id = (connection.to_owned(), prefix.to_owned());
             self.reads.history.read(&id, ReadEnd::Unfinished);

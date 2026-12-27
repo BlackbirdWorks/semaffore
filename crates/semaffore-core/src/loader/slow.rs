@@ -29,7 +29,7 @@ const MIN_BOUND: Duration = Duration::from_secs(5);
 const MAX_BOUND: Duration = Duration::from_secs(30);
 /// The reads of one loader that may run at once (semaphore `DefaultConcurrency`, per source as its lane): the reads
 /// that a pass starts ahead and the ones that a pass left.
-const MAX_RUNNING: usize = 8;
+pub(super) const MAX_RUNNING: usize = 8;
 /// The bytes of answers not yet taken above which no read is started ahead: the byte budget of a source for one pass
 /// (semaphore `DefaultMaxTotalBytes`).
 const MAX_AHEAD_BYTES: u64 = 1 << 30;
