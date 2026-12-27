@@ -29,6 +29,7 @@ mod offload;
 mod parsing;
 mod passes;
 mod prefetch;
+mod set_file;
 
 /// The first wait of the start retry, and its cap.
 const START_RETRY_FIRST: Duration = Duration::from_secs(1);
@@ -83,6 +84,7 @@ use semaffore_config::require_yaml;
 use semaffore_eval::Clock;
 use semaffore_eval::Queries;
 use served::Sets;
+use set_file::CachedSetFile;
 use sha1::Digest;
 use sha1::Sha1;
 use sha2::Sha256;
@@ -435,22 +437,6 @@ impl Loader {
 
 /// What stands for a flag set file that is not read again: a file, or nothing.
 struct HeldSet(Option<Arc<SetFile>>);
-
-#[derive(Debug, Clone)]
-struct CachedSetFile {
-    /// The listed version that this answers for; none after its claims were given up, so that it is read again.
-    version: Option<Version>,
-    file: Option<Arc<SetFile>>,
-    refused: Option<Version>,
-    /// The checksum of the last good content.
-    digest: Option<ContentDigest>,
-    /// The content now, when it is refused for its API keys only.
-    claims_only: Option<Arc<SetFile>>,
-    /// Refused for `apiKeys` or `public`: it claims nothing and nothing of it is served, old content included.
-    revoked: bool,
-    /// The date the read gave of the last good content.
-    modified: Option<jiff::Timestamp>,
-}
 
 /// What a build made that a later pass reads as what is served: it is kept only when the build is served.
 #[derive(Default)]

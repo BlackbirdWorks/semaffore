@@ -1,6 +1,7 @@
 //! What the places list: the flag set files and the keys their entries name, within the bounds.
 
 use super::history::ReadEnd;
+use super::set_file::CachedSetFile;
 use super::{
     Loader, Owner, SetDef, SetRead, Standing, cut, is_listed, label, modified_of, stem, unseen,
 };
@@ -466,8 +467,8 @@ impl Loader {
             return (info.version.clone(), modified_of(info));
         }
         let read = self.set_files.get(id);
-        let version = read.and_then(|c| c.version.clone());
-        let modified = read.and_then(|c| c.modified);
+        let version = read.and_then(|c| c.listed().cloned());
+        let modified = read.and_then(CachedSetFile::modified);
         (version.unwrap_or_else(|| info.version.clone()), modified)
     }
 

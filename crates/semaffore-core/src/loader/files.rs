@@ -1,7 +1,6 @@
 //! Reading the objects of a pass: the flag set files and the flag files, and what stays of the ones refused.
 
 use super::CachedFlags;
-use super::CachedSetFile;
 use super::Child;
 use super::DatedBody;
 use super::HeldSet;
@@ -24,6 +23,8 @@ use super::parsing::parse_flags;
 use super::parsing::parse_set;
 use super::problems::ProblemKind;
 use super::problems::invalid;
+use super::set_file::CachedSetFile;
+use super::set_file::Refused;
 use super::slow;
 use crate::ContentDigest;
 use crate::Parse;
@@ -215,10 +216,8 @@ impl Loader {
     /// semaphore `onUnreadable`: a version that is empty, not found or refused by the store takes the claims away, and
     /// a later read with no answer does not bring them back. The refused version is read again if it is listed again.
     pub(super) fn give_up_claims(&mut self, id: &ObjectId) {
-        if let Some(cached) = self.set_files.get_mut(id)
-            && cached.claims_only.take().is_some()
-        {
-            cached.version = None;
+        if let Some(cached) = self.set_files.get_mut(id) {
+            cached.give_up_claims();
         }
     }
 
@@ -275,8 +274,11 @@ impl Loader {
         if let Some(held) = self.unchanged_set(&id, info) {
             return held.0;
         }
-        let previous = self.set_files.get(&id).and_then(|c| c.file.clone());
-        let claimed = self.set_files.get(&id).and_then(|c| c.claims_only.clone());
+        let previous = self.set_files.get(&id).and_then(|c| c.file().cloned());
+        let claimed = self
+            .set_files
+            .get(&id)
+            .and_then(|c| c.claims_only().cloned());
         let kept = previous.is_some();
         let object = match self.fetch_set(connection, info).await? {
             Ok(object) => object,
@@ -328,15 +330,7 @@ impl Loader {
                 let file = Arc::new(file);
                 self.set_files.insert(
                     id,
-                    CachedSetFile {
-                        version: Some(object.version),
-                        file: Some(Arc::clone(&file)),
-                        claims_only: None,
-                        revoked: false,
-                        refused: None,
-                        digest: Some(digest),
-                        modified,
-                    },
+                    CachedSetFile::accepted(object.version, Arc::clone(&file), digest, modified),
                 );
                 Some(file)
             }
@@ -364,19 +358,17 @@ impl Loader {
             .get(id)
             // without a version nothing says that the file is unchanged
             .filter(|c| {
-                !late
-                    && !info.version.as_str().is_empty()
-                    && c.version.as_ref() == Some(&info.version)
+                !late && !info.version.as_str().is_empty() && c.listed() == Some(&info.version)
             })
         {
-            if let Some(claimed) = cached.claims_only.clone() {
+            if let Some(claimed) = cached.claims_only().cloned() {
                 self.set_read = SetRead::BadKeys;
                 if let Some(reason) = self.objects.refusal(id).cloned() {
                     self.note_set(id, ProblemKind::Invalid, reason, false);
                 }
                 return Some(HeldSet(Some(claimed)));
             }
-            let (file, revoked) = (cached.file.clone(), cached.revoked);
+            let (file, revoked) = (cached.file().cloned(), cached.revoked());
             let shown = self.serves_from(id);
             if self.renote_refusal(id, revoked, shown) && file.is_some() {
                 self.set_read = SetRead::Held;
@@ -420,7 +412,7 @@ impl Loader {
         let first = self
             .set_files
             .get(&id)
-            .is_none_or(|c| c.refused.as_ref() != Some(&read));
+            .is_none_or(|c| c.refused_read() != Some(&read));
         if first {
             *failures = failures.saturating_add(1);
             self.refusal_failures = self.refusal_failures.saturating_add(1);
@@ -435,8 +427,13 @@ impl Loader {
         } else if kept {
             self.set_read = SetRead::Held;
         }
-        let now = (read, claims_only.clone(), revoked);
-        self.keep_refused(id, listed, previous.clone(), now);
+        let now = Refused {
+            read,
+            last_good: previous.clone(),
+            claims_only: claims_only.clone(),
+            revoked,
+        };
+        self.keep_refused(id, listed, now);
         claims_only.or(previous)
     }
 
@@ -685,8 +682,11 @@ impl Loader {
         let file = (connection.to_owned(), key.to_owned());
         let restored = self.restored.get(&set_id(Some((connection, key)))).cloned();
         // the pass collected what was taken over before it read this file: a revocation since dropped it
-        let taken =
-            taken_over.contains(&file) && !self.set_files.get(&file).is_some_and(|c| c.revoked);
+        let taken = taken_over.contains(&file)
+            && !self
+                .set_files
+                .get(&file)
+                .is_some_and(CachedSetFile::revoked);
         if (restored.is_some() || taken)
             && let Some(problem) = self.pass.problems.get_mut(&label(&file))
         {

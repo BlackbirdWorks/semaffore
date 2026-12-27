@@ -244,7 +244,7 @@ impl Loader {
             };
             files
                 .get(id)
-                .is_some_and(|c| c.refused.is_some() || !repaired())
+                .is_some_and(|c| c.refused_read().is_some() || !repaired())
         });
         let revoked: BTreeSet<&String> = self
             .revoked_names
@@ -646,7 +646,7 @@ impl Loader {
         // as asked after discovery: an entry that fails later is no place of the pass
         self.tell_pass(unlisted);
         // a revoked file was read and has no flag set: what another owner holds for it goes too
-        let revoked = self.set_files.iter().filter(|(_, c)| c.revoked);
+        let revoked = self.set_files.iter().filter(|(_, c)| c.revoked());
         skipped.extend(revoked.map(|(id, _)| id.clone()));
         self.attach_objects(&mut entries);
         // a lane serves all it has: the gather decides the claims, over all the places

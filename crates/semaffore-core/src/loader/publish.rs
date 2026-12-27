@@ -191,7 +191,7 @@ impl Loader {
             ))
         });
         let set = def.file.as_ref().and_then(|id| {
-            let digest = self.set_files.get(id)?.digest.as_ref()?;
+            let digest = self.set_files.get(id)?.digest()?;
             Some(ServedObject::flag_set(&id.0, &id.1, digest))
         });
         flags

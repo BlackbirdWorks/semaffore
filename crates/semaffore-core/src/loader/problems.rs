@@ -1,9 +1,10 @@
 //! What is wrong with the files of a pass: the refusals, their reasons and their log lines.
 
+use super::set_file::{CachedSetFile, Refused};
 use super::{
-    CachedSetFile, Child, FileKind, Lacks, Loader, MAX_PROBLEMS, NO_SOURCE, NotListed, Owner,
-    SetDef, SetRead, build::BuildState, child_label, label, listing::MAX_PREFIX_KEYS,
-    listing::refused_entries, unusable_reason, without_files_reason,
+    Child, FileKind, Lacks, Loader, MAX_PROBLEMS, NO_SOURCE, NotListed, Owner, SetDef, SetRead,
+    build::BuildState, child_label, label, listing::MAX_PREFIX_KEYS, listing::refused_entries,
+    unusable_reason, without_files_reason,
 };
 use crate::{
     ObjectId, lanes::Listing, lanes::Missed, report::FileStates, report::IncompleteSource,
@@ -470,7 +471,7 @@ impl Loader {
         let first = self
             .set_files
             .get(&id)
-            .is_none_or(|c| c.refused.as_ref() != Some(&info.version));
+            .is_none_or(|c| c.refused_read() != Some(&info.version));
         if first {
             *failures = failures.saturating_add(1);
             self.refusal_failures = self.refusal_failures.saturating_add(1);
@@ -483,37 +484,20 @@ impl Loader {
         if kept {
             self.set_read = SetRead::Held;
         }
-        self.keep_refused(
-            id,
-            &info.version,
-            previous.clone(),
-            (info.version.clone(), None, false),
-        );
+        let now = Refused {
+            read: info.version.clone(),
+            last_good: previous.clone(),
+            claims_only: None,
+            revoked: false,
+        };
+        self.keep_refused(id, &info.version, now);
         previous
     }
 
     /// Remember that the listed flag set file was refused; the last good content and its checksum stay.
-    pub(super) fn keep_refused(
-        &mut self,
-        id: ObjectId,
-        listed: &Version,
-        file: Option<Arc<SetFile>>,
-        (refused, claims_only, revoked): (Version, Option<Arc<SetFile>>, bool),
-    ) {
-        let digest = self.set_files.get(&id).and_then(|c| c.digest.clone());
-        let modified = self.set_files.get(&id).and_then(|c| c.modified);
-        self.set_files.insert(
-            id,
-            CachedSetFile {
-                version: Some(listed.clone()),
-                file,
-                claims_only,
-                revoked,
-                refused: Some(refused),
-                digest,
-                modified,
-            },
-        );
+    pub(super) fn keep_refused(&mut self, id: ObjectId, listed: &Version, refused: Refused) {
+        let cached = CachedSetFile::refused(self.set_files.get(&id), listed.clone(), refused);
+        self.set_files.insert(id, cached);
     }
 
     pub(super) fn judge_read_error(
