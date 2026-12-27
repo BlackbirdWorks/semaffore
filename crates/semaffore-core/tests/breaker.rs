@@ -1,18 +1,18 @@
 //! The circuit breaker of a lookup segment: the rows of semaphore's `TestBreaker` (`resolver/internal/breaker`), and
 //! the breaker in front of the store of a segment.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use semaffore_core::{
-    BoxFuture, Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Class, Command,
-    ConnStates, Reply, SegmentSetup, Store, StoreError, TimerWaiter, Trace,
+    Breaker, BreakerState, BreakerTuning, CallBound, CallOutcome, Class, ConnStates, SegmentSetup,
+    Store, TimerWaiter, Trace,
 };
 use semaffore_rules::SegmentLookup;
 use semaffore_rules::SegmentState::{self, Member, NotMember};
-use semaffore_testhelpers::ManualTicker;
+use semaffore_testhelpers::{ManualTicker, SwitchStore};
 
 use BreakerState::{Closed, HalfOpen, Open};
 use CallOutcome::{Failure, Neutral, Success};
@@ -186,57 +186,6 @@ async fn of_many_tasks_at_the_half_open_moment_exactly_one_probes() {
     }
 }
 
-/// A set that holds `alice`, with a switch that makes every call fail, counting the calls.
-#[derive(Default)]
-struct Switched {
-    down: AtomicBool,
-    calls: AtomicUsize,
-    reconnects: AtomicU64,
-}
-
-impl Store for Switched {
-    fn reconnects(&self) -> u64 {
-        self.reconnects.load(Ordering::SeqCst)
-    }
-
-    fn round_trip<'a>(
-        &'a self,
-        commands: &'a [Command],
-    ) -> BoxFuture<'a, Result<Vec<Result<Reply, StoreError>>, StoreError>> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        let replies = commands
-            .iter()
-            .map(|command| {
-                Ok(match command {
-                    Command::Members { ids, .. } => {
-                        Reply::Flags(ids.iter().map(|id| id == "alice").collect())
-                    }
-                    Command::Exists { .. } => Reply::Exists(true),
-                })
-            })
-            .collect();
-        let down = self.down.load(Ordering::SeqCst);
-        Box::pin(async move {
-            if down {
-                Err(StoreError::Unavailable)
-            } else {
-                Ok(replies)
-            }
-        })
-    }
-
-    fn members<'a>(
-        &'a self,
-        _key: &'a str,
-    ) -> BoxFuture<'a, Result<Option<HashSet<String>>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-
-    fn version<'a>(&'a self, _key: &'a str) -> BoxFuture<'a, Result<Option<String>, StoreError>> {
-        Box::pin(async { Ok(None) })
-    }
-}
-
 #[tokio::test]
 async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succeeds() {
     struct Step {
@@ -290,8 +239,8 @@ async fn an_open_breaker_answers_by_on_error_without_a_call_until_a_probe_succee
     ];
     for case in cases {
         let clock = Arc::new(ManualTicker::default());
-        let store = Arc::new(Switched::default());
-        let dynamic: Arc<dyn Store> = Arc::<Switched>::clone(&store);
+        let store = Arc::new(SwitchStore::answering());
+        let dynamic: Arc<dyn Store> = Arc::<SwitchStore>::clone(&store);
         let setup = SegmentSetup {
             stores: BTreeMap::from([("c".to_owned(), dynamic)]),
             prefixes: BTreeMap::new(),
@@ -391,8 +340,8 @@ fn a_revived_breaker_probes_at_once_and_once() {
 #[tokio::test]
 async fn a_reconnect_of_the_store_lets_the_open_breaker_probe_at_once() {
     let clock = Arc::new(ManualTicker::default());
-    let store = Arc::new(Switched::default());
-    let dynamic: Arc<dyn Store> = Arc::<Switched>::clone(&store);
+    let store = Arc::new(SwitchStore::answering());
+    let dynamic: Arc<dyn Store> = Arc::<SwitchStore>::clone(&store);
     let setup = SegmentSetup {
         stores: BTreeMap::from([("c".to_owned(), dynamic)]),
         prefixes: BTreeMap::new(),
