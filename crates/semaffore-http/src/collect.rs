@@ -19,9 +19,8 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
-use arc_swap::ArcSwap;
 use axum::Extension;
 use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
@@ -107,8 +106,9 @@ impl Default for CollectLimits {
 #[derive(Debug, Default)]
 pub struct Budget {
     reading: OnceLock<Arc<Semaphore>>,
-    /// The share of each flag set that has sent a body, by its name; swapped whole when one is added.
-    sets: ArcSwap<BTreeMap<String, Arc<Semaphore>>>,
+    /// The share of each flag set that sends a body, by its name. A share with all its bytes free holds nothing: it
+    /// goes when a new name is added, so removed flag sets do not add up.
+    sets: RwLock<BTreeMap<String, Arc<Semaphore>>>,
     decoding: OnceLock<Arc<Semaphore>>,
     refused: AtomicU64,
     waited: AtomicU64,
@@ -162,18 +162,34 @@ impl Budget {
             .get_or_init(|| semaphore(limit.saturating_mul(READ_SHARES)))
     }
 
-    fn share(&self, set: &str, limit: u64) -> Arc<Semaphore> {
-        if let Some(share) = self.sets.load().get(set) {
-            return Arc::clone(share);
+    /// The shares that are held: those of the flag sets with a body in hand, and of the ones that sent a body since
+    /// the last new name.
+    ///
+    /// ```
+    /// assert_eq!(semaffore_http::Budget::default().shares(), 0);
+    /// ```
+    #[must_use]
+    pub fn shares(&self) -> usize {
+        self.sets
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .len()
+    }
+
+    /// Take `bytes` of the share of the flag set `set`, where `limit` is the largest body. The bytes are taken under
+    /// the lock: a share that is in use is never dropped, so a flag set has one share.
+    fn take_share(&self, set: &str, limit: u64, bytes: u32) -> Option<OwnedSemaphorePermit> {
+        let take = |share: &Arc<Semaphore>| Arc::clone(share).try_acquire_many_owned(bytes).ok();
+        let sets = self.sets.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(share) = sets.get(set) {
+            return take(share);
         }
+        drop(sets);
+        let mut sets = self.sets.write().unwrap_or_else(PoisonError::into_inner);
         let new = semaphore(limit);
-        self.sets.rcu(|sets| {
-            let mut sets = BTreeMap::clone(sets);
-            sets.entry(set.to_owned())
-                .or_insert_with(|| Arc::clone(&new));
-            sets
-        });
-        self.sets.load().get(set).map_or(new, Arc::clone)
+        let whole = new.available_permits();
+        sets.retain(|_, share| share.available_permits() < whole);
+        take(sets.entry(set.to_owned()).or_insert(new))
     }
 
     /// Take more for the buffer of a request of the flag set `set` that holds `held`: the first of `sizes` that fits.
@@ -194,15 +210,15 @@ impl Budget {
     }
 
     fn try_take(&self, (set, limit): (&str, u64), bytes: usize, held: &mut Option<Held>) -> bool {
-        let take = |from: Arc<Semaphore>| {
-            u32::try_from(bytes)
-                .ok()
-                .and_then(|bytes| from.try_acquire_many_owned(bytes).ok())
+        let Ok(bytes) = u32::try_from(bytes) else {
+            return false;
         };
         // both or neither: what one of the two gave is given back at once
         let both = (
-            take(self.share(set, limit)),
-            take(Arc::clone(self.reading(limit))),
+            self.take_share(set, limit, bytes),
+            Arc::clone(self.reading(limit))
+                .try_acquire_many_owned(bytes)
+                .ok(),
         );
         let (Some(set), Some(all)) = both else {
             return false;

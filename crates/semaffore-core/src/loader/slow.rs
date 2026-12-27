@@ -279,6 +279,13 @@ impl Reads {
         }
     }
 
+    /// Forget that an object was told to be slow, once no flag set names it (`named`) and no read of it is kept:
+    /// else every removed file that was slow once would be remembered for ever.
+    pub(super) fn forget_unnamed(&mut self, named: impl Fn(&ObjectId) -> bool) {
+        let flights = &self.flights;
+        self.told.retain(|id| flights.contains_key(id) || named(id));
+    }
+
     /// The start of a pass.
     pub(super) fn pass_began(&mut self, start_timeout: Option<Duration>) {
         self.start_timeout = start_timeout;

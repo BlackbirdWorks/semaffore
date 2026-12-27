@@ -10694,3 +10694,54 @@ async fn a_file_that_the_start_deadline_cuts_keeps_its_set_back() {
         .await;
     rig.stopped().await;
 }
+
+/// What was told of a slow read leaves with its file: without that the relay would remember every removed file that was
+/// slow once. So a file of the same name that comes back and reads well is not told to be read "again".
+#[tokio::test]
+async fn a_slow_file_that_is_removed_is_not_remembered() {
+    let logs = capture_logs();
+    let a = Double::new(SET, ONE);
+    let reads = Arc::new(ManualWaiter::new());
+    let rig = Rig::start_bounded(
+        &[Arc::clone(&a)],
+        &[0],
+        None,
+        None,
+        Some(Arc::clone(&reads)),
+    );
+    rig.status.bootstrapped();
+    rig.passes(1).await;
+    let set = naming("y", false, "flags", "g.yaml");
+    a.put("g.yaml", ONE);
+    a.put("sets/y.yaml", &set);
+    rig.tick_until("the flag set y", || rig.serves("y").is_some())
+        .await;
+
+    *a.slow_read.lock().unwrap_or_else(PoisonError::into_inner) = Some("g.yaml");
+    a.put("g.yaml", TWO);
+    rig.schedule.tick();
+    a.parked().await;
+    let passes = rig.status.passes();
+    reads.tick();
+    rig.passes(passes.saturating_add(1)).await;
+    assert_eq!(
+        logs.lines_with("the read of an object reached its time bound"),
+        1
+    );
+
+    a.files().remove("sets/y.yaml");
+    rig.tick_until("y left", || rig.serves("y").is_none()).await;
+    a.slow_gate.add_permits(1);
+    // the answer that no pass asks for is dropped after a few passes, and the pass after that forgets the file
+    for _ in 0..8 {
+        let passes = rig.status.passes();
+        rig.schedule.tick();
+        rig.passes(passes.saturating_add(1)).await;
+    }
+
+    a.put("sets/y.yaml", &set);
+    rig.tick_until("y is back", || rig.serves("y") == Some(2))
+        .await;
+    assert_eq!(logs.lines_with("is read again"), 0);
+    rig.stopped().await;
+}

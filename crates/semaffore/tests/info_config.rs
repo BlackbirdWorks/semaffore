@@ -1587,3 +1587,56 @@ async fn a_flag_set_that_keeps_its_last_good_state_keeps_its_definitions() {
     let member = got.state("beta", Some(&b)) == SegmentState::Member;
     assert_eq!((segments.conflicts().len(), member), (0, true));
 }
+
+/// A relay runs for a long time over a folder where flag sets come and go under new names: after 1,000 of them `/info`
+/// still names the 256 that left last and no more, so its size stops growing (semaphore `DefaultWithdrawnCap`).
+#[tokio::test]
+async fn info_stays_bounded_while_a_thousand_flag_sets_come_and_go() {
+    const ROUNDS: usize = 10;
+    const EACH: usize = 100;
+    let relay = Relay::start(Setup {
+        segments: None,
+        two: false,
+        limit: None,
+        admin: Vec::new(),
+    })
+    .await;
+    let name = |n: usize| format!("churn-{n:04}");
+    let mut sizes = Vec::new();
+    for round in 0..ROUNDS {
+        let added = round * EACH..(round + 1) * EACH;
+        for n in added.clone() {
+            let key = STANDARD.encode(format!("key-{n:04}"));
+            let text = set_file(&name(n), &key, "{key: f.yaml}");
+            write(
+                relay.dir.path(),
+                &format!("flagsets/{}.yaml", name(n)),
+                &text,
+            );
+        }
+        relay.pass().await;
+        assert_eq!(relay.status.report().sets.len(), EACH + 1, "round {round}");
+        for n in added {
+            std::fs::remove_file(relay.dir.path().join(format!("flagsets/{}.yaml", name(n))))
+                .unwrap();
+        }
+        relay.pass().await;
+        assert_eq!(relay.status.report().sets.len(), 1, "round {round}");
+        let response = reqwest::get(format!("{}/info", relay.base)).await.unwrap();
+        sizes.push(response.bytes().await.unwrap().len());
+    }
+    let config = relay.config().await;
+    let withdrawn = config["withdrawn"].as_array().unwrap();
+    assert_eq!(withdrawn.len(), 256);
+    let names: Vec<&str> = withdrawn
+        .iter()
+        .filter_map(|left| left["name"].as_str())
+        .collect();
+    let newest = name(ROUNDS * EACH - 1);
+    assert!(names.contains(&newest.as_str()), "the newest are kept");
+    assert!(!names.contains(&name(0).as_str()), "the oldest are dropped");
+    // full from the third round on: what is left to change is the digits of counts and times
+    let (third, last) = (sizes[2], sizes[ROUNDS - 1]);
+    assert!(last < third + 1024, "{sizes:?}");
+    relay.stop().await;
+}

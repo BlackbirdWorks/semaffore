@@ -2036,3 +2036,20 @@ fn heavy_event() -> String {
         entries.join(",")
     )
 }
+
+/// The share of a flag set that was removed goes: a relay whose flag sets come and go under new names keeps one share
+/// for each of those that send bodies now, not one for every name it has seen.
+#[tokio::test]
+async fn shares_of_removed_flag_sets_do_not_add_up() {
+    let key = String::from_utf8(STANDARD.decode(KEY).unwrap()).unwrap();
+    let relay = relay(None, CollectLimits::default(), Vec::new());
+    for n in 0..1000 {
+        relay.registry.store(Snapshot::new(vec![named_flag_set(
+            &format!("churn-{n}"),
+            vec![ApiKey::from(key.clone())],
+        )]));
+        let got = answer(&relay, keyed(&key, Body::from(list(&[FEATURE])))).await;
+        assert_eq!(got, (StatusCode::OK, ingested(0)), "set {n}");
+    }
+    assert_eq!(relay.budget.shares(), 1);
+}
