@@ -49,7 +49,7 @@ use crate::{
     trace::SharedTracer, trace::SpanLink,
 };
 use build::BuildState;
-use files::fetch;
+use files::{fetch, is_set_file};
 use listing::EntryAt;
 use listing::MAX_PREFIX_ENTRIES;
 use listing::MAX_PREFIX_KEYS;

@@ -64,6 +64,11 @@ pub(super) async fn fetch(
     Ok(object)
 }
 
+/// Whether an object read this way is a flag set file: it has the limit of one, and no keys.
+pub(super) const fn is_set_file((segments, keyed): (bool, bool), limit: u64) -> bool {
+    !keyed && !segments && limit == MAX_SET_FILE_BYTES
+}
+
 /// The saved segments files of a flag set, each with its identity.
 pub(super) fn identified(
     files: &[(ObjectId, DatedBody, Arc<SegmentsDocument>)],
@@ -102,11 +107,11 @@ impl Loader {
             limit,
             keyed,
             under_keys,
-            set_file: !keyed && !segments && limit == MAX_SET_FILE_BYTES,
+            set_file: is_set_file((segments, keyed), limit),
         };
         self.reads.asking(&ask.id, &self.status);
-        // a read that an earlier pass of the start left running is not made a second time
-        let (outcome, read_under_keys) = if self.starting.on && !self.reads.running(&ask.id) {
+        // a read that an earlier pass left is not made a second time, whether it still runs or has answered since
+        let (outcome, read_under_keys) = if self.starting.on && !self.reads.left(&ask.id) {
             if let Some(answer) = self.reads.take_ahead_at_start(&ask, &self.status).await {
                 answer
             } else {

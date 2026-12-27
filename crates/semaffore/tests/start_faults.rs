@@ -32,6 +32,8 @@ struct Store {
     down_until: Mutex<Option<Instant>>,
     /// Keys whose read never ends.
     hung: Mutex<BTreeSet<String>>,
+    /// Keys whose read takes this long.
+    slow: Mutex<BTreeMap<String, Duration>>,
     /// The listings of the flag set files, with their instants.
     lists: Mutex<Vec<Instant>>,
 }
@@ -132,6 +134,10 @@ impl Source for Store {
             let hung = locked(&self.hung).contains(key);
             if hung {
                 std::future::pending::<()>().await;
+            }
+            let delay = locked(&self.slow).get(key).copied();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
             }
             self.up()?;
             let text = locked(&self.files)
@@ -290,13 +296,9 @@ async fn a_source_that_never_returns_ends_the_start_at_its_deadline() {
     let relay = Relay::start(Arc::<Store>::clone(&store), START);
     let began = relay.began;
     let ended = relay.watchdog.await;
-    let message = match ended {
-        Ok(Err(error)) => error.to_string(),
-        other => format!("{other:?}"),
-    };
-    assert_eq!(
-        message,
-        "the start failed: the start timeout is over and a flag source was never read"
+    assert!(
+        matches!(ended, Ok(Err(RunError::StartTimeout))),
+        "{ended:?}"
     );
     assert_eq!(began.elapsed(), START);
 }
@@ -309,6 +311,8 @@ async fn after_the_first_read_a_failed_pass_waits_as_before() {
     store.down_for(Duration::from_hours(1));
     tokio::time::sleep(Duration::from_secs(600)).await;
     let listed = store.listed();
+    // the first read, a failed pass and the pass after it: without them there is no gap to judge
+    assert!(listed.len() >= 3, "{} listings", listed.len());
     let gaps: Vec<u64> = listed
         .windows(2)
         .filter_map(|pair| match pair {
@@ -367,8 +371,9 @@ async fn one_file_that_hangs_leaves_the_other_flag_sets_served() {
         sets: usize,
         hung: &'static str,
         timeout: Duration,
-        // the latest the relay may be ready
-        ready_by: Duration,
+        // the seconds the relay may be ready in: a flag set file is left at half of the start, a flag file at a
+        // quarter
+        ready: (u64, u64),
     }
     let cases = [
         Case {
@@ -376,35 +381,49 @@ async fn one_file_that_hangs_leaves_the_other_flag_sets_served() {
             sets: 100,
             hung: "sets/s000.yaml",
             timeout: START,
-            ready_by: Duration::from_secs(31),
+            ready: (30, 31),
+        },
+        Case {
+            name: "the last flag set file",
+            sets: 100,
+            hung: "sets/s099.yaml",
+            timeout: START,
+            ready: (30, 31),
+        },
+        Case {
+            name: "the second of two flag set files",
+            sets: 2,
+            hung: "sets/s001.yaml",
+            timeout: START,
+            ready: (30, 31),
         },
         Case {
             name: "a flag set file in the middle, a short start",
             sets: 100,
             hung: "sets/s050.yaml",
             timeout: Duration::from_secs(10),
-            ready_by: Duration::from_secs(6),
+            ready: (5, 6),
         },
         Case {
             name: "400 flag sets, one slow flag set file",
             sets: 400,
             hung: "sets/s007.yaml",
             timeout: START,
-            ready_by: Duration::from_secs(31),
+            ready: (30, 31),
         },
         Case {
             name: "a flag file",
             sets: 100,
             hung: "f/000.yaml",
             timeout: START,
-            ready_by: Duration::from_secs(16),
+            ready: (15, 16),
         },
         Case {
             name: "a flag file that is not the first",
             sets: 100,
             hung: "f/099.yaml",
             timeout: START,
-            ready_by: Duration::from_secs(16),
+            ready: (15, 16),
         },
     ];
     for case in cases {
@@ -427,9 +446,68 @@ async fn one_file_that_hangs_leaves_the_other_flag_sets_served() {
             case.name
         );
         assert!(
-            read.is_some_and(|after| after <= case.ready_by),
+            read.is_some_and(|after| {
+                let (from, to) = case.ready;
+                (Duration::from_secs(from)..=Duration::from_secs(to)).contains(&after)
+            }),
             "{}: {read:?}",
             case.name
         );
+    }
+}
+
+/// A read that is left and then answers inside `startTimeout` is taken, with no second request.
+#[tokio::test(start_paused = true)]
+async fn a_file_that_is_only_slow_is_served_before_the_start_ends() {
+    struct Case {
+        name: &'static str,
+        slow: &'static str,
+        block: bool,
+    }
+    let cases = [
+        Case {
+            name: "a flag file of the flags block",
+            slow: "f/001.yaml",
+            block: true,
+        },
+        Case {
+            name: "a flag set file",
+            slow: "sets/s001.yaml",
+            block: false,
+        },
+    ];
+    for case in cases {
+        let store = Store::with_sets(2);
+        // the block merges its files, so the second one names another flag
+        locked(&store.files).insert(
+            "f/001.yaml".to_owned(),
+            "two:\n  variations: {a: 1}\n  defaultRule: {name: d, variation: a}\n".to_owned(),
+        );
+        locked(&store.slow).insert(case.slow.to_owned(), Duration::from_secs(35));
+        let entry = |key: &str| Entry {
+            connection: Some("s3".to_owned()),
+            key: Some(key.to_owned()),
+            prefix: None,
+        };
+        let block = case.block.then(|| DefaultSet {
+            sources: vec![entry("f/000.yaml"), entry("f/001.yaml")],
+            segments: Vec::new(),
+            api_keys: Vec::new(),
+            connection: String::new(),
+        });
+        let places = (!case.block).then(|| SetSource {
+            connection: "s3".to_owned(),
+            prefix: "sets/".to_owned(),
+        });
+        let source = Arc::<Store>::clone(&store);
+        let relay = Relay::start_from(source, START, places.into_iter().collect(), block);
+        tokio::time::sleep(Duration::from_secs(36)).await;
+        let flags: usize = relay
+            .registry
+            .load()
+            .sets()
+            .map(|set| set.flags.len())
+            .sum();
+        assert_eq!((flags, relay.ready()), (2, true), "{}", case.name);
     }
 }

@@ -195,10 +195,19 @@ impl Reads {
         self.bound.clone()
     }
 
+    /// The read of `id` that an earlier pass left, running or ended.
+    fn left_flight(&self, id: &ObjectId) -> Option<&Flight> {
+        self.flights.get(id).filter(|flight| !flight.ahead)
+    }
+
+    /// Whether a pass left a read of `id` and none took its answer yet.
+    pub(super) fn left(&self, id: &ObjectId) -> bool {
+        self.left_flight(id).is_some()
+    }
+
     /// Whether a read of `id` that an earlier pass left still runs.
     pub(super) fn running(&self, id: &ObjectId) -> bool {
-        let left = self.flights.get(id).filter(|flight| !flight.ahead);
-        left.is_some_and(|flight| !flight.ended())
+        self.left_flight(id).is_some_and(|flight| !flight.ended())
     }
 
     /// The same bound for another loader.
@@ -415,7 +424,7 @@ impl Reads {
                 limit: want.limit,
                 keyed: want.keyed,
                 under_keys: want.under_keys,
-                set_file: false,
+                set_file: want.set_file,
             };
             self.start(&ask, Arc::clone(&want.source), status);
             if let Some(flight) = self.flights.get_mut(&id) {

@@ -4620,6 +4620,10 @@ async fn both_relays_keep_the_same_after_a_key_change_that_loses_a_claim() {
         }
     }
     let [go, semaffore] = answers;
-    eprintln!("go: {go:?}");
-    assert_eq!(semaffore, go);
+    // no key answers once its winner is gone: neither relay keeps the content of the key that was given up
+    let want: Vec<_> = ["k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8"]
+        .map(|key| (key, (401, None)))
+        .into();
+    assert_eq!(go, want, "semaphore");
+    assert_eq!(semaffore, want, "semaffore");
 }
