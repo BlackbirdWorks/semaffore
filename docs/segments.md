@@ -31,6 +31,42 @@ segments:
   `config.segmentBindings.lookups` (`connection`, `name`, `entries`), the answers in the cache of each lookup segment,
   a shared cache told once; an expired answer counts until it is asked for again or evicted.
 
+## Sizing the answer cache
+
+A lookup segment keeps answers in a cache so that Valkey is not asked for every evaluation. `maxEntries` is the number
+of cached answers of **one segment**: with twelve lookup segments, the default of 10,000 allows 120,000 entries. Set it
+for all segments in `segments.lru` of the [configuration](configuration.md#segments), or for one in the segments file:
+
+```yaml
+segments:
+  - {name: staff, connection: main, mode: lookup, lru: {maxEntries: 200000}}
+```
+
+- **Memory:** about 104 bytes per entry (ids of up to 9 bytes; longer ids cost more).
+- **Upper bound:** more entries than the distinct ids the segment is asked about within `ttl` (30 s by default;
+  `negativeTtl`, 5 s, for a non-member) do not help, because answers expire.
+- **Whole sets:** when the set has no more members than `maxEntries`, the relay holds it in memory and asks Valkey
+  nothing for that segment on a request. This is the `hold` key of the segment's own `lru` (default `true`, set layout
+  only). It costs about 90 bytes per member, and the whole set is read again every `negativeTtl` or half of `ttl`,
+  whichever is shorter (5 s by default), by each relay.
+
+One measurement, with twelve lookup segments of 300,000 to 1,000,000 members, one lookup per request, and 20% of the
+ids getting 80% of the requests (a 24-core Linux machine with everything on it, one run):
+
+| `maxEntries` | load | hit rate | Valkey round trips per request | CPU per request |
+|---|---|---|---|---|
+| 10,000 (default) | unbounded | 41.5% | 0.585 | 64 us |
+| 200,000 | unbounded | 54.3% | 0.457 | 60 us |
+| 1,100,000 (every set held) | unbounded | 100% | 0 | 38 us |
+| 10,000 | 20,000 req/s | 38.2% | 0.618 | 110 us |
+| 200,000 | 20,000 req/s | 40.9% | 0.591 | 108 us |
+| 1,100,000 (every set held) | 20,000 req/s | 100% | 0 | 83 us |
+
+The cache of 200,000 entries was already at the limit that the lifetimes allow, so a longer `ttl` or a held set are the
+only ways past it. Resident memory in the unbounded runs was 352 MiB, 541 MiB and 753 MiB.
+
+The default stays at 10,000, the same as semaphore's.
+
 ## What the segment writer records
 
 The segment writer of semaphore's Go SDK keeps a metadata hash beside each set: `version`, `updatedAt`, `members`,
