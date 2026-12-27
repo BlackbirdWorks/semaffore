@@ -1,7 +1,7 @@
 //! Connections that have not sent a request: how long an HTTP/2 one is held, and what a stop does with a cleartext one.
 //!
-//! Connect and handshake run on the real clock; then the clock is paused, so the limits pass without a wait and the
-//! times seen are those of the relay's timers.
+//! The clock is paused, so the limits pass without a wait and the times seen are those of the relay's timers. Where a
+//! time is measured from before the connection, the clock is also held until the client has sent what it sends.
 
 #[cfg(test)]
 mod rows {
@@ -18,7 +18,7 @@ mod rows {
         CertSource, Connections, Counted, Identity, ListenLimits, TlsListener, TlsSettings,
         serve_any,
     };
-    use semaffore_testhelpers::{ManualWaiter, wait_until};
+    use semaffore_testhelpers::{ManualWaiter, scaled, wait_until};
     use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::oneshot;
@@ -31,6 +31,8 @@ mod rows {
     /// Far past every limit of the listener: the paused clock would reach it only if the listener held on.
     const NEVER: Duration = Duration::from_secs(3600);
     const SECOND: Duration = Duration::from_secs(1);
+    /// The bound of a wait for the relay against a hang, on the real clock.
+    const GUARD: Duration = Duration::from_secs(60);
 
     trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
     impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
@@ -132,14 +134,34 @@ mod rows {
         (kind, flags)
     }
 
-    /// Reads until the relay closes, however it closes.
+    /// Holds a paused clock where it is until the answer is dropped: tokio does not move it on by itself while a
+    /// blocking task runs.
+    fn hold_clock() -> std::sync::mpsc::Sender<()> {
+        let (hold, waiting) = std::sync::mpsc::channel::<()>();
+        drop(tokio::task::spawn_blocking(move || waiting.recv()));
+        hold
+    }
+
+    /// Reads until the relay closes, however it closes. The guard against a hang is a thread and no timer of tokio: a
+    /// paused clock moves on to the next timer whenever the runtime is idle, so also to that one, before the relay has
+    /// armed its own or before its close has arrived.
     async fn closed(client: &mut Box<dyn Io>) {
+        let (ended, running) = std::sync::mpsc::channel::<()>();
+        let (late, overdue) = oneshot::channel::<()>();
+        std::thread::spawn(move || {
+            if running.recv_timeout(scaled(GUARD))
+                == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
+                let _ = late.send(());
+            }
+        });
         let mut rest = Vec::new();
-        let read = tokio::time::timeout(NEVER, client.read_to_end(&mut rest))
-            .await
-            .expect("the relay closes the connection");
-        // a reset, or an end of TLS without its notice, is a close too
-        drop(read);
+        tokio::select! {
+            // a reset, or an end of TLS without its notice, is a close too
+            read = client.read_to_end(&mut rest) => drop(read),
+            Ok(()) = overdue => panic!("the relay does not close the connection"),
+        }
+        drop(ended);
     }
 
     #[tokio::test]
@@ -152,17 +174,19 @@ mod rows {
             ("half a preface", half, header),
             ("preface without SETTINGS", PREFACE, Duration::from_secs(2)),
         ];
+        tokio::time::pause();
         for tls in [true, false] {
             for (name, sent, limit) in cases {
+                // all the client does takes no time: what is seen as held is what a timer of the relay measured
+                let clock = hold_clock();
                 let relay = start(tls).await;
                 let begun = Instant::now();
                 let mut client = relay.connect().await;
                 client.write_all(sent).await.expect("send");
                 client.flush().await.expect("flush");
-                tokio::time::pause();
+                drop(clock);
                 closed(&mut client).await;
                 let held = begun.elapsed();
-                tokio::time::resume();
                 assert!(
                     held >= limit && held < limit + SECOND,
                     "{name}, tls {tls}: held {held:?}"

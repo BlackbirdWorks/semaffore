@@ -1393,7 +1393,11 @@ mod rows {
     #[tokio::test]
     async fn a_tls_stream_whose_client_reads_slowly_is_not_cut() {
         let mut stream = unread_stream().await;
+        // the sockets are real: a clock that moves on by itself does so while bytes are on their way, past the limit of
+        // the write that waits for them. It moves only where this test moves it, held by a blocking task
         tokio::time::pause();
+        let (clock, held) = std::sync::mpsc::channel::<()>();
+        drop(tokio::task::spawn_blocking(move || held.recv()));
         let began = tokio::time::Instant::now();
         // each part has a limit of its own, so none is larger than what the client takes within one
         for _ in 0..64 {
@@ -1401,7 +1405,7 @@ mod rows {
             stream.parts.send(part).await.expect("open");
         }
         for _ in 0..8 {
-            tokio::time::sleep(Duration::from_secs(4)).await;
+            tokio::time::advance(Duration::from_secs(4)).await;
             let mut taken = 0_usize;
             while taken < 1 << 16 {
                 let part = tokio::select! {
@@ -1420,6 +1424,7 @@ mod rows {
             stream.cut.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
         );
+        drop(clock);
     }
 
     /// A listener of one stream over HTTP/1.1 whose sockets hold little, with a limit of one write too long to end it.

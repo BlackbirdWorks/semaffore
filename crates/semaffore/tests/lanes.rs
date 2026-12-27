@@ -229,6 +229,9 @@ impl Double {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .recv_timeout(scaled(GUARD));
+            // told to panic while it was held: the pass it is in fails once it is let go
+            let panics = self.panics.load(Ordering::SeqCst);
+            assert!(!panics, "the store panicked");
         }
         if self.hang.load(Ordering::SeqCst) {
             let _held = self
@@ -4103,25 +4106,22 @@ async fn a_failed_pass_after_a_commit_hands_on_what_was_served() {
     doubles[1].put("f.yaml", TWO);
     rig.tick_until("the newer content is served", || rig.serves("z") == Some(2))
         .await;
-    // the later place hangs inside its next pass, and a winner claims the name meanwhile
-    doubles[1].hang.store(true, Ordering::SeqCst);
-    loop {
-        let before = rig.status.passes();
-        rig.schedule.tick();
-        tokio::select! {
-            () = doubles[1].parked() => break,
-            () = rig.passes(before.saturating_add(1)) => {}
-        }
-    }
+    // the later place is held inside its next pass, and a winner claims the name meanwhile
+    rig.hold_pass(&doubles[1]).await;
     doubles[0].put(
         "sets/x.yaml",
         &format!("{}#\n", keyed("z").replace("f.yaml", "w.yaml")),
     );
     rig.tick_until("the later place loses", || rig.serves("z") == Some(3))
         .await;
-    let before = rig.status.passes();
-    rig.bound.tick();
-    rig.passes(before.saturating_add(1)).await;
+    // the held pass fails: released into a panic, so no tick of the bound that both places share is needed
+    doubles[1].block.store(false, Ordering::SeqCst);
+    doubles[1].panics.store(true, Ordering::SeqCst);
+    rig.end_pass(&doubles[1]).await;
+    doubles[1].panics.store(false, Ordering::SeqCst);
+    // the new place hangs in its first listing
+    doubles[1].hang.store(true, Ordering::SeqCst);
+    let held = *doubles[1].parked.borrow();
     // a new place for the second source, which never reads it
     rig.sources.send_replace(vec![
         SetSource {
@@ -4134,7 +4134,7 @@ async fn a_failed_pass_after_a_commit_hands_on_what_was_served() {
         },
     ]);
     let mut parked = doubles[1].parked.subscribe();
-    let taken_over = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n >= 2))
+    let taken_over = tokio::time::timeout(scaled(GUARD), parked.wait_for(|n| *n > held))
         .await
         .is_ok_and(|waited| waited.is_ok());
     assert!(taken_over, "the new place reads");
@@ -7191,22 +7191,27 @@ fn seen_272(rig: &Rig) -> Seen272 {
 }
 
 /// Tick until `double` was listed `count` times: a tick releases the wait of whichever lane took it, so it is given
-/// again while another lane only ended a pass.
+/// again until then. Not waited for by a count of passes: a pass that fails again after one that failed is not counted,
+/// and a tick of the bound that was left over fails a pass.
 async fn listed_by_ticks(rig: &Rig, double: &Double, count: u64) {
-    let reached = tokio::time::timeout(scaled(GUARD), async {
-        while double.lists() < count {
-            let before = rig.status.passes();
-            let mut lists = double.lists.subscribe();
-            let mut passes = rig.status.subscribe();
-            rig.schedule.tick();
-            tokio::select! {
-                _ = lists.wait_for(|n| *n >= count) => {}
-                _ = passes.wait_for(|n| *n > before) => {}
-            }
+    rig.ticks_until("the count was not reached", || double.lists() >= count)
+        .await;
+}
+
+/// Abandon the read of `double` that hangs, and give ticks until it is listed again. One waiter measures the passes
+/// of every lane, so a tick of it goes to the pass of a source beside the block when that one is still running: it is
+/// given again until the lane of `double` has moved, and the ticks that no pass took are then taken back.
+async fn abandon_the_hung_read(rig: &Rig, double: &Double) {
+    let next = double.lists().saturating_add(1);
+    rig.ticks_until("the hung read was not abandoned", || {
+        let listed = double.lists() >= next;
+        if !listed {
+            rig.bound.tick();
         }
+        listed
     })
     .await;
-    assert!(reached.is_ok(), "the count was not reached");
+    rig.bound.withdraw();
 }
 
 /// Let the lane of `double` read it and merge what it read: the lane is past that once it starts the read after.
@@ -7224,9 +7229,8 @@ async fn late_outcome(rig: &Rig, a: &Double, first: Read) {
         Read::Abandoned | Read::Hangs => {
             let next = a.lists().saturating_add(1);
             listed_by_ticks(rig, a, next).await;
-            rig.bound.tick();
             // the read after the abandoned one hangs too: the lane is past the merge of that one
-            listed_by_ticks(rig, a, next.saturating_add(1)).await;
+            abandon_the_hung_read(rig, a).await;
             // a listing is counted before it looks whether it hangs: cleared in between, it would end, and the tick
             // that is to abandon it would be left to abandon a later read that works
             let mut held = a.held_lists.subscribe();
@@ -7283,6 +7287,8 @@ async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> 
     match first {
         Read::Answers | Read::Fails | Read::Panics => rig.passes(others.saturating_add(1)).await,
         Read::Abandoned => {
+            // the source beside the block has ended its pass, so the tick can only go to the block
+            rig.passes(others).await;
             rig.bound.tick();
             rig.passes(others.saturating_add(1)).await;
         }
@@ -7307,18 +7313,16 @@ async fn run_history(restored: bool, beside: bool, first: Read) -> Vec<Seen272> 
         fault.store(false, Ordering::SeqCst);
     }
     if matches!(first, Read::Abandoned | Read::Hangs) {
-        rig.bound.tick();
+        abandon_the_hung_read(&rig, &a).await;
     }
-    if beside {
-        // a tick releases whichever lane waits: tick until the block has had its read and it is merged
-        let status = Arc::clone(&rig.status);
-        rig.tick_until("the read of the block is merged", || {
-            status.readiness() == Readiness::Ready("serving")
-        })
-        .await;
-    } else {
-        read_again(&rig, &a).await;
-    }
+    // a tick releases whichever lane waits: tick until the block has had a further read and it is merged. A tick of the
+    // bound that a source beside the block gave back late may still fail that read, so the ticks go on until one works
+    read_again(&rig, &a).await;
+    let status = Arc::clone(&rig.status);
+    rig.ticks_until("the read of the block is merged", || {
+        status.readiness() == Readiness::Ready("serving")
+    })
+    .await;
     seen.push(seen_272(&rig));
 
     let mut passes = rig.status.subscribe();
@@ -7357,9 +7361,8 @@ async fn every_state_of_the_flags_block_is_as_semaphore_has_it() {
         "after a read that works",
         "after the block is removed",
     ];
-    let mut rows = tokio::task::JoinSet::new();
-    for history in histories() {
-        rows.spawn(async move {
+    // side by side in this task: a row that waits by polling is not `Send`
+    let rows = histories().into_iter().map(|history| async move {
             let History {
                 restored,
                 beside,
@@ -7377,9 +7380,12 @@ async fn every_state_of_the_flags_block_is_as_semaphore_has_it() {
                     )
                 })
                 .collect::<Vec<_>>()
-        });
-    }
-    let mut wrong: Vec<String> = rows.join_all().await.into_iter().flatten().collect();
+    });
+    let mut wrong: Vec<String> = futures_util::future::join_all(rows)
+        .await
+        .into_iter()
+        .flatten()
+        .collect();
     wrong.sort();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }

@@ -639,6 +639,11 @@ impl ManualWaiter {
         self.permits.add_permits(1);
     }
 
+    /// Take back the ticks that no wait has taken, so that none of them lets a later wait resolve.
+    pub fn withdraw(&self) {
+        self.permits.forget_permits(usize::MAX);
+    }
+
     /// The delay of every wait that was asked for, in order.
     #[must_use]
     pub fn delays(&self) -> Vec<Duration> {
