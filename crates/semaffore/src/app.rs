@@ -34,8 +34,8 @@ mod shutdown;
 mod tasks;
 mod telemetry;
 
-pub use listeners::join_listeners;
 use listeners::{Listeners, bind_all, limits, serve_listeners};
+pub use listeners::{join_listeners, listen_queue};
 pub use shutdown::{
     Bounds, Held, RUNTIME_SHUTDOWN, TELEMETRY_BOUND, cut_by_hard_stop, drain_delay, end_run,
     join_bounded, start_watchdog, stop_tasks, tell_bounds,

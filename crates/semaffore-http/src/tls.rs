@@ -22,15 +22,15 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use jiff::{SignedDuration, Timestamp};
 use rustls::crypto::aws_lc_rs::sign::any_supported_type;
-use rustls::crypto::aws_lc_rs::{cipher_suite, default_provider, kx_group};
+use rustls::crypto::aws_lc_rs::{Ticketer, cipher_suite, default_provider, kx_group};
 use rustls::crypto::{CryptoProvider, SupportedKxGroup};
 use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
-use rustls::server::{ClientHello, ResolvesServerCert, ServerSessionMemoryCache};
+use rustls::server::{ClientHello, NoServerSessionStorage, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
 use rustls::version::{TLS12, TLS13};
 use rustls::{ServerConfig, SupportedCipherSuite, SupportedProtocolVersion};
-use semaffore_core::Waiter;
+use semaffore_core::{Waiter, guarded, pause};
 use semaffore_eval::Clock;
 use serde::Serialize;
 
@@ -370,9 +370,6 @@ const HYBRID_GROUPS: [&dyn SupportedKxGroup; 3] = [
 const CLASSICAL_GROUPS: [&dyn SupportedKxGroup; 3] =
     [kx_group::SECP384R1, kx_group::X25519, kx_group::SECP256R1];
 
-/// How many sessions a listener keeps for resumption (the default of rustls).
-const SESSIONS: usize = 256;
-
 struct Resolver(Arc<ArcSwap<CertifiedKey>>);
 
 impl fmt::Debug for Resolver {
@@ -386,6 +383,9 @@ impl ResolvesServerCert for Resolver {
         Some(self.0.load_full())
     }
 }
+
+/// The name of the reload in the line of a panic.
+const RELOAD: &str = "tls certificate reload";
 
 /// What [`Identity::keep_fresh`] watches.
 enum Watched {
@@ -517,8 +517,10 @@ impl Identity {
             &[&TLS13, &TLS12]
         };
         let resolver: Arc<dyn ResolvesServerCert> = Arc::new(Resolver(Arc::clone(&self.current)));
-        // one for all of them: a session made with one is resumed with any
-        let sessions = ServerSessionMemoryCache::new(SESSIONS);
+        // Stateless tickets, as Go's: the client holds the session, so no number of clients pushes one out. One
+        // ticketer for all of them (a ticket made with one is resumed with any), made once for the listener, so a
+        // reload of the certificate keeps the keys.
+        let ticketer = Ticketer::new().map_err(TlsError::Config)?;
         let build = |suites: &[SupportedCipherSuite], classical| {
             let provider = CryptoProvider {
                 cipher_suites: suites.to_vec(),
@@ -531,7 +533,10 @@ impl Identity {
                 .with_no_client_auth()
                 .with_cert_resolver(Arc::clone(&resolver));
             config.ignore_client_order = true;
-            config.session_storage = Arc::<ServerSessionMemoryCache>::clone(&sessions);
+            config.ticketer = Arc::clone(&ticketer);
+            // Go sends one ticket a handshake, and keeps no TLS 1.2 session ids
+            config.send_tls13_tickets = 1;
+            config.session_storage = Arc::new(NoServerSessionStorage {});
             config.alpn_protocols = if self.http2 {
                 vec![b"h2".to_vec(), b"http/1.1".to_vec()]
             } else {
@@ -559,7 +564,7 @@ impl Identity {
 
     /// Look at the files every `interval` (and renew a generated certificate that is due), until the future is dropped.
     /// A pair that does not load keeps the last good one; the same bad content is told once. The lines hold no path and
-    /// no key material.
+    /// no key material. A panic of a look, a renewal or the waiter is logged and the loop goes on.
     pub async fn keep_fresh(&self, waiter: &dyn Waiter, interval: Duration) -> Infallible {
         let mut last = match &self.watched {
             Watched::Files { last, .. } => Some(last.clone()),
@@ -570,16 +575,20 @@ impl Identity {
             if matches!(self.watched, Watched::Static) {
                 std::future::pending::<()>().await;
             }
-            waiter.wait(interval).await;
-            match &self.watched {
-                Watched::Files {
-                    cert_file,
-                    key_file,
-                    ..
-                } => self.look(cert_file, key_file, &mut last, &mut told).await,
-                Watched::SelfSigned(spec) => self.renew(spec),
-                Watched::Static => {}
-            }
+            pause(RELOAD, waiter, interval).await;
+            // a panic keeps the last good certificate: the swap is one store, and the next tick looks again
+            let round = async {
+                match &self.watched {
+                    Watched::Files {
+                        cert_file,
+                        key_file,
+                        ..
+                    } => self.look(cert_file, key_file, &mut last, &mut told).await,
+                    Watched::SelfSigned(spec) => self.renew(spec),
+                    Watched::Static => {}
+                }
+            };
+            guarded(RELOAD, round).await;
         }
     }
 
