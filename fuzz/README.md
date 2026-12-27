@@ -13,7 +13,7 @@ task fuzz-smoke              # every target, 10 seconds each, as a pull request 
 | path | holds |
 |---|---|
 | `fuzz_targets/` | the targets |
-| `shared/` | checks that several targets use |
+| `shared/` | checks that several targets, or a target and a test of a crate, use |
 | `corpus/<target>/` | checked-in seeds, one file for each shape of input |
 | `dict/<target>.dict` | the keys and tokens of the format, for libFuzzer's `-dict` |
 | `kept/<target>/` | inputs found by earlier runs (not checked in) |

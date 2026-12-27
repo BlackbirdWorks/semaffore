@@ -1,10 +1,15 @@
 //! The flag key of the single route is one path segment: its escapes are decoded, an encoded slash is part of the key.
 
+/// The check of the `evaluation_request` fuzz target that an answer holds no API key.
+#[cfg(test)]
+#[path = "../../../fuzz/shared/leak.rs"]
+pub mod leak;
+
 #[cfg(test)]
 mod rows {
     use std::sync::Arc;
 
-    use axum::body::Body;
+    use axum::body::{Body, Bytes};
     use axum::http::{Request, StatusCode, header};
     use http_body_util::BodyExt;
     use semaffore_core::{Registry, Snapshot, Status};
@@ -13,6 +18,8 @@ mod rows {
     use semaffore_testhelpers::FixedClock;
     use serde_json::{Value, json};
     use tower::ServiceExt;
+
+    use super::leak::answer_holds;
 
     const FLAGS: &str = r#"
 "a/b": {variations: {on: slash}, defaultRule: {variation: on}}
@@ -23,6 +30,12 @@ mod rows {
 "#;
 
     async fn ask(path: &str) -> (StatusCode, Value) {
+        let (status, body) = ask_bytes(path).await;
+        let answer = serde_json::from_slice(&body).expect("a JSON answer");
+        (status, answer)
+    }
+
+    async fn ask_bytes(path: &str) -> (StatusCode, Bytes) {
         let flags = semaffore_testhelpers::flags(FLAGS).expect("flags").0;
         let queries = Queries::for_flags(flags.values());
         let registry = Arc::new(Registry::new());
@@ -49,8 +62,7 @@ mod rows {
         };
         let status = response.status();
         let body = response.into_body().collect().await.expect("body");
-        let answer = serde_json::from_slice(&body.to_bytes()).expect("a JSON answer");
-        (status, answer)
+        (status, body.to_bytes())
     }
 
     #[tokio::test]
@@ -116,5 +128,48 @@ mod rows {
         let (status, answer) = ask("a/b").await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(answer, json!({"message": "Not Found"}));
+    }
+
+    #[tokio::test]
+    async fn an_escape_of_the_answer_does_not_spell_a_word_of_the_key() {
+        // the flag key is echoed, and JSON writes its control characters as escapes that end in "f"
+        let cases = [
+            (
+                "the fuzz input",
+                "\"r\"currentreaDateTime\"re%1first2\\u0\"flags\"000Time\"/.",
+            ),
+            ("a unit separator", "%1first"),
+            ("a unit separator in upper case", "%1First"),
+            ("a form feed", "%0Cirst"),
+            ("an information separator", "%1Eirst%1first"),
+            ("a cut unicode escape", "%1first\\u"),
+            ("a whole unicode escape as text", "%1first\\u0066irst"),
+            ("a repeated name", "\"flags\"%1first\"flags\""),
+        ];
+        for (name, path) in cases {
+            let (status, body) = ask_bytes(path).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{name}");
+            assert!(!answer_holds(&body, "first"), "{name}: {body:?}");
+        }
+    }
+
+    #[test]
+    fn a_word_that_the_answer_holds_is_found() {
+        let cases: [(&str, &[u8], bool); 7] = [
+            ("in a value", br#"{"errorDetails":"the first one"}"#, true),
+            ("in a name", br#"{"first":1}"#, true),
+            (
+                "deep in a list",
+                br#"{"flags":[{"metadata":{"a":["first"]}}]}"#,
+                true,
+            ),
+            ("written with an escape", br#"{"key":"\u0066irst"}"#, true),
+            ("in a body that is not JSON", b"refused: first", true),
+            ("spelled by an escape", br#"{"key":"\u001first"}"#, false),
+            ("in no body", b"", false),
+        ];
+        for (name, body, held) in cases {
+            assert_eq!(answer_holds(body, "first"), held, "{name}");
+        }
     }
 }
